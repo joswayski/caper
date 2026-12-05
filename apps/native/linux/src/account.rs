@@ -149,7 +149,25 @@ impl App {
         picture_status.set_wrap(true);
         root.append(&picture_status);
         let gallery_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        gallery_box.append(&label("Previous pictures", &["field"]));
+        let gallery_header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let gallery_title = label("Previous pictures", &["field"]);
+        gallery_title.set_hexpand(true);
+        gallery_title.set_xalign(0.0);
+        let gallery_close: gtk::Button = crate::app::named("GtkButton", "Close previous pictures");
+        crate::app::show_text(&gallery_close, "Close");
+        gallery_close.add_css_class("flat");
+        let weak = Rc::downgrade(self);
+        gallery_close.connect_clicked(move |_| {
+            if let Some(app) = weak.upgrade() {
+                if let Some(dialog) = app.profile_dialog.borrow_mut().as_mut() {
+                    dialog.history = None;
+                }
+                app.render_profile_editor();
+            }
+        });
+        gallery_header.append(&gallery_title);
+        gallery_header.append(&gallery_close);
+        gallery_box.append(&gallery_header);
         let gallery = gtk::FlowBox::builder()
             .selection_mode(gtk::SelectionMode::None)
             .max_children_per_line(6)
@@ -212,14 +230,41 @@ impl App {
         let actions = gio::SimpleActionGroup::new();
         type Run = fn(&Rc<App>);
         let entries: [(&str, Run); 4] = [
-            ("edit", |app| app.edit_picture(pictures::Target::Avatar)),
-            ("choose", |app| app.pick_picture(pictures::Target::Avatar)),
-            ("previous", |app| app.load_previous_pictures(None)),
+            ("edit", |app| {
+                if let Some(dialog) = app.profile_dialog.borrow_mut().as_mut() {
+                    dialog.history = None;
+                }
+                app.render_profile_editor();
+                app.edit_picture(pictures::Target::Avatar);
+            }),
+            ("choose", |app| {
+                if let Some(dialog) = app.profile_dialog.borrow_mut().as_mut() {
+                    dialog.history = None;
+                }
+                app.render_profile_editor();
+                app.pick_picture(pictures::Target::Avatar);
+            }),
+            ("previous", |app| {
+                let open = app
+                    .profile_dialog
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|dialog| dialog.history.is_some());
+                if open {
+                    if let Some(dialog) = app.profile_dialog.borrow_mut().as_mut() {
+                        dialog.history = None;
+                    }
+                    app.render_profile_editor();
+                } else {
+                    app.load_previous_pictures(None);
+                }
+            }),
             ("remove", |app| {
                 if let Some(dialog) = app.profile_dialog.borrow_mut().as_mut() {
                     dialog.draft.select(None, None);
                     dialog.local = None;
                     dialog.picture_error = None;
+                    dialog.history = None;
                 }
                 app.render_profile_editor();
             }),
@@ -241,14 +286,21 @@ impl App {
             let Some(app) = weak.upgrade() else {
                 return;
             };
-            let custom = app.profile_dialog.borrow().as_ref().is_some_and(|dialog| {
-                dialog.local.is_some()
-                    || pictures::Source::new(
-                        &dialog.draft.preview.avatar_asset,
-                        &dialog.draft.preview.avatar_url,
-                    )
-                    .is_some()
-            });
+            let (custom, history_open) =
+                app.profile_dialog
+                    .borrow()
+                    .as_ref()
+                    .map_or((false, false), |dialog| {
+                        (
+                            dialog.local.is_some()
+                                || pictures::Source::new(
+                                    &dialog.draft.preview.avatar_asset,
+                                    &dialog.draft.preview.avatar_url,
+                                )
+                                .is_some(),
+                            dialog.history.is_some(),
+                        )
+                    });
             let menu = gio::Menu::new();
             let item = |text: &str, action: &str, icon: Icon| {
                 let item = gio::MenuItem::new(Some(text), Some(action));
@@ -259,7 +311,15 @@ impl App {
                 item("Edit picture…", "picture.edit", Icon::Pencil);
             }
             item("Choose a new picture…", "picture.choose", Icon::Images);
-            item("Previous pictures", "picture.previous", Icon::History);
+            item(
+                if history_open {
+                    "Hide previous pictures"
+                } else {
+                    "Previous pictures"
+                },
+                "picture.previous",
+                Icon::History,
+            );
             if custom {
                 item("Remove picture", "picture.remove", Icon::Trash);
             }
@@ -762,6 +822,8 @@ impl App {
             }
             dialog.gallery_more.set_visible(history.cursor.is_some());
             dialog.gallery_more.set_sensitive(history.request.is_none());
+        } else {
+            dialog.gallery_box.set_visible(false);
         }
         let name_error = names::display_name_error(
             &name,

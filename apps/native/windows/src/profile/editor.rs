@@ -3,7 +3,7 @@
 use crate::avatars::{self, Face};
 use crate::composer::Composer;
 use crate::gfx::{Gfx, fill_round, rect, stroke_round};
-use crate::overlay::{Dialog, Kind, Part, Rect, height, layout};
+use crate::overlay::{Dialog, Kind, Part, Rect, height, layout, width};
 use crate::{App, EV_FOCUS, EV_SCREEN, theme::*};
 use caper_client::{
     api::Api, model::Account, names, pictures, profile_edit::Draft, uploads::Scratch,
@@ -30,6 +30,7 @@ pub enum Control {
     PreviousMascot,
     NextMascot,
     Gallery,
+    CloseGallery,
     Previous(usize),
     More,
 }
@@ -46,6 +47,7 @@ impl Control {
             Self::Picture => 6,
             Self::PreviousMascot => 7,
             Self::NextMascot => 8,
+            Self::CloseGallery => 9,
             Self::Previous(k) => 10 + k,
         }
     }
@@ -58,12 +60,15 @@ pub struct Editor {
     pub draft: Option<Draft>,
     pub name: Composer,
     pub focus: Part,
+    /// Only draw button/picture focus rings during keyboard navigation.
+    keyboard_focus: bool,
     loading: Option<Answer<Account>>,
     saving: Option<Answer<Account>>,
     picking: Option<mpsc::Receiver<Vec<PathBuf>>>,
     editing: Option<Answer<Arc<Scratch>>>,
     history: Vec<pictures::PreviousPicture>,
     history_open: bool,
+    history_card: Option<Rect>,
     /// The picture menu under the picture: Edit, Choose, Previous, Remove.
     menu_open: bool,
     history_loading: Option<Answer<pictures::History>>,
@@ -161,12 +166,14 @@ impl Editor {
             draft: None,
             name: Composer::default(),
             focus: Part::Close,
+            keyboard_focus: false,
             loading: None,
             saving: None,
             picking: None,
             editing: None,
             history: Vec::new(),
             history_open: false,
+            history_card: None,
             menu_open: false,
             history_loading: None,
             cursor: None,
@@ -250,7 +257,13 @@ impl Dialog {
                 Control::Regenerate => "Regenerate avatar".into(),
                 Control::PreviousMascot => "Previous avatar".into(),
                 Control::NextMascot => "Next avatar".into(),
-                Control::Gallery => "Previous pictures".into(),
+                Control::Gallery => if e.history_open {
+                    "Hide previous pictures"
+                } else {
+                    "Previous pictures"
+                }
+                .into(),
+                Control::CloseGallery => "Close previous pictures".into(),
                 Control::More => if e.history_error.is_some() {
                     "Retry pictures"
                 } else {
@@ -316,7 +329,8 @@ impl Dialog {
             Part::Profile(Control::NextMascot) => {
                 d.preview.avatar_asset.is_none() && d.can_go_forward()
             }
-            Part::Profile(Control::More | Control::Gallery) => e.history_loading.is_none(),
+            Part::Profile(Control::More) => e.history_loading.is_none(),
+            Part::Profile(Control::Gallery) => e.history_open || e.history_loading.is_none(),
             _ => true,
         }
     }
@@ -446,36 +460,63 @@ impl Dialog {
             }
             y += 24.0;
             if e.history_open {
-                parts.push((Part::Line(3), (0.0, y, inner, 24.0)));
-                y += 28.0;
-                let columns = ((inner + 8.0) / 64.0).floor().max(1.0) as usize;
+                const TRAY_PAD: f32 = 12.0;
+                const CLOSE_W: f32 = 60.0;
+                const CLOSE_H: f32 = 26.0;
+                let card_top = y;
+                let tray_w = (inner - 2.0 * TRAY_PAD).max(64.0);
+                y += TRAY_PAD;
+                parts.push((
+                    Part::Line(3),
+                    (TRAY_PAD, y + 2.0, (tray_w - CLOSE_W - 8.0).max(40.0), 22.0),
+                ));
+                parts.push((
+                    Part::Profile(Control::CloseGallery),
+                    (inner - TRAY_PAD - CLOSE_W, y, CLOSE_W, CLOSE_H),
+                ));
+                y += CLOSE_H + 10.0;
+                let columns = ((tray_w + 8.0) / 64.0).floor().max(1.0) as usize;
                 for k in 0..e.history.len() {
                     parts.push((
                         Part::Profile(Control::Previous(k)),
                         (
-                            (k % columns) as f32 * 64.0,
+                            TRAY_PAD + (k % columns) as f32 * 64.0,
                             y + (k / columns) as f32 * 64.0,
                             56.0,
                             56.0,
                         ),
                     ));
                 }
-                y += e.history.len().div_ceil(columns) as f32 * 64.0;
+                if !e.history.is_empty() {
+                    y += e.history.len().div_ceil(columns) as f32 * 64.0 - 8.0;
+                }
                 if e.history_loading.is_some()
                     || (e.history.is_empty() && e.history_error.is_none())
                 {
-                    parts.push((Part::Line(4), (0.0, y, inner, 24.0)));
-                    y += 28.0;
+                    if !e.history.is_empty() {
+                        y += 8.0;
+                    }
+                    parts.push((Part::Line(4), (TRAY_PAD, y, tray_w, 22.0)));
+                    y += 22.0;
                 }
                 if let Some(error) = &e.history_error {
-                    let eh = height(&layout(g, error, &g.formats.error, inner)?);
-                    parts.push((Part::Line(5), (0.0, y, inner, eh)));
-                    y += eh + 8.0;
+                    if !e.history.is_empty() {
+                        y += 8.0;
+                    }
+                    let eh = height(&layout(g, error, &g.formats.error, tray_w)?);
+                    parts.push((Part::Line(5), (TRAY_PAD, y, tray_w, eh)));
+                    y += eh;
                 }
                 if e.cursor.is_some() || e.history_error.is_some() {
-                    parts.push((Part::Profile(Control::More), (0.0, y, inner, 34.0)));
-                    y += 42.0;
+                    y += 10.0;
+                    parts.push((Part::Profile(Control::More), (TRAY_PAD, y, tray_w, 34.0)));
+                    y += 34.0;
                 }
+                y += TRAY_PAD;
+                e.history_card = Some((0.0, card_top, inner, y - card_top));
+                y += 18.0;
+            } else {
+                e.history_card = None;
             }
             self.field
                 .relayout_with(g, &g.formats.composer, 15.0, inner - 20.0)?;
@@ -504,8 +545,11 @@ impl Dialog {
             y += nh + 14.0;
             parts.extend(menu);
         } else if e.loading.is_none() {
+            e.history_card = None;
             parts.push((Part::Retry, (0.0, y, inner, 36.0)));
             y += 44.0;
+        } else {
+            e.history_card = None;
         }
         if e.loading.is_some() || e.draft.as_ref().is_some_and(|d| d.preparing.is_some()) {
             parts.push((Part::Loading, (0.0, y, inner, 24.0)));
@@ -529,13 +573,17 @@ impl Dialog {
             r.0 += self.body.0;
             r.1 += self.body.1 - self.scroll;
         }
-        parts.insert(0, (Part::Title, (cx + 20.0, cy + 16.0, inner - 36.0, 28.0)));
+        if let Some(card) = &mut e.history_card {
+            card.0 += self.body.0;
+            card.1 += self.body.1 - self.scroll;
+        }
+        parts.insert(0, (Part::Title, (cx + 20.0, cy + 16.0, inner - 40.0, 28.0)));
         let bw = (inner - 8.0) / 2.0;
         parts.push((Part::Cancel, (cx + 20.0, cy + ch - 52.0, bw, 36.0)));
         parts.push((Part::Primary, (cx + 28.0 + bw, cy + ch - 52.0, bw, 36.0)));
         // Last in Tab order, so Tab from Display name reaches Cancel and
         // Save rather than the button that discards the edit.
-        parts.push((Part::Close, (cx + cw - 48.0, cy + 12.0, 32.0, 32.0)));
+        parts.push((Part::Close, (cx + cw - 20.0 - 32.0, cy + 14.0, 32.0, 32.0)));
         self.parts = parts;
         self.field_origin = self.profile_field_origin(Part::Field);
         Ok(())
@@ -569,6 +617,13 @@ impl Dialog {
                         D2D1_ANTIALIAS_MODE_ALIASED,
                     );
                 }
+                if p == Part::Line(3)
+                    && let Some((hx, hy, hw, hh)) = e.history_card
+                {
+                    let tray = rect(hx, hy, hx + hw, hy + hh);
+                    fill_round(dc, tray, RADIUS_POPOVER, &g.brushes.raised);
+                    stroke_round(dc, tray, RADIUS_POPOVER, &g.brushes.border);
+                }
                 if matches!(p, Part::Field | Part::Number(0)) {
                     fill_round(dc, r, RADIUS, &g.brushes.composer);
                     stroke_round(
@@ -594,13 +649,14 @@ impl Dialog {
                     if let Some(d) = &e.draft {
                         avatars::draw(dc, &d.preview.avatar(), picture, PICTURE * 0.3);
                     }
-                    if e.focus == p || e.menu_open {
-                        let ring = rect(x - 3.0, y - 3.0, x + PICTURE + 3.0, y + PICTURE + 3.0);
-                        stroke_round(dc, ring, PICTURE * 0.3 + 3.0, &g.brushes.terracotta);
+                    if e.keyboard_focus && e.focus == p {
+                        let ring = rect(x + 1.0, y + 1.0, x + PICTURE - 1.0, y + PICTURE - 1.0);
+                        stroke_round(dc, ring, PICTURE * 0.3 - 1.0, &g.brushes.terracotta);
                     } else if enabled && self.hover == Some(p) {
+                        let ring = rect(x + 0.5, y + 0.5, x + PICTURE - 0.5, y + PICTURE - 0.5);
                         stroke_round(
                             dc,
-                            picture,
+                            ring,
                             PICTURE * 0.3,
                             &g.solid(crate::theme::text_muted())?,
                         );
@@ -645,7 +701,7 @@ impl Dialog {
                         stroke_round(dc, panel, RADIUS_POPOVER, &g.brushes.border);
                     }
                     let enabled = self.profile_enabled(p);
-                    if enabled && (self.hover == Some(p) || e.focus == p) {
+                    if enabled && (self.hover == Some(p) || (e.keyboard_focus && e.focus == p)) {
                         fill_round(dc, r, RADIUS_ITEM, &g.brushes.hover);
                     }
                     let l = layout(g, &self.profile_name(p), &g.formats.button, w - 24.0)?;
@@ -675,7 +731,7 @@ impl Dialog {
                         r,
                         (r.right - r.left) * 0.3,
                     );
-                    if e.focus == p
+                    if (e.keyboard_focus && e.focus == p)
                         || e.draft.as_ref().is_some_and(|d| {
                             d.preview.avatar_asset.as_ref() == Some(&photo.avatar_asset)
                         })
@@ -687,6 +743,7 @@ impl Dialog {
                     let action = focusable(p);
                     let primary = p == Part::Primary && enabled;
                     if action {
+                        let surface_bg = p == Part::Profile(Control::CloseGallery);
                         fill_round(
                             dc,
                             r,
@@ -695,6 +752,8 @@ impl Dialog {
                                 &g.brushes.eggshell
                             } else if self.hover == Some(p) {
                                 &g.brushes.hover
+                            } else if surface_bg {
+                                &g.brushes.surface
                             } else {
                                 &g.brushes.raised
                             },
@@ -703,46 +762,70 @@ impl Dialog {
                             dc,
                             r,
                             RADIUS,
-                            if e.focus == p {
+                            if e.keyboard_focus && e.focus == p {
                                 &g.brushes.terracotta
                             } else {
                                 &g.brushes.border
                             },
                         );
                     }
-                    let label = if p == Part::Close {
-                        "×".into()
-                    } else if p == Part::Profile(Control::PreviousMascot) {
-                        "‹".into()
-                    } else if p == Part::Profile(Control::NextMascot) {
-                        "›".into()
-                    } else {
-                        self.profile_name(p)
+                    let icon = match p {
+                        Part::Close => Some((crate::icons::Icon::Close, 7.0)),
+                        Part::Profile(Control::PreviousMascot) => {
+                            Some((crate::icons::Icon::ChevronLeft, 9.0))
+                        }
+                        Part::Profile(Control::NextMascot) => {
+                            Some((crate::icons::Icon::ChevronRight, 9.0))
+                        }
+                        _ => None,
                     };
-                    let format = if p == Part::Title {
-                        &g.formats.dialog_title
-                    } else if action {
-                        &g.formats.button
+                    if let Some((icon, pad)) = icon {
+                        let color = if !enabled {
+                            crate::theme::text_muted()
+                        } else if p == Part::Close && self.hover != Some(p) {
+                            crate::theme::text_muted()
+                        } else {
+                            crate::theme::text()
+                        };
+                        crate::icons::draw(
+                            dc,
+                            icon,
+                            rect(x + pad, y + pad, x + w - pad, y + h - pad),
+                            color,
+                            1.0,
+                        );
                     } else {
-                        &g.formats.dialog_note
-                    };
-                    let l = layout(g, &label, format, if action { w - 16.0 } else { w })?;
-                    let brush = if primary {
-                        g.solid(crate::theme::on_action())?
-                    } else if matches!(p, Part::Error | Part::Line(5)) {
-                        g.solid(crate::theme::error())?
-                    } else if matches!(p, Part::Line(1) | Part::Line(6)) || (action && !enabled) {
-                        g.solid(crate::theme::text_muted())?
-                    } else {
-                        g.solid(crate::theme::text())?
-                    };
-                    crate::text::draw(
-                        dc,
-                        &l,
-                        x + if action { 8.0 } else { 0.0 },
-                        y + if action { (h - height(&l)) / 2.0 } else { 0.0 },
-                        &brush,
-                    );
+                        let label = if p == Part::Profile(Control::CloseGallery) {
+                            "Close".into()
+                        } else {
+                            self.profile_name(p)
+                        };
+                        let format = if p == Part::Title {
+                            &g.formats.dialog_title
+                        } else if action {
+                            &g.formats.button
+                        } else {
+                            &g.formats.dialog_note
+                        };
+                        let l = layout(g, &label, format, if action { w - 12.0 } else { w })?;
+                        let brush = if primary {
+                            g.solid(crate::theme::on_action())?
+                        } else if matches!(p, Part::Error | Part::Line(5)) {
+                            g.solid(crate::theme::error())?
+                        } else if matches!(p, Part::Line(1) | Part::Line(6)) || (action && !enabled)
+                        {
+                            g.solid(crate::theme::text_muted())?
+                        } else {
+                            g.solid(crate::theme::text())?
+                        };
+                        crate::text::draw(
+                            dc,
+                            &l,
+                            if action { x + (w - width(&l)) / 2.0 } else { x },
+                            y + if action { (h - height(&l)) / 2.0 } else { 0.0 },
+                            &brush,
+                        );
+                    }
                 }
                 if body_part(p) {
                     dc.PopAxisAlignedClip();
@@ -847,9 +930,13 @@ impl App {
                 d.error = None;
             }
             Part::Profile(Control::Choose) => {
+                e.history_open = false;
+                e.history_loading = None;
                 e.picking = Some(crate::uploads::pick_picture(self.hwnd));
             }
             Part::Profile(Control::Remove) => {
+                e.history_open = false;
+                e.history_loading = None;
                 e.draft.as_mut().unwrap().select(None, None);
             }
             Part::Profile(Control::Regenerate) => {
@@ -860,6 +947,17 @@ impl App {
             }
             Part::Profile(Control::NextMascot) => {
                 e.draft.as_mut().unwrap().next_mascot();
+            }
+            Part::Profile(Control::CloseGallery) => {
+                e.history_open = false;
+                e.history_loading = None;
+                e.history_error = None;
+                e.focus = Part::Profile(Control::Picture);
+            }
+            Part::Profile(Control::Gallery) if e.history_open => {
+                e.history_open = false;
+                e.history_loading = None;
+                e.history_error = None;
             }
             Part::Profile(Control::Gallery | Control::More) => {
                 e.history_open = true;
@@ -885,6 +983,8 @@ impl App {
                 }
             }
             Part::Profile(Control::Edit) => {
+                e.history_open = false;
+                e.history_loading = None;
                 let draft = e.draft.as_ref().unwrap();
                 let (picture, url) = (draft.picture.clone(), draft.preview.avatar_url.clone());
                 e.editing = Some(request(self.hwnd, move || {
@@ -1114,6 +1214,7 @@ impl App {
             WM_LBUTTONDOWN => {
                 let hit = d.profile_hit(x, y);
                 let e = d.profile_edit.as_mut().unwrap();
+                e.keyboard_focus = false;
                 if e.menu_open
                     && !matches!(hit, Some(Part::Profile(c)) if c == Control::Picture || menu_item(c))
                 {
@@ -1173,13 +1274,22 @@ impl App {
                     }
                 }
                 match vk {
-                    // Escape closes the picture menu first, then the editor.
+                    // Escape closes the picture menu first, then Previous
+                    // pictures, then the editor itself.
                     VK_ESCAPE if d.profile_edit.as_ref().unwrap().menu_open => {
                         d.profile_edit.as_mut().unwrap().menu_open = false;
                         d.profile_focus(Part::Profile(Control::Picture));
                     }
+                    VK_ESCAPE if d.profile_edit.as_ref().unwrap().history_open => {
+                        let e = d.profile_edit.as_mut().unwrap();
+                        e.history_open = false;
+                        e.history_loading = None;
+                        e.history_error = None;
+                        d.profile_focus(Part::Profile(Control::Picture));
+                    }
                     VK_ESCAPE => self.close_profile_editor(),
                     VK_TAB => {
+                        d.profile_edit.as_mut().unwrap().keyboard_focus = true;
                         let choices: Vec<_> = d.parts().filter(|p| d.profile_enabled(*p)).collect();
                         if !choices.is_empty() {
                             let i = choices.iter().position(|p| *p == focus).unwrap_or(0);
