@@ -18,7 +18,8 @@
   flex-direction: column;
   align-items: center;
   gap: 10px;
-  padding: 14px 0;
+  /* 7px top padding centres the first 40px tile at 27px, aligned with the 54px space header. */
+  padding: 7px 0 14px;
   overflow-y: auto;
   /* A classic scrollbar would squeeze the tiles off-center in the 60px rail. */
   scrollbar-width: none;
@@ -35,15 +36,36 @@
   width: 100%;
   pointer-events: none;
 }
-/* The rail edge's line spilling softly into the sidebar: fixed, so the rail's
-   scroll doesn't clip it, and placed beside the rail by SpaceGlow.tsx. */
-.space-rail > .space-glow-spill {
-  position: fixed;
+/* The sidebar half of the unified liquid glow, painted behind channels and DMs. */
+.people-panel {
+  position: relative;
+}
+.people-panel > .nav-glow-sidebar {
+  position: absolute;
   top: 0;
   left: 0;
-  z-index: 1;
-  width: 16px;
+  z-index: 0;
+  width: 100%;
   pointer-events: none;
+}
+.people-panel > :not(.nav-glow-sidebar) {
+  position: relative;
+  z-index: 1;
+}
+/* When WebGL unified nav glow is active, active channels and DMs use the liquid pill
+   behind them instead of the flat static green fill, and the header leaves the seam clear. */
+.call-room.spaces-room[data-nav-glow="on"] .channel-select[aria-current="page"],
+.call-room.spaces-room[data-nav-glow="on"] .channel-line:has(.channel-select[aria-current="page"]),
+.call-room.spaces-room[data-nav-glow="on"] .direct-line:has(.direct-select[aria-current="page"]),
+.call-room.spaces-room[data-nav-glow="on"] .direct-line .direct-select[aria-current="page"] {
+  background: transparent;
+  box-shadow: none;
+}
+@media (min-width: 761px) {
+  .call-room.spaces-room[data-nav-glow="on"] .channel-navigation > header {
+    background: transparent;
+    box-shadow: none;
+  }
 }
 .space-rail::-webkit-scrollbar {
   display: none;

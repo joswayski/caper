@@ -1,7 +1,7 @@
 {
   "schema": "caper.theme.v1",
   "id": "paper",
-  "name": "Paper",
+  "name": "Day",
   "appearance": "light",
   "surfaces": {
     "frame": "#eceef2",

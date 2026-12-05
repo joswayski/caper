@@ -175,16 +175,6 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         buildRail()
         buildCard()
         buildAccountBar()
-        // The rail edge's line spills over the sidebar's first points, strictly along the scrollable space tiles.
-        let spill = glow.spillView
-        spill.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(spill)
-        NSLayoutConstraint.activate([
-            spill.leadingAnchor.constraint(equalTo: railScroll.trailingAnchor),
-            spill.widthAnchor.constraint(equalToConstant: CGFloat(SpaceGlow.spill)),
-            spill.topAnchor.constraint(equalTo: card.topAnchor),
-            spill.bottomAnchor.constraint(equalTo: railScroll.bottomAnchor),
-        ])
         applyWide()
         observer.start { [weak self] in self?.render() }
         speakingObserver.start { [weak self] in self?.renderSpeaking() }
@@ -208,6 +198,7 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         railScroll.addSubview(rail)
         railScroll.insertSubview(glow, at: 0)
         glow.sidebarColor = { UIKitStyle.sidebar }
+        glow.onRailScroll = { [weak self] in self?.updateGlow() }
         view.addSubview(railScroll)
         // A group, so VoiceOver names the column when focus enters it.
         railScroll.accessibilityContainerType = .semanticGroup
@@ -237,7 +228,7 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
             railFooter.trailingAnchor.constraint(equalTo: railScroll.trailingAnchor),
             railFooterRule.widthAnchor.constraint(equalToConstant: 36),
             railFooterRule.heightAnchor.constraint(equalToConstant: 1),
-            rail.topAnchor.constraint(equalTo: railScroll.contentLayoutGuide.topAnchor, constant: 14),
+            rail.topAnchor.constraint(equalTo: railScroll.contentLayoutGuide.topAnchor, constant: 10),
             rail.bottomAnchor.constraint(equalTo: railScroll.contentLayoutGuide.bottomAnchor, constant: -14),
             rail.centerXAnchor.constraint(equalTo: railScroll.frameLayoutGuide.centerXAnchor),
         ])
@@ -249,6 +240,16 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         card.clipsToBounds = true
         card.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(card)
+        // The unified liquid nav glow's sidebar layer sits behind the transparent channel/DM lists.
+        let sideGlow = glow.sidebarView
+        sideGlow.translatesAutoresizingMaskIntoConstraints = false
+        card.insertSubview(sideGlow, at: 0)
+        NSLayoutConstraint.activate([
+            sideGlow.topAnchor.constraint(equalTo: card.topAnchor),
+            sideGlow.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+            sideGlow.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+            sideGlow.bottomAnchor.constraint(equalTo: card.bottomAnchor),
+        ])
         // The space name is its menu, as on SwiftUI: notifications, invite, settings, leave.
         spaceName.isAccessibilityElement = false
         spaceChevron.tintColor = UIKitStyle.muted
@@ -471,15 +472,85 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         updateGlow()
     }
 
-    /// The plate sits on the selected space's tile; space tiles lead the rail.
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        updateGlow()
+    }
+
+    /// Drives the unified rail + sidebar liquid navigation glow on iOS/iPadOS.
     private func updateGlow() {
         railScroll.layoutIfNeeded()
-        let tiles = zip(glowSpaces, rail.arrangedSubviews).map { space, tile in
-            SpaceGlowTile(id: space.id, center: rail.frame.minY + tile.frame.midY, picture: space.iconPicture)
-        }
+        card.layoutIfNeeded()
         glow.frame = CGRect(x: 0, y: 0, width: railScroll.bounds.width, height: max(railScroll.contentSize.height, railScroll.bounds.height))
-        glow.update(railWidth: railScroll.bounds.width, tileSide: NativeSpaceTile.side, tileRadius: NativeSpaceTile.corner,
-                    tiles: tiles, selected: glowSelected)
+        let railTopOffset = glow.convert(CGPoint.zero, to: card).y
+        let tiles = zip(glowSpaces, rail.arrangedSubviews).map { space, tile in
+            let centerY = rail.convert(CGPoint(x: 0, y: tile.frame.midY), to: card).y
+            return SpaceGlowTile(id: space.id, center: centerY, picture: space.iconPicture)
+        }
+        let inDirect = live && model.selectedDirectMessageID != nil
+        let selectedSpace = inDirect ? nil : (live ? (model.openingSpaceID ?? glowSelected) : glowSelected)
+        let spacePending = live && !inDirect && model.openingSpaceID != nil
+
+        var activeRow: SpaceGlowRow?
+        var activeDirectPicture: CaperPicture?
+        var directItems: [SpaceGlowDirectItem] = []
+
+        if inDirect, let dmID = model.selectedDirectMessageID {
+            let conv = model.directMessages.first { $0.id == dmID }
+            let isSelf = conv?.isSelf(accountID: model.account?.id) == true
+            activeDirectPicture = isSelf
+                ? model.account?.avatarPicture
+                : (conv?.peer?.avatarPicture ?? conv?.pictured(accountID: model.account?.id).first?.avatarPicture)
+            let targetItem: Item = isSelf ? .selfDirect : .direct(dmID)
+            if let path = directSource.indexPath(for: targetItem),
+               let attrs = directs.layoutAttributesForItem(at: path) {
+                let rect = directs.convert(attrs.frame.insetBy(dx: 10, dy: 2), to: card)
+                if rect.width > 0 && rect.height > 0 {
+                    activeRow = SpaceGlowRow(key: "dm:\(dmID)", rect: rect, radius: CaperTheme.Radius.control)
+                }
+            }
+            for cell in directs.visibleCells {
+                guard let path = directs.indexPath(for: cell), let item = directSource.itemIdentifier(for: path) else { continue }
+                let centerY = cell.convert(CGPoint(x: 0, y: cell.bounds.midY), to: card).y
+                switch item {
+                case .selfDirect:
+                    directItems.append(SpaceGlowDirectItem(center: centerY, picture: model.account?.avatarPicture))
+                case let .direct(id):
+                    let c = model.directMessages.first { $0.id == id }
+                    let pic = c?.peer?.avatarPicture ?? c?.pictured(accountID: model.account?.id).first?.avatarPicture
+                    directItems.append(SpaceGlowDirectItem(center: centerY, picture: pic))
+                default: break
+                }
+            }
+            directItems.sort { $0.center < $1.center }
+        } else if !spacePending, let chID = selectedChannelID {
+            let targetItem: Item = browsingChannels ? .browseResult(chID) : .channel(chID)
+            if let path = dataSource.indexPath(for: targetItem),
+               let attrs = channels.layoutAttributesForItem(at: path) {
+                let raw = CGRect(x: attrs.frame.minX + 10, y: attrs.frame.minY, width: max(0, attrs.frame.width - 20), height: min(attrs.frame.height, 44))
+                let rect = channels.convert(raw, to: card)
+                if rect.width > 0 && rect.height > 0 {
+                    activeRow = SpaceGlowRow(key: "ch:\(chID)", rect: rect, radius: CaperTheme.Radius.control)
+                }
+            }
+        }
+
+        glow.updateNav(
+            railWidth: railScroll.bounds.width,
+            sidebarWidth: card.bounds.width,
+            stageHeight: max(card.bounds.height, railScroll.bounds.height),
+            headerHeight: headerRule.frame.maxY,
+            tileSide: NativeSpaceTile.side,
+            tileRadius: NativeSpaceTile.corner,
+            tiles: tiles,
+            selectedSpace: selectedSpace,
+            activeRow: activeRow,
+            inDirect: inDirect,
+            spacePending: spacePending,
+            activeDirectPicture: activeDirectPicture,
+            directItems: directItems,
+            railTopOffset: railTopOffset,
+            sidebarTopOffset: 0
+        )
     }
 
     /// Channels, its count, and Manage channels' Create channel and ⋯ menu.
@@ -773,6 +844,7 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         appendDirect(to: &directSnapshot, live: live)
         directSource.apply(directSnapshot, animatingDifferences: false)
         layoutSplit()
+        updateGlow()
         let showingFeedback = live && model.isFeedbackTeam && model.showingFeedback
         render(page: feedback, showing: showingFeedback)
         render(page: requests, showing: !showingFeedback && live && model.account != nil && model.showingMessageRequests)
@@ -1396,7 +1468,7 @@ final class DirectRowCell: UICollectionViewListCell {
             } else { dot.isHidden = false }
         }
         var background = UIBackgroundConfiguration.listPlainCell()
-        background.backgroundColor = selected ? UIKitStyle.terracotta.withAlphaComponent(0.16) : .clear
+        background.backgroundColor = (selected && !SpaceGlowView.available) ? UIKitStyle.terracotta.withAlphaComponent(0.16) : .clear
         background.cornerRadius = CaperTheme.Radius.control
         background.backgroundInsets = NSDirectionalEdgeInsets(top: 1, leading: 16, bottom: 1, trailing: 16)
         backgroundConfiguration = background

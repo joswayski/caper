@@ -80,6 +80,7 @@ export default function ChannelSidebar({ children }: { children: ReactNode }) {
       className="people-panel"
       style={{ width: width ?? `var(--channel-sidebar-width, ${DEFAULT_WIDTH}px)` }}
     >
+      <canvas className="nav-glow-sidebar" aria-hidden="true" />
       {children}
       <div
         className="channel-sidebar-resize"

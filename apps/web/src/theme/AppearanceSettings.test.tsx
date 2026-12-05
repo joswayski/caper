@@ -25,9 +25,9 @@ test("renders only Obsidian and Paper clickable preset cards and switches themes
 
     const buttons = [...host.querySelectorAll('[aria-label="Themes"] button.appearance-card')];
     expect(buttons).toHaveLength(2);
-    expect(buttons[0].textContent).toContain("Obsidian");
+    expect(buttons[0].textContent).toContain("Night");
     expect(buttons[0].getAttribute("aria-pressed")).toBe("true");
-    expect(buttons[1].textContent).toContain("Paper");
+    expect(buttons[1].textContent).toContain("Day");
     expect(buttons[1].getAttribute("aria-pressed")).toBe("false");
     expect(host.querySelector('input[type="color"]')).toBeNull();
     expect(host.querySelector("textarea")).toBeNull();

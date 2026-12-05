@@ -2202,7 +2202,7 @@ impl App {
 
     fn sync_rail_glow(&self, state: &State, selected_space: Option<&str>) {
         // The selected space's glow, in its icon's colours (Caper green for
-        // an initial).
+        // an initial), plus the active channel or DM row in the sidebar.
         let glow_colors = state
             .spaces
             .iter()
@@ -2221,16 +2221,82 @@ impl App {
                     })
             })
             .collect();
-        self.ui.rail_glow.set(
-            self.rail_buttons
+        let in_direct = state.direct.is_some();
+        let space_pending = state.pending_space.is_some();
+        let me = state.account.as_ref().map(|account| account.id.as_str());
+        let dm_avatar_colors = |id: &str| -> [caper_client::space_glow::Rgb; 2] {
+            if let Some(direct) = state.directs.iter().find(|d| d.id == id) {
+                if me.is_some_and(|me| direct.is_with(me))
+                    && let Some(account) = &state.account
+                {
+                    let display = account
+                        .display_name
+                        .clone()
+                        .filter(|n| !n.trim().is_empty())
+                        .or_else(|| account.username.clone())
+                        .unwrap_or_else(|| "You".into());
+                    return self.images.glow_colors(&Avatar::new(
+                        &display,
+                        account.avatar_id,
+                        &account.avatar_asset,
+                        &account.avatar_url,
+                    ));
+                }
+                return self.images.glow_colors(&peer_avatar(direct));
+            }
+            caper_client::space_glow::DEFAULT_COLORS
+        };
+        let mut dm_rows = Vec::new();
+        let mut dm_colors = Vec::new();
+        for (i, id) in self.direct_ids.borrow().iter().enumerate() {
+            if id == NEW_MESSAGE || id == SELF_NOTES {
+                continue;
+            }
+            if let Some(row) = self.ui.directs.row_at_index(i as i32) {
+                dm_rows.push(row);
+                dm_colors.push(dm_avatar_colors(id));
+            }
+        }
+        let active_dm_colors = state.direct.as_deref().map(dm_avatar_colors);
+        let active_row = if in_direct {
+            state
+                .direct
+                .as_deref()
+                .and_then(|id| Some((format!("dm:{id}"), self.ui.directs.selected_row()?)))
+        } else if !space_pending {
+            state
+                .channel
+                .as_deref()
+                .and_then(|id| Some((format!("ch:{id}"), self.ui.channels.selected_row()?)))
+        } else {
+            None
+        };
+        let selected = if in_direct {
+            None
+        } else {
+            selected_space.and_then(|id| {
+                Some((
+                    state.spaces.iter().position(|space| space.id == id)?,
+                    id.to_owned(),
+                ))
+            })
+        };
+        self.ui.rail_glow.set_nav(crate::glow::NavState {
+            tiles: self
+                .rail_buttons
                 .borrow()
                 .iter()
                 .map(|(_, button)| button.clone())
                 .collect(),
-            glow_colors,
-            selected_space
-                .and_then(|id| Some((state.spaces.iter().position(|space| space.id == id)?, id))),
-        );
+            colors: glow_colors,
+            selected,
+            active_row,
+            in_direct,
+            space_pending,
+            active_dm_colors,
+            dm_rows,
+            dm_colors,
+        });
     }
 
     fn select_space(self: &Rc<Self>, id: String) {
@@ -7912,9 +7978,6 @@ impl App {
         } else {
             self.sync_rail_selection(selected_space);
         }
-        if !rail_held {
-            self.sync_rail_glow(&state, selected_space);
-        }
         self.render_admin_sidebar(&state);
 
         let detail = state.detail.as_ref();
@@ -8244,6 +8307,9 @@ impl App {
             ui.directs.unselect_all();
         }
         *self.direct_ids.borrow_mut() = ids;
+        if !rail_held {
+            self.sync_rail_glow(&state, selected_space);
+        }
 
         if let Some(account) = &state.account {
             ui.account_name.set_label(&state.name());

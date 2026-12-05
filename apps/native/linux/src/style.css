@@ -403,7 +403,7 @@ button.remove:hover {
 }
 
 .rail {
-  padding: 12px 0;
+  padding: 6px 0 12px;
 }
 
 /* The tiles' 12px sides are their own, so a space's row spans the rail and
@@ -540,8 +540,12 @@ button.remove:hover {
 }
 
 /* Channels */
-.sidebar {
+.sidebar-host {
   background: @caper_surface_sidebar;
+}
+
+.sidebar {
+  background: transparent;
 }
 
 /* The lines between the sidebar, conversation and member list: 1px,
@@ -609,6 +613,10 @@ list.channels > row:hover {
 list.channels > row:selected {
   background: alpha(@caper_terracotta, 0.22);
   color: @caper_text;
+}
+
+.sidebar.nav-glow-active list.channels > row:selected {
+  background: transparent;
 }
 
 /* A channel row's headphones and options, as egui and web. Options show

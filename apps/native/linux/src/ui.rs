@@ -1201,7 +1201,6 @@ pub struct Ui {
     /// The selected space's glow behind the rail; its host shows and hides
     /// in place of the rail.
     pub rail_glow: std::rc::Rc<crate::glow::RailGlow>,
-    pub sidebar: gtk::Box,
     /// Narrow windows: Browse in the conversation header, Close navigation
     /// in Browse, and the member list's drawer (`app::narrow`).
     pub browse: gtk::Button,
@@ -1608,8 +1607,6 @@ impl Ui {
         feedback_item.set_visible(false);
         rail_footer.append(&feedback_item);
         rail.append(&rail_footer);
-        let rail_glow = crate::glow::RailGlow::new(&rail);
-        chat.append(&rail_glow.host);
 
         let sidebar = gtk::Box::new(gtk::Orientation::Vertical, 0);
         sidebar.add_css_class("sidebar");
@@ -1717,12 +1714,14 @@ impl Ui {
                 .child(child)
                 .build()
         };
+        let channels_scroll = scroller(&lists);
+        let directs_scroll = scroller(&direct_lists);
         let sidebar_lists: gtk::Paned =
             crate::app::named("GtkPaned", "Channel and direct message list height");
         sidebar_lists.set_orientation(gtk::Orientation::Vertical);
         sidebar_lists.add_css_class("caper-split");
-        sidebar_lists.set_start_child(Some(&scroller(&lists)));
-        sidebar_lists.set_end_child(Some(&scroller(&direct_lists)));
+        sidebar_lists.set_start_child(Some(&channels_scroll));
+        sidebar_lists.set_end_child(Some(&directs_scroll));
         sidebar_lists.set_shrink_start_child(false);
         sidebar_lists.set_shrink_end_child(false);
         sidebar_lists.set_vexpand(true);
@@ -1815,6 +1814,15 @@ impl Ui {
         sidebar.append(&crate::update_shine::shine(&update_dock));
         account_panel.append(&dock);
         sidebar.append(&account_panel);
+        let rail_glow = crate::glow::RailGlow::new(
+            &rail,
+            &sidebar,
+            &space_row,
+            &channels_scroll,
+            &directs_scroll,
+            &sidebar_lists,
+        );
+        chat.append(&rail_glow.host);
 
         let conversation = gtk::Box::new(gtk::Orientation::Vertical, 0);
         conversation.add_css_class("conversation");
@@ -2207,7 +2215,7 @@ impl Ui {
         let split: gtk::Paned = crate::app::named("GtkPaned", "Channel sidebar width");
         split.add_css_class("caper-split");
         content_split.add_css_class("caper-split");
-        split.set_start_child(Some(&sidebar));
+        split.set_start_child(Some(&rail_glow.sidebar_host));
         split.set_end_child(Some(&content_split));
         split.set_resize_start_child(false);
         split.set_shrink_start_child(false);
@@ -2220,11 +2228,7 @@ impl Ui {
         // window could never shrink to the narrow one (`crate::narrow`).
         let chat_viewport = gtk::Viewport::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
         chat_viewport.set_scroll_to_focus(false);
-        // The space glow's spill sits over the sidebar beside the rail.
-        let chat_layer = gtk::Overlay::new();
-        chat_layer.set_child(Some(&chat));
-        rail_glow.spill_into(&chat_layer);
-        chat_viewport.set_child(Some(&chat_layer));
+        chat_viewport.set_child(Some(&chat));
         let chat_width = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::External)
             .vscrollbar_policy(gtk::PolicyType::Never)
@@ -2275,7 +2279,6 @@ impl Ui {
             rail,
             rail_spaces,
             rail_glow,
-            sidebar,
             browse,
             browse_close,
             members_drawer,

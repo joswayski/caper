@@ -1,7 +1,7 @@
 {
   "schema": "caper.theme.v1",
   "id": "obsidian",
-  "name": "Obsidian",
+  "name": "Night",
   "appearance": "dark",
   "surfaces": {
     "frame": "#090a0c",

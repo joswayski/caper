@@ -2658,6 +2658,9 @@ const SpaceRail = memo(function SpaceRail({
   voiceActivity,
   connectedSpaceId,
   activeSpaceId,
+  activeRowKey,
+  inDirect,
+  spacePending,
   busySpaceId,
   signedIn,
   canCreateSpace,
@@ -2678,6 +2681,9 @@ const SpaceRail = memo(function SpaceRail({
   voiceActivity: string[];
   connectedSpaceId: string | undefined;
   activeSpaceId: string;
+  activeRowKey?: string;
+  inDirect?: boolean;
+  spacePending?: boolean;
   busySpaceId: string | undefined;
   signedIn: boolean;
   canCreateSpace: boolean;
@@ -2850,7 +2856,13 @@ const SpaceRail = memo(function SpaceRail({
         onReorder(ids);
       }}
     >
-      <SpaceGlow spaces={spaces} activeSpaceId={activeSpaceId} />
+      <SpaceGlow
+        spaces={spaces}
+        activeSpaceId={activeSpaceId}
+        activeRowKey={activeRowKey}
+        inDirect={inDirect}
+        spacePending={spacePending}
+      />
       {spaces.map((space, index) => {
         const muted = isMuted(overrideFor(notifications, { spaceId: space.id })?.mutedUntil);
         const unread = unreadSpaces.find((item) => item.id === space.id);
@@ -2980,6 +2992,7 @@ const DirectNavigation = memo(function DirectNavigation({
             <button
               type="button"
               className="channel-select direct-select direct-self"
+              data-icon={pictureSource(account.avatarAsset, account.avatarUrl)}
               data-unread={selfDirect && directUnread(selfDirect) ? "" : undefined}
               disabled={selfDirectPending}
               aria-busy={selfDirectPending || (!!selfDirect && pendingDirect === selfDirect.id)}
@@ -3029,6 +3042,7 @@ const DirectNavigation = memo(function DirectNavigation({
                   <button
                     type="button"
                     className="channel-select direct-select"
+                    data-icon={pictureSource(conversation.peer.avatarAsset, conversation.peer.avatarUrl)}
                     aria-current={conversation.id === activeDirectId ? "page" : undefined}
                     aria-busy={pendingDirect === conversation.id}
                     onMouseEnter={() => onPrefetchDirect(conversation)}
@@ -3058,12 +3072,19 @@ const DirectNavigation = memo(function DirectNavigation({
             const unread = !muted && !blocked && directUnread(conversation);
             const detail = blocked ? "Blocked" : directStatus(conversation) === "outgoing" ? "Request sent" : undefined;
             const errorKey = `dm:${conversation.id}`;
+            const dmIcon = conversation.group
+              ? conversation.group.members
+                  .filter((member) => member.id !== account?.id)
+                  .map((member) => pictureSource(member.avatarAsset, member.avatarUrl))
+                  .find((url): url is string => !!url)
+              : pictureSource(conversation.peer.avatarAsset, conversation.peer.avatarUrl);
             return (
               <li key={conversation.id} data-muted={muted ? "" : undefined}>
                 <div className="direct-line">
                   <button
                     type="button"
                     className="channel-select direct-select"
+                    data-icon={dmIcon}
                     data-unread={unread ? "" : undefined}
                     data-detail={detail ? "" : undefined}
                     aria-current={conversation.id === activeDirectId ? "page" : undefined}
@@ -5407,6 +5428,12 @@ export default function Spaces({
 
   const railSpaceId =
     selected.spaceId && spaces.some((space) => space.id === selected.spaceId) ? selected.spaceId : detail.space.id;
+  const activeRowKey = directView
+    ? `dm:${directView.conversation.id}`
+    : channel
+      ? `ch:${detail.space.id}:${channel.id}`
+      : "";
+  const spacePending = !!pending && !directView && detail.space.id !== railSpaceId;
 
   const rail = (connectedSpaceId: string | undefined) => (
     <SpaceRail
@@ -5416,7 +5443,10 @@ export default function Spaces({
       notifications={notifications}
       voiceActivity={voiceActivity}
       connectedSpaceId={connectedSpaceId}
-      activeSpaceId={railSpaceId}
+      activeSpaceId={directView ? "" : railSpaceId}
+      activeRowKey={activeRowKey}
+      inDirect={!!directView}
+      spacePending={spacePending}
       busySpaceId={pending ? selected.spaceId : undefined}
       signedIn={!!account}
       canCreateSpace={canCreateSpace}

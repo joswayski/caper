@@ -182,14 +182,19 @@ import CaperCore
         railScroll.documentView = rail; railScroll.drawsBackground = false
         rail.addSubview(glow)
         glow.sidebarColor = { NativeStyle.sidebar }
+        glow.onRailScroll = { [weak self] in self?.updateGlow() }
         [railFooterRule, activity, feedback].forEach { railFooter.addSubview($0) }
         railFooterRule.setAccessibilityElement(false)
-        // The rail edge's line spills over the sidebar's first points.
-        addSubview(glow.spillView)
         [voiceDrawer, panelDivider].forEach { accountPanel.addSubview($0) }
+        sidebar.addSubview(glow.sidebarView)
         [space, close, channels, sectionsDivider, directs, feedbackList, updateButton, accountPanel,
          accountAvatar, accountName, accountStatus, account, mute, inputOptions, deafen, outputOptions, settings,
          moonBadge].forEach { sidebar.addSubview($0) }
+        for clip in [channels.contentView, directs.contentView] {
+            clip.postsBoundsChangedNotifications = true
+            NotificationCenter.default.addObserver(self, selector: #selector(sidebarScrolled),
+                name: NSView.boundsDidChangeNotification, object: clip)
+        }
         accountStatus.setAccessibilityElement(false)
         accountStatus.usesSingleLineMode = true
         accountStatus.isHidden = true
@@ -334,12 +339,12 @@ import CaperCore
                                  width: Self.railWidth, height: NativeRailUtilityButton.height)
         }
         // Each button spans the rail so its unread dot and badges stay inside it;
-        // the 40-point face starts 14 points down, as web's rail padding.
+        // the 40-point face starts 5 points down, dead-centred with the space header.
         rail.frame.size = NSSize(width: Self.railWidth, height: max(railScroll.bounds.height, CGFloat(railOrder.count) * Self.railPitch + 18))
-        glow.spillView.frame = NSRect(x: Self.railWidth, y: 0, width: CGFloat(SpaceGlow.spill), height: railScroll.frame.height)
         glow.frame = rail.bounds
         layoutRail(animated: false)
         sidebar.frame = NSRect(x: Self.railWidth, y: 0, width: bounds.width - Self.railWidth, height: bounds.height)
+        glow.sidebarView.frame = sidebar.bounds
         let width = sidebar.bounds.width
         close.isHidden = !narrow
         close.frame = NSRect(x: width - 44, y: 8, width: 28, height: 34)
@@ -405,10 +410,13 @@ import CaperCore
         accountStatus.frame = NSRect(x: accountName.frame.minX, y: accountName.frame.maxY, width: textWidth, height: statusHeight)
         accountName.isHidden = account.frame.width < 76
         accountStatus.isHidden = !paused || accountName.isHidden
+        updateGlow()
     }
 
-    /// A rail button's top in slot `index`: 40-point faces from 14 points down, on the rail's pitch.
-    private static func railTop(_ index: Int) -> CGFloat { 14 - NativeRailFace.inset + CGFloat(index) * railPitch }
+    @objc private func sidebarScrolled() { updateGlow() }
+
+    /// A rail button's top in slot `index`: 40-point faces from 5 points down, centred with the space header.
+    private static func railTop(_ index: Int) -> CGFloat { 5 - NativeRailFace.inset + CGFloat(index) * railPitch }
 
     /// Each space tile's top: its slot, or while one is dragged, that one at
     /// the pointer and those between its place and its target stepped aside.
@@ -445,16 +453,88 @@ import CaperCore
         updateGlow(tops: tops)
     }
 
-    /// The plate sits on the selected space's tile, where layoutRail() places it,
-    /// so it follows a dragged selected tile and lands with it.
+    /// Drives the unified rail + sidebar liquid navigation glow from current
+    /// space tile slots and the active channel or DM row geometry.
     private func updateGlow(tops: [CGFloat]? = nil, selectedOverride: String? = nil) {
         let tops = tops ?? railSpaceTops()
+        let railTopOffset = rail.convert(NSPoint.zero, to: sidebar).y
         let tiles = zip(railSpaceIDs, tops).map { id, top in
-            SpaceGlowTile(id: id, center: top + NativeRailFace.inset + NativeRailFace.side / 2,
-                          picture: model.spaces.first { $0.id == id }?.iconPicture)
+            SpaceGlowTile(
+                id: id,
+                center: railTopOffset + top + NativeRailFace.inset + NativeRailFace.side / 2,
+                picture: model.spaces.first { $0.id == id }?.iconPicture
+            )
         }
-        glow.update(railWidth: Self.railWidth, tileSide: NativeRailFace.side, tileRadius: NativeRailFace.corner, tiles: tiles,
-                    selected: selectedOverride ?? model.openingSpaceID ?? model.selectedSpaceID)
+        let inDirect = selectedOverride == nil && model.selectedDirectMessageID != nil
+        let selectedSpace = inDirect ? nil : (selectedOverride ?? model.openingSpaceID ?? model.selectedSpaceID)
+        let spacePending = !inDirect && (selectedOverride != nil || model.openingSpaceID != nil)
+
+        var activeRow: SpaceGlowRow?
+        var activeDirectPicture: CaperPicture?
+        var directItems: [SpaceGlowDirectItem] = []
+
+        if inDirect, let dmID = model.selectedDirectMessageID {
+            let conversation = model.directMessages.first { $0.id == dmID }
+            if let conversation {
+                if conversation.isSelf(accountID: model.account?.id) {
+                    activeDirectPicture = model.account?.avatarPicture
+                    let rect = selfNotes.convert(selfNotes.bounds, to: sidebar)
+                    if rect.width > 0 && rect.height > 0 {
+                        activeRow = SpaceGlowRow(key: "dm:\(dmID)", rect: rect, radius: CaperTheme.Radius.control)
+                    }
+                } else {
+                    activeDirectPicture = conversation.peer?.avatarPicture
+                        ?? conversation.pictured(accountID: model.account?.id).first?.avatarPicture
+                    let rowView: NSView? = (directRows[dmID] as NSView?) ?? requestButtons[dmID]
+                    if let rowView {
+                        let rect = rowView.convert(rowView.bounds, to: sidebar)
+                        if rect.width > 0 && rect.height > 0 {
+                            activeRow = SpaceGlowRow(key: "dm:\(dmID)", rect: rect, radius: CaperTheme.Radius.control)
+                        }
+                    }
+                }
+            }
+            if let account = model.account {
+                let rect = selfNotes.convert(selfNotes.bounds, to: sidebar)
+                if rect.height > 0 {
+                    directItems.append(SpaceGlowDirectItem(center: rect.midY, picture: account.avatarPicture))
+                }
+            }
+            for (id, rowView) in directRows {
+                let rect = rowView.convert(rowView.bounds, to: sidebar)
+                guard rect.height > 0 else { continue }
+                let conv = model.directMessages.first { $0.id == id }
+                let pic = conv?.peer?.avatarPicture ?? conv?.pictured(accountID: model.account?.id).first?.avatarPicture
+                directItems.append(SpaceGlowDirectItem(center: rect.midY, picture: pic))
+            }
+            directItems.sort { $0.center < $1.center }
+        } else if !spacePending, let chID = model.selectedChannelID {
+            let rowView: NSView? = browsing ? browseRows[chID] : (channelCards[chID]?.heading ?? channelCards[chID])
+            if let rowView {
+                let rect = rowView.convert(rowView.bounds, to: sidebar)
+                if rect.width > 0 && rect.height > 0 && rect.maxY > channels.frame.minY - 125 && rect.minY < channels.frame.maxY + 125 {
+                    activeRow = SpaceGlowRow(key: "ch:\(chID)", rect: rect, radius: CaperTheme.Radius.control)
+                }
+            }
+        }
+
+        glow.updateNav(
+            railWidth: Self.railWidth,
+            sidebarWidth: sidebar.bounds.width,
+            stageHeight: max(bounds.height, sidebar.bounds.height),
+            headerHeight: channels.frame.minY,
+            tileSide: NativeRailFace.side,
+            tileRadius: NativeRailFace.corner,
+            tiles: tiles,
+            selectedSpace: selectedSpace,
+            activeRow: activeRow,
+            inDirect: inDirect,
+            spacePending: spacePending,
+            activeDirectPicture: activeDirectPicture,
+            directItems: directItems,
+            railTopOffset: railTopOffset,
+            sidebarTopOffset: 0
+        )
     }
 
     /// A space tile's drag, as web's rail: it lifts and follows the pointer,
@@ -691,7 +771,7 @@ import CaperCore
                     button.alignment = .left; button.contentInset(NativeDirectRow.nameX)
                     button.setAccessibilityIdentifier("message-request-\(request.id)")
                     button.setAccessibilityValue(model.selectedDirectMessageID == request.id ? "Selected" : "")
-                    button.layer?.backgroundColor = model.selectedDirectMessageID == request.id ? NativeStyle.accent.withAlphaComponent(0.16).cgColor : NSColor.clear.cgColor
+                    button.layer?.backgroundColor = (model.selectedDirectMessageID == request.id && !SpaceGlowView.available) ? NativeStyle.accent.withAlphaComponent(0.16).cgColor : NSColor.clear.cgColor
                     nextRequests[request.id] = button
                     directs.append(button)
                 }
@@ -1395,7 +1475,7 @@ private final class NativeDirectRow: NativeView {
     override func rightMouseDown(with event: NSEvent) { if !options.isHidden { openMenu?() } }
     override func hoverChanged() { updateHover() }
     private func updateHover() {
-        layer?.backgroundColor = (selected ? NativeStyle.accent.withAlphaComponent(0.16) : isHovered ? NativeStyle.hoverWash : .clear).cgColor
+        layer?.backgroundColor = ((selected && !SpaceGlowView.available) ? NativeStyle.accent.withAlphaComponent(0.16) : isHovered ? NativeStyle.hoverWash : .clear).cgColor
         options.layer?.opacity = isHovered || optionsFocused ? 1 : 0
     }
 }
@@ -1581,7 +1661,7 @@ final class NavigationRow: NativeView {
 
     init(_ name: String, symbol: String, selected: Bool, unread: Bool, muted: Bool, open action: @escaping () -> Void) {
         open = NativeButton(name + (unread ? "  •" : ""), action: action)
-        super.init(selected ? NativeStyle.accent.withAlphaComponent(0.16) : .clear)
+        super.init(selected && !SpaceGlowView.available ? NativeStyle.accent.withAlphaComponent(0.16) : .clear)
         tracksHover = true
         layer?.cornerRadius = CaperTheme.Radius.control
         open.imagePosition = .imageLeft
@@ -1638,7 +1718,7 @@ final class NavigationRow: NativeView {
             layer?.backgroundColor = NSColor.clear.cgColor
             return
         }
-        layer?.backgroundColor = (selected ? NativeStyle.accent.withAlphaComponent(0.16) : isHovered ? NativeStyle.hoverWash : .clear).cgColor
+        layer?.backgroundColor = ((selected && !SpaceGlowView.available) ? NativeStyle.accent.withAlphaComponent(0.16) : isHovered ? NativeStyle.hoverWash : .clear).cgColor
     }
 }
 

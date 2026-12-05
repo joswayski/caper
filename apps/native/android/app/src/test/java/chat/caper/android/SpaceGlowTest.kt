@@ -190,4 +190,36 @@ class SpaceGlowTest {
         assertTrue("$a $b", a.first < 0.45f && b.first < 0.45f)
         assertTrue("$a $b", kotlin.math.hypot(a.second - b.second, a.third - b.third) > 10f)
     }
+
+    @Test
+    fun unifiedNavGlowConnectsSpaceAndRowAcrossSeam() {
+        val f = SpaceGlow.NavFrame(
+            railWidth = 60f, stageHeight = 600f, headerHeight = 56f, tileHalf = 24f, tileRadius = 14.4f,
+            tiles = floatArrayOf(37f, 95f, 153f), spaceX = 30f, spaceY = 95f, spaceUpper = 95f, spaceLower = 95f,
+            spaceRound = 0f, spaceLean = 0f, spacePresence = 1f, rowX = 180f, rowY = 185f,
+            rowHalfW = 100f, rowHalfH = 22f, rowRadius = 10f, rowUpper = 185f, rowLower = 185f,
+            rowRound = 0f, rowLean = 0f, rowPresence = 1f, sinceSelect = 5f, seed = 0.4f, time = 1f,
+            colors = SpaceGlow.DEFAULT_COLORS, sidebar = sidebar, pillFill = Rgb(21f / 255f, 23f / 255f, 30f / 255f),
+        )
+        assertTrue(SpaceGlow.shadeNav(f, 30f, 95f, 0.5f)[3] > 0.9f)
+        assertTrue(SpaceGlow.shadeNav(f, 59.5f, 140f, 0.5f)[3] > 0.8f)
+        assertTrue(SpaceGlow.shadeNav(f, 180f, 185f, 0.5f)[3] > 0.9f)
+        assertTrue(SpaceGlow.shadeNav(f, 130f, 20f, 0.5f)[3] < 0.01f)
+        assertNotNull(SpaceGlow.navBand(f, 0f, 60f))
+        assertNotNull(SpaceGlow.navBand(f, 60f, 300f))
+    }
+
+    @Test
+    fun seededSpringVariesAndShiftsOneToOne() {
+        val a = Spring.at(0f)
+        val b = Spring.at(0f)
+        repeat(12) {
+            a.step(200f, 1f / 60f, seed = 0.13f)
+            b.step(200f, 1f / 60f, seed = 0.77f)
+        }
+        assertTrue(a.y != b.y)
+        val before = a.y
+        a.shift(-32f)
+        assertEquals(before - 32f, a.y, 1e-4f)
+    }
 }

@@ -126,7 +126,7 @@ object CaperThemeStore {
 
     val obsidian = CaperThemePalette(
         id = "obsidian",
-        name = "Obsidian",
+        name = "Night",
         isLight = false,
         blackout = Blackout,
         surface = Surface,
@@ -147,7 +147,7 @@ object CaperThemeStore {
 
     val paper = CaperThemePalette(
         id = "paper",
-        name = "Paper",
+        name = "Day",
         isLight = true,
         blackout = Color(0xFFECEEF2),
         surface = Color(0xFFFFFFFF),

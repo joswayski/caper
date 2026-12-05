@@ -153,6 +153,29 @@ pub struct Spring {
     start_velocity: f32,
     elapsed: f32,
     duration: f32,
+    /// Per-hop subtle organic variation scales (1.0 / 0.0 when neutral).
+    lead_w_scale: f32,
+    trail_w_scale: f32,
+    damp_scale: f32,
+    lean_bias: f32,
+}
+
+/// Deterministic bounded per-hop organic variation derived from a 0..1 seed.
+fn hop_variation(seed: f32) -> (f32, f32, f32, f32) {
+    let frac_sin = |x: f32| {
+        let v = x.sin() * 43_758.547;
+        v - v.floor()
+    };
+    let a = frac_sin(seed * 127.1 + 1.3);
+    let b = frac_sin(seed * 269.5 + 4.7);
+    let c = frac_sin(seed * 419.2 + 9.1);
+    let d = frac_sin(seed * 613.7 + 2.5);
+    (
+        0.93 + a * 0.14,  // ±7% lead angular frequency
+        0.92 + b * 0.16,  // ±8% trail angular frequency
+        0.94 + c * 0.14,  // 0.94..1.08 damping (never wobblier, subtly varied)
+        (d - 0.5) * 0.14, // subtle ±7% lean bias
+    )
 }
 
 impl Spring {
@@ -172,14 +195,45 @@ impl Spring {
             start_velocity: 0.0,
             elapsed: 0.0,
             duration: 0.0,
+            lead_w_scale: 1.0,
+            trail_w_scale: 1.0,
+            damp_scale: 1.0,
+            lean_bias: 0.0,
         }
     }
 
-    /// Advances `dt` seconds toward `target`. Returns false once settled.
+    /// Shifts the entire spring by `delta` points (for 1:1 scroll tracking without spring lag).
+    pub fn shift(&mut self, delta: f32) {
+        self.y += delta;
+        self.upper += delta;
+        self.lower += delta;
+        self.from += delta;
+        self.to += delta;
+    }
+
+    /// Advances `dt` seconds toward `target` with neutral (deterministic) parameters.
+    /// Returns false once settled.
     pub fn step(&mut self, target: f32, dt: f32) -> bool {
+        self.step_inner(target, dt, None)
+    }
+
+    /// Advances `dt` seconds toward `target`, seeding subtle bounded per-hop variation
+    /// whenever `target` changes so consecutive hops feel organic rather than identical.
+    pub fn step_seeded(&mut self, target: f32, dt: f32, seed: f32) -> bool {
+        self.step_inner(target, dt, Some(seed))
+    }
+
+    fn step_inner(&mut self, target: f32, dt: f32, seed: Option<f32>) -> bool {
         if target != self.to {
+            let (lead_w_scale, trail_w_scale, damp_scale, lean_bias) =
+                seed.map_or((1.0, 1.0, 1.0, 0.0), hop_variation);
             let span = target - self.y;
-            let duration = (0.24 + span.abs() * 0.0008).min(0.42);
+            let dur_scale = if seed.is_some() {
+                0.95 + (trail_w_scale - 0.92) * 0.6
+            } else {
+                1.0
+            };
+            let duration = (0.24 + span.abs() * 0.0008).min(0.42) * dur_scale;
             // Leaves at twice the average speed (an ease-out), or faster if it
             // is already moving that way; three times is the most that never
             // overshoots.
@@ -199,6 +253,10 @@ impl Spring {
                 start_velocity,
                 elapsed: 0.0,
                 duration,
+                lead_w_scale,
+                trail_w_scale,
+                damp_scale,
+                lean_bias,
                 ..*self
             };
         }
@@ -218,10 +276,12 @@ impl Spring {
         // The ends, in steps of at most 1/240 s so every frame rate moves them
         // alike.
         let down = self.to >= self.from;
+        let lead = (LEAD.0 * self.lead_w_scale, LEAD.1 * self.damp_scale);
+        let trail = (TRAIL.0 * self.trail_w_scale, TRAIL.1 * self.damp_scale);
         let (upper, lower) = if down {
-            ((TRAIL, 0.0), (LEAD, AHEAD))
+            ((trail, 0.0), (lead, AHEAD))
         } else {
-            ((LEAD, AHEAD), (TRAIL, 0.0))
+            ((lead, AHEAD), (trail, 0.0))
         };
         let steps = (dt * 240.0).ceil().max(1.0);
         let h = dt / steps;
@@ -235,7 +295,8 @@ impl Spring {
             chase(&mut self.upper, &mut self.upper_velocity, upper);
             chase(&mut self.lower, &mut self.lower_velocity, lower);
             let (w, z) = LEAN;
-            let toward = self.velocity / (self.velocity.abs() + LEAN_SPEED);
+            let speed_factor = self.velocity / (self.velocity.abs() + LEAN_SPEED);
+            let toward = speed_factor + self.lean_bias * speed_factor.abs();
             self.lean_velocity +=
                 (w * w * (toward - self.lean) - 2.0 * z * w * self.lean_velocity) * h;
             self.lean += self.lean_velocity * h;
@@ -260,6 +321,47 @@ impl Spring {
             && self.lean_velocity.abs() < 0.6
         {
             *self = Self::at(target);
+            return false;
+        }
+        true
+    }
+}
+
+/// Critically-damped 1D follower for smooth horizontal/size/presence/colour transitions.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Follow {
+    pub value: f32,
+    velocity: f32,
+    to: f32,
+}
+
+impl Follow {
+    pub fn at(value: f32) -> Self {
+        Self {
+            value,
+            velocity: 0.0,
+            to: value,
+        }
+    }
+
+    pub fn snap(&mut self, value: f32) {
+        self.value = value;
+        self.to = value;
+        self.velocity = 0.0;
+    }
+
+    pub fn step(&mut self, target: f32, dt: f32, omega: f32, zeta: f32) -> bool {
+        self.to = target;
+        let dt = dt.clamp(0.0, MAX_STEP);
+        let steps = (dt * 240.0).ceil().max(1.0);
+        let h = dt / steps;
+        for _ in 0..steps as usize {
+            self.velocity +=
+                (omega * omega * (target - self.value) - 2.0 * zeta * omega * self.velocity) * h;
+            self.value += self.velocity * h;
+        }
+        if (target - self.value).abs() < 0.002 && self.velocity.abs() < 0.02 {
+            self.snap(target);
             return false;
         }
         true
@@ -349,6 +451,23 @@ pub fn band(frame: &Frame) -> (f32, f32) {
     )
 }
 
+fn glow_pool() -> Option<&'static rayon::ThreadPool> {
+    static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+        (threads > 1)
+            .then(|| {
+                rayon::ThreadPoolBuilder::new()
+                    .num_threads(threads)
+                    .thread_name(|i| format!("space-glow-{i}"))
+                    .build()
+                    .ok()
+            })
+            .flatten()
+    })
+    .as_ref()
+}
+
 /// Rasterises rows `top..top + rows` (in device pixels, `scale` per point) of
 /// the rail, `ceil(rail_width * scale)` pixels wide, as premultiplied RGBA8.
 /// Rows are shared across the CPU's cores; it runs every display frame while
@@ -365,25 +484,8 @@ pub fn render(frame: &Frame, scale: f32, top: usize, rows: usize) -> Vec<u8> {
             scene.row(scale, top + first + i, line, scratch);
         }
     };
-    // Its own pool, kept between frames: starting threads every frame costs
-    // more than the rows near the plate, and the photo encoder's work on the
-    // shared pool must not hold a frame up. Small bands let idle threads take
-    // the costly rows around the plate.
-    static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
-    let pool = POOL.get_or_init(|| {
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
-        (threads > 1)
-            .then(|| {
-                rayon::ThreadPoolBuilder::new()
-                    .num_threads(threads)
-                    .thread_name(|i| format!("space-glow-{i}"))
-                    .build()
-                    .ok()
-            })
-            .flatten()
-    });
     const BAND: usize = 8;
-    match pool {
+    match glow_pool() {
         Some(pool) if rows > BAND => pool.install(|| {
             out.par_chunks_mut(BAND * width * 4)
                 .enumerate()
@@ -811,6 +913,774 @@ fn rgb_from_hsv(h: f32, s: f32, v: f32) -> Rgb {
     [k(5.0), k(3.0), k(1.0)]
 }
 
+/// Balanced half-width of the vertical seam conduit between space and channel, in points.
+pub const VEIN_THICK: f32 = 2.2;
+
+/// Outer haze cutoff around any unified navigation glow shape, in points.
+pub const NAV_MARGIN: f32 = 26.0;
+
+/// One frame's inputs for the unified navigation glow (Space tile + Seam conduit +
+/// active Channel or DM pill). Coordinates are in the shared `[rail + sidebar]`
+/// container's points, y down.
+pub struct NavFrame<'a> {
+    pub rail_width: f32,
+    pub total_width: f32,
+    pub stage_height: f32,
+    /// Bottom of the sticky space header on the sidebar side: rows scroll under it.
+    pub header_height: f32,
+    pub tile_half: f32,
+    pub tile_radius: f32,
+    /// Space tile centres (y in stage coordinates) for soft shadows on the rail side.
+    pub tiles: &'a [f32],
+    /// Space lobe (rail side): `space_presence` is 1 in a space and drains to 0 in a DM.
+    pub space_x: f32,
+    pub space_y: f32,
+    pub space_upper: f32,
+    pub space_lower: f32,
+    pub space_round: f32,
+    pub space_lean: f32,
+    pub space_presence: f32,
+    /// Active row pill (Channel or DM): `row_presence` retracts to 0 while switching spaces.
+    pub row_x: f32,
+    pub row_y: f32,
+    pub row_half_w: f32,
+    pub row_half_h: f32,
+    pub row_radius: f32,
+    pub row_upper: f32,
+    pub row_lower: f32,
+    pub row_round: f32,
+    pub row_lean: f32,
+    pub row_presence: f32,
+    pub since_select: f32,
+    pub seed: f32,
+    pub time: f32,
+    pub colors: [Rgb; 2],
+    /// Sidebar background colour (fills the rail lobe so it merges seamlessly with the sidebar).
+    pub sidebar: Rgb,
+    /// Slightly lifted pill interior fill on the sidebar side.
+    pub pill_fill: Rgb,
+}
+
+fn sd_seg(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let (pax, pay) = (px - ax, py - ay);
+    let (bax, bay) = (bx - ax, by - ay);
+    let h = ((pax * bax + pay * bay) / (bax * bax + bay * bay).max(1e-5)).clamp(0.0, 1.0);
+    (pax - bax * h).hypot(pay - bay * h)
+}
+
+/// Smooth quadratic Bezier evaluated as 4 short segments for organic curved conduit bends.
+#[allow(clippy::too_many_arguments)]
+fn sd_quad_curve(px: f32, py: f32, ax: f32, ay: f32, cx: f32, cy: f32, bx: f32, by: f32) -> f32 {
+    let (mut prev_x, mut prev_y) = (ax, ay);
+    let mut d = 1e5f32;
+    for i in 1..=4 {
+        let t = i as f32 * 0.25;
+        let it = 1.0 - t;
+        let cur_x = it * it * ax + 2.0 * it * t * cx + t * t * bx;
+        let cur_y = it * it * ay + 2.0 * it * t * cy + t * t * by;
+        d = d.min(sd_seg(px, py, prev_x, prev_y, cur_x, cur_y));
+        prev_x = cur_x;
+        prev_y = cur_y;
+    }
+    d
+}
+
+#[derive(Clone, Copy)]
+struct DeformedBody {
+    cx: f32,
+    by: f32,
+    half_w: f32,
+    half_h: f32,
+    radius: f32,
+    waist: f32,
+    bulge: f32,
+    lean: f32,
+    extra_h: f32,
+}
+
+impl DeformedBody {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        cx: f32,
+        half_w: f32,
+        half_h: f32,
+        upper: f32,
+        lower: f32,
+        round: f32,
+        lean: f32,
+        radius: f32,
+        waist_amt: f32,
+    ) -> Self {
+        let len = lower - upper;
+        let by = (upper + lower) * 0.5;
+        let body_y = (half_h + len * 0.5).max(half_h * 0.85);
+        let stretched = smoothstep(5.0, 34.0, len);
+        let lean = lean.clamp(-1.0, 1.0);
+        let waist = waist_amt * stretched * (1.0 - round);
+        let bulge = 0.75 * (-len).max(0.0) + (4.8 * stretched * round + 2.6 * lean.abs()).min(4.8);
+        Self {
+            cx,
+            by,
+            half_w,
+            half_h: body_y,
+            radius,
+            waist,
+            bulge,
+            lean,
+            extra_h: (body_y - half_h).max(0.0),
+        }
+    }
+
+    fn row_offset(&self, py: f32) -> f32 {
+        let dy = py - self.by;
+        let across = dy / self.half_h.max(1.0);
+        let peak = 0.45 * self.lean;
+        let room = if across > peak {
+            1.0 - peak
+        } else {
+            1.0 + peak
+        };
+        let u = (across - peak) / room;
+        let waist_at = dy + 0.3 * self.lean * self.extra_h;
+        self.waist * (-(waist_at / 14.0).powi(2)).exp() - self.bulge * (1.0 - u * u).max(0.0)
+            + 4.5 * self.lean.abs() * smoothstep(0.0, 1.0, -across * self.lean.signum())
+    }
+
+    fn sdf(&self, px: f32, py: f32, row_offset: f32) -> f32 {
+        sd_box(
+            px - self.cx,
+            py - self.by,
+            self.half_w,
+            self.half_h,
+            self.radius,
+        ) + row_offset
+    }
+}
+
+struct NavScene<'a> {
+    f: &'a NavFrame<'a>,
+    pixel: f32,
+    is_light: f32,
+    sp_pres: f32,
+    row_pres: f32,
+    sp_in_view: f32,
+    row_in_view: f32,
+    space_body: DeformedBody,
+    row_body: DeformedBody,
+    pair_vis: f32,
+    bridge_vis: f32,
+    seam_x: f32,
+    x_left: f32,
+    x_right: f32,
+    y_s: f32,
+    y_c: f32,
+    y_mid_s: f32,
+    y_mid_c: f32,
+    y_vein_a: f32,
+    y_vein_b: f32,
+    draw_vein: bool,
+    y_s_clamp: f32,
+    y_c_clamp: f32,
+    conduit_thick: f32,
+    k_join: f32,
+    center_x: f32,
+    center_y: f32,
+    breathe: f32,
+    glint_at: f32,
+    glint_fade: f32,
+    grain: f32,
+    shadows: Vec<(f32, f32)>,
+}
+
+#[derive(Default)]
+struct NavLine {
+    py: f32,
+    sp_off: f32,
+    row_off: f32,
+    fade_y: f32,
+    sidebar_mask_y: f32,
+    shadows: Vec<(f32, f32)>,
+    noise: [(i32, Vec<f32>); 3],
+}
+
+impl NavLine {
+    fn fbm(&self, mut x: f32) -> f32 {
+        let (mut v, mut a) = (0.0, 0.5);
+        for (first, column) in &self.noise {
+            let ix = x.floor();
+            let fx = x - ix;
+            let ux = fx * fx * (3.0 - 2.0 * fx);
+            let i = (ix as i32 - first).clamp(0, column.len() as i32 - 2) as usize;
+            v += a * mix(column[i], column[i + 1], ux);
+            x = x * 2.03 + 1.7;
+            a *= 0.5;
+        }
+        v
+    }
+}
+
+impl<'a> NavScene<'a> {
+    fn new(f: &'a NavFrame<'a>, pixel: f32) -> Self {
+        let lum = 0.299 * f.sidebar[0] + 0.587 * f.sidebar[1] + 0.114 * f.sidebar[2];
+        let is_light = if lum > 0.55 { 1.0 } else { 0.0 };
+        let sp_pres = f.space_presence.clamp(0.0, 1.0);
+        let row_pres = f.row_presence.clamp(0.0, 1.0);
+
+        // Wide (~155pt) continuous off-screen visibility ramps so scrolling fades smoothly.
+        let sp_in_view = smoothstep(-135.0, 26.0, f.space_y)
+            * (1.0 - smoothstep(f.stage_height - 26.0, f.stage_height + 135.0, f.space_y));
+        let row_in_view = smoothstep(f.header_height - 125.0, f.header_height + 22.0, f.row_y)
+            * (1.0 - smoothstep(f.stage_height - 22.0, f.stage_height + 125.0, f.row_y));
+
+        let sp_hw = mix(6.0, f.tile_half + 2.5, sp_pres);
+        let sp_hh = mix(6.0, f.tile_half + 2.5, sp_pres);
+        let sp_rad = mix(5.0, f.tile_radius + 2.0, sp_pres);
+        let space_body = DeformedBody::new(
+            f.space_x,
+            sp_hw,
+            sp_hh,
+            f.space_upper,
+            f.space_lower,
+            f.space_round,
+            f.space_lean,
+            sp_rad,
+            9.0 * sp_pres,
+        );
+
+        let r_hw = mix(8.0, f.row_half_w, row_pres);
+        let r_hh = mix(8.0, f.row_half_h, row_pres);
+        let r_rad = mix(5.0, f.row_radius, row_pres);
+        let row_body = DeformedBody::new(
+            f.row_x,
+            r_hw,
+            r_hh,
+            f.row_upper,
+            f.row_lower,
+            f.row_round,
+            f.row_lean,
+            r_rad,
+            6.5 * row_pres,
+        );
+
+        let pair_vis = sp_pres * row_pres;
+        let y_s = f.space_y;
+        let y_c = f.row_y;
+        let x_left = f.space_x + sp_hw - 4.0;
+        let x_right = f.row_x - r_hw + 5.0;
+        let seam_x = (f.rail_width - 0.5).clamp(x_left.min(x_right), x_left.max(x_right));
+        let v_dist = (y_s - y_c).abs();
+        let dir = if y_c >= y_s { 1.0 } else { -1.0 };
+
+        // Gradual gooeyness ramp over the first 1-3 channels (10..105pt), then smoothly
+        // tightens the corner bends further down (95..230pt) into a crisper, straighter pipe.
+        let goo = 1.0 - smoothstep(10.0, 105.0, v_dist);
+        let goo_soft = goo * goo * (3.0 - 2.0 * goo);
+        let far_tight = smoothstep(95.0, 230.0, v_dist);
+        let bridge_vis = smoothstep(0.15, 0.62, pair_vis);
+        let both_vis = sp_in_view * row_in_view;
+
+        let turn = (v_dist * 0.45).min(mix(14.0, 5.5, far_tight));
+        let y_mid_s = y_s + dir * turn;
+        let y_mid_c = y_c - dir * turn;
+        let y_s_clamp = y_s.clamp(-24.0, f.stage_height + 24.0);
+        let y_c_clamp = y_c.clamp(f.header_height - 16.0, f.stage_height + 24.0);
+        let y_vein_a = if sp_in_view > 0.01 {
+            y_mid_s
+        } else {
+            y_s_clamp
+        };
+        let y_vein_b = if row_in_view > 0.01 {
+            y_mid_c
+        } else {
+            y_c_clamp
+        };
+        let draw_vein = v_dist > turn * 1.98 || sp_in_view <= 0.01 || row_in_view <= 0.01;
+
+        let conduit_thick = mix(VEIN_THICK, 10.0, goo_soft) * bridge_vis * mix(0.62, 1.0, both_vis);
+        let k_join = mix(mix(7.5, 4.2, far_tight), 13.5, goo) * pair_vis + 0.01;
+
+        let blend_center = pair_vis * 0.5;
+        let center_x = mix(f.row_x, (f.space_x + f.row_x) * 0.5, blend_center);
+        let center_y = mix(f.row_y, (f.space_y + f.row_y) * 0.5, blend_center);
+
+        let mut shadows = Vec::new();
+        if sp_pres > 0.05 {
+            for &t in f.tiles.iter().filter(|&&t| (t - f.space_y).abs() < 120.0) {
+                let away = ((t - space_body.by).abs() - space_body.extra_h).max(0.0) / 22.0;
+                let other = 1.0 - (-away * away).exp();
+                if other > 1e-4 {
+                    shadows.push((t, other * sp_pres));
+                }
+            }
+        }
+
+        Self {
+            f,
+            pixel,
+            is_light,
+            sp_pres,
+            row_pres,
+            sp_in_view,
+            row_in_view,
+            space_body,
+            row_body,
+            pair_vis,
+            bridge_vis,
+            seam_x,
+            x_left,
+            x_right,
+            y_s,
+            y_c,
+            y_mid_s,
+            y_mid_c,
+            y_vein_a,
+            y_vein_b,
+            draw_vein,
+            y_s_clamp,
+            y_c_clamp,
+            conduit_thick,
+            k_join,
+            center_x,
+            center_y,
+            breathe: 0.86 + 0.14 * (f.time * 1.3).sin(),
+            glint_at: glint_at(f.seed, f.since_select),
+            glint_fade: smoothstep(0.0, 0.13, f.since_select)
+                * (1.0 - smoothstep(0.3, GLINT_DONE, f.since_select)),
+            grain: f.seed * 37.0 + f.since_select * 0.8,
+            shadows,
+        }
+    }
+
+    fn has_bridge(&self) -> bool {
+        self.bridge_vis > 0.005 && (self.sp_in_view > 0.005 || self.row_in_view > 0.005)
+    }
+
+    /// Tight active `[x0, x1]` span on scanline `py` intersected with `[clip_x0, clip_x1]`.
+    fn row_x_span(&self, py: f32, clip_x0: f32, clip_x1: f32) -> Option<(f32, f32)> {
+        let mut lo = f32::INFINITY;
+        let mut hi = f32::NEG_INFINITY;
+        let mut include = |a: f32, b: f32| {
+            lo = lo.min(a);
+            hi = hi.max(b);
+        };
+        if self.sp_pres > 0.005 {
+            let reach_y = self.space_body.half_h + self.space_body.bulge + NAV_MARGIN;
+            if (py - self.space_body.by).abs() <= reach_y {
+                let reach_x = self.space_body.half_w + self.space_body.bulge + NAV_MARGIN;
+                include(self.space_body.cx - reach_x, self.space_body.cx + reach_x);
+            }
+        }
+        if self.row_pres > 0.005 && py >= self.f.header_height - 4.0 {
+            let reach_y = self.row_body.half_h + self.row_body.bulge + NAV_MARGIN;
+            if (py - self.row_body.by).abs() <= reach_y {
+                let reach_x = self.row_body.half_w + self.row_body.bulge + NAV_MARGIN;
+                include(self.row_body.cx - reach_x, self.row_body.cx + reach_x);
+            }
+        }
+        if self.has_bridge() {
+            let pad = self.conduit_thick + NAV_MARGIN;
+            let v_top = self.y_s_clamp.min(self.y_c_clamp) - pad;
+            let v_bot = self.y_s_clamp.max(self.y_c_clamp) + pad;
+            if py >= v_top && py <= v_bot {
+                let bx0 = self.x_left.min(self.seam_x) - pad;
+                let bx1 = self.x_right.max(self.seam_x) + pad;
+                let near_s = py >= self.y_s.min(self.y_mid_s) - pad
+                    && py <= self.y_s.max(self.y_mid_s) + pad;
+                let near_c = py >= self.y_c.min(self.y_mid_c) - pad
+                    && py <= self.y_c.max(self.y_mid_c) + pad;
+                if near_s || near_c {
+                    include(bx0, bx1);
+                } else {
+                    include(self.seam_x - pad, self.seam_x + pad);
+                }
+            }
+        }
+        let lo = lo.max(clip_x0);
+        let hi = hi.min(clip_x1);
+        (lo < hi).then_some((lo, hi))
+    }
+
+    fn fill_line(&self, py: f32, x_min: f32, x_max: f32, line: &mut NavLine) {
+        line.py = py;
+        line.sp_off = if self.sp_pres > 0.005 {
+            self.space_body.row_offset(py)
+        } else {
+            0.0
+        };
+        line.row_off = if self.row_pres > 0.005 {
+            self.row_body.row_offset(py)
+        } else {
+            0.0
+        };
+        line.sidebar_mask_y =
+            smoothstep(self.f.header_height - 1.0, self.f.header_height + 4.0, py);
+
+        // Gradual spatial taper along the vein when either end is scrolled off-screen.
+        let off_top = (-self.y_s).max(0.0);
+        let off_bot = (self.y_s - self.f.stage_height).max(0.0);
+        let row_off_top = (self.f.header_height - self.y_c).max(0.0);
+        let row_off_bot = (self.y_c - self.f.stage_height).max(0.0);
+        let fade_top = if off_top > 0.0 {
+            mix(
+                1.0,
+                smoothstep(0.0, 135.0, py) * (-off_top / 110.0).exp(),
+                smoothstep(0.0, 35.0, off_top),
+            )
+        } else {
+            1.0
+        };
+        let fade_bot = if off_bot > 0.0 {
+            mix(
+                1.0,
+                (1.0 - smoothstep(self.f.stage_height - 135.0, self.f.stage_height, py))
+                    * (-off_bot / 110.0).exp(),
+                smoothstep(0.0, 35.0, off_bot),
+            )
+        } else {
+            1.0
+        };
+        let r_fade_top = if row_off_top > 0.0 {
+            mix(
+                1.0,
+                smoothstep(self.f.header_height, self.f.header_height + 125.0, py)
+                    * (-row_off_top / 100.0).exp(),
+                smoothstep(0.0, 35.0, row_off_top),
+            )
+        } else {
+            1.0
+        };
+        let r_fade_bot = if row_off_bot > 0.0 {
+            mix(
+                1.0,
+                (1.0 - smoothstep(self.f.stage_height - 125.0, self.f.stage_height, py))
+                    * (-row_off_bot / 100.0).exp(),
+                smoothstep(0.0, 35.0, row_off_bot),
+            )
+        } else {
+            1.0
+        };
+        line.fade_y = fade_top * fade_bot * r_fade_top * r_fade_bot;
+
+        line.shadows.clear();
+        for &(t, other) in &self.shadows {
+            if (py - t - 3.0).abs() - self.f.tile_half < 32.0 {
+                line.shadows.push((t, other));
+            }
+        }
+
+        // Precompute 3-octave value noise ONLY across [x_min, x_max] on this scanline.
+        let t = self.f.time;
+        let mut x0 = x_min * 0.042 + t * 0.14;
+        let mut x1 = x_max * 0.042 + t * 0.14;
+        let mut y = py * 0.042 - t * 0.1;
+        for (first_slot, column) in &mut line.noise {
+            let iy = y.floor();
+            let fy = y - iy;
+            let uy = fy * fy * (3.0 - 2.0 * fy);
+            let (first, last) = (x0.floor() as i32, x1.floor() as i32 + 1);
+            *first_slot = first;
+            column.clear();
+            for ix in first..=last {
+                column.push(mix(hash(ix as f32, iy), hash(ix as f32, iy + 1.0), uy));
+            }
+            x0 = x0 * 2.03 + 1.7;
+            x1 = x1 * 2.03 + 1.7;
+            y = y * 2.03 + 9.2;
+        }
+    }
+
+    fn shade_px(&self, l: &NavLine, px: f32) -> [f32; 4] {
+        let f = self.f;
+        let py = l.py;
+        let in_sidebar = smoothstep(f.rail_width + 2.5, f.rail_width + 7.0, px);
+        let sidebar_mask = mix(1.0, l.sidebar_mask_y, in_sidebar);
+        if sidebar_mask < 0.002 {
+            return [0.0; 4];
+        }
+
+        let d_row = if self.row_pres > 0.005 {
+            self.row_body.sdf(px, py, l.row_off)
+        } else {
+            1e5
+        };
+
+        let mut d = d_row;
+        let mut bridge_mask = 1.0f32;
+        if self.sp_pres > 0.005 {
+            let d_space = self.space_body.sdf(px, py, l.sp_off);
+            d = d_space;
+            if self.pair_vis > 0.005 {
+                if self.has_bridge() {
+                    let mut d_path = 1e5f32;
+                    if self.sp_in_view > 0.01 {
+                        d_path = d_path.min(sd_quad_curve(
+                            px,
+                            py,
+                            self.x_left,
+                            self.y_s,
+                            self.seam_x,
+                            self.y_s,
+                            self.seam_x,
+                            self.y_mid_s,
+                        ));
+                    }
+                    if self.row_in_view > 0.01 {
+                        d_path = d_path.min(sd_quad_curve(
+                            px,
+                            py,
+                            self.seam_x,
+                            self.y_mid_c,
+                            self.seam_x,
+                            self.y_c,
+                            self.x_right,
+                            self.y_c,
+                        ));
+                    }
+                    if self.draw_vein {
+                        d_path = d_path.min(sd_seg(
+                            px,
+                            py,
+                            self.seam_x,
+                            self.y_vein_a,
+                            self.seam_x,
+                            self.y_vein_b,
+                        ));
+                    }
+                    let d_bridge = d_path - self.conduit_thick;
+                    let d_with_space = smin(d_space, d_bridge, self.k_join);
+                    d = smin(d_row, d_with_space, self.k_join);
+
+                    if l.fade_y < 0.999 {
+                        let on_vein = 1.0 - smoothstep(3.0, 20.0, (px - self.seam_x).abs());
+                        if on_vein > 0.0 {
+                            let near_row = 1.0 - smoothstep(4.0, 18.0, d_row);
+                            let near_space = 1.0 - smoothstep(4.0, 18.0, d_space);
+                            let vein_only = on_vein
+                                * (1.0
+                                    - (near_row * self.row_in_view)
+                                        .max(near_space * self.sp_in_view));
+                            bridge_mask = mix(1.0, l.fade_y, vein_only);
+                        }
+                    }
+                } else {
+                    d = smin(d_row, d_space, 6.0 * self.pair_vis + 0.01);
+                }
+            } else if self.row_pres > 0.005 {
+                d = d_row.min(d_space);
+            }
+        }
+
+        if d > NAV_MARGIN {
+            return [0.0; 4];
+        }
+
+        let fill = 1.0 - smoothstep(-0.5, 0.5, d);
+        let t = f.time;
+        let n = l.fbm(px * 0.042 + t * 0.14);
+        let (qx, qy) = (px - self.center_x, py - self.center_y);
+        let angle = (qy * 0.9).atan2(qx * 0.55);
+        let m = (0.5 + 0.5 * (angle + t * 0.52).sin() + (n - 0.5) * 1.15).clamp(0.0, 1.0);
+        let [a, b] = f.colors;
+        let c = [mix(a[0], b[0], m), mix(a[1], b[1], m), mix(a[2], b[2], m)];
+
+        // Boost light-theme ("Day") rim contrast: deeper saturated chroma pops sharply on white.
+        let rim_color = if self.is_light > 0.5 {
+            let lum = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+            [
+                ((c[0] - lum) * 1.25 + lum * 0.58).clamp(0.0, 1.0),
+                ((c[1] - lum) * 1.25 + lum * 0.58).clamp(0.0, 1.0),
+                ((c[2] - lum) * 1.25 + lum * 0.58).clamp(0.0, 1.0),
+            ]
+        } else {
+            c
+        };
+
+        let mut shadow = 1.0f32;
+        if px < f.rail_width + 12.0 && !l.shadows.is_empty() {
+            let rcx = f.rail_width * 0.5;
+            for &(ty, other) in &l.shadows {
+                let s = sd_box(
+                    px - rcx - 1.0,
+                    py - ty - 3.0,
+                    f.tile_half,
+                    f.tile_half,
+                    f.tile_radius,
+                );
+                shadow = shadow.min(1.0 - 0.55 * other * (-s.max(0.0) / 5.0).exp());
+            }
+        }
+
+        let in_rail = 1.0 - smoothstep(f.rail_width - 6.0, f.rail_width + 8.0, px);
+        let base_t = smoothstep(f.rail_width - 4.0, f.rail_width + 10.0, px);
+        let base_fill = [
+            mix(f.sidebar[0], f.pill_fill[0], base_t),
+            mix(f.sidebar[1], f.pill_fill[1], base_t),
+            mix(f.sidebar[2], f.pill_fill[2], base_t),
+        ];
+
+        let left_glow = (-(px - (f.row_x - f.row_half_w)).max(0.0) / 100.0).exp();
+        let wash = fill
+            * mix(0.10 + 0.09 * n + 0.10 * left_glow, 0.16 + 0.22 * n, in_rail)
+            * self.breathe
+            * mix(1.0, 0.85, self.is_light)
+            * shadow;
+
+        // Interior fast path: deep inside the wide pill, rim & haze are negligible.
+        let (rim, haze) = if d < -8.5 {
+            (0.0, 0.0)
+        } else {
+            let rim = (-soft(d, self.pixel) / mix(1.2, 1.35, self.is_light)).exp()
+                * mix(0.94, 1.0, self.is_light)
+                * self.breathe
+                * mix(1.0, shadow, 0.5);
+            let haze = if d >= 0.0 {
+                (-d / 9.0).exp() * mix(0.34, 0.28, self.is_light) * self.breathe * shadow
+            } else {
+                0.0
+            };
+            (rim, haze)
+        };
+
+        let glint = if self.glint_fade > 0.0 && (rim > 0.01 || haze > 0.01) {
+            let tau = std::f32::consts::TAU;
+            let off = (angle - self.glint_at + std::f32::consts::PI).rem_euclid(tau)
+                - std::f32::consts::PI;
+            let g = py * 0.08 + px * 0.04 + self.grain;
+            let (i, gt) = (g.floor(), g - g.floor());
+            let gn = mix(hash(i, 7.0), hash(i + 1.0, 7.0), gt * gt * (3.0 - 2.0 * gt));
+            (-off * off * 1.6).exp() * (0.35 + 0.65 * smoothstep(0.2, 0.75, gn)) * self.glint_fade
+        } else {
+            0.0
+        };
+
+        let light = wash + rim + haze + glint * (rim * 0.55 + haze * 0.4);
+        let white = glint * rim * mix(0.36, 0.16, self.is_light);
+        let alpha = (fill * mix(0.95, 1.0, in_rail) + light + white).clamp(0.0, 1.0);
+        let cover = 1.0 - light.min(1.0);
+        let mask = sidebar_mask * bridge_mask;
+        [
+            (base_fill[0] * fill * cover + rim_color[0] * light + white).min(alpha) * mask,
+            (base_fill[1] * fill * cover + rim_color[1] * light + white).min(alpha) * mask,
+            (base_fill[2] * fill * cover + rim_color[2] * light + white).min(alpha) * mask,
+            alpha * mask,
+        ]
+    }
+}
+
+/// The tight vertical band `(top, bottom)` in points that `render_nav_slice` needs to
+/// cover for horizontal slice `x_start..x_end`, or `None` when nothing falls inside it.
+pub fn nav_band(frame: &NavFrame, x_start: f32, x_end: f32) -> Option<(f32, f32)> {
+    let scene = NavScene::new(frame, 1.0);
+    let mut top = f32::INFINITY;
+    let mut bottom = f32::NEG_INFINITY;
+    let mut include = |y0: f32, y1: f32, x0: f32, x1: f32| {
+        if x1 > x_start && x0 < x_end {
+            top = top.min(y0);
+            bottom = bottom.max(y1);
+        }
+    };
+    if scene.sp_pres > 0.005 {
+        let ry = scene.space_body.half_h + scene.space_body.bulge + NAV_MARGIN;
+        let rx = scene.space_body.half_w + scene.space_body.bulge + NAV_MARGIN;
+        include(
+            scene.space_body.by - ry,
+            scene.space_body.by + ry,
+            scene.space_body.cx - rx,
+            scene.space_body.cx + rx,
+        );
+    }
+    if scene.row_pres > 0.005 {
+        let ry = scene.row_body.half_h + scene.row_body.bulge + NAV_MARGIN;
+        let rx = scene.row_body.half_w + scene.row_body.bulge + NAV_MARGIN;
+        include(
+            (scene.row_body.by - ry).max(frame.header_height - 4.0),
+            scene.row_body.by + ry,
+            scene.row_body.cx - rx,
+            scene.row_body.cx + rx,
+        );
+    }
+    if scene.has_bridge() {
+        let pad = scene.conduit_thick + NAV_MARGIN;
+        include(
+            scene.y_s_clamp.min(scene.y_c_clamp) - pad,
+            scene.y_s_clamp.max(scene.y_c_clamp) + pad,
+            scene.x_left.min(scene.seam_x) - pad,
+            scene.x_right.max(scene.seam_x) + pad,
+        );
+    }
+    let top = top.max(0.0);
+    let bottom = bottom.min(frame.stage_height);
+    (bottom > top).then_some((top, bottom))
+}
+
+/// One point's premultiplied colour in the unified navigation glow.
+pub fn shade_nav(frame: &NavFrame, px: f32, py: f32, pixel: f32) -> [f32; 4] {
+    let scene = NavScene::new(frame, pixel);
+    let mut line = NavLine::default();
+    scene.fill_line(py, px - 1.0, px + 1.0, &mut line);
+    scene.shade_px(&line, px)
+}
+
+/// Rasterises a horizontal + vertical slice (`x_start..x_start + width`,
+/// `y_start..y_start + rows`, in device pixels at `scale` per point) of the
+/// unified navigation glow as premultiplied RGBA8. Per-scanline X-span culling
+/// skips empty background pixels so CPU rendering stays well within 120 Hz.
+pub fn render_nav_slice(
+    frame: &NavFrame,
+    scale: f32,
+    x_start: usize,
+    width: usize,
+    y_start: usize,
+    rows: usize,
+) -> Vec<u8> {
+    let mut out = vec![0u8; width * rows * 4];
+    if width == 0 || rows == 0 {
+        return out;
+    }
+    let scene = NavScene::new(frame, 1.0 / scale);
+    let clip_x0 = x_start as f32 / scale;
+    let clip_x1 = (x_start + width) as f32 / scale;
+    let paint = |scratch: &mut NavLine, first: usize, band: &mut [u8]| {
+        for (i, line) in band.chunks_exact_mut(width * 4).enumerate() {
+            let py = (y_start + first + i) as f32 / scale + 0.5 / scale;
+            let Some((x0, x1)) = scene.row_x_span(py, clip_x0, clip_x1) else {
+                continue;
+            };
+            let c0 = ((x0 * scale).floor() as isize - x_start as isize).clamp(0, width as isize)
+                as usize;
+            let c1 =
+                ((x1 * scale).ceil() as isize - x_start as isize).clamp(0, width as isize) as usize;
+            if c0 >= c1 {
+                continue;
+            }
+            scene.fill_line(py, x0, x1, scratch);
+            let cols = &mut line.as_chunks_mut::<4>().0[c0..c1];
+            for (offset, px) in cols.iter_mut().enumerate() {
+                let gx = (x_start + c0 + offset) as f32 / scale + 0.5 / scale;
+                let c = scene.shade_px(scratch, gx);
+                for (o, v) in px.iter_mut().zip(c) {
+                    *o = (v * 255.0 + 0.5) as u8;
+                }
+            }
+        }
+    };
+    const BAND: usize = 8;
+    match glow_pool() {
+        Some(pool) if rows > BAND => pool.install(|| {
+            out.par_chunks_mut(BAND * width * 4)
+                .enumerate()
+                .for_each_init(NavLine::default, |scratch, (i, band)| {
+                    paint(scratch, i * BAND, band);
+                });
+        }),
+        _ => {
+            let mut scratch = NavLine::default();
+            paint(&mut scratch, 0, &mut out);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1089,5 +1959,137 @@ mod tests {
         let tiles = [34.0];
         let pixels = render(&frame(&tiles, 34.0, 0.0), 2.0, 10, 20);
         assert_eq!(pixels.len(), 120 * 20 * 4);
+    }
+
+    fn nav_frame(
+        space_y: f32,
+        row_y: f32,
+        space_presence: f32,
+        row_presence: f32,
+    ) -> NavFrame<'static> {
+        NavFrame {
+            rail_width: 60.0,
+            total_width: 280.0,
+            stage_height: 600.0,
+            header_height: 54.0,
+            tile_half: 20.0,
+            tile_radius: 13.0,
+            tiles: &[],
+            space_x: 30.0,
+            space_y,
+            space_upper: space_y,
+            space_lower: space_y,
+            space_round: 0.0,
+            space_lean: 0.0,
+            space_presence,
+            row_x: 170.0,
+            row_y,
+            row_half_w: 98.0,
+            row_half_h: 16.0,
+            row_radius: 9.5,
+            row_upper: row_y,
+            row_lower: row_y,
+            row_round: 0.0,
+            row_lean: 0.0,
+            row_presence,
+            since_select: 5.0,
+            seed: 0.3,
+            time: 1.0,
+            colors: [[0.95, 0.25, 0.37], [0.23, 0.51, 0.96]],
+            sidebar: SIDEBAR,
+            pill_fill: [21.0 / 255.0, 23.0 / 255.0, 30.0 / 255.0],
+        }
+    }
+
+    #[test]
+    fn nav_seam_conduit_connects_space_to_channel_and_drains_in_dm() {
+        // Space at top (y=27) connected to distant channel (y=260):
+        // the midpoint of the seam (x=59.5, y=140) is lit by the conduit.
+        let fused = nav_frame(27.0, 260.0, 1.0, 1.0);
+        let seam_mid = shade_nav(&fused, 59.5, 140.0, 0.5);
+        assert!(
+            seam_mid[3] > 0.7,
+            "expected seam conduit to connect: {seam_mid:?}"
+        );
+        // Far away in the rail away from the seam & space tile: clear.
+        assert!(shade_nav(&fused, 20.0, 260.0, 0.5)[3] < 0.01);
+        // Active channel row is filled and rimmed.
+        assert!(shade_nav(&fused, 170.0, 260.0, 0.5)[3] > 0.85);
+        // DM mode (space_presence = 0): rail band is None (zero CPU work on rail).
+        let dm = nav_frame(260.0, 260.0, 0.0, 1.0);
+        assert!(nav_band(&dm, 0.0, 42.0).is_none());
+        assert!(shade_nav(&dm, 25.0, 260.0, 0.5)[3] < 0.01);
+        assert!(shade_nav(&dm, 170.0, 260.0, 0.5)[3] > 0.85);
+    }
+
+    #[test]
+    fn nav_offscreen_fade_is_gradual_and_monotonic() {
+        // Scrolling the active space progressively above the viewport gradually lowers
+        // the conduit alpha near the top edge rather than jumping abruptly.
+        let sample =
+            |space_y: f32| shade_nav(&nav_frame(space_y, 260.0, 1.0, 1.0), 59.5, 50.0, 0.5)[3];
+        let a_in = sample(20.0);
+        let a_edge = sample(-20.0);
+        let a_mid = sample(-60.0);
+        let a_far = sample(-110.0);
+        assert!(
+            a_in > a_edge && a_edge > a_mid && a_mid > a_far,
+            "{a_in} {a_edge} {a_mid} {a_far}"
+        );
+        assert!(
+            a_mid > 0.05,
+            "fade should stay visible mid-scroll, got {a_mid}"
+        );
+    }
+
+    #[test]
+    fn nav_slice_render_matches_shade_nav() {
+        let f = nav_frame(27.0, 140.0, 1.0, 1.0);
+        let scale = 2.0;
+        let x_start = 100usize; // 50.0pt
+        let width = 40usize; // 50.0..70.0pt (spans seam!)
+        let y_start = 240usize; // 120.0pt
+        let rows = 60usize; // 120.0..150.0pt
+        let px = render_nav_slice(&f, scale, x_start, width, y_start, rows);
+        assert_eq!(px.len(), width * rows * 4);
+        for (col, row) in [(19, 20), (30, 40), (5, 10)] {
+            let idx = (row * width + col) * 4;
+            let gx = (x_start + col) as f32 / scale + 0.5 / scale;
+            let gy = (y_start + row) as f32 / scale + 0.5 / scale;
+            let want = shade_nav(&f, gx, gy, 1.0 / scale);
+            for c in 0..4 {
+                let got = px[idx + c] as f32 / 255.0;
+                assert!(
+                    (got - want[c]).abs() < 2.0 / 255.0,
+                    "mismatch at ({gx}, {gy}) ch {c}: got {got} want {}",
+                    want[c]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn seeded_spring_varies_subtly_between_hops_and_settles_cleanly() {
+        let run = |seed: f32| {
+            let mut s = Spring::at(0.0);
+            let mut mid_len = 0.0f32;
+            let mut steps = 0;
+            while s.step_seeded(150.0, 1.0 / 60.0, seed) {
+                steps += 1;
+                if steps == 10 {
+                    mid_len = s.lower - s.upper;
+                }
+                assert!(steps < 120, "seeded spring failed to settle");
+            }
+            assert_eq!(s, Spring::at(150.0));
+            mid_len
+        };
+        let a = run(0.11);
+        let b = run(0.73);
+        assert!((a - b).abs() > 0.1, "expected subtle variation: {a} vs {b}");
+        assert!(
+            (a - b).abs() < 12.0,
+            "variation should stay subtle: {a} vs {b}"
+        );
     }
 }

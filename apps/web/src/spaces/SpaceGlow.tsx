@@ -3,14 +3,12 @@ import { pictureSource } from "../account/pictures";
 import type { Space } from "./client";
 
 /*
- * The selected space's liquid glow in the space rail: a plate in the sidebar's
- * colour that melts out of the sidebar around the selected tile, rimmed in the
- * space icon's own colours. Switching spaces moves it like a soft cell: its leading
- * end reaches ahead, its trailing end lags and then snaps after it, pinching a
- * waist as it stretches and bulging as it squashes, and it wobbles still, picking
- * up the colours of the tiles it passes; on arrival a faint glint, different every time, flickers
- * along the rim. A port of the native clients' reference,
- * apps/native/client/src/space_glow.rs; keep them in step.
+ * Unified liquid navigation glow across the space rail, channels, and direct messages:
+ * a single continuous SDF contour connecting the active space tile to its active channel
+ * via a balanced seam conduit (wide organic bridge when aligned, tapering over 1–3 channels,
+ * tightening into a crisp gutter conduit further apart), and smoothly pouring off the rail
+ * into an avatar-coloured liquid pill when viewing a DM. A port of the native clients'
+ * reference, apps/native/client/src/space_glow.rs; keep them in step.
  */
 
 type Rgb = [number, number, number];
@@ -19,67 +17,58 @@ type Glow = [Rgb, Rgb];
 const hex = (value: string): Rgb => [1, 3, 5].map((i) => parseInt(value.slice(i, i + 2), 16) / 255) as Rgb;
 /** Monogram tiles and icons without a clear colour glow in Caper green. */
 const DEFAULT_COLORS: Glow = [hex("#77a659"), hex("#4cc970")];
-/** How far above and below the plate the glow reaches, in CSS pixels. */
-const REACH = 150;
-/** How far the rail edge's line spills into the sidebar, in CSS pixels. */
-const SPILL = 16;
+/** Balanced half-width of the vertical seam conduit between space and channel, in CSS pixels. */
+const VEIN_THICK = 2.2;
+/** Outer haze cutoff around any unified navigation glow shape, in CSS pixels. */
+const NAV_MARGIN = 26;
 /** How far the cell's ends may part beyond its resting length, and how far they may squash together. */
 const STRETCH = 40;
 const SQUASH = 9;
-/** How deep and tall the waist a stretched cell pinches is; how far it bulges per point it squashes. */
-const WAIST = 12;
-const WAIST_SPREAD = 16;
-const BULGE = 1;
-/**
- * How far a stretched cell swells out at its middle on a long jump, and the glide spans over which
- * it turns from dividing (a waist, between neighbours) to round (a swelling, further). A waist held
- * all the way down a long jump reads as two lobes, an "M", travelling.
- */
-const SWELL = 7;
+/** How far a stretched cell swells out at its middle on a long jump, and the glide spans over which it turns round. */
 const ROUND = [60, 110] as const;
-/**
- * Momentum: the cell's weight leans toward where it is going. Its lean chases the glide's speed,
- * eased into -1..1 by LEAN_SPEED, on a damped spring [angular frequency, damping ratio], so it
- * builds up as the cell sets off, still leans forward as it brakes into the tile, and wobbles back
- * once before resting. Leaning, the swelling moves LEAN_SHIFT of the way to the leading end, which
- * swells HEAD more, the waist slides back, and the trailing end tapers in by TAPER.
- */
+/** Momentum lean spring constants. */
 const LEAN = [16, 0.5] as const;
 const LEAN_SPEED = 300;
-const LEAN_SHIFT = 0.45;
-const HEAD = 4;
-const TAPER = 8;
-/**
- * How the cell's ends chase its centre: [angular frequency in radians per second, damping ratio,
- * seconds ahead]. The leading end is quick, chases where the centre will be a moment on, and
- * overshoots a little; the trailing end lags, then snaps in after it. The leading end never reaches
- * more than REACH_AHEAD ahead: on a long jump it would otherwise race ahead early, then stall while
- * the cell folds in behind it.
- */
+/** How the cell's ends chase its centre: [angular frequency, damping ratio, seconds ahead]. */
 const LEAD = [34, 0.35, 0.06] as const;
 const REACH_AHEAD = 20;
 const TRAIL = [14, 0.42, 0] as const;
-/** Tiles near the plate that shape it or shade its light. */
+/** Tiles near the space lobe that cast soft shadows on the light. */
 const MAX_TILES = 16;
 const TILE_HALF = 20;
 const TILE_RADIUS = 13;
 
+const fract = (x: number) => x - Math.floor(x);
+const smooth = (e0: number, e1: number, x: number) => {
+  const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0)));
+  return t * t * (3 - 2 * t);
+};
+
+/** Bounded organic per-hop variation derived from a 0..1 seed (neutral when omitted). */
+function hopVariation(seed: number) {
+  const f = (x: number) => fract(Math.sin(x) * 43758.547);
+  const a = f(seed * 127.1 + 1.3);
+  const b = f(seed * 269.5 + 4.7);
+  const c = f(seed * 419.2 + 9.1);
+  const d = f(seed * 613.7 + 2.5);
+  return {
+    leadW: 0.93 + a * 0.14,
+    trailW: 0.92 + b * 0.16,
+    damp: 0.94 + c * 0.14,
+    leanBias: (d - 0.5) * 0.14,
+  };
+}
+
 /**
- * The liquid's motion toward the selected tile. Its centre glides eased out: it leaves at speed and
- * settles without overshoot, longer for longer trips (about 0.28 s to the next tile, at most
- * 0.42 s). A new target mid-flight starts a new glide from where it is, keeping its speed when it
- * already heads that way. Its two ends chase the centre on damped springs (LEAD and TRAIL), held
- * within STRETCH and SQUASH of each other, and it settles once they rest on it. A step covers at
- * most 1/30 s, so a frame the page was too busy to draw slows the glide rather than making it jump.
+ * The liquid's vertical glide toward a target tile or row. Eased out without overshoot,
+ * with lead/trail spring ends, momentum lean, 1:1 scroll shifting, and optional per-hop
+ * seeded organic variation.
  */
 export class Glide {
   velocity = 0;
-  /** The cell's ends: its top edge sits a tab's half-height above `upper`, its bottom as far below `lower`. */
   upper: number;
   lower: number;
-  /** How round the stretched cell is: 0 pinches a waist, as between neighbours; 1 swells out, as on a long jump. */
   round = 0;
-  /** Which way and how far the cell's weight leans: -1 fully up the rail, 1 fully down, 0 even. */
   lean = 0;
   private upperVelocity = 0;
   private lowerVelocity = 0;
@@ -89,24 +78,47 @@ export class Glide {
   private startVelocity = 0;
   private elapsed = 0;
   private duration = 0;
+  private leadWScale = 1;
+  private trailWScale = 1;
+  private dampScale = 1;
+  private leanBias = 0;
 
   constructor(public y: number) {
     this.from = this.to = this.upper = this.lower = y;
   }
 
-  /** Advances `dt` seconds toward `target`. Returns false once settled. */
-  step(target: number, dt: number): boolean {
+  /** Shifts the spring by `delta` CSS pixels so scrolling tracks 1:1 without rubber-band lag. */
+  shift(delta: number) {
+    this.y += delta;
+    this.upper += delta;
+    this.lower += delta;
+    this.from += delta;
+    this.to += delta;
+  }
+
+  /** Advances `dt` seconds toward `target`. Pass `seed` (0..1) for subtle per-hop variation. */
+  step(target: number, dt: number, seed?: number): boolean {
     if (target !== this.to) {
       const span = target - this.y;
-      this.duration = Math.min(0.24 + Math.abs(span) * 0.0008, 0.42);
-      // Leaves at twice the average speed (an ease-out), or faster if it is already moving that
-      // way; three times is the most that never overshoots.
-      const average = Math.abs(span / this.duration);
-      const toward = this.velocity * Math.sign(span);
-      this.startVelocity = Math.sign(span) * Math.min(Math.max(toward, 2 * average), 3 * average);
+      if (seed !== undefined) {
+        const j = hopVariation(seed);
+        this.leadWScale = j.leadW;
+        this.trailWScale = j.trailW;
+        this.dampScale = j.damp;
+        this.leanBias = j.leanBias;
+      } else {
+        this.leadWScale = 1;
+        this.trailWScale = 1;
+        this.dampScale = 1;
+        this.leanBias = 0;
+      }
+      const durScale = seed !== undefined ? 0.95 + (this.trailWScale - 0.92) * 0.6 : 1;
+      this.duration = Math.min(0.24 + Math.abs(span) * 0.0008, 0.42) * durScale;
+      const average = Math.abs(span / Math.max(this.duration, 0.001));
+      const toward = this.velocity * Math.sign(span || 1);
+      this.startVelocity = span === 0 ? 0 : Math.sign(span) * Math.min(Math.max(toward, 2 * average), 3 * average);
       this.from = this.y;
       this.to = target;
-      // Never less round within a chain of glides, so a waist does not pop in on a cell still stretched.
       this.round = Math.max(smooth(ROUND[0], ROUND[1], Math.abs(span)), this.round);
       this.elapsed = 0;
     }
@@ -114,15 +126,15 @@ export class Glide {
     if (this.elapsed < this.duration) {
       this.elapsed = Math.min(this.elapsed + dt, this.duration);
       const t = this.elapsed / this.duration;
-      // A cubic from (from, startVelocity) to (to, at rest).
       const span = this.to - this.from;
       this.y =
         this.from + span * (3 * t * t - 2 * t ** 3) + this.startVelocity * this.duration * (t ** 3 - 2 * t * t + t);
       this.velocity = (span * (6 * t - 6 * t * t)) / this.duration + this.startVelocity * (3 * t * t - 4 * t + 1);
     }
-    // The ends, in steps of at most 1/240 s so every frame rate moves them alike.
     const down = this.to >= this.from;
-    const [upper, lower] = down ? [TRAIL, LEAD] : [LEAD, TRAIL];
+    const lead: readonly [number, number, number] = [LEAD[0] * this.leadWScale, LEAD[1] * this.dampScale, LEAD[2]];
+    const trail: readonly [number, number, number] = [TRAIL[0] * this.trailWScale, TRAIL[1] * this.dampScale, TRAIL[2]];
+    const [upper, lower] = down ? [trail, lead] : [lead, trail];
     const steps = Math.max(1, Math.ceil(dt * 240));
     const h = dt / steps;
     for (let i = 0; i < steps; i++) {
@@ -139,11 +151,10 @@ export class Glide {
         h;
       this.lower += this.lowerVelocity * h;
       const [nw, nz] = LEAN;
-      const toward = this.velocity / (Math.abs(this.velocity) + LEAN_SPEED);
+      const speedFactor = this.velocity / (Math.abs(this.velocity) + LEAN_SPEED);
+      const toward = speedFactor + this.leanBias * Math.abs(speedFactor);
       this.leanVelocity += (nw * nw * (toward - this.lean) - 2 * nz * nw * this.leanVelocity) * h;
       this.lean += this.leanVelocity * h;
-      // The leading end drags the trailing one along past the stretch it holds, and pushes it
-      // back past the squash.
       const length = Math.min(Math.max(this.lower - this.upper, -SQUASH), STRETCH);
       if (length !== this.lower - this.upper) {
         if (down) {
@@ -170,12 +181,40 @@ export class Glide {
   }
 }
 
-const smooth = (e0: number, e1: number, x: number) => {
-  const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0)));
-  return t * t * (3 - 2 * t);
-};
+/** Critically-damped 1D follower for x, size, presence, and RGB colour transitions. */
+class Follow {
+  velocity = 0;
+  to: number;
+  constructor(
+    public value: number,
+    private omega = 16,
+    private zeta = 0.78,
+  ) {
+    this.to = value;
+  }
+  snap(v: number) {
+    this.value = this.to = v;
+    this.velocity = 0;
+  }
+  step(target: number, dt: number): boolean {
+    this.to = target;
+    dt = Math.min(Math.max(dt, 0), 1 / 30);
+    const steps = Math.max(1, Math.ceil(dt * 240));
+    const h = dt / steps;
+    for (let i = 0; i < steps; i++) {
+      this.velocity +=
+        (this.omega * this.omega * (target - this.value) - 2 * this.zeta * this.omega * this.velocity) * h;
+      this.value += this.velocity * h;
+    }
+    if (Math.abs(target - this.value) < 0.002 && Math.abs(this.velocity) < 0.02) {
+      this.snap(target);
+      return false;
+    }
+    return true;
+  }
+}
 
-/** The glow colours at plate position `y`, blending between the two nearest tiles. */
+/** The glow colours at position `y`, blending between the two nearest items. */
 export function colorsAt(tiles: number[], colors: Glow[], y: number): Glow {
   const count = Math.min(tiles.length, colors.length);
   if (count === 0) return DEFAULT_COLORS;
@@ -245,8 +284,7 @@ export function iconColors(rgba: Uint8ClampedArray): Glow | undefined {
   return [glow(top, 0), second === undefined ? glow(top, 0.15) : glow(second, 0)];
 }
 
-// Icon colours by picture URL; null while loading or when the picture has none.
-const MAX_ICON_CACHE = 128;
+const MAX_ICON_CACHE = 192;
 const iconCache = new Map<string, Glow | null>();
 
 function rememberIcon(url: string, colors: Glow | null) {
@@ -262,7 +300,6 @@ function sampleIcon(url: string, done: () => void) {
   if (iconCache.has(url)) return;
   rememberIcon(url, null);
   const image = new Image();
-  // The media CDN allows cross-origin reads, so the pixels can be sampled.
   image.crossOrigin = "anonymous";
   image.decoding = "async";
   image.onload = () => {
@@ -278,7 +315,7 @@ function sampleIcon(url: string, done: () => void) {
         done();
       }
     } catch {
-      // A tainted or undecodable picture keeps the default glow.
+      // Tainted or undecodable pictures keep the default Caper green glow.
     }
   };
   image.src = url;
@@ -286,26 +323,38 @@ function sampleIcon(url: string, done: () => void) {
 
 const VERTEX = "attribute vec2 a; void main() { gl_Position = vec4(a, 0., 1.); }";
 const FRAGMENT = `precision highp float;
-uniform float uBuffer, uScale, uTop, uLeft, uRailW, uHalf, uRadius, uY, uUpper, uLower, uRound, uLean, uSince, uSeed, uTime;
-uniform vec3 uA, uB, uSidebar;
+uniform float uBuffer, uScale, uTop, uLeft, uRailW, uHeaderH, uStageH, uHalf, uRadius;
+uniform vec2 uSpacePos, uRowPos, uRowHalf;
+uniform float uSpaceUpper, uSpaceLower, uSpaceRound, uSpaceLean, uSpacePres;
+uniform float uRowUpper, uRowLower, uRowRound, uRowLean, uRowPres, uRowRadius;
+uniform float uSince, uSeed, uTime;
+uniform vec3 uA, uB, uSidebar, uPillFill;
 uniform float uTiles[${MAX_TILES}];
 uniform int uCount;
-const float REACH = ${REACH.toFixed(1)};
-const float SPILL = ${SPILL.toFixed(1)};
-const float STRETCH = ${STRETCH.toFixed(1)};
-const float WAIST = ${WAIST.toFixed(1)};
-const float WAIST_SPREAD = ${WAIST_SPREAD.toFixed(1)};
-const float BULGE = ${BULGE.toFixed(1)};
-const float SWELL = ${SWELL.toFixed(1)};
-const float LEAN_SHIFT = ${LEAN_SHIFT.toFixed(2)};
-const float HEAD = ${HEAD.toFixed(1)};
-const float TAPER = ${TAPER.toFixed(1)};
-// |x| rounded off within a device pixel of zero, so the rim's line never gets thinner than a pixel
-// and stays smooth instead of beading where pixel centres land on it.
+const float VEIN_THICK = ${VEIN_THICK.toFixed(1)};
+const float NAV_MARGIN = ${NAV_MARGIN.toFixed(1)};
+
 float soft(float x) { float p = 1. / uScale; return sqrt(x * x + p * p) - p; }
 float ss(float e0, float e1, float x) { float t = clamp((x - e0) / (e1 - e0), 0., 1.); return t * t * (3. - 2. * t); }
 float sdBox(vec2 p, vec2 b, float r) { vec2 q = abs(p) - b + r; return length(max(q, 0.)) + min(max(q.x, q.y), 0.) - r; }
 float smin(float a, float b, float k) { float h = clamp(.5 + .5 * (b - a) / k, 0., 1.); return mix(b, a, h) - k * h * (1. - h); }
+float sdSeg(vec2 p, vec2 a, vec2 b) {
+  vec2 pa = p - a, ba = b - a;
+  float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-5), 0., 1.);
+  return length(pa - ba * h);
+}
+float sdQuadCurve(vec2 p, vec2 a, vec2 c, vec2 b) {
+  vec2 prev = a;
+  float d = 1e5;
+  for (int i = 1; i <= 4; i++) {
+    float t = float(i) * 0.25;
+    float it = 1.0 - t;
+    vec2 cur = it * it * a + 2.0 * it * t * c + t * t * b;
+    d = min(d, sdSeg(p, prev, cur));
+    prev = cur;
+  }
+  return d;
+}
 float hash(vec2 p) { return fract(sin(p.x * 127.1 + p.y * 311.7) * 43758.547); }
 float noise(vec2 p) {
   vec2 i = floor(p), f = p - i, u = f * f * (3. - 2. * f);
@@ -316,90 +365,170 @@ float fbm(vec2 p) {
   for (int i = 0; i < 3; i++) { v += a * noise(p); p = p * 2.03 + vec2(1.7, 9.2); a *= .5; }
   return v;
 }
+float deformedBox(vec2 p, vec2 pos, vec2 halfSz, float upper, float lower, float roundness, float leanIn, float rad, float waistAmt) {
+  float len = lower - upper;
+  float by = (upper + lower) * .5;
+  float dy = p.y - by;
+  float bodyY = max(halfSz.y + len * .5, halfSz.y * .85);
+  float across = dy / max(bodyY, 1.);
+  float lean = clamp(leanIn, -1., 1.);
+  float peak = 0.45 * lean;
+  float u = (across - peak) / (across > peak ? 1. - peak : 1. + peak);
+  float waistAt = dy + .3 * lean * max(bodyY - halfSz.y, 0.);
+  float bulge = 0.75 * max(-len, 0.) + min(4.8 * ss(5., 34., len) * roundness + 2.6 * abs(lean), 4.8);
+  return sdBox(vec2(p.x - pos.x, dy), vec2(halfSz.x, bodyY), rad)
+    + waistAmt * ss(5., 34., len) * (1. - roundness) * exp(-(waistAt / 14.) * (waistAt / 14.))
+    - bulge * max(1. - u * u, 0.)
+    + 4.5 * abs(lean) * ss(0., 1., -across * sign(lean));
+}
+
 void main() {
   vec2 p = vec2(gl_FragCoord.x, uBuffer - gl_FragCoord.y) / uScale + vec2(uLeft, uTop);
-  float w = uRailW, h = uHalf, cx = w * .5;
-  // Past the rail's edge is the spill: the edge's light, carried into the sidebar.
-  float beyond = max(p.x - w, 0.);
-  p.x = min(p.x, w);
-  float qx = p.x - cx, qy = p.y - uY;
-  // The cell: the resting tab, from just inside the rail's left edge out under the sidebar (its
-  // right side reaching far under it, so near the rail only its top, bottom and left edges count),
-  // spanning its two ends. Stretched, it pinches a waist in at its middle, as a cell does dividing;
-  // squashed, it bulges.
-  float len = uLower - uUpper;
-  vec2 body = vec2((w + 44.) * .5, max(h + 5. + len * .5, h));
-  float by = (uUpper + uLower) * .5, dy = p.y - by, across = dy / body.y;
-  // Moving, its weight leans ahead: the swelling peaks toward the leading end, the waist slides back
-  // toward the trailing one, and the trailing end tapers in. Leaning never swells the rim further
-  // out than a long jump's round drop does.
-  float lean = clamp(uLean, -1., 1.), peak = LEAN_SHIFT * lean;
-  float u = (across - peak) / (across > peak ? 1. - peak : 1. + peak);
-  float waistAt = dy + .3 * lean * max(body.y - h - 5., 0.);
-  float bulge = BULGE * max(-len, 0.) + min(SWELL * ss(6., STRETCH, len) * uRound + HEAD * abs(lean), SWELL);
-  float plate = sdBox(vec2(p.x - 6. - body.x, dy), body, uRadius + 2.)
-    + WAIST * ss(6., STRETCH, len) * (1. - uRound) * exp(-(waistAt / WAIST_SPREAD) * (waistAt / WAIST_SPREAD))
-    - bulge * max(1. - u * u, 0.)
-    + TAPER * abs(lean) * ss(0., 1., -across * sign(lean));
-  if (plate > 16. && p.x < w - 12.) { gl_FragColor = vec4(0.); return; }
-  float shadow = 1.;
-  for (int i = 0; i < ${MAX_TILES}; i++) {
-    if (i >= uCount) break;
-    float t = uTiles[i];
-    // Those the cell covers cast none.
-    float away = max(abs(t - by) - max(body.y - h - 5., 0.), 0.) / 22.;
-    float other = 1. - exp(-away * away);
-    float s = sdBox(vec2(p.x - cx - 1., p.y - t - 3.), vec2(h), uRadius);
-    shadow = min(shadow, 1. - .7 * other * exp(-max(s, 0.) / 5.));
+  float inSidebar = ss(uRailW + 2.5, uRailW + 7.0, p.x);
+  float sidebarMask = mix(1.0, ss(uHeaderH - 1.0, uHeaderH + 4.0, p.y), inSidebar);
+  if (sidebarMask < 0.002) { gl_FragColor = vec4(0.); return; }
+
+  float spPres = clamp(uSpacePres, 0., 1.);
+  float rowPres = clamp(uRowPres, 0., 1.);
+
+  // Wide (~155px) gradual off-screen visibility ramps.
+  float spInView = ss(-135., 26., uSpacePos.y) * (1. - ss(uStageH - 26., uStageH + 135., uSpacePos.y));
+  float rowInView = ss(uHeaderH - 125., uHeaderH + 22., uRowPos.y) * (1. - ss(uStageH - 22., uStageH + 125., uRowPos.y));
+
+  float dRow = 1e5;
+  if (rowPres > 0.005) {
+    vec2 rHalf = mix(vec2(8., 8.), uRowHalf, rowPres);
+    float rRad = mix(5., uRowRadius, rowPres);
+    dRow = deformedBox(p, uRowPos, rHalf, uRowUpper, uRowLower, uRowRound, uRowLean, rRad, 6.5 * rowPres);
   }
-  float d = smin(plate, w - p.x, 9.);
+
+  float dSpace = 1e5;
+  float d = dRow;
+  float bridgeMask = 1.0;
+
+  if (spPres > 0.005) {
+    vec2 spHalf = mix(vec2(6., 6.), vec2(uHalf + 2.5), spPres);
+    float spRad = mix(5., uRadius + 2.0, spPres);
+    dSpace = deformedBox(p, uSpacePos, spHalf, uSpaceUpper, uSpaceLower, uSpaceRound, uSpaceLean, spRad, 9.0 * spPres);
+    d = dSpace;
+
+    float pairVis = spPres * rowPres;
+    if (pairVis > 0.005) {
+      float yS = uSpacePos.y;
+      float yC = uRowPos.y;
+      float xLeft = uSpacePos.x + spHalf.x - 4.;
+      float xRight = uRowPos.x - mix(8., uRowHalf.x, rowPres) + 5.;
+      float seamX = clamp(uRailW - 0.5, min(xLeft, xRight), max(xLeft, xRight));
+      float vDist = abs(yS - yC);
+      float dir = yC >= yS ? 1.0 : -1.0;
+
+      // Gradual taper over channels 1-3 (10..105px), then crisp straightening further down (95..230px).
+      float goo = 1.0 - ss(10., 105., vDist);
+      float gooSoft = goo * goo * (3. - 2. * goo);
+      float farTight = ss(95., 230., vDist);
+      float bridgeVis = ss(0.15, 0.62, pairVis);
+      float bothVis = spInView * rowInView;
+
+      if (bridgeVis > 0.005 && (spInView > 0.005 || rowInView > 0.005)) {
+        float ySClamp = clamp(yS, -24., uStageH + 24.);
+        float yCClamp = clamp(yC, uHeaderH - 16., uStageH + 24.);
+        float turn = min(vDist * 0.45, mix(14.0, 5.5, farTight));
+        float yMidS = yS + dir * turn;
+        float yMidC = yC - dir * turn;
+        float conduitThick = mix(VEIN_THICK, 10.0, gooSoft) * bridgeVis * mix(0.62, 1.0, bothVis);
+
+        float dPath = 1e5;
+        if (spInView > 0.01) {
+          dPath = min(dPath, sdQuadCurve(p, vec2(xLeft, yS), vec2(seamX, yS), vec2(seamX, yMidS)));
+        }
+        if (rowInView > 0.01) {
+          dPath = min(dPath, sdQuadCurve(p, vec2(seamX, yMidC), vec2(seamX, yC), vec2(xRight, yC)));
+        }
+        float yVeinA = spInView > 0.01 ? yMidS : ySClamp;
+        float yVeinB = rowInView > 0.01 ? yMidC : yCClamp;
+        if (vDist > turn * 1.98 || spInView <= 0.01 || rowInView <= 0.01) {
+          dPath = min(dPath, sdSeg(p, vec2(seamX, yVeinA), vec2(seamX, yVeinB)));
+        }
+        float dBridge = dPath - conduitThick;
+        float kJoin = mix(mix(7.5, 4.2, farTight), 13.5, goo) * pairVis + 0.01;
+        float dWithSpace = smin(dSpace, dBridge, kJoin);
+        d = smin(dRow, dWithSpace, kJoin);
+
+        float offTop = max(0., -yS);
+        float offBot = max(0., yS - uStageH);
+        float rowOffTop = max(0., uHeaderH - yC);
+        float rowOffBot = max(0., yC - uStageH);
+        float fadeTop = offTop > 0. ? mix(1.0, ss(0., 135., p.y) * exp(-offTop / 110.), ss(0., 35., offTop)) : 1.0;
+        float fadeBot = offBot > 0. ? mix(1.0, (1. - ss(uStageH - 135., uStageH, p.y)) * exp(-offBot / 110.), ss(0., 35., offBot)) : 1.0;
+        float rFadeTop = rowOffTop > 0. ? mix(1.0, ss(uHeaderH, uHeaderH + 125., p.y) * exp(-rowOffTop / 100.), ss(0., 35., rowOffTop)) : 1.0;
+        float rFadeBot = rowOffBot > 0. ? mix(1.0, (1. - ss(uStageH - 125., uStageH, p.y)) * exp(-rowOffBot / 100.), ss(0., 35., rowOffBot)) : 1.0;
+        float onVein = 1. - ss(3., 20., abs(p.x - seamX));
+        float nearRow = 1. - ss(4., 18., dRow);
+        float nearSpace = 1. - ss(4., 18., dSpace);
+        float taper = fadeTop * fadeBot * rFadeTop * rFadeBot;
+        float veinOnly = onVein * (1. - max(nearRow * rowInView, nearSpace * spInView));
+        bridgeMask = mix(1.0, taper, veinOnly);
+      } else {
+        d = smin(dRow, dSpace, 6.0 * pairVis + 0.01);
+      }
+    } else if (rowPres > 0.005) {
+      d = min(dRow, dSpace);
+    }
+  }
+
+  if (d > NAV_MARGIN) { gl_FragColor = vec4(0.); return; }
+
   float fill = 1. - ss(-.5, .5, d);
-  float time = uTime;
-  float n = fbm(vec2(p.x * .05 + time * .14, p.y * .05 - time * .1));
-  float angle = atan(qy, qx);
-  float m = clamp(.5 + .5 * sin(angle + time * .5) + (n - .5) * 1.2, 0., 1.);
+  float n = fbm(vec2(p.x * .042 + uTime * .14, p.y * .042 - uTime * .1));
+
+  vec2 centerRef = mix(uRowPos, (uSpacePos + uRowPos) * 0.5, spPres * rowPres * 0.5);
+  vec2 q = p - centerRef;
+  float angle = atan(q.y * 0.9, q.x * 0.55);
+  float m = clamp(.5 + .5 * sin(angle + uTime * .52) + (n - .5) * 1.15, 0., 1.);
   vec3 c = mix(uA, uB, m);
-  float nearPlate = ss(16., -2., plate);
-  float along = abs(p.y - uY);
-  float trailOff = exp(-along / 70.) * (1. - ss(REACH * .6, REACH, along));
-  float edge = max(nearPlate, trailOff * ss(w - 12., w - 1., p.x));
-  float breathe = .85 + .15 * sin(time * 1.3);
-  // The plate's inner light fades out before the rail's edge, so the plate meets the
-  // sidebar in its exact colour; the rim's thin line stays.
-  float blend = 1. - ss(w - 20., w - 1., p.x);
-  float inner = d < 0. ? max(blend, ss(-2., 0., d)) : 1.;
-  float wash = fill * nearPlate * (.12 + .3 * n) * breathe * shadow * exp(-length(vec2(qx, qy)) / 52.)
-    * blend;
-  float strength = edge * .95 * breathe * mix(1., shadow, .6);
-  float rim = exp(-soft(d) / 1.3) * strength * inner;
-  float haze = d >= 0. ? exp(-d / 10.) * nearPlate * .45 * breathe * shadow : 0.;
-  // The arrival glint: from each selection's seed it starts anywhere round the plate and runs either
-  // way at its own speed, a soft, wide patch broken up by noise along the rim, so it flickers rather
-  // than sliding round as one clean highlight.
-  float glintAt = uSeed * 6.2831855 + (uSeed < .5 ? -1. : 1.) * (2.4 + 2. * fract(uSeed * 7.31)) * uSince;
-  float off = atan(sin(angle - glintAt), cos(angle - glintAt));
-  float g = p.y * .09 + p.x * .05 + uSeed * 37. + uSince * .8, gi = floor(g), gt = g - gi;
-  float grain = mix(hash(vec2(gi, 7.)), hash(vec2(gi + 1., 7.)), gt * gt * (3. - 2. * gt));
-  float glint = exp(-off * off * 1.5) * (.35 + .65 * ss(.2, .75, grain)) * ss(0., .15, uSince) * (1. - ss(.3, .95, uSince))
-    * nearPlate;
-  if (beyond > 0.) {
-    // The line's own falloff, then a long soft halo that is gone by SPILL, measured from the line
-    // itself so the halo wraps round the tab's corners, where the line curves away from the edge.
-    float x = soft(length(vec2(beyond, d)));
-    float s = strength * (.45 * exp(-x / 1.3) + .55 * exp(-x / 6.)) * (1. - ss(SPILL - 6., SPILL, x));
-    gl_FragColor = vec4(c * s, s);
-    return;
+  float breathe = .86 + .14 * sin(uTime * 1.3);
+
+  float sbLum = dot(uSidebar, vec3(0.299, 0.587, 0.114));
+  float isLight = sbLum > 0.55 ? 1.0 : 0.0;
+  float cLum = dot(c, vec3(0.299, 0.587, 0.114));
+  vec3 deepC = clamp((c - cLum) * 1.25 + cLum * 0.58, 0., 1.);
+  vec3 rimColor = mix(c, deepC, isLight);
+
+  float shadow = 1.;
+  if (p.x < uRailW + 12. && spPres > 0.05) {
+    float rcx = uRailW * .5;
+    float spBy = (uSpaceUpper + uSpaceLower) * .5;
+    float spExtra = max((uSpaceLower - uSpaceUpper) * .5, 0.);
+    for (int i = 0; i < ${MAX_TILES}; i++) {
+      if (i >= uCount) break;
+      float ty = uTiles[i];
+      float away = max(abs(ty - spBy) - spExtra, 0.) / 22.;
+      float other = (1. - exp(-away * away)) * spPres;
+      float s = sdBox(vec2(p.x - rcx - 1., p.y - ty - 3.), vec2(uHalf), uRadius);
+      shadow = min(shadow, 1. - .55 * other * exp(-max(s, 0.) / 5.));
+    }
   }
-  // Inside the plate by the rail's edge, the halo the spill carries on past it, so the light
-  // wraps round the tab's corners without a seam at the edge.
-  float bend = d < 0. ? strength * .55 * exp(-soft(d) / 6.) * (1. - ss(SPILL - 6., SPILL, soft(d))) * (1. - blend) : 0.;
-  // The glint mostly brightens the rim in its own colours, with only a touch of white.
-  float light = wash + rim + haze + bend + glint * (rim * .5 + haze * .4);
-  float white = glint * rim * .3;
-  float alpha = clamp(fill + light + white, 0., 1.);
-  // The light covers the plate rather than adding to it, so it shows on light themes too.
+
+  float inRail = 1. - ss(uRailW - 6., uRailW + 8., p.x);
+  vec3 baseFill = mix(uSidebar, uPillFill, ss(uRailW - 4., uRailW + 10., p.x));
+  float leftGlow = exp(-max(p.x - (uRowPos.x - uRowHalf.x), 0.) / 100.);
+  float wash = fill * mix(.10 + .09 * n + .10 * leftGlow, .16 + .22 * n, inRail) * breathe * mix(1.0, 0.85, isLight) * shadow;
+
+  float rim = exp(-soft(d) / mix(1.2, 1.35, isLight)) * mix(.94, 1.0, isLight) * breathe * mix(1., shadow, .5);
+  float haze = d >= 0. ? exp(-d / 9.0) * mix(.34, .28, isLight) * breathe * shadow : 0.;
+
+  float glintAt = uSeed * 6.2831855 + (uSeed < .5 ? -1. : 1.) * (2.6 + 2. * fract(uSeed * 7.31)) * uSince;
+  float off = atan(sin(angle - glintAt), cos(angle - glintAt));
+  float g = p.y * .08 + p.x * .04 + uSeed * 37. + uSince * .8, gi = floor(g), gt = g - gi;
+  float grain = mix(hash(vec2(gi, 7.)), hash(vec2(gi + 1., 7.)), gt * gt * (3. - 2. * gt));
+  float glint = exp(-off * off * 1.6) * (.35 + .65 * ss(.2, .75, grain)) * ss(0., .13, uSince) * (1. - ss(.3, .95, uSince));
+
+  float light = wash + rim + haze + glint * (rim * .55 + haze * .4);
+  float white = glint * rim * mix(.36, .16, isLight);
+  float alpha = clamp(fill * mix(0.95, 1.0, inRail) + light + white, 0., 1.);
   float cover = 1. - min(light, 1.);
-  gl_FragColor = vec4(min(uSidebar * fill * cover + c * light + white, vec3(alpha)), alpha);
+  vec3 rgb = min(baseFill * fill * cover + rimColor * light + white, vec3(alpha));
+  gl_FragColor = vec4(rgb, alpha) * sidebarMask * bridgeMask;
 }`;
 
 const UNIFORMS = [
@@ -408,19 +537,31 @@ const UNIFORMS = [
   "uTop",
   "uLeft",
   "uRailW",
+  "uHeaderH",
+  "uStageH",
   "uHalf",
   "uRadius",
-  "uY",
-  "uUpper",
-  "uLower",
-  "uRound",
-  "uLean",
+  "uSpacePos",
+  "uSpaceUpper",
+  "uSpaceLower",
+  "uSpaceRound",
+  "uSpaceLean",
+  "uSpacePres",
+  "uRowPos",
+  "uRowHalf",
+  "uRowUpper",
+  "uRowLower",
+  "uRowRound",
+  "uRowLean",
+  "uRowPres",
+  "uRowRadius",
   "uSince",
   "uSeed",
   "uTime",
   "uA",
   "uB",
   "uSidebar",
+  "uPillFill",
   "uTiles",
   "uCount",
 ] as const;
@@ -455,9 +596,8 @@ function setUp(canvas: HTMLCanvasElement) {
   return { gl, u };
 }
 
-/** Reads a CSS colour (any syntax) as linear 0..1 RGB, through a 2D canvas. */
-function cssColor(value: string, probe: CanvasRenderingContext2D | null): Rgb {
-  if (!probe) return [13 / 255, 14 / 255, 17 / 255];
+function cssColor(value: string, probe: CanvasRenderingContext2D | null, fallback: Rgb): Rgb {
+  if (!probe || !value) return fallback;
   probe.fillStyle = "#0d0e11";
   probe.fillStyle = value;
   probe.clearRect(0, 0, 1, 1);
@@ -466,58 +606,99 @@ function cssColor(value: string, probe: CanvasRenderingContext2D | null): Rgb {
   return [r / 255, g / 255, b / 255];
 }
 
-const SpaceGlow = memo(function SpaceGlow({ spaces, activeSpaceId }: { spaces: Space[]; activeSpaceId: string }) {
+const SpaceGlow = memo(function SpaceGlow({
+  spaces,
+  activeSpaceId,
+  activeRowKey = "",
+  inDirect = false,
+  spacePending = false,
+}: {
+  spaces: Space[];
+  activeSpaceId: string;
+  activeRowKey?: string;
+  inDirect?: boolean;
+  spacePending?: boolean;
+}) {
   const canvas = useRef<HTMLCanvasElement>(null);
-  const spillCanvas = useRef<HTMLCanvasElement>(null);
+  const propsRef = useRef({ activeSpaceId, activeRowKey, inDirect, spacePending });
+  propsRef.current = { activeSpaceId, activeRowKey, inDirect, spacePending };
   const kick = useRef<(prime?: boolean) => void>(() => {});
 
   useEffect(() => {
-    const element = canvas.current;
-    const spill = spillCanvas.current;
-    const rail = element?.parentElement;
-    if (!element || !spill || !rail) return;
-    const setup = setUp(element);
-    if (!setup) {
+    const railCanvas = canvas.current;
+    const rail = railCanvas?.parentElement;
+    const room = rail?.closest<HTMLElement>(".call-room.spaces-room");
+    const panel = room?.querySelector<HTMLElement>(":scope > .people-panel");
+    const sideCanvas = panel?.querySelector<HTMLCanvasElement>(":scope > .nav-glow-sidebar") ?? null;
+    if (!railCanvas || !rail) return;
+
+    const railSetup = setUp(railCanvas);
+    if (!railSetup) {
       rail.dataset.glow = "off";
+      if (room) room.dataset.navGlow = "off";
       return;
     }
-    // The spill draws with its own context of the same shader, over the sidebar beside the rail.
-    const spillSetup = setUp(spill);
-    let spillAt: [number, number] = [0, 0];
+    const sideSetup = sideCanvas ? setUp(sideCanvas) : undefined;
+    if (room) room.dataset.navGlow = sideSetup ? "on" : "off";
+
     const probe = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
     const reduced = matchMedia("(prefers-reduced-motion: reduce)");
     const colorScheme = matchMedia("(prefers-color-scheme: dark)");
-    let spring: Glide | undefined;
-    let selected: string | undefined;
+
+    // Unified physics state
+    let spaceY: Glide | undefined;
+    const spaceX = new Follow(30, 16, 0.74);
+    const spacePres = new Follow(0, 13, 0.78);
+    let rowY: Glide | undefined;
+    const rowX = new Follow(180, 18, 0.78);
+    const rowHW = new Follow(108, 18, 0.78);
+    const rowHH = new Follow(16, 18, 0.78);
+    const rowPres = new Follow(0, 15, 0.8);
+    const colA = [
+      new Follow(DEFAULT_COLORS[0][0], 11, 0.9),
+      new Follow(DEFAULT_COLORS[0][1], 11, 0.9),
+      new Follow(DEFAULT_COLORS[0][2], 11, 0.9),
+    ];
+    const colB = [
+      new Follow(DEFAULT_COLORS[1][0], 11, 0.9),
+      new Follow(DEFAULT_COLORS[1][1], 11, 0.9),
+      new Follow(DEFAULT_COLORS[1][2], 11, 0.9),
+    ];
+
+    let prevSpaceId: string | undefined;
+    let prevRowKey: string | undefined;
+    let prevInDirect: boolean | undefined;
     let since = 99;
-    // The arrival glint's seed, drawn at each selection change.
-    let seed = 0;
-    // Whether the last frame ran at full rate; a glide out of the idle drift
-    // starts from where it rests instead of a drift frame's long step.
+    let seed = 0.4;
     let fast = false;
     let primed = false;
     let frame = 0;
     let idleTimer: ReturnType<typeof setTimeout> | undefined;
+    let bloomTimer: ReturnType<typeof setTimeout> | undefined;
+    let retractingUntil = 0;
     let last = 0;
-    let sidebar: Rgb = [13 / 255, 14 / 255, 17 / 255];
+    let sidebarColor: Rgb = [13 / 255, 14 / 255, 17 / 255];
+    let pillFillColor: Rgb = [21 / 255, 23 / 255, 30 / 255];
     let themeDirty = true;
     let layoutDirty = true;
-    // Cached rail/tile geometry so idle drift frames avoid DOM queries and reflows.
-    let cachedTiles: number[] = [];
-    let cachedColors: Glow[] = [];
-    let cachedIndex = -1;
-    let cachedId: string | undefined;
-    let cachedContent = 1;
-    let cachedWidth = 0;
-    let cachedRailRect:
-      | { top: number; bottom: number; left: number; clientTop: number; clientLeft: number; scrollTop: number }
-      | undefined;
-    let cachedSpillOrigin: [number, number] = [0, 0];
-    let lastElemHeight = "";
-    let lastElemTransform = "";
-    let lastSpillHeight = "";
-    let lastSpillTransform = "";
-    let lastSpillClip = "";
+
+    // Cached geometry in stage coordinates (origin at rail's viewport top-left)
+    let railW = 60;
+    let panelW = 220;
+    let stageH = 600;
+    let headerH = 54;
+    let railScrollTop = rail.scrollTop;
+    let railContentH = 1;
+    let railTilesY: number[] = [];
+    let railColors: Glow[] = [];
+    let dmRowsY: number[] = [];
+    let dmColors: Glow[] = [];
+    let activeSpaceRect: { cx: number; cy: number; colors: Glow } | undefined;
+    let activeRowRect: { cx: number; cy: number; hw: number; hh: number; colors?: Glow } | undefined;
+    let lastRailHeight = "";
+    let lastRailTransform = "";
+    let lastSideHeight = "";
+    let lastSideTransform = "";
     let lastHidden: boolean | undefined;
     const tileBuffer = new Float32Array(MAX_TILES);
     const active = () => !document.hidden && document.hasFocus();
@@ -533,36 +714,96 @@ const SpaceGlow = memo(function SpaceGlow({ spaces, activeSpaceId }: { spaces: S
       }
     };
 
+    const snapColors = ([a, b]: Glow) => {
+      for (let i = 0; i < 3; i++) {
+        colA[i].snap(a[i]);
+        colB[i].snap(b[i]);
+      }
+    };
+
     const readLayout = () => {
-      // Batch all DOM layout reads together before any style mutations to avoid forced reflows.
-      const items = [...rail.querySelectorAll<HTMLElement>(".space-rail-item")];
-      cachedTiles = items.map((item) => item.offsetTop + item.offsetHeight / 2);
-      cachedIndex = items.findIndex((item) => item.dataset.active === "true");
-      cachedId = items[cachedIndex]?.dataset.spaceId;
-      cachedColors = items.map((item) => {
-        const url = item.dataset.icon;
-        return (url && iconCache.get(url)) || DEFAULT_COLORS;
-      });
-      cachedWidth = rail.clientWidth;
-      let content = 1;
+      const railBox = rail.getBoundingClientRect();
+      railW = rail.clientWidth || railBox.width || 60;
+      stageH = rail.clientHeight || railBox.height || 600;
+      railScrollTop = rail.scrollTop;
+      const originX = railBox.left + rail.clientLeft;
+      const originY = railBox.top + rail.clientTop;
+
+      let content = stageH;
       for (const child of rail.children) {
-        if (child !== element && child !== spill && child instanceof HTMLElement) {
+        if (child !== railCanvas && child instanceof HTMLElement) {
           content = Math.max(content, child.offsetTop + child.offsetHeight);
         }
       }
-      cachedContent = content;
-      if (spillSetup) {
-        const box = rail.getBoundingClientRect();
-        const at = spill.getBoundingClientRect();
-        cachedRailRect = {
-          top: box.top,
-          bottom: box.bottom,
-          left: box.left,
-          clientTop: rail.clientTop,
-          clientLeft: rail.clientLeft,
-          scrollTop: rail.scrollTop,
-        };
-        cachedSpillOrigin = [at.left - spillAt[0], at.top - spillAt[1]];
+      railContentH = content;
+
+      const items = [...rail.querySelectorAll<HTMLElement>(".space-rail-item")];
+      railTilesY = [];
+      railColors = [];
+      activeSpaceRect = undefined;
+      for (const item of items) {
+        const box = item.getBoundingClientRect();
+        const cy = box.top + box.height / 2 - originY;
+        const url = item.dataset.icon;
+        const cols = (url && iconCache.get(url)) || DEFAULT_COLORS;
+        railTilesY.push(cy);
+        railColors.push(cols);
+        if (item.dataset.active === "true") {
+          activeSpaceRect = { cx: railW * 0.5, cy, colors: cols };
+        }
+      }
+
+      if (panel && sideSetup) {
+        const panelBox = panel.getBoundingClientRect();
+        panelW = panel.clientWidth || panelBox.width || 220;
+        const navHeader = panel.querySelector<HTMLElement>(".channel-navigation > header");
+        if (navHeader) {
+          const hb = navHeader.getBoundingClientRect();
+          headerH = Math.max(0, hb.bottom - originY);
+        } else {
+          headerH = 0;
+        }
+
+        // Sample DM avatars & track DM row positions for vertical passing-color blends.
+        const dmButtons = [...panel.querySelectorAll<HTMLElement>(".direct-select")];
+        dmRowsY = [];
+        dmColors = [];
+        for (const btn of dmButtons) {
+          const url = btn.dataset.icon;
+          if (url && !iconCache.has(url)) sampleIcon(url, () => kick.current());
+          const bb = btn.getBoundingClientRect();
+          if (bb.height <= 0) continue;
+          dmRowsY.push(bb.top + bb.height / 2 - originY);
+          dmColors.push((url && iconCache.get(url)) || DEFAULT_COLORS);
+        }
+
+        const currentBtn = panel.querySelector<HTMLElement>(
+          ".channel-navigation .channel-select[aria-current='page'], .channel-navigation .direct-select[aria-current='page']",
+        );
+        if (currentBtn) {
+          const host = currentBtn.closest<HTMLElement>(".channel-line, .direct-line") ?? currentBtn;
+          const rb = host.getBoundingClientRect();
+          if (rb.width > 0 && rb.height > 0) {
+            const url = currentBtn.dataset.icon;
+            if (url && !iconCache.has(url)) sampleIcon(url, () => kick.current());
+            const dmCols = currentBtn.classList.contains("direct-select")
+              ? (url && iconCache.get(url)) || DEFAULT_COLORS
+              : undefined;
+            activeRowRect = {
+              cx: rb.left - originX + rb.width / 2,
+              cy: rb.top - originY + rb.height / 2,
+              hw: rb.width / 2,
+              hh: rb.height / 2,
+              colors: dmCols,
+            };
+          } else {
+            activeRowRect = undefined;
+          }
+        } else {
+          activeRowRect = undefined;
+        }
+      } else {
+        activeRowRect = undefined;
       }
       layoutDirty = false;
     };
@@ -572,139 +813,256 @@ const SpaceGlow = memo(function SpaceGlow({ spaces, activeSpaceId }: { spaces: S
       const dt = last ? Math.min(0.1, Math.max(0, (now - last) / 1000)) : 0;
       last = now;
       if (layoutDirty) readLayout();
-      if (cachedIndex < 0 || !cachedWidth) {
+
+      const {
+        activeSpaceId: curSpace,
+        activeRowKey: curRow,
+        inDirect: curDm,
+        spacePending: curPending,
+      } = propsRef.current;
+
+      const hasAny = !!activeSpaceRect || (!!sideSetup && !!activeRowRect);
+      if (!hasAny || !railW) {
         if (lastHidden !== true) {
-          element.style.visibility = spill.style.visibility = "hidden";
+          railCanvas.style.visibility = "hidden";
+          if (sideCanvas) sideCanvas.style.visibility = "hidden";
           lastHidden = true;
         }
-        spring = undefined;
-        selected = undefined;
+        spaceY = undefined;
+        rowY = undefined;
+        prevSpaceId = undefined;
+        prevRowKey = undefined;
+        prevInDirect = undefined;
         return;
       }
       if (lastHidden !== false) {
-        element.style.visibility = "";
-        spill.style.visibility = spillSetup ? "" : "hidden";
+        railCanvas.style.visibility = "";
+        if (sideCanvas) sideCanvas.style.visibility = sideSetup ? "" : "hidden";
         lastHidden = false;
       }
-      const tiles = cachedTiles;
-      const target = tiles[cachedIndex];
-      const changed = cachedId !== selected;
-      if (changed) {
-        // The first selection appears in place; later ones travel and glint.
-        if (selected !== undefined && !reduced.matches) {
+
+      const spaceChanged = prevSpaceId !== undefined && curSpace !== prevSpaceId && !curDm && !prevInDirect;
+      const selectionChanged = curSpace !== prevSpaceId || curRow !== prevRowKey || curDm !== prevInDirect;
+      const firstFrame = prevSpaceId === undefined;
+
+      if (selectionChanged) {
+        if (!firstFrame && !reduced.matches) {
           since = 0;
           seed = Math.random();
         }
-        selected = cachedId;
+        // Switching spaces: retract old channel pill into the seam briefly, then bloom into the new space's channel!
+        if (spaceChanged && !reduced.matches) {
+          retractingUntil = now + 75;
+          if (bloomTimer !== undefined) clearTimeout(bloomTimer);
+          bloomTimer = setTimeout(() => {
+            bloomTimer = undefined;
+            kick.current();
+          }, 80);
+        } else if (!curPending) {
+          retractingUntil = 0;
+        }
+        // Returning from a DM into a space: sprout space lobe from the DM pill's left edge.
+        if (prevInDirect && !curDm && spacePres.value < 0.08 && rowY && !reduced.matches) {
+          spaceY = new Glide(rowY.y);
+          spaceX.snap(rowX.value - rowHW.value + 12);
+        }
+        prevSpaceId = curSpace;
+        prevRowKey = curRow;
+        prevInDirect = curDm;
       }
-      let moving = false;
-      if (!spring || reduced.matches) {
-        spring = new Glide(target);
-      } else {
-        const step = fast ? Math.max(dt, primed || changed ? 1 / 120 : 0) : changed ? 1 / 120 : 0;
-        moving = spring.step(target, step);
-        since += step;
-      }
-      primed = false;
-      fast = moving || since < 1.2;
-      const { y, upper, lower, round, lean } = spring;
 
-      const [a, b] = colorsAt(tiles, cachedColors, y);
+      const retracting = !curDm && (curPending || now < retractingUntil);
+      const stepDt = fast ? Math.max(dt, primed || selectionChanged ? 1 / 120 : 0) : selectionChanged ? 1 / 120 : 0;
+      primed = false;
+
+      let moving = false;
+
+      // Target space lobe
+      const targetSpPres = !curDm && activeSpaceRect ? 1 : 0;
+      const targetSpX =
+        targetSpPres > 0.5 && activeSpaceRect
+          ? activeSpaceRect.cx
+          : activeRowRect
+            ? activeRowRect.cx - activeRowRect.hw + 14
+            : railW * 0.5;
+      const targetSpY =
+        targetSpPres > 0.5 && activeSpaceRect ? activeSpaceRect.cy : activeRowRect ? activeRowRect.cy : 34;
+
+      // Target row pill (Channel or DM)
+      const targetRowPres = sideSetup && activeRowRect && !retracting ? 1 : 0;
+      const targetRowX = targetRowPres > 0.5 && activeRowRect ? activeRowRect.cx : railW + 8;
+      const targetRowHW = targetRowPres > 0.5 && activeRowRect ? activeRowRect.hw : 10;
+      const targetRowHH = targetRowPres > 0.5 && activeRowRect ? activeRowRect.hh : 14;
+      const targetRowY = activeRowRect ? activeRowRect.cy : targetSpY;
+
+      if (firstFrame || reduced.matches || !spaceY || !rowY) {
+        spaceY = new Glide(targetSpY);
+        spaceX.snap(targetSpX);
+        spacePres.snap(targetSpPres);
+        rowY = new Glide(targetRowY);
+        rowX.snap(targetRowX);
+        rowHW.snap(targetRowHW);
+        rowHH.snap(targetRowHH);
+        rowPres.snap(targetRowPres);
+        const initCols = curDm ? activeRowRect?.colors || DEFAULT_COLORS : activeSpaceRect?.colors || DEFAULT_COLORS;
+        snapColors(initCols);
+      } else {
+        // Blooming out of a space switch: start at the new channel's y at the seam edge
+        if (targetRowPres > 0.5 && rowPres.value < 0.08 && !curDm && activeRowRect) {
+          rowY = new Glide(activeRowRect.cy);
+          rowX.snap(railW + 12);
+          rowHW.snap(14);
+          rowHH.snap(activeRowRect.hh * 0.85);
+          rowPres.snap(0.05);
+        }
+        moving = spaceY.step(targetSpY, stepDt, seed) || moving;
+        moving = spaceX.step(targetSpX, stepDt) || moving;
+        moving = spacePres.step(targetSpPres, stepDt) || moving;
+
+        moving = rowY.step(targetRowY, stepDt, seed + 0.37) || moving;
+        moving = rowX.step(targetRowX, stepDt) || moving;
+        moving = rowHW.step(targetRowHW, stepDt) || moving;
+        moving = rowHH.step(targetRowHH, stepDt) || moving;
+        moving = rowPres.step(targetRowPres, stepDt) || moving;
+
+        let targetCols: Glow;
+        if (curDm && spacePres.value < 0.08 && Math.abs(rowY.velocity) > 10 && dmRowsY.length > 0) {
+          targetCols = colorsAt(dmRowsY, dmColors, rowY.y);
+        } else if (!curDm && Math.abs(spaceY.velocity) > 10 && railTilesY.length > 0) {
+          targetCols = colorsAt(railTilesY, railColors, spaceY.y);
+        } else if (curDm) {
+          targetCols = activeRowRect?.colors || DEFAULT_COLORS;
+        } else {
+          targetCols = activeSpaceRect?.colors || DEFAULT_COLORS;
+        }
+        for (let i = 0; i < 3; i++) {
+          moving = colA[i].step(targetCols[0][i], stepDt) || moving;
+          moving = colB[i].step(targetCols[1][i], stepDt) || moving;
+        }
+        since += stepDt;
+      }
+
+      fast = moving || retracting || since < 1.2;
+
       if (themeDirty) {
-        sidebar = cssColor(getComputedStyle(rail).getPropertyValue("--surface-sidebar").trim(), probe);
+        const cs = getComputedStyle(rail);
+        sidebarColor = cssColor(cs.getPropertyValue("--surface-sidebar").trim(), probe, [13 / 255, 14 / 255, 17 / 255]);
+        const sbLum = 0.299 * sidebarColor[0] + 0.587 * sidebarColor[1] + 0.114 * sidebarColor[2];
+        pillFillColor = sbLum > 0.55 ? [1, 1, 1] : [21 / 255, 23 / 255, 30 / 255];
         themeDirty = false;
       }
 
-      // REACH around the cell; whole 64px steps, so a gliding cell seldom resizes the canvas.
-      const content = cachedContent;
-      const [bandTop, bandBottom] = [Math.min(y, upper) - REACH, Math.max(y, lower) + REACH];
-      const band = Math.min(Math.ceil((bandBottom - bandTop) / 64) * 64, content);
-      const top = Math.min(Math.max(0, bandTop), content - band);
-      const width = cachedWidth;
-      // Device pixels, so the line stays crisp at any zoom.
       const scale = Math.min(devicePixelRatio || 1, 4);
       let nearCount = 0;
-      for (let i = 0; i < tiles.length && nearCount < MAX_TILES; i++) {
-        if (Math.abs(tiles[i] - y) < REACH + 60) tileBuffer[nearCount++] = tiles[i];
+      for (let i = 0; i < railTilesY.length && nearCount < MAX_TILES; i++) {
+        if (Math.abs(railTilesY[i] - spaceY.y) < 130) tileBuffer[nearCount++] = railTilesY[i];
       }
-      const paint = (
+
+      // Compute tight vertical band around active lobes (quantized to 64px to avoid canvas resize churn).
+      let minY = stageH;
+      let maxY = 0;
+      if (spacePres.value > 0.005) {
+        minY = Math.min(minY, Math.min(spaceY.y, spaceY.upper) - TILE_HALF - NAV_MARGIN - 12);
+        maxY = Math.max(maxY, Math.max(spaceY.y, spaceY.lower) + TILE_HALF + NAV_MARGIN + 12);
+      }
+      if (rowPres.value > 0.005) {
+        minY = Math.min(minY, Math.min(rowY.y, rowY.upper) - rowHH.value - NAV_MARGIN - 12);
+        maxY = Math.max(maxY, Math.max(rowY.y, rowY.lower) + rowHH.value + NAV_MARGIN + 12);
+      }
+      const clampedMin = Math.max(0, Math.floor(minY / 64) * 64);
+      const clampedMax = Math.min(stageH, Math.ceil(maxY / 64) * 64);
+      const bandH = Math.max(0, clampedMax - clampedMin);
+
+      const paintSlice = (
         targetCanvas: HTMLCanvasElement,
-        { gl, u }: NonNullable<typeof setup>,
+        { gl, u }: NonNullable<typeof railSetup>,
         left: number,
-        span: number,
-        isSpill: boolean,
+        spanW: number,
+        top: number,
+        height: number,
+        isSidebar: boolean,
       ) => {
-        const bufferWidth = Math.round(span * scale);
-        const bufferHeight = Math.round(band * scale);
-        if (targetCanvas.width !== bufferWidth || targetCanvas.height !== bufferHeight) {
-          targetCanvas.width = bufferWidth;
-          targetCanvas.height = bufferHeight;
+        if (height <= 0 || spanW <= 0) {
+          targetCanvas.style.visibility = "hidden";
+          return;
         }
-        const heightCss = `${band}px`;
-        if (isSpill) {
-          if (heightCss !== lastSpillHeight) {
-            targetCanvas.style.height = heightCss;
-            lastSpillHeight = heightCss;
+        targetCanvas.style.visibility = "";
+        const bw = Math.round(spanW * scale);
+        const bh = Math.round(height * scale);
+        if (targetCanvas.width !== bw || targetCanvas.height !== bh) {
+          targetCanvas.width = bw;
+          targetCanvas.height = bh;
+        }
+        const hCss = `${height}px`;
+        if (isSidebar) {
+          if (hCss !== lastSideHeight) {
+            targetCanvas.style.height = hCss;
+            lastSideHeight = hCss;
           }
-        } else if (heightCss !== lastElemHeight) {
-          targetCanvas.style.height = heightCss;
-          lastElemHeight = heightCss;
+        } else if (hCss !== lastRailHeight) {
+          targetCanvas.style.height = hCss;
+          lastRailHeight = hCss;
         }
-        gl.viewport(0, 0, bufferWidth, bufferHeight);
-        gl.uniform1f(u.uBuffer, bufferHeight);
+        gl.viewport(0, 0, bw, bh);
+        gl.uniform1f(u.uBuffer, bh);
         gl.uniform1f(u.uScale, scale);
         gl.uniform1f(u.uTop, top);
         gl.uniform1f(u.uLeft, left);
-        gl.uniform1f(u.uRailW, width);
+        gl.uniform1f(u.uRailW, railW);
+        gl.uniform1f(u.uHeaderH, headerH);
+        gl.uniform1f(u.uStageH, stageH);
         gl.uniform1f(u.uHalf, TILE_HALF);
         gl.uniform1f(u.uRadius, TILE_RADIUS);
-        gl.uniform1f(u.uY, y);
-        gl.uniform1f(u.uUpper, upper);
-        gl.uniform1f(u.uLower, lower);
-        gl.uniform1f(u.uRound, round);
-        gl.uniform1f(u.uLean, lean);
+        gl.uniform2f(u.uSpacePos, spaceX.value, spaceY!.y);
+        gl.uniform1f(u.uSpaceUpper, spaceY!.upper);
+        gl.uniform1f(u.uSpaceLower, spaceY!.lower);
+        gl.uniform1f(u.uSpaceRound, spaceY!.round);
+        gl.uniform1f(u.uSpaceLean, spaceY!.lean);
+        gl.uniform1f(u.uSpacePres, spacePres.value);
+        gl.uniform2f(u.uRowPos, rowX.value, rowY!.y);
+        gl.uniform2f(u.uRowHalf, rowHW.value, rowHH.value);
+        gl.uniform1f(u.uRowUpper, rowY!.upper);
+        gl.uniform1f(u.uRowLower, rowY!.lower);
+        gl.uniform1f(u.uRowRound, rowY!.round);
+        gl.uniform1f(u.uRowLean, rowY!.lean);
+        gl.uniform1f(u.uRowPres, rowPres.value);
+        gl.uniform1f(u.uRowRadius, 9.5);
         gl.uniform1f(u.uSince, since);
         gl.uniform1f(u.uSeed, seed);
-        // A frozen clock under reduced motion; a wrapped one keeps float precision.
         gl.uniform1f(u.uTime, reduced.matches ? 2 : (now / 1000) % 3600);
-        gl.uniform3fv(u.uA, a);
-        gl.uniform3fv(u.uB, b);
-        gl.uniform3fv(u.uSidebar, sidebar);
+        gl.uniform3f(u.uA, colA[0].value, colA[1].value, colA[2].value);
+        gl.uniform3f(u.uB, colB[0].value, colB[1].value, colB[2].value);
+        gl.uniform3fv(u.uSidebar, sidebarColor);
+        gl.uniform3fv(u.uPillFill, pillFillColor);
         gl.uniform1fv(u.uTiles, tileBuffer);
         gl.uniform1i(u.uCount, nearCount);
         gl.clearColor(0, 0, 0, 0);
         gl.clear(gl.COLOR_BUFFER_BIT);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
       };
-      const elemTransform = `translateY(${top}px)`;
-      if (elemTransform !== lastElemTransform) {
-        element.style.transform = elemTransform;
-        lastElemTransform = elemTransform;
+
+      // Rail canvas lives inside `.space-rail` (scrolling content), so offset by railScrollTop.
+      const railDrawH = Math.min(bandH, Math.max(0, railContentH - (clampedMin + railScrollTop)));
+      const railTransform = `translateY(${clampedMin + railScrollTop}px)`;
+      if (railTransform !== lastRailTransform) {
+        railCanvas.style.transform = railTransform;
+        lastRailTransform = railTransform;
       }
-      paint(element, setup, 0, width, false);
-      if (spillSetup && cachedRailRect) {
-        // The spill is fixed, outside the rail's scroll clip: placed beside the rail's edge level
-        // with the band, it follows the rail's scroll by hand and stops at the rail's ends.
-        const box = cachedRailRect;
-        const spillBandTop = box.top + box.clientTop + top - box.scrollTop;
-        spillAt = [box.left + box.clientLeft + width - cachedSpillOrigin[0], spillBandTop - cachedSpillOrigin[1]];
-        const spillTransform = `translate(${spillAt[0]}px, ${spillAt[1]}px)`;
-        if (spillTransform !== lastSpillTransform) {
-          spill.style.transform = spillTransform;
-          lastSpillTransform = spillTransform;
-        }
-        const above = Math.max(0, box.top - spillBandTop);
-        const below = Math.max(0, spillBandTop + band - box.bottom);
-        const spillClip = `inset(${above}px 0 ${below}px 0)`;
-        if (spillClip !== lastSpillClip) {
-          spill.style.clipPath = spillClip;
-          lastSpillClip = spillClip;
-        }
-        paint(spill, spillSetup, width, SPILL, true);
+      if (spacePres.value > 0.005 || (rowPres.value > 0.005 && rowX.value - rowHW.value < railW + NAV_MARGIN)) {
+        paintSlice(railCanvas, railSetup, 0, railW, clampedMin, Math.max(0, railDrawH), false);
+      } else {
+        railCanvas.style.visibility = "hidden";
       }
 
-      // Full rate while the plate moves or the rim glints; then a slow drift at
-      // ~20 fps using a timer (not a 60-120 Hz rAF spin), paused in the background.
+      if (sideCanvas && sideSetup) {
+        const sideTransform = `translateY(${clampedMin}px)`;
+        if (sideTransform !== lastSideTransform) {
+          sideCanvas.style.transform = sideTransform;
+          lastSideTransform = sideTransform;
+        }
+        paintSlice(sideCanvas, sideSetup, railW, panelW, clampedMin, bandH, true);
+      }
+
       if (reduced.matches || !active()) return;
       if (fast) {
         schedule();
@@ -715,6 +1073,7 @@ const SpaceGlow = memo(function SpaceGlow({ spaces, activeSpaceId }: { spaces: S
         }, 48);
       }
     };
+
     const schedule = () => {
       if (!frame) frame = requestAnimationFrame(draw);
     };
@@ -722,21 +1081,37 @@ const SpaceGlow = memo(function SpaceGlow({ spaces, activeSpaceId }: { spaces: S
       layoutDirty = true;
       cancelScheduled();
       if (!active()) last = 0;
-      if (prime && spring && !reduced.matches) {
-        readLayout();
-        if (cachedIndex >= 0 && cachedId !== selected && selected !== undefined) {
-          since = 0;
-          seed = Math.random();
-          selected = cachedId;
-          spring.step(cachedTiles[cachedIndex], 0);
-          fast = true;
-          primed = true;
-          last = performance.now();
-        }
+      if (prime && !reduced.matches) {
+        primed = true;
+        last = performance.now();
       }
       schedule();
     };
     const wake = () => kick.current();
+
+    // 1:1 scroll lock on rail & sidebar scrollers so scrolling never rubber-bands the glow.
+    let lastRailScroll = rail.scrollTop;
+    const onRailScroll = () => {
+      const next = rail.scrollTop;
+      const dy = lastRailScroll - next;
+      lastRailScroll = next;
+      if (spaceY && !propsRef.current.inDirect) spaceY.shift(dy);
+      kick.current();
+    };
+    const scrollPositions = new WeakMap<Element, number>();
+    const onSidebarScroll = (event: Event) => {
+      const target = event.target;
+      if (!(target instanceof HTMLElement)) return;
+      const prev = scrollPositions.get(target) ?? target.scrollTop;
+      const dy = prev - target.scrollTop;
+      scrollPositions.set(target, target.scrollTop);
+      if (dy !== 0) {
+        if (rowY && rowPres.to > 0.5) rowY.shift(dy);
+        if (spaceY && propsRef.current.inDirect) spaceY.shift(dy);
+      }
+      kick.current();
+    };
+
     const onBlur = () => {
       cancelScheduled();
       last = 0;
@@ -748,11 +1123,13 @@ const SpaceGlow = memo(function SpaceGlow({ spaces, activeSpaceId }: { spaces: S
     const themeObserver = new MutationObserver(onTheme);
     themeObserver.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ["style", "class", "data-theme"],
+      attributeFilter: ["style", "class", "data-theme", "data-appearance"],
     });
     const resize = new ResizeObserver(wake);
     resize.observe(rail);
-    rail.addEventListener("scroll", wake, { passive: true });
+    if (panel) resize.observe(panel);
+    rail.addEventListener("scroll", onRailScroll, { passive: true });
+    panel?.addEventListener("scroll", onSidebarScroll, { passive: true, capture: true });
     window.addEventListener("resize", wake);
     document.addEventListener("visibilitychange", wake);
     window.addEventListener("focus", wake);
@@ -760,31 +1137,31 @@ const SpaceGlow = memo(function SpaceGlow({ spaces, activeSpaceId }: { spaces: S
     reduced.addEventListener("change", wake);
     colorScheme.addEventListener("change", onTheme);
     const lost = (event: Event) => event.preventDefault();
-    element.addEventListener("webglcontextlost", lost);
-    spill.addEventListener("webglcontextlost", lost);
+    railCanvas.addEventListener("webglcontextlost", lost);
+    sideCanvas?.addEventListener("webglcontextlost", lost);
     schedule();
     return () => {
       cancelScheduled();
+      if (bloomTimer !== undefined) clearTimeout(bloomTimer);
       themeObserver.disconnect();
       resize.disconnect();
-      rail.removeEventListener("scroll", wake);
+      rail.removeEventListener("scroll", onRailScroll);
+      panel?.removeEventListener("scroll", onSidebarScroll, true);
       window.removeEventListener("resize", wake);
       document.removeEventListener("visibilitychange", wake);
       window.removeEventListener("focus", wake);
       window.removeEventListener("blur", onBlur);
       reduced.removeEventListener("change", wake);
       colorScheme.removeEventListener("change", onTheme);
-      element.removeEventListener("webglcontextlost", lost);
-      spill.removeEventListener("webglcontextlost", lost);
-      // Release the contexts only once the canvases have left the page: React's development
-      // remount runs this cleanup and then the effect again on the same canvases, which would
-      // otherwise get their contexts back lost and switch the glow off.
+      railCanvas.removeEventListener("webglcontextlost", lost);
+      sideCanvas?.removeEventListener("webglcontextlost", lost);
       setTimeout(() => {
-        if (!element.isConnected) setup.gl.getExtension("WEBGL_lose_context")?.loseContext();
-        if (!spill.isConnected) spillSetup?.gl.getExtension("WEBGL_lose_context")?.loseContext();
+        if (!railCanvas.isConnected) railSetup.gl.getExtension("WEBGL_lose_context")?.loseContext();
+        if (sideCanvas && !sideCanvas.isConnected) sideSetup?.gl.getExtension("WEBGL_lose_context")?.loseContext();
       });
       kick.current = () => {};
       delete rail.dataset.glow;
+      if (room) delete room.dataset.navGlow;
     };
   }, []);
 
@@ -794,14 +1171,9 @@ const SpaceGlow = memo(function SpaceGlow({ spaces, activeSpaceId }: { spaces: S
       if (url) sampleIcon(url, () => kick.current());
     }
     kick.current(true);
-  }, [spaces, activeSpaceId]);
+  }, [spaces, activeSpaceId, activeRowKey, inDirect, spacePending]);
 
-  return (
-    <>
-      <canvas ref={canvas} className="space-glow" aria-hidden="true" />
-      <canvas ref={spillCanvas} className="space-glow-spill" aria-hidden="true" />
-    </>
-  );
+  return <canvas ref={canvas} className="space-glow" aria-hidden="true" />;
 });
 
 export default SpaceGlow;

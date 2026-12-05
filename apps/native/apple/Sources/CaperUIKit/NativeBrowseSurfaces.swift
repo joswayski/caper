@@ -212,7 +212,7 @@ final class NativeChannelView: UIStackView {
         presence.isHidden = !live
         backgroundColor = .clear
         layer.borderWidth = 0
-        header.backgroundColor = model.selectedChannelID == id ? UIKitStyle.terracotta.withAlphaComponent(0.16) : .clear
+        header.backgroundColor = (model.selectedChannelID == id && !SpaceGlowView.available) ? UIKitStyle.terracotta.withAlphaComponent(0.16) : .clear
         header.layer.cornerRadius = CaperTheme.Radius.control
         accessibilityIdentifier = own ? "own-voice-channel-\(id)" : live ? "live-room-\(id)" : nil
         accessibilityLabel = own ? (directCall ? "Your call with \(channelName)" : "Your call in #\(channelName)") : nil

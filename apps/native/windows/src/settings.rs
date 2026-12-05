@@ -1029,8 +1029,8 @@ impl Builder<'_> {
         let card_w = (inner - card_gap) / 2.0;
         let card_h = 98.0;
         for (i, (part, label)) in [
-            (SPart::ThemeObsidian, "Obsidian (Dark)"),
-            (SPart::ThemePaper, "Paper (Light)"),
+            (SPart::ThemeObsidian, "Night (Dark)"),
+            (SPart::ThemePaper, "Day (Light)"),
         ]
         .into_iter()
         .enumerate()
@@ -2015,7 +2015,7 @@ fn draw_theme_card(
             primary: 0x111217,
             muted: 0x656876,
             action: 0x111217,
-            name: "Paper",
+            name: "Day",
             mode: "Light",
         }
     } else {
@@ -2027,7 +2027,7 @@ fn draw_theme_card(
             primary: 0xF4F4F6,
             muted: 0x8F919C,
             action: 0xF4F4F6,
-            name: "Obsidian",
+            name: "Night",
             mode: "Dark",
         }
     };

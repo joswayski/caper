@@ -292,7 +292,8 @@ pub const RAIL_ITEM: f32 = 40.0;
 /// Space rail tiles are avatar squircles (web's `--radius-avatar`, 32%).
 pub const RAIL_TILE_RADIUS: f32 = RAIL_ITEM * 0.32;
 pub const RAIL_PITCH: f32 = 47.0;
-pub const RAIL_TOP: f32 = 12.0;
+/// First space tile top: 7 + 40/2 = 27 DIPs, dead-centre with HEADER_H (54 DIPs).
+pub const RAIL_TOP: f32 = 7.0;
 
 #[cfg(test)]
 mod tests {

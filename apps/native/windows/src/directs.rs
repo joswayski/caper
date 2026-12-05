@@ -473,6 +473,7 @@ pub fn draw(
     (top, width): (f32, f32),
     hover: Option<Spot>,
     menu: Option<usize>,
+    glow_active: bool,
 ) -> Result<()> {
     if rows.is_empty() {
         return Ok(());
@@ -506,7 +507,9 @@ pub fn draw(
         let r = rect(12.0, y, width - 12.0, y + ROW_H);
         let lit = matches!(hover, Some(Spot::Row(j) | Spot::Options(j)) if j == k);
         if row.active {
-            fill_round(dc, r, RADIUS, &g.brushes.selected);
+            if !glow_active {
+                fill_round(dc, r, RADIUS, &g.brushes.selected);
+            }
         } else if lit {
             fill_round(dc, r, RADIUS, &g.brushes.hover);
         }

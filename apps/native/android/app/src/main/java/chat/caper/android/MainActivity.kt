@@ -115,6 +115,7 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.onSizeChanged
@@ -859,11 +860,30 @@ private val LocalSettingsFocus = staticCompositionLocalOf<FocusRequester?> { nul
                     LaunchedEffect(navigationOpen, membersShown) { if (navigationOpen || membersShown) focusManager.clearFocus() }
                     LaunchedEffect(membersShown) { if (!members.dragging) members.settle(membersShown) }
                     val membersInView by remember { derivedStateOf { members.value > 0f } }
-                    CompositionLocalProvider(LocalBrowseDrawer provides drawer, LocalMembersDrawer provides members) {
+                    val inDirect = state.selectedDirectId != null
+                    val navSpaceId = if (inDirect) null else (state.openingSpaceId ?: state.selectedSpace?.space?.id)
+                    val navRowKey = if (inDirect) "dm:${state.selectedDirectId}" else state.selectedChannel?.id?.let { "ch:$it" }
+                    val activeDirectAsset = state.selectedDirectId?.let { dmId ->
+                        val dm = state.directConversations.firstOrNull { it.id == dmId }
+                        when {
+                            dm == null -> null
+                            dm.isSelf(state.account?.id) -> state.account?.avatarAsset
+                            else -> dm.peer?.avatarAsset ?: dm.group?.others(state.account?.id)?.firstOrNull()?.avatarAsset
+                        }
+                    }
+                    val navGlow = rememberNavGlowHostState(
+                        spaces = state.spaces,
+                        selectedSpaceId = navSpaceId,
+                        activeRowKey = navRowKey,
+                        inDirect = inDirect,
+                        spacePending = !inDirect && state.openingSpaceId != null,
+                        activeDirectAsset = activeDirectAsset,
+                    )
+                    CompositionLocalProvider(LocalBrowseDrawer provides drawer, LocalMembersDrawer provides members, LocalNavGlow provides navGlow) {
                         Box(Modifier.fillMaxSize().clipToBounds().background(Blackout).browseDrag(drawer) { latestSetNavigationOpen(it) }) {
                             // Browse, account bar included, stays still beneath the conversation, which slides off to reveal it.
                             if (navigationOpen || browseUncovered) Column(Modifier.fillMaxHeight().fillMaxWidth(BROWSE_SHARE).then(if (navigationOpen) Modifier else Modifier.clearAndSetSemantics {})) {
-                                Row(Modifier.weight(1f).browseSwipeRegion(drawer, enabled = state.selectedChannel != null || state.selectedDirectId != null || state.feedbackShown)) {
+                                Row(Modifier.weight(1f).onGloballyPositioned { navGlow.rootBounds = it.boundsInRoot() }.browseSwipeRegion(drawer, enabled = state.selectedChannel != null || state.selectedDirectId != null || state.feedbackShown)) {
                                     SpaceRail(state, voice, viewModel, show, browseChannels, Modifier.width(60.dp), closeNavigation = { setNavigationOpen(false) })
                                     ChannelSidebar(state, voice, viewModel, show,
                                         Modifier.weight(1f).padding(top = 8.dp, end = 8.dp).clip(RoundedCornerShape(RadiusCanvas)),
@@ -909,18 +929,43 @@ private val LocalSettingsFocus = staticCompositionLocalOf<FocusRequester?> { nul
                             }
                         }
                     }
-                } else Row {
-                    SpaceRail(state, voice, viewModel, show, browseChannels, Modifier.width(60.dp))
-                    ChannelSidebar(state, voice, viewModel, show, Modifier.width(280.dp), channelsExpanded, { channelsExpanded = it }, browsing, { browsing = it }, pendingVoiceJoin, voicePermissionError, { voicePermissionError = null },
-                        joinVoice, leaveVoice)
-                    if (medium) Box(Modifier.weight(1f).fillMaxHeight()) {
-                        Conversation(state, voice, viewModel, show, false, membersVisible, { membersVisible = !membersVisible }, voicePermissionError,
-                            { voicePermissionError = null }, joinVoice, pendingVoiceJoin, ::pickFiles, browseChannels, Modifier.fillMaxSize()) { setNavigationOpen(true) }
-                        if (membersVisible && state.selectedChannel?.joined == true && state.selectedDirectId == null && state.visit == null) MemberPresencePanel(state, viewModel, Modifier.padding(top = 54.dp).width(220.dp).fillMaxHeight().align(Alignment.CenterEnd), close = { membersVisible = false })
-                    } else {
-                        Conversation(state, voice, viewModel, show, false, membersVisible, { membersVisible = !membersVisible }, voicePermissionError,
-                            { voicePermissionError = null }, joinVoice, pendingVoiceJoin, ::pickFiles, browseChannels, Modifier.weight(1f)) { setNavigationOpen(true) }
-                        if (membersVisible && state.selectedChannel?.joined == true && state.selectedDirectId == null && state.visit == null) MemberPresencePanel(state, viewModel, Modifier.width(220.dp).fillMaxHeight(), close = { membersVisible = false })
+                } else {
+                    val inDirect = state.selectedDirectId != null
+                    val navSpaceId = if (inDirect) null else (state.openingSpaceId ?: state.selectedSpace?.space?.id)
+                    val navRowKey = if (inDirect) "dm:${state.selectedDirectId}" else state.selectedChannel?.id?.let { "ch:$it" }
+                    val activeDirectAsset = state.selectedDirectId?.let { dmId ->
+                        val dm = state.directConversations.firstOrNull { it.id == dmId }
+                        when {
+                            dm == null -> null
+                            dm.isSelf(state.account?.id) -> state.account?.avatarAsset
+                            else -> dm.peer?.avatarAsset ?: dm.group?.others(state.account?.id)?.firstOrNull()?.avatarAsset
+                        }
+                    }
+                    val navGlow = rememberNavGlowHostState(
+                        spaces = state.spaces,
+                        selectedSpaceId = navSpaceId,
+                        activeRowKey = navRowKey,
+                        inDirect = inDirect,
+                        spacePending = !inDirect && state.openingSpaceId != null,
+                        activeDirectAsset = activeDirectAsset,
+                    )
+                    CompositionLocalProvider(LocalNavGlow provides navGlow) {
+                        Row {
+                            Row(Modifier.onGloballyPositioned { navGlow.rootBounds = it.boundsInRoot() }) {
+                                SpaceRail(state, voice, viewModel, show, browseChannels, Modifier.width(60.dp))
+                                ChannelSidebar(state, voice, viewModel, show, Modifier.width(280.dp), channelsExpanded, { channelsExpanded = it }, browsing, { browsing = it }, pendingVoiceJoin, voicePermissionError, { voicePermissionError = null },
+                                    joinVoice, leaveVoice)
+                            }
+                            if (medium) Box(Modifier.weight(1f).fillMaxHeight()) {
+                                Conversation(state, voice, viewModel, show, false, membersVisible, { membersVisible = !membersVisible }, voicePermissionError,
+                                    { voicePermissionError = null }, joinVoice, pendingVoiceJoin, ::pickFiles, browseChannels, Modifier.fillMaxSize()) { setNavigationOpen(true) }
+                                if (membersVisible && state.selectedChannel?.joined == true && state.selectedDirectId == null && state.visit == null) MemberPresencePanel(state, viewModel, Modifier.padding(top = 54.dp).width(220.dp).fillMaxHeight().align(Alignment.CenterEnd), close = { membersVisible = false })
+                            } else {
+                                Conversation(state, voice, viewModel, show, false, membersVisible, { membersVisible = !membersVisible }, voicePermissionError,
+                                    { voicePermissionError = null }, joinVoice, pendingVoiceJoin, ::pickFiles, browseChannels, Modifier.weight(1f)) { setNavigationOpen(true) }
+                                if (membersVisible && state.selectedChannel?.joined == true && state.selectedDirectId == null && state.visit == null) MemberPresencePanel(state, viewModel, Modifier.width(220.dp).fillMaxHeight(), close = { membersVisible = false })
+                            }
+                        }
                     }
                 }
             }
@@ -1018,11 +1063,9 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
     val settle = remember { Animatable(0f) }
     var settleId by remember { mutableStateOf<String?>(null) }
     val reorderable = state.account != null
-    // Drawn after the sidebar beside it, so the glow's spill past the rail's edge shows over it.
-    Column(modifier.zIndex(1f).fillMaxHeight().background(Blackout), horizontalAlignment = Alignment.CenterHorizontally) {
-      Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(vertical = 14.dp)
-        // Tiles are 48dp avatar squircles ([PictureShape]: 30% corners, 14.4dp).
-        .spaceGlow(spaces, railSpaceId, tileCentres, tileHalf = 24f, tileRadius = 14.4f)
+    val navGlow = LocalNavGlow.current
+    Column(modifier.fillMaxHeight().background(Blackout).navGlowRail(navGlow), horizontalAlignment = Alignment.CenterHorizontally) {
+      Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(top = 13.dp, bottom = 14.dp)
         .pointerInput(reorderable, still) {
             if (!reorderable) return@pointerInput
             val half = 24.dp.toPx()
@@ -1064,7 +1107,7 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
                     if (dragging == null && abs(change.position.y - down.position.y) > slop) dragging = lift()
                     val current = dragging ?: continue
                     // Near an edge, a long rail scrolls toward the finger.
-                    val inView = change.position.y - scroll.value + 14.dp.toPx()
+                    val inView = change.position.y - scroll.value + 13.dp.toPx()
                     if (inView < 32.dp.toPx()) scroll.dispatchRawDelta(-8.dp.toPx())
                     else if (inView > scroll.viewportSize - 32.dp.toPx()) scroll.dispatchRawDelta(8.dp.toPx())
                     val delta = (change.position.y - down.position.y).coerceIn(tops.first() - tops[index], tops.last() - tops[index])
@@ -1127,6 +1170,10 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
             }.fillMaxWidth().onPlaced { tile ->
                 val centre = tile.positionInParent().y + tile.size.height / 2f
                 if (tileCentres[space.id] != centre) tileCentres[space.id] = centre
+                val rootCenterY = tile.boundsInRoot().center.y
+                if (navGlow != null && navGlow.spaceCentersInRoot[space.id] != rootCenterY) {
+                    navGlow.spaceCentersInRoot[space.id] = rootCenterY
+                }
             }, contentAlignment = Alignment.Center) {
                 // New messages: a small dot in the rail margin, beside the tile. The
                 // selected space's glow takes its place.
@@ -1365,11 +1412,13 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
     LaunchedEffect(channel.id, channel.joined, demo, accountId, available) {
         if (channel.joined && BuildConfig.ENABLE_NATIVE_VOICE && available == null) viewModel.checkVoiceAvailability(channel)
     }
+    val navGlow = LocalNavGlow.current
     val openChannel: () -> Unit = { viewModel.selectChannel(channel); closeNavigation?.invoke() }
     Column(Modifier.fillMaxWidth()) {
         Row(
             Modifier.fillMaxWidth().height(48.dp).clip(MaterialTheme.shapes.small)
-                .background(if (selected) TerracottaWash else Color.Transparent),
+                .navGlowRowBounds(navGlow, "ch:${channel.id}")
+                .background(if (selected && navGlow?.active != true) TerracottaWash else Color.Transparent),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // The press starts at the row's edge; only the content is inset.
@@ -1494,9 +1543,12 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
     }
     // Your call's row becomes its call card when its channel is listed here.
     val callRowId = callRowChannelId(detail, voice)
-    Column(modifier.fillMaxHeight().background(SurfaceSidebar)) {
+    val navGlow = LocalNavGlow.current
+    Column(modifier.fillMaxHeight().background(SurfaceSidebar).navGlowSidebar(navGlow)) {
         // Web: the space name and its menu stay put while a long channel list scrolls.
-        Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp)) {
+        Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp).onGloballyPositioned { coords ->
+            if (navGlow != null) navGlow.headerBottomInRoot = coords.boundsInRoot().bottom
+        }) {
             Row(Modifier.fillMaxWidth().heightIn(min = 42.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (detail != null && !detail.space.demo) Box(Modifier.weight(1f)) {
                     // Web: the space name opens a menu with Space settings (owners) or Leave space,
@@ -1769,8 +1821,12 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
                     { viewModel.setRequestsOpen(!requestsShown) }) { request -> viewModel.selectDirect(request); closeNavigation?.invoke() }
                 val selfDirect = state.directConversations.firstOrNull { it.isSelf(state.account.id) }
                 val selfSelected = selfDirect != null && selfDirect.id == state.selectedDirectId
+                LaunchedEffect(state.account.avatarAsset, state.account.avatarUrl) {
+                    pictureOf(state.account.avatarAsset, state.account.avatarUrl)?.let { SpaceGlowColors.sample(context, it) }
+                }
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).heightIn(min = 44.dp).clip(MaterialTheme.shapes.small)
-                    .background(if (selfSelected) TerracottaWash else Color.Transparent)
+                    .then(if (selfDirect != null) Modifier.navGlowRowBounds(navGlow, "dm:${selfDirect.id}", dmAvatarAsset = state.account.avatarAsset, isDm = true) else Modifier)
+                    .background(if (selfSelected && navGlow?.active != true) TerracottaWash else Color.Transparent)
                     .clickable(enabled = !state.busy, role = Role.Button) { viewModel.openSelfDirect(); closeNavigation?.invoke() }
                     .semantics { if (selfSelected) selected = true }.padding(horizontal = 9.dp),
                     verticalAlignment = Alignment.CenterVertically) {
@@ -1795,9 +1851,16 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
                         val unread = directUnread(direct) && !muted && direct.peer?.id !in blockedIds
                         var optionsOpen by remember(direct.id) { mutableStateOf(false) }
                         val openOptions = { optionsOpen = true; viewModel.refreshNotificationSettings() }
+                        val dmAvatarMember = direct.peer ?: group?.others(state.account.id)?.firstOrNull()
+                        val dmAvatarAsset = dmAvatarMember?.avatarAsset
+                        val dmAvatarUrl = dmAvatarMember?.avatarUrl
+                        LaunchedEffect(dmAvatarAsset, dmAvatarUrl) {
+                            pictureOf(dmAvatarAsset, dmAvatarUrl)?.let { SpaceGlowColors.sample(context, it) }
+                        }
                         // Options: the ⋯ button, or a long press like message actions.
                         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).heightIn(min = 44.dp).clip(MaterialTheme.shapes.small)
-                            .background(if (selected) TerracottaWash else Color.Transparent)
+                            .navGlowRowBounds(navGlow, "dm:${direct.id}", dmAvatarAsset = dmAvatarAsset, isDm = true)
+                            .background(if (selected && navGlow?.active != true) TerracottaWash else Color.Transparent)
                             .combinedClickable(role = Role.Button, onLongClick = openOptions, onLongClickLabel = "Options for $title") {
                                 viewModel.selectDirect(direct); closeNavigation?.invoke()
                             }.semantics { if (selected) this.selected = true }.padding(start = 9.dp),

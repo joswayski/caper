@@ -1854,9 +1854,9 @@ impl App {
         }
     }
 
-    /// Moves the glow toward the selected tile and paces its frames: every
-    /// display frame while it moves or sweeps, then the drift timer, still
-    /// in the background, minimized or with animations off.
+    /// Moves the unified navigation glow toward the selected space/channel or DM
+    /// and paces its frames: every display frame while moving or glinting, then the
+    /// drift timer, still in the background, minimized or with animations off.
     fn glow_tick(&mut self) {
         let animate = files::motion()
             && unsafe { GetForegroundWindow() == self.hwnd && !IsIconic(self.hwnd).as_bool() };
@@ -1867,14 +1867,81 @@ impl App {
             self.need = true;
         }
         let offsets = self.space_offsets();
-        let target = self.glow_space().map(|i| {
-            let (_, y, _, h) = Self::space_rect(i);
-            (i, y + h / 2.0 + offsets.get(i).copied().unwrap_or(0.0))
+        let space_tiles: Vec<f32> = (0..self.c.spaces.len())
+            .map(|i| {
+                let (_, y, _, h) = Self::space_rect(i);
+                y + h / 2.0 + offsets.get(i).copied().unwrap_or(0.0)
+            })
+            .collect();
+        let space_colors: Vec<_> = self
+            .c
+            .spaces
+            .iter()
+            .map(|space| avatars::glow_colors(&space.icon))
+            .collect();
+        let in_direct = self.c.direct.is_some();
+        let space_pending = self
+            .live
+            .as_ref()
+            .is_some_and(|l| self.c.is_live() && l.pending_space().is_some());
+        let space_target = (!in_direct).then(|| self.glow_space()).flatten().map(|i| {
+            let cy = space_tiles.get(i).copied().unwrap_or(27.0);
+            (i, cy)
         });
-        self.dirty.rail |= self.glow.follow(target, animate);
+
+        let drows = self.direct_rows();
+        let mut dm_rows = Vec::with_capacity(drows.len());
+        let mut dm_colors = Vec::with_capacity(drows.len());
+        let mut active_dm = None;
+        for (k, row) in drows.iter().enumerate() {
+            let r = self.direct_rect(k);
+            let cols = avatars::glow_colors(&row.avatar);
+            dm_rows.push(r.1 + r.3 * 0.5);
+            dm_colors.push(cols);
+            if row.active {
+                active_dm = Some((k, r, cols));
+            }
+        }
+
+        let (row_target, colors) = if in_direct {
+            if let Some((k, r, cols)) = active_dm {
+                (Some((0x10_0000 + k, r)), cols)
+            } else {
+                (None, caper_client::space_glow::DEFAULT_COLORS)
+            }
+        } else {
+            let sp_cols = space_target
+                .and_then(|(i, _)| space_colors.get(i).copied())
+                .unwrap_or(caper_client::space_glow::DEFAULT_COLORS);
+            let ch_row = (!space_pending
+                && self.c.channel < self.c.channels.len()
+                && self.channel_shown(self.c.channel))
+            .then(|| {
+                let r = self.channel_rect(self.c.channel);
+                (r.2 > 0.0 && r.3 > 0.0).then_some((self.c.channel, r))
+            })
+            .flatten();
+            (ch_row, sp_cols)
+        };
+
+        let target = glow::NavTarget {
+            space: space_target,
+            row: row_target,
+            in_direct,
+            space_pending,
+            colors,
+            space_tiles,
+            space_colors,
+            dm_rows,
+            dm_colors,
+        };
+        let (rd, sd) = self.glow.follow_nav(&target, RAIL_W, animate);
+        self.dirty.rail |= rd;
+        self.dirty.sidebar |= sd;
         let pace = self.glow.pace(animate);
         if pace == glow::Pace::Fast {
-            self.dirty.rail = true;
+            self.dirty.rail |= self.glow.rail_active();
+            self.dirty.sidebar |= self.glow.sidebar_active();
             self.need = true;
         }
         let drift = pace == glow::Pace::Slow;
@@ -3583,7 +3650,8 @@ impl App {
                         let _ = KillTimer(Some(self.hwnd), glow::TIMER_GLOW);
                     }
                     self.glow_timer = false;
-                    self.dirty.rail = true;
+                    self.dirty.rail |= self.glow.rail_active();
+                    self.dirty.sidebar |= self.glow.sidebar_active();
                     self.need = true;
                 }
                 drop_overlay::TIMER_DROP => self.need = true,
@@ -5467,32 +5535,32 @@ impl App {
             } else {
                 self.h
             };
-            // The selected space's glow, under its tile and melting into
-            // the sidebar.
-            let glow_paint = selected.and_then(|_| {
-                let tiles = (0..c.spaces.len())
-                    .map(|i| {
-                        let (_, y, _, h) = Self::space_rect(i);
-                        y + h / 2.0 + offsets.get(i).copied().unwrap_or(0.0)
-                    })
-                    .collect();
-                let colors: Vec<_> = c
-                    .spaces
-                    .iter()
-                    .map(|space| avatars::glow_colors(&space.icon))
-                    .collect();
-                self.glow.paint(
-                    tiles,
-                    &colors,
-                    glow::rgb(theme::surface_sidebar()),
-                    files::motion(),
-                )
-            });
-            let rail_h = self.h;
+            let sw = self.sidebar_w();
+            let tiles: Vec<f32> = (0..c.spaces.len())
+                .map(|i| {
+                    let (_, y, _, h) = Self::space_rect(i);
+                    y + h / 2.0 + offsets.get(i).copied().unwrap_or(0.0)
+                })
+                .collect();
+            let pill_fill = if theme::is_light() {
+                [1.0, 1.0, 1.0]
+            } else {
+                [21.0 / 255.0, 23.0 / 255.0, 30.0 / 255.0]
+            };
+            let glow_paint = self.glow.paint(
+                tiles,
+                RAIL_W,
+                sw,
+                self.h,
+                HEADER_H,
+                glow::rgb(theme::surface_sidebar()),
+                pill_fill,
+                files::motion(),
+            );
             self.rail.draw(s, |dc| unsafe {
                 dc.Clear(Some(&gfx::color(theme::blackout(), 1.0)));
                 if let Some(p) = &glow_paint {
-                    glow::draw(dc, p, RAIL_W, rail_h, RAIL_ITEM / 2.0, RAIL_TILE_RADIUS, s)?;
+                    glow::draw_rail(dc, p, RAIL_ITEM / 2.0, RAIL_TILE_RADIUS, s)?;
                 }
                 for i in order {
                     let space = &c.spaces[i];
@@ -5730,12 +5798,10 @@ impl App {
                 }
                 Ok(())
             })?;
-            // The rail edge's line spilling softly past it, over the sidebar.
+            // The unified navigation glow renders its sidebar half directly behind
+            // channels and DMs in `self.sidebar`, so `rail_spill` stays clear.
             self.rail_spill.draw(s, |dc| unsafe {
                 dc.Clear(Some(&gfx::color(0x000000, 0.0)));
-                if let Some(p) = &glow_paint {
-                    glow::draw_spill(dc, p, RAIL_W, rail_h, RAIL_ITEM / 2.0, 13.0, s)?;
-                }
                 Ok(())
             })?;
             avatars_drawn(&mut animated.rail);
@@ -5746,6 +5812,29 @@ impl App {
             let (hover, layouts) = (self.hover_channel, &self.channel_layouts);
             let (drows, dtop, dhover) = (self.direct_rows(), self.directs_top(), self.hover_direct);
             let dmenu = self.dm_menu_row();
+            let offsets = self.space_offsets();
+            let side_tiles: Vec<f32> = (0..c.spaces.len())
+                .map(|i| {
+                    let (_, y, _, h) = Self::space_rect(i);
+                    y + h / 2.0 + offsets.get(i).copied().unwrap_or(0.0)
+                })
+                .collect();
+            let pill_fill = if theme::is_light() {
+                [1.0, 1.0, 1.0]
+            } else {
+                [21.0 / 255.0, 23.0 / 255.0, 30.0 / 255.0]
+            };
+            let side_glow = self.glow.paint(
+                side_tiles,
+                RAIL_W,
+                sw,
+                self.h,
+                HEADER_H,
+                glow::rgb(theme::surface_sidebar()),
+                pill_fill,
+                files::motion(),
+            );
+            let glow_active = side_glow.is_some();
             // Notification menus: the space's button (and its bell while
             // muted), and per channel its button, bell, dimming and error.
             let open = self.dm_menu.as_ref().map(|m| m.scope.clone());
@@ -5781,6 +5870,9 @@ impl App {
                 .filter(|_| self.side_ring && !self.is_narrow());
             self.sidebar.draw(s, |dc| unsafe {
                 dc.Clear(Some(&gfx::color(theme::surface_sidebar(), 1.0)));
+                if let Some(p) = &side_glow {
+                    glow::draw_sidebar(dc, p, RAIL_ITEM / 2.0, RAIL_TILE_RADIUS, s)?;
+                }
                 if self.panes.focus == Some(panes::Pane::Sidebar) {
                     dc.FillRectangle(&rect(sw - 2.0, 0.0, sw, self.h), &g.brushes.terracotta);
                 }
@@ -5853,8 +5945,10 @@ impl App {
                     }
                     let (_, y, w, h) = self.channel_rect(i);
                     let r = rect(12.0, y, 12.0 + w, y + h);
-                    if i == c.channel {
-                        fill_round(dc, r, RADIUS, &g.brushes.selected);
+                    if i == c.channel && c.direct.is_none() {
+                        if !glow_active {
+                            fill_round(dc, r, RADIUS, &g.brushes.selected);
+                        }
                     } else if hover == Some(i) {
                         fill_round(dc, r, RADIUS, &g.brushes.hover);
                     }
@@ -5973,7 +6067,7 @@ impl App {
                 }
                 invites::draw_channel_plus(g, dc, channel_plus, invite_hover, sw);
                 invites::draw_sidebar(g, dc, &side_invites, invites_top, invite_hover, sw)?;
-                directs::draw(g, dc, &drows, (dtop, sw), dhover, dmenu)?;
+                directs::draw(g, dc, &drows, (dtop, sw), dhover, dmenu, glow_active)?;
                 let ring = match side_ring {
                     Some(Side::Channel(i)) if i < c.channels.len() && self.channel_shown(i) => {
                         Some(self.channel_rect(i))

@@ -1,25 +1,26 @@
-//! The selected space's liquid glow behind the rail's tiles
-//! (`caper_client::space_glow`, as web's `SpaceGlow.tsx`): a plate in the
-//! sidebar's colour around the selected tile, melting into the sidebar and
-//! rimmed in the icon's colours. Switching spaces moves it on the shared
-//! spring and glints faintly along the rim on arrival.
+//! Unified liquid navigation glow across the space rail, channels, and direct
+//! messages (`caper_client::space_glow`, matching web's `SpaceGlow.tsx`):
+//! one continuous SDF contour connecting the active space tile to its active
+//! channel via a balanced seam conduit, and smoothly pouring off the rail into
+//! an avatar-coloured liquid pill when viewing a DM.
 //!
-//! Pacing: every display frame while the plate moves or the rim glints,
-//! then about 15 fps for the slow drift, nothing while Caper is in the
-//! background or minimized. With Windows' animations off the plate jumps,
-//! its clock stands still and it draws only when the rail changes.
+//! Pacing: every display frame while moving or glinting, then ~15 fps for slow
+//! drift, nothing while Caper is in the background, minimized, or with Windows
+//! animations off.
 pub use caper_client::space_glow::SPILL;
-use caper_client::space_glow::{self, Rgb, Spring};
-use std::time::Instant;
+use caper_client::space_glow::{self, Follow, NavFrame, Rgb, Spring};
+use std::time::{Duration, Instant};
 use windows::Win32::Graphics::Direct2D::*;
 use windows::core::Result;
 
 /// The slow drift's frame timer.
 pub const TIMER_GLOW: usize = 57;
-/// About 15 fps between the faster frames.
+/// About 15 fps between faster frames.
 pub const DRIFT_MS: u32 = 66;
+/// Brief retract beat (75 ms) when switching between spaces so the old channel
+/// pill tucks into the seam before the new space's channel blooms out.
+const RETRACT_MS: u64 = 75;
 
-/// How often the glow wants frames.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Pace {
     Still,
@@ -27,97 +28,315 @@ pub enum Pace {
     Slow,
 }
 
+/// Row bounding rectangle `(x, y, w, h)` in stage DIPs (`x >= rail_w`).
+pub type RowRect = (f32, f32, f32, f32);
+
+/// Target geometry and colours for one tick of the unified navigation glow.
+pub struct NavTarget {
+    /// Selected space index and tile centre y (in stage DIPs), `None` in a DM.
+    pub space: Option<(usize, f32)>,
+    /// Active channel or DM row key and rect in stage DIPs (`x >= rail_w`).
+    pub row: Option<(usize, RowRect)>,
+    /// True while viewing a DM (the rail lobe drains into the DM pill).
+    pub in_direct: bool,
+    /// True while a newly clicked space's channel list is still loading.
+    pub space_pending: bool,
+    /// Target two-hue glow palette (active space icon or active DM avatar).
+    pub colors: [Rgb; 2],
+    /// All space tile centres and colours for passing-tile colour blends.
+    pub space_tiles: Vec<f32>,
+    pub space_colors: Vec<[Rgb; 2]>,
+    /// All DM row centres and colours for passing-avatar colour blends.
+    pub dm_rows: Vec<f32>,
+    pub dm_colors: Vec<[Rgb; 2]>,
+}
+
 pub struct Glow {
-    spring: Option<Spring>,
-    space: Option<usize>,
-    /// When the selection last moved, for the rim's glint.
+    space_y: Option<Spring>,
+    space_x: Follow,
+    space_pres: Follow,
+    row_y: Option<Spring>,
+    row_x: Follow,
+    row_hw: Follow,
+    row_hh: Follow,
+    row_pres: Follow,
+    col_a: [Follow; 3],
+    col_b: [Follow; 3],
+    prev_space: Option<usize>,
+    prev_row: Option<usize>,
+    prev_direct: bool,
+    retract_until: Option<Instant>,
     selected_at: Option<Instant>,
-    /// The arrival glint's seed, drawn at each selection change.
     seed: f32,
-    /// The previous step while the plate moves.
     last: Option<Instant>,
     epoch: Instant,
+    moving: bool,
 }
 
 impl Default for Glow {
     fn default() -> Self {
+        let [a, b] = space_glow::DEFAULT_COLORS;
         Self {
-            spring: None,
-            space: None,
+            space_y: None,
+            space_x: Follow::at(30.0),
+            space_pres: Follow::at(0.0),
+            row_y: None,
+            row_x: Follow::at(170.0),
+            row_hw: Follow::at(98.0),
+            row_hh: Follow::at(16.0),
+            row_pres: Follow::at(0.0),
+            col_a: [Follow::at(a[0]), Follow::at(a[1]), Follow::at(a[2])],
+            col_b: [Follow::at(b[0]), Follow::at(b[1]), Follow::at(b[2])],
+            prev_space: None,
+            prev_row: None,
+            prev_direct: false,
+            retract_until: None,
             selected_at: None,
-            seed: 0.0,
+            seed: 0.4,
             last: None,
             epoch: Instant::now(),
+            moving: false,
         }
     }
 }
 
-/// One frame's owned inputs, taken before the rail draws.
+/// One frame's owned inputs for drawing the rail and sidebar slices.
 pub struct Paint {
+    pub rail_w: f32,
+    pub sidebar_w: f32,
+    pub stage_h: f32,
+    pub header_h: f32,
     pub tiles: Vec<f32>,
-    pub y: f32,
-    pub velocity: f32,
-    pub upper: f32,
-    pub lower: f32,
-    pub round: f32,
-    pub lean: f32,
+    pub space_x: f32,
+    pub space_y: f32,
+    pub space_upper: f32,
+    pub space_lower: f32,
+    pub space_round: f32,
+    pub space_lean: f32,
+    pub space_presence: f32,
+    pub row_x: f32,
+    pub row_y: f32,
+    pub row_half_w: f32,
+    pub row_half_h: f32,
+    pub row_upper: f32,
+    pub row_lower: f32,
+    pub row_round: f32,
+    pub row_lean: f32,
+    pub row_presence: f32,
     pub since_select: f32,
     pub seed: f32,
     pub time: f32,
     pub colors: [Rgb; 2],
     pub sidebar: Rgb,
+    pub pill_fill: Rgb,
 }
 
 impl Glow {
-    /// Follows the selected space `target` (its index and tile centre y,
-    /// `None` outside a space). `animate` is false with animations off or
-    /// Caper in the background: the plate then jumps. True when the rail
-    /// needs drawing for it.
-    pub fn follow(&mut self, target: Option<(usize, f32)>, animate: bool) -> bool {
-        let Some((space, y)) = target else {
-            self.space = None;
+    /// Steps the unified navigation glow toward `target`.
+    /// Returns `(rail_dirty, sidebar_dirty)` so callers avoid redrawing idle surfaces.
+    pub fn follow_nav(&mut self, target: &NavTarget, rail_w: f32, animate: bool) -> (bool, bool) {
+        let has_any = target.space.is_some() || target.row.is_some();
+        if !has_any {
+            let had_rail = self.space_pres.value > 0.005;
+            let had_side = self.row_pres.value > 0.005 || had_rail;
+            self.space_y = None;
+            self.row_y = None;
+            self.space_pres.snap(0.0);
+            self.row_pres.snap(0.0);
+            self.prev_space = None;
+            self.prev_row = None;
+            self.prev_direct = false;
+            self.retract_until = None;
             self.selected_at = None;
             self.last = None;
-            return self.spring.take().is_some();
-        };
-        let changed = self.space != Some(space);
-        if changed {
-            // The first selection appears in place; later ones travel and glint.
-            self.selected_at = (self.space.is_some() && animate).then(Instant::now);
-            // Random enough: the clock's nanoseconds at the click.
-            self.seed = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0.0, |d| d.subsec_nanos() as f32 / 1e9);
-            self.space = Some(space);
+            self.moving = false;
+            return (had_rail, had_side);
         }
-        let spring = self.spring.get_or_insert(Spring::at(y));
-        if !animate {
-            let moved = *spring != Spring::at(y);
-            *spring = Spring::at(y);
-            self.last = None;
-            return changed || moved;
-        }
-        if *spring == Spring::at(y) {
-            self.last = None;
-            return changed;
-        }
+
         let now = Instant::now();
+        let first = self.space_y.is_none() && self.row_y.is_none();
+        let cur_space = target.space.map(|(i, _)| i);
+        let cur_row = target.row.map(|(k, _)| k);
+        let space_changed =
+            !first && cur_space != self.prev_space && !target.in_direct && !self.prev_direct;
+        let selection_changed = cur_space != self.prev_space
+            || cur_row != self.prev_row
+            || target.in_direct != self.prev_direct;
+
+        if selection_changed {
+            if !first && animate {
+                self.selected_at = Some(now);
+                self.seed = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0.4, |d| d.subsec_nanos() as f32 / 1e9);
+            }
+            if space_changed && animate {
+                self.retract_until = Some(now + Duration::from_millis(RETRACT_MS));
+            } else if !target.space_pending {
+                self.retract_until = None;
+            }
+            if self.prev_direct
+                && !target.in_direct
+                && self.space_pres.value < 0.08
+                && animate
+                && let Some(ry) = self.row_y
+            {
+                self.space_y = Some(Spring::at(ry.y));
+                self.space_x
+                    .snap(self.row_x.value - self.row_hw.value + 12.0);
+            }
+            self.prev_space = cur_space;
+            self.prev_row = cur_row;
+            self.prev_direct = target.in_direct;
+        }
+
+        let retracting = !target.in_direct
+            && (target.space_pending || self.retract_until.is_some_and(|until| now < until));
+        if !retracting {
+            self.retract_until = None;
+        }
+
+        let row_rect = target
+            .row
+            .map(|(_, (x, y, w, h))| (x + w * 0.5, y + h * 0.5, w * 0.5, h * 0.5));
+        let target_sp_pres = if !target.in_direct && target.space.is_some() {
+            1.0
+        } else {
+            0.0
+        };
+        let target_sp_x = if target_sp_pres > 0.5 {
+            rail_w * 0.5
+        } else if let Some((cx, _, hw, _)) = row_rect {
+            cx - hw + 14.0
+        } else {
+            rail_w * 0.5
+        };
+        let target_sp_y = if let Some((_, sy)) = target.space {
+            sy
+        } else if let Some((_, cy, _, _)) = row_rect {
+            cy
+        } else {
+            27.0
+        };
+
+        let target_row_pres = if row_rect.is_some() && !retracting {
+            1.0
+        } else {
+            0.0
+        };
+        let (target_row_x, target_row_y, target_row_hw, target_row_hh) =
+            if let Some((cx, cy, hw, hh)) = row_rect {
+                if target_row_pres > 0.5 {
+                    (cx, cy, hw, hh)
+                } else {
+                    (rail_w + 8.0, cy, 10.0, hh)
+                }
+            } else {
+                (rail_w + 8.0, target_sp_y, 10.0, 14.0)
+            };
+
+        if first || !animate {
+            let changed = first
+                || selection_changed
+                || self.space_y.is_none_or(|s| (s.y - target_sp_y).abs() > 0.1)
+                || self.row_y.is_none_or(|s| (s.y - target_row_y).abs() > 0.1)
+                || (self.space_pres.value - target_sp_pres).abs() > 0.01
+                || (self.row_pres.value - target_row_pres).abs() > 0.01;
+            self.space_y = Some(Spring::at(target_sp_y));
+            self.space_x.snap(target_sp_x);
+            self.space_pres.snap(target_sp_pres);
+            self.row_y = Some(Spring::at(target_row_y));
+            self.row_x.snap(target_row_x);
+            self.row_hw.snap(target_row_hw);
+            self.row_hh.snap(target_row_hh);
+            self.row_pres.snap(target_row_pres);
+            for i in 0..3 {
+                self.col_a[i].snap(target.colors[0][i]);
+                self.col_b[i].snap(target.colors[1][i]);
+            }
+            self.last = None;
+            self.moving = false;
+            return (changed, changed);
+        }
+
         let dt = self
             .last
-            .map_or(1.0 / 120.0, |last| (now - last).as_secs_f32());
+            .map_or(1.0 / 120.0, |last| (now - last).as_secs_f32())
+            .max(if selection_changed { 1.0 / 120.0 } else { 0.0 });
         self.last = Some(now);
-        if !spring.step(y, dt) {
+
+        if target_row_pres > 0.5
+            && self.row_pres.value < 0.08
+            && !target.in_direct
+            && let Some((_, cy, _, hh)) = row_rect
+        {
+            self.row_y = Some(Spring::at(cy));
+            self.row_x.snap(rail_w + 12.0);
+            self.row_hw.snap(14.0);
+            self.row_hh.snap(hh * 0.85);
+            self.row_pres.snap(0.05);
+        }
+
+        let sp_spring = self.space_y.get_or_insert(Spring::at(target_sp_y));
+        let row_spring = self.row_y.get_or_insert(Spring::at(target_row_y));
+
+        let mut moving = false;
+        moving |= sp_spring.step_seeded(target_sp_y, dt, self.seed);
+        moving |= self.space_x.step(target_sp_x, dt, 16.0, 0.74);
+        moving |= self.space_pres.step(target_sp_pres, dt, 13.0, 0.78);
+        moving |= row_spring.step_seeded(target_row_y, dt, self.seed + 0.37);
+        moving |= self.row_x.step(target_row_x, dt, 18.0, 0.78);
+        moving |= self.row_hw.step(target_row_hw, dt, 18.0, 0.78);
+        moving |= self.row_hh.step(target_row_hh, dt, 18.0, 0.78);
+        moving |= self.row_pres.step(target_row_pres, dt, 15.0, 0.80);
+
+        let cols = if target.in_direct
+            && self.space_pres.value < 0.08
+            && row_spring.velocity.abs() > 10.0
+            && !target.dm_rows.is_empty()
+        {
+            space_glow::colors_at(&target.dm_rows, &target.dm_colors, row_spring.y)
+        } else if !target.in_direct
+            && sp_spring.velocity.abs() > 10.0
+            && !target.space_tiles.is_empty()
+        {
+            space_glow::colors_at(&target.space_tiles, &target.space_colors, sp_spring.y)
+        } else {
+            target.colors
+        };
+        for ((a, c0), (b, c1)) in self
+            .col_a
+            .iter_mut()
+            .zip(cols[0])
+            .zip(self.col_b.iter_mut().zip(cols[1]))
+        {
+            moving |= a.step(c0, dt, 11.0, 0.90);
+            moving |= b.step(c1, dt, 11.0, 0.90);
+        }
+
+        self.moving = moving || retracting;
+        if !self.moving {
             self.last = None;
         }
-        true
+        let rail_active = self.space_pres.value > 0.005 || selection_changed;
+        let side_active = self.row_pres.value > 0.005 || rail_active;
+        let dirty = selection_changed || self.moving;
+        (dirty && rail_active, dirty && side_active)
     }
 
-    /// The selected space's tile is now at index `space` (the rail was
-    /// reordered): the plate travels to it without a new selection's glint.
+    /// Reindexed after rail drag-and-drop: glides without a new selection's glint.
     pub fn reindex(&mut self, space: Option<usize>) {
-        if self.space.is_some() && space.is_some() {
-            self.space = space;
+        if self.prev_space.is_some() && space.is_some() {
+            self.prev_space = space;
         }
+    }
+
+    pub fn rail_active(&self) -> bool {
+        self.space_pres.value > 0.005
+    }
+
+    pub fn sidebar_active(&self) -> bool {
+        self.row_pres.value > 0.005 || self.space_pres.value > 0.005
     }
 
     fn since_select(&self) -> f32 {
@@ -126,44 +345,79 @@ impl Glow {
     }
 
     pub fn pace(&self, animate: bool) -> Pace {
-        match self.spring {
-            None => Pace::Still,
-            Some(_) if !animate => Pace::Still,
-            Some(s) if s.velocity != 0.0 || self.last.is_some() || self.since_select() < 1.2 => {
-                Pace::Fast
-            }
-            Some(_) => Pace::Slow,
+        if self.space_y.is_none() && self.row_y.is_none() {
+            return Pace::Still;
+        }
+        if !animate {
+            return Pace::Still;
+        }
+        if self.moving || self.last.is_some() || self.since_select() < 1.2 {
+            Pace::Fast
+        } else {
+            Pace::Slow
         }
     }
 
-    /// The frame to draw, if a space is selected. `motion` false freezes the
-    /// clock.
+    #[allow(clippy::too_many_arguments)]
     pub fn paint(
         &self,
         tiles: Vec<f32>,
-        colors: &[[Rgb; 2]],
+        rail_w: f32,
+        sidebar_w: f32,
+        stage_h: f32,
+        header_h: f32,
         sidebar: Rgb,
+        pill_fill: Rgb,
         motion: bool,
     ) -> Option<Paint> {
-        let spring = self.spring?;
+        let sp = self.space_y?;
+        let row = self.row_y?;
+        if self.space_pres.value <= 0.005 && self.row_pres.value <= 0.005 {
+            return None;
+        }
         Some(Paint {
-            colors: space_glow::colors_at(&tiles, colors, spring.y),
+            rail_w,
+            sidebar_w,
+            stage_h,
+            header_h,
             tiles,
-            y: spring.y,
-            velocity: spring.velocity,
-            upper: spring.upper,
-            lower: spring.lower,
-            round: spring.round,
-            lean: spring.lean,
+            space_x: self.space_x.value,
+            space_y: sp.y,
+            space_upper: sp.upper,
+            space_lower: sp.lower,
+            space_round: sp.round,
+            space_lean: sp.lean,
+            space_presence: self.space_pres.value,
+            row_x: self.row_x.value,
+            row_y: row.y,
+            row_half_w: self.row_hw.value,
+            row_half_h: self.row_hh.value,
+            row_upper: row.upper,
+            row_lower: row.lower,
+            row_round: row.round,
+            row_lean: row.lean,
+            row_presence: self.row_pres.value,
             since_select: self.since_select(),
             seed: self.seed,
-            // A wrapped clock keeps its precision.
             time: if motion {
                 self.epoch.elapsed().as_secs_f32() % 3600.0
             } else {
                 2.0
             },
+            colors: [
+                [
+                    self.col_a[0].value,
+                    self.col_a[1].value,
+                    self.col_a[2].value,
+                ],
+                [
+                    self.col_b[0].value,
+                    self.col_b[1].value,
+                    self.col_b[2].value,
+                ],
+            ],
             sidebar,
+            pill_fill,
         })
     }
 }
@@ -177,108 +431,110 @@ pub fn rgb(c: u32) -> Rgb {
     ]
 }
 
-/// Draws `p` into the rail (`rail_w` × `rail_h` DIPs at `scale`), before
-/// its tiles: only the band around the plate, pixel for pixel.
-pub fn draw(
-    dc: &ID2D1DeviceContext,
-    p: &Paint,
-    rail_w: f32,
-    rail_h: f32,
-    tile_half: f32,
-    tile_radius: f32,
-    scale: f32,
-) -> Result<()> {
-    let width = (rail_w * scale).ceil() as usize;
-    blit(
-        dc,
-        p,
-        rail_w,
-        rail_h,
-        tile_half,
-        tile_radius,
-        scale,
-        width,
-        space_glow::render,
-    )
-}
-
-/// Draws the spill of `p` past the rail's edge into its own surface beside
-/// the rail, [`SPILL`] DIPs wide, over the sidebar.
-pub fn draw_spill(
-    dc: &ID2D1DeviceContext,
-    p: &Paint,
-    rail_w: f32,
-    rail_h: f32,
-    tile_half: f32,
-    tile_radius: f32,
-    scale: f32,
-) -> Result<()> {
-    let width = (SPILL * scale).ceil() as usize;
-    blit(
-        dc,
-        p,
-        rail_w,
-        rail_h,
-        tile_half,
-        tile_radius,
-        scale,
-        width,
-        space_glow::render_spill,
-    )
-}
-
-/// Renders the band around the plate with `render`, `width` pixels wide,
-/// and draws it at the surface's left edge.
-#[allow(clippy::too_many_arguments)]
-fn blit(
-    dc: &ID2D1DeviceContext,
-    p: &Paint,
-    rail_w: f32,
-    rail_h: f32,
-    tile_half: f32,
-    tile_radius: f32,
-    scale: f32,
-    width: usize,
-    render: fn(&space_glow::Frame, f32, usize, usize) -> Vec<u8>,
-) -> Result<()> {
-    let frame = space_glow::Frame {
-        rail_width: rail_w,
+fn nav_frame<'a>(p: &'a Paint, tile_half: f32, tile_radius: f32) -> NavFrame<'a> {
+    NavFrame {
+        rail_width: p.rail_w,
+        total_width: p.rail_w + p.sidebar_w,
+        stage_height: p.stage_h,
+        header_height: p.header_h,
         tile_half,
         tile_radius,
         tiles: &p.tiles,
-        y: p.y,
-        velocity: p.velocity,
-        upper: p.upper,
-        lower: p.lower,
-        round: p.round,
-        lean: p.lean,
+        space_x: p.space_x,
+        space_y: p.space_y,
+        space_upper: p.space_upper,
+        space_lower: p.space_lower,
+        space_round: p.space_round,
+        space_lean: p.space_lean,
+        space_presence: p.space_presence,
+        row_x: p.row_x,
+        row_y: p.row_y,
+        row_half_w: p.row_half_w,
+        row_half_h: p.row_half_h,
+        row_radius: 9.5,
+        row_upper: p.row_upper,
+        row_lower: p.row_lower,
+        row_round: p.row_round,
+        row_lean: p.row_lean,
+        row_presence: p.row_presence,
         since_select: p.since_select,
         seed: p.seed,
         time: p.time,
         colors: p.colors,
         sidebar: p.sidebar,
+        pill_fill: p.pill_fill,
+    }
+}
+
+/// Draws the rail slice (`0..rail_w`) of `p` onto the rail Direct2D surface.
+pub fn draw_rail(
+    dc: &ID2D1DeviceContext,
+    p: &Paint,
+    tile_half: f32,
+    tile_radius: f32,
+    scale: f32,
+) -> Result<()> {
+    blit_slice(dc, p, tile_half, tile_radius, scale, 0.0, p.rail_w)
+}
+
+/// Draws the sidebar slice (`rail_w..rail_w + sidebar_w`) of `p` onto the sidebar
+/// Direct2D surface behind channel and DM text.
+pub fn draw_sidebar(
+    dc: &ID2D1DeviceContext,
+    p: &Paint,
+    tile_half: f32,
+    tile_radius: f32,
+    scale: f32,
+) -> Result<()> {
+    blit_slice(
+        dc,
+        p,
+        tile_half,
+        tile_radius,
+        scale,
+        p.rail_w,
+        p.rail_w + p.sidebar_w,
+    )
+}
+
+fn blit_slice(
+    dc: &ID2D1DeviceContext,
+    p: &Paint,
+    tile_half: f32,
+    tile_radius: f32,
+    scale: f32,
+    x_start: f32,
+    x_end: f32,
+) -> Result<()> {
+    let frame = nav_frame(p, tile_half, tile_radius);
+    let Some((band_top, band_bottom)) = space_glow::nav_band(&frame, x_start, x_end) else {
+        return Ok(());
     };
-    let (band_top, band_bottom) = space_glow::band(&frame);
-    let bottom = (band_bottom * scale).ceil().min((rail_h * scale).ceil());
-    let top = (band_top * scale).floor().max(0.0);
-    if bottom <= top {
+    let top_px = (band_top * scale).floor().max(0.0) as usize;
+    let bot_px = (band_bottom * scale).ceil().min((p.stage_h * scale).ceil()) as usize;
+    if bot_px <= top_px {
         return Ok(());
     }
-    let (top, rows) = (top as usize, (bottom - top) as usize);
-    let mut pixels = render(&frame, scale, top, rows);
-    // Premultiplied RGBA to Direct2D's premultiplied BGRA.
+    let x0_px = (x_start * scale).floor().max(0.0) as usize;
+    let x1_px = (x_end * scale).ceil().max(x0_px as f32) as usize;
+    let width_px = x1_px - x0_px;
+    let rows = bot_px - top_px;
+    if width_px == 0 || rows == 0 {
+        return Ok(());
+    }
+    let mut pixels = space_glow::render_nav_slice(&frame, scale, x0_px, width_px, top_px, rows);
     for px in pixels.as_chunks_mut::<4>().0 {
         px.swap(0, 2);
     }
-    let bitmap = crate::gfx::bitmap_on(dc, width as u32, rows as u32, &pixels)?;
-    let y0 = top as f32 / scale;
+    let bitmap = crate::gfx::bitmap_on(dc, width_px as u32, rows as u32, &pixels)?;
+    let y0 = top_px as f32 / scale;
     unsafe {
         dc.DrawBitmap(
             &bitmap,
             Some(&crate::gfx::rect(
                 0.0,
                 y0,
-                width as f32 / scale,
+                width_px as f32 / scale,
                 y0 + rows as f32 / scale,
             )),
             1.0,
@@ -294,20 +550,41 @@ fn blit(
 mod tests {
     use super::*;
 
+    fn sample_target(
+        space: Option<(usize, f32)>,
+        row: Option<(usize, RowRect)>,
+        in_direct: bool,
+    ) -> NavTarget {
+        NavTarget {
+            space,
+            row,
+            in_direct,
+            space_pending: false,
+            colors: space_glow::DEFAULT_COLORS,
+            space_tiles: vec![27.0, 77.0, 127.0],
+            space_colors: vec![space_glow::DEFAULT_COLORS; 3],
+            dm_rows: vec![],
+            dm_colors: vec![],
+        }
+    }
+
     #[test]
-    fn the_first_selection_appears_in_place_and_later_ones_travel() {
+    fn unified_glow_starts_in_place_glides_and_drains_into_dm() {
         let mut g = Glow::default();
-        assert!(g.follow(Some((0, 32.0)), true));
+        let t0 = sample_target(Some((0, 27.0)), Some((0, (72.0, 80.0, 196.0, 32.0))), false);
+        assert_eq!(g.follow_nav(&t0, 60.0, true), (true, true));
         assert_eq!(g.pace(true), Pace::Slow);
-        assert!(g.follow(Some((2, 126.0)), true));
-        assert!(g.spring.unwrap().y > 32.0);
+
+        // Switching to a DM starts draining the space lobe while moving to the DM row.
+        let dm = sample_target(None, Some((100, (72.0, 220.0, 196.0, 32.0))), true);
+        let (rd, sd) = g.follow_nav(&dm, 60.0, true);
+        assert!(rd && sd);
         assert_eq!(g.pace(true), Pace::Fast);
-        // Animations off: it jumps and stays still.
-        assert!(g.follow(Some((1, 79.0)), false));
-        assert_eq!(g.spring, Some(Spring::at(79.0)));
+
+        // Animations off: snaps immediately to DM with zero rail presence.
+        assert_eq!(g.follow_nav(&dm, 60.0, false), (true, true));
         assert_eq!(g.pace(false), Pace::Still);
-        // Leaving for a DM removes it.
-        assert!(g.follow(None, true));
-        assert!(g.paint(vec![], &[], [0.0; 3], true).is_none());
+        assert!(!g.rail_active());
+        assert!(g.sidebar_active());
     }
 }

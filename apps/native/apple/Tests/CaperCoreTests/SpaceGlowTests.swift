@@ -220,4 +220,37 @@ final class SpaceGlowTests: XCTestCase {
         XCTAssertLessThanOrEqual(abs(Int(pixels[2]) - 255), 3, "blue, unpremultiplied")
         XCTAssertLessThanOrEqual(abs(Int(pixels[3]) - 153), 3, "alpha")
     }
+
+    func testUnifiedNavGlowConnectsSpaceAndRowAcrossSeam() {
+        let f = SpaceGlow.NavFrame(
+            railWidth: 60, stageHeight: 600, headerHeight: 50, tileHalf: 20, tileRadius: 13,
+            tiles: [25, 75, 125], spaceX: 30, spaceY: 75, spaceUpper: 75, spaceLower: 75,
+            spaceRound: 0, spaceLean: 0, spacePresence: 1, rowX: 168, rowY: 165,
+            rowHalfW: 96, rowHalfH: 16, rowRadius: 10, rowUpper: 165, rowLower: 165,
+            rowRound: 0, rowLean: 0, rowPresence: 1, sinceSelect: 5, seed: 0.4, time: 1,
+            colors: SpaceGlow.defaultColors, sidebar: sidebar, pillFill: SpaceGlow.Rgb(21, 23, 30) / 255
+        )
+        // Both space tile, seam conduit midpoint, and active channel pill are lit.
+        XCTAssertGreaterThan(SpaceGlow.shadeNav(f, 30, 75, 0.5)[3], 0.9)
+        XCTAssertGreaterThan(SpaceGlow.shadeNav(f, 59.5, 120, 0.5)[3], 0.8)
+        XCTAssertGreaterThan(SpaceGlow.shadeNav(f, 168, 165, 0.5)[3], 0.9)
+        // Above header in the sidebar is masked out cleanly.
+        XCTAssertLessThan(SpaceGlow.shadeNav(f, 120, 20, 0.5)[3], 0.01)
+        // Tight vertical bands cover both rail and sidebar slices.
+        XCTAssertNotNil(SpaceGlow.navBand(f, xStart: 0, xEnd: 60))
+        XCTAssertNotNil(SpaceGlow.navBand(f, xStart: 60, xEnd: 280))
+    }
+
+    func testSeededSpringVariesAndShiftsOneToOne() {
+        var a = SpaceGlow.Spring.at(0)
+        var b = SpaceGlow.Spring.at(0)
+        for _ in 0..<12 {
+            a.step(200, 1.0 / 60.0, seed: 0.13)
+            b.step(200, 1.0 / 60.0, seed: 0.77)
+        }
+        XCTAssertNotEqual(a.y, b.y)
+        let before = a.y
+        a.shift(-32)
+        XCTAssertEqual(a.y, before - 32, accuracy: 1e-4)
+    }
 }

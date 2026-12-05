@@ -93,7 +93,7 @@ public struct CaperThemeDocument: Codable, Equatable, Sendable {
     public static let obsidian = CaperThemeDocument(
         schema: "caper.theme.v1",
         id: "obsidian",
-        name: "Obsidian",
+        name: "Night",
         appearance: "dark",
         surfaces: .init(
             frame: "#090a0c", base: "#111216", sidebar: "#0d0e11", sidebarRaised: "#17191f",
@@ -116,7 +116,7 @@ public struct CaperThemeDocument: Codable, Equatable, Sendable {
     public static let paper = CaperThemeDocument(
         schema: "caper.theme.v1",
         id: "paper",
-        name: "Paper",
+        name: "Day",
         appearance: "light",
         surfaces: .init(
             frame: "#eceef2", base: "#ffffff", sidebar: "#f1f2f6", sidebarRaised: "#e5e7ed",

@@ -321,8 +321,8 @@ impl App {
         root.append(&theme_note);
         let preset_row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         preset_row.set_homogeneous(true);
-        let obsidian_card = theme_preset_card("obsidian", "Obsidian", "Dark");
-        let paper_card = theme_preset_card("paper", "Paper", "Light");
+        let obsidian_card = theme_preset_card("obsidian", "Night", "Dark");
+        let paper_card = theme_preset_card("paper", "Day", "Light");
         preset_row.append(&obsidian_card);
         preset_row.append(&paper_card);
         root.append(&preset_row);
