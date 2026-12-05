@@ -56,6 +56,7 @@ enum PendingAction { case retry, edit, dismiss }
     private var shownNewMessagesID: String?
     /// The message link answers the rows were last built with.
     private var shownLinkCards = -1
+    private var lastAccessibilityChildren: [ObjectIdentifier] = []
     var canLoadOlder = false
     /// The loaded history reaches the live end (no newer page after a jump).
     /// Set it before `update`.
@@ -515,10 +516,15 @@ enum PendingAction { case retry, edit, dismiss }
             let lead = max(0, viewport - contentEnd)
             for index in needed {
                 let row = cell(at: index)
-                row.frame = NSRect(x: 0, y: lead + geometry.origin(of: index), width: width, height: geometry.height(at: index))
-                // NSTextView resizing can scroll its selection into view. Finish
-                // that layout before restoring the reader's anchor, not after it.
-                row.layoutSubtreeIfNeeded()
+                let nextFrame = NSRect(x: 0, y: lead + geometry.origin(of: index), width: width, height: geometry.height(at: index))
+                if row.frame != nextFrame {
+                    row.frame = nextFrame
+                    // NSTextView resizing can scroll its selection into view. Finish
+                    // that layout before restoring the reader's anchor, not after it.
+                    row.layoutSubtreeIfNeeded()
+                } else if row.needsLayout {
+                    row.layoutSubtreeIfNeeded()
+                }
             }
             if let footer {
                 let footerWidth = min(180, max(0, width - 40))
@@ -543,7 +549,11 @@ enum PendingAction { case retry, edit, dismiss }
         // These are real, selectable NSTextViews/buttons, not label-only mirrors.
         var children: [NSView] = needed.compactMap { rows[ids[$0]] }
         if let footer { children.append(footer) }
-        document.setAccessibilityChildren(children)
+        let childIDs = children.map(ObjectIdentifier.init)
+        if childIDs != lastAccessibilityChildren {
+            lastAccessibilityChildren = childIDs
+            document.setAccessibilityChildren(children)
+        }
         let visible = Set(needed.compactMap { index -> String? in
             guard index < entries.count, case .message(let message) = entries[index] else { return nil }
             let bottom = geometry.origin(of: index) + geometry.height(at: index)
@@ -823,7 +833,9 @@ enum PendingAction { case retry, edit, dismiss }
     private var joinTextHeight: CGFloat = 20
     private let joinIcon = NSImageView()
     /// The run's first pictures (at most five, web's JOIN_FACES), each over the one before.
-    private let joinFaces = (0..<5).map { _ in NativeAvatar() }
+    /// Created lazily so ordinary message rows don't allocate five unused avatar views and observers.
+    private static let maxJoinFaces = 5
+    private var joinFaces: [NativeAvatar] = []
     private var blockedRun: BlockedRun?
     private var revealedBlocked = false
     private var toggleBlocked: (() -> Void)?
@@ -944,11 +956,6 @@ enum PendingAction { case retry, edit, dismiss }
             .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
         joinIcon.contentTintColor = NativeStyle.accentBright; joinIcon.imageScaling = .scaleNone
         joinIcon.setAccessibilityElement(false); joinIcon.isHidden = true
-        for face in joinFaces {
-            // Decorative: a ring in the conversation colour cuts each from the one behind.
-            face.isHidden = true; face.setAccessibilityElement(false)
-            face.layer?.borderWidth = 2; face.layer?.borderColor = NativeStyle.conversation.cgColor
-        }
         body.openJoinPerson = { [weak self] index in
             guard let self, let run = self.joinRun, run.people.indices.contains(index) else { return }
             self.openAuthor?(run.people[index].author, self.body)
@@ -956,7 +963,6 @@ enum PendingAction { case retry, edit, dismiss }
         [body, author, adminBadge, guestBadge, timestamp, avatar, day, unread, authorAction, avatarAction, blockedToggle, edited, controls, joinIcon,
             reactionFailure, retryReaction, dismissReaction, pinnedBy, pinFailure, retryPin, dismissPin,
             pendingFailure, retrySend, editPending, dismissPending, thread].forEach { addSubview($0) }
-        joinFaces.forEach { addSubview($0) }
         controls.action = { [weak self] action, anchor in
             guard let self, let message = self.message else { return }
             self.messageAction?(message, action, anchor)
@@ -1202,7 +1208,8 @@ enum PendingAction { case retry, edit, dismiss }
         // A call record has no header of its own: the glyph and line stand in for it.
         let callLine = message.isDeleted ? nil : CallRecord.line(message, viewerID: viewerID)
         let grouped = grouped || callLine != nil
-        let linkCards = MessageLinkCards.shared.cards(for: message).map { $0.card }
+        let linkCards: [MessageLinkCards.Card] = (!message.isDeleted && message.content.text.contains("/m/"))
+            ? MessageLinkCards.shared.cards(for: message).map { $0.card } : []
         let wasJoin = joinRun != nil
         guard wasPending || wasJoin || self.message != message || self.linkCards != linkCards || self.grouped != grouped || self.continued != continued || self.day.stringValue != (day ?? "") || unread.isHidden == newMessages || self.viewerID != viewerID || self.revealedBlocked != revealedBlocked || self.canInteract != canInteract || self.canReact != canReact || self.canReply != canReply || reactionFailure.stringValue != (reactionError ?? "") || pinFailure.stringValue != (pinError ?? "") || self.pinPending != pinPending else { return }
         leaveJoin()
@@ -1537,6 +1544,7 @@ enum PendingAction { case retry, edit, dismiss }
         quote?.removeFromSuperview(); quote = nil; quoteHeight = 0
         thread.isHidden = true
         joinIcon.isHidden = folded; body.isHidden = folded
+        if !folded { ensureJoinFaces(min(run.people.count, Self.maxJoinFaces)) }
         for (index, face) in joinFaces.enumerated() {
             face.isHidden = folded || index >= run.people.count
             if !face.isHidden {
@@ -1565,6 +1573,17 @@ enum PendingAction { case retry, edit, dismiss }
         needsLayout = true
     }
 
+    private func ensureJoinFaces(_ needed: Int) {
+        while joinFaces.count < needed {
+            let face = NativeAvatar()
+            // Decorative: a ring in the conversation colour cuts each from the one behind.
+            face.isHidden = true; face.setAccessibilityElement(false)
+            face.layer?.borderWidth = 2; face.layer?.borderColor = NativeStyle.conversation.cgColor
+            addSubview(face)
+            joinFaces.append(face)
+        }
+    }
+
     /// Back from a join line to an ordinary row: the next configure fills it in.
     private func leaveJoin() {
         guard joinRun != nil else { return }
@@ -1581,7 +1600,7 @@ enum PendingAction { case retry, edit, dismiss }
     }
     /// The pictures start where message text does; the sentence 10 after them.
     private var joinFacesX: CGFloat { compact ? 24 : textInset }
-    private var joinFaceCount: Int { joinFolded ? 0 : min(joinRun?.people.count ?? 0, joinFaces.count) }
+    private var joinFaceCount: Int { joinFolded ? 0 : min(joinRun?.people.count ?? 0, Self.maxJoinFaces) }
     /// 22-point pictures, each overlapping the one before by 6.
     private var joinFacesWidth: CGFloat { joinFaceCount == 0 ? 0 : 22 + CGFloat(joinFaceCount - 1) * 16 }
     private var joinTextX: CGFloat { joinFacesX + (joinFaceCount == 0 ? 0 : joinFacesWidth + 10) }

@@ -1851,6 +1851,7 @@ export default function Chat({
         setUploadWaiting((current) => ({ ...current, channel: false }));
       }
     }
+    if (client !== clientRef.current) return;
     const replyTo = replyTargets.channel;
     const fingerprint = JSON.stringify([
       channelId,
@@ -1871,6 +1872,7 @@ export default function Chat({
       sendAt: at,
       timeZone,
     });
+    if (client !== clientRef.current) return;
     scheduleKey.current = undefined;
     receiveScheduled(scheduled);
     // The reply goes with it, as after a send; one chosen meanwhile stays.
@@ -1993,7 +1995,7 @@ export default function Chat({
 
   // Share the formatters across visible rows (memoized rows compare them), but
   // follow a locale, timezone or date format change.
-  const { locale, timeZone } = new Intl.DateTimeFormat().resolvedOptions();
+  const { locale, timeZone } = useMemo(() => new Intl.DateTimeFormat().resolvedOptions(), []);
   const dateFormat = useDateFormat();
   const timeFormat = useTimeFormat();
   const timeFormatter = useMemo(
@@ -3025,54 +3027,56 @@ export default function Chat({
           </div>
         )}
       </section>
-      <ThreadPanel
-        accountId={accountId}
-        state={state}
-        onEditLast={() => !!state.thread && editLast(state.thread.rootId)}
-        client={clientRef.current}
-        channelName={channelName}
-        direct={direct}
-        readOnly={!canSend}
-        readOnlyNotice={readOnly ? undefined : SEND_DENIED}
-        readActive={readActive}
-        mentionPeople={mentionPeople}
-        specialMentions={!direct}
-        replyTo={state.thread ? replyTargets[state.thread.rootId] : undefined}
-        onSend={(text, broadcast, preview) => sendDraft(text, state.thread?.rootId, broadcast, preview)}
-        linkPreviews={signedIn}
-        onSendGif={
-          signedIn && canSend && access.attach
-            ? (gif, query, broadcast) => sendGif(gif, query, state.thread?.rootId, broadcast)
-            : undefined
-        }
-        attachments={
-          (signedIn && access.attach) || threadDrafts.length
-            ? {
-                enabled: canAttach && !state.thread?.loading,
-                disabledReason:
-                  compression === null || state.phase === "error" || readOnly || !signedIn
-                    ? "File uploads are unavailable"
-                    : "Checking file uploads…",
-                drafts: threadDrafts,
-                error: state.thread ? attachErrors[state.thread.rootId] : undefined,
-                sendWaiting: !!state.thread && !!uploadWaiting[state.thread.rootId],
-                onAdd: (files) => addFiles(files, state.thread?.rootId),
-                onRemove: removeDraft,
-                onRetry: retryUpload,
-                onToggleSpoiler: toggleSpoiler,
-                editing: state.pendingSend ? undefined : draftEditing,
-                voice: state.thread ? voiceFor(state.thread.rootId) : undefined,
-              }
-            : undefined
-        }
-        onReplyChange={(reference) => {
-          if (state.thread) setReplyTarget(state.thread.rootId, reference);
-        }}
-        blockedIds={blockedIds}
-        renderMessage={renderMessage}
-        arrivals={arrivals.current}
-        onClose={closeThread}
-      />
+      {state.thread && (
+        <ThreadPanel
+          accountId={accountId}
+          state={state}
+          onEditLast={() => !!state.thread && editLast(state.thread.rootId)}
+          client={clientRef.current}
+          channelName={channelName}
+          direct={direct}
+          readOnly={!canSend}
+          readOnlyNotice={readOnly ? undefined : SEND_DENIED}
+          readActive={readActive}
+          mentionPeople={mentionPeople}
+          specialMentions={!direct}
+          replyTo={replyTargets[state.thread.rootId]}
+          onSend={(text, broadcast, preview) => sendDraft(text, state.thread?.rootId, broadcast, preview)}
+          linkPreviews={signedIn}
+          onSendGif={
+            signedIn && canSend && access.attach
+              ? (gif, query, broadcast) => sendGif(gif, query, state.thread?.rootId, broadcast)
+              : undefined
+          }
+          attachments={
+            (signedIn && access.attach) || threadDrafts.length
+              ? {
+                  enabled: canAttach && !state.thread.loading,
+                  disabledReason:
+                    compression === null || state.phase === "error" || readOnly || !signedIn
+                      ? "File uploads are unavailable"
+                      : "Checking file uploads…",
+                  drafts: threadDrafts,
+                  error: attachErrors[state.thread.rootId],
+                  sendWaiting: !!uploadWaiting[state.thread.rootId],
+                  onAdd: (files) => addFiles(files, state.thread?.rootId),
+                  onRemove: removeDraft,
+                  onRetry: retryUpload,
+                  onToggleSpoiler: toggleSpoiler,
+                  editing: state.pendingSend ? undefined : draftEditing,
+                  voice: voiceFor(state.thread.rootId),
+                }
+              : undefined
+          }
+          onReplyChange={(reference) => {
+            if (state.thread) setReplyTarget(state.thread.rootId, reference);
+          }}
+          blockedIds={blockedIds}
+          renderMessage={renderMessage}
+          arrivals={arrivals.current}
+          onClose={closeThread}
+        />
+      )}
       {state.phase === "ready" && !readOnly && editMessage && !editMessage.deletedAt && clientRef.current && (
         <MessageEditor
           key={editMessage.id}

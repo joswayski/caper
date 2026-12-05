@@ -31,9 +31,9 @@ object GifShrink {
         var stride = 1
         var frames = -1
         while (true) {
-            val output = encode(bytes, edge, stride, cancelled)
+            val (output, count) = encodeWithFrames(bytes, edge, stride, cancelled)
             if (output.size <= budget) return Shrunk(output, edge)
-            if (frames < 0) frames = decode(bytes, cancelled) { _, _, _ -> }
+            if (frames < 0) frames = count
             // Jump straight to the edge the size suggests, else halve the frames.
             val target = edge * sqrt(budget.toDouble() / output.size)
             val below = edges.filter { it < edge }
@@ -45,6 +45,9 @@ object GifShrink {
             }
         }
     }
+
+    private const val MAX_DIMENSION = 4096
+    private const val MAX_PIXELS = 16_000_000L
 
     private class Header(val width: Int, val height: Int, val palette: IntArray?, val start: Int)
 
@@ -62,6 +65,9 @@ object GifShrink {
         val width = u16(bytes, 6)
         val height = u16(bytes, 8)
         if (width == 0 || height == 0) throw Failure("empty GIF")
+        if (width > MAX_DIMENSION || height > MAX_DIMENSION || width.toLong() * height > MAX_PIXELS) {
+            throw Failure("GIF dimensions too large")
+        }
         val packed = u8(bytes, 10)
         var start = 13
         var global: IntArray? = null
@@ -215,6 +221,7 @@ object GifShrink {
                 else if (rect[4] == 3) saved?.copyInto(canvas)
             }
             if (disposal == 3) saved = canvas.copyOf()
+            if (w.toLong() * h > MAX_PIXELS) throw Failure("GIF frame too large")
             val indices = IntArray(w * h)
             if (transparent >= 0) indices.fill(transparent)
             lzwDecode(data, minSize, indices)
@@ -495,7 +502,15 @@ object GifShrink {
      * (transparent), unless the animation has transparency of its own, in which case every frame
      * is drawn whole on a cleared canvas.
      */
-    fun encode(bytes: ByteArray, edge: Int, stride: Int = 1, cancelled: () -> Boolean = { false }): ByteArray {
+    fun encode(bytes: ByteArray, edge: Int, stride: Int = 1, cancelled: () -> Boolean = { false }): ByteArray =
+        encodeWithFrames(bytes, edge, stride, cancelled).first
+
+    private fun encodeWithFrames(
+        bytes: ByteArray,
+        edge: Int,
+        stride: Int = 1,
+        cancelled: () -> Boolean = { false },
+    ): Pair<ByteArray, Int> {
         val header = header(bytes)
         val width = header.width
         val height = header.height
@@ -503,7 +518,7 @@ object GifShrink {
         val left = (width - side) / 2
         val top = (height - side) / 2
         var transparency = false
-        decode(bytes, cancelled) { canvas, _, index ->
+        val totalFrames = decode(bytes, cancelled) { canvas, _, index ->
             if (transparency || index % stride != 0) return@decode
             for (y in top until top + side) {
                 for (x in left until left + side) if (canvas[y * width + x] ushr 24 == 0) { transparency = true; break }
@@ -583,6 +598,6 @@ object GifShrink {
         }
         pending?.let(::write)
         out.byte(0x3B)
-        return out.result()
+        return out.result() to totalFrames
     }
 }

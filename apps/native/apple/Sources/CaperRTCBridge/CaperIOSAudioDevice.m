@@ -341,6 +341,9 @@ static OSStatus CaperIOSOutput(void *context, AudioUnitRenderActionFlags *flags,
         free(self->_natural); free(self->_enhanced); self->_natural = NULL; self->_enhanced = NULL;
         if (self->_comparisonOwnsUnit) {
             self->_comparisonOwnsUnit = NO; [self stopUnitIfIdle];
+            if (!atomic_load(&self->_recording) && !atomic_load(&self->_playing)) {
+                @synchronized (self) { CaperDenoisePipelineDestroy(self->_denoiser); self->_denoiser = NULL; self->_denoiserRate = 0; }
+            }
         }
     };
     if (delegate) [delegate dispatchSync:finish]; else finish();

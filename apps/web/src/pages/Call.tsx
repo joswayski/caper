@@ -13,7 +13,6 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { animals, colors, uniqueNamesGenerator } from "unique-names-generator";
 import {
   ArrowLeft,
   AudioLines,
@@ -373,20 +372,30 @@ function AudioMenu({
       panel.style.left = `${Math.max(x + edge, Math.min(settings ? bounds.left : bounds.right - panelWidth, x + width - panelWidth - edge))}px`;
       panel.style.top = `${Math.max(y + edge, Math.min(!narrow && down ? bounds.bottom + edge : bounds.top - panelHeight - edge, y + height - panelHeight - edge))}px`;
     };
+    let frame = 0;
+    const schedule = () => {
+      if (!frame) {
+        frame = requestAnimationFrame(() => {
+          frame = 0;
+          position();
+        });
+      }
+    };
     position();
-    const observer = new ResizeObserver(position);
+    const observer = new ResizeObserver(schedule);
     observer.observe(panel);
     observer.observe(anchor);
-    window.addEventListener("resize", position);
-    window.addEventListener("scroll", position, true);
-    window.visualViewport?.addEventListener("resize", position);
-    window.visualViewport?.addEventListener("scroll", position);
+    window.addEventListener("resize", schedule);
+    window.addEventListener("scroll", schedule, { capture: true, passive: true });
+    window.visualViewport?.addEventListener("resize", schedule);
+    window.visualViewport?.addEventListener("scroll", schedule);
     return () => {
+      if (frame) cancelAnimationFrame(frame);
       observer.disconnect();
-      window.removeEventListener("resize", position);
-      window.removeEventListener("scroll", position, true);
-      window.visualViewport?.removeEventListener("resize", position);
-      window.visualViewport?.removeEventListener("scroll", position);
+      window.removeEventListener("resize", schedule);
+      window.removeEventListener("scroll", schedule, true);
+      window.visualViewport?.removeEventListener("resize", schedule);
+      window.visualViewport?.removeEventListener("scroll", schedule);
     };
   }, [open, settings]);
   return (
@@ -464,6 +473,7 @@ function AudioOutput({
   useEffect(() => {
     const element = ref.current;
     if (!element) return;
+    let cancelled = false;
     // Chromium delivers silence from a remote WebRTC stream into Web Audio unless
     // that stream is also attached to a media element. This muted sink never plays.
     const sink = new Audio();
@@ -485,8 +495,13 @@ function AudioOutput({
       contextRef.current = context;
       element.srcObject = destination.stream;
       void Promise.all([context.resume(), element.play()])
-        .then(() => setBlocked(false))
-        .catch(() => setBlocked(true));
+        .then(() => {
+          if (!cancelled) setBlocked(false);
+        })
+        .catch((error: unknown) => {
+          if (cancelled || (error instanceof DOMException && error.name === "AbortError")) return;
+          setBlocked(true);
+        });
     } catch {
       source?.disconnect();
       gain?.disconnect();
@@ -497,10 +512,16 @@ function AudioOutput({
       element.volume = Math.min(volume / 100, 1);
       void element
         .play()
-        .then(() => setBlocked(false))
-        .catch(() => setBlocked(true));
+        .then(() => {
+          if (!cancelled) setBlocked(false);
+        })
+        .catch((error: unknown) => {
+          if (cancelled || (error instanceof DOMException && error.name === "AbortError")) return;
+          setBlocked(true);
+        });
     }
     return () => {
+      cancelled = true;
       element.srcObject = null;
       sink.pause();
       sink.srcObject = null;
@@ -860,6 +881,7 @@ export default function Call({
   const [everyoneOpen, setEveryoneOpen] = useState(false);
   const everyoneRef = useRef<HTMLDivElement>(null);
   const [publicParticipants, setPublicParticipants] = useState<Record<string, PublicPresence>>({});
+  const [channelRosters, setChannelRosters] = useState<Record<string, PublicPresence>>({});
   const [voiceChannel, setVoiceChannel] = useState(channel);
   const clientRef = useRef<PublicCallClient | undefined>(undefined);
   const spaceId = channel?.spaceId ?? space?.id;
@@ -932,7 +954,11 @@ export default function Call({
   // Keep the public roster until our own call reports its participants, so
   // joining (or failing to join) never empties the list for a moment.
   const publicRoster = idle || (state.phase === "joining" && !state.participants.length);
-  const roster = publicRoster ? (publicParticipants[mediaRoot]?.participants ?? []) : state.participants;
+  const roster = publicRoster
+    ? ((mediaChannelId ? channelRosters[mediaChannelId]?.participants : undefined) ??
+      publicParticipants[mediaRoot]?.participants ??
+      [])
+    : state.participants;
   const identityName = account?.displayName || chatAuthor?.name || name;
   const accountPresence = !!account && !!spaceId && !demo;
   const focusedJoin = useRef<HTMLButtonElement | null>(null);
@@ -1082,20 +1108,30 @@ export default function Call({
       panel.style.left = `${Math.max(x + edge, Math.min(bounds.right - 8 - box.width, x + width - box.width - edge))}px`;
       panel.style.top = `${Math.max(y + edge, Math.min(up ? bounds.top - 4 - box.height : bounds.bottom + 4, y + height - box.height - edge))}px`;
     };
+    let frame = 0;
+    const schedule = () => {
+      if (!frame) {
+        frame = requestAnimationFrame(() => {
+          frame = 0;
+          position();
+        });
+      }
+    };
     position();
-    const observer = new ResizeObserver(position);
+    const observer = new ResizeObserver(schedule);
     observer.observe(panel);
     observer.observe(anchor);
-    window.addEventListener("resize", position);
-    window.addEventListener("scroll", position, true);
-    window.visualViewport?.addEventListener("resize", position);
-    window.visualViewport?.addEventListener("scroll", position);
+    window.addEventListener("resize", schedule);
+    window.addEventListener("scroll", schedule, { capture: true, passive: true });
+    window.visualViewport?.addEventListener("resize", schedule);
+    window.visualViewport?.addEventListener("scroll", schedule);
     return () => {
+      if (frame) cancelAnimationFrame(frame);
       observer.disconnect();
-      window.removeEventListener("resize", position);
-      window.removeEventListener("scroll", position, true);
-      window.visualViewport?.removeEventListener("resize", position);
-      window.visualViewport?.removeEventListener("scroll", position);
+      window.removeEventListener("resize", schedule);
+      window.removeEventListener("scroll", schedule, true);
+      window.visualViewport?.removeEventListener("resize", schedule);
+      window.visualViewport?.removeEventListener("scroll", schedule);
     };
   }, []);
 
@@ -1136,23 +1172,43 @@ export default function Call({
       panel.style.left = `${Math.max(edge, Math.min(sidebar.right + edge, window.innerWidth - box.width - edge))}px`;
       panel.style.top = `${Math.max(edge, Math.min(bounds.top, window.innerHeight - box.height - edge))}px`;
     };
+    let frame = 0;
+    const schedule = () => {
+      if (!frame) {
+        frame = requestAnimationFrame(() => {
+          frame = 0;
+          position();
+        });
+      }
+    };
     position();
-    const observer = new ResizeObserver(position);
+    const observer = new ResizeObserver(schedule);
     observer.observe(panel);
     observer.observe(anchor);
-    window.addEventListener("resize", position);
-    window.addEventListener("scroll", position, true);
+    window.addEventListener("resize", schedule);
+    window.addEventListener("scroll", schedule, { capture: true, passive: true });
     return () => {
+      if (frame) cancelAnimationFrame(frame);
       observer.disconnect();
-      window.removeEventListener("resize", position);
-      window.removeEventListener("scroll", position, true);
+      window.removeEventListener("resize", schedule);
+      window.removeEventListener("scroll", schedule, true);
     };
   }, []);
 
   useEffect(() => {
     let current = true;
-    if (!initialAccount)
-      setName(uniqueNamesGenerator({ dictionaries: [colors, animals], separator: " ", style: "capital" }));
+    if (!initialAccount) {
+      void import("unique-names-generator")
+        .then(({ animals, colors, uniqueNamesGenerator }) => {
+          if (current) {
+            setName(
+              (existing) =>
+                existing || uniqueNamesGenerator({ dictionaries: [colors, animals], separator: " ", style: "capital" }),
+            );
+          }
+        })
+        .catch(() => undefined);
+    }
     void (initialAccount ? Promise.resolve(initialAccount) : getAccount())
       .then((account) => {
         if (!current) return;
@@ -1195,8 +1251,11 @@ export default function Call({
     };
   }, [signedIn, settingsOpen]);
 
+  const availabilityRef = useRef(availability);
+  availabilityRef.current = availability;
   useEffect(() => {
     if (!voiceJoined) return;
+    if (availabilityRef.current[mediaRoot] === true) return;
     const controller = new AbortController();
     const accountId = account?.id;
     fetch(`${mediaRoot}/status`, {
@@ -1279,8 +1338,18 @@ export default function Call({
     return participants.length === 0 ? { participants: [] } : { ...snapshot, participants };
   };
 
+  // Who is in voice in each of the space's channels, so people can see where
+  // others are and join them. One spectator subscription per channel, capped
+  // to stay within the gateway's per-connection subscription limit.
+  const watchedChannels = demo
+    ? ""
+    : (voiceChannels ?? [])
+        .slice(0, MAX_WATCHED_CHANNELS)
+        .map((item) => item.id)
+        .join(",");
+  const watchedActiveChannel = !!mediaChannelId && !demo && watchedChannels.split(",").includes(mediaChannelId);
   useEffect(() => {
-    if (!idle || available !== true) return;
+    if (!idle || available !== true || watchedActiveChannel) return;
     return watchPresence(
       (snapshot) =>
         setPublicParticipants((previous) => ({
@@ -1292,18 +1361,8 @@ export default function Call({
       },
       mediaRoot,
     );
-  }, [idle, available, mediaRoot, channel?.id]);
+  }, [idle, available, mediaRoot, channel?.id, watchedActiveChannel]);
 
-  // Who is in voice in each of the space's channels, so people can see where
-  // others are and join them. One spectator subscription per channel, capped
-  // to stay within the gateway's per-connection subscription limit.
-  const [channelRosters, setChannelRosters] = useState<Record<string, PublicPresence>>({});
-  const watchedChannels = demo
-    ? ""
-    : (voiceChannels ?? [])
-        .slice(0, MAX_WATCHED_CHANNELS)
-        .map((item) => item.id)
-        .join(",");
   useEffect(() => {
     if (!watchedChannels || available !== true) return;
     const stops = watchedChannels.split(",").map((id) =>

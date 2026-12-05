@@ -375,6 +375,10 @@ export function useVoiceRecorder({
   useEffect(
     () => () => {
       session.current++;
+      if (hold.current) {
+        clearTimeout(hold.current.timer);
+        hold.current = undefined;
+      }
       recorder.current?.cancel();
       live.current?.close();
       transcribing.current?.abort();

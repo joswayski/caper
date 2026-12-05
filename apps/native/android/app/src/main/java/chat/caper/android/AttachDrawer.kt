@@ -175,8 +175,9 @@ internal data class LibraryItem(val id: Long, val uri: Uri, val video: Boolean, 
 internal object AttachDrawerCache {
     /** The tile size thumbnails are decoded for. */
     const val TILE_DP = 120
-    /** The newest items the composer prepares: more than a tall drawer shows. */
-    private const val WARM_COUNT = 60
+    /** The newest items the composer prepares: enough to fill the drawer immediately without flooding IO threads. */
+    private const val WARM_COUNT = 30
+    private val warmPermits = kotlinx.coroutines.sync.Semaphore(4)
 
     /** The last list read, with the access it was read under. */
     @Volatile var library: Pair<LibraryAccess, List<LibraryItem>>? = null
@@ -196,7 +197,14 @@ internal object AttachDrawerCache {
         val px = (TILE_DP * context.resources.displayMetrics.density).roundToInt()
         coroutineScope {
             items.take(WARM_COUNT).filter { thumbnails.get(it.thumbnailKey) == null }.forEach { item ->
-                launch(Dispatchers.IO) { loadThumbnail(context, item, px)?.asImageBitmap()?.let { thumbnails.put(item.thumbnailKey, it) } }
+                launch(Dispatchers.IO) {
+                    warmPermits.acquire()
+                    try {
+                        loadThumbnail(context, item, px)?.asImageBitmap()?.let { thumbnails.put(item.thumbnailKey, it) }
+                    } finally {
+                        warmPermits.release()
+                    }
+                }
             }
         }
     }

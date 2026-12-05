@@ -11,10 +11,10 @@ import kotlinx.serialization.json.*
 import okhttp3.*
 
 internal fun reactionSequence(event: JsonObject, channelId: String): String {
-    return Json.decodeFromJsonElement(ReactionUpdate.serializer(), event).validated(channelId).seq
+    return profileJson.decodeFromJsonElement(ReactionUpdate.serializer(), event).validated(channelId).seq
 }
 internal fun pinSequence(event: JsonObject, channelId: String): String =
-    Json.decodeFromJsonElement(PinUpdate.serializer(), event).validated(channelId).seq
+    profileJson.decodeFromJsonElement(PinUpdate.serializer(), event).validated(channelId).seq
 
 /**
  * [GatewayClient.watchExtraPresence]'s most subscriptions. A connection allows 32 and closes past that:
@@ -251,13 +251,13 @@ class GatewayClient(
                 maybePromote(s)
             }
             "message.reactions" -> {
-                val next = reactionSequence(event, channelId)
+                val update = json.decodeFromJsonElement(ReactionUpdate.serializer(), event).validated(channelId)
+                val next = update.seq
                 val n = next.toBigIntegerOrNull() ?: error("Invalid sequence")
                 val local = s.chatPosition.toBigIntegerOrNull() ?: error("Invalid cursor")
                 if (n == local + BigInteger.ONE) s.chatPosition = next else if (n > local) error("Non-contiguous replay")
                 val applied = cursor.toBigIntegerOrNull() ?: error("Invalid cursor")
                 if (n == applied + BigInteger.ONE) {
-                    val update = json.decodeFromJsonElement(ReactionUpdate.serializer(), event).validated(channelId)
                     cursor = next
                     onReaction(update)
                 } else if (n > applied) error("Logical delivery gap")
@@ -295,13 +295,13 @@ class GatewayClient(
             // Unsequenced too, and idempotent (applied only to its revision), so either stream of a handoff may deliver it.
             "message.embeds" -> embedsUpdate(event, channelId)?.let(onEmbeds)
             "message.pin" -> {
-                val next = pinSequence(event, channelId)
+                val update = json.decodeFromJsonElement(PinUpdate.serializer(), event).validated(channelId)
+                val next = update.seq
                 val n = next.toBigIntegerOrNull() ?: error("Invalid sequence")
                 val local = s.chatPosition.toBigIntegerOrNull() ?: error("Invalid cursor")
                 if (n == local + BigInteger.ONE) s.chatPosition = next else if (n > local) error("Non-contiguous replay")
                 val applied = cursor.toBigIntegerOrNull() ?: error("Invalid cursor")
                 if (n == applied + BigInteger.ONE) {
-                    val update = json.decodeFromJsonElement(PinUpdate.serializer(), event).validated(channelId)
                     cursor = next; onPin(update)
                 } else if (n > applied) error("Logical delivery gap")
                 maybePromote(s)

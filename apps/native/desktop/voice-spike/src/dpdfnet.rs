@@ -70,18 +70,28 @@ impl Dpdfnet {
             .map_err(|e| e.to_string())?;
         let state = initial_state()?;
         // Warm up the graph without carrying its recurrent state into capture.
-        Self::infer(&mut session, &vec![0.0; 962], &state)?;
+        let mut warm_spec = [0.0; 962];
+        let mut warm_state = vec![0.0; state.len()];
+        Self::infer_into(
+            &mut session,
+            &[0.0; 962],
+            &state,
+            &mut warm_spec,
+            &mut warm_state,
+        )?;
         Ok(Self {
             session,
             stream: DpdfnetStream::new(state),
         })
     }
 
-    fn infer(
+    fn infer_into(
         session: &mut Session,
         spec: &[f32],
         state: &[f32],
-    ) -> Result<(Vec<f32>, Vec<f32>), String> {
+        spec_out: &mut [f32],
+        state_out: &mut [f32],
+    ) -> Result<(), String> {
         let spec =
             TensorRef::from_array_view(([1usize, 1, 481, 2], spec)).map_err(|e| e.to_string())?;
         let state = TensorRef::from_array_view(([90228usize], state)).map_err(|e| e.to_string())?;
@@ -94,13 +104,19 @@ impl Dpdfnet {
         let (_, state) = outputs["state_out"]
             .try_extract_tensor::<f32>()
             .map_err(|e| e.to_string())?;
-        Ok((spec.to_vec(), state.to_vec()))
+        if spec.len() != spec_out.len() || state.len() != state_out.len() {
+            return Err("invalid denoiser output".into());
+        }
+        spec_out.copy_from_slice(spec);
+        state_out.copy_from_slice(state);
+        Ok(())
     }
 
     pub fn process(&mut self, hop: &[f32; HOP]) -> Result<[f32; HOP], String> {
-        self.stream.process(hop, |spec, state| {
-            Self::infer(&mut self.session, spec, state)
-        })
+        self.stream
+            .process_into(hop, |spec, state, spec_out, state_out| {
+                Self::infer_into(&mut self.session, spec, state, spec_out, state_out)
+            })
     }
 }
 

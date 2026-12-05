@@ -274,16 +274,90 @@ pub(super) async fn deliver_pending(workers: &Workers) -> Result<bool, ()> {
     for (row, message) in claimed.iter_mut().zip(messages) {
         row.message = message;
     }
+    let context = BatchContext::load(workers, &claimed).await;
     stream::iter(claimed)
-        .for_each_concurrent(CONCURRENCY, |claimed| async move {
-            let result = attempt(workers, &claimed).await;
-            record(workers, &claimed, result).await;
+        .for_each_concurrent(CONCURRENCY, |claimed| {
+            let context = &context;
+            async move {
+                let result = attempt(workers, &claimed, context).await;
+                record(workers, &claimed, result).await;
+            }
         })
         .await;
     Ok(true)
 }
 
-async fn attempt(workers: &Workers, claimed: &Claimed) -> Attempt {
+/// Per-batch presence and badge snapshots shared across all devices of the
+/// same recipient in a 32-row claim, eliminating redundant Valkey/Postgres trips.
+struct BatchContext {
+    active: std::collections::HashMap<String, Vec<(String, u64)>>,
+    connected: std::collections::HashMap<String, Vec<(String, u64)>>,
+    badges: std::collections::HashMap<i64, i64>,
+}
+
+impl BatchContext {
+    async fn load(workers: &Workers, claimed: &[Claimed]) -> Self {
+        let now = Utc::now();
+        let mut active_users = std::collections::BTreeSet::<String>::new();
+        let mut connected_users = std::collections::BTreeSet::<String>::new();
+        let mut badge_users = std::collections::BTreeSet::<i64>::new();
+        for row in claimed {
+            if !row.session_valid
+                || !row.conversation_live
+                || !row.recipient_eligible
+                || !row.notifies()
+                || now >= row.message_at + LIFETIME
+                || row.read
+            {
+                continue;
+            }
+            let consent = matches!(
+                row.kind.as_str(),
+                "space.invitation" | "channel.invitation" | "direct.request" | "voice.started"
+            );
+            if (row.held || consent) && row.mobile != "always" {
+                active_users.insert(row.recipient.clone());
+            }
+            if let Some(platform) = Platform::parse(&row.transport) {
+                if platform == Platform::WebPush || workers.push.is_macos(platform, &row.app_id) {
+                    connected_users.insert(row.recipient.clone());
+                }
+                if matches!(platform, Platform::Apns | Platform::ApnsSandbox) {
+                    badge_users.insert(row.recipient_id);
+                }
+            }
+        }
+        let active = if active_users.is_empty() {
+            std::collections::HashMap::new()
+        } else {
+            let users: Vec<String> = active_users.into_iter().collect();
+            expansion::active_sessions(workers, &users)
+                .await
+                .unwrap_or_default()
+        };
+        let connected = if connected_users.is_empty() {
+            std::collections::HashMap::new()
+        } else {
+            let users: Vec<String> = connected_users.into_iter().collect();
+            expansion::connected_sessions(workers, &users)
+                .await
+                .unwrap_or_default()
+        };
+        let mut badges = std::collections::HashMap::with_capacity(badge_users.len());
+        for recipient_id in badge_users {
+            if let Ok(count) = super::badge::count(&workers.pool, recipient_id).await {
+                badges.insert(recipient_id, count);
+            }
+        }
+        Self {
+            active,
+            connected,
+            badges,
+        }
+    }
+}
+
+async fn attempt(workers: &Workers, claimed: &Claimed, context: &BatchContext) -> Attempt {
     if !claimed.session_valid {
         return Attempt::Dropped("session ended");
     }
@@ -306,21 +380,22 @@ async fn attempt(workers: &Workers, claimed: &Claimed) -> Attempt {
         claimed.kind.as_str(),
         "space.invitation" | "channel.invitation" | "direct.request" | "voice.started"
     );
-    if (claimed.held || consent) && claimed.mobile != "always" {
-        // Another session was used more recently: that client already showed
-        // it. Without presence the push goes out rather than being lost.
-        let users = [claimed.recipient.clone()];
-        if let Ok(active) = expansion::active_sessions(workers, &users).await
-            && active.get(&claimed.recipient).is_some_and(|sessions| {
+    if (claimed.held || consent)
+        && claimed.mobile != "always"
+        && context
+            .active
+            .get(&claimed.recipient)
+            .is_some_and(|sessions| {
                 crate::presence::used_more_recently_elsewhere(sessions, &claimed.device_tag)
             })
-        {
-            return if claimed.held {
-                Attempt::Dropped("active elsewhere")
-            } else {
-                Attempt::Hold
-            };
-        }
+    {
+        // Another session was used more recently: that client already showed
+        // it. Without presence the push goes out rather than being lost.
+        return if claimed.held {
+            Attempt::Dropped("active elsewhere")
+        } else {
+            Attempt::Hold
+        };
     }
     let Some(platform) = Platform::parse(&claimed.transport) else {
         return Attempt::Dropped("platform unavailable");
@@ -329,11 +404,10 @@ async fn attempt(workers: &Workers, claimed: &Claimed) -> Attempt {
         // A tab of this browser's own session runs the account feed, which
         // alerts there: wait a minute (the connection may just have closed),
         // then drop it if a tab is still open. Without presence it goes out.
-        let users = [claimed.recipient.clone()];
-        if let Ok(connected) = expansion::connected_sessions(workers, &users).await
-            && connected
-                .get(&claimed.recipient)
-                .is_some_and(|sessions| sessions.iter().any(|(tag, _)| *tag == claimed.device_tag))
+        if context
+            .connected
+            .get(&claimed.recipient)
+            .is_some_and(|sessions| sessions.iter().any(|(tag, _)| *tag == claimed.device_tag))
         {
             return if claimed.held {
                 Attempt::Dropped("open in a tab")
@@ -353,16 +427,19 @@ async fn attempt(workers: &Workers, claimed: &Claimed) -> Attempt {
                 .await,
         );
     }
-    if workers.push.is_macos(platform, &claimed.app_id) && app_running(workers, claimed).await {
+    if workers.push.is_macos(platform, &claimed.app_id)
+        && context
+            .connected
+            .get(&claimed.recipient)
+            .is_some_and(|sessions| sessions.iter().any(|(tag, _)| *tag == claimed.device_tag))
+    {
         return Attempt::Dropped("app running");
     }
     let mut alert = claimed.alert(workers.cdn.as_deref());
     if matches!(platform, Platform::Apns | Platform::ApnsSandbox) {
         // A snapshot, not +1: duplicates, retries and multiple devices cannot
         // inflate the badge. A failed lookup must not erase a known count.
-        alert.badge_count = super::badge::count(&workers.pool, claimed.recipient_id)
-            .await
-            .ok();
+        alert.badge_count = context.badges.get(&claimed.recipient_id).copied();
     }
     let outcome = workers
         .push
@@ -372,24 +449,6 @@ async fn attempt(workers: &Workers, claimed: &Claimed) -> Attempt {
         super::badge::given(&workers.pool, claimed.device_id, alert.badge_count).await;
     }
     Attempt::Sent(outcome)
-}
-
-/// Whether the Mac app that registered this device is running: a gateway
-/// connection of the device's own session holds a live presence lease, idle or
-/// not. It shows the account feed's alert itself, so APNs would only repeat
-/// it. Without presence the push goes out.
-async fn app_running(workers: &Workers, claimed: &Claimed) -> bool {
-    let Some(presence) = workers.presence().await else {
-        return false;
-    };
-    presence
-        .connected_sessions(std::slice::from_ref(&claimed.recipient))
-        .await
-        .is_ok_and(|users| {
-            users
-                .first()
-                .is_some_and(|sessions| sessions.iter().any(|(tag, _)| *tag == claimed.device_tag))
-        })
 }
 
 async fn record(workers: &Workers, claimed: &Claimed, result: Attempt) {

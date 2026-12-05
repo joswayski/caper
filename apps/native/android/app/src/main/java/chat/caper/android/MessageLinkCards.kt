@@ -12,6 +12,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -19,6 +20,9 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import chat.caper.android.data.messageLink
 import chat.caper.android.data.messageLinkRanges
 import chat.caper.android.model.ForwardSource
@@ -48,33 +52,38 @@ internal fun messageLinksIn(text: String): List<Pair<String, String>> =
  */
 @Composable internal fun MessageLinkCards(text: String) {
     val links = LocalMessageLinks.current ?: return
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     remember(text) { messageLinksIn(text) }.forEach { (channel, message) ->
-        // Loading and failures keep just the link in the text; nothing claims anything yet.
-        var resolved by remember(channel, message) { mutableStateOf<Result<ForwardSource?>?>(null) }
-        LaunchedEffect(channel, message) {
-            while (true) {
-                try { resolved = Result.success(links.resolve(channel, message)) }
-                catch (error: CancellationException) { throw error }
-                catch (error: Throwable) { if (resolved == null) resolved = Result.failure(error) }
-                delay(REFRESH_MS)
-            }
-        }
-        val value = resolved?.getOrNull()
-        val url = chat.caper.android.data.messageLinkUrl(channel, message)
-        when {
-            resolved == null || resolved?.isFailure == true -> {}
-            value == null -> TextButton({ links.open(url) }, Modifier.padding(start = 62.dp), shape = MaterialTheme.shapes.small) {
-                Text("Message you can’t view", color = TextMuted, fontSize = 12.sp)
-            }
-            else -> Surface(Modifier.padding(start = 62.dp, end = 18.dp, bottom = 8.dp).fillMaxWidth(), shape = CardShape, border = BorderStroke(1.dp, Border)) {
-                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Linked message", color = TextMuted, fontSize = 11.sp)
-                    if (value.message.deletedAt != null) Text("This message was deleted.", color = TextMuted)
-                    else {
-                        SharedOriginal(value.message)
-                        MessageEmbeds(value.message.content.embeds)
+        key(channel, message) {
+            // Loading and failures keep just the link in the text; nothing claims anything yet.
+            var resolved by remember(channel, message) { mutableStateOf<Result<ForwardSource?>?>(null) }
+            LaunchedEffect(channel, message, lifecycle) {
+                lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                    while (true) {
+                        try { resolved = Result.success(links.resolve(channel, message)) }
+                        catch (error: CancellationException) { throw error }
+                        catch (error: Throwable) { if (resolved == null) resolved = Result.failure(error) }
+                        delay(REFRESH_MS)
                     }
-                    TextButton({ links.open(url) }, shape = MaterialTheme.shapes.small) { Text("Jump to message") }
+                }
+            }
+            val value = resolved?.getOrNull()
+            val url = chat.caper.android.data.messageLinkUrl(channel, message)
+            when {
+                resolved == null || resolved?.isFailure == true -> {}
+                value == null -> TextButton({ links.open(url) }, Modifier.padding(start = 62.dp), shape = MaterialTheme.shapes.small) {
+                    Text("Message you can’t view", color = TextMuted, fontSize = 12.sp)
+                }
+                else -> Surface(Modifier.padding(start = 62.dp, end = 18.dp, bottom = 8.dp).fillMaxWidth(), shape = CardShape, border = BorderStroke(1.dp, Border)) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Linked message", color = TextMuted, fontSize = 11.sp)
+                        if (value.message.deletedAt != null) Text("This message was deleted.", color = TextMuted)
+                        else {
+                            SharedOriginal(value.message)
+                            MessageEmbeds(value.message.content.embeds)
+                        }
+                        TextButton({ links.open(url) }, shape = MaterialTheme.shapes.small) { Text("Jump to message") }
+                    }
                 }
             }
         }

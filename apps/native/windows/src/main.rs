@@ -2210,10 +2210,21 @@ impl App {
     }
 
     fn arm_signin_timer(&mut self) {
+        let inactive =
+            unsafe { IsIconic(self.hwnd).as_bool() || GetForegroundWindow() != self.hwnd };
         let Some(s) = &mut self.signin else { return };
         // The squishy mascot animates while restoring; the code countdown ticks only while shown.
         let tick = if s.restoring {
-            Some(std::time::Duration::from_millis(16))
+            if inactive || s.squishy.is_idle_at_rest() {
+                if let Some((squishes, flings)) = s.take_pending_squishes()
+                    && let Some(l) = &self.live
+                {
+                    l.report_squishes(squishes, flings);
+                }
+                None
+            } else {
+                Some(std::time::Duration::from_millis(16))
+            }
         } else {
             if let Some((squishes, flings)) = s.take_pending_squishes()
                 && let Some(l) = &self.live
@@ -3300,6 +3311,8 @@ impl App {
         // Brought to the front: GIFs that paused behind other windows play.
         if msg == WM_ACTIVATE && wp.0 & 0xffff != 0 {
             self.resume_gifs();
+            self.shine_tick();
+            self.arm_signin_timer();
             // The space glow's drift resumes.
             self.dirty.rail = true;
             self.need = true;
@@ -4065,6 +4078,7 @@ impl App {
                 let s = self.signin.as_mut()?;
                 if s.restoring {
                     s.squishy_move(x, y);
+                    self.arm_signin_timer();
                     self.dirty.signin = true;
                     self.need = true;
                     return done;
@@ -4104,6 +4118,7 @@ impl App {
                 let s = self.signin.as_mut()?;
                 if s.restoring {
                     if s.squishy_down(x, y) {
+                        self.arm_signin_timer();
                         self.dirty.signin = true;
                         self.need = true;
                     }

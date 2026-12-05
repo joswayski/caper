@@ -50,11 +50,18 @@ function decodeBase64url(value) {
   return Uint8Array.from(binary, (c) => c.charCodeAt(0));
 }
 
-async function signingKey(secret) {
-  return crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, [
+let cachedSigningSecret;
+let cachedSigningKey;
+
+function signingKey(secret) {
+  if (secret === cachedSigningSecret && cachedSigningKey) return cachedSigningKey;
+  const key = crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, [
     "sign",
     "verify",
   ]);
+  cachedSigningSecret = secret;
+  cachedSigningKey = key;
+  return key;
 }
 
 export async function sign(secret, key, expires) {
@@ -77,6 +84,17 @@ const NETSCAPE = [...encoder.encode("NETSCAPE2.0")];
 const LOOP_FOREVER = new Uint8Array([0x21, 0xff, 11, ...NETSCAPE, 3, 1, 0, 0, 0]);
 // The loop extension sits before the first frame; give up past this much header.
 const GIF_HEAD_LIMIT = 256 * 1024;
+// Avoid teeing huge streams into the edge Cache API (which caps objects and memory).
+const MAX_CACHE_BYTES = 50 * 1024 * 1024;
+
+function etagMatches(header, etag) {
+  if (!header || !etag) return false;
+  const target = etag.replace(/^W\//, "");
+  return header.split(",").some((part) => {
+    const token = part.trim();
+    return token === "*" || token.replace(/^W\//, "") === target;
+  });
+}
 
 /** The patched head of a GIF that loops forever, or null to leave it alone (not a GIF, or cut short). */
 export function loopingGifHead(head) {
@@ -120,24 +138,27 @@ export function loopingGifHead(head) {
 /** `body` (a GIF of `size` bytes) set to loop forever: its new body and size. */
 async function loopingGif(body, size) {
   const reader = new Response(body).body.getReader();
-  const chunks = [];
+  let buffer = new Uint8Array(0);
   let read = 0;
-  let head = new Uint8Array();
   let patched = null;
   let done = false;
   while (!done && read < GIF_HEAD_LIMIT) {
     const next = await reader.read();
     done = next.done;
-    if (next.value) {
-      chunks.push(next.value);
-      read += next.value.length;
+    if (next.value && next.value.length > 0) {
+      const needed = read + next.value.length;
+      if (needed > buffer.length) {
+        const grown = new Uint8Array(Math.max(buffer.length * 2, needed, 4096));
+        if (read > 0) grown.set(buffer.subarray(0, read));
+        buffer = grown;
+      }
+      buffer.set(next.value, read);
+      read = needed;
     }
-    head = new Uint8Array(read);
-    let offset = 0;
-    for (const chunk of chunks) head.set(chunk, (offset += chunk.length) - chunk.length);
-    patched = loopingGifHead(head);
+    patched = loopingGifHead(buffer.subarray(0, read));
     if (patched) break;
   }
+  const head = buffer.subarray(0, read);
   const first = patched ?? head;
   const length = size + first.length - head.length;
   const stream = new ReadableStream({
@@ -213,6 +234,13 @@ export default {
       const hit = await cache.match(cacheKey);
       // A GIF cached before it was set to loop is fetched again.
       if (hit && (hit.headers.get("content-type") !== "image/gif" || hit.headers.has("x-caper-gif-loop"))) {
+        if (etagMatches(request.headers.get("if-none-match"), hit.headers.get("etag"))) {
+          hit.body?.cancel?.().catch(() => {});
+          const headers = new Headers(hit.headers);
+          headers.set("cache-control", browserCache(expires, now));
+          headers.set("access-control-allow-origin", "*");
+          return new Response(null, { status: 304, headers });
+        }
         const response = new Response(hit.body, hit);
         response.headers.set("cache-control", browserCache(expires, now));
         response.headers.set("access-control-allow-origin", "*");
@@ -273,11 +301,11 @@ export default {
     }
     headers.set("content-length", String(size));
     const response = new Response(body, { status: 200, headers });
-    if (cache && request.method === "GET") {
+    if (cache && request.method === "GET" && size <= MAX_CACHE_BYTES) {
       const cached = response.clone();
       const shared = new Response(cached.body, cached);
       shared.headers.set("cache-control", "public, max-age=604800, immutable");
-      ctx?.waitUntil?.(cache.put(cacheKey, shared));
+      ctx?.waitUntil?.(cache.put(cacheKey, shared).catch(() => {}));
     }
     return response;
   },

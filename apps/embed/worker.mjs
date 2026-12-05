@@ -31,11 +31,18 @@ function base64url(bytes) {
   return btoa(text).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
 }
 
-async function hmac(secret) {
-  return crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, [
+let cachedHmacSecret;
+let cachedHmacKey;
+
+function hmac(secret) {
+  if (secret === cachedHmacSecret && cachedHmacKey) return cachedHmacKey;
+  const key = crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, [
     "sign",
     "verify",
   ]);
+  cachedHmacSecret = secret;
+  cachedHmacKey = key;
+  return key;
 }
 
 export async function signPath(secret, path) {
@@ -91,15 +98,27 @@ async function signMedia(embed, origin, secret) {
     const path = value.startsWith("/") ? value : `/i?u=${encodeURIComponent(value)}`;
     return `${origin}/m/${await signPath(secret, path)}${path}`;
   };
+  const pending = [];
   for (const block of embed.blocks) {
-    if (block.type === "author" && block.icon) block.icon = await media(block.icon);
-    if (block.type === "images") for (const item of block.items) item.url = await media(item.url);
+    if (block.type === "author" && block.icon) {
+      pending.push(media(block.icon).then((signed) => (block.icon = signed)));
+    }
+    if (block.type === "images") {
+      for (const item of block.items) {
+        pending.push(media(item.url).then((signed) => (item.url = signed)));
+      }
+    }
     if (block.type === "video" || block.type === "player") {
-      if (block.poster) block.poster = await media(block.poster);
-      if (block.type === "video" && block.url.startsWith("/")) block.url = await media(block.url);
+      if (block.poster) {
+        pending.push(media(block.poster).then((signed) => (block.poster = signed)));
+      }
+      if (block.type === "video" && block.url.startsWith("/")) {
+        pending.push(media(block.url).then((signed) => (block.url = signed)));
+      }
     }
     if (block.type === "player") block.play = `${origin}${playPath(block)}`;
   }
+  await Promise.all(pending);
   return embed;
 }
 
@@ -120,7 +139,7 @@ async function cached(origin, kind, value, ttl, ctx, produce) {
     const entry = new Response(JSON.stringify(result), {
       headers: { "content-type": "application/json", "cache-control": `max-age=${result ? ttl : MISS_TTL}` },
     });
-    ctx?.waitUntil?.(cache.put(key, entry));
+    ctx?.waitUntil?.(cache.put(key, entry).catch(() => {}));
   }
   return result;
 }
@@ -158,11 +177,18 @@ function mediaHeaders(type, length) {
 // Streams an upstream image back, refusing anything that is not an image or
 // is larger than MAX_IMAGE_BYTES. SVG is never served: it can carry script.
 async function proxyImage(target, request, ctx) {
+  const isHead = request.method === "HEAD";
   const cache = globalThis.caches?.default;
   const key = new Request(new URL(request.url).href);
   if (cache) {
     const hit = await cache.match(key);
-    if (hit) return hit;
+    if (hit) {
+      if (isHead) {
+        discard(hit);
+        return new Response(null, { status: hit.status, headers: hit.headers });
+      }
+      return hit;
+    }
   }
   let upstream;
   try {
@@ -175,6 +201,13 @@ async function proxyImage(target, request, ctx) {
   if (!upstream.ok || !IMAGE_TYPES.has(type) || length > MAX_IMAGE_BYTES) {
     discard(upstream);
     return new Response(null, { status: upstream.ok ? 415 : 502, headers: { "cache-control": "no-store" } });
+  }
+  if (isHead) {
+    discard(upstream);
+    return new Response(null, { headers: mediaHeaders(type, length || undefined) });
+  }
+  if (!upstream.body) {
+    return new Response(null, { status: 502, headers: { "cache-control": "no-store" } });
   }
   let seen = 0;
   const limited = upstream.body.pipeThrough(
@@ -190,7 +223,7 @@ async function proxyImage(target, request, ctx) {
   if (cache && length && length <= MAX_IMAGE_BYTES) {
     const copy = response.clone();
     copy.headers.set("cache-control", "public, max-age=604800");
-    ctx?.waitUntil?.(cache.put(key, copy));
+    ctx?.waitUntil?.(cache.put(key, copy).catch(() => {}));
   }
   return response;
 }
@@ -245,15 +278,20 @@ async function handleTikTok(id, part, request, ctx, origin) {
     return target ? proxyImage(target, request, ctx) : new Response(null, { status: 404 });
   }
   if (part !== "video" || !item.play) return new Response(null, { status: 404 });
+  const playUrl = fetchableUrl(item.play);
+  if (!playUrl || playUrl.protocol !== "https:" || !TIKTOK_CDN.test(playUrl.hostname)) {
+    return new Response(null, { status: 502, headers: { "cache-control": "no-store" } });
+  }
   // The play address answers with a redirect to a short-lived CDN file that
   // players fetch directly (with range requests for seeking).
-  const upstream = await fetch(item.play, {
+  const upstream = await fetch(playUrl.href, {
     headers: { "user-agent": "Mozilla/5.0", accept: "*/*" },
     redirect: "manual",
+    signal: AbortSignal.timeout(6000),
   }).catch(() => null);
   const location = upstream?.headers.get("location");
   discard(upstream);
-  const target = location && fetchableUrl(location, item.play);
+  const target = location && fetchableUrl(location, playUrl);
   if (!target || target.protocol !== "https:" || !TIKTOK_CDN.test(target.hostname)) {
     return new Response(null, { status: 502, headers: { "cache-control": "no-store" } });
   }

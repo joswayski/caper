@@ -235,7 +235,7 @@ internal fun durationLabel(durationMs: Long?): String? {
             // Stored GIFs and animated images: muted, looping, inline, no controls.
             attachment.kind == "video" && attachment.animated -> MediaFrame(attachment, view(attachment), modifier = modifier, shape = shape) {
                 AttachmentImage(attachment, attachment.previewUrl, "display", Modifier.fillMaxSize(), ContentScale.Crop, onLoadFailed)
-                if (!pending) AnimatedVideo(attachment, url, onLoadFailed)
+                if (!pending && !still) AnimatedVideo(attachment, url, onLoadFailed)
             }
             attachment.kind == "video" -> MediaFrame(attachment, view(attachment), modifier = modifier, shape = shape) {
                 AttachmentImage(attachment, attachment.previewUrl, "display", Modifier.fillMaxSize(), ContentScale.Crop, onLoadFailed)

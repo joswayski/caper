@@ -225,7 +225,9 @@ class AttachmentPreparer(private val context: Context) {
             postRotate(rotation.toFloat())
             postScale(targetWidth.toFloat() / rotatedWidth, targetHeight.toFloat() / rotatedHeight)
         }
-        val transformed = runCatching { Bitmap.createBitmap(premultiplied(decoded), 0, 0, decoded.width, decoded.height, matrix, scaling) }.getOrNull()
+        val src = premultiplied(decoded)
+        val transformed = runCatching { Bitmap.createBitmap(src, 0, 0, decoded.width, decoded.height, matrix, scaling) }.getOrNull()
+        if (src !== decoded && src !== transformed) src.recycle()
         if (transformed !== decoded) decoded.recycle()
         return transformed
     }

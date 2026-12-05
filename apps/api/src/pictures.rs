@@ -772,6 +772,9 @@ fn set_pictures(value: &mut Value, pictures: &std::collections::HashMap<String, 
 
 /// Cheap check before parsing a response: does it mention a picture at all?
 pub(crate) fn mentioned(bytes: &[u8]) -> bool {
+    if !bytes.windows(6).any(|window| window == b"Asset\"") {
+        return false;
+    }
     [
         b"\"avatarAsset\"".as_slice(),
         b"\"iconAsset\"".as_slice(),

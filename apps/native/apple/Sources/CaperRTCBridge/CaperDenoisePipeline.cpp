@@ -6,8 +6,10 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <cstring>
+#include <mutex>
 #include <thread>
 
 namespace {
@@ -47,6 +49,9 @@ struct CaperDenoisePipeline {
     std::atomic<int> mode{0};
     std::atomic<unsigned> completedHops{0};
     std::atomic<uint64_t> totalProcessingMicros{0}, maxProcessingMicros{0};
+    std::atomic<uint32_t> wakeSeq{0};
+    std::mutex wakeMutex;
+    std::condition_variable wakeCv;
     std::thread worker;
 
     CaperDenoisePipeline(const char *path, double sampleRate)
@@ -56,9 +61,26 @@ struct CaperDenoisePipeline {
     }
     ~CaperDenoisePipeline() {
         stopping.store(true, std::memory_order_release);
+        {
+            std::lock_guard<std::mutex> lock(wakeMutex);
+            wakeSeq.fetch_add(1, std::memory_order_release);
+        }
+        wakeCv.notify_one();
         if (worker.joinable()) worker.join();
         CaperDpdfnetDestroy(model);
         rnnoise_destroy(fallback);
+    }
+
+    void waitForInput(uint32_t observed) {
+        // Bounded fallback keeps shutdown and missed lock-free notifies responsive
+        // without polling at 1 kHz while idle.
+        std::unique_lock<std::mutex> lock(wakeMutex);
+        wakeCv.wait_for(lock, std::chrono::milliseconds(50), [this, observed] {
+            return stopping.load(std::memory_order_acquire)
+                || failed.load(std::memory_order_acquire)
+                || wakeSeq.load(std::memory_order_acquire) != observed
+                || incoming.count() > 0;
+        });
     }
 
     void run() {
@@ -76,9 +98,10 @@ struct CaperDenoisePipeline {
                 if (fallback) mode.store(2, std::memory_order_release);
                 else { failed.store(true, std::memory_order_release); break; }
             }
+            const uint32_t seqBeforePop = wakeSeq.load(std::memory_order_acquire);
             if (!haveLeft) haveLeft = incoming.pop(left, leftEpoch);
             if (haveLeft && !haveRight) haveRight = incoming.pop(right, rightEpoch);
-            if (!haveRight) { std::this_thread::sleep_for(std::chrono::milliseconds(1)); continue; }
+            if (!haveRight) { waitForInput(seqBeforePop); continue; }
             // Preserve the fractional position when waiting for the next sample.
             while (inputPosition >= 1) {
                 float next;
@@ -88,7 +111,7 @@ struct CaperDenoisePipeline {
                 right = next; rightEpoch = nextEpoch;
                 inputPosition -= 1;
             }
-            if (inputPosition >= 1) { std::this_thread::sleep_for(std::chrono::milliseconds(1)); continue; }
+            if (inputPosition >= 1) { waitForInput(seqBeforePop); continue; }
             if (!filled) hopEpoch = leftEpoch && leftEpoch == rightEpoch ? leftEpoch : 0;
             else if (hopEpoch != leftEpoch || hopEpoch != rightEpoch) hopEpoch = 0;
             hop[filled++] = static_cast<float>(left + (right - left) * inputPosition);
@@ -192,10 +215,18 @@ extern "C" int CaperDenoisePipelineProcess(CaperDenoisePipeline *pipeline,
     for (unsigned i = 0; i < frames; ++i) {
         if (!pipeline->incoming.push(input[i] * scale, publicationEpoch)) {
             pipeline->failed.store(true, std::memory_order_release);
+            pipeline->wakeSeq.fetch_add(1, std::memory_order_release);
+            pipeline->wakeCv.notify_one();
             std::memset(output, 0, frames * sizeof(int16_t));
             std::memset(epochs, 0, frames * sizeof(uint32_t));
             return 0;
         }
+    }
+    if (frames > 0) {
+        // Real-time audio callback must never block on wakeMutex; increment atomic
+        // sequence and notify without locking (waitForInput uses a bounded fallback).
+        pipeline->wakeSeq.fetch_add(1, std::memory_order_release);
+        pipeline->wakeCv.notify_one();
     }
     // The caller may pass the same buffer for input and output. Never leave
     // raw capture in a short read or startup frame.

@@ -51,7 +51,7 @@ fn bgra_texture(width: u32, height: u32, pixels: Arc<Vec<u8>>) -> gdk::MemoryTex
     gdk::MemoryTexture::new(
         width as i32,
         height as i32,
-        gdk::MemoryFormat::B8g8r8a8,
+        gdk::MemoryFormat::B8g8r8a8Premultiplied,
         &bytes,
         width as usize * 4,
     )

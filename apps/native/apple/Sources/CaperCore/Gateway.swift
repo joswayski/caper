@@ -98,6 +98,7 @@ public actor Gateway {
 
     private let baseURL: URL
     private let session: URLSession
+    private let ownsSession: Bool
     private let socketFactory: @Sendable (URLRequest) -> any GatewaySocket
     private let openTimeout: Duration
     private let catchupTimeout: Duration
@@ -116,7 +117,7 @@ public actor Gateway {
 
     public init(baseURL: URL, session: URLSession? = nil, token: @escaping @Sendable () async -> String?, state: @escaping StateHandler) {
         let resolvedSession = session ?? SecureSession.make()
-        self.baseURL = baseURL; self.session = resolvedSession
+        self.baseURL = baseURL; self.session = resolvedSession; self.ownsSession = session == nil
         self.socketFactory = { URLSessionGatewaySocket(resolvedSession.webSocketTask(with: $0)) }
         self.openTimeout = .seconds(10)
         self.catchupTimeout = .seconds(15)
@@ -126,9 +127,13 @@ public actor Gateway {
     init(baseURL: URL, socketFactory: @escaping @Sendable (URLRequest) -> any GatewaySocket,
          openTimeout: Duration = .seconds(10), catchupTimeout: Duration = .seconds(15),
          token: @escaping @Sendable () async -> String?, state: @escaping StateHandler) {
-        self.baseURL = baseURL; self.session = SecureSession.make(); self.socketFactory = socketFactory
+        self.baseURL = baseURL; self.session = SecureSession.make(); self.ownsSession = true; self.socketFactory = socketFactory
         self.openTimeout = openTimeout; self.catchupTimeout = catchupTimeout
         self.token = token; self.state = state
+    }
+
+    deinit {
+        if ownsSession { session.invalidateAndCancel() }
     }
 
     @discardableResult
@@ -195,6 +200,7 @@ public actor Gateway {
         if method == "typing", active?.hello != true {
             throw GatewayFailure(status: 503, message: "Typing is unavailable while reconnecting.", code: nil)
         }
+        try Task.checkCancellation()
         let id = UUID().uuidString.lowercased()
         var frame: [String: Any] = ["type": "command", "id": id, "method": method,
                                     "issuedAt": Int(Date().timeIntervalSince1970 * 1_000), "body": body]
@@ -204,6 +210,10 @@ public actor Gateway {
         if active == nil { stopped = false; open(replacement: false) }
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
                 let deadline = ContinuousClock.now.advanced(by: timeout)
                 let timeoutTask = Task { [weak self] in
                     try? await Task.sleep(for: timeout)

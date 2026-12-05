@@ -3372,15 +3372,28 @@ export default function Spaces({
   // username fields; the previous list stays while a refresh is in flight.
   // Loaded once signed in and again whenever a DM or one of those dialogs opens.
   const [peopleSnapshot, setPeople] = useState<Person[]>();
-  const people = peopleSnapshot?.map((person) => withLatestProfile(person, account, profiles));
+  const people = useMemo(
+    () => peopleSnapshot?.map((person) => withLatestProfile(person, account, profiles)),
+    [peopleSnapshot, account, profiles],
+  );
   const directId = directView?.conversation.id;
   const peopleDialog = dialog === "manage-space" || dialog === "invite-people" || dialog === "direct";
+  const peopleLoadedFor = useRef<string>(undefined);
   useEffect(() => {
-    if (!account?.id) return;
+    if (!account?.id) {
+      peopleLoadedFor.current = undefined;
+      return;
+    }
+    const needsInitial = peopleLoadedFor.current !== account.id;
+    const enteringDmWithoutList = !!directId && needsInitial;
+    if (!needsInitial && !peopleDialog && !enteringDmWithoutList) return;
     let current = true;
     void listPeople()
       .then((result) => {
-        if (current) setPeople(result.people);
+        if (current) {
+          peopleLoadedFor.current = account.id;
+          setPeople(result.people);
+        }
       })
       .catch(() => {});
     return () => {
@@ -3392,10 +3405,14 @@ export default function Spaces({
     (!spaces.length
       ? { space: { id: "", name: "Direct messages", ownerId: "" }, channels: [], members: [] }
       : undefined);
-  const detail = detailSnapshot && {
-    ...detailSnapshot,
-    members: detailSnapshot.members.map((member) => withLatestProfile(member, account, profiles)),
-  };
+  const detail = useMemo(
+    () =>
+      detailSnapshot && {
+        ...detailSnapshot,
+        members: detailSnapshot.members.map((member) => withLatestProfile(member, account, profiles)),
+      },
+    [detailSnapshot, account, profiles],
+  );
   const navigation = useRef(createSpaceNavigation());
   // Keep roster snapshots across panel unmounts, but never across accounts.
   const presenceSnapshots = useMemo(
@@ -4256,9 +4273,13 @@ export default function Spaces({
     if (!account) return;
     let current = true;
     let refreshing = false;
-    const refresh = async () => {
+    let lastAt = 0;
+    const refresh = async (force = false) => {
       if (document.hidden || refreshing) return;
+      const now = Date.now();
+      if (!force && now - lastAt < 1_500) return;
       refreshing = true;
+      lastAt = now;
       try {
         const result = await listSpaceVoiceActivity();
         if (current) setVoiceActivity(unlessSame(result.spaceIds));
@@ -4268,27 +4289,28 @@ export default function Spaces({
         refreshing = false;
       }
     };
-    void refresh();
-    refreshVoiceActivity.current = () => void refresh();
+    void refresh(true);
+    refreshVoiceActivity.current = () => void refresh(true);
     // The rail stops showing voice in a space you just left at once, not at the
     // next poll; a read once your leave has landed restores it if others remain.
     let leftTimer: ReturnType<typeof setTimeout> | undefined;
     leftVoice.current = (spaceId) => {
       setVoiceActivity((spaces) => (spaces.includes(spaceId) ? spaces.filter((id) => id !== spaceId) : spaces));
       clearTimeout(leftTimer);
-      leftTimer = setTimeout(() => void refresh(), 2_000);
+      leftTimer = setTimeout(() => void refresh(true), 2_000);
     };
-    const stopPoll = shellPoll(() => void refresh());
-    window.addEventListener("focus", refresh);
-    document.addEventListener("visibilitychange", refresh);
+    const onFocusOrVisible = () => void refresh(false);
+    const stopPoll = shellPoll(() => void refresh(true));
+    window.addEventListener("focus", onFocusOrVisible);
+    document.addEventListener("visibilitychange", onFocusOrVisible);
     return () => {
       current = false;
       refreshVoiceActivity.current = () => undefined;
       leftVoice.current = () => undefined;
       clearTimeout(leftTimer);
       stopPoll();
-      window.removeEventListener("focus", refresh);
-      document.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("focus", onFocusOrVisible);
+      document.removeEventListener("visibilitychange", onFocusOrVisible);
     };
   }, [account?.id]);
 
@@ -4303,9 +4325,13 @@ export default function Spaces({
     if (loading || !account) return;
     let current = true;
     let refreshing = false;
-    const refresh = async () => {
+    let lastAt = 0;
+    const refresh = async (force = false) => {
       if (document.hidden || refreshing) return;
+      const now = Date.now();
+      if (!force && now - lastAt < 1_500) return;
       refreshing = true;
+      lastAt = now;
       try {
         const revision = membershipRevision.current;
         const ordered = orderRevision.current;
@@ -4358,16 +4384,17 @@ export default function Spaces({
         refreshing = false;
       }
     };
-    refreshMembership.current = () => void refresh();
-    const stopPoll = shellPoll(() => void refresh());
-    window.addEventListener("focus", refresh);
-    document.addEventListener("visibilitychange", refresh);
+    refreshMembership.current = () => void refresh(true);
+    const onFocusOrVisible = () => void refresh(false);
+    const stopPoll = shellPoll(() => void refresh(true));
+    window.addEventListener("focus", onFocusOrVisible);
+    document.addEventListener("visibilitychange", onFocusOrVisible);
     return () => {
       current = false;
       refreshMembership.current = () => undefined;
       stopPoll();
-      window.removeEventListener("focus", refresh);
-      document.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("focus", onFocusOrVisible);
+      document.removeEventListener("visibilitychange", onFocusOrVisible);
     };
   }, [loading, account?.id]);
 
@@ -4635,15 +4662,39 @@ export default function Spaces({
   const [shortcutHelp, setShortcutHelp] = useState(false);
   // Other spaces' channels for the quick switcher, read again each time it opens.
   const [switcherDetails, setSwitcherDetails] = useState<Record<string, SpaceDetail>>({});
+  const switcherDetailsRef = useRef(switcherDetails);
+  switcherDetailsRef.current = switcherDetails;
   useEffect(() => {
     if (!switcherOpen) return;
     let current = true;
+    const seeded: Record<string, SpaceDetail> = {};
+    const toFetch: string[] = [];
     for (const space of spaces) {
       if (space.demo || space.id === activeSpace.current) continue;
-      void getSpace(space.id).then(
-        (loaded) => current && setSwitcherDetails((details) => ({ ...details, [space.id]: loaded })),
-        () => undefined,
-      );
+      const cached = navigation.current.peek(space.id);
+      if (cached) {
+        if (!switcherDetailsRef.current[space.id]) seeded[space.id] = cached.detail;
+        continue;
+      }
+      if (!switcherDetailsRef.current[space.id]) toFetch.push(space.id);
+    }
+    if (Object.keys(seeded).length > 0) {
+      setSwitcherDetails((details) => ({ ...seeded, ...details }));
+    }
+    let nextIndex = 0;
+    const workerCount = Math.min(4, toFetch.length);
+    for (let i = 0; i < workerCount; i++) {
+      void (async () => {
+        while (current && nextIndex < toFetch.length) {
+          const id = toFetch[nextIndex++];
+          try {
+            const loaded = await getSpace(id);
+            if (current) setSwitcherDetails((details) => ({ ...details, [id]: loaded }));
+          } catch {
+            /* Keep partial switcher results when one space fails. */
+          }
+        }
+      })();
     }
     return () => {
       current = false;
@@ -5255,55 +5306,71 @@ export default function Spaces({
     </details>
   );
 
-  const railFooter = account && !embedded && (
-    <>
-      <button
-        className="space-rail-utility"
-        type="button"
-        title={
-          doNotDisturb.on
-            ? `Notifications · Do Not Disturb (${doNotDisturb.until})`
-            : badgeCount > 0
-              ? `Notifications (${badgeCount} unread)`
-              : "Notifications"
-        }
-        aria-label={badgeCount > 0 ? `Notifications, ${badgeCount} unread` : "Notifications"}
-        aria-haspopup="dialog"
-        data-dnd={doNotDisturb.on ? "" : undefined}
-        onClick={() => setInboxOpen(true)}
-      >
-        {doNotDisturb.on ? <BellOff aria-hidden="true" /> : <Bell aria-hidden="true" />}
-        {badgeCount > 0 && (
-          <span className="space-rail-badge" data-muted={doNotDisturb.on ? "" : undefined} aria-hidden="true">
-            {badgeCount > 99 ? "99+" : badgeCount}
-          </span>
-        )}
-      </button>
-      {feedbackTeam && (
-        <button
-          className="space-rail-utility"
-          type="button"
-          title={feedbackWaiting > 0 ? `Feedback (${feedbackWaiting} waiting)` : "Feedback"}
-          aria-label={
-            feedbackWaiting > 0
-              ? `Feedback, ${feedbackWaiting} ${feedbackWaiting === 1 ? "conversation" : "conversations"} waiting for a reply`
-              : "Feedback"
-          }
-          aria-haspopup="dialog"
-          onClick={() => {
-            setFeedbackOpen(true);
-            void refreshFeedback();
-          }}
-        >
-          <LifeBuoy aria-hidden="true" />
-          {feedbackWaiting > 0 && (
-            <span className="space-rail-badge" data-muted="" aria-hidden="true">
-              {feedbackWaiting > 99 ? "99+" : feedbackWaiting}
-            </span>
+  const hasAccount = !!account;
+  const railFooter = useMemo(
+    () =>
+      hasAccount && !embedded ? (
+        <>
+          <button
+            className="space-rail-utility"
+            type="button"
+            title={
+              doNotDisturb.on
+                ? `Notifications · Do Not Disturb (${doNotDisturb.until})`
+                : badgeCount > 0
+                  ? `Notifications (${badgeCount} unread)`
+                  : "Notifications"
+            }
+            aria-label={badgeCount > 0 ? `Notifications, ${badgeCount} unread` : "Notifications"}
+            aria-haspopup="dialog"
+            data-dnd={doNotDisturb.on ? "" : undefined}
+            onClick={() => setInboxOpen(true)}
+          >
+            {doNotDisturb.on ? <BellOff aria-hidden="true" /> : <Bell aria-hidden="true" />}
+            {badgeCount > 0 && (
+              <span className="space-rail-badge" data-muted={doNotDisturb.on ? "" : undefined} aria-hidden="true">
+                {badgeCount > 99 ? "99+" : badgeCount}
+              </span>
+            )}
+          </button>
+          {feedbackTeam && (
+            <button
+              className="space-rail-utility"
+              type="button"
+              title={feedbackWaiting > 0 ? `Feedback (${feedbackWaiting} waiting)` : "Feedback"}
+              aria-label={
+                feedbackWaiting > 0
+                  ? `Feedback, ${feedbackWaiting} ${feedbackWaiting === 1 ? "conversation" : "conversations"} waiting for a reply`
+                  : "Feedback"
+              }
+              aria-haspopup="dialog"
+              onClick={() => {
+                setFeedbackOpen(true);
+                void refreshFeedback();
+              }}
+            >
+              <LifeBuoy aria-hidden="true" />
+              {feedbackWaiting > 0 && (
+                <span className="space-rail-badge" data-muted="" aria-hidden="true">
+                  {feedbackWaiting > 99 ? "99+" : feedbackWaiting}
+                </span>
+              )}
+            </button>
           )}
-        </button>
-      )}
-    </>
+        </>
+      ) : (
+        false
+      ),
+    [
+      hasAccount,
+      embedded,
+      doNotDisturb.on,
+      doNotDisturb.until,
+      badgeCount,
+      feedbackTeam,
+      feedbackWaiting,
+      refreshFeedback,
+    ],
   );
 
   const rail = (connectedSpaceId: string | undefined) => (

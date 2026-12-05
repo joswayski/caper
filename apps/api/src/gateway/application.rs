@@ -342,10 +342,18 @@ impl Application {
 
 #[derive(Clone)]
 struct Identity {
-    headers: HeaderMap,
+    headers: Arc<HeaderMap>,
     hash: Option<Vec<u8>>,
     user: Option<i64>,
     external_id: Option<String>,
+}
+
+/// An interval whose first tick waits one full period, avoiding immediate
+/// duplicate DB/presence work right after connect/subscribe already checked.
+fn delayed_interval(period: Duration) -> tokio::time::Interval {
+    let mut interval = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    interval
 }
 
 impl Identity {
@@ -423,7 +431,7 @@ pub(super) async fn upgrade(
         .await
         .map_err(|_| chat::unavailable())?;
     let identity = Identity {
-        headers,
+        headers: Arc::new(headers),
         hash: Some(hash),
         user: Some(user),
         external_id: Some(external_id),
@@ -528,7 +536,7 @@ async fn serve(socket: WebSocket, state: Gateway, identity: Identity) {
     // `{tag}:{uuid}`: notification delivery tells this sign-in session apart.
     let connection = crate::presence::connection_id(identity.hash.as_deref());
     let mut last_heartbeat = tokio::time::Instant::now();
-    let mut timer = tokio::time::interval(Duration::from_secs(10));
+    let mut timer = delayed_interval(Duration::from_secs(10));
     let mut drain = state.drain.subscribe();
     let mut deadline = None;
     let mut budget = 60u32;
@@ -666,7 +674,7 @@ async fn profile_subscription(
     let feed = state.application.profiles(user);
     let mut events = feed.events.subscribe();
     subscribed(out, &sub.id).await?;
-    let mut check = tokio::time::interval(Duration::from_secs(10));
+    let mut check = delayed_interval(Duration::from_secs(10));
     loop {
         tokio::select! {
             received = events.recv() => match received {
@@ -715,12 +723,18 @@ async fn notification_subscription(
         return Err(invalid());
     }
     let mut checkpoint = None;
-    let mut check = tokio::time::interval(Duration::from_secs(10));
+    let mut check = delayed_interval(Duration::from_secs(10));
+    let mut checked = true;
     loop {
-        identity.check(state).await?;
-        let head = (*heads.borrow_and_update()).max(initial);
-        while after < head {
+        if !std::mem::take(&mut checked) {
             identity.check(state).await?;
+        }
+        let head = (*heads.borrow_and_update()).max(initial);
+        let mut batch_checked = true;
+        while after < head {
+            if !std::mem::take(&mut batch_checked) {
+                identity.check(state).await?;
+            }
             let rows = crate::push::live::read(
                 &state.chat.pool,
                 user,
@@ -751,9 +765,9 @@ async fn notification_subscription(
                 after = id;
             }
         }
-        // The immediate authorization tick and a lagging shared poll can wake
-        // us without progress. Acknowledge once, then only checkpoint new IDs,
-        // including suppressed notifications, without skipping identity checks.
+        // A lagging shared poll can wake us without progress. Acknowledge once,
+        // then only checkpoint new IDs, including suppressed notifications,
+        // without skipping identity checks.
         if checkpoint != Some(after) {
             event(
                 out,
@@ -878,7 +892,7 @@ async fn chat_subscription(
         .await
         .map_err(|_| chat::unavailable())?
         .map_err(|_| chat::unavailable())?;
-    let mut check = tokio::time::interval(Duration::from_secs(10));
+    let mut check = delayed_interval(Duration::from_secs(10));
     let mut checked = tokio::time::Instant::now();
     let mut after = chat::cursor(sub.after.as_deref().unwrap_or("0"))?;
     replay(state, identity, sub, out, &mut after).await?;
@@ -946,12 +960,12 @@ async fn media_subscription(
 ) -> Result<(), ApiError> {
     let room = room(state, identity, sub.channel_id.as_deref()).await?;
     let mut updates = room.room_updates();
-    let mut repair = tokio::time::interval(Duration::from_secs(10));
+    let mut repair = delayed_interval(Duration::from_secs(10));
     let mut revision = None;
-    // Every room change wakes every subscriber. A join or renegotiation is a
-    // burst of changes, so like typing they reuse an access check from the
+    // `room()` just checked identity and media access. A join or renegotiation
+    // is a burst of changes, so like typing they reuse an access check from the
     // last second; the repair tick always rechecks.
-    let mut checked: Option<tokio::time::Instant> = None;
+    let mut checked: Option<tokio::time::Instant> = Some(tokio::time::Instant::now());
     loop {
         if checked.is_none_or(|at| at.elapsed() >= EPHEMERAL_RECHECK) {
             identity.check(state).await?;
@@ -1011,7 +1025,7 @@ async fn presence_subscription(
     let mut feeds = Vec::new();
     let mut changes = futures_util::stream::select_all(Vec::new());
     let mut last = Value::Null;
-    let mut timer = tokio::time::interval(Duration::from_secs(10));
+    let mut timer = delayed_interval(Duration::from_secs(10));
     // Transient (503) failures retry every two seconds for `PRESENCE_GRACE`,
     // keeping the last snapshot on screen; denials end the subscription now.
     let mut failing: Option<tokio::time::Instant> = None;
@@ -1186,7 +1200,14 @@ async fn execute(
         let owner = identity
             .hash
             .as_deref()
-            .map(|h| format!("{h:x?}"))
+            .map(|h| {
+                let mut hex = String::with_capacity(h.len() * 2);
+                for byte in h {
+                    use std::fmt::Write as _;
+                    let _ = write!(&mut hex, "{byte:02x}");
+                }
+                hex
+            })
             .unwrap_or_else(|| {
                 format!(
                     "{:x}",
@@ -1243,89 +1264,109 @@ async fn execute(
     } else {
         None
     };
-    let app = state
-        .application
-        .state
-        .as_ref()
-        .map(|app| {
-            state
-                .application
-                .router
-                .get_or_init(|| crate::app(app.clone()))
-                .clone()
-        })
-        .ok_or_else(chat::unavailable)?;
-    let mut headers = identity.headers.clone();
-    headers.insert("content-type", "application/json".parse().unwrap());
-    if let Some(token) = &command.token {
-        headers.insert("x-caper-media-token", token.parse().map_err(|_| invalid())?);
-    }
-    if let Some(token) = &command.chat_token {
-        headers.insert("x-caper-chat-token", token.parse().map_err(|_| invalid())?);
-    }
-    let path = match operation {
-        Some(operation) => match &command.channel_id {
-            Some(channel) if valid_id(channel) => {
-                format!("/api/channels/{channel}/media/{operation}")
+    let outcome: Result<(u16, Value), ApiError> = async {
+        let app = state
+            .application
+            .state
+            .as_ref()
+            .map(|app| {
+                state
+                    .application
+                    .router
+                    .get_or_init(|| crate::app(app.clone()))
+                    .clone()
+            })
+            .ok_or_else(chat::unavailable)?;
+        let mut headers = (*identity.headers).clone();
+        headers.insert("content-type", "application/json".parse().unwrap());
+        if let Some(token) = &command.token {
+            headers.insert("x-caper-media-token", token.parse().map_err(|_| invalid())?);
+        }
+        if let Some(token) = &command.chat_token {
+            headers.insert("x-caper-chat-token", token.parse().map_err(|_| invalid())?);
+        }
+        let path = match operation {
+            Some(operation) => match &command.channel_id {
+                Some(channel) if valid_id(channel) => {
+                    format!("/api/channels/{channel}/media/{operation}")
+                }
+                Some(_) => return Err(invalid()),
+                None => format!("/api/media/{operation}"),
+            },
+            None => {
+                let channel = command
+                    .channel_id
+                    .as_deref()
+                    .filter(|id| valid_id(id))
+                    .ok_or_else(invalid)?;
+                format!("/api/chat/channels/{channel}/typing")
             }
-            Some(_) => return Err(invalid()),
-            None => format!("/api/media/{operation}"),
-        },
-        None => {
-            let channel = command
-                .channel_id
-                .as_deref()
-                .filter(|id| valid_id(id))
-                .ok_or_else(invalid)?;
-            format!("/api/chat/channels/{channel}/typing")
-        }
-    };
-    let mut request = Request::builder()
-        .method(if operation == Some("status") {
-            "GET"
-        } else {
-            "POST"
-        })
-        .uri(path)
-        .body(Body::from(
-            serde_json::to_vec(&command.body).map_err(|_| invalid())?,
-        ))
-        .map_err(|_| invalid())?;
-    *request.headers_mut() = headers;
-    // Fixed operations dispatch into the SAME authorization/state-machine handlers
-    // as HTTP, not a provider proxy or a second implementation of media rules.
-    let response = tokio::time::timeout(Duration::from_secs(25), app.oneshot(request))
-        .await
-        .map_err(|_| chat::unavailable())?
-        .unwrap();
-    let status = response.status().as_u16();
-    let bytes = to_bytes(response.into_body(), 128 * 1024)
-        .await
-        .map_err(|_| chat::unavailable())?;
-    let body = if bytes.is_empty() {
-        Value::Null
-    } else {
-        match serde_json::from_slice(&bytes) {
-            Ok(body) => body,
-            // Extractor rejections (for example an unknown field) are plain text.
-            // Keep their 4xx status so clients can tell a refused request, which
-            // never ran, from an unavailable service.
-            Err(_) if (400..500).contains(&status) => json!({"error":"invalid request"}),
-            Err(_) => return Err(chat::unavailable()),
-        }
-    };
-    if let Some((key, fingerprint, mut broker)) = receipt {
-        let saved = json!({"fingerprint":fingerprint,"status":status,"body":body}).to_string();
-        let _: () = redis::cmd("SET")
-            .arg(&key)
-            .arg(saved)
-            .arg("PX")
-            .arg(COMMAND_WINDOW_MS + 30_000)
-            .query_async(&mut broker)
+        };
+        let mut request = Request::builder()
+            .method(if operation == Some("status") {
+                "GET"
+            } else {
+                "POST"
+            })
+            .uri(path)
+            .body(Body::from(
+                serde_json::to_vec(&command.body).map_err(|_| invalid())?,
+            ))
+            .map_err(|_| invalid())?;
+        *request.headers_mut() = headers;
+        // Fixed operations dispatch into the SAME authorization/state-machine handlers
+        // as HTTP, not a provider proxy or a second implementation of media rules.
+        let response = tokio::time::timeout(Duration::from_secs(25), app.oneshot(request))
+            .await
+            .map_err(|_| chat::unavailable())?
+            .unwrap();
+        let status = response.status().as_u16();
+        let bytes = to_bytes(response.into_body(), 128 * 1024)
             .await
             .map_err(|_| chat::unavailable())?;
+        let body = if bytes.is_empty() {
+            Value::Null
+        } else {
+            match serde_json::from_slice(&bytes) {
+                Ok(body) => body,
+                // Extractor rejections (for example an unknown field) are plain text.
+                // Keep their 4xx status so clients can tell a refused request, which
+                // never ran, from an unavailable service.
+                Err(_) if (400..500).contains(&status) => json!({"error":"invalid request"}),
+                Err(_) => return Err(chat::unavailable()),
+            }
+        };
+        Ok((status, body))
     }
-    Ok((status, body))
+    .await;
+    match outcome {
+        Ok((status, body)) => {
+            if let Some((key, fingerprint, mut broker)) = receipt {
+                let saved =
+                    json!({"fingerprint":fingerprint,"status":status,"body":body}).to_string();
+                let _: () = redis::cmd("SET")
+                    .arg(&key)
+                    .arg(saved)
+                    .arg("PX")
+                    .arg(COMMAND_WINDOW_MS + 30_000)
+                    .query_async(&mut broker)
+                    .await
+                    .map_err(|_| chat::unavailable())?;
+            }
+            Ok((status, body))
+        }
+        Err(error) => {
+            // Release the pending claim when dispatch failed before a response
+            // could be cached, so retries do not stall on 409 command_pending.
+            if let Some((key, _, mut broker)) = receipt {
+                let _ = redis::cmd("DEL")
+                    .arg(&key)
+                    .query_async::<()>(&mut broker)
+                    .await;
+            }
+            Err(error)
+        }
+    }
 }
 
 fn valid_id(id: &str) -> bool {

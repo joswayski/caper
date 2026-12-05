@@ -994,6 +994,8 @@ final class MessageRowView: UIView, UIGestureRecognizerDelegate {
         press.isHidden = true
         self.layer.removeAllAnimations()
         self.transform = .identity
+        avatar.cancel()
+        nativeExtras?.clear()
         jumpFade?.cancel()
         jumpFade = nil
         jumpStart = nil

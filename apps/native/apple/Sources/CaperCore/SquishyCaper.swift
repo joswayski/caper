@@ -1313,6 +1313,7 @@ private final class WeakDisplayLinkProxy: NSObject {
         guard engine.error != error else { return }
         engine.error = error
         engine.mood = error ? .worried : .idle
+        syncLoop()
         setNeedsDisplay()
     }
 
@@ -1320,6 +1321,7 @@ private final class WeakDisplayLinkProxy: NSObject {
         reporter.flush()
         engine.reset(error: error)
         calloutLabel.alpha = 0
+        syncLoop()
         setNeedsDisplay()
     }
 
@@ -1328,7 +1330,8 @@ private final class WeakDisplayLinkProxy: NSObject {
     }
 
     private func syncLoop() {
-        if window != nil && isActive && !isHidden {
+        engine.reducedMotion = CaperAccessibility.reduceMotion
+        if window != nil && isActive && !isHidden && !engine.isIdleAtRest {
             startLoop()
         } else {
             stopLoop()
@@ -1358,7 +1361,10 @@ private final class WeakDisplayLinkProxy: NSObject {
         let dt = lastTimestamp == 0 ? 1.0 / 60.0 : link.timestamp - lastTimestamp
         lastTimestamp = link.timestamp
         engine.reducedMotion = CaperAccessibility.reduceMotion
-        if engine.isIdleAtRest { return }
+        if engine.isIdleAtRest {
+            stopLoop()
+            return
+        }
         engine.step(rawDt: CGFloat(dt))
         updateCallout()
         notifyCaptionIfNeeded()
@@ -1404,6 +1410,7 @@ private final class WeakDisplayLinkProxy: NSObject {
         engine.press(nx: n.x, ny: n.y)
         lightImpact.impactOccurred(intensity: 0.6)
         SquishyCaperSounds.shared.play(.squish, pokeIndex: engine.pokes)
+        syncLoop()
         setNeedsDisplay()
     }
 
@@ -1411,6 +1418,7 @@ private final class WeakDisplayLinkProxy: NSObject {
         guard let t = touches.first else { return }
         let n = normalized(t.location(in: self))
         engine.move(nx: n.x, ny: n.y)
+        syncLoop()
     }
 
     public override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -1428,11 +1436,13 @@ private final class WeakDisplayLinkProxy: NSObject {
             onSquish?(dizzy, Double(engine.lastPower))
             SquishyCaperSounds.shared.play(SquishyCaperSounds.releaseKind(for: engine.mood), pokeIndex: engine.pokes)
         }
+        syncLoop()
         setNeedsDisplay()
     }
 
     public override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         engine.release()
+        syncLoop()
         setNeedsDisplay()
     }
 
@@ -1565,6 +1575,7 @@ public struct SquishyCaperView: UIViewRepresentable {
         guard engine.error != error else { return }
         engine.error = error
         engine.mood = error ? .worried : .idle
+        syncLoop()
         needsDisplay = true
     }
 
@@ -1572,6 +1583,7 @@ public struct SquishyCaperView: UIViewRepresentable {
         reporter.flush()
         engine.reset(error: error)
         calloutField.alphaValue = 0
+        syncLoop()
         needsDisplay = true
     }
 
@@ -1580,7 +1592,8 @@ public struct SquishyCaperView: UIViewRepresentable {
     }
 
     private func syncLoop() {
-        if window != nil && isActive && !isHidden {
+        engine.reducedMotion = CaperAccessibility.reduceMotion
+        if window != nil && isActive && !isHidden && !engine.isIdleAtRest {
             startLoop()
         } else {
             stopLoop()
@@ -1591,7 +1604,7 @@ public struct SquishyCaperView: UIViewRepresentable {
         guard timer == nil else { return }
         lastTick = ProcessInfo.processInfo.systemUptime
         let t = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.tick() }
+            MainActor.assumeIsolated { self?.tick() }
         }
         RunLoop.main.add(t, forMode: .common)
         timer = t
@@ -1613,7 +1626,10 @@ public struct SquishyCaperView: UIViewRepresentable {
         let dt = now - lastTick
         lastTick = now
         engine.reducedMotion = CaperAccessibility.reduceMotion
-        if engine.isIdleAtRest { return }
+        if engine.isIdleAtRest {
+            stopLoop()
+            return
+        }
         engine.step(rawDt: CGFloat(dt))
         updateCallout()
         notifyCaptionIfNeeded()
@@ -1665,6 +1681,7 @@ public struct SquishyCaperView: UIViewRepresentable {
         reporter.record(squishes: 1, flings: dizzy ? 1 : 0)
         onSquish?(dizzy, Double(engine.lastPower))
         SquishyCaperSounds.shared.play(SquishyCaperSounds.releaseKind(for: engine.mood), pokeIndex: engine.pokes)
+        syncLoop()
         needsDisplay = true
     }
 
@@ -1674,6 +1691,7 @@ public struct SquishyCaperView: UIViewRepresentable {
         }
         let n = normalized(event)
         engine.move(nx: n.x, ny: n.y)
+        syncLoop()
     }
 
     public override func mouseExited(with event: NSEvent) {
@@ -1688,6 +1706,7 @@ public struct SquishyCaperView: UIViewRepresentable {
         let n = normalized(event)
         engine.press(nx: n.x, ny: n.y)
         SquishyCaperSounds.shared.play(.squish, pokeIndex: engine.pokes)
+        syncLoop()
         needsDisplay = true
     }
 
@@ -1698,6 +1717,7 @@ public struct SquishyCaperView: UIViewRepresentable {
         }
         let n = normalized(event)
         engine.move(nx: n.x, ny: n.y)
+        syncLoop()
     }
 
     public override func mouseUp(with event: NSEvent) {
@@ -1712,6 +1732,7 @@ public struct SquishyCaperView: UIViewRepresentable {
             // Keyboard pokes have no hold or stretch to measure.
             onSquish?(dizzy, 0)
             SquishyCaperSounds.shared.play(SquishyCaperSounds.releaseKind(for: engine.mood), pokeIndex: engine.pokes)
+            syncLoop()
             needsDisplay = true
         } else {
             super.keyDown(with: event)

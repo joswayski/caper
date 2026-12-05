@@ -129,11 +129,7 @@ public struct IncomingCall: Equatable, Identifiable, Sendable {
         body = value("body") ?? "\(caller) is calling you."
         callerID = value("senderId")
         callerAvatarID = userInfo["senderAvatarId"] as? Int
-        createdAt = value("createdAt").flatMap { text in
-            let fractional = ISO8601DateFormatter()
-            fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            return fractional.date(from: text) ?? ISO8601DateFormatter().date(from: text)
-        }
+        createdAt = value("createdAt").flatMap(CaperDates.parseISO8601)
     }
 
     /// How much longer it rings at `now`, or nil when it is too old to ring at

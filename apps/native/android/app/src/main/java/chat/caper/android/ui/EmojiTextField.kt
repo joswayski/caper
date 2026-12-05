@@ -100,13 +100,20 @@ import kotlin.math.roundToInt
     ))
     val textHeight = with(density) { style.lineHeight.toDp() * maxLines }
     val ranges = remember(value.text) {
-        val iterator = BreakIterator.getCharacterInstance(Locale.ROOT).apply { setText(value.text) }
-        buildList {
-            var start = iterator.first()
-            var end = iterator.next()
-            while (end != BreakIterator.DONE) {
-                EmojiArtwork.name(context, value.text.substring(start, end))?.let { add(Triple(start, end, it)) }
-                start = end; end = iterator.next()
+        val text = value.text
+        if (text.isEmpty()) emptyList() else {
+            val iterator = BreakIterator.getCharacterInstance(Locale.ROOT).apply { setText(text) }
+            buildList {
+                var start = iterator.first()
+                var end = iterator.next()
+                while (end != BreakIterator.DONE) {
+                    val first = text[start].code
+                    val maybeEmoji = first >= 0x80 || (end - start > 1 && (first == '#'.code || first == '*'.code || first in '0'.code..'9'.code))
+                    if (maybeEmoji) {
+                        EmojiArtwork.name(context, text.substring(start, end))?.let { add(Triple(start, end, it)) }
+                    }
+                    start = end; end = iterator.next()
+                }
             }
         }
     }

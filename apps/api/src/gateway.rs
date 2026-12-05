@@ -124,18 +124,25 @@ impl Gateway {
                                     state.application.dispatch(&event);
                                 }
                             }
-                            _ = async {
-                                tokio::select! { _ = refresh.tick() => {}, _ = state.application.interests.notified() => {} }
+                            from_tick = async {
+                                tokio::select! {
+                                    _ = refresh.tick() => true,
+                                    _ = state.application.interests.notified() => false,
+                                }
                             } => {
                                 let next = state.application.topics();
                                 let added: Vec<_> = next.difference(&topics).cloned().collect();
                                 let removed: Vec<_> = topics.difference(&next).cloned().collect();
+                                if !from_tick && added.is_empty() && removed.is_empty() {
+                                    continue;
+                                }
                                 let result = tokio::time::timeout(Duration::from_secs(3), async {
                                     if !added.is_empty() { sink.subscribe(added).await?; }
                                     if !removed.is_empty() { sink.unsubscribe(removed).await?; }
-                                    sink.ping::<Vec<String>>().await
+                                    if from_tick { sink.ping::<Vec<String>>().await?; }
+                                    Ok::<_, redis::RedisError>(())
                                 }).await;
-                                if !matches!(result, Ok(Ok(_))) { break; }
+                                if !matches!(result, Ok(Ok(()))) { break; }
                                 topics = next;
                                 state.application.registered(&topics);
                             }

@@ -289,6 +289,9 @@ unsafe fn draw_color_run(dc: &ID2D1DeviceContext, x: f32, y: f32, run: &DWRITE_G
                 pen -= adv;
             }
             let key = (face.as_raw() as usize, glyph, em.to_bits(), scale.to_bits());
+            if !cache.glyphs.contains_key(&key) && cache.glyphs.len() >= 512 {
+                cache.glyphs.clear();
+            }
             let entry = cache.glyphs.entry(key).or_insert_with(|| unsafe {
                 raster(&cache.dc, &cache.brush, face, glyph, em, adv, scale)
             });

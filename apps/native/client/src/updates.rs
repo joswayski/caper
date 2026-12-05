@@ -68,7 +68,8 @@ fn now_ms() -> u64 {
 }
 
 const FIRST_CHECK: Duration = Duration::from_secs(20);
-const CHECK_EVERY: Duration = Duration::from_secs(60);
+const CHECK_EVERY: Duration = Duration::from_secs(15 * 60);
+const CHECK_EVERY_WHEN_AVAILABLE: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Available {
@@ -219,23 +220,55 @@ impl Updates {
                 .name("caper-update-check".into())
                 .spawn(move || {
                     let mut delay = FIRST_CHECK;
-                    while let Ok(()) | Err(mpsc::RecvTimeoutError::Timeout) =
-                        receiver.recv_timeout(delay)
+                    while let Ok(manual) =
+                        receiver
+                            .recv_timeout(delay)
+                            .map(|()| true)
+                            .or_else(|err| match err {
+                                mpsc::RecvTimeoutError::Timeout => Ok(false),
+                                mpsc::RecvTimeoutError::Disconnected => Err(()),
+                            })
                     {
-                        state.lock().unwrap().status = Status::Checking;
-                        wake();
-                        let result = check(&install);
-                        let mut state = state.lock().unwrap();
-                        match result {
-                            Ok(Outcome::Deferred) => {
-                                state.status = Status::Deferred;
-                                state.show_after_check = false;
+                        let (prev_status, prev_available, prev_reviewing) = {
+                            let mut guard = state.lock().unwrap();
+                            let prev = (
+                                guard.status.clone(),
+                                guard.available.clone(),
+                                guard.reviewing,
+                            );
+                            if manual {
+                                guard.status = Status::Checking;
                             }
-                            Ok(Outcome::Checked(found)) => state.finish(Ok(*found)),
-                            Err(error) => state.finish(Err(error)),
+                            prev
+                        };
+                        if manual {
+                            wake();
                         }
-                        wake();
-                        delay = CHECK_EVERY;
+                        let result = check(&install);
+                        let (changed, has_available) = {
+                            let mut guard = state.lock().unwrap();
+                            match result {
+                                Ok(Outcome::Deferred) => {
+                                    guard.status = Status::Deferred;
+                                    guard.show_after_check = false;
+                                }
+                                Ok(Outcome::Checked(found)) => guard.finish(Ok(*found)),
+                                Err(error) => guard.finish(Err(error)),
+                            }
+                            let changed = manual
+                                || guard.status != prev_status
+                                || guard.available != prev_available
+                                || guard.reviewing != prev_reviewing;
+                            (changed, guard.available.is_some())
+                        };
+                        if changed {
+                            wake();
+                        }
+                        delay = if has_available {
+                            CHECK_EVERY_WHEN_AVAILABLE
+                        } else {
+                            CHECK_EVERY
+                        };
                     }
                 })
                 .is_ok()

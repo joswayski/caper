@@ -627,7 +627,8 @@ export class PublicCallClient {
       const prepared = await this.prepareJoin(started, joinStartedAt);
       capturedMicrophone = prepared.microphone;
       if (generation !== this.generation || this.phase !== "joining") {
-        prepared.publication.pc.close();
+        if (prepared.warm) closeWarmVoice(prepared.warm);
+        else prepared.publication.pc.close();
         if (prepared.microphone) this.stopMicrophone(prepared.microphone);
         void this.api("leave", {}, prepared.joined.token).catch(() => undefined);
         return;
@@ -1581,6 +1582,7 @@ export class PublicCallClient {
         }
         return track;
       });
+      void opening.catch(() => undefined);
       const track = await Promise.race([opening, cancelled]);
       this.localTestTrack = track;
       this.monitorStream = new MediaStream([this.captures.get(track)?.naturalTrack ?? track]);
@@ -2183,7 +2185,8 @@ export class PublicCallClient {
       const prepared = await this.prepareJoin(started);
       captured = prepared.microphone;
       if (generation !== this.generation) {
-        prepared.publication.pc.close();
+        if (prepared.warm) closeWarmVoice(prepared.warm);
+        else prepared.publication.pc.close();
         if (prepared.microphone) this.stopMicrophone(prepared.microphone);
         void this.api("leave", {}, prepared.joined.token).catch(() => undefined);
         return;

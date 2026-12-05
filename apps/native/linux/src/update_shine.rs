@@ -119,7 +119,7 @@ fn sweep_after(
             let phase = start.get().map_or(SHINE_PERIOD, |start| {
                 start.elapsed().as_secs_f64() % SHINE_PERIOD
             });
-            if phase < SHINE_SWEEP {
+            if phase < SHINE_SWEEP && sweeping(layer) {
                 return glib::ControlFlow::Continue;
             }
             ticking_done.set(None);

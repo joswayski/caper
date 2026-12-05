@@ -506,15 +506,28 @@ const FALLBACK_HEADERS = [
 
 // The head holds the preview tags, unless it has no og/twitter title; then
 // they may be in the body, so keep reading (up to the limit).
-function headDone(html) {
-  const end = html.search(/<\/head\s*>/i);
-  return end >= 0 && /<meta\b[^>]*["'\s](?:og|twitter):title["'\s]/i.test(html.slice(0, end));
+function makeHeadDone() {
+  let checkedHead = false;
+  let scanFrom = 0;
+  return (html) => {
+    if (checkedHead) return false;
+    const start = Math.max(0, scanFrom - 12);
+    const offset = html.slice(start).search(/<\/head\s*>/i);
+    if (offset < 0) {
+      scanFrom = html.length;
+      return false;
+    }
+    checkedHead = true;
+    const end = start + offset;
+    return /<meta\b[^>]*["'\s](?:og|twitter):title["'\s]/i.test(html.slice(0, end));
+  };
 }
 
 // One fetch of the page; resolves to its card or rejects.
-async function load(url, headers, timeout) {
+async function load(url, headers, timeout, signal) {
   const { response, url: page } = await safeFetch(url.href, {
     timeout,
+    signal,
     headers: {
       accept: "text/html,application/xhtml+xml;q=0.9,image/*;q=0.8,video/*;q=0.5,*/*;q=0.1",
       "accept-language": "en-US,en;q=0.8",
@@ -536,7 +549,7 @@ async function load(url, headers, timeout) {
       final: response.ok || response.status === 404 || response.status === 410,
     });
   }
-  const result = genericBlocks(page, await readText(response, HTML_LIMIT, headDone));
+  const result = genericBlocks(page, await readText(response, HTML_LIMIT, makeHeadDone()));
   if (!result) throw new Error("no preview tags");
   return embed(url.href, { name: result.siteName ?? where.domain, domain: where.domain }, result.blocks);
 }
@@ -546,21 +559,27 @@ export async function generic(url) {
   if (onDomain(hostOf(url), META_DOMAINS)) {
     return load(url, { "user-agent": "facebookexternalhit/1.1" }).catch(() => null);
   }
-  const first = load(url, { "user-agent": USER_AGENT });
+  const controller = new AbortController();
+  const first = load(url, { "user-agent": USER_AGENT }, undefined, controller.signal);
   let timer;
-  const waited = await Promise.race([
-    first.then(
-      (card) => ({ card }),
-      (error) => ({ final: error.final || error instanceof FetchRefused }),
-    ),
-    new Promise((resolve) => (timer = setTimeout(() => resolve(null), FALLBACK_AFTER_MS))),
-  ]);
-  clearTimeout(timer);
-  if (waited?.card) return waited.card;
-  if (waited?.final) return null;
-  const tries = FALLBACK_HEADERS.map((headers) => load(url, headers, FALLBACK_TIMEOUT_MS));
-  // Caperbot, still answering slowly, may yet win too.
-  return Promise.any(waited ? tries : [first, ...tries]).catch(() => null);
+  try {
+    const waited = await Promise.race([
+      first.then(
+        (card) => ({ card }),
+        (error) => ({ final: error.final || error instanceof FetchRefused }),
+      ),
+      new Promise((resolve) => (timer = setTimeout(() => resolve(null), FALLBACK_AFTER_MS))),
+    ]);
+    clearTimeout(timer);
+    if (waited?.card) return waited.card;
+    if (waited?.final) return null;
+    const tries = FALLBACK_HEADERS.map((headers) => load(url, headers, FALLBACK_TIMEOUT_MS, controller.signal));
+    // Caperbot, still answering slowly, may yet win too.
+    return await Promise.any(waited ? tries : [first, ...tries]).catch(() => null);
+  } finally {
+    clearTimeout(timer);
+    controller.abort();
+  }
 }
 
 // Instagram's tags repeat the caption in the title and description; turn them

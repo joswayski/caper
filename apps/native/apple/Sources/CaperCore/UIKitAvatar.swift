@@ -27,6 +27,9 @@ import UIKit
         NSLayoutConstraint.activate([widthAnchor.constraint(equalToConstant: side), heightAnchor.constraint(equalToConstant: side)])
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    isolated deinit { loading?.cancel() }
+
+    public func cancel() { loading?.cancel(); loading = nil }
 
     public func show(name: String, avatarID: Int?, picture: CaperPicture? = nil) {
         let scale = window?.screen.scale ?? UIScreen.main.scale

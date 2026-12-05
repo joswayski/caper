@@ -124,8 +124,18 @@ import AppKit
         if window != nil {
             observation.start(reading: { [weak self] in self?.render() }, apply: { _ in })
             Task { [state] in await state.voice.refreshAudioDevices() }
-            timer = Timer.scheduledTimer(withTimeInterval: 0.08, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.tick() } }
+            syncTimer()
         } else { observation.stop(); state.close(); picker?.close(); picker = nil }
+    }
+    private func syncTimer() {
+        let needed = window != nil && (state.microphone.recording || showDiagnostics)
+        if needed {
+            if timer == nil {
+                timer = Timer.scheduledTimer(withTimeInterval: 0.08, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.tick() } }
+            }
+        } else {
+            timer?.invalidate(); timer = nil
+        }
     }
     private func render() {
         state.sync(); let voice = state.voice, mic = state.microphone
@@ -145,7 +155,7 @@ import AppKit
         enhanced.title = mic.playing == true ? "Playing…" : "Play enhanced"; enhanced.setAccessibilityLabel("Play enhanced")
         stopPlayback.isEnabled = !state.recordedPreview && mic.playing != nil
         status.stringValue = [state.routeError, mic.error, state.speaker.error, mic.silent ? "No audible signal detected. Check your mic and try again." : nil].compactMap { $0 }.joined(separator: "\n")
-        status.isHidden = status.stringValue.isEmpty; diagnostics.isHidden = !showDiagnostics; tick()
+        status.isHidden = status.stringValue.isEmpty; diagnostics.isHidden = !showDiagnostics; syncTimer(); tick()
     }
     private func tick() {
         elapsed.stringValue = state.microphone.startedAt.map { String(format: "Recording… %.1fs", min(30, Date().timeIntervalSince($0))) } ?? ""
@@ -226,11 +236,24 @@ import MediaPlayer
         }
         observe(); Task { [state] in await state.voice.refreshAudioDevices() }
     }
+    private var visible = false
     override func viewDidAppear(_ animated: Bool) {
-        super.viewDidAppear(animated); timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: 0.08, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.tick() } }
+        super.viewDidAppear(animated); visible = true; syncTimer()
     }
-    override func stop() { super.stop(); timer?.invalidate(); timer = nil; state.close() }
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated); visible = false; timer?.invalidate(); timer = nil
+    }
+    private func syncTimer() {
+        let needed = visible && (state.microphone.recording || showDiagnostics)
+        if needed {
+            if timer == nil {
+                timer = Timer.scheduledTimer(withTimeInterval: 0.08, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.tick() } }
+            }
+        } else {
+            timer?.invalidate(); timer = nil
+        }
+    }
+    override func stop() { super.stop(); visible = false; timer?.invalidate(); timer = nil; state.close() }
     override func render() {
         state.sync(); let voice = state.voice, mic = state.microphone
         inputRoute.text = voice.availableInputs.first { $0.id == voice.selectedInputID }?.name ?? "System default"
@@ -247,7 +270,7 @@ import MediaPlayer
         enhanced.configuration?.title = mic.playing == true ? "Playing…" : "Play enhanced"; enhanced.accessibilityLabel = "Play enhanced"
         stopPlayback.isEnabled = !state.recordedPreview && mic.playing != nil
         status.text = [state.routeError, mic.error, state.speaker.error, mic.silent ? "No audible signal detected. Check your mic and try again." : nil].compactMap { $0 }.joined(separator: "\n")
-        status.isHidden = status.text?.isEmpty != false; diagnostics.isHidden = !showDiagnostics; tick(); parent?.view.setNeedsLayout()
+        status.isHidden = status.text?.isEmpty != false; diagnostics.isHidden = !showDiagnostics; syncTimer(); tick(); parent?.view.setNeedsLayout()
     }
     private func tick() {
         elapsed.text = state.microphone.startedAt.map { String(format: "Recording… %.1fs", min(30, Date().timeIntervalSince($0))) }

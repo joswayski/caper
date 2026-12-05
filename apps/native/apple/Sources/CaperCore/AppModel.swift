@@ -2435,12 +2435,13 @@ public final class AppModel {
                     launch = nil
                     await self?.refreshDirectMessages(prefetched: first)
                     await self?.refreshVoiceActivity()
-                } else {
+                    await self?.refreshUnreadSpaces()
+                } else if !reconcile || self?.foreground == true {
                     await self?.refreshVoiceActivity()
                     await self?.refreshDirectMessages()
+                    await self?.refreshUnreadSpaces()
+                    if reconcile { self?.refreshMembership() }
                 }
-                await self?.refreshUnreadSpaces()
-                if reconcile { self?.refreshMembership() }
                 reconcile = true
                 // Every 60 seconds while the notifications feed is live, else 15;
                 // the feed coming back cuts the wait short.

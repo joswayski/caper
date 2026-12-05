@@ -101,24 +101,41 @@ internal class AudioCapture private constructor(private val handle: Long) {
 
     companion object {
         init { System.loadLibrary("caper_audio") }
+        @Volatile private var verifiedModelPath: String? = null
         fun prepare(context: Context): AudioCapture {
             val target = context.noBackupFilesDir.resolve("dpdfnet8_48khz_hr.onnx")
             val expected = "7b3afbb260a08fe9af3d16e3bda992971be1e7e951d1dee7c2d235f5c43f5631"
             // A call and a voice message can prepare at once: one copy of the model at a time.
-            synchronized(this) {
-                if (!target.isFile || sha256(target.readBytes()) != expected) {
-                    val staging = context.noBackupFilesDir.resolve("dpdfnet8_48khz_hr.onnx.tmp")
-                    context.assets.open("dpdfnet8_48khz_hr.onnx").use { source -> staging.outputStream().use(source::copyTo) }
-                    check(sha256(staging.readBytes()) == expected) { "Bundled audio model failed validation." }
-                    check(staging.renameTo(target)) { "Cannot prepare local audio model." }
+            val path = target.absolutePath
+            if (verifiedModelPath != path || !target.isFile) {
+                synchronized(this) {
+                    if (verifiedModelPath != path || !target.isFile) {
+                        if (!target.isFile || sha256(target) != expected) {
+                            val staging = context.noBackupFilesDir.resolve("dpdfnet8_48khz_hr.onnx.tmp")
+                            context.assets.open("dpdfnet8_48khz_hr.onnx").use { source -> staging.outputStream().use(source::copyTo) }
+                            check(sha256(staging) == expected) { "Bundled audio model failed validation." }
+                            check(staging.renameTo(target)) { "Cannot prepare local audio model." }
+                        }
+                        verifiedModelPath = path
+                    }
                 }
             }
             val bridge = AudioCapture(0)
-            val handle = bridge.create(target.absolutePath, 48000)
+            val handle = bridge.create(path, 48000)
             check(handle != 0L) { "Audio processing is unavailable." }
             return AudioCapture(handle)
         }
-        private fun sha256(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes)
-            .joinToString("") { "%02x".format(it) }
+        private fun sha256(file: java.io.File): String {
+            val digest = MessageDigest.getInstance("SHA-256")
+            val buffer = ByteArray(64 * 1024)
+            file.inputStream().use { input ->
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    digest.update(buffer, 0, count)
+                }
+            }
+            return digest.digest().joinToString("") { "%02x".format(it) }
+        }
     }
 }

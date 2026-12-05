@@ -670,7 +670,7 @@ pub(crate) struct Workers {
     push: Push,
     cdn: Option<Arc<CdnSigner>>,
     broker: Option<redis::Client>,
-    presence: Arc<tokio::sync::Mutex<Option<Presence>>>,
+    presence: Arc<tokio::sync::Mutex<(Option<Presence>, Option<tokio::time::Instant>)>>,
     idle_timeout: Duration,
     deliveries: Arc<Notify>,
 }
@@ -687,27 +687,42 @@ impl Workers {
             push,
             cdn: None,
             broker,
-            presence: Arc::new(tokio::sync::Mutex::new(None)),
+            presence: Arc::new(tokio::sync::Mutex::new((None, None))),
             idle_timeout,
             deliveries: Arc::new(Notify::new()),
         }
     }
 
     /// Connects lazily, so a Valkey outage at startup does not stop the API.
+    /// After a failed attempt, callers fail fast for 10s instead of serializing
+    /// behind repeated 3-second timeouts.
     async fn presence(&self) -> Option<Presence> {
-        let mut presence = self.presence.lock().await;
-        if presence.is_none()
-            && let Some(broker) = &self.broker
+        let mut guard = self.presence.lock().await;
+        if let Some(presence) = &guard.0 {
+            return Some(presence.clone());
+        }
+        if guard
+            .1
+            .is_some_and(|failed_at| failed_at.elapsed() < Duration::from_secs(10))
         {
-            *presence = tokio::time::timeout(
+            return None;
+        }
+        if let Some(broker) = &self.broker {
+            let connected = tokio::time::timeout(
                 Duration::from_secs(3),
                 Presence::new(broker, self.idle_timeout),
             )
             .await
             .ok()
             .and_then(Result::ok);
+            if connected.is_some() {
+                guard.1 = None;
+                guard.0 = connected;
+            } else {
+                guard.1 = Some(tokio::time::Instant::now());
+            }
         }
-        presence.clone()
+        guard.0.clone()
     }
 }
 

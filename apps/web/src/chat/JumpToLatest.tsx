@@ -37,14 +37,12 @@ export function rowsBelow(scroller: HTMLElement, rows: string): number {
  * `JUMP_AFTER` messages lie below the viewport and stays until the reader is back at the bottom.
  */
 const position =
-  (scroller: HTMLElement, latest: string | undefined) => (current: { key: string | undefined } | undefined) =>
-    current
-      ? gap(scroller) > AT_END
-        ? current
-        : undefined
-      : rowsBelow(scroller, "[data-item-index]") >= JUMP_AFTER
-        ? { key: latest }
-        : undefined;
+  (scroller: HTMLElement, latest: string | undefined, rowSelector: string) =>
+  (current: { key: string | undefined } | undefined) => {
+    if (gap(scroller) <= AT_END) return undefined;
+    if (current) return current;
+    return rowsBelow(scroller, rowSelector) >= JUMP_AFTER ? { key: latest } : undefined;
+  };
 
 /**
  * A floating toast above the composer: "You're viewing older messages" with a
@@ -59,6 +57,7 @@ export default function JumpToLatest({
   viewerId,
   blockedIds,
   detached,
+  rowSelector = "[data-item-index]",
   onJump,
 }: {
   scroller: HTMLElement | null;
@@ -68,6 +67,8 @@ export default function JumpToLatest({
   blockedIds?: ReadonlySet<string>;
   /** The loaded window stops short of the live end; jumping reloads the latest page. */
   detached?: boolean;
+  /** CSS selector matching message rows inside `scroller`. */
+  rowSelector?: string;
   /** Scroll to the newest message and follow new ones again. */
   onJump: (smooth: boolean) => void;
 }) {
@@ -78,24 +79,32 @@ export default function JumpToLatest({
   const [leftAt, setLeftAt] = useState<{ key: string | undefined }>();
   useEffect(() => {
     if (!scroller) return setLeftAt(undefined);
-    const update = () => setLeftAt(position(scroller, latestRef.current));
-    update();
-    scroller.addEventListener("scroll", update, { passive: true });
+    let frame = 0;
+    const measure = () => {
+      frame = 0;
+      setLeftAt(position(scroller, latestRef.current, rowSelector));
+    };
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(measure);
+    };
+    measure();
+    scroller.addEventListener("scroll", schedule, { passive: true });
     // Rows that grow or a window that shrinks move the live end without a scroll event.
-    const observer = new ResizeObserver(update);
+    const observer = new ResizeObserver(schedule);
     observer.observe(scroller);
     return () => {
-      scroller.removeEventListener("scroll", update);
+      if (frame) cancelAnimationFrame(frame);
+      scroller.removeEventListener("scroll", schedule);
       observer.disconnect();
     };
-  }, [scroller]);
+  }, [scroller, rowSelector]);
   // Messages arriving under a reader who is not scrolling move the live end
   // without a scroll event: look again once the new rows are laid out.
   useEffect(() => {
     if (!scroller) return;
-    const frame = requestAnimationFrame(() => setLeftAt(position(scroller, latestRef.current)));
+    const frame = requestAnimationFrame(() => setLeftAt(position(scroller, latestRef.current, rowSelector)));
     return () => cancelAnimationFrame(frame);
-  }, [scroller, latest, messages.length]);
+  }, [scroller, rowSelector, latest, messages.length]);
   if (detached) return <JumpToast onJump={() => onJump(false)} />;
   if (!leftAt || !scroller) return null;
 

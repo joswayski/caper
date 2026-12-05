@@ -27,10 +27,9 @@ fn status_json(emojis: &[String], verb: Option<&str>) -> Value {
     json!({"emojis": emojis, "verb": verb})
 }
 
-/// The status a typing event carries, or None for the plain indicator.
-pub(crate) async fn for_event(connection: &mut PgConnection, user: i64) -> Option<Value> {
-    let (emojis, verb) = load(connection, user).await.ok()?;
-    (!emojis.is_empty() || verb.is_some()).then(|| status_json(&emojis, verb.as_deref()))
+/// Converts a fetched `(typing_emojis, typing_verb)` pair into the event payload.
+pub(crate) fn from_row(emojis: &[String], verb: Option<&str>) -> Option<Value> {
+    (!emojis.is_empty() || verb.is_some()).then(|| status_json(emojis, verb))
 }
 
 /// For `/api/account/me`.

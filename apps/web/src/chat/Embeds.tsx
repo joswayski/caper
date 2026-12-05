@@ -1,5 +1,6 @@
 import { Play } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useReducedMotion } from "../components/Picture.tsx";
 import { dateFormatter } from "./dates.ts";
 import LinkedText from "./LinkedText.tsx";
 import type { ChatEmbed, EmbedBlock } from "./embeds.ts";
@@ -14,10 +15,6 @@ export function fit(width?: number, height?: number) {
   if (!width || !height) return { width: MAX_WIDTH, aspectRatio: "16 / 9" };
   const scale = Math.min(1, MAX_WIDTH / width, MAX_HEIGHT / height);
   return { width: Math.round(width * scale), aspectRatio: `${width} / ${height}` };
-}
-
-function reducedMotion() {
-  return typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
 /** Each provider's own player, loaded only after Play. The browser keeps it in
@@ -63,26 +60,58 @@ function Player({ block, title }: { block: Extract<EmbedBlock, { type: "player" 
   );
 }
 
-function Video({ block, title }: { block: Extract<EmbedBlock, { type: "video" }>; title: string }) {
+function LoopingEmbedVideo({ block, title }: { block: Extract<EmbedBlock, { type: "video" }>; title: string }) {
+  const ref = useRef<HTMLVideoElement>(null);
+  const still = useReducedMotion();
   const size = fit(block.width, block.height);
-  if (block.gif) {
-    const still = reducedMotion();
-    return (
-      <div className="chat-embed-media" style={size}>
-        <video
-          src={block.url}
-          poster={block.poster}
-          autoPlay={!still}
-          controls={still}
-          loop
-          muted
-          playsInline
-          preload="metadata"
-          aria-label={title}
-        />
-      </div>
-    );
-  }
+  useEffect(() => {
+    const video = ref.current;
+    if (!video) return;
+    video.muted = true;
+    let visible = true;
+    const apply = () => {
+      if (still || document.hidden || !visible) video.pause();
+      else void video.play().catch(() => undefined);
+    };
+    let observer: IntersectionObserver | undefined;
+    if (typeof IntersectionObserver !== "undefined") {
+      observer = new IntersectionObserver(
+        (entries) => {
+          visible = entries.some((entry) => entry.isIntersecting);
+          apply();
+        },
+        { threshold: 0.01 },
+      );
+      observer.observe(video);
+    }
+    apply();
+    document.addEventListener("visibilitychange", apply);
+    return () => {
+      observer?.disconnect();
+      document.removeEventListener("visibilitychange", apply);
+    };
+  }, [block.url, still]);
+  return (
+    <div className="chat-embed-media" style={size}>
+      <video
+        ref={ref}
+        src={block.url}
+        poster={block.poster}
+        autoPlay={!still}
+        controls={still}
+        loop
+        muted
+        playsInline
+        preload="metadata"
+        aria-label={title}
+      />
+    </div>
+  );
+}
+
+function Video({ block, title }: { block: Extract<EmbedBlock, { type: "video" }>; title: string }) {
+  if (block.gif) return <LoopingEmbedVideo block={block} title={title} />;
+  const size = fit(block.width, block.height);
   return (
     <div className="chat-embed-media" style={size}>
       <video src={block.url} poster={block.poster} controls playsInline preload="none" aria-label={title} />

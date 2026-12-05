@@ -166,6 +166,7 @@ export function useTimelineMotion(
     };
     mutations.observe(scroller, { childList: true, subtree: true });
     const interrupt = () => {
+      if (!animations.size && !until && !watchUntil && !pinUntil) return;
       stop();
       measure();
     };

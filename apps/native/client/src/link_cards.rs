@@ -47,6 +47,8 @@ struct Entry {
     value: Option<Option<ForwardSource>>,
 }
 
+const MAX_LINK_CARD_ENTRIES: usize = 256;
+
 /// What each linked message resolved to, by message ID.
 #[derive(Default)]
 pub struct LinkCards {
@@ -54,6 +56,23 @@ pub struct LinkCards {
 }
 
 impl LinkCards {
+    fn trim(&mut self) {
+        if self.entries.len() <= MAX_LINK_CARD_ENTRIES {
+            return;
+        }
+        let excess = self.entries.len() - MAX_LINK_CARD_ENTRIES;
+        let mut candidates: Vec<(Option<Instant>, String)> = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| !entry.pending)
+            .map(|(id, entry)| (entry.asked, id.clone()))
+            .collect();
+        candidates.sort_by_key(|(asked, _)| *asked);
+        for (_, id) in candidates.into_iter().take(excess) {
+            self.entries.remove(&id);
+        }
+    }
+
     /// The answer for `message`: `None` until one arrived (no card yet),
     /// `Some(None)` for "Message you can't view".
     pub fn card(&self, message: &str) -> Option<Option<&ForwardSource>> {
@@ -81,6 +100,7 @@ impl LinkCards {
             entry.asked = Some(now);
             due.push((channel, message));
         }
+        self.trim();
         due
     }
 
@@ -100,6 +120,7 @@ impl LinkCards {
             return false;
         }
         entry.value = Some(value);
+        self.trim();
         true
     }
 

@@ -1540,13 +1540,7 @@ export class ChatClient {
     );
     if (!response.ok) throw await apiError(response, "Couldn’t delete the message. Try again.");
     const message: unknown = await response.json();
-    if (
-      !isChatMessage(message) ||
-      !message.deletedAt ||
-      message.channelId !== channelId ||
-      message.id !== messageId ||
-      message.author.id !== session.author.id
-    )
+    if (!isChatMessage(message) || !message.deletedAt || message.channelId !== channelId || message.id !== messageId)
       throw new Error("The chat service returned an invalid deletion.");
     if (generation !== this.generation || this.controller.signal.aborted || session !== this.session) return;
     this.timeline.mergeEdit(message);

@@ -274,6 +274,8 @@ pub fn pose(key: Key, hovered: bool, on: bool) -> Pose {
         }
         if a.moving(kind, now) {
             busy(surface);
+        } else if !hovered && !on && m.len() > 128 {
+            m.remove(&key);
         }
         if let Some(at) = SHAKES.with(|s| s.borrow().get(&(surface, kind)).copied()) {
             let t = now.saturating_duration_since(at).as_secs_f64() / SHAKE;
@@ -322,10 +324,13 @@ pub fn fade(surface: Surface, key: u32, target: f32) -> f32 {
             busy(surface);
             return *from;
         }
+        let result = value(*from, *to);
         if t < 1.0 {
             busy(surface);
+        } else if target == 0.0 || f.len() > 128 {
+            f.remove(&(surface, key));
         }
-        value(*from, *to)
+        result
     })
 }
 

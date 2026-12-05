@@ -212,6 +212,7 @@ pub(super) async fn serve(mut socket: WebSocket, ai: Ai, pool: PgPool) {
     let mut received = 0usize;
     let mut shown = String::new();
     let mut finishing: Option<Instant> = None;
+    let session_deadline = Instant::now() + Duration::from_secs(MAX_SECONDS + 120);
     loop {
         if finishing.is_some() && phrases.iter().all(|p| p.text.is_some() || p.failed) {
             let message = if phrases.iter().any(|p| p.failed) {
@@ -223,7 +224,9 @@ pub(super) async fn serve(mut socket: WebSocket, ai: Ai, pool: PgPool) {
             let _ = socket.send(Message::Close(None)).await;
             return;
         }
-        let deadline = finishing.map_or(Instant::now() + IDLE, |at| at + FINISH);
+        let deadline = finishing
+            .map_or(Instant::now() + IDLE, |at| at + FINISH)
+            .min(session_deadline);
         tokio::select! {
             message = socket.recv(), if finishing.is_none() => {
                 let Some(Ok(message)) = message else { return };

@@ -10,6 +10,66 @@ export function hasVoiceActivity(samples: Float32Array) {
   return Math.sqrt(sum / samples.length) >= VOICE_ACTIVITY_THRESHOLD;
 }
 
+interface VoiceWatcher {
+  sample: (now: number) => void;
+  pause: () => void;
+}
+
+const activeWatchers = new Set<VoiceWatcher>();
+let sharedTimer: number | undefined;
+let listeningVisibility = false;
+
+function stopSharedTimer() {
+  if (sharedTimer !== undefined) {
+    window.clearInterval(sharedTimer);
+    sharedTimer = undefined;
+  }
+}
+
+function tickWatchers() {
+  const now = performance.now();
+  for (const watcher of activeWatchers) watcher.sample(now);
+}
+
+function handleVisibilityChange() {
+  if (document.visibilityState === "hidden") {
+    stopSharedTimer();
+    for (const watcher of activeWatchers) watcher.pause();
+  } else if (activeWatchers.size > 0 && sharedTimer === undefined) {
+    tickWatchers();
+    sharedTimer = window.setInterval(tickWatchers, 32);
+  }
+}
+
+function registerWatcher(watcher: VoiceWatcher) {
+  activeWatchers.add(watcher);
+  if (!listeningVisibility) {
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    listeningVisibility = true;
+  }
+  if (document.visibilityState === "hidden") {
+    watcher.pause();
+  } else {
+    watcher.sample(performance.now());
+    if (sharedTimer === undefined) {
+      // One shared 32 ms loop for all call participants instead of N separate timers.
+      sharedTimer = window.setInterval(tickWatchers, 32);
+    }
+  }
+}
+
+function unregisterWatcher(watcher: VoiceWatcher) {
+  activeWatchers.delete(watcher);
+  watcher.pause();
+  if (activeWatchers.size === 0) {
+    stopSharedTimer();
+    if (listeningVisibility) {
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      listeningVisibility = false;
+    }
+  }
+}
+
 /** Observe only the speaking indicator; capture and playback keep running in hidden tabs. */
 export function watchVoiceActivity(
   stream: MediaStream | undefined,
@@ -36,41 +96,29 @@ export function watchVoiceActivity(
   }
 
   const samples = new Float32Array(analyser.fftSize);
-  let timer: number | undefined;
   let lastLoudAt = -Infinity;
   let active = false;
-  const sample = () => {
-    const now = performance.now();
-    analyser.getFloatTimeDomainData(samples);
-    if (hasVoiceActivity(samples)) lastLoudAt = now;
-    const nextActive = now - lastLoudAt < 180;
-    if (nextActive !== active) {
-      active = nextActive;
-      onActivityChange(active);
-    }
+  const watcher: VoiceWatcher = {
+    sample(now: number) {
+      analyser.getFloatTimeDomainData(samples);
+      if (hasVoiceActivity(samples)) lastLoudAt = now;
+      const nextActive = now - lastLoudAt < 180;
+      if (nextActive !== active) {
+        active = nextActive;
+        onActivityChange(active);
+      }
+    },
+    pause() {
+      lastLoudAt = -Infinity;
+      if (active) {
+        active = false;
+        onActivityChange(false);
+      }
+    },
   };
-  const pause = () => {
-    window.clearInterval(timer);
-    timer = undefined;
-    lastLoudAt = -Infinity;
-    if (active) {
-      active = false;
-      onActivityChange(false);
-    }
-  };
-  const visibilityChanged = () => {
-    if (document.visibilityState === "hidden") pause();
-    else if (timer === undefined) {
-      sample();
-      // One callback per sample rather than a callback every display frame.
-      timer = window.setInterval(sample, 32);
-    }
-  };
-  document.addEventListener("visibilitychange", visibilityChanged);
-  visibilityChanged();
+  registerWatcher(watcher);
   return () => {
-    document.removeEventListener("visibilitychange", visibilityChanged);
-    pause();
+    unregisterWatcher(watcher);
     source.disconnect();
     analyser.disconnect();
     releaseAudioContext(context);

@@ -81,12 +81,22 @@ function subscribeToolsShown(listener: () => void) {
 }
 
 /** Only ready files have URLs worth refreshing; processing ones get theirs from events. */
-export const withFreshUrls = (attachments: ChatAttachment[], freshUrls: FreshUrls = {}) =>
-  attachments.map((attachment) =>
-    attachment.status === undefined || attachment.status === "ready"
+export const withFreshUrls = (attachments: ChatAttachment[], freshUrls?: FreshUrls) => {
+  if (!freshUrls || !attachments.length) return attachments;
+  let changed = false;
+  for (const attachment of attachments) {
+    if ((attachment.status === undefined || attachment.status === "ready") && freshUrls[attachment.id]) {
+      changed = true;
+      break;
+    }
+  }
+  if (!changed) return attachments;
+  return attachments.map((attachment) =>
+    (attachment.status === undefined || attachment.status === "ready") && freshUrls[attachment.id]
       ? { ...attachment, ...freshUrls[attachment.id] }
       : attachment,
   );
+};
 
 /**
  * What a message row can ask of its conversation. Chat hands rows one stable

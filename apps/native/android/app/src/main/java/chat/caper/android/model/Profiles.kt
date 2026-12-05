@@ -130,58 +130,100 @@ fun AppUiState.withPerson(person: ProfilePerson, keepSignedUrls: Boolean = false
     val open = selectedChannel
     val openDirect = directs.firstOrNull { it.id == selectedDirectId }
     val channel = if (open != null && open.direct && openDirect != null && openDirect.people.any { it.id == id }) open.copy(name = openDirect.title).retaining(open) else open
-    return copy(
-        account = account?.let { own ->
-            if (own.id != id) own else {
-                val (asset, url) = picture(own.avatarAsset, own.avatarUrl)
-                own.copy(username = person.username ?: own.username, displayName = person.displayName ?: own.displayName,
-                    avatarId = person.avatarId ?: own.avatarId, avatarAsset = asset, avatarUrl = url).retaining(own)
+    val nextAccount = account?.let { own ->
+        if (own.id != id) own else {
+            val (asset, url) = picture(own.avatarAsset, own.avatarUrl)
+            own.copy(username = person.username ?: own.username, displayName = person.displayName ?: own.displayName,
+                avatarId = person.avatarId ?: own.avatarId, avatarAsset = asset, avatarUrl = url).retaining(own)
+        }
+    }
+    val nextSelectedSpace = selectedSpace?.let { detail ->
+        val members = detail.members.mapRetaining(::member)
+        if (members === detail.members) detail else detail.copy(members = members)
+    }
+    val nextChannelGrants = channelGrants.mapRetaining(::member)
+    val nextPendingChannelInvitations = pendingChannelInvitations.mapRetaining(::member)
+    val nextPendingSpaceInvitations = pendingSpaceInvitations.mapRetaining(::member)
+    val nextPeople = people?.mapRetaining { value ->
+        if (value.id != id) value else {
+            val (asset, url) = picture(value.avatarAsset, value.avatarUrl)
+            value.copy(username = person.username ?: value.username, displayName = person.displayName ?: value.displayName,
+                avatarId = person.avatarId ?: value.avatarId, avatarAsset = asset, avatarUrl = url, admin = person.admin ?: value.admin).retaining(value)
+        }
+    }
+    val nextBlocks = blocks.mapRetaining { value ->
+        if (value.id != id) value else {
+            val (asset, url) = picture(value.avatarAsset, value.avatarUrl)
+            value.copy(username = person.username ?: value.username, displayName = person.displayName ?: value.displayName,
+                avatarId = person.avatarId ?: value.avatarId, avatarAsset = asset, avatarUrl = url).retaining(value)
+        }
+    }
+    val nextMessages = messages.mapRetaining { it.withPerson(person, keepSignedUrls) }
+    val nextPinnedMessages = pinnedMessages.mapRetaining { it.withPerson(person, keepSignedUrls) }
+    val nextPendingMessage = pendingMessage?.let { pending ->
+        val author = pending.author?.withPerson(person, keepSignedUrls)
+        if (author === pending.author) pending else pending.copy(author = author)
+    }
+    val nextPinIntents = pinIntents.mapValuesRetaining { intent ->
+        intent.copy(message = intent.message.withPerson(person, keepSignedUrls), pin = intent.pin?.let { it.copy(author = it.author.withPerson(person, keepSignedUrls)) }).retaining(intent)
+    }
+    val nextReplyTargets = replyTargets.mapValuesRetaining { reply ->
+        val author = reply.author.withPerson(person, keepSignedUrls)
+        if (author === reply.author) reply else reply.copy(author = author)
+    }
+    val nextTypingAuthors = typingAuthors.mapRetaining { it.withPerson(person, keepSignedUrls) }
+    val nextFeedback = if (feedback.reports.none { it.reporter.id == id }) feedback else {
+        val reports = feedback.reports.mapRetaining { report ->
+            if (report.reporter.id != id) report else {
+                val reporter = report.reporter.withPerson(person, keepSignedUrls)
+                if (reporter === report.reporter) report else report.copy(reporter = reporter)
             }
-        },
-        selectedSpace = selectedSpace?.let { detail ->
-            val members = detail.members.mapRetaining(::member)
-            if (members === detail.members) detail else detail.copy(members = members)
-        },
-        channelGrants = channelGrants.mapRetaining(::member),
-        pendingChannelInvitations = pendingChannelInvitations.mapRetaining(::member),
-        pendingSpaceInvitations = pendingSpaceInvitations.mapRetaining(::member),
+        }
+        if (reports === feedback.reports) feedback else feedback.copy(reports = reports)
+    }
+    val nextVisit = visit?.let { visiting ->
+        val reporter = visiting.reporter
+        if (reporter != null && reporter.id == id) {
+            val updated = reporter.withPerson(person, keepSignedUrls)
+            if (updated === reporter) visiting else visiting.copy(reporter = updated)
+        } else visiting
+    }
+    if (nextAccount === account &&
+        nextSelectedSpace === selectedSpace &&
+        nextChannelGrants === channelGrants &&
+        nextPendingChannelInvitations === pendingChannelInvitations &&
+        nextPendingSpaceInvitations === pendingSpaceInvitations &&
+        directs === directConversations &&
+        channel === selectedChannel &&
+        nextPeople === people &&
+        nextBlocks === blocks &&
+        nextMessages === messages &&
+        nextPinnedMessages === pinnedMessages &&
+        nextPendingMessage === pendingMessage &&
+        nextPinIntents === pinIntents &&
+        nextReplyTargets === replyTargets &&
+        nextTypingAuthors === typingAuthors &&
+        nextFeedback === feedback &&
+        nextVisit === visit
+    ) return this
+    return copy(
+        account = nextAccount,
+        selectedSpace = nextSelectedSpace,
+        channelGrants = nextChannelGrants,
+        pendingChannelInvitations = nextPendingChannelInvitations,
+        pendingSpaceInvitations = nextPendingSpaceInvitations,
         directConversations = directs,
         selectedChannel = channel,
-        people = people?.mapRetaining { value ->
-            if (value.id != id) value else {
-                val (asset, url) = picture(value.avatarAsset, value.avatarUrl)
-                value.copy(username = person.username ?: value.username, displayName = person.displayName ?: value.displayName,
-                    avatarId = person.avatarId ?: value.avatarId, avatarAsset = asset, avatarUrl = url, admin = person.admin ?: value.admin).retaining(value)
-            }
-        },
-        blocks = blocks.mapRetaining { value ->
-            if (value.id != id) value else {
-                val (asset, url) = picture(value.avatarAsset, value.avatarUrl)
-                value.copy(username = person.username ?: value.username, displayName = person.displayName ?: value.displayName,
-                    avatarId = person.avatarId ?: value.avatarId, avatarAsset = asset, avatarUrl = url).retaining(value)
-            }
-        },
-        messages = messages.mapRetaining { it.withPerson(person, keepSignedUrls) },
-        pinnedMessages = pinnedMessages.mapRetaining { it.withPerson(person, keepSignedUrls) },
-        pendingMessage = pendingMessage?.let { pending ->
-            val author = pending.author?.withPerson(person, keepSignedUrls)
-            if (author === pending.author) pending else pending.copy(author = author)
-        },
-        pinIntents = pinIntents.mapValuesRetaining { intent ->
-            intent.copy(message = intent.message.withPerson(person, keepSignedUrls), pin = intent.pin?.let { it.copy(author = it.author.withPerson(person, keepSignedUrls)) }).retaining(intent)
-        },
-        replyTargets = replyTargets.mapValuesRetaining { reply ->
-            val author = reply.author.withPerson(person, keepSignedUrls)
-            if (author === reply.author) reply else reply.copy(author = author)
-        },
-        typingAuthors = typingAuthors.mapRetaining { it.withPerson(person, keepSignedUrls) },
-        feedback = if (feedback.reports.none { it.reporter.id == id }) feedback else feedback.copy(reports = feedback.reports.map { report ->
-            if (report.reporter.id != id) report else report.copy(reporter = report.reporter.withPerson(person, keepSignedUrls))
-        }),
-        visit = visit?.let { visiting ->
-            val reporter = visiting.reporter
-            if (reporter != null && reporter.id == id) visiting.copy(reporter = reporter.withPerson(person, keepSignedUrls)) else visiting
-        },
+        people = nextPeople,
+        blocks = nextBlocks,
+        messages = nextMessages,
+        pinnedMessages = nextPinnedMessages,
+        pendingMessage = nextPendingMessage,
+        pinIntents = nextPinIntents,
+        replyTargets = nextReplyTargets,
+        typingAuthors = nextTypingAuthors,
+        feedback = nextFeedback,
+        visit = nextVisit,
     )
 }
 

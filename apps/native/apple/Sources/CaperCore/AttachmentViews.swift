@@ -114,6 +114,8 @@ private final class CachedAttachmentImage: NSObject {
 final class AttachmentImageLoader: @unchecked Sendable {
     static let shared = AttachmentImageLoader()
     private let cache = NSCache<NSString, CachedAttachmentImage>()
+    private let inFlightLock = NSLock()
+    private var inFlight: [String: Task<CGImage, Error>] = [:]
     private let session: URLSession
 
     init(configuration: URLSessionConfiguration = .ephemeral) {
@@ -166,18 +168,29 @@ final class AttachmentImageLoader: @unchecked Sendable {
 
     func load(key: String, url: URL, maxPixelSize: Int) async throws -> CGImage {
         if let hit = cached(key) { return hit }
-        let data = try await fetch(url)
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
-        ]
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let decoded = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { throw AttachmentLoadError.undecodable }
-        let image = DisplayPixels.prepare(decoded)
-        cache.setObject(CachedAttachmentImage(image), forKey: key as NSString, cost: image.bytesPerRow * image.height)
-        return image
+        let task: Task<CGImage, Error> = inFlightLock.withLock {
+            if let existing = inFlight[key] { return existing }
+            let created = Task<CGImage, Error> {
+                defer {
+                    self.inFlightLock.withLock { _ = self.inFlight.removeValue(forKey: key) }
+                }
+                let data = try await self.fetch(url)
+                let options: [CFString: Any] = [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceShouldCacheImmediately: true,
+                    kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+                ]
+                guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+                      let decoded = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { throw AttachmentLoadError.undecodable }
+                let image = DisplayPixels.prepare(decoded)
+                self.cache.setObject(CachedAttachmentImage(image), forKey: key as NSString, cost: image.bytesPerRow * image.height)
+                return image
+            }
+            inFlight[key] = created
+            return created
+        }
+        return try await task.value
     }
 
     /// Local draft posters do not wait for compression or an upload. Keep the
@@ -331,7 +344,8 @@ struct AttachmentOriginal: @unchecked Sendable {
 func loadAttachmentImage(_ attachment: ChatAttachment, preview: Bool, chat: ChatModel?, maxPixelSize: Int = 1200) async -> (image: CGImage?, failed: Bool) {
     let usePreview = preview && attachment.previewUrl != nil
     guard let raw = usePreview ? attachment.previewUrl : attachment.url, let url = URL(string: raw) else { return (nil, true) }
-    let key = url.isFileURL ? "local:\(attachment.id)" : "\(attachment.id):\(usePreview ? "preview" : "full")"
+    let baseKey = url.isFileURL ? "local:\(attachment.id)" : "\(attachment.id):\(usePreview ? "preview" : "full")"
+    let key = maxPixelSize == 1200 ? baseKey : "\(baseKey):\(maxPixelSize)"
     if let cached = AttachmentImageLoader.shared.cached(key) { return (cached, false) }
     if AttachmentURLPolicy.needsRefresh(raw) { chat?.requestFreshAttachmentURLs(ids: [attachment.id]) }
     do {

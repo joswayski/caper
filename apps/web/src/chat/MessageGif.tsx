@@ -1,6 +1,7 @@
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
+import { useReducedMotion } from "../components/Picture.tsx";
 import GifImage from "./GifImage.tsx";
-import { gifLabel, gifOf } from "./klipy.ts";
+import { gifLabel, gifOf, type ChatGif } from "./klipy.ts";
 import { MediaPreviewContext } from "./MediaPreviewContext.ts";
 import MediaViewer from "./MediaViewer.tsx";
 import type { ChatAttachment } from "./types.ts";
@@ -16,31 +17,46 @@ const STICKER_EDGE = 160;
  */
 export default function MessageGif({ content }: { content: { gif?: unknown } }) {
   const gif = gifOf(content);
+  if (!gif) return null;
+  return <MessageGifBody gif={gif} />;
+}
+
+function MessageGifBody({ gif }: { gif: ChatGif }) {
   const video = useRef<HTMLVideoElement>(null);
   const preview = useContext(MediaPreviewContext);
   const [failed, setFailed] = useState(false);
   const [videoFailed, setVideoFailed] = useState(false);
   const [anchor, setAnchor] = useState<HTMLElement>();
   const close = useCallback(() => setAnchor(undefined), []);
-  // Server markup has no media queries; the effect applies the reader's
-  // setting right after hydration.
-  const [reduced, setReduced] = useState(false);
-  useEffect(() => {
-    const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
-    const apply = () => setReduced(motion.matches);
-    apply();
-    motion.addEventListener("change", apply);
-    return () => motion.removeEventListener("change", apply);
-  }, []);
+  const reduced = useReducedMotion();
   const still = reduced || preview;
   useEffect(() => {
     const element = video.current;
     if (!element) return;
     element.muted = true;
-    if (still || anchor) element.pause();
-    else void element.play().catch(() => undefined);
-  }, [still, gif?.mp4, anchor]);
-  if (!gif) return null;
+    let visible = true;
+    const apply = () => {
+      if (still || anchor || document.hidden || !visible) element.pause();
+      else void element.play().catch(() => undefined);
+    };
+    let observer: IntersectionObserver | undefined;
+    if (typeof IntersectionObserver !== "undefined") {
+      observer = new IntersectionObserver(
+        (entries) => {
+          visible = entries.some((entry) => entry.isIntersecting);
+          apply();
+        },
+        { threshold: 0.01 },
+      );
+      observer.observe(element);
+    }
+    apply();
+    document.addEventListener("visibilitychange", apply);
+    return () => {
+      observer?.disconnect();
+      document.removeEventListener("visibilitychange", apply);
+    };
+  }, [still, gif.mp4, anchor]);
   const label = gifLabel(gif);
   const edge = gif.kind === "sticker" ? STICKER_EDGE : GIF_EDGE;
   const scale = Math.min(1, edge / Math.max(gif.width, gif.height));
@@ -89,7 +105,7 @@ export default function MessageGif({ content }: { content: { gif?: unknown } }) 
             loop
             playsInline
             autoPlay={!still && !anchor}
-            preload="auto"
+            preload="metadata"
             aria-label={label}
             onError={() => setVideoFailed(true)}
           />

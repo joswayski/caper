@@ -106,9 +106,11 @@ public struct MessageLinkTarget: Equatable, Sendable {
     @ObservationIgnored private var asked: [String: Date] = [:]
     @ObservationIgnored private var pending: Set<String> = []
     @ObservationIgnored private var shown: [String: Date] = [:]
+    @ObservationIgnored private var tasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var generation = 0
     @ObservationIgnored var resolve: ((MessageLinkTarget) async throws -> ForwardSource?)?
     @ObservationIgnored var open: ((URL) -> Bool)?
+    nonisolated private static let maxEntries = 200
 
     /// The distinct message links in `text`, at most `maximum`.
     nonisolated public static func targets(in text: String) -> [MessageLinkTarget] {
@@ -133,6 +135,7 @@ public struct MessageLinkTarget: Equatable, Sendable {
         let targets = Self.targets(in: message.content.text)
         let now = Date()
         for target in targets { shown[target.messageID] = now; ask(target, now: now) }
+        pruneIfNeeded()
         return targets.compactMap { target in cards[target.messageID].map { Linked(target: target, card: $0) } }
     }
 
@@ -144,7 +147,20 @@ public struct MessageLinkTarget: Equatable, Sendable {
     /// Signed out or another account: nothing carries over.
     public func clear() {
         generation += 1
+        for task in tasks.values { task.cancel() }
+        tasks = [:]
         cards = [:]; asked = [:]; pending = []; shown = [:]; revision += 1
+    }
+
+    private func pruneIfNeeded() {
+        guard cards.count > Self.maxEntries || shown.count > Self.maxEntries || asked.count > Self.maxEntries else { return }
+        let keep = Set(shown.sorted { $0.value > $1.value }.prefix(Self.maxEntries).map(\.key))
+        for key in Array(cards.keys) where !keep.contains(key) && !pending.contains(key) { cards.removeValue(forKey: key) }
+        for key in Array(asked.keys) where !keep.contains(key) && !pending.contains(key) { asked.removeValue(forKey: key) }
+        for key in Array(shown.keys) where !keep.contains(key) && !pending.contains(key) {
+            shown.removeValue(forKey: key)
+            tasks.removeValue(forKey: key)?.cancel()
+        }
     }
 
     private func ask(_ target: MessageLinkTarget, now: Date) {
@@ -152,17 +168,22 @@ public struct MessageLinkTarget: Equatable, Sendable {
         guard let resolve, !pending.contains(id), asked[id].map({ now.timeIntervalSince($0) >= Self.refresh }) ?? true else { return }
         pending.insert(id); asked[id] = now
         let attempt = generation
-        Task { [weak self] in
+        tasks[id]?.cancel()
+        tasks[id] = Task { [weak self] in
             var answer: Card?
             do {
                 if let source = try await resolve(target) { answer = .original(source.message) } else { answer = .unavailable }
             } catch { answer = nil } // Asked again at the next refresh; the last answer stays.
             guard let self, self.generation == attempt else { return }
             self.pending.remove(id)
+            guard !Task.isCancelled else { self.tasks.removeValue(forKey: id); return }
             if let answer, self.cards[id] != answer { self.cards[id] = answer; self.revision += 1 }
             // Shown cards keep following the original while they are on screen.
             try? await Task.sleep(for: .seconds(Self.refresh))
-            guard self.generation == attempt, let seen = self.shown[id], Date().timeIntervalSince(seen) < 10 * 60 else { return }
+            guard !Task.isCancelled, self.generation == attempt, let seen = self.shown[id], Date().timeIntervalSince(seen) < 10 * 60 else {
+                self.tasks.removeValue(forKey: id)
+                return
+            }
             self.ask(target, now: Date())
         }
     }

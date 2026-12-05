@@ -364,11 +364,16 @@ export function openLiveDictation(
   let backlog: ArrayBuffer[] | undefined = [];
   let finishing = false;
   let settled = false;
+  let finishTimer: ReturnType<typeof setTimeout> | undefined;
   let resolve: ((text: string | undefined) => void) | undefined;
   const result = new Promise<string | undefined>((done) => (resolve = done));
   const settle = (text: string | undefined) => {
     if (settled) return;
     settled = true;
+    if (finishTimer !== undefined) {
+      clearTimeout(finishTimer);
+      finishTimer = undefined;
+    }
     resolve?.(text);
     if (socket && socket.readyState <= WebSocket.OPEN) socket.close();
   };
@@ -409,7 +414,7 @@ export function openLiveDictation(
       if (!finishing && !settled && socket) {
         finishing = true;
         if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "done" }));
-        setTimeout(() => settle(undefined), LIVE_FINISH_MS);
+        finishTimer = setTimeout(() => settle(undefined), LIVE_FINISH_MS);
       }
       return result;
     },
@@ -668,7 +673,21 @@ export async function startVoiceRecording({
     } catch {
       /* Already disconnected. */
     }
-    if (pcm) pcm.port.onmessage = null;
+    try {
+      analyser?.disconnect();
+    } catch {
+      /* Already disconnected. */
+    }
+    if (pcm) {
+      pcm.port.onmessage = null;
+      try {
+        pcm.port.postMessage("stop");
+        pcm.port.close();
+        pcm.disconnect();
+      } catch {
+        /* Already closed/disconnected. */
+      }
+    }
     if (ownContext) void context?.close().catch(() => undefined);
     else if (context) releaseAudioContext(context);
   };

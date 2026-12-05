@@ -67,11 +67,16 @@ impl<'a> Utf16Cursor<'a> {
     }
 
     fn at(&mut self, byte: usize) -> usize {
-        self.unit += self.text[self.byte..byte]
+        if byte < self.byte {
+            self.byte = 0;
+            self.unit = 0;
+        }
+        let target = byte.min(self.text.len());
+        self.unit += self.text[self.byte..target]
             .chars()
             .map(char::len_utf16)
             .sum::<usize>();
-        self.byte = byte;
+        self.byte = target;
         self.unit
     }
 }
@@ -299,6 +304,11 @@ pub fn selection_styles(text: &str, start: i32, end: i32) -> i32 {
 
 /// The host's catalog search, from the bytes it ships (`emoji_catalog`).
 static EMOJI: std::sync::OnceLock<emoji::Search> = std::sync::OnceLock::new();
+
+#[cfg(feature = "jni")]
+pub(crate) fn emoji_catalog_loaded() -> bool {
+    EMOJI.get().is_some()
+}
 
 /// Loads `shared/emoji/catalog.json` as the app ships it, for
 /// `emoji_suggestions`. The first catalog stays; false when `json` is not one.

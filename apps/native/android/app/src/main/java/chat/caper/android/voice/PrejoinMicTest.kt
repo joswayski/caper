@@ -13,12 +13,15 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** Explicit prejoin capture; no peer, sender or media capability exists here. */
 internal class PrejoinMicTest private constructor(private val capture: AudioCapture, private val recorder: AudioRecord) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val running = AtomicBoolean(true)
     private val finishing = AtomicBoolean(false)
     private val finished = CompletableDeferred<MicComparison?>()
@@ -26,7 +29,7 @@ internal class PrejoinMicTest private constructor(private val capture: AudioCapt
 
     fun start() {
         capture.beginComparison()
-        job = CoroutineScope(Dispatchers.IO).launch {
+        job = scope.launch {
             val buffer = ByteBuffer.allocateDirect(960)
             try {
                 recorder.startRecording()
@@ -44,15 +47,19 @@ internal class PrejoinMicTest private constructor(private val capture: AudioCapt
         if (!finishing.compareAndSet(false, true)) return@withContext finished.await()
         try {
             stopNow()
-            // Release the recorder even if a blocking read ignores stop(); a
-            // canceled UI scope must not strand the microphone or DSP worker.
-            runCatching { recorder.release() }
+            job?.cancel()
             withTimeoutOrNull(2_000) { job?.join() }
+            // Release after the read loop exits (or times out) so native read()
+            // and release() never race on the same AudioRecord instance.
+            runCatching { recorder.release() }
             capture.endComparison().also { finished.complete(it) }
         } catch (error: Throwable) {
             finished.completeExceptionally(error)
             throw error
-        } finally { capture.close() }
+        } finally {
+            scope.cancel()
+            capture.close()
+        }
     }
 
     fun stopNow() {

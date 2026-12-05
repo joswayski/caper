@@ -265,7 +265,9 @@ impl Pictures {
             self.ready.remove(&oldest);
             self.animations.remove(&oldest);
             self.used.remove(&oldest);
+            self.shown.remove(&oldest);
             self.glows.remove(&oldest);
+            self.whole.remove(&oldest);
         }
     }
 }
@@ -527,6 +529,9 @@ impl Images {
                 pictures.trim();
             }
             None => {
+                if pictures.failed.len() >= 512 {
+                    pictures.failed.clear();
+                }
                 pictures.failed.insert(asset, url);
             }
         }

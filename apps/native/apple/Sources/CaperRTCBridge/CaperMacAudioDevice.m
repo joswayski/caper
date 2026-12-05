@@ -231,6 +231,12 @@ static OSStatus CaperDefaultRouteChanged(AudioObjectID object, UInt32 count,
     }
 }
 - (void)dealloc {
+    AudioObjectPropertyAddress input = CaperAddress(kAudioHardwarePropertyDefaultInputDevice, kAudioObjectPropertyScopeGlobal);
+    AudioObjectPropertyAddress output = CaperAddress(kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal);
+    AudioObjectPropertyAddress devices = CaperAddress(kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal);
+    if (_inputListener) { AudioObjectRemovePropertyListener(kAudioObjectSystemObject, &input, CaperDefaultRouteChanged, (__bridge void *)self); _inputListener = NO; }
+    if (_outputListener) { AudioObjectRemovePropertyListener(kAudioObjectSystemObject, &output, CaperDefaultRouteChanged, (__bridge void *)self); _outputListener = NO; }
+    if (_devicesListener) { AudioObjectRemovePropertyListener(kAudioObjectSystemObject, &devices, CaperDefaultRouteChanged, (__bridge void *)self); _devicesListener = NO; }
     [self disposeInput:YES]; [self disposeInput:NO];
     CaperDenoisePipelineDestroy(_denoiser);
 }
@@ -509,12 +515,20 @@ static OSStatus CaperOutputCallback(void *context, AudioUnitRenderActionFlags *f
 - (BOOL)switchInput:(BOOL)input uid:(NSString *)uid {
     if (input && self.isComparing) { return NO; }
     if (uid.length && CaperResolveRoute(uid, input) == kAudioObjectUnknown) { return NO; }
-    if (!_delegate) {
-        if (input) { _inputUID = [uid copy]; } else { _outputUID = [uid copy]; }
-        return YES;
+    id<RTCAudioDeviceDelegate> delegate;
+    uint64_t lifecycle;
+    @synchronized (self) {
+        if (_terminating) { return NO; }
+        delegate = _delegate;
+        if (!delegate) {
+            if (input) { _inputUID = [uid copy]; } else { _outputUID = [uid copy]; }
+            return YES;
+        }
+        lifecycle = _lifecycle;
     }
     __block BOOL switched = NO;
     void (^change)(void) = ^{
+        if (self->_delegate != delegate || self->_lifecycle != lifecycle || self->_terminating) { return; }
         NSString *old = input ? self->_inputUID : self->_outputUID;
         BOOL active = input ? self->_recording : self->_playing;
         if (!active) {
@@ -524,8 +538,8 @@ static OSStatus CaperOutputCallback(void *context, AudioUnitRenderActionFlags *f
             switched = YES;
             return;
         }
-        if (input) { [self->_delegate notifyAudioInputInterrupted]; }
-        else { [self->_delegate notifyAudioOutputInterrupted]; }
+        if (input) { [delegate notifyAudioInputInterrupted]; }
+        else { [delegate notifyAudioOutputInterrupted]; }
         [self disposeInput:input];
         if (input) { self->_denoiserRate = 0; } // A new microphone needs fresh recurrent/OLA state.
         if (input) { self->_inputUID = [uid copy]; } else { self->_outputUID = [uid copy]; }
@@ -538,10 +552,10 @@ static OSStatus CaperOutputCallback(void *context, AudioUnitRenderActionFlags *f
                 if (input) { self->_recording = YES; } else { self->_playing = YES; }
             }
         }
-        if (input) { [self->_delegate notifyAudioInputParametersChange]; }
-        else { [self->_delegate notifyAudioOutputParametersChange]; }
+        if (input) { [delegate notifyAudioInputParametersChange]; }
+        else { [delegate notifyAudioOutputParametersChange]; }
     };
-    if (_delegate) { [_delegate dispatchSync:change]; } else { change(); }
+    [delegate dispatchSync:change];
     return switched;
 }
 - (BOOL)selectInputUID:(NSString *)uid { return [self switchInput:YES uid:uid]; }
@@ -624,7 +638,12 @@ static OSStatus CaperOutputCallback(void *context, AudioUnitRenderActionFlags *f
     atomic_fetch_add_explicit(&_publicationEpoch, 1, memory_order_acq_rel);
     atomic_store_explicit(&_comparing, false, memory_order_release);
     while (atomic_load_explicit(&_comparisonCallbacks, memory_order_acquire)) { usleep(1000); }
-    if (_comparisonOwnsInput && !_recording) { [self disposeInput:YES]; }
+    if (_comparisonOwnsInput && !_recording) {
+        [self disposeInput:YES];
+        if (!_playing) {
+            @synchronized (self) { CaperDenoisePipelineDestroy(_denoiser); _denoiser = NULL; _denoiserRate = 0; }
+        }
+    }
     _comparisonOwnsInput = NO;
     if (!_comparisonNatural || !_comparisonEnhanced) { return nil; }
     size_t bytes = atomic_load_explicit(&_comparisonFrames, memory_order_acquire) * sizeof(int16_t);

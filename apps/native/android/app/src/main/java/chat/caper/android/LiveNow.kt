@@ -60,6 +60,9 @@ import chat.caper.android.voice.VoiceCallService
 import chat.caper.android.voice.VoiceState
 import chat.caper.android.voice.isSharing
 import chat.caper.android.voice.sharers
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -302,11 +305,14 @@ internal fun formatVoiceSessionDuration(startedAt: Long, now: Long): String {
 }
 
 @Composable internal fun VoiceSessionTimer(startedAt: Long, modifier: Modifier = Modifier, color: Color = VoiceSessionGreen) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     var now by remember(startedAt) { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(startedAt) {
-        while (isActive) {
-            now = System.currentTimeMillis()
-            delay(1_000L - now.mod(1_000L))
+    LaunchedEffect(startedAt, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (isActive) {
+                now = System.currentTimeMillis()
+                delay(1_000L - now.mod(1_000L))
+            }
         }
     }
     val duration = formatVoiceSessionDuration(startedAt, now)

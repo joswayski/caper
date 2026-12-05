@@ -863,6 +863,7 @@ final class SpaceGlowRenderer: @unchecked Sendable {
                 SpaceGlowPalette.loading.remove(picture.asset)
                 guard let image = frames?.images.first else { return }
                 let pixels = SpaceGlowPalette.rgba(image)
+                if SpaceGlowPalette.cache.count >= 256 { SpaceGlowPalette.cache.removeAll(keepingCapacity: true) }
                 SpaceGlowPalette.cache[picture.asset] = pixels.isEmpty ? SpaceGlow.defaultColors
                     : SpaceGlow.iconColors(pixels) ?? SpaceGlow.defaultColors
                 NotificationCenter.default.post(name: SpaceGlowPalette.didLoadNotification, object: nil)
@@ -1091,7 +1092,9 @@ public typealias SpaceGlowColor = UIColor
 
     isolated deinit {
         if link != nil { link = nil; driver.stop() }
+        NotificationCenter.default.removeObserver(self)
         #if os(macOS)
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
         if let scrollObserver { NotificationCenter.default.removeObserver(scrollObserver) }
         #endif
     }

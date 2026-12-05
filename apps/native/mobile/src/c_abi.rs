@@ -293,6 +293,9 @@ pub unsafe extern "C" fn caper_mobile_highlight_code(
 /// `ints` must come from this library and be released only once.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn caper_mobile_ints_free(ints: CaperMobileInts) {
+    if ints.data.is_null() {
+        return;
+    }
     // SAFETY: `ints` is a boxed slice this library leaked in `From<Vec<i32>>`.
     drop(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(ints.data, ints.len)) });
 }

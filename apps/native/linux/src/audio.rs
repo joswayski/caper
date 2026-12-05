@@ -393,8 +393,18 @@ impl App {
             {
                 return glib::ControlFlow::Break;
             }
+            let active_before = {
+                let voice = app.voice.borrow();
+                !matches!(voice.microphone, MicrophoneState::Idle) || voice.speaker_testing
+            };
             app.receive_reports();
-            app.render_audio();
+            let active_after = {
+                let voice = app.voice.borrow();
+                !matches!(voice.microphone, MicrophoneState::Idle) || voice.speaker_testing
+            };
+            if active_before || active_after {
+                app.render_audio();
+            }
             glib::ControlFlow::Continue
         });
     }

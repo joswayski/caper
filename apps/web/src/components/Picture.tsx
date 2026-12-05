@@ -27,6 +27,11 @@ const reducedMotion = () => {
   return motionQuery.matches;
 };
 
+/** Shared `(prefers-reduced-motion: reduce)` subscription across the page. */
+export function useReducedMotion(): boolean {
+  return useSyncExternalStore(subscribeMotion, reducedMotion, () => false);
+}
+
 /**
  * A custom picture (profile picture or space icon) laid over the mascot or
  * initial its parent already shows: invisible until it loads, removed if it

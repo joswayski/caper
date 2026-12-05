@@ -293,10 +293,7 @@ public struct AuditEntry: Decodable, Equatable, Identifiable, Sendable {
 
     /// The entry's time, shown in the reader's locale; the raw value when unreadable.
     public var time: String {
-        let parser = ISO8601DateFormatter()
-        parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let date = parser.date(from: createdAt) ?? ISO8601DateFormatter().date(from: createdAt)
-        guard let date else { return createdAt }
+        guard let date = CaperDates.parseISO8601(createdAt) else { return createdAt }
         return date.formatted(date: .abbreviated, time: .shortened)
     }
 }

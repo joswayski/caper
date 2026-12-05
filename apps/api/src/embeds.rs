@@ -341,6 +341,8 @@ pub(crate) async fn apply(chat: &Chat, job: &Job, cards: Vec<Value>) -> Result<b
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
+    } else {
+        drop(tx);
     }
     chat.publish(
         &format!("{TYPING_TOPIC}:{}", job.channel),

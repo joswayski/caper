@@ -76,16 +76,24 @@ struct Session {
     shown_any: bool,
 }
 
+fn reap_child(mut child: Child) {
+    let _ = child.kill();
+    let _ = std::thread::Builder::new()
+        .name("caper-ffmpeg-reap".into())
+        .spawn(move || {
+            let _ = child.wait();
+        });
+}
+
 impl Drop for Session {
     fn drop(&mut self) {
-        if let Some(mut child) = self
+        if let Some(child) = self
             .video
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take()
         {
-            let _ = child.kill();
-            let _ = child.wait();
+            reap_child(child);
         }
     }
 }
@@ -408,14 +416,13 @@ struct Audio {
 
 impl Drop for Audio {
     fn drop(&mut self) {
-        if let Some(mut child) = self
+        if let Some(child) = self
             .child
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take()
         {
-            let _ = child.kill();
-            let _ = child.wait();
+            reap_child(child);
         }
         // Dropping `commands` ends the output thread.
     }

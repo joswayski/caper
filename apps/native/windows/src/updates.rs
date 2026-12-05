@@ -676,13 +676,13 @@ impl App {
             self.need = true;
         }
         self.shine_drawn = sweeping;
-        let next = if !running {
-            1.0
-        } else if sweeping {
-            0.033
-        } else {
-            SHINE_EVERY - phase
-        };
+        if !running {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_SHINE);
+            }
+            return;
+        }
+        let next = if sweeping { 0.033 } else { SHINE_EVERY - phase };
         unsafe {
             SetTimer(
                 Some(self.hwnd),

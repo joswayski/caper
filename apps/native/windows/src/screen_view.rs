@@ -244,6 +244,7 @@ fn close(hwnd: HWND) {
         }
     });
     unsafe {
+        let _ = KillTimer(Some(hwnd), TIMER_FRAME);
         let _ = ShowWindow(hwnd, SW_HIDE);
     }
 }
@@ -462,6 +463,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
     unsafe {
         match msg {
             WM_TIMER if wp.0 == TIMER_FRAME => {
+                if IsIconic(hwnd).as_bool() {
+                    return LRESULT(0);
+                }
                 // Repaint only for a new frame.
                 let fresh = VIEWS.with(|views| {
                     let Ok(mut views) = views.try_borrow_mut() else {

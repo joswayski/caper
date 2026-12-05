@@ -88,7 +88,7 @@ async fn retired_unscoped_media_cannot_subscribe_or_replay_commands() {
     ));
     for hash in [None, Some(vec![1])] {
         let identity = Identity {
-            headers: HeaderMap::new(),
+            headers: Arc::new(HeaderMap::new()),
             user: hash.as_ref().map(|_| 1),
             external_id: None,
             hash,
@@ -1132,7 +1132,7 @@ async fn chat_replay_conceals_files_an_edit_replaced(pool: sqlx::PgPool) {
     )));
     let gateway = Gateway::new(chat);
     let identity = Identity {
-        headers: HeaderMap::new(),
+        headers: Arc::new(HeaderMap::new()),
         hash: Some(hash),
         user: Some(user),
         external_id: Some(external),

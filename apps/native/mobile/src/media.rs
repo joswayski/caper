@@ -18,12 +18,15 @@ pub fn clean_metadata(source: &str, destination: &str, mime: &str) -> i32 {
             Outcome::Refused(Refusal::Malformed) => return Ok(2),
         };
         let mut reader = Patched::new(input, len, edits)?;
-        let mut output = OpenOptions::new()
+        let output = OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(destination)?;
-        if let Err(error) = io::copy(&mut reader, &mut output).and_then(|_| output.sync_all()) {
-            drop(output);
+        let mut writer = io::BufWriter::with_capacity(64 * 1024, output);
+        if let Err(error) =
+            io::copy(&mut reader, &mut writer).and_then(|_| io::Write::flush(&mut writer))
+        {
+            drop(writer);
             let _ = std::fs::remove_file(destination);
             return Err(error);
         }

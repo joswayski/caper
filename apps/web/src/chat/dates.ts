@@ -166,6 +166,9 @@ export function clockOptions(
 
 export type Formatter = { format(date: Date): string };
 
+const formatterCache = new Map<string, Formatter>();
+const MAX_FORMATTER_CACHE = 64;
+
 /**
  * A formatter for `options` in the reader's date order and clock. Automatic is the locale's own format.
  * Otherwise numeric dates (`dateStyle: "short"` or `month: "numeric"`) read 11/28/26, 28/11/26 or
@@ -178,24 +181,36 @@ export function dateFormatter(
   locale?: string,
   clock: TimeFormat = loadTimeFormat(),
 ): Formatter {
+  const key = `${order}|${clock}|${locale ?? ""}|${JSON.stringify(options)}`;
+  const cached = formatterCache.get(key);
+  if (cached) return cached;
   // `dateStyle` can't be combined with an explicit hour, so a chosen clock formats the time apart.
-  if (order === "auto" && (clock === "auto" || !options.dateStyle || !options.timeStyle))
-    return new Intl.DateTimeFormat(locale, options.dateStyle ? options : clockOptions(options, clock));
-  const { timeStyle, hour, minute, second, hourCycle, ...dateOptions } = options;
-  const time =
-    timeStyle || hour
-      ? new Intl.DateTimeFormat(
-          locale,
-          clockOptions(timeStyle ? { timeStyle, hourCycle } : { hour, minute, second, hourCycle }, clock),
-        )
-      : undefined;
-  const day: Formatter =
-    order === "auto"
-      ? new Intl.DateTimeFormat(locale, dateOptions)
-      : dateOptions.dateStyle === "short" || dateOptions.month === "numeric"
-        ? { format: (date) => numericDate(date, order, dateOptions.dateStyle === "short") }
-        : new Intl.DateTimeFormat(writtenLocale(order, locale), dateOptions);
-  return { format: (date) => (time ? `${day.format(date)}, ${time.format(date)}` : day.format(date)) };
+  let built: Formatter;
+  if (order === "auto" && (clock === "auto" || !options.dateStyle || !options.timeStyle)) {
+    built = new Intl.DateTimeFormat(locale, options.dateStyle ? options : clockOptions(options, clock));
+  } else {
+    const { timeStyle, hour, minute, second, hourCycle, ...dateOptions } = options;
+    const time =
+      timeStyle || hour
+        ? new Intl.DateTimeFormat(
+            locale,
+            clockOptions(timeStyle ? { timeStyle, hourCycle } : { hour, minute, second, hourCycle }, clock),
+          )
+        : undefined;
+    const day: Formatter =
+      order === "auto"
+        ? new Intl.DateTimeFormat(locale, dateOptions)
+        : dateOptions.dateStyle === "short" || dateOptions.month === "numeric"
+          ? { format: (date) => numericDate(date, order, dateOptions.dateStyle === "short") }
+          : new Intl.DateTimeFormat(writtenLocale(order, locale), dateOptions);
+    built = { format: (date) => (time ? `${day.format(date)}, ${time.format(date)}` : day.format(date)) };
+  }
+  if (formatterCache.size >= MAX_FORMATTER_CACHE) {
+    const oldest = formatterCache.keys().next().value;
+    if (oldest !== undefined) formatterCache.delete(oldest);
+  }
+  formatterCache.set(key, built);
+  return built;
 }
 
 function numericDate(date: Date, order: Exclude<DateFormat, "auto">, shortYear: boolean) {

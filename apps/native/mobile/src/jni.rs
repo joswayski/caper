@@ -39,6 +39,9 @@ pub unsafe extern "system" fn Java_chat_caper_android_data_CaperMobile_cleanMeta
 /// # Safety
 /// `env` must be the calling thread's JNI environment and `text` a live string.
 unsafe fn string(env: *mut JNIEnv, text: jstring) -> Option<String> {
+    if text.is_null() {
+        return None;
+    }
     // SAFETY: a JNI environment always carries its function table.
     let functions = unsafe { &**env };
     let (Some(length), Some(region)) = (functions.GetStringLength, functions.GetStringRegion)
@@ -227,6 +230,12 @@ pub unsafe extern "system" fn Java_chat_caper_android_data_CaperMobile_emojiCata
     _class: jclass,
     json: jbyteArray,
 ) -> jboolean {
+    if crate::emoji_catalog_loaded() {
+        return JNI_TRUE;
+    }
+    if json.is_null() {
+        return JNI_FALSE;
+    }
     // SAFETY: a JNI environment always carries its function table.
     let functions = unsafe { &**env };
     let (Some(length), Some(region)) = (functions.GetArrayLength, functions.GetByteArrayRegion)

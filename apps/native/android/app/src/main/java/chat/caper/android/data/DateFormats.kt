@@ -19,9 +19,13 @@ import java.util.concurrent.ConcurrentHashMap
 // Parsing a pattern builds a new formatter; timeline rows format several
 // times per recomposition. Formatters are immutable and thread-safe.
 private val patternFormatters = ConcurrentHashMap<Pair<String, Locale>, DateTimeFormatter>()
+private val localizedFormatters = ConcurrentHashMap<Pair<FormatStyle, Locale>, DateTimeFormatter>()
 
 private fun patternFormatter(pattern: String, locale: Locale): DateTimeFormatter =
     patternFormatters.getOrPut(pattern to locale) { DateTimeFormatter.ofPattern(pattern, locale) }
+
+private fun localizedFormatter(style: FormatStyle, locale: Locale): DateTimeFormatter =
+    localizedFormatters.getOrPut(style to locale) { DateTimeFormatter.ofLocalizedDate(style).withLocale(locale) }
 
 /** The reader's date order, the same values on every client. [Auto] follows the system locale. */
 internal enum class DateOrder(val id: String, val label: String) {
@@ -76,7 +80,7 @@ internal object DateFormatStore {
 /** A numeric date: the locale's short date for [DateOrder.Auto], else "11/28/26", "28/11/26" or "2026-11-28". */
 internal fun numericDate(date: TemporalAccessor, order: DateOrder = DateFormatStore.order, locale: Locale = Locale.getDefault()): String =
     when (order) {
-        DateOrder.Auto -> DateTimeFormatter.ofLocalizedDate(FormatStyle.SHORT).withLocale(locale)
+        DateOrder.Auto -> localizedFormatter(FormatStyle.SHORT, locale)
         DateOrder.Mdy -> patternFormatter("M/d/yy", locale)
         DateOrder.Dmy -> patternFormatter("d/M/yy", locale)
         DateOrder.Ymd -> patternFormatter("yyyy-MM-dd", locale)
@@ -101,7 +105,7 @@ internal fun shortDate(date: TemporalAccessor, withYear: Boolean = false, order:
 
 private fun written(date: TemporalAccessor, order: DateOrder, locale: Locale, style: FormatStyle, dayFirst: String, monthFirst: String): String =
     when (order) {
-        DateOrder.Auto -> DateTimeFormatter.ofLocalizedDate(style).withLocale(locale)
+        DateOrder.Auto -> localizedFormatter(style, locale)
         DateOrder.Dmy -> patternFormatter(dayFirst, locale)
         DateOrder.Mdy, DateOrder.Ymd -> patternFormatter(monthFirst, locale)
     }.format(date)

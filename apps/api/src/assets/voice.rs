@@ -263,45 +263,65 @@ pub(crate) async fn record_calls(pool: &PgPool, job: Option<i64>, task: &str, ca
     }
 }
 
+/// Limits concurrent dictation/voice-note ffmpeg transcodes so a burst cannot
+/// starve the pod's CPU or memory.
+static SPEECH_JOBS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+/// Maximum 16 kHz mono FLAC size (~10 min worst-case uncompressed PCM is ~19 MiB).
+const MAX_SPEECH_FLAC_BYTES: u64 = 32 * 1024 * 1024;
+
 /// 16 kHz mono FLAC: lossless at the rate speech models use, and accepted by
 /// every transcription provider.
 pub(crate) async fn speech_audio(audio: &[u8]) -> Result<Vec<u8>, ()> {
-    let directory = tempfile::tempdir().map_err(|_| ())?;
-    let input = directory.path().join("voice.m4a");
-    let output = directory.path().join("speech.flac");
-    let mut file = fs::File::create(&input).await.map_err(|_| ())?;
-    file.write_all(audio).await.map_err(|_| ())?;
-    file.flush().await.map_err(|_| ())?;
-    drop(file);
-    let mut child = Command::new("ffmpeg")
-        .args([
-            "-nostdin",
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-protocol_whitelist",
-            "file,pipe",
-            "-i",
-        ])
-        .arg(&input)
-        .args([
-            "-vn", "-ac", "1", "-ar", "16000", "-c:a", "flac", "-f", "flac",
-        ])
-        .arg(&output)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|_| ())?;
-    let status = tokio::time::timeout(Duration::from_secs(120), child.wait())
+    let _permit = SPEECH_JOBS.acquire().await.map_err(|_| ())?;
+    let directory = tokio::task::spawn_blocking(tempfile::tempdir)
         .await
         .map_err(|_| ())?
         .map_err(|_| ())?;
-    if !status.success() {
-        return Err(());
+    let dir_path = directory.keep();
+    let result = async {
+        let input = dir_path.join("voice.m4a");
+        let output = dir_path.join("speech.flac");
+        let mut file = fs::File::create(&input).await.map_err(|_| ())?;
+        file.write_all(audio).await.map_err(|_| ())?;
+        file.flush().await.map_err(|_| ())?;
+        drop(file);
+        let mut child = Command::new("ffmpeg")
+            .args([
+                "-nostdin",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-protocol_whitelist",
+                "file,pipe",
+                "-i",
+            ])
+            .arg(&input)
+            .args([
+                "-t", "615", "-vn", "-ac", "1", "-ar", "16000", "-c:a", "flac", "-f", "flac",
+            ])
+            .arg(&output)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|_| ())?;
+        let status = tokio::time::timeout(Duration::from_secs(120), child.wait())
+            .await
+            .map_err(|_| ())?
+            .map_err(|_| ())?;
+        if !status.success() {
+            return Err(());
+        }
+        let meta = fs::metadata(&output).await.map_err(|_| ())?;
+        if meta.len() > MAX_SPEECH_FLAC_BYTES {
+            return Err(());
+        }
+        fs::read(&output).await.map_err(|_| ())
     }
-    fs::read(&output).await.map_err(|_| ())
+    .await;
+    let _ = fs::remove_dir_all(&dir_path).await;
+    result
 }
 
 /// Saves a transcript and, once the voice message has been sent, puts it in

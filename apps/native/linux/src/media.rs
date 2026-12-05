@@ -407,6 +407,8 @@ impl Media {
                 drop(entries);
                 if refresh {
                     self.want_refresh(refresh_id(&key), true);
+                } else {
+                    self.waiters.borrow_mut().remove(&key);
                 }
             }
         }

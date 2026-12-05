@@ -190,6 +190,9 @@ import UIKit
         if self.pending?.id != pending.id || message != nil { reset() }
         self.pending = pending; message = nil; render()
     }
+    public func clear() {
+        reset(); message = nil; pending = nil
+    }
     private func reset() {
         arrangedSubviews.forEach { $0.removeFromSuperview() }; files = nil; gif = nil; forward = nil; original = nil; forwardButton = nil
         shownLinks = []; linkViews = []

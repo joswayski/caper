@@ -861,14 +861,12 @@ public struct MessageVersions: Codable, Sendable {
     public let hasMore: Bool
 
     func isValid(messageID: String, before: Int?) -> Bool {
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return messageId == messageID && versions.count <= 50 && versions.enumerated().allSatisfy { index, version in
             version.revision > 0 && (before == nil || version.revision < before!)
                 && (index == 0 || version.revision < versions[index - 1].revision)
                 && version.content.version == 1 && version.content.type == "text"
                 && MessageValidation.error(for: version.content.text, attachmentCount: version.content.attachments?.count ?? 0, hasGif: version.content.gif != nil) == nil
-                && (fractional.date(from: version.createdAt) != nil || ISO8601DateFormatter().date(from: version.createdAt) != nil)
+                && CaperDates.parseISO8601(version.createdAt) != nil
         }
     }
 }
@@ -1695,8 +1693,6 @@ enum ReactionEvent {
 
 enum EditEvent {
     static func message(_ event: [String: Any], channelID: String) -> ChatMessage? {
-        let timestamp = ISO8601DateFormatter()
-        timestamp.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         guard event["type"] as? String == "message.edited", event["schemaVersion"] as? Int == 1,
               event["channelId"] as? String == channelID,
               let raw = event["message"], let data = try? JSONSerialization.data(withJSONObject: raw),
@@ -1704,7 +1700,7 @@ enum EditEvent {
               message.channelId == channelID, (message.revision ?? 1) > 1,
               message.content.version == 1, message.content.type == "text",
               let editedAt = message.editedAt,
-              timestamp.date(from: editedAt) != nil || ISO8601DateFormatter().date(from: editedAt) != nil,
+              CaperDates.parseISO8601(editedAt) != nil,
               let seq = event["seq"] as? String, message.editSeq == seq,
               (try? Sequence.compare(seq, message.seq)) == .orderedDescending else { return nil }
         return message

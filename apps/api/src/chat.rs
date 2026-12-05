@@ -66,8 +66,9 @@ pub(crate) struct Chat {
     pub embeds: Option<Arc<crate::embeds::Embeds>>,
     /// One multiplexed broker connection shared by outbox publishes and typing
     /// updates, instead of a new TCP/TLS handshake per message. A failed call
-    /// drops it so the next caller reconnects.
-    connection: Arc<Mutex<Option<MultiplexedConnection>>>,
+    /// drops only the generation it observed so a stale timeout never evicts a
+    /// newer healthy connection.
+    connection: Arc<Mutex<(u64, Option<MultiplexedConnection>)>>,
 }
 
 pub(crate) fn unavailable() -> ApiError {
@@ -109,14 +110,14 @@ impl Chat {
             wake: Arc::new(Notify::new()),
             cdn: None,
             embeds: None,
-            connection: Arc::new(Mutex::new(None)),
+            connection: Arc::new(Mutex::new((0, None))),
         }
     }
 
-    async fn broker_connection(&self) -> redis::RedisResult<MultiplexedConnection> {
+    async fn broker_connection(&self) -> redis::RedisResult<(u64, MultiplexedConnection)> {
         let mut cached = self.connection.lock().await;
-        if let Some(connection) = cached.as_ref() {
-            return Ok(connection.clone());
+        if let Some(connection) = cached.1.as_ref() {
+            return Ok((cached.0, connection.clone()));
         }
         let connection = self
             .broker
@@ -126,20 +127,26 @@ impl Chat {
                     .set_response_timeout(BROKER_TIMEOUT),
             )
             .await?;
-        *cached = Some(connection.clone());
-        Ok(connection)
+        cached.0 = cached.0.wrapping_add(1);
+        cached.1 = Some(connection.clone());
+        Ok((cached.0, connection))
     }
 
     /// Never replays the failed command; only the next caller reconnects.
-    async fn discard_broker_connection(&self) {
-        *self.connection.lock().await = None;
+    async fn discard_broker_connection(&self, generation: Option<u64>) {
+        let mut cached = self.connection.lock().await;
+        if generation.is_some_and(|conn_gen| cached.0 == conn_gen) {
+            cached.1 = None;
+        }
     }
 
     /// Best-effort publication with no outbox, for updates that the next
     /// load repairs anyway.
     pub(crate) async fn publish(&self, topic: &str, payload: &Value) -> bool {
+        let mut generation = None;
         let published = tokio::time::timeout(BROKER_TIMEOUT, async {
-            let mut connection = self.broker_connection().await?;
+            let (conn_gen, mut connection) = self.broker_connection().await?;
+            generation = Some(conn_gen);
             redis::cmd("PUBLISH")
                 .arg(topic)
                 .arg(payload.to_string())
@@ -149,7 +156,7 @@ impl Chat {
         .await;
         let ok = matches!(published, Ok(Ok(())));
         if !ok {
-            self.discard_broker_connection().await;
+            self.discard_broker_connection(generation).await;
         }
         ok
     }
@@ -968,13 +975,41 @@ async fn publish_typing(
     typing: bool,
 ) -> Result<(), ApiError> {
     let (author_id, name, user_id, avatar_id, avatar_asset, status) = {
+        #[derive(sqlx::FromRow)]
+        struct TypingSenderRow {
+            author_id: String,
+            name: String,
+            user_id: Option<i64>,
+            avatar_id: Option<i16>,
+            avatar_asset: Option<String>,
+            typing_emojis: Option<Vec<String>>,
+            typing_verb: Option<String>,
+        }
         let mut connection = chat.pool.acquire().await.map_err(database_error)?;
-        let (_, author_id, name, user_id, avatar_id, avatar_asset) =
-            authorize_sender(&mut connection, token).await?;
-        let status = match user_id {
-            Some(user) => crate::typing_status::for_event(&mut connection, user).await,
-            None => None,
-        };
+        let row: TypingSenderRow = sqlx::query_as(
+            "SELECT COALESCE(u.external_id, s.external_id) AS author_id, COALESCE(u.display_name, s.name) AS name, s.user_id, u.avatar_id, u.avatar_asset, u.typing_emojis, u.typing_verb
+             FROM public.chat_sessions s
+             LEFT JOIN public.users u ON u.id = s.user_id
+             WHERE s.token_hash = $1 AND s.expires_at > now()
+               AND (s.user_id IS NULL OR (u.deleted_at IS NULL AND u.username IS NOT NULL AND u.display_name IS NOT NULL AND EXISTS (SELECT 1 FROM public.account_sessions a WHERE a.token_hash = s.account_session_hash AND a.user_id = s.user_id AND a.revoked_at IS NULL AND a.expires_at > now())))",
+        )
+        .bind(Sha256::digest(token.as_bytes()).as_slice())
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(database_error)?
+        .ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, "guest session expired"))?;
+        let TypingSenderRow {
+            author_id,
+            name,
+            user_id,
+            avatar_id,
+            avatar_asset,
+            typing_emojis,
+            typing_verb,
+        } = row;
+        let status = typing_emojis
+            .as_deref()
+            .and_then(|emojis| crate::typing_status::from_row(emojis, typing_verb.as_deref()));
         (author_id, name, user_id, avatar_id, avatar_asset, status)
     };
     let access = channel_participation(&chat.pool, channel, user_id).await?;
@@ -992,8 +1027,10 @@ async fn publish_typing(
     // Atomic shared limits and publication. No draft text, DB write, outbox, or
     // sequence allocation. Broker time orders duplicate/overlapping streams;
     // keep microseconds as a string rather than rounding through Lua/JS numbers.
+    let mut generation = None;
     let published = tokio::time::timeout(BROKER_TIMEOUT, async {
-        let mut connection = chat.broker_connection().await?;
+        let (conn_gen, mut connection) = chat.broker_connection().await?;
+        generation = Some(conn_gen);
         // Channel-local counters share a hash slot. Unrelated spaces do not
         // compete for one global typing budget or receive each other's traffic.
         TYPING_SCRIPT
@@ -1006,7 +1043,7 @@ async fn publish_typing(
     })
     .await;
     let Ok(Ok(published)) = published else {
-        chat.discard_broker_connection().await;
+        chat.discard_broker_connection(generation).await;
         return Err(unavailable());
     };
     if published == 0 {
@@ -2039,13 +2076,15 @@ async fn publish_pending(chat: &Chat) -> Result<bool, ()> {
     }
     // One pipelined round trip in claim order, then one UPDATE. Any failure
     // rolls the whole claim back, exactly as a failure mid-loop did before.
+    let mut generation = None;
     let published = tokio::time::timeout(BROKER_TIMEOUT, async {
-        let mut connection = chat.broker_connection().await?;
+        let (conn_gen, mut connection) = chat.broker_connection().await?;
+        generation = Some(conn_gen);
         publishes.query_async::<()>(&mut connection).await
     })
     .await;
     if !matches!(published, Ok(Ok(()))) {
-        chat.discard_broker_connection().await;
+        chat.discard_broker_connection(generation).await;
         return Err(());
     }
     sqlx::query("UPDATE public.channel_events e SET published_at = now() FROM unnest($1::bigint[], $2::bigint[]) AS p(channel_id, seq) WHERE e.channel_id = p.channel_id AND e.seq = p.seq")

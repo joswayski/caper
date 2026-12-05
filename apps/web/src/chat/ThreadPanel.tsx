@@ -476,18 +476,27 @@ export default function ThreadPanel({
       const visible = document.elementFromPoint(bounds.left + bounds.width / 2, bottom);
       if (visible && row.contains(visible)) void client?.markThreadRead(rootId, latest.seq);
     };
-    const frame = requestAnimationFrame(read);
-    const observer = new ResizeObserver(read);
+    let readFrame = 0;
+    const scheduleRead = () => {
+      if (!readFrame) {
+        readFrame = requestAnimationFrame(() => {
+          readFrame = 0;
+          read();
+        });
+      }
+    };
+    scheduleRead();
+    const observer = new ResizeObserver(scheduleRead);
     observer.observe(list);
     observer.observe(row);
-    list.addEventListener("scroll", read);
+    list.addEventListener("scroll", scheduleRead, { passive: true });
     document.addEventListener("visibilitychange", read);
     window.addEventListener("focus", read);
     const timer = setInterval(read, 15_000);
     return () => {
-      cancelAnimationFrame(frame);
+      if (readFrame) cancelAnimationFrame(readFrame);
       observer.disconnect();
-      list.removeEventListener("scroll", read);
+      list.removeEventListener("scroll", scheduleRead);
       document.removeEventListener("visibilitychange", read);
       window.removeEventListener("focus", read);
       clearInterval(timer);
@@ -820,6 +829,7 @@ export default function ThreadPanel({
           messages={replies}
           viewerId={state.author?.id}
           blockedIds={blockedIds}
+          rowSelector="[data-motion-key], .chat-blocked-hidden"
           onJump={(smooth) => {
             follow.current = true;
             scroller?.scrollTo({ top: scroller.scrollHeight, behavior: smooth ? "smooth" : "auto" });

@@ -65,9 +65,15 @@ pub(crate) fn validate_url(url: &str, allow_insecure: bool) -> Result<(), ApiErr
     Ok(())
 }
 
+enum ReadError {
+    Io,
+    Schema,
+}
+
 pub(super) struct ValkeyStore {
     client: redis::Client,
     reads: Mutex<MultiplexedConnection>,
+    repairing: Mutex<()>,
     transactions: Mutex<Vec<MultiplexedConnection>>,
     slots: Semaphore,
     room_locks: std::sync::Mutex<HashMap<String, std::sync::Weak<Mutex<()>>>>,
@@ -104,6 +110,7 @@ impl ValkeyStore {
         let store = Arc::new(Self {
             client,
             reads: Mutex::new(reads),
+            repairing: Mutex::new(()),
             transactions: Mutex::new(Vec::new()),
             // Bound concurrent transaction connections while letting unrelated
             // voice rooms mutate concurrently (same-room writers serialize via room_locks).
@@ -143,22 +150,22 @@ impl ValkeyStore {
         &self,
         connection: &mut MultiplexedConnection,
         key: &str,
-    ) -> Result<Registry, ApiError> {
+    ) -> Result<Registry, ReadError> {
         let fields: HashMap<String, String> = redis::cmd("HGETALL")
             .arg(key)
             .query_async(connection)
             .await
-            .map_err(|_| unavailable())?;
+            .map_err(|_| ReadError::Io)?;
         if fields.is_empty() {
             return Ok(Registry::default());
         }
-        let meta = fields.get("meta").ok_or_else(unavailable)?;
-        let mut state: Registry = serde_json::from_str(meta).map_err(|_| unavailable())?;
+        let meta = fields.get("meta").ok_or(ReadError::Schema)?;
+        let mut state: Registry = serde_json::from_str(meta).map_err(|_| ReadError::Schema)?;
         for (field, value) in fields.iter().filter(|(field, _)| field.as_str() != "meta") {
             let participant: Participant =
-                serde_json::from_str(value).map_err(|_| unavailable())?;
+                serde_json::from_str(value).map_err(|_| ReadError::Schema)?;
             if field != &participant.id.to_string() {
-                return Err(unavailable());
+                return Err(ReadError::Schema);
             }
             state
                 .tokens
@@ -178,13 +185,19 @@ impl ValkeyStore {
         let mut connection = self.reads.lock().await.clone();
         match self.read_connection(&mut connection, &key).await {
             Ok(state) => Ok(state),
-            Err(_) => {
+            Err(ReadError::Schema) => Err(unavailable()),
+            Err(ReadError::Io) => {
+                // Serialize reconnects so a blip doesn't trigger a connection storm.
+                let _repair = self.repairing.try_lock().map_err(|_| unavailable())?;
                 let mut connection = self
                     .client
                     .get_multiplexed_async_connection()
                     .await
                     .map_err(|_| unavailable())?;
-                let state = self.read_connection(&mut connection, &key).await?;
+                let state = self
+                    .read_connection(&mut connection, &key)
+                    .await
+                    .map_err(|_| unavailable())?;
                 *self.reads.lock().await = connection;
                 Ok(state)
             }
@@ -250,12 +263,27 @@ impl ValkeyStore {
                     .await
                     .map_err(|_| unavailable())?;
             }
-            let mut state = self.read_connection(&mut connection, &key).await?;
+            let mut state = self
+                .read_connection(&mut connection, &key)
+                .await
+                .map_err(|_| unavailable())?;
             let before = fields(&mut state)?;
             let visible = public_snapshot(&state);
             let connections = connection_ids(&state);
             let cleanup = state.cleanup.clone();
-            let result = update(&mut state)?;
+            let result = match update(&mut state) {
+                Ok(result) => result,
+                Err(error) => {
+                    if redis::cmd("UNWATCH")
+                        .query_async::<()>(&mut connection)
+                        .await
+                        .is_ok()
+                    {
+                        self.transactions.lock().await.push(connection);
+                    }
+                    return Err(error);
+                }
+            };
             let changed = visible != public_snapshot(&state);
             if changed {
                 state.revision = state.revision.checked_add(1).ok_or_else(unavailable)?;
@@ -340,7 +368,7 @@ impl ValkeyStore {
                             // Old API pods send only a revision during cutover.
                             state.notify_rooms(channel.as_ref());
                         },
-                        _ = async { tokio::select! { _ = ping.tick() => {}, _ = state.room_interest.notified() => {} } } => {
+                        from_tick = async { tokio::select! { _ = ping.tick() => true, _ = state.room_interest.notified() => false } } => {
                             let (next, added_channels): (std::collections::HashSet<String>, Vec<Option<String>>) = {
                                 let mut rooms = state.room_events.lock().unwrap();
                                 rooms.retain(|_, sender| sender.receiver_count() > 0);
@@ -357,12 +385,16 @@ impl ValkeyStore {
                             };
                             let added: Vec<_> = next.difference(&topics).cloned().collect();
                             let removed: Vec<_> = topics.difference(&next).cloned().collect();
+                            if !from_tick && added.is_empty() && removed.is_empty() {
+                                continue;
+                            }
                             let result = tokio::time::timeout(IO_TIMEOUT, async {
                                 if !added.is_empty() { sink.subscribe(added).await?; }
                                 if !removed.is_empty() { sink.unsubscribe(removed).await?; }
-                                sink.ping::<Vec<String>>().await
+                                if from_tick { sink.ping::<Vec<String>>().await?; }
+                                Ok::<_, redis::RedisError>(())
                             }).await;
-                            if !matches!(result, Ok(Ok(_))) { break; }
+                            if !matches!(result, Ok(Ok(()))) { break; }
                             topics = next;
                             // Registration can race the initial snapshot. Read
                             // again only for newly subscribed rooms to close that loss window.

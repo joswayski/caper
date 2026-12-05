@@ -316,10 +316,20 @@ private final class NativeChannelPresenceRow: UIView {
         super.didMoveToWindow(); timer?.invalidate(); timer = nil
         if window != nil {
             observer.start { [weak self] in self?.render() }
-            timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated { self?.updateSummary() }
-            }
+            syncTimer()
         } else { observer.stop() }
+    }
+
+    private func syncTimer() {
+        if window != nil && startedAt != nil {
+            if timer == nil {
+                timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.updateSummary() }
+                }
+            }
+        } else {
+            timer?.invalidate(); timer = nil
+        }
     }
 
     @objc private func opened() { if !SwipeTapGuard.swiping { open() } }
@@ -335,6 +345,7 @@ private final class NativeChannelPresenceRow: UIView {
         startedAt = own ? VoicePresentation.startedAt(model)
             : model.voicePresence.sessionStartedAt(for: channelID) ?? model.visitVoicePresence.sessionStartedAt(for: channelID)
             ?? model.directCallPresence.sessionStartedAt(for: channelID)
+        syncTimer()
         let pending = own ? VoicePresentation.pending(model.voice) : nil
         let isJoining = own && model.voice.phase == .joining
 
@@ -594,10 +605,20 @@ final class NativeVoiceDrawer: UIView {
         super.didMoveToWindow(); timer?.invalidate(); timer = nil
         if window != nil {
             observer.start { [weak self] in self?.render() }
-            timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated { self?.updateClock() }
-            }
+            syncTimer()
         } else { observer.stop() }
+    }
+
+    private func syncTimer() {
+        if window != nil && startedAt != nil {
+            if timer == nil {
+                timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.updateClock() }
+                }
+            }
+        } else {
+            timer?.invalidate(); timer = nil
+        }
     }
 
     override func layoutSubviews() {
@@ -616,6 +637,7 @@ final class NativeVoiceDrawer: UIView {
         pending = pendingText != nil
         let isJoining = active && model.voice.phase == .joining
         startedAt = active ? VoicePresentation.startedAt(model) : nil
+        syncTimer()
         isHidden = !active
 
         guard active, let context else {
@@ -995,17 +1017,28 @@ final class NativeVoiceStripController: UIViewController {
         ])
     }
     @objc private func openBrowse() { if open.isEnabled, !SwipeTapGuard.swiping { browse() } }
+    private var visible = false
     override func viewWillAppear(_ animated: Bool) {
-        super.viewWillAppear(animated); observer.start { [weak self] in self?.render() }
-        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.updateClock() } }
+        super.viewWillAppear(animated); visible = true; observer.start { [weak self] in self?.render() }
+        syncTimer()
     }
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         if lastWidth != view.bounds.width { lastWidth = view.bounds.width; render() }
     }
-    override func viewDidDisappear(_ animated: Bool) { super.viewDidDisappear(animated); observer.stop(); timer?.invalidate(); timer = nil; availability?.cancel(); channelID = nil }
+    override func viewDidDisappear(_ animated: Bool) { super.viewDidDisappear(animated); visible = false; observer.stop(); timer?.invalidate(); timer = nil; availability?.cancel(); channelID = nil }
+    private func syncTimer() {
+        if visible && VoicePresentation.startedAt(model) != nil {
+            if timer == nil {
+                timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.updateClock() } }
+            }
+        } else {
+            timer?.invalidate(); timer = nil
+        }
+    }
     private func updateClock() { clock.text = VoicePresentation.startedAt(model).map { VoicePresentation.duration(startedAt: $0, now: .now) } }
     private func render() {
+        syncTimer()
         let channel = Self.channel(model)
         if channelID != channel?.id {
             channelID = channel?.id; availability?.cancel()

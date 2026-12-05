@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { Search, X } from "lucide-react";
 import PresenceDot from "../components/PresenceDot";
 import Avatar from "../components/Avatar";
@@ -30,7 +30,7 @@ export function memberGroups(members: Member[], channelMemberIds?: readonly stri
 }
 
 /** One space-scoped subscription; filtering never changes who has live presence. */
-export default function MemberPresence({
+const MemberPresence = memo(function MemberPresence({
   spaceId,
   snapshots,
   members,
@@ -454,4 +454,6 @@ export default function MemberPresence({
       )}
     </aside>
   );
-}
+});
+
+export default MemberPresence;

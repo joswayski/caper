@@ -541,13 +541,22 @@ export const browserTransport: UploadTransport = {
       request.upload.onprogress = (event) => {
         if (event.lengthComputable) progress(event.loaded / event.total);
       };
-      request.onload = () =>
-        request.status >= 200 && request.status < 300
-          ? resolve()
-          : reject(new UploadError("Couldn’t upload this file. Try again."));
-      request.onerror = () => reject(new UploadError("The upload was interrupted."));
-      request.onabort = () => reject(new DOMException("Upload canceled.", "AbortError"));
-      signal.addEventListener("abort", () => request.abort(), { once: true });
+      const onAbort = () => request.abort();
+      const detach = () => signal.removeEventListener("abort", onAbort);
+      request.onload = () => {
+        detach();
+        if (request.status >= 200 && request.status < 300) resolve();
+        else reject(new UploadError("Couldn’t upload this file. Try again."));
+      };
+      request.onerror = () => {
+        detach();
+        reject(new UploadError("The upload was interrupted."));
+      };
+      request.onabort = () => {
+        detach();
+        reject(new DOMException("Upload canceled.", "AbortError"));
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
       request.send(body);
     }),
 };

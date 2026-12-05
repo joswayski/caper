@@ -329,6 +329,32 @@ public enum CaperDates {
     /// every visible row. Keys carry the pattern or style, locale and time
     /// zone, so another choice or locale gets its own formatter.
     private static let formatters = DateFormatterCache()
+    private static let isoLock = NSLock()
+    nonisolated(unsafe) private static let isoFractional: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
+    }()
+    nonisolated(unsafe) private static let isoWhole: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter
+    }()
+
+    /// Parses an RFC 3339 timestamp with or without fractional seconds without
+    /// allocating new ICU formatters per call.
+    public static func parseISO8601(_ text: String) -> Date? {
+        isoLock.withLock {
+            isoFractional.date(from: text) ?? isoWhole.date(from: text)
+        }
+    }
+
+    /// Formats a UTC whole-second RFC 3339 timestamp without allocating a new formatter.
+    public static func formatISO8601(_ date: Date) -> String {
+        isoLock.withLock {
+            isoWhole.string(from: date)
+        }
+    }
 }
 
 /// A saved choice behind a lock, so formatting on any thread reads it.

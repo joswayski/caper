@@ -60,9 +60,18 @@ internal class ApngDecoder(private val result: SourceFetchResult, private val op
             }
             return DecodeResult(drawable.asImage(), isSampled = true)
         }
-        // Not a playable APNG after all: its default image, as any PNG decoder shows it.
-        val still = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: error("Unreadable PNG")
-        return DecodeResult(still.asImage(), isSampled = false)
+        // Not a playable APNG after all: its default image, downsampled to the requested size.
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val reqW = options.size.width.pxOrElse { Int.MAX_VALUE }
+        val reqH = options.size.height.pxOrElse { Int.MAX_VALUE }
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= reqW && bounds.outHeight / (sample * 2) >= reqH) {
+            sample *= 2
+        }
+        val still = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+            ?: error("Unreadable PNG")
+        return DecodeResult(still.asImage(), isSampled = sample > 1)
     }
 
     private suspend fun decodeFrames(apng: Apng, resources: Resources): List<Pair<Bitmap, Int>>? {
@@ -82,6 +91,7 @@ internal class ApngDecoder(private val result: SourceFetchResult, private val op
         val over = Paint(Paint.FILTER_BITMAP_FLAG)
         val clear = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR) }
         val output = ArrayList<Pair<Bitmap, Int>>(apng.frames.size)
+        var succeeded = false
         try {
             apng.frames.forEachIndexed { index, frame ->
                 currentCoroutineContext().ensureActive()
@@ -97,13 +107,12 @@ internal class ApngDecoder(private val result: SourceFetchResult, private val op
                     frame.dispose != DISPOSE_NONE -> canvas.drawRect(region, clear)
                 }
             }
-        } catch (failure: Throwable) {
-            output.forEach { it.first.recycle() }
-            throw failure
+            succeeded = true
+            return output
         } finally {
+            if (!succeeded) output.forEach { it.first.recycle() }
             canvasBitmap.recycle()
         }
-        return output
     }
 
     class Factory : Decoder.Factory {
@@ -151,9 +160,10 @@ internal class Apng(val width: Int, val height: Int, val frames: List<Frame>) {
             var control: ByteArray? = null
             var data = ByteArrayOutputStream()
             var seenImageData = false
-            fun finish() {
-                val fctl = control ?: return
-                val header = ihdr ?: return
+            fun finish(): Boolean {
+                val fctl = control ?: return true
+                if (frames.size >= MAX_PARSE_FRAMES) return false
+                val header = ihdr ?: return true
                 val width = fctl.int(4)
                 val height = fctl.int(8)
                 val numerator = fctl.short(20)
@@ -168,6 +178,7 @@ internal class Apng(val width: Int, val height: Int, val frames: List<Frame>) {
                 )
                 control = null
                 data = ByteArrayOutputStream()
+                return true
             }
             var at = 8
             while (at + 12 <= bytes.size) {
@@ -178,7 +189,7 @@ internal class Apng(val width: Int, val height: Int, val frames: List<Frame>) {
                 when (type) {
                     "IHDR" -> ihdr = body
                     "acTL" -> animated = true
-                    "fcTL" -> { finish(); if (body.size < 26) return null; control = body }
+                    "fcTL" -> { if (!finish() || body.size < 26) return null; control = body }
                     // The default image is the first frame only when an fcTL precedes it.
                     "IDAT" -> { seenImageData = true; if (control != null) data.write(body) }
                     "fdAT" -> if (body.size > 4) data.write(body, 4, body.size - 4)
@@ -187,7 +198,7 @@ internal class Apng(val width: Int, val height: Int, val frames: List<Frame>) {
                 }
                 at += 12 + length
             }
-            finish()
+            if (!finish()) return null
             val header = ihdr ?: return null
             if (!animated || frames.isEmpty() || header.size < 13) return null
             val width = header.int(0)
@@ -198,6 +209,7 @@ internal class Apng(val width: Int, val height: Int, val frames: List<Frame>) {
         }
 
         private const val MAX_SIDE = 4096
+        private const val MAX_PARSE_FRAMES = 300
 
         private fun standalone(ihdr: ByteArray, width: Int, height: Int, shared: ByteArray, data: ByteArray): ByteArray {
             val header = ihdr.copyOf().apply { putInt(0, width); putInt(4, height) }

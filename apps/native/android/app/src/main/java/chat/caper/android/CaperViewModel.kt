@@ -281,6 +281,8 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     private var chatToken: String? = null
     private var chatAuthor: ChatAuthor? = null
     private var gateway: GatewayClient? = null
+    private var gatewayTarget: Pair<String, Boolean>? = null
+    private var gatewayPaused: Pair<String, Boolean>? = null
     private val presenceSnapshots = mutableMapOf<String, Map<String, String>>()
     private var presenceTimeout: Job? = null
     /** The account-wide profiles feed: open while signed in, home and in the foreground. */
@@ -302,7 +304,8 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     private var spaceAccessGeneration = 0L
     internal val accountEpoch: Long get() = accountGeneration
     // Saved off the main thread, in order; edits also save for the account's other devices (docs/media.md "Draft sync").
-    internal val drafts = ConversationDrafts(java.util.concurrent.Executors.newSingleThreadExecutor()).also {
+    private val draftWriter = java.util.concurrent.Executors.newSingleThreadExecutor()
+    internal val drafts = ConversationDrafts(draftWriter).also {
         it.edited = { key, now -> if (now) flushDraft(key) else scheduleDraftSave(key) }
     }
     private val draftSaveTimers = mutableMapOf<String, Job>()
@@ -414,10 +417,16 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     private var threadRequest = 0L
     /** `profile.updated` events received so far, and each person's latest with its count (see [repairProfiles]). */
     private var profileEventCount = 0L
-    private val profileEvents = mutableMapOf<String, Pair<Long, ProfilePerson>>()
+    private val profileEvents: MutableMap<String, Pair<Long, ProfilePerson>> =
+        object : LinkedHashMap<String, Pair<Long, ProfilePerson>>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, ProfilePerson>>?): Boolean = size > 512
+        }
     private val uploadRoot = File(application.cacheDir, "attachment-uploads")
     private val uploadSession = File(uploadRoot, UUID.randomUUID().toString())
-    private val threadPages = mutableMapOf<String, ThreadUi>()
+    private val threadPages: MutableMap<String, ThreadUi> =
+        object : LinkedHashMap<String, ThreadUi>(16, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ThreadUi>?): Boolean = size > 16
+        }
     /** Web/Apple: the channel last opened in each space, in memory; returning to the space reopens it. */
     private val lastChannelBySpace = mutableMapOf<String, String>()
     /** Web's membershipRevision: a background reconcile never applies a snapshot taken while a change here ran. */
@@ -2258,9 +2267,23 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         if (!active) {
             directRefresh?.cancel()
             directRefresh = null
+            presenceTimeout?.cancel()
+            presenceTimeout = null
+            gatewayStatus?.cancel()
+            gatewayStatus = null
+            if (gateway != null) {
+                gatewayPaused = gatewayTarget
+                gateway?.close()
+                gateway = null
+            }
             refreshShareShortcuts()
             drafts.dirtyKeys().forEach(::flushDraft)
             return
+        }
+        val paused = gatewayPaused
+        gatewayPaused = null
+        if (paused != null && gateway == null && mutable.value.selectedChannel?.id == paused.first) {
+            openGateway(paused.first, durableReplayCursor ?: "0", generation, paused.second)
         }
         if (accountToken != null) startDirectRefresh(immediate = false)
         refreshDirectConversations()
@@ -4308,7 +4331,13 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun openGateway(channel: String, cursor: String, request: Long, participating: Boolean = true) {
         durableReplayCursor = cursor
+        gatewayTarget = channel to participating
+        gatewayPaused = null
         markConversationRead(channel, cursor)
+        if (!foreground) {
+            gatewayPaused = channel to participating
+            return
+        }
         val presenceSpace = mutable.value.selectedSpace?.takeIf { participating && !it.space.demo }?.space?.id
         val cachedPresence = presenceSpace?.let { presenceSnapshots[it] }
         mutable.value = mutable.value.copy(presence = cachedPresence.orEmpty(), presenceLoading = presenceSpace != null && cachedPresence == null, presenceLive = false)
@@ -5686,6 +5715,8 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         cancelConversationOpening()
         ++historyAnchorRequest
         gateway?.close(); gateway = null
+        gatewayTarget = null
+        gatewayPaused = null
         uploadSend?.cancel()
         ++threadRequest
         threadPages.clear()
@@ -5769,6 +5800,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         stopIncomingRingAudio()
         gateway?.close()
         profileFeed?.close()
+        draftWriter.shutdown()
         ForegroundConversation.id = null
         super.onCleared()
     }

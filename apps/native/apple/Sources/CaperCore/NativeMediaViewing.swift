@@ -44,6 +44,7 @@ import UIKit
         self.request = request; self.close = close
         position = min(max(0, request.start), max(0, request.items.count - 1))
     }
+    isolated deinit { stop() }
     var items: [ChatAttachment] {
         guard let chat = request.chat else { return request.items }
         return MediaViewerPolicy.latest(request.items, in: chat.messages + chat.pinnedMessages)

@@ -145,7 +145,13 @@ fn document(
             },
         )?
     };
-    DOCS.with(|d| d.borrow_mut().insert(key, doc.clone()));
+    DOCS.with(|d| {
+        let mut d = d.borrow_mut();
+        if d.len() >= 256 {
+            d.clear();
+        }
+        d.insert(key, doc.clone());
+    });
     Ok(doc)
 }
 

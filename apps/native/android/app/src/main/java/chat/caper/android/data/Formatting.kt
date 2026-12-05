@@ -23,7 +23,7 @@ internal data class FormattedRun(val text: String, val style: Int) {
     val codeBlock get() = style and FormatStyle.CODE_BLOCK != 0
 }
 internal data class FormattedMessage(val runs: List<FormattedRun>, val sourceIndices: List<Int>) {
-    val text: String get() = runs.joinToString("") { it.text }
+    val text: String by lazy(LazyThreadSafetyMode.NONE) { runs.joinToString("") { it.text } }
     /**
      * Displayed ranges of neighbouring runs with style [bit]: one quote block (its inner newlines are
      * quoted, the ones at its edges plain), or one spoiler that reveals together.
@@ -38,7 +38,15 @@ internal data class FormattedMessage(val runs: List<FormattedRun>, val sourceInd
         }
         if (start >= 0) add(start until offset)
     }
-    fun displayed(offset: Int): Int = sourceIndices.count { it < offset }
+    fun displayed(offset: Int): Int {
+        var lo = 0
+        var hi = sourceIndices.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (sourceIndices[mid] < offset) lo = mid + 1 else hi = mid
+        }
+        return lo
+    }
     // At the trailing edge stay inside the closing delimiter, so typing extends the style.
     fun original(offset: Int): Int = sourceIndices.getOrNull(offset) ?: ((sourceIndices.lastOrNull() ?: -1) + 1)
 }
@@ -105,16 +113,15 @@ internal fun highlightCode(code: String, languageId: Int): List<CodeToken> {
 }
 
 /**
- * The last few results of a parse, keyed on the exact text. One composer keystroke parses the same draft
- * from its visual transformation, autocomplete, repair and toolbar state; results are read-only.
+ * Recent parse results keyed on exact text (LRU up to 64 entries) so visible
+ * chat timeline rows and composer keystrokes do not re-cross JNI on recomposition.
  */
 internal class RecentParses<T : Any>(private val parse: (String) -> T) {
-    private val entries = ArrayDeque<Pair<String, T>>()
+    private val entries = object : LinkedHashMap<String, T>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, T>?): Boolean = size > 64
+    }
     operator fun invoke(text: String): T = synchronized(this) {
-        entries.firstOrNull { it.first == text }?.second ?: parse(text).also {
-            entries.addFirst(text to it)
-            if (entries.size > 4) entries.removeLast()
-        }
+        entries[text] ?: parse(text).also { entries[text] = it }
     }
 }
 

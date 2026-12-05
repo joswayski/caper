@@ -266,26 +266,32 @@ internal class ConversationDrafts(private val writer: Executor = Executor { it.r
         cleared.entries.sortedBy { it.value.updatedAt.orEmpty() }.take(cleared.size - MAX_CLEARED).forEach { sync.remove(it.key) }
     }
 
+    private val saveGeneration = java.util.concurrent.atomic.AtomicLong(0)
+
     private fun save() {
         val target = file ?: return
-        val snapshot = buildJsonObject {
-            drafts.forEach { (key, text) -> put(key, text) }
-            if (sync.isNotEmpty()) putJsonObject(SYNC) {
-                sync.forEach { (key, state) ->
-                    putJsonObject(key) {
-                        state.channelId?.let { put("channelId", it) }
-                        state.updatedAt?.let { put("updatedAt", it) }
-                        if (state.dirty) put("dirty", true)
-                    }
-                }
-            }
-        }.toString()
-        val empty = drafts.isEmpty() && sync.isEmpty()
+        val draftsSnapshot = HashMap(drafts)
+        val syncSnapshot = HashMap(sync)
+        val empty = draftsSnapshot.isEmpty() && syncSnapshot.isEmpty()
+        val generation = saveGeneration.incrementAndGet()
         writer.execute {
+            if (saveGeneration.get() != generation) return@execute
             // Write beside it, then rename: a crash never leaves half a file. Never log the drafts or their path.
             runCatching {
                 if (empty) target.delete()
                 else {
+                    val snapshot = buildJsonObject {
+                        draftsSnapshot.forEach { (key, text) -> put(key, text) }
+                        if (syncSnapshot.isNotEmpty()) putJsonObject(SYNC) {
+                            syncSnapshot.forEach { (key, state) ->
+                                putJsonObject(key) {
+                                    state.channelId?.let { put("channelId", it) }
+                                    state.updatedAt?.let { put("updatedAt", it) }
+                                    if (state.dirty) put("dirty", true)
+                                }
+                            }
+                        }
+                    }.toString()
                     target.parentFile?.mkdirs()
                     val temporary = File(target.path + ".tmp")
                     temporary.writeText(snapshot)

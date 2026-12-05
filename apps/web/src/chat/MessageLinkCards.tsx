@@ -51,7 +51,9 @@ function cached(link: MessageLink) {
   const value = resolveMessageLink(link);
   cache.set(key, { at: Date.now(), value });
   // A failure is retried on the next refresh rather than remembered.
-  value.catch(() => cache.delete(key));
+  value.catch(() => {
+    if (cache.get(key)?.value === value) cache.delete(key);
+  });
   return value;
 }
 

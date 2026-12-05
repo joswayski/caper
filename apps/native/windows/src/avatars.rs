@@ -148,6 +148,10 @@ impl Cache {
             };
             self.decoded.remove(&oldest);
             self.used.remove(&oldest);
+            if !self.pictures.contains_key(&oldest) {
+                self.glows.remove(&oldest);
+                self.whole.remove(&oldest);
+            }
         }
     }
 
@@ -170,6 +174,7 @@ impl Cache {
             self.pictures.remove(&oldest);
             self.used.remove(&oldest);
             self.glows.remove(&oldest);
+            self.whole.remove(&oldest);
             animated -= 1;
         }
         while self.pictures.len() > MAX_PICTURES {
@@ -184,6 +189,7 @@ impl Cache {
             self.pictures.remove(&oldest);
             self.used.remove(&oldest);
             self.glows.remove(&oldest);
+            self.whole.remove(&oldest);
         }
     }
 }

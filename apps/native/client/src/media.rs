@@ -401,6 +401,7 @@ impl<T: Textures> Media<T> {
     pub fn release(&mut self, key: &str) {
         self.images.remove(key);
         self.local.remove(key);
+        self.waiting.retain(|(id, _, _)| id != key);
     }
 
     /// Called only for a visible, ready GIF tile. A local first-frame preview
@@ -639,6 +640,7 @@ impl<T: Textures> Media<T> {
                 break;
             }
             self.images.remove(&id);
+            self.local.remove(&id);
             bytes -= size;
         }
         let ready = self
@@ -658,7 +660,35 @@ impl<T: Textures> Media<T> {
             used.sort();
             for (_, id) in used.into_iter().take(ready - MAX_TEXTURES) {
                 self.images.remove(&id);
+                self.local.remove(&id);
             }
+        }
+        // Cap failed/refresh/retried metadata so long sessions don't leak unboundedly.
+        const MAX_FAILED: usize = 512;
+        let failed = self
+            .images
+            .values()
+            .filter(|entry| matches!(entry, Entry::Failed { .. }))
+            .count();
+        if failed > MAX_FAILED {
+            let excess = failed - MAX_FAILED;
+            let drop_ids: Vec<String> = self
+                .images
+                .iter()
+                .filter_map(|(id, entry)| matches!(entry, Entry::Failed { .. }).then(|| id.clone()))
+                .take(excess)
+                .collect();
+            for id in drop_ids {
+                self.images.remove(&id);
+            }
+        }
+        const MAX_FRESH: usize = 512;
+        while self.fresh.len() > MAX_FRESH {
+            self.fresh.pop_first();
+        }
+        const MAX_RETRIED: usize = 512;
+        while self.retried.len() > MAX_RETRIED {
+            self.retried.pop_first();
         }
     }
 }

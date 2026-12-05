@@ -87,7 +87,10 @@ pub struct DpdfnetStream {
     ola: [f32; N],
     time: Vec<f64>,
     spectrum: Vec<f64>,
+    spec_in: Vec<f32>,
+    spec_out: Vec<f32>,
     state: Vec<f32>,
+    next_state: Vec<f32>,
     primed: bool,
 }
 
@@ -100,6 +103,7 @@ impl DpdfnetStream {
                     .powi(2))
             .sin()
         });
+        let state_len = initial_state.len();
         Self {
             forward: Plan::new(N, false),
             inverse: Plan::new(N, true),
@@ -108,17 +112,21 @@ impl DpdfnetStream {
             ola: [0.0; N],
             time: vec![0.0; N * 2],
             spectrum: vec![0.0; N * 2],
+            spec_in: vec![0.0; BINS * 2],
+            spec_out: vec![0.0; BINS * 2],
             state: initial_state,
+            next_state: vec![0.0; state_len],
             primed: false,
         }
     }
 
-    /// `run` performs one inference and returns the enhanced complex spectrum
-    /// and next recurrent state. Invalid output fails closed, never bypasses.
-    pub fn process(
+    /// `run` performs one inference, writing the enhanced complex spectrum into
+    /// `spec_out` and next recurrent state into `state_out` with zero per-hop
+    /// heap allocations. Invalid output fails closed, never bypasses.
+    pub fn process_into(
         &mut self,
         hop: &[f32; HOP],
-        run: impl FnOnce(&[f32], &[f32]) -> Result<(Vec<f32>, Vec<f32>), String>,
+        run: impl FnOnce(&[f32], &[f32], &mut [f32], &mut [f32]) -> Result<(), String>,
     ) -> Result<[f32; HOP], String> {
         self.analysis.copy_within(HOP.., 0);
         self.analysis[HOP..].copy_from_slice(hop);
@@ -127,25 +135,35 @@ impl DpdfnetStream {
             self.time[i * 2] = f64::from(self.analysis[i] * self.window[i]);
         }
         self.forward.execute(&self.time, 0, 1);
-        let spec: Vec<f32> = self.forward.output[..BINS * 2]
+        for (dst, src) in self
+            .spec_in
+            .iter_mut()
+            .zip(&self.forward.output[..BINS * 2])
+        {
+            *dst = *src as f32;
+        }
+        run(
+            &self.spec_in,
+            &self.state,
+            &mut self.spec_out,
+            &mut self.next_state,
+        )?;
+        if !self
+            .spec_out
             .iter()
-            .map(|value| *value as f32)
-            .collect();
-        let (enhanced, state) = run(&spec, &self.state)?;
-        if enhanced.len() != BINS * 2
-            || state.len() != self.state.len()
-            || !enhanced.iter().chain(&state).all(|value| value.is_finite())
+            .chain(&self.next_state)
+            .all(|value| value.is_finite())
         {
             return Err("invalid denoiser output".into());
         }
-        self.state = state;
+        std::mem::swap(&mut self.state, &mut self.next_state);
         self.spectrum.fill(0.0);
-        for (target, value) in self.spectrum.iter_mut().zip(&enhanced) {
+        for (target, value) in self.spectrum.iter_mut().zip(&self.spec_out) {
             *target = f64::from(*value);
         }
         for i in 1..BINS - 1 {
-            self.spectrum[(N - i) * 2] = f64::from(enhanced[i * 2]);
-            self.spectrum[(N - i) * 2 + 1] = -f64::from(enhanced[i * 2 + 1]);
+            self.spectrum[(N - i) * 2] = f64::from(self.spec_out[i * 2]);
+            self.spectrum[(N - i) * 2 + 1] = -f64::from(self.spec_out[i * 2 + 1]);
         }
         self.inverse.execute(&self.spectrum, 0, 1);
         let mut output = [0.0; HOP];
@@ -195,7 +213,11 @@ mod tests {
                     + 0.03 * (std::f64::consts::TAU * 911.0 * time).cos()) as f32
             });
             let out = stream
-                .process(&input, |spec, state| Ok((spec.to_vec(), state.to_vec())))
+                .process_into(&input, |spec, state, spec_out, state_out| {
+                    spec_out.copy_from_slice(spec);
+                    state_out.copy_from_slice(state);
+                    Ok(())
+                })
                 .unwrap();
             for (actual, expected) in out[..12].iter().zip(expected) {
                 assert!(
@@ -211,10 +233,11 @@ mod tests {
         let mut stream = DpdfnetStream::new(vec![0.0; 90228]);
         assert!(
             stream
-                .process(&[0.0; HOP], |_, state| Ok((
-                    vec![f32::NAN; BINS * 2],
-                    state.to_vec()
-                )))
+                .process_into(&[0.0; HOP], |_, state, spec_out, state_out| {
+                    spec_out.fill(f32::NAN);
+                    state_out.copy_from_slice(state);
+                    Ok(())
+                })
                 .is_err()
         );
     }

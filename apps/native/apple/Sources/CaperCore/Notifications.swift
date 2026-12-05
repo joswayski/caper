@@ -63,10 +63,7 @@ public enum MuteUntil: Hashable, Sendable {
     /// `"forever"` or an RFC 3339 timestamp, with or without fractional seconds.
     public init?(serverValue: String) {
         if serverValue == "forever" { self = .forever; return }
-        let formatter = ISO8601DateFormatter()
-        if let date = formatter.date(from: serverValue) { self = .date(date); return }
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        guard let date = formatter.date(from: serverValue) else { return nil }
+        guard let date = CaperDates.parseISO8601(serverValue) else { return nil }
         self = .date(date)
     }
 
@@ -74,7 +71,7 @@ public enum MuteUntil: Hashable, Sendable {
     public var serverValue: String {
         switch self {
         case .forever: return "forever"
-        case let .date(date): return ISO8601DateFormatter().string(from: date)
+        case let .date(date): return CaperDates.formatISO8601(date)
         }
     }
 

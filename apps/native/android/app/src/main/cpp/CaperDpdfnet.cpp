@@ -52,10 +52,13 @@ std::vector<float> parseState(const std::string &csv) {
     while (std::getline(input, token, ',')) values.push_back(std::stof(token));
     return values;
 }
+Ort::Env &sharedEnv() {
+    static Ort::Env *env = new Ort::Env(ORT_LOGGING_LEVEL_WARNING, "Caper microphone");
+    return *env;
+}
 }
 
 struct CaperDpdfnet {
-    Ort::Env env{ORT_LOGGING_LEVEL_WARNING, "Caper microphone"};
     Ort::SessionOptions options;
     Ort::Session session{nullptr};
     Ort::MemoryInfo memory{Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault)};
@@ -70,7 +73,7 @@ struct CaperDpdfnet {
     explicit CaperDpdfnet(const char *modelPath) {
         options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
         options.SetIntraOpNumThreads(1);
-        session = Ort::Session(env, modelPath, options);
+        session = Ort::Session(sharedEnv(), modelPath, options);
         auto metadata = session.GetModelMetadata();
         auto allocator = Ort::AllocatorWithDefaultOptions();
         auto erb = metadata.LookupCustomMetadataMapAllocated("erb_norm_init", allocator);

@@ -74,14 +74,13 @@ pub(super) async fn listed(
     sqlx::query_scalar(
         "SELECT conversation FROM (
          SELECT jsonb_build_object('id',c.external_id,'peer',jsonb_build_object('id',u.external_id,'username',u.username,'displayName',u.display_name,'avatarId',u.avatar_id,'avatarAsset',u.avatar_asset,'team',u.team_account,'admin',EXISTS(SELECT 1 FROM public.feedback_team f WHERE f.user_id=u.id AND f.deleted_at IS NULL)),'lastSeq',c.last_seq::text,'readSeq',COALESCE(r.seq,0)::text,
-                'unreadCount',(SELECT count(*) FROM public.messages m
+                'unreadCount',CASE WHEN d.accepted_at IS NOT NULL AND c.last_seq>COALESCE(r.seq,0) THEN (SELECT count(*) FROM public.messages m
                   JOIN public.chat_sessions author ON author.id=m.session_id
                   WHERE m.channel_id=c.id AND m.channel_seq>COALESCE(r.seq,0)
                     AND m.deleted_at IS NULL AND author.user_id<>$1
                     AND (m.thread_root_id IS NULL OR m.broadcast)
-                    AND d.accepted_at IS NOT NULL
                     AND NOT EXISTS(SELECT 1 FROM public.notification_inbox_reads ir WHERE ir.user_id=$1 AND ir.item_id='m:' || m.id AND ir.revoked_at IS NULL)
-                    AND NOT EXISTS(SELECT 1 FROM public.user_blocks b WHERE b.blocker_id=$1 AND b.blocked_id=u.id AND b.deleted_at IS NULL)),
+                    AND NOT EXISTS(SELECT 1 FROM public.user_blocks b WHERE b.blocker_id=$1 AND b.blocked_id=u.id AND b.deleted_at IS NULL)) ELSE 0 END,
                 'status',CASE WHEN d.accepted_at IS NOT NULL THEN 'accepted' WHEN d.requested_by=$1 THEN 'outgoing' ELSE 'incoming' END,
                 'blocked',EXISTS(SELECT 1 FROM public.user_blocks b WHERE b.blocker_id=$1 AND b.blocked_id=u.id AND b.deleted_at IS NULL)) AS conversation,
            COALESCE((SELECT max(m.created_at) FROM public.messages m WHERE m.channel_id=c.id),d.created_at) AS active, c.id
@@ -99,13 +98,13 @@ pub(super) async fn listed(
                     FROM public.direct_group_members gm JOIN public.users u ON u.id=gm.user_id AND u.deleted_at IS NULL
                     WHERE gm.channel_id=c.id AND gm.deleted_at IS NULL)),
                 'lastSeq',c.last_seq::text,'readSeq',COALESCE(r.seq,0)::text,
-                'unreadCount',(SELECT count(*) FROM public.messages m
+                'unreadCount',CASE WHEN c.last_seq>COALESCE(r.seq,0) THEN (SELECT count(*) FROM public.messages m
                   JOIN public.chat_sessions author ON author.id=m.session_id
                   WHERE m.channel_id=c.id AND m.channel_seq>COALESCE(r.seq,0)
                     AND m.deleted_at IS NULL AND author.user_id<>$1
                     AND (m.thread_root_id IS NULL OR m.broadcast)
                     AND NOT EXISTS(SELECT 1 FROM public.notification_inbox_reads ir WHERE ir.user_id=$1 AND ir.item_id='m:' || m.id AND ir.revoked_at IS NULL)
-                    AND NOT EXISTS(SELECT 1 FROM public.user_blocks b WHERE b.blocker_id=$1 AND b.blocked_id=author.user_id AND b.deleted_at IS NULL)),
+                    AND NOT EXISTS(SELECT 1 FROM public.user_blocks b WHERE b.blocker_id=$1 AND b.blocked_id=author.user_id AND b.deleted_at IS NULL)) ELSE 0 END,
                 'status','accepted','blocked',false),
            COALESCE((SELECT max(m.created_at) FROM public.messages m WHERE m.channel_id=c.id),g.created_at), c.id
          FROM public.direct_groups g JOIN public.channels c ON c.id=g.channel_id

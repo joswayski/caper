@@ -10,9 +10,14 @@ class Pcm16k extends AudioWorkletProcessor {
     this.phase = 0;
     this.out = new Int16Array(1600);
     this.length = 0;
+    this.stopped = false;
+    this.port.onmessage = ({ data }) => {
+      if (data === "stop") this.stopped = true;
+    };
   }
 
   process(inputs) {
+    if (this.stopped) return false;
     const channel = inputs[0]?.[0];
     if (!channel) return true;
     for (let i = 0; i < channel.length; i++) {

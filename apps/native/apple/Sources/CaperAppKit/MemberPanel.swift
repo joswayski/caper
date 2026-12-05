@@ -72,9 +72,11 @@ import CaperCore
         layer?.removeAnimation(forKey: "entrance")
         isHidden = !visible
         if !visible {
+            observation.stop()
             setSearching(false)
             discardRows()
         } else {
+            observation.start { [weak self] in self?.updateMembers() }
             needsLayout = true
             if !CaperAccessibility.reduceMotion {
                 let opacity = CABasicAnimation(keyPath: "opacity")

@@ -44,10 +44,11 @@ export function fetchableUrl(value, base) {
 
 // fetch() that follows at most MAX_REDIRECTS, checking every hop. Returns the
 // final response and the URL it came from.
-export async function safeFetch(value, { headers = {}, timeout = TIMEOUT_MS } = {}) {
+export async function safeFetch(value, { headers = {}, timeout = TIMEOUT_MS, signal: callerSignal } = {}) {
   let url = fetchableUrl(value);
   if (!url) throw new FetchRefused("url not allowed");
-  const signal = AbortSignal.timeout(timeout);
+  const timeoutSignal = AbortSignal.timeout(timeout);
+  const signal = callerSignal ? AbortSignal.any([callerSignal, timeoutSignal]) : timeoutSignal;
   for (let hop = 0; ; hop++) {
     const response = await fetch(url, {
       headers: { "user-agent": USER_AGENT, ...headers },
