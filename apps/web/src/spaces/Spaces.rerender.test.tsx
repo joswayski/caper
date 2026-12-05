@@ -378,7 +378,10 @@ test("uncached space switch avoids aria-busy flash on fast loads and shows busy 
     railButton("Beta").click();
   });
 
-  // Immediately after click (before 150ms): no busy dim flash yet.
+  // Immediately after click (before 150ms and while space detail is still held):
+  // rail selection & SpaceGlow move to Beta at once without a busy dim flash.
+  expect(railButton("Beta").closest(".space-rail-item")?.getAttribute("data-active")).toBe("true");
+  expect(railButton("Alpha").closest(".space-rail-item")?.getAttribute("data-active")).toBe("false");
   expect(railButton("Beta").getAttribute("aria-busy")).toBe("false");
   expect(heldSpaces).toHaveLength(1);
 

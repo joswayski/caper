@@ -1643,6 +1643,7 @@ impl App {
                     }
                     self.status = Some((e, true));
                     self.dirty.header = true;
+                    self.dirty.rail = true;
                     self.need = true;
                 }
             }
@@ -1816,6 +1817,17 @@ impl App {
     /// The space whose tile the glow marks: the open one, none in a DM or
     /// before a space has loaded.
     fn glow_space(&self) -> Option<usize> {
+        if let Some(live) = &self.live
+            && self.c.is_live()
+            && let Some(pending) = live.pending_space()
+        {
+            return self
+                .ids
+                .spaces
+                .iter()
+                .position(|id| id == pending)
+                .filter(|&i| i < self.c.spaces.len());
+        }
         let i = self.c.space;
         if self.c.direct.is_some() || i >= self.c.spaces.len() {
             return None;
@@ -2669,10 +2681,17 @@ impl App {
     pub fn select_space(&mut self, i: usize) {
         if let Some(live) = &mut self.live {
             // Its first joined channel opens once the worker has read it.
-            if i != self.c.space
-                && let Some(id) = self.ids.spaces.get(i)
-            {
-                live.navigate(Some(id.clone()), None);
+            if let Some(id) = self.ids.spaces.get(i).cloned() {
+                if i == self.c.space && self.c.direct.is_none() {
+                    if live.cancel_pending_space() {
+                        self.dirty.rail = true;
+                        self.need = true;
+                    }
+                } else if live.pending_space() != Some(id.as_str()) {
+                    live.navigate(Some(id), None);
+                    self.dirty.rail = true;
+                    self.need = true;
+                }
             }
             return;
         }

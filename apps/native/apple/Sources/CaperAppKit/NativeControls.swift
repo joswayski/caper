@@ -514,10 +514,18 @@ final class NativeButton: NSButton, HoverSyncing {
     /// Lit while dragging or keyboard-focused; a click's focus alone stays unlit, so releasing clears it.
     private var dragging = false { didSet { needsDisplay = true } }
     private var keyboardFocus = false { didSet { needsDisplay = true } }
+    private var cursorArea: NSTrackingArea?
     override var acceptsFirstResponder: Bool { true }
     override func becomeFirstResponder() -> Bool { keyboardFocus = NSApp.currentEvent?.type != .leftMouseDown; return true }
     override func resignFirstResponder() -> Bool { keyboardFocus = false; return true }
     override func resetCursorRects() { addCursorRect(bounds, cursor: .resizeLeftRight) }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let cursorArea { removeTrackingArea(cursorArea) }
+        let area = NSTrackingArea(rect: .zero, options: [.inVisibleRect, .cursorUpdate, .activeInKeyWindow], owner: self, userInfo: nil)
+        addTrackingArea(area); cursorArea = area
+    }
+    override func cursorUpdate(with event: NSEvent) { NSCursor.resizeLeftRight.set() }
     override func draw(_ dirtyRect: NSRect) {
         guard dragging || keyboardFocus else { return }
         // Over the panel's 1-point divider: the left edge of a panel that widens
@@ -593,10 +601,18 @@ final class NativeButton: NSButton, HoverSyncing {
     /// Lit while dragging or keyboard-focused, like NativePanelResizeHandle.
     private var dragging = false { didSet { needsDisplay = true } }
     private var keyboardFocus = false { didSet { needsDisplay = true } }
+    private var cursorArea: NSTrackingArea?
     override var acceptsFirstResponder: Bool { true }
     override func becomeFirstResponder() -> Bool { keyboardFocus = NSApp.currentEvent?.type != .leftMouseDown; return true }
     override func resignFirstResponder() -> Bool { keyboardFocus = false; return true }
     override func resetCursorRects() { addCursorRect(bounds, cursor: .resizeUpDown) }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let cursorArea { removeTrackingArea(cursorArea) }
+        let area = NSTrackingArea(rect: .zero, options: [.inVisibleRect, .cursorUpdate, .activeInKeyWindow], owner: self, userInfo: nil)
+        addTrackingArea(area); cursorArea = area
+    }
+    override func cursorUpdate(with event: NSEvent) { NSCursor.resizeUpDown.set() }
     override func draw(_ dirtyRect: NSRect) {
         (dragging || keyboardFocus ? NativeStyle.resizeHighlight : NativeStyle.border).setFill()
         NSRect(x: 0, y: floor(bounds.midY), width: bounds.width, height: 1).fill()

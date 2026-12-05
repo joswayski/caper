@@ -11,32 +11,38 @@ export const sidebarWidthScript = `try{const w=Number(localStorage.getItem('${ST
 
 export default function ChannelSidebar({ children }: { children: ReactNode }) {
   const panel = useRef<HTMLElement>(null);
-  const drag = useRef<{ x: number; width: number; last?: number } | undefined>(undefined);
-  const [width, setWidth] = useState<number>();
+  const drag = useRef<{ x: number; width: number; last?: number; cursor: string; userSelect: string } | undefined>(
+    undefined,
+  );
+  const [preference, setPreference] = useState<number>();
   const [maximum, setMaximum] = useState(MAX_WIDTH);
+  const width = preference === undefined ? undefined : Math.min(preference, maximum);
 
   useLayoutEffect(() => {
     try {
       const saved = Number(localStorage.getItem(STORAGE_KEY));
-      if (saved >= MIN_WIDTH && saved <= MAX_WIDTH) setWidth(saved);
+      if (saved >= MIN_WIDTH && saved <= MAX_WIDTH) setPreference(saved);
     } catch {
       /* Storage may be unavailable in private browsing. */
     }
     const room = panel.current!.parentElement!;
     const measure = () => {
-      if (window.innerWidth <= 760) return;
+      if (window.innerWidth <= 760 || !room.clientWidth) return;
       const rail = room.querySelector(".space-rail")?.getBoundingClientRect().width ?? 0;
-      const max = Math.max(
-        MIN_WIDTH,
-        Math.min(room.closest(".live-app") ? DEFAULT_WIDTH : MAX_WIDTH, room.clientWidth - rail - 320),
-      );
+      const max = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, room.clientWidth - rail - 320));
       setMaximum(max);
-      setWidth((current) => Math.min(current ?? DEFAULT_WIDTH, max));
     };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(room);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      if (drag.current) {
+        document.documentElement.style.cursor = drag.current.cursor;
+        document.documentElement.style.userSelect = drag.current.userSelect;
+        drag.current = undefined;
+      }
+    };
   }, []);
 
   const save = (value: number) => {
@@ -56,12 +62,15 @@ export default function ChannelSidebar({ children }: { children: ReactNode }) {
   };
   const resize = (value: number, persist = true) => {
     const next = Math.round(Math.max(MIN_WIDTH, Math.min(maximum, value)));
-    setWidth(next);
+    setPreference(next);
     if (persist) publish(next);
     return next;
   };
   const endDrag = () => {
-    if (drag.current?.last !== undefined) publish(drag.current.last);
+    if (!drag.current) return;
+    if (drag.current.last !== undefined) publish(drag.current.last);
+    document.documentElement.style.cursor = drag.current.cursor;
+    document.documentElement.style.userSelect = drag.current.userSelect;
     drag.current = undefined;
   };
 
@@ -84,12 +93,16 @@ export default function ChannelSidebar({ children }: { children: ReactNode }) {
         tabIndex={0}
         title="Drag to resize. Arrow keys to adjust. Double-click to reset."
         onPointerDown={(event) => {
-          if (event.button !== 0) return;
+          if (event.button !== 0 || !event.isPrimary) return;
           event.preventDefault();
           drag.current = {
             x: event.clientX,
             width: panel.current!.getBoundingClientRect().width,
+            cursor: document.documentElement.style.cursor,
+            userSelect: document.documentElement.style.userSelect,
           };
+          document.documentElement.style.cursor = "col-resize";
+          document.documentElement.style.userSelect = "none";
           event.currentTarget.setPointerCapture(event.pointerId);
         }}
         onPointerMove={(event) => {
@@ -100,6 +113,7 @@ export default function ChannelSidebar({ children }: { children: ReactNode }) {
           if (event.currentTarget.hasPointerCapture(event.pointerId))
             event.currentTarget.releasePointerCapture(event.pointerId);
         }}
+        onPointerCancel={endDrag}
         onLostPointerCapture={endDrag}
         onDoubleClick={() => resize(DEFAULT_WIDTH)}
         onKeyDown={(event) => {

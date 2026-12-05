@@ -984,6 +984,7 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
     var afterOpen by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
     val browse by rememberUpdatedState(browseChannels)
     val currentSpaceId = state.selectedSpace?.space?.id
+    val railSpaceId = state.openingSpaceId ?: currentSpaceId
     LaunchedEffect(currentSpaceId, afterOpen) {
         val (id, action) = afterOpen ?: return@LaunchedEffect
         if (id == currentSpaceId) { afterOpen = null; action() }
@@ -1021,7 +1022,7 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
     Column(modifier.zIndex(1f).fillMaxHeight().background(Blackout), horizontalAlignment = Alignment.CenterHorizontally) {
       Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(vertical = 14.dp)
         // Tiles are 48dp avatar squircles ([PictureShape]: 30% corners, 14.4dp).
-        .spaceGlow(spaces, currentSpaceId, tileCentres, tileHalf = 24f, tileRadius = 14.4f)
+        .spaceGlow(spaces, railSpaceId, tileCentres, tileHalf = 24f, tileRadius = 14.4f)
         .pointerInput(reorderable, still) {
             if (!reorderable) return@pointerInput
             val half = 24.dp.toPx()
@@ -1084,7 +1085,7 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
         },
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         spaces.forEachIndexed { index, space -> key(space.id) {
-            val selected = state.selectedSpace?.space?.id == space.id
+            val selected = railSpaceId == space.id
             val dragged = drag?.id == space.id
             // While another tile is dragged: how far this one steps aside, into the dragged tile's old place.
             val stepAside = drag?.let { current ->

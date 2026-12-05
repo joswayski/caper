@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Search, X } from "lucide-react";
 import PresenceDot from "../components/PresenceDot";
 import Avatar from "../components/Avatar";
@@ -11,6 +11,15 @@ import MentionCard, { type MentionCardTarget } from "../chat/MentionCard";
 import { mentionCardPerson } from "../chat/mentions";
 
 type Status = "online" | "idle" | "offline";
+
+const MEMBERS_DEFAULT_WIDTH = 220;
+const MEMBERS_MIN_WIDTH = 220;
+const MEMBERS_MAX_WIDTH = 440;
+const MEMBERS_STORAGE_KEY = "caper:members-width";
+
+// Runs in the document head so server-rendered loading and hydrated content
+// use the same saved width, without waiting for React to mount.
+export const membersWidthScript = `try{const w=Number(localStorage.getItem('${MEMBERS_STORAGE_KEY}'));if(w>=${MEMBERS_MIN_WIDTH}&&w<=${MEMBERS_MAX_WIDTH})document.documentElement.style.setProperty('--members-panel-width',w+'px')}catch{}`;
 
 /**
  * Live presence beyond the first page, in subscriptions of 100: a gateway
@@ -65,6 +74,71 @@ const MemberPresence = memo(function MemberPresence({
   profileSpaces: (personId: string) => Space[];
   onClose: () => void;
 }) {
+  const panel = useRef<HTMLElement>(null);
+  const drag = useRef<{ x: number; width: number; last?: number; cursor: string; userSelect: string } | undefined>(
+    undefined,
+  );
+  const [preference, setPreference] = useState<number>();
+  const [maximum, setMaximum] = useState(MEMBERS_MAX_WIDTH);
+  const width = preference === undefined ? undefined : Math.min(preference, maximum);
+
+  useLayoutEffect(() => {
+    try {
+      const saved = Number(localStorage.getItem(MEMBERS_STORAGE_KEY));
+      if (saved >= MEMBERS_MIN_WIDTH && saved <= MEMBERS_MAX_WIDTH) setPreference(saved);
+    } catch {
+      /* Storage may be unavailable in private browsing. */
+    }
+    const room = panel.current?.parentElement;
+    if (!room) return;
+    const measure = () => {
+      if (window.innerWidth <= 760 || !room.clientWidth) return;
+      const rail = room.querySelector(".space-rail")?.getBoundingClientRect().width ?? 0;
+      const sidebar = room.querySelector(":scope > .people-panel")?.getBoundingClientRect().width ?? 0;
+      const floating = room.classList.contains("members-float");
+      const max = Math.max(
+        MEMBERS_MIN_WIDTH,
+        Math.min(MEMBERS_MAX_WIDTH, room.clientWidth - rail - sidebar - (floating ? 64 : 320)),
+      );
+      setMaximum(max);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(room);
+    const sidebar = room.querySelector(":scope > .people-panel");
+    if (sidebar) observer.observe(sidebar);
+    return () => {
+      observer.disconnect();
+      if (drag.current) {
+        document.documentElement.style.cursor = drag.current.cursor;
+        document.documentElement.style.userSelect = drag.current.userSelect;
+        drag.current = undefined;
+      }
+    };
+  }, []);
+
+  const publishWidth = (value: number) => {
+    document.documentElement.style.setProperty("--members-panel-width", `${value}px`);
+    try {
+      localStorage.setItem(MEMBERS_STORAGE_KEY, String(value));
+    } catch {
+      /* Optional preference. */
+    }
+  };
+  const resize = (value: number, persist = true) => {
+    const next = Math.round(Math.max(MEMBERS_MIN_WIDTH, Math.min(maximum, value)));
+    setPreference(next);
+    if (persist) publishWidth(next);
+    return next;
+  };
+  const endDrag = () => {
+    if (!drag.current) return;
+    if (drag.current.last !== undefined) publishWidth(drag.current.last);
+    document.documentElement.style.cursor = drag.current.cursor;
+    document.documentElement.style.userSelect = drag.current.userSelect;
+    drag.current = undefined;
+  };
+
   const [searching, setSearching] = useState(false);
   const [query, setQuery] = useState("");
   const searchButton = useRef<HTMLButtonElement>(null);
@@ -326,7 +400,62 @@ const MemberPresence = memo(function MemberPresence({
     });
 
   return (
-    <aside id="space-member-list" className="space-member-presence" aria-label="Space members">
+    <aside
+      ref={panel}
+      id="space-member-list"
+      className="space-member-presence"
+      aria-label="Space members"
+      style={{ width: width ?? `var(--members-panel-width, ${MEMBERS_DEFAULT_WIDTH}px)` }}
+    >
+      <div
+        className="members-panel-resize"
+        role="separator"
+        aria-label="Member list width"
+        aria-controls="space-member-list"
+        aria-orientation="vertical"
+        aria-valuemin={MEMBERS_MIN_WIDTH}
+        aria-valuemax={maximum}
+        aria-valuenow={width ?? MEMBERS_DEFAULT_WIDTH}
+        aria-valuetext={`${width ?? MEMBERS_DEFAULT_WIDTH} pixels`}
+        tabIndex={0}
+        title="Drag to resize. Arrow keys to adjust. Double-click to reset."
+        onPointerDown={(event) => {
+          if (event.button !== 0 || !event.isPrimary) return;
+          event.preventDefault();
+          drag.current = {
+            x: event.clientX,
+            width: panel.current!.getBoundingClientRect().width,
+            cursor: document.documentElement.style.cursor,
+            userSelect: document.documentElement.style.userSelect,
+          };
+          document.documentElement.style.cursor = "col-resize";
+          document.documentElement.style.userSelect = "none";
+          event.currentTarget.setPointerCapture(event.pointerId);
+        }}
+        onPointerMove={(event) => {
+          if (drag.current) drag.current.last = resize(drag.current.width + drag.current.x - event.clientX, false);
+        }}
+        onPointerUp={(event) => {
+          endDrag();
+          if (event.currentTarget.hasPointerCapture(event.pointerId))
+            event.currentTarget.releasePointerCapture(event.pointerId);
+        }}
+        onPointerCancel={endDrag}
+        onLostPointerCapture={endDrag}
+        onDoubleClick={() => resize(MEMBERS_DEFAULT_WIDTH)}
+        onKeyDown={(event) => {
+          const sizes: Record<string, number> = {
+            ArrowLeft: (width ?? MEMBERS_DEFAULT_WIDTH) + 10,
+            ArrowRight: (width ?? MEMBERS_DEFAULT_WIDTH) - 10,
+            Home: MEMBERS_MIN_WIDTH,
+            End: maximum,
+          };
+          const next = sizes[event.key];
+          if (next === undefined) return;
+          event.preventDefault();
+          resize(next);
+        }}
+      />
       <h2 className="member-presence-heading">
         <span>Members</span>
         {!demo && <span className="section-count">{memberCount ?? members.length}</span>}
@@ -340,100 +469,102 @@ const MemberPresence = memo(function MemberPresence({
           <X aria-hidden="true" />
         </button>
       </h2>
-      <div className={`member-roster${searching ? " member-roster-searching" : ""}`}>
-        {!demo &&
-          (searching ? (
-            <div
-              className="member-search"
-              onKeyDown={(event) => {
-                if (event.key === "Escape" && !event.nativeEvent.isComposing) {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  closeSearch();
-                }
-              }}
-            >
-              <Search aria-hidden="true" />
-              <input
-                ref={searchInput}
-                type="text"
-                aria-label="Filter members"
-                placeholder="Find a member…"
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-              />
-              <button
-                type="button"
-                className="member-search-button"
-                aria-label="Clear and close member search"
-                title="Close search"
-                onClick={closeSearch}
+      <div className="member-presence-scroll">
+        <div className={`member-roster${searching ? " member-roster-searching" : ""}`}>
+          {!demo &&
+            (searching ? (
+              <div
+                className="member-search"
+                onKeyDown={(event) => {
+                  if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    closeSearch();
+                  }
+                }}
               >
-                <X aria-hidden="true" />
+                <Search aria-hidden="true" />
+                <input
+                  ref={searchInput}
+                  type="text"
+                  aria-label="Filter members"
+                  placeholder="Find a member…"
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                />
+                <button
+                  type="button"
+                  className="member-search-button"
+                  aria-label="Clear and close member search"
+                  title="Close search"
+                  onClick={closeSearch}
+                >
+                  <X aria-hidden="true" />
+                </button>
+              </div>
+            ) : (
+              <button
+                ref={searchButton}
+                type="button"
+                className="member-search-button member-search-open"
+                aria-label="Search members"
+                title="Search members"
+                onClick={() => setSearching(true)}
+              >
+                <Search aria-hidden="true" />
+              </button>
+            ))}
+          {demo ? (
+            <p className="member-presence-connecting">
+              General is open to everyone. People in voice appear in the channel sidebar.
+            </p>
+          ) : (
+            !visible.length && (
+              <p className="member-presence-connecting" role="status">
+                {searched === undefined && paged && filter
+                  ? "Searching…"
+                  : filter
+                    ? "No members found."
+                    : "No members to show."}
+              </p>
+            )
+          )}
+          {!demo && statuses === undefined && visible.length > 0 ? (
+            <p className="member-presence-connecting" role="status">
+              Loading members…
+            </p>
+          ) : inChannel ? (
+            <>
+              {inChannel.length > 0 && (
+                <section className="member-group member-group-channel" aria-label={`In #${channel!.name}`}>
+                  <h3 className="member-group-label">
+                    <span>In #{channel!.name}</span>
+                    <span className="section-count">{inChannel.length}</span>
+                  </h3>
+                  {presenceGroups(inChannel)}
+                </section>
+              )}
+              {others.length > 0 && (
+                <section className="member-group member-group-others" aria-label="Others in this space">
+                  <h3 className="member-group-label">
+                    <span>Others in this space</span>
+                    <span className="section-count">{others.length}</span>
+                  </h3>
+                  {presenceGroups(others)}
+                </section>
+              )}
+            </>
+          ) : (
+            presenceGroups(visible)
+          )}
+          {next && !filter && statuses !== undefined && (
+            <div ref={sentinel} key={next} className="member-load-more">
+              <button type="button" disabled={extra?.loading} onClick={loadMore}>
+                {extra?.loading ? "Loading members…" : "Show more members"}
               </button>
             </div>
-          ) : (
-            <button
-              ref={searchButton}
-              type="button"
-              className="member-search-button member-search-open"
-              aria-label="Search members"
-              title="Search members"
-              onClick={() => setSearching(true)}
-            >
-              <Search aria-hidden="true" />
-            </button>
-          ))}
-        {demo ? (
-          <p className="member-presence-connecting">
-            General is open to everyone. People in voice appear in the channel sidebar.
-          </p>
-        ) : (
-          !visible.length && (
-            <p className="member-presence-connecting" role="status">
-              {searched === undefined && paged && filter
-                ? "Searching…"
-                : filter
-                  ? "No members found."
-                  : "No members to show."}
-            </p>
-          )
-        )}
-        {!demo && statuses === undefined && visible.length > 0 ? (
-          <p className="member-presence-connecting" role="status">
-            Loading members…
-          </p>
-        ) : inChannel ? (
-          <>
-            {inChannel.length > 0 && (
-              <section className="member-group member-group-channel" aria-label={`In #${channel!.name}`}>
-                <h3 className="member-group-label">
-                  <span>In #{channel!.name}</span>
-                  <span className="section-count">{inChannel.length}</span>
-                </h3>
-                {presenceGroups(inChannel)}
-              </section>
-            )}
-            {others.length > 0 && (
-              <section className="member-group member-group-others" aria-label="Others in this space">
-                <h3 className="member-group-label">
-                  <span>Others in this space</span>
-                  <span className="section-count">{others.length}</span>
-                </h3>
-                {presenceGroups(others)}
-              </section>
-            )}
-          </>
-        ) : (
-          presenceGroups(visible)
-        )}
-        {next && !filter && statuses !== undefined && (
-          <div ref={sentinel} key={next} className="member-load-more">
-            <button type="button" disabled={extra?.loading} onClick={loadMore}>
-              {extra?.loading ? "Loading members…" : "Show more members"}
-            </button>
-          </div>
-        )}
+          )}
+        </div>
       </div>
       {profile && (
         <MentionCard

@@ -91,9 +91,9 @@ impl Motion {
             self.last = None;
             return changed;
         }
-        let dt = self
-            .last
-            .map_or(0.0, |last| (now - last).max(0) as f32 / 1e6);
+        let dt = self.last.map_or(1.0 / 120.0, |last| {
+            ((now - last).max(0) as f32 / 1e6).max(if changed { 1.0 / 120.0 } else { 0.0 })
+        });
         self.last = Some(now);
         if !spring.step(y, dt) {
             self.last = None;

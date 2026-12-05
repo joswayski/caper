@@ -453,10 +453,17 @@ html[data-resizing-sections] * {
 }
 /* Keep navigation and rosters scrollable without platform scrollbar chrome,
    matching the conversation timeline. This also covers the homepage demo. */
-.spaces-room :is(.space-rail, .channel-navigation, .people-panel ul, .space-member-presence) {
+.spaces-room :is(.space-rail, .channel-navigation, .people-panel ul, .space-member-presence, .member-presence-scroll) {
   scrollbar-width: none;
 }
-.spaces-room :is(.space-rail, .channel-navigation, .people-panel ul, .space-member-presence)::-webkit-scrollbar {
+.spaces-room
+  :is(
+    .space-rail,
+    .channel-navigation,
+    .people-panel ul,
+    .space-member-presence,
+    .member-presence-scroll
+  )::-webkit-scrollbar {
   display: none;
 }
 .direct-section {
@@ -1167,16 +1174,37 @@ html[data-resizing-sections] * {
 }
 .space-member-presence {
   --presence-ring: var(--surface-sidebar);
+  position: relative;
   min-height: 0;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
   border-left: 1px solid var(--border-subtle);
   background: var(--surface-sidebar);
+}
+.members-panel-resize {
+  position: absolute;
+  z-index: 7;
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  width: 8px;
+  touch-action: none;
+  cursor: col-resize;
+}
+.space-member-presence > .members-panel-resize:focus-visible {
+  outline: 1px solid var(--text-muted);
+  outline-offset: -2px;
+}
+.member-presence-scroll {
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
 }
 .member-presence-heading {
-  position: sticky;
+  position: relative;
   z-index: 2;
-  top: 0;
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1258,7 +1286,7 @@ html[data-resizing-sections] * {
   width: 20px;
   height: 20px;
 }
-.space-member-presence > div {
+.space-member-presence .member-roster {
   padding: 0 8px 8px;
 }
 .space-member-presence ul {
@@ -1360,12 +1388,16 @@ html[data-resizing-sections] * {
 /* Call.tsx measures whether the conversation keeps 320px beside Members. */
 @media (min-width: 1100px) {
   .call-room.spaces-room:has(> .space-member-presence):not(.members-float) {
-    grid-template-columns: 60px auto minmax(0, 1fr) 220px;
+    grid-template-columns: 60px auto minmax(0, 1fr) auto;
   }
 }
 @media (min-width: 761px) {
   .call-room.spaces-room.members-beside:has(> .space-member-presence) {
-    grid-template-columns: 60px auto minmax(0, 1fr) 220px;
+    grid-template-columns: 60px auto minmax(0, 1fr) auto;
+  }
+  .spaces-room > .space-member-presence {
+    width: var(--members-panel-width, 220px);
+    max-width: max(220px, calc(100cqw - 380px));
   }
   /* Too narrow for a fourth column: like desktop and Android, Members float
      over the conversation's right edge below its header, never as a row under
@@ -1379,7 +1411,7 @@ html[data-resizing-sections] * {
     top: 54px;
     right: 0;
     bottom: 0;
-    width: 220px;
+    width: var(--members-panel-width, 220px);
     box-shadow: -12px 0 32px rgb(0 0 0 / 0.35);
   }
 }
@@ -3023,7 +3055,8 @@ html[data-resizing-sections] * {
       .sidebar-channels,
       .sidebar-section-scroll,
       .space-rail,
-      .space-member-presence
+      .space-member-presence,
+      .member-presence-scroll
     ) {
     touch-action: pan-y pinch-zoom;
     overscroll-behavior-y: contain;
@@ -3036,10 +3069,14 @@ html[data-resizing-sections] * {
     top: 62px;
     right: 8px;
     bottom: 8px;
-    width: min(280px, calc(100% - 64px));
+    width: min(280px, calc(100% - 64px)) !important;
+    overflow: hidden;
     border: 1px solid var(--border);
     border-radius: var(--radius-card);
     box-shadow: -12px 0 32px rgb(0 0 0 / 0.45);
+  }
+  .members-panel-resize {
+    display: none;
   }
   .spaces-room > .member-list-backdrop {
     position: absolute;

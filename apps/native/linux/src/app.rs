@@ -2195,6 +2195,39 @@ impl App {
         }
     }
 
+    fn sync_rail_glow(&self, state: &State, selected_space: Option<&str>) {
+        // The selected space's glow, in its icon's colours (Caper green for
+        // an initial).
+        let glow_colors = state
+            .spaces
+            .iter()
+            .map(|space| {
+                space
+                    .icon()
+                    .map_or(caper_client::space_glow::DEFAULT_COLORS, |icon| {
+                        self.images.glow_colors(&crate::images::Avatar {
+                            name: space.name.clone(),
+                            mascot: None,
+                            picture: Some((
+                                icon.asset.to_owned(),
+                                icon.url.unwrap_or_default().to_owned(),
+                            )),
+                        })
+                    })
+            })
+            .collect();
+        self.ui.rail_glow.set(
+            self.rail_buttons
+                .borrow()
+                .iter()
+                .map(|(_, button)| button.clone())
+                .collect(),
+            glow_colors,
+            selected_space
+                .and_then(|id| Some((state.spaces.iter().position(|space| space.id == id)?, id))),
+        );
+    }
+
     fn select_space(self: &Rc<Self>, id: String) {
         let deferred = {
             let mut state = self.state.borrow_mut();
@@ -2202,6 +2235,7 @@ impl App {
                 if state.pending_space.take().is_some() {
                     state.navigation += 1;
                     self.sync_rail_selection(Some(&id));
+                    self.sync_rail_glow(&state, Some(&id));
                 }
                 return;
             }
@@ -2225,6 +2259,7 @@ impl App {
                 }
                 self.prepare(&mut state, Some(id.clone()), None);
                 self.sync_rail_selection(Some(&id));
+                self.sync_rail_glow(&state, Some(&id));
                 true
             } else {
                 self.navigate(&mut state, Some(id), None);
@@ -7872,38 +7907,8 @@ impl App {
         } else {
             self.sync_rail_selection(selected_space);
         }
-        // The selected space's glow, in its icon's colours (Caper green for
-        // an initial).
-        let glow_colors = state
-            .spaces
-            .iter()
-            .map(|space| {
-                space
-                    .icon()
-                    .map_or(caper_client::space_glow::DEFAULT_COLORS, |icon| {
-                        self.images.glow_colors(&crate::images::Avatar {
-                            name: space.name.clone(),
-                            mascot: None,
-                            picture: Some((
-                                icon.asset.to_owned(),
-                                icon.url.unwrap_or_default().to_owned(),
-                            )),
-                        })
-                    })
-            })
-            .collect();
         if !rail_held {
-            ui.rail_glow.set(
-                self.rail_buttons
-                    .borrow()
-                    .iter()
-                    .map(|(_, button)| button.clone())
-                    .collect(),
-                glow_colors,
-                selected_space.and_then(|id| {
-                    Some((state.spaces.iter().position(|space| space.id == id)?, id))
-                }),
-            );
+            self.sync_rail_glow(&state, selected_space);
         }
         self.render_admin_sidebar(&state);
 

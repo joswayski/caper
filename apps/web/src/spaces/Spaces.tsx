@@ -5373,6 +5373,9 @@ export default function Spaces({
     ],
   );
 
+  const railSpaceId =
+    selected.spaceId && spaces.some((space) => space.id === selected.spaceId) ? selected.spaceId : detail.space.id;
+
   const rail = (connectedSpaceId: string | undefined) => (
     <SpaceRail
       spaces={spaces}
@@ -5381,7 +5384,7 @@ export default function Spaces({
       notifications={notifications}
       voiceActivity={voiceActivity}
       connectedSpaceId={connectedSpaceId}
-      activeSpaceId={detail.space.id}
+      activeSpaceId={railSpaceId}
       busySpaceId={pending ? selected.spaceId : undefined}
       signedIn={!!account}
       canCreateSpace={canCreateSpace}

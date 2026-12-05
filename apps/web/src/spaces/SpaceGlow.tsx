@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef } from "react";
+import { memo, useEffect, useLayoutEffect, useRef } from "react";
 import { pictureSource } from "../account/pictures";
 import type { Space } from "./client";
 
@@ -469,7 +469,7 @@ function cssColor(value: string, probe: CanvasRenderingContext2D | null): Rgb {
 const SpaceGlow = memo(function SpaceGlow({ spaces, activeSpaceId }: { spaces: Space[]; activeSpaceId: string }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const spillCanvas = useRef<HTMLCanvasElement>(null);
-  const kick = useRef<() => void>(() => {});
+  const kick = useRef<(prime?: boolean) => void>(() => {});
 
   useEffect(() => {
     const element = canvas.current;
@@ -495,6 +495,7 @@ const SpaceGlow = memo(function SpaceGlow({ spaces, activeSpaceId }: { spaces: S
     // Whether the last frame ran at full rate; a glide out of the idle drift
     // starts from where it rests instead of a drift frame's long step.
     let fast = false;
+    let primed = false;
     let frame = 0;
     let idleTimer: ReturnType<typeof setTimeout> | undefined;
     let last = 0;
@@ -568,7 +569,7 @@ const SpaceGlow = memo(function SpaceGlow({ spaces, activeSpaceId }: { spaces: S
 
     const draw = (now: number) => {
       frame = 0;
-      const dt = last ? Math.min(0.1, (now - last) / 1000) : 0;
+      const dt = last ? Math.min(0.1, Math.max(0, (now - last) / 1000)) : 0;
       last = now;
       if (layoutDirty) readLayout();
       if (cachedIndex < 0 || !cachedWidth) {
@@ -587,7 +588,8 @@ const SpaceGlow = memo(function SpaceGlow({ spaces, activeSpaceId }: { spaces: S
       }
       const tiles = cachedTiles;
       const target = tiles[cachedIndex];
-      if (cachedId !== selected) {
+      const changed = cachedId !== selected;
+      if (changed) {
         // The first selection appears in place; later ones travel and glint.
         if (selected !== undefined && !reduced.matches) {
           since = 0;
@@ -599,10 +601,11 @@ const SpaceGlow = memo(function SpaceGlow({ spaces, activeSpaceId }: { spaces: S
       if (!spring || reduced.matches) {
         spring = new Glide(target);
       } else {
-        const step = fast ? dt : 0;
+        const step = fast ? Math.max(dt, primed || changed ? 1 / 120 : 0) : changed ? 1 / 120 : 0;
         moving = spring.step(target, step);
         since += step;
       }
+      primed = false;
       fast = moving || since < 1.2;
       const { y, upper, lower, round, lean } = spring;
 
@@ -715,10 +718,22 @@ const SpaceGlow = memo(function SpaceGlow({ spaces, activeSpaceId }: { spaces: S
     const schedule = () => {
       if (!frame) frame = requestAnimationFrame(draw);
     };
-    kick.current = () => {
+    kick.current = (prime = false) => {
       layoutDirty = true;
       cancelScheduled();
       if (!active()) last = 0;
+      if (prime && spring && !reduced.matches) {
+        readLayout();
+        if (cachedIndex >= 0 && cachedId !== selected && selected !== undefined) {
+          since = 0;
+          seed = Math.random();
+          selected = cachedId;
+          spring.step(cachedTiles[cachedIndex], 0);
+          fast = true;
+          primed = true;
+          last = performance.now();
+        }
+      }
       schedule();
     };
     const wake = () => kick.current();
@@ -773,12 +788,12 @@ const SpaceGlow = memo(function SpaceGlow({ spaces, activeSpaceId }: { spaces: S
     };
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     for (const space of spaces) {
       const url = pictureSource(space.iconAsset, space.iconUrl);
       if (url) sampleIcon(url, () => kick.current());
     }
-    kick.current();
+    kick.current(true);
   }, [spaces, activeSpaceId]);
 
   return (

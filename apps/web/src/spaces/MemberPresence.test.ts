@@ -262,4 +262,58 @@ describe("memberGroups", () => {
       host.remove();
     }
   });
+
+  it("resizes the member list with keyboard and double-click and persists the width", async () => {
+    localStorage.removeItem("caper:members-width");
+    document.documentElement.style.removeProperty("--members-panel-width");
+    const host = document.createElement("div");
+    Object.defineProperty(host, "clientWidth", { value: 1280, configurable: true });
+    document.body.append(host);
+    const root = createRoot(host);
+    try {
+      await act(async () =>
+        root.render(
+          createElement(MemberPresence, {
+            spaceId: "space",
+            snapshots: new Map(),
+            members,
+            onMessagePerson: async () => {},
+            onBlockAuthor: () => {},
+            profileSpaces: () => [],
+            onClose: () => {},
+          }),
+        ),
+      );
+      const handle = host.querySelector<HTMLElement>(".members-panel-resize")!;
+      expect(handle).not.toBeNull();
+      expect(handle.getAttribute("aria-valuenow")).toBe("220");
+      // ArrowLeft widens the right-docked member list by 10px.
+      await act(async () => {
+        handle.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+      });
+      expect(handle.getAttribute("aria-valuenow")).toBe("230");
+      expect(localStorage.getItem("caper:members-width")).toBe("230");
+      expect(document.documentElement.style.getPropertyValue("--members-panel-width")).toBe("230px");
+      // End jumps to max (440px); Home jumps to min (220px).
+      await act(async () => {
+        handle.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
+      });
+      expect(handle.getAttribute("aria-valuenow")).toBe("440");
+      await act(async () => {
+        handle.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+      });
+      expect(handle.getAttribute("aria-valuenow")).toBe("430");
+      // Double-click resets to the 220px default.
+      await act(async () => {
+        handle.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+      });
+      expect(handle.getAttribute("aria-valuenow")).toBe("220");
+      expect(localStorage.getItem("caper:members-width")).toBe("220");
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+      localStorage.removeItem("caper:members-width");
+      document.documentElement.style.removeProperty("--members-panel-width");
+    }
+  });
 });

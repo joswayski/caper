@@ -42,9 +42,9 @@ import coil3.asDrawable
 import coil3.request.SuccessResult
 import coil3.request.allowHardware
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -797,6 +797,7 @@ private class SpaceGlowMotion {
      */
     suspend fun run(target: State<Float?>, selected: State<String?>, still: Boolean, drift: Boolean) {
         var last = withFrameNanos { it }
+        var wokeFromIdle = false
         while (true) {
             val goal = target.value
             val id = selected.value
@@ -830,12 +831,25 @@ private class SpaceGlowMotion {
             if (!moving && !glinting && (still || !drift)) {
                 // Nothing changes until the selection or its tile does.
                 snapshotFlow { target.value to selected.value }.first { it != (goal to id) }
-                last = withFrameNanos { it }
+                wokeFromIdle = true
                 continue
             }
-            if (!moving && !glinting) delay(50)
+            if (!moving && !glinting) {
+                val woke = withTimeoutOrNull(50) {
+                    snapshotFlow { target.value to selected.value }.first { it != (goal to id) }
+                }
+                if (woke != null) {
+                    wokeFromIdle = true
+                    continue
+                }
+            }
             val now = withFrameNanos { it }
-            val dt = (now - last) / 1_000_000_000f
+            val dt = if (wokeFromIdle) {
+                wokeFromIdle = false
+                1f / 120f
+            } else {
+                (now - last) / 1_000_000_000f
+            }
             last = now
             if (moving) {
                 glide.step(goal, dt)

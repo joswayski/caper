@@ -1008,7 +1008,14 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun selectSpace(id: String, preferredChannelId: String? = null, notice: String? = null) {
         cancelConversationOpening()
-        if (mutable.value.spaces.none { it.id == id } || preferredChannelId == null && showsSpace(mutable.value, id)) return
+        if (mutable.value.spaces.none { it.id == id }) return
+        if (preferredChannelId == null && showsSpace(mutable.value, id)) {
+            if (mutable.value.openingSpaceId != null) {
+                ++generation
+                mutable.value = mutable.value.copy(openingSpaceId = null)
+            }
+            return
+        }
         rememberConversationHistory()
         ++spaceAccessGeneration
         val request = ++generation
@@ -1016,12 +1023,13 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         if (!hasCurrentSpace) {
             closeChannel(clearPending = true)
             mutable.value = mutable.value.copy(
+                openingSpaceId = id,
                 deniedVoiceChannels = emptySet(),
                 busy = true, error = null, openError = null, pendingSpaceInvitations = emptyList(), inviteLinks = emptyList(),
             )
         } else {
             // Keep the displayed space, conversation, and buttons steady until the target space is ready.
-            mutable.value = mutable.value.copy(error = null, openError = null)
+            mutable.value = mutable.value.copy(openingSpaceId = id, error = null, openError = null)
         }
         viewModelScope.launch {
             try {
@@ -1038,6 +1046,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                 // While restoring, the loading screen waits for the landing conversation too.
                 mutable.value = mutable.value.copy(
                     selectedSpace = detail,
+                    openingSpaceId = null,
                     deniedVoiceChannels = emptySet(),
                     pendingSpaceInvitations = emptyList(),
                     inviteLinks = emptyList(),
@@ -1051,7 +1060,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
             } catch (error: Throwable) {
                 if (request == generation) {
                     if (error is ApiException && error.status == 404) removeUnavailableSpace(id)
-                    else { retryOpen = { selectSpace(id, preferredChannelId) }; mutable.value = mutable.value.copy(busy = false, restoring = false, openError = message(error)) }
+                    else { retryOpen = { selectSpace(id, preferredChannelId) }; mutable.value = mutable.value.copy(openingSpaceId = null, busy = false, restoring = false, openError = message(error)) }
                 }
             }
         }
@@ -1064,7 +1073,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         ++spaceAccessGeneration
         closeChannel(clearPending = true)
         mutable.value = mutable.value.copy(
-            spaces = mutable.value.spaces.filter { it.id != id }, selectedSpace = null,
+            spaces = mutable.value.spaces.filter { it.id != id }, selectedSpace = null, openingSpaceId = null,
             busy = false, restoring = false, openError = null, error = "This space is no longer available.",
         )
     }

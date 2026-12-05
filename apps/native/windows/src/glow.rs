@@ -102,7 +102,9 @@ impl Glow {
             return changed;
         }
         let now = Instant::now();
-        let dt = self.last.map_or(0.0, |last| (now - last).as_secs_f32());
+        let dt = self
+            .last
+            .map_or(1.0 / 120.0, |last| (now - last).as_secs_f32());
         self.last = Some(now);
         if !spring.step(y, dt) {
             self.last = None;
@@ -298,6 +300,7 @@ mod tests {
         assert!(g.follow(Some((0, 32.0)), true));
         assert_eq!(g.pace(true), Pace::Slow);
         assert!(g.follow(Some((2, 126.0)), true));
+        assert!(g.spring.unwrap().y > 32.0);
         assert_eq!(g.pace(true), Pace::Fast);
         // Animations off: it jumps and stays still.
         assert!(g.follow(Some((1, 79.0)), false));

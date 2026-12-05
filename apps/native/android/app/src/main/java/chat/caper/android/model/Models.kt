@@ -862,6 +862,7 @@ data class AppUiState(
     val officialOffer: OfficialSpace? = null,
     val limits: SpaceLimits? = null,
     val selectedSpace: SpaceDetail? = null,
+    val openingSpaceId: String? = null,
     val selectedChannel: Channel? = null,
     val directConversations: List<DirectConversation> = emptyList(),
     /** DM mention and space-invite/new-DM username candidates from `GET /api/people`; null until the first load succeeds. */

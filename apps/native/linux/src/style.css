@@ -545,27 +545,39 @@ button.remove:hover {
 }
 
 /* The lines between the sidebar, conversation and member list: 1px,
-   draggable (with a wider grab area), focusable with F8. */
-paned.caper-split > separator {
+   draggable (with a 9px centered grab area), focusable with F8. */
+paned.caper-split.horizontal > separator {
   min-width: 1px;
   min-height: 1px;
-  background: @caper_border;
-  background-image: none;
+  margin: 0 -4px;
+  padding: 0 4px;
+  background-color: transparent;
+  background-image: linear-gradient(@caper_border, @caper_border);
+  background-size: 1px 100%;
+  background-position: center;
+  background-repeat: no-repeat;
   box-shadow: none;
 }
 
 paned.caper-split.vertical > separator {
+  min-width: 1px;
   min-height: 1px;
-  margin: 0;
-  padding: 0;
+  margin: -4px 0;
+  padding: 4px 0;
   border: none;
+  background-color: transparent;
+  background-image: linear-gradient(@caper_border, @caper_border);
+  background-size: 100% 1px;
+  background-position: center;
+  background-repeat: no-repeat;
+  box-shadow: none;
 }
 
 /* The focused line (F8): GTK marks the paned, not its separator. `:focus`
    too, because GTK also marks every ancestor of the focused control
    `:focus-visible`, which lit these lines whenever a key moved focus. */
 paned.caper-split:focus:focus-visible > separator {
-  background: @caper_terracotta;
+  background-image: linear-gradient(@caper_terracotta, @caper_terracotta);
   outline: none;
 }
 

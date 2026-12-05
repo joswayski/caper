@@ -447,14 +447,14 @@ import CaperCore
 
     /// The plate sits on the selected space's tile, where layoutRail() places it,
     /// so it follows a dragged selected tile and lands with it.
-    private func updateGlow(tops: [CGFloat]? = nil) {
+    private func updateGlow(tops: [CGFloat]? = nil, selectedOverride: String? = nil) {
         let tops = tops ?? railSpaceTops()
         let tiles = zip(railSpaceIDs, tops).map { id, top in
             SpaceGlowTile(id: id, center: top + NativeRailFace.inset + NativeRailFace.side / 2,
                           picture: model.spaces.first { $0.id == id }?.iconPicture)
         }
         glow.update(railWidth: Self.railWidth, tileSide: NativeRailFace.side, tileRadius: NativeRailFace.corner, tiles: tiles,
-                    selected: model.openingSpaceID ?? model.selectedSpaceID)
+                    selected: selectedOverride ?? model.openingSpaceID ?? model.selectedSpaceID)
     }
 
     /// A space tile's drag, as web's rail: it lifts and follows the pointer,
@@ -509,6 +509,8 @@ import CaperCore
                 self.model.prefetch(space: space)
             }) { [weak self, id = item.id] in
                 guard let self, let space = self.model.spaces.first(where: { $0.id == id }) else { return }
+                // Kick the glow synchronously on click without waiting for Task/observation hops.
+                self.updateGlow(selectedOverride: id)
                 Task { await self.model.select(space: space) }
             }
             // Right-click: the space name's menu, out from the tile.

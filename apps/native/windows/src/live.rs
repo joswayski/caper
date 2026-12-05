@@ -613,6 +613,8 @@ pub struct Live {
     author: Option<core::Author>,
     /// The open space, for rebuilding the conversation after an older page.
     detail: Option<core::SpaceDetail>,
+    /// The space currently being opened, so the rail glow starts moving at once.
+    pending_space: Option<String>,
     /// A large space's member list past its first page, the members last
     /// watched by id, the search the list shows, and who the first page's
     /// presence says is online (`caper_client::member_pages`).
@@ -1040,6 +1042,7 @@ impl Live {
             request: 0,
             author: None,
             detail: None,
+            pending_space: None,
             member_pages: None,
             member_watch: None,
             member_query: String::new(),
@@ -2754,6 +2757,21 @@ impl Live {
         self.detail.as_ref().map(|d| d.space.id.as_str())
     }
 
+    /// The space currently being opened, before its detail returns.
+    pub fn pending_space(&self) -> Option<&str> {
+        self.pending_space.as_deref()
+    }
+
+    /// Cancels an in-flight space switch when the user clicks back to the open space.
+    pub fn cancel_pending_space(&mut self) -> bool {
+        if self.pending_space.take().is_some() {
+            self.navigation += 1;
+            true
+        } else {
+            false
+        }
+    }
+
     /// The open channel's or DM's id.
     pub fn channel_id(&self) -> Option<&str> {
         self.channel.as_deref()
@@ -3347,6 +3365,7 @@ impl Live {
             self.send_typing(typing);
         }
         self.navigation += 1;
+        self.pending_space = space.clone();
         self.join_error = None;
         self.marked = None;
         let visiting = self.report_target.as_ref().is_some_and(|(n, t)| {
@@ -6132,6 +6151,7 @@ impl Live {
                 self.navigation += 1;
                 self.worker.send(Command::StopGateway);
                 self.detail = None;
+                self.pending_space = None;
                 self.space = None;
                 self.channel = None;
                 self.direct = None;
@@ -7083,6 +7103,7 @@ impl Live {
                 result,
             } if generation == current && navigation == self.navigation => match result {
                 Ok(prepared) => {
+                    self.pending_space = None;
                     // Events still in flight for the previous conversation
                     // (its gateway, sends) carry the old generation and drop.
                     self.discard_voice_sends();
@@ -7254,7 +7275,10 @@ impl Live {
                         media,
                     });
                 }
-                Err(e) => out.push(Update::Failed(e.message)),
+                Err(e) => {
+                    self.pending_space = None;
+                    out.push(Update::Failed(e.message));
+                }
             },
             Event::OlderLoaded {
                 generation,

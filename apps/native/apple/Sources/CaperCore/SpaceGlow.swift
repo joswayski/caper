@@ -1019,8 +1019,13 @@ public typealias SpaceGlowColor = UIColor
                 if reselected {
                     s.selectedAt = now
                     s.seed = Float.random(in: 0..<1)
-                    // The glide starts at the click, however long ago the last slow-drift frame was.
-                    s.lastTick = s.lastTick.map { max($0, now) }
+                    if s.targetY != nil && !reduceMotion {
+                        // Prime the glide at click time so the first display-link tick already advances it.
+                        s.spring.step(next, 0)
+                        s.lastTick = now
+                    } else {
+                        s.lastTick = s.lastTick.map { max($0, now) }
+                    }
                 }
             }
             s.geometry = geometry
@@ -1147,8 +1152,12 @@ public typealias SpaceGlowColor = UIColor
             if now - s.selectedAt < 1.1 { s.selectedAt = 0; s.stale = true }
             return visible && s.stale
         }
+        let restartFast = animates && link != nil && driver.mutate { s in
+            s.slowMode && ((s.targetY.map { s.spring != .at($0) } ?? false) || now - s.selectedAt < 1.1)
+        }
         if animates {
-            if link == nil { startLink() }
+            if link == nil { startLink(resetClock: true) }
+            else if restartFast { startLink(resetClock: false) }
             driver.pace()
         } else {
             if link != nil { link = nil; driver.stop() }
@@ -1156,7 +1165,7 @@ public typealias SpaceGlowColor = UIColor
         }
     }
 
-    private func startLink() {
+    private func startLink(resetClock: Bool = true) {
         let target = SpaceGlowLinkTarget(driver)
         #if os(macOS)
         let link = displayLink(target: target, selector: #selector(SpaceGlowLinkTarget.tick(_:)))
@@ -1164,7 +1173,7 @@ public typealias SpaceGlowColor = UIColor
         let link = CADisplayLink(target: target, selector: #selector(SpaceGlowLinkTarget.tick(_:)))
         #endif
         self.link = link
-        driver.start(link)
+        driver.start(link, resetClock: resetClock)
     }
 
     @objc private func visibilityChanged() { refresh() }
@@ -1259,6 +1268,8 @@ private struct SpaceGlowState {
     var reduceMotion = false
     /// Something changed since the last frame drawn.
     var stale = true
+    /// True while the display link is throttled to the 20 fps slow drift.
+    var slowMode = false
 }
 
 /// Draws one `SpaceGlowView` on `SpaceGlowRenderer`'s thread. `state` is shared
@@ -1280,13 +1291,16 @@ private final class SpaceGlowDriver: @unchecked Sendable {
     }
 
     /// Runs `link` on the glow thread, in place of any link before it.
-    func start(_ link: CADisplayLink) {
+    func start(_ link: CADisplayLink, resetClock: Bool = true) {
         SpaceGlowRenderer.shared?.perform { [self] in
             self.link?.invalidate()
             self.link = link
             fast = true
             link.preferredFrameRateRange = .default
-            mutate { $0.lastTick = nil }
+            mutate {
+                $0.slowMode = false
+                if resetClock { $0.lastTick = nil }
+            }
             link.add(to: .current, forMode: .default)
         }
     }
@@ -1294,7 +1308,10 @@ private final class SpaceGlowDriver: @unchecked Sendable {
     func stop() {
         SpaceGlowRenderer.shared?.perform { [self] in
             link?.invalidate(); link = nil
-            mutate { $0.lastTick = nil }
+            mutate {
+                $0.lastTick = nil
+                $0.slowMode = false
+            }
         }
     }
 
@@ -1323,13 +1340,15 @@ private final class SpaceGlowDriver: @unchecked Sendable {
         let fast = mutate { s in (s.targetY.map { s.spring != .at($0) } ?? false) || now - s.selectedAt < 1.1 }
         guard fast != self.fast else { return }
         self.fast = fast
+        mutate { $0.slowMode = !fast }
         link.preferredFrameRateRange = fast ? .default : CAFrameRateRange(minimum: 8, maximum: 20, preferred: 20)
     }
 
     private func draw(_ now: CFTimeInterval, advance: Bool) {
         let state = mutate { s -> SpaceGlowState? in
             if advance {
-                let dt = Float(max(0, now - (s.lastTick ?? now)))
+                var dt = Float(max(0, now - (s.lastTick ?? now)))
+                if dt == 0, let targetY = s.targetY, s.spring != .at(targetY) { dt = 1.0 / 120.0 }
                 s.lastTick = now
                 s.time += dt
                 if let targetY = s.targetY { s.spring.step(targetY, dt) }

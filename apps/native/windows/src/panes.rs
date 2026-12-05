@@ -158,7 +158,7 @@ impl App {
         } else {
             0.0
         };
-        Some((x - 3.0, y, 7.0, self.h - y))
+        Some((x - 4.0, y, 8.0, self.h - y))
     }
 
     pub fn pane_at(&self, x: f32, y: f32) -> Option<Pane> {
@@ -258,7 +258,7 @@ impl App {
             }
             WM_SETCURSOR if hit.is_some() || self.panes.drag.is_some() => {
                 unsafe {
-                    SetCursor(LoadCursorW(None, IDC_HAND).ok());
+                    SetCursor(LoadCursorW(None, IDC_SIZEWE).ok());
                 }
                 return Some(LRESULT(1));
             }
