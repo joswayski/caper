@@ -95,6 +95,31 @@ impl ProcessedVoice {
         input: &[i16],
         settings: InputProcessing,
     ) -> Result<(Vec<i16>, Vec<i16>), String> {
+        let mut natural = [0i16; HOP];
+        let mut enhanced = [0i16; HOP];
+        self.process_into_arrays(input, settings, &mut natural, &mut enhanced)?;
+        Ok((natural.to_vec(), enhanced.to_vec()))
+    }
+
+    /// Live-call fast path: writes enhanced PCM into `enhanced` with zero heap
+    /// allocations (skipping the unused `natural` Vec allocation).
+    pub fn process_enhanced_into(
+        &mut self,
+        input: &[i16],
+        settings: InputProcessing,
+        enhanced: &mut [i16; HOP],
+    ) -> Result<(), String> {
+        let mut natural = [0i16; HOP];
+        self.process_into_arrays(input, settings, &mut natural, enhanced)
+    }
+
+    fn process_into_arrays(
+        &mut self,
+        input: &[i16],
+        settings: InputProcessing,
+        natural: &mut [i16; HOP],
+        enhanced: &mut [i16; HOP],
+    ) -> Result<(), String> {
         if input.len() != HOP || settings.gain_percent > 200 || settings.strength > 100 {
             return Err("invalid 48 kHz mono microphone frame or input settings".into());
         }
@@ -135,27 +160,24 @@ impl ProcessedVoice {
         self.diagnostics.total_processing_us =
             self.diagnostics.total_processing_us.saturating_add(elapsed);
         self.diagnostics.max_processing_us = self.diagnostics.max_processing_us.max(elapsed);
-        let natural: Vec<i16> = if settings.gain_percent == 0 {
-            vec![0; HOP]
-        } else {
-            denoised
-                .iter()
-                .map(|sample| sample.clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16)
-                .collect()
-        };
-        let enhanced = if settings.gain_percent == 0 {
+        if settings.gain_percent == 0 {
+            natural.fill(0);
             self.contour = VoiceProcessor::default();
-            vec![0; HOP]
+            enhanced.fill(0);
         } else {
-            self.contour.process(
-                &natural,
+            for (dst, &sample) in natural.iter_mut().zip(&denoised) {
+                *dst = sample.clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16;
+            }
+            self.contour.process_into(
+                natural,
                 InputProcessing {
                     gain_percent: 100,
                     strength: settings.strength,
                 },
-            )
-        };
-        Ok((natural, enhanced))
+                enhanced,
+            );
+        }
+        Ok(())
     }
 }
 
@@ -185,18 +207,23 @@ pub struct VoiceProcessor {
 
 impl VoiceProcessor {
     pub fn process(&mut self, input: &[i16], settings: InputProcessing) -> Vec<i16> {
+        let mut out = vec![0i16; input.len()];
+        self.process_into(input, settings, &mut out);
+        out
+    }
+
+    pub fn process_into(&mut self, input: &[i16], settings: InputProcessing, out: &mut [i16]) {
         if settings.gain_percent == 0 {
-            return vec![0; input.len()];
+            out.fill(0);
+            return;
         }
         let gain = f32::from(settings.gain_percent) / 100.0;
         if settings.strength == 0 {
-            return input
-                .iter()
-                .map(|sample| {
-                    (f32::from(*sample) * gain).clamp(f32::from(i16::MIN), f32::from(i16::MAX))
-                        as i16
-                })
-                .collect();
+            for (dst, &sample) in out.iter_mut().zip(input) {
+                *dst = (f32::from(sample) * gain).clamp(f32::from(i16::MIN), f32::from(i16::MAX))
+                    as i16;
+            }
+            return;
         }
         let amount = f32::from(settings.strength) / 100.0;
         let dt = 1.0 / RATE;
@@ -215,8 +242,7 @@ impl VoiceProcessor {
         let ratio = 1.0 + 2.0 * amount;
         let comp_exp = 1.0 - 1.0 / ratio;
         let gain_scale = gain / 32768.0;
-        let mut out = Vec::with_capacity(input.len());
-        for &sample in input {
+        for (dst, &sample) in out.iter_mut().zip(input) {
             let value = f32::from(sample) * gain_scale;
             self.high = hp_alpha * (self.high + value - self.prev);
             self.prev = value;
@@ -235,9 +261,8 @@ impl VoiceProcessor {
             } else {
                 shaped
             } * makeup;
-            out.push((compressed.clamp(-LIMIT, LIMIT) * 32768.0) as i16);
+            *dst = (compressed.clamp(-LIMIT, LIMIT) * 32768.0) as i16;
         }
-        out
     }
 }
 

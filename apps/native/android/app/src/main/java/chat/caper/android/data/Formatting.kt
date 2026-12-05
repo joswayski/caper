@@ -22,7 +22,7 @@ internal data class FormattedRun(val text: String, val style: Int) {
     val code get() = style and FormatStyle.CODE != 0
     val codeBlock get() = style and FormatStyle.CODE_BLOCK != 0
 }
-internal data class FormattedMessage(val runs: List<FormattedRun>, val sourceIndices: List<Int>) {
+internal data class FormattedMessage(val runs: List<FormattedRun>, val sourceIndices: IntArray) {
     val text: String by lazy(LazyThreadSafetyMode.NONE) { runs.joinToString("") { it.text } }
     /**
      * Displayed ranges of neighbouring runs with style [bit]: one quote block (its inner newlines are
@@ -49,6 +49,11 @@ internal data class FormattedMessage(val runs: List<FormattedRun>, val sourceInd
     }
     // At the trailing edge stay inside the closing delimiter, so typing extends the style.
     fun original(offset: Int): Int = sourceIndices.getOrNull(offset) ?: ((sourceIndices.lastOrNull() ?: -1) + 1)
+
+    override fun equals(other: Any?): Boolean =
+        this === other || (other is FormattedMessage && runs == other.runs && sourceIndices.contentEquals(other.sourceIndices))
+
+    override fun hashCode(): Int = 31 * runs.hashCode() + sourceIndices.contentHashCode()
 }
 
 internal sealed class ParsedMessageBlock {
@@ -83,7 +88,15 @@ internal fun languageDisplayName(id: Int): String = when (id) {
     else -> "Plain text"
 }
 
+private val recentBlocks = RecentParses(::parseFencedBlocks)
+
 internal fun parseMessageBlocks(text: String): List<ParsedMessageBlock> {
+    if (text.isEmpty()) return emptyList()
+    if (!text.contains("```")) return listOf(ParsedMessageBlock.Prose(text, 0, text.length))
+    return recentBlocks(text)
+}
+
+private fun parseFencedBlocks(text: String): List<ParsedMessageBlock> {
     val raw = CaperMobile.codeBlocks(text)
     if (raw.isEmpty()) return emptyList()
     return buildList(raw.size / 4) {
@@ -132,13 +145,16 @@ internal fun formattedMessage(text: String): FormattedMessage = recentFormats(te
 
 private fun parseFormattedMessage(text: String): FormattedMessage {
     val spans = CaperMobile.formatSpans(text)
+    var totalLen = 0
+    for (span in spans.indices step 3) totalLen += spans[span + 1] - spans[span]
     val runs = mutableListOf<FormattedRun>()
-    val indices = mutableListOf<Int>()
+    val indices = IntArray(totalLen)
+    var pos = 0
     for (span in spans.indices step 3) {
         val start = spans[span]
         val end = spans[span + 1]
         val style = spans[span + 2]
-        indices.addAll(start until end)
+        for (i in start until end) indices[pos++] = i
         val value = text.substring(start, end)
         val last = runs.lastOrNull()
         if (last?.style == style) runs[runs.lastIndex] = last.copy(text = last.text + value)

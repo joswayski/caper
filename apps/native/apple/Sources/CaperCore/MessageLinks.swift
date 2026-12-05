@@ -128,11 +128,22 @@ public struct MessageLinkTarget: Equatable, Sendable {
         !message.isDeleted && !targets(in: message.content.text).isEmpty
     }
 
+    /// Passive read of already-resolved cards for snapshot/diff builders,
+    /// without starting or extending background refresh polling for offscreen rows.
+    public func cachedCards(for message: ChatMessage) -> [Linked] {
+        guard !message.isDeleted, message.content.text.contains("/m/") else { return [] }
+        let targets = Self.targets(in: message.content.text)
+        guard !targets.isEmpty else { return [] }
+        _ = revision
+        return targets.compactMap { target in cards[target.messageID].map { Linked(target: target, card: $0) } }
+    }
+
     /// The answered cards for `message`'s links, in order; asks about any
     /// that are due. Reading it observes the answers.
     public func cards(for message: ChatMessage) -> [Linked] {
-        guard !message.isDeleted else { return [] }
+        guard !message.isDeleted, message.content.text.contains("/m/") else { return [] }
         let targets = Self.targets(in: message.content.text)
+        guard !targets.isEmpty else { return [] }
         let now = Date()
         for target in targets { shown[target.messageID] = now; ask(target, now: now) }
         pruneIfNeeded()

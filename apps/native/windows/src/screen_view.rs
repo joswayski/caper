@@ -28,6 +28,21 @@ struct View {
     closed: bool,
     /// The window's style and placement before full screen.
     restore: Option<(isize, WINDOWPLACEMENT)>,
+    font: HFONT,
+    surface_brush: HBRUSH,
+    green_brush: HBRUSH,
+    chrome_brush: HBRUSH,
+}
+
+impl Drop for View {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DeleteObject(self.font.into());
+            let _ = DeleteObject(self.surface_brush.into());
+            let _ = DeleteObject(self.green_brush.into());
+            let _ = DeleteObject(self.chrome_brush.into());
+        }
+    }
 }
 
 thread_local! {
@@ -102,6 +117,25 @@ impl Viewer {
                 Some(instance.into()),
                 None,
             )?;
+            let font = CreateFontW(
+                -15,
+                0,
+                0,
+                0,
+                FW_SEMIBOLD.0 as i32,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET,
+                OUT_DEFAULT_PRECIS,
+                CLIP_DEFAULT_PRECIS,
+                CLEARTYPE_QUALITY,
+                0,
+                w!("Segoe UI"),
+            );
+            let surface_brush = CreateSolidBrush(COLORREF(0x00221B19));
+            let green_brush = CreateSolidBrush(COLORREF(0x0070C94C));
+            let chrome_brush = CreateSolidBrush(COLORREF(0x00302A28));
             VIEWS.with(|views| {
                 views.borrow_mut().insert(
                     key(hwnd),
@@ -113,6 +147,10 @@ impl Viewer {
                         frame: None,
                         closed: false,
                         restore: None,
+                        font,
+                        surface_brush,
+                        green_brush,
+                        chrome_brush,
                     },
                 )
             });
@@ -324,23 +362,7 @@ unsafe fn paint(hwnd: HWND) {
                     FillRect(dc, &area, black);
                 }
             }
-            let font = CreateFontW(
-                -15,
-                0,
-                0,
-                0,
-                FW_SEMIBOLD.0 as i32,
-                0,
-                0,
-                0,
-                DEFAULT_CHARSET,
-                OUT_DEFAULT_PRECIS,
-                CLIP_DEFAULT_PRECIS,
-                CLEARTYPE_QUALITY,
-                0,
-                w!("Segoe UI"),
-            );
-            let previous = SelectObject(dc, font.into());
+            let previous = SelectObject(dc, view.font.into());
             SetBkMode(dc, TRANSPARENT);
             match &picture {
                 Some((frame, r)) => {
@@ -398,18 +420,14 @@ unsafe fn paint(hwnd: HWND) {
                     top: client.bottom - BAR,
                     ..client
                 };
-                let surface = CreateSolidBrush(COLORREF(0x00221B19));
-                FillRect(dc, &bar, surface);
-                let _ = DeleteObject(surface.into());
-                let green = CreateSolidBrush(COLORREF(0x0070C94C));
+                FillRect(dc, &bar, view.surface_brush);
                 let dot = RECT {
                     left: 16,
                     top: bar.top + BAR / 2 - 4,
                     right: 24,
                     bottom: bar.top + BAR / 2 + 4,
                 };
-                FillRect(dc, &dot, green);
-                let _ = DeleteObject(green.into());
+                FillRect(dc, &dot, view.green_brush);
                 SetTextColor(dc, COLORREF(0x00F6F4F4));
                 let (full_button, stop_button) = buttons(&client);
                 let heading = if view.is_self {
@@ -433,14 +451,13 @@ unsafe fn paint(hwnd: HWND) {
                     &mut r,
                     DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
                 );
-                let chrome = CreateSolidBrush(COLORREF(0x00302A28));
                 let close_label = if view.is_self {
                     "Close preview"
                 } else {
                     "Stop watching"
                 };
                 for (button, label) in [(full_button, "Full screen"), (stop_button, close_label)] {
-                    FillRect(dc, &button, chrome);
+                    FillRect(dc, &button, view.chrome_brush);
                     let mut text = wide(label);
                     let mut r = button;
                     DrawTextW(
@@ -450,10 +467,8 @@ unsafe fn paint(hwnd: HWND) {
                         DT_CENTER | DT_VCENTER | DT_SINGLELINE,
                     );
                 }
-                let _ = DeleteObject(chrome.into());
             }
             SelectObject(dc, previous);
-            let _ = DeleteObject(font.into());
         });
         let _ = EndPaint(hwnd, &ps);
     }
@@ -466,14 +481,12 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 if IsIconic(hwnd).as_bool() {
                     return LRESULT(0);
                 }
-                // Repaint only for a new frame.
-                let fresh = VIEWS.with(|views| {
+                // Repaint only for a new frame, and only the video area (not the static caption bar).
+                let update = VIEWS.with(|views| {
                     let Ok(mut views) = views.try_borrow_mut() else {
-                        return false;
+                        return None;
                     };
-                    let Some(view) = views.get_mut(&key(hwnd)) else {
-                        return false;
-                    };
+                    let view = views.get_mut(&key(hwnd))?;
                     let frame = if view.is_self {
                         view.control.own_screen_frame()
                     } else {
@@ -483,11 +496,23 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                         != view.frame.as_ref().map(|frame| frame.sequence);
                     if fresh {
                         view.frame = frame;
+                        Some(view.restore.is_some())
+                    } else {
+                        None
                     }
-                    fresh
                 });
-                if fresh {
-                    let _ = InvalidateRect(Some(hwnd), None, false);
+                if let Some(full) = update {
+                    let mut client = RECT::default();
+                    let _ = GetClientRect(hwnd, &mut client);
+                    let area = RECT {
+                        bottom: if full {
+                            client.bottom
+                        } else {
+                            (client.bottom - BAR).max(client.top)
+                        },
+                        ..client
+                    };
+                    let _ = InvalidateRect(Some(hwnd), Some(&area), false);
                 }
                 LRESULT(0)
             }

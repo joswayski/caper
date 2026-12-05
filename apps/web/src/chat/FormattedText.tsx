@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Check, Copy } from "lucide-react";
 import type { FormattedRun } from "./formatting.ts";
 import { highlightCode, languageDisplayNames, type MessageBlock } from "./code.ts";
@@ -57,7 +57,7 @@ export function CodeBlockView({ block }: { block: Extract<MessageBlock, { kind: 
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
 
-  const tokens = highlightCode(block.code, block.language);
+  const tokens = useMemo(() => highlightCode(block.code, block.language), [block.code, block.language]);
   const label = languageDisplayNames[block.language];
 
   const copy = (event: { preventDefault(): void; stopPropagation(): void }) => {

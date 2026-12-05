@@ -40,6 +40,11 @@ test("formatting follows the shared message contract", () => {
   }
 });
 
+test("unclosed italic marker does not suppress the alternate italic marker", () => {
+  assert.deepEqual(formattedRuns("_foo *bar*"), fixtureRuns([{ text: "_foo " }, { text: "bar", italic: true }]));
+  assert.deepEqual(formattedRuns("*foo _bar_"), fixtureRuns([{ text: "*foo " }, { text: "bar", italic: true }]));
+});
+
 test("formatting never splits a URL, including a collapsed caret and surrounding selections", () => {
   const url = "https://youtu.be/NQXAC9IVRw?x=a_b&y=2";
   const text = `See ${url} now`;

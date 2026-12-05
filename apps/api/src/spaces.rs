@@ -269,6 +269,34 @@ async fn participating_channel_spaces(
         .collect())
 }
 
+/// Which of `channels` `user` can read, using the same predicate as
+/// `channel_access(..., Some(user))`, in one round trip.
+pub(crate) async fn accessible_channels(
+    pool: &PgPool,
+    channels: &[String],
+    user: i64,
+) -> Result<std::collections::HashSet<String>, ApiError> {
+    if channels.is_empty() {
+        return Ok(std::collections::HashSet::new());
+    }
+    static SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "SELECT t.channel FROM unnest($1::text[]) AS t(channel)
+             CROSS JOIN LATERAL ({}) AS access(id, last_seq, space_id)",
+            channel_access_sql!().replace("$1", "t.channel")
+        )
+    });
+    Ok(sqlx::query_scalar::<_, String>(&SQL)
+        .bind(channels)
+        .bind(user)
+        .bind(false)
+        .fetch_all(pool)
+        .await
+        .map_err(database_error)?
+        .into_iter()
+        .collect())
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Space {
@@ -757,69 +785,160 @@ async fn get_space(
     .await
     .map_err(database_error)?
     .ok_or_else(not_found)?;
-    let channels: Vec<Channel> = sqlx::query_as::<_, (String, String, String, bool, bool, Option<String>, i64)>(&format!(
-        "SELECT c.external_id,s.external_id,c.name,c.private,
-         EXISTS(SELECT 1 FROM public.channel_joins WHERE channel_id=c.id AND user_id=$2 AND deleted_at IS NULL),
-         {CHANNEL_CATEGORY},p.bits
-         FROM public.channels c
-         JOIN public.spaces s ON s.id=c.space_id
-         -- OFFSET 0 keeps the planner from calling the function twice per row.
-         CROSS JOIN LATERAL (SELECT public.channel_permissions(c.id,$2) AS bits OFFSET 0) p
-         WHERE c.space_id=$1 AND c.deleted_at IS NULL AND p.bits&1<>0
-         ORDER BY c.id",
-    ))
-    .bind(row.0)
-    .bind(principal.user.id)
-    .fetch_all(pool)
-    .await
-    .map_err(database_error)?
-    .into_iter()
-    .map(|(id, space_id, name, private, joined, category_id, bits)| Channel { id, space_id, name, private, joined, category_id, permissions: Some(bits.to_string()) })
-    .collect();
-    let categories: Vec<Category> = sqlx::query_as::<_, (String, String, Option<String>)>(
-        "SELECT external_id,name,emoji FROM public.channel_categories WHERE space_id=$1 AND deleted_at IS NULL ORDER BY id",
-    )
-    .bind(row.0)
-    .fetch_all(pool)
-    .await
-    .map_err(database_error)?
-    .into_iter()
-    .map(|(id, name, emoji)| Category { id, name, emoji })
-    .collect();
-    let invitations: Vec<Value> = sqlx::query_as::<_,(String,String,String,String)>(
-        "SELECT c.external_id,c.name,u.username,u.display_name FROM public.channel_invitations i
-         JOIN public.channels c ON c.id=i.channel_id JOIN public.spaces s ON s.id=c.space_id
-         JOIN public.users u ON u.id=s.owner_id
-         WHERE c.space_id=$1 AND i.user_id=$2 AND c.private AND c.deleted_at IS NULL
-           AND i.status='pending' AND i.updated_at > now()-interval '7 days'
-           AND NOT EXISTS(SELECT 1 FROM public.user_blocks b WHERE b.deleted_at IS NULL
-             AND ((b.blocker_id=$2 AND b.blocked_id=s.owner_id) OR (b.blocker_id=s.owner_id AND b.blocked_id=$2)))
-         ORDER BY i.updated_at,c.id"
-    ).bind(row.0).bind(principal.user.id).fetch_all(pool).await.map_err(database_error)?
-        .into_iter().map(|(id,name,username,display_name)|json!({"channel":Channel{id,space_id:space.clone(),name,private:true,joined:false,category_id:None,permissions:None},"inviter":{"username":username,"displayName":display_name}})).collect();
-    let members = members(pool, row.0, None, None, MEMBER_PAGE).await?;
-    let roles = roles::space_roles(pool, row.0).await?;
-    let member_count = member_count(pool, row.0).await?;
+    let space_id = row.0;
+    let user_id = principal.user.id;
+    let channels_fut = async {
+        let rows = sqlx::query_as::<_, (String, String, String, bool, bool, Option<String>, i64)>(&format!(
+            "SELECT c.external_id,s.external_id,c.name,c.private,
+             EXISTS(SELECT 1 FROM public.channel_joins WHERE channel_id=c.id AND user_id=$2 AND deleted_at IS NULL),
+             {CHANNEL_CATEGORY},p.bits
+             FROM public.channels c
+             JOIN public.spaces s ON s.id=c.space_id
+             -- OFFSET 0 keeps the planner from calling the function twice per row.
+             CROSS JOIN LATERAL (SELECT public.channel_permissions(c.id,$2) AS bits OFFSET 0) p
+             WHERE c.space_id=$1 AND c.deleted_at IS NULL AND p.bits&1<>0
+             ORDER BY c.id",
+        ))
+        .bind(space_id)
+        .bind(user_id)
+        .fetch_all(pool)
+        .await
+        .map_err(database_error)?;
+        Ok::<Vec<Channel>, ApiError>(
+            rows.into_iter()
+                .map(
+                    |(id, space_id, name, private, joined, category_id, bits)| Channel {
+                        id,
+                        space_id,
+                        name,
+                        private,
+                        joined,
+                        category_id,
+                        permissions: Some(bits.to_string()),
+                    },
+                )
+                .collect(),
+        )
+    };
+    let categories_fut = async {
+        let rows = sqlx::query_as::<_, (String, String, Option<String>)>(
+            "SELECT external_id,name,emoji FROM public.channel_categories WHERE space_id=$1 AND deleted_at IS NULL ORDER BY id",
+        )
+        .bind(space_id)
+        .fetch_all(pool)
+        .await
+        .map_err(database_error)?;
+        Ok::<Vec<Category>, ApiError>(
+            rows.into_iter()
+                .map(|(id, name, emoji)| Category { id, name, emoji })
+                .collect(),
+        )
+    };
+    let invitations_fut = async {
+        let rows = sqlx::query_as::<_, (String, String, String, String)>(
+            "SELECT c.external_id,c.name,u.username,u.display_name FROM public.channel_invitations i
+             JOIN public.channels c ON c.id=i.channel_id JOIN public.spaces s ON s.id=c.space_id
+             JOIN public.users u ON u.id=s.owner_id
+             WHERE c.space_id=$1 AND i.user_id=$2 AND c.private AND c.deleted_at IS NULL
+               AND i.status='pending' AND i.updated_at > now()-interval '7 days'
+               AND NOT EXISTS(SELECT 1 FROM public.user_blocks b WHERE b.deleted_at IS NULL
+                 AND ((b.blocker_id=$2 AND b.blocked_id=s.owner_id) OR (b.blocker_id=s.owner_id AND b.blocked_id=$2)))
+             ORDER BY i.updated_at,c.id",
+        )
+        .bind(space_id)
+        .bind(user_id)
+        .fetch_all(pool)
+        .await
+        .map_err(database_error)?;
+        Ok::<Vec<Value>, ApiError>(
+            rows.into_iter()
+                .map(|(id, name, username, display_name)| {
+                    json!({
+                        "channel": Channel {
+                            id,
+                            space_id: space.clone(),
+                            name,
+                            private: true,
+                            joined: false,
+                            category_id: None,
+                            permissions: None,
+                        },
+                        "inviter": { "username": username, "displayName": display_name }
+                    })
+                })
+                .collect(),
+        )
+    };
     // Who can read each private channel you can see (Administrators and grants),
-    // so member lists can lead with the channel's own people.
-    let channel_members: serde_json::Map<String, Value> = sqlx::query_as::<_, (String, Vec<String>)>(
-        "SELECT c.external_id, ARRAY(
-             SELECT u.external_id FROM public.space_members sm JOIN public.users u ON u.id=sm.user_id
-             WHERE sm.space_id=c.space_id AND sm.deleted_at IS NULL AND u.deleted_at IS NULL
-               AND public.can_view_channel(c.id,u.id)
-             ORDER BY u.id)
-         FROM public.channels c JOIN public.spaces s ON s.id=c.space_id
-         WHERE c.space_id=$1 AND c.private AND c.deleted_at IS NULL
-           AND public.can_view_channel(c.id,$2)",
-    )
-    .bind(row.0)
-    .bind(principal.user.id)
-    .fetch_all(pool)
-    .await
-    .map_err(database_error)?
-    .into_iter()
-    .map(|(channel, ids)| (channel, json!(ids)))
-    .collect();
+    // so member lists can lead with the channel's own people. Pre-filter to
+    // candidate viewers (owner, administrators, explicit grants/overwrites)
+    // before invoking can_view_channel instead of scanning every space member.
+    let channel_members_fut = async {
+        let rows = sqlx::query_as::<_, (String, Vec<String>)>(
+            "SELECT c.external_id, ARRAY(
+                 SELECT u.external_id FROM public.space_members sm JOIN public.users u ON u.id=sm.user_id
+                 WHERE sm.space_id=c.space_id AND sm.deleted_at IS NULL AND u.deleted_at IS NULL
+                   AND (
+                       u.id = s.owner_id
+                       OR EXISTS (
+                           SELECT 1 FROM public.channel_members cm
+                           WHERE cm.channel_id=c.id AND cm.user_id=u.id AND cm.deleted_at IS NULL
+                       )
+                       OR EXISTS (
+                           SELECT 1 FROM public.channel_overwrites o
+                           WHERE o.channel_id=c.id AND o.user_id=u.id AND o.deleted_at IS NULL AND o.allow & 1 <> 0
+                       )
+                       OR EXISTS (
+                           SELECT 1 FROM public.space_member_roles mr
+                           JOIN public.space_roles r ON r.id=mr.role_id AND r.deleted_at IS NULL
+                           WHERE mr.space_id=c.space_id AND mr.user_id=u.id AND mr.deleted_at IS NULL
+                             AND (
+                                 r.permissions & 65536 <> 0
+                                 OR EXISTS (
+                                     SELECT 1 FROM public.channel_overwrites o
+                                     WHERE o.channel_id=c.id AND o.role_id=r.id AND o.deleted_at IS NULL AND o.allow & 1 <> 0
+                                 )
+                             )
+                       )
+                       OR EXISTS (
+                           SELECT 1 FROM public.space_roles er
+                           WHERE er.space_id=c.space_id AND er.everyone AND er.deleted_at IS NULL
+                             AND (
+                                 er.permissions & 65536 <> 0
+                                 OR EXISTS (
+                                     SELECT 1 FROM public.channel_overwrites o
+                                     WHERE o.channel_id=c.id AND o.role_id=er.id AND o.deleted_at IS NULL AND o.allow & 1 <> 0
+                                 )
+                             )
+                       )
+                   )
+                   AND public.can_view_channel(c.id,u.id)
+                 ORDER BY u.id)
+             FROM public.channels c JOIN public.spaces s ON s.id=c.space_id
+             WHERE c.space_id=$1 AND c.private AND c.deleted_at IS NULL
+               AND public.can_view_channel(c.id,$2)",
+        )
+        .bind(space_id)
+        .bind(user_id)
+        .fetch_all(pool)
+        .await
+        .map_err(database_error)?;
+        Ok::<serde_json::Map<String, Value>, ApiError>(
+            rows.into_iter()
+                .map(|(channel, ids)| (channel, json!(ids)))
+                .collect(),
+        )
+    };
+    // Run independent read queries in two small concurrent batches to cut
+    // round-trip latency without exhausting the 5-connection pool.
+    let (channels, categories, invitations) =
+        tokio::try_join!(channels_fut, categories_fut, invitations_fut)?;
+    let (members, roles, member_count, channel_members) = tokio::try_join!(
+        members(pool, space_id, None, None, MEMBER_PAGE),
+        roles::space_roles(pool, space_id),
+        member_count(pool, space_id),
+        channel_members_fut,
+    )?;
     Ok(Json(
         json!({"space":Space{id:row.2,name:row.1,owner_id:row.3,icon_asset:row.4,official:row.5,permissions:Some(row.7.to_string())},"channels":channels,"categories":categories,"roles":roles,"members":members,"channelMembers":channel_members,"channelInvitations":invitations,"joinChannelId":row.6,"memberCount":member_count}),
     ))

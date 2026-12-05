@@ -1210,16 +1210,21 @@ pub fn start(
                     generation,
                     key,
                     url,
+                    premultiplied_bgra,
                     result,
-                } => app.images.media.loaded(generation, key, url, result),
+                } => app
+                    .images
+                    .media
+                    .loaded(generation, key, url, premultiplied_bgra, result),
                 Signal::RefreshMedia => app.refresh_media(),
                 Signal::Picture {
+                    generation,
                     asset,
                     url,
                     image,
                     edge,
                 } => {
-                    app.images.loaded(asset, url, image, edge);
+                    app.images.loaded(generation, asset, url, image, edge);
                     // Pictures arrive in bursts (a space's avatars): one
                     // sidebar rebuild after the burst, not one per picture.
                     if !pictures_pending.replace(true) {

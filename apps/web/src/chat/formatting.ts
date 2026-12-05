@@ -154,7 +154,7 @@ export function formattedMessage(text: string) {
     // Once a scan for a closing delimiter fails up to `limit` (either `end` or
     // the end of the current line for backticks), no later opener before `limit`
     // can find a closer either; remember that bound to keep unmatched runs O(n).
-    const noCloseUntil: Partial<Record<FormatStyle, number>> = {};
+    const noCloseUntil: Record<string, number | undefined> = {};
     scan: while (index < end) {
       for (const [name, marker] of inlineMarkers) {
         const bit = styleBits[name];
@@ -164,7 +164,7 @@ export function formattedMessage(text: string) {
         if (
           style & bit ||
           inner >= end ||
-          (noCloseUntil[name] !== undefined && index < noCloseUntil[name]!) ||
+          (noCloseUntil[marker] !== undefined && index < noCloseUntil[marker]!) ||
           !markerAt(index, marker) ||
           formatSpace(text[inner]) ||
           (singleUnderscore && index > start && word(text[index - 1])) ||
@@ -188,7 +188,7 @@ export function formattedMessage(text: string) {
           plain = index;
           continue scan;
         }
-        noCloseUntil[name] = scanEnd;
+        noCloseUntil[marker] = scanEnd;
       }
       index++;
     }

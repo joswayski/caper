@@ -233,6 +233,8 @@ struct Pictures {
     glows: HashMap<String, Option<[caper_client::space_glow::Rgb; 2]>>,
     /// Custom emoji: decoded whole and letterboxed, never cropped.
     whole: HashSet<String>,
+    /// Bumped on sign-out so in-flight loads from the previous account drop.
+    generation: u64,
 }
 
 impl Pictures {
@@ -467,6 +469,7 @@ impl Images {
         }
         pictures.loading.insert(asset.to_owned());
         let edge = pictures.wanted(asset);
+        let generation = pictures.generation;
         let animate = motion();
         let whole = pictures.whole.contains(asset);
         let (api, signals) = (self.api.clone(), self.signals.clone());
@@ -485,6 +488,7 @@ impl Images {
                 .filter(|frames| !frames.is_empty())
                 .map(|frames| fit(frames, edge));
             let _ = signals.try_send(Signal::Picture {
+                generation,
                 asset,
                 url,
                 image,
@@ -498,12 +502,16 @@ impl Images {
     /// this client just prepared, which is whole).
     pub fn loaded(
         &self,
+        generation: u64,
         asset: String,
         url: String,
         frames: Option<caper_client::pictures::Frames>,
         edge: u32,
     ) {
         let mut pictures = self.pictures.borrow_mut();
+        if generation != pictures.generation {
+            return;
+        }
         pictures.loading.remove(&asset);
         if let Some((first, _)) = frames.as_ref().and_then(|frames| frames.first()) {
             pictures.glows.insert(asset.clone(), glow(first));
@@ -641,6 +649,8 @@ impl Images {
         self.media.clear();
         *self.emoji_sheet.borrow_mut() = None;
         let mut pictures = self.pictures.borrow_mut();
+        pictures.generation = pictures.generation.wrapping_add(1);
+        pictures.loading.clear();
         pictures.ready.clear();
         pictures.animations.clear();
         pictures.used.clear();
@@ -707,14 +717,16 @@ pub fn texture_from(
         static CAIRO_FORMAT: bool = gtk::check_version(4, 14, 0).is_none();
     }
     let format = if CAIRO_FORMAT.with(|cairo| *cairo) {
-        for pixel in pixels.as_chunks_mut::<4>().0 {
-            if !bgra {
-                pixel.swap(0, 2);
-            }
-            let alpha = u16::from(pixel[3]);
-            if !premultiplied && alpha < 255 {
-                for channel in &mut pixel[..3] {
-                    *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
+        if !bgra || !premultiplied {
+            for pixel in pixels.as_chunks_mut::<4>().0 {
+                if !bgra {
+                    pixel.swap(0, 2);
+                }
+                let alpha = u16::from(pixel[3]);
+                if !premultiplied && alpha < 255 {
+                    for channel in &mut pixel[..3] {
+                        *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
+                    }
                 }
             }
         }

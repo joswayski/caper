@@ -85,6 +85,7 @@ internal class ApngDecoder(private val result: SourceFetchResult, private val op
         val outWidth = max(1, (apng.width * scale).toInt())
         val outHeight = max(1, (apng.height * scale).toInt())
         if (min(outWidth, outHeight) < min(MIN_EDGE, min(apng.width, apng.height))) return null
+        if (apng.width.toLong() * apng.height.toLong() * 4L > BYTE_BUDGET * 2L) return null
         val canvasBitmap = Bitmap.createBitmap(apng.width, apng.height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(canvasBitmap)
         val source = Paint(Paint.FILTER_BITMAP_FLAG).apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC) }
@@ -118,14 +119,24 @@ internal class ApngDecoder(private val result: SourceFetchResult, private val op
     class Factory : Decoder.Factory {
         override fun create(result: SourceFetchResult, options: Options, imageLoader: ImageLoader): Decoder? {
             val peek = result.source.source().peek()
+            val sig = ByteArray(8)
+            var sigRead = 0
+            while (sigRead < sig.size) {
+                val count = peek.read(sig, sigRead, sig.size - sigRead)
+                if (count < 0) break
+                sigRead += count
+            }
+            if (sigRead < 8 || !sig.contentEquals(Apng.SIGNATURE)) return null
             val header = ByteArray(HEADER_BYTES)
-            var read = 0
+            sig.copyInto(header)
+            var read = 8
             while (read < header.size) {
                 val count = peek.read(header, read, header.size - read)
                 if (count < 0) break
                 read += count
             }
-            return if (isAnimatedImage("image/png", header.copyOf(read))) ApngDecoder(result, options) else null
+            val slice = if (read == header.size) header else header.copyOf(read)
+            return if (isAnimatedImage("image/png", slice)) ApngDecoder(result, options) else null
         }
     }
 
@@ -148,7 +159,7 @@ internal class Apng(val width: Int, val height: Int, val frames: List<Frame>) {
     )
 
     companion object {
-        private val SIGNATURE = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+        internal val SIGNATURE = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
 
         /** Null for anything but a well-formed APNG with at least one frame. */
         fun parse(bytes: ByteArray): Apng? {
@@ -183,7 +194,7 @@ internal class Apng(val width: Int, val height: Int, val frames: List<Frame>) {
             var at = 8
             while (at + 12 <= bytes.size) {
                 val length = bytes.int(at)
-                if (length < 0 || at + 12 + length > bytes.size) return null
+                if (length < 0 || length > bytes.size - at - 12) return null
                 val type = String(bytes, at + 4, 4, Charsets.US_ASCII)
                 val body = bytes.copyOfRange(at + 8, at + 8 + length)
                 when (type) {

@@ -51,11 +51,29 @@ export function reactorName(author: Pick<ReactionAuthor, "displayName" | "userna
 /** Reuse names, not membership: the displayed snapshot (including local intent) owns who reacted. */
 export function reactionPeople(reaction: ChatReaction, selfId: string | undefined, list?: ReactionList) {
   const group = list?.reactions.find((item) => item.emoji === reaction.emoji);
-  const known = new Map(list?.reactions.flatMap((item) => item.authors.map((author) => [author.id, author] as const)));
-  const ids = [
-    ...(group?.authors.map((author) => author.id).filter((id) => reaction.authorIds.includes(id)) ?? []),
-    ...reaction.authorIds.filter((id) => !group?.authors.some((author) => author.id === id)),
-  ];
+  const known = new Map<string, ReactionAuthor>();
+  if (list) {
+    for (const item of list.reactions) {
+      for (const author of item.authors) known.set(author.id, author);
+    }
+  }
+  const authorSet = new Set(reaction.authorIds);
+  const seen = new Set<string>();
+  const ids: string[] = [];
+  if (group) {
+    for (const author of group.authors) {
+      if (authorSet.has(author.id) && !seen.has(author.id)) {
+        seen.add(author.id);
+        ids.push(author.id);
+      }
+    }
+  }
+  for (const id of reaction.authorIds) {
+    if (!seen.has(id)) {
+      seen.add(id);
+      ids.push(id);
+    }
+  }
   if (ids.some((id) => id !== selfId && !known.has(id))) return undefined;
   return ids.map((id) => ({ id, name: id === selfId ? "You" : reactorName(known.get(id)!) }));
 }

@@ -846,6 +846,7 @@ export default function Call({
   // focus to the conversation title that opens it.
   const closeMembers = useRef(members.change);
   closeMembers.current = members.change;
+  const handleCloseMembers = useCallback(() => closeMembers.current(false), []);
   useEffect(() => {
     if (!narrow || !membersVisible) return;
     const escape = (event: KeyboardEvent) => {
@@ -1348,16 +1349,41 @@ export default function Call({
         .map((item) => item.id)
         .join(",");
   const watchedActiveChannel = !!mediaChannelId && !demo && watchedChannels.split(",").includes(mediaChannelId);
+  const samePresence = (a: PublicPresence | undefined, b: PublicPresence) => {
+    if (!a || a.sessionStartedAt !== b.sessionStartedAt || a.participants.length !== b.participants.length)
+      return false;
+    for (let i = 0; i < a.participants.length; i++) {
+      const prev = a.participants[i];
+      const next = b.participants[i];
+      if (
+        prev.id !== next.id ||
+        prev.name !== next.name ||
+        prev.muted !== next.muted ||
+        prev.deafened !== next.deafened ||
+        prev.listening !== next.listening ||
+        prev.sharing !== next.sharing ||
+        prev.avatarId !== next.avatarId ||
+        prev.avatarAsset !== next.avatarAsset ||
+        prev.avatarUrl !== next.avatarUrl
+      )
+        return false;
+    }
+    return true;
+  };
   useEffect(() => {
     if (!idle || available !== true || watchedActiveChannel) return;
     return watchPresence(
       (snapshot) =>
-        setPublicParticipants((previous) => ({
-          ...previous,
-          [mediaRoot]: filterRecentlyLeft(channel?.id, mediaRoot, snapshot),
-        })),
+        setPublicParticipants((previous) => {
+          const next = filterRecentlyLeft(channel?.id, mediaRoot, snapshot);
+          return samePresence(previous[mediaRoot], next) ? previous : { ...previous, [mediaRoot]: next };
+        }),
       (online) => {
-        if (!online) setPublicParticipants((previous) => ({ ...previous, [mediaRoot]: { participants: [] } }));
+        if (!online)
+          setPublicParticipants((previous) => {
+            const empty: PublicPresence = { participants: [] };
+            return samePresence(previous[mediaRoot], empty) ? previous : { ...previous, [mediaRoot]: empty };
+          });
       },
       mediaRoot,
     );
@@ -1365,21 +1391,42 @@ export default function Call({
 
   useEffect(() => {
     if (!watchedChannels || available !== true) return;
-    const stops = watchedChannels.split(",").map((id) =>
+    const watchedList = watchedChannels.split(",");
+    const watchedSet = new Set(watchedList);
+    setChannelRosters((previous) => {
+      let pruned = false;
+      for (const key of Object.keys(previous)) {
+        if (!watchedSet.has(key) && key !== mediaChannelId) {
+          pruned = true;
+          break;
+        }
+      }
+      if (!pruned) return previous;
+      const next: Record<string, PublicPresence> = {};
+      for (const [key, value] of Object.entries(previous)) {
+        if (watchedSet.has(key) || key === mediaChannelId) next[key] = value;
+      }
+      return next;
+    });
+    const stops = watchedList.map((id) =>
       watchPresence(
         (snapshot) =>
-          setChannelRosters((previous) => ({
-            ...previous,
-            [id]: filterRecentlyLeft(id, `/api/channels/${encodeURIComponent(id)}/media`, snapshot),
-          })),
+          setChannelRosters((previous) => {
+            const next = filterRecentlyLeft(id, `/api/channels/${encodeURIComponent(id)}/media`, snapshot);
+            return samePresence(previous[id], next) ? previous : { ...previous, [id]: next };
+          }),
         (online) => {
-          if (!online) setChannelRosters((previous) => ({ ...previous, [id]: { participants: [] } }));
+          if (!online)
+            setChannelRosters((previous) => {
+              const empty: PublicPresence = { participants: [] };
+              return samePresence(previous[id], empty) ? previous : { ...previous, [id]: empty };
+            });
         },
         `/api/channels/${encodeURIComponent(id)}/media`,
       ),
     );
     return () => stops.forEach((stop) => stop());
-  }, [watchedChannels, available]);
+  }, [watchedChannels, available, mediaChannelId]);
 
   useEffect(() => {
     if (!navigator.mediaDevices) return;
@@ -1573,7 +1620,8 @@ export default function Call({
   /** Signed-in members: create the provider session as the pointer or focus reaches Join. */
   const prepareChannel = (channelId?: string) => {
     const root = channelId === channel?.id ? mediaRoot : rootFor(channelId);
-    if (!signedIn || demo || joinBlocked || (!idle && clientRoot.current === root)) return;
+    if (!signedIn || demo || !idle || available !== true || joinBlocked || (!idle && clientRoot.current === root))
+      return;
     if (hasWarmVoice()) return; // Join will use the connected pair instead.
     prepareVoiceJoin(root);
   };
@@ -1597,9 +1645,9 @@ export default function Call({
   const prepareRef = useRef(prepareChannel);
   prepareRef.current = prepareChannel;
   // Start preparing as the pointer approaches a Join button, not only on hover.
-  // One listener, at most one geometry check per frame, and only while signed in.
+  // One listener, at most one geometry check per frame, and only while signed in and idle.
   useEffect(() => {
-    if (!signedIn || demo) return;
+    if (!signedIn || demo || !idle || available !== true) return;
     let frame = 0,
       x = 0,
       y = 0;
@@ -1628,7 +1676,7 @@ export default function Call({
       document.removeEventListener("pointermove", move);
       cancelAnimationFrame(frame);
     };
-  }, [signedIn, demo]);
+  }, [signedIn, demo, idle, available]);
   // Touch has no approach, and pointerdown lands too close to the tap to help. On a
   // touch screen, prepare the viewed channel once when its Join button is shown;
   // Cloudflare keeps an unused session for 10-15 s, so this covers a prompt tap.
@@ -2983,9 +3031,9 @@ export default function Call({
               type="button"
               className="member-list-backdrop"
               aria-label="Close member list"
-              onClick={() => members.change(false)}
+              onClick={handleCloseMembers}
             />
-            {membersPanel(() => members.change(false))}
+            {membersPanel(handleCloseMembers)}
           </>
         )}
       </section>

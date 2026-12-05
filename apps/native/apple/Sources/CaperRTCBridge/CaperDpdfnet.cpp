@@ -63,7 +63,9 @@ struct CaperDpdfnet {
     std::array<float, kN> analysis{}, ola{}, window{};
     std::array<Complex, kN> time{}, frequency{};
     std::array<float, kBins * 2> spec{};
+    std::array<float, kBins * 2> enhanced{};
     std::vector<float> state;
+    std::vector<float> nextState;
     std::vector<float> initialState;
     bool primed = false;
 
@@ -85,6 +87,7 @@ struct CaperDpdfnet {
         std::copy(erbValues.begin(), erbValues.end(), state.begin());
         std::copy(specValues.begin(), specValues.end(), state.begin() + erbValues.size());
         initialState = state;
+        nextState.assign(kState, 0);
         for (int i = 0; i < kN; ++i) {
             double sine = std::sin(std::acos(-1.) * (i + 0.5) / kN);
             window[i] = std::sin(std::acos(-1.) / 2 * sine * sine);
@@ -92,8 +95,10 @@ struct CaperDpdfnet {
         // First-run graph compilation must not delay a live capture hop. Warm
         // against a separate initial state so it cannot alter live recurrence.
         std::array<float, kBins * 2> silence{};
+        std::array<float, kBins * 2> warmOut{};
         auto warmState = state;
-        (void)infer(silence, warmState);
+        std::vector<float> warmNext(kState, 0);
+        inferInto(silence, warmState, warmOut, warmNext);
     }
 
     void reset() {
@@ -101,22 +106,21 @@ struct CaperDpdfnet {
         analysis.fill(0); ola.fill(0); primed = false;
     }
 
-    std::array<float, kBins * 2> infer(const std::array<float, kBins * 2> &spectrum,
-                                       std::vector<float> &recurrent) {
+    void inferInto(const std::array<float, kBins * 2> &spectrum,
+                   std::vector<float> &recurrentIn,
+                   std::array<float, kBins * 2> &specOut,
+                   std::vector<float> &recurrentOut) {
         std::array<int64_t, 4> specShape{1, 1, kBins, 2};
         std::array<int64_t, 1> stateShape{kState};
         std::array<Ort::Value, 2> inputs{
             Ort::Value::CreateTensor<float>(memory, const_cast<float *>(spectrum.data()), spectrum.size(), specShape.data(), specShape.size()),
-            Ort::Value::CreateTensor<float>(memory, recurrent.data(), recurrent.size(), stateShape.data(), stateShape.size())};
+            Ort::Value::CreateTensor<float>(memory, recurrentIn.data(), recurrentIn.size(), stateShape.data(), stateShape.size())};
+        std::array<Ort::Value, 2> outputs{
+            Ort::Value::CreateTensor<float>(memory, specOut.data(), specOut.size(), specShape.data(), specShape.size()),
+            Ort::Value::CreateTensor<float>(memory, recurrentOut.data(), recurrentOut.size(), stateShape.data(), stateShape.size())};
         const char *inputNames[] = {"spec", "state_in"}, *outputNames[] = {"spec_e", "state_out"};
-        auto outputs = session.Run(Ort::RunOptions{nullptr}, inputNames, inputs.data(), 2, outputNames, 2);
-        if (outputs.size() != 2 || outputs[0].GetTensorTypeAndShapeInfo().GetElementCount() != kBins * 2 ||
-            outputs[1].GetTensorTypeAndShapeInfo().GetElementCount() != kState)
-            throw std::runtime_error("Unexpected model output shape");
-        std::array<float, kBins * 2> enhanced;
-        std::copy_n(outputs[0].GetTensorData<float>(), enhanced.size(), enhanced.begin());
-        std::copy_n(outputs[1].GetTensorData<float>(), recurrent.size(), recurrent.begin());
-        return enhanced;
+        session.Run(Ort::RunOptions{nullptr}, inputNames, inputs.data(), 2, outputNames, outputs.data(), 2);
+        std::swap(recurrentIn, recurrentOut);
     }
 
     void process(const float input[kHop], float output[kHop]) {
@@ -128,7 +132,7 @@ struct CaperDpdfnet {
             spec[i * 2] = static_cast<float>(forward.output[i].real());
             spec[i * 2 + 1] = static_cast<float>(forward.output[i].imag());
         }
-        auto enhanced = infer(spec, state);
+        inferInto(spec, state, enhanced, nextState);
         frequency.fill(0);
         for (int i = 0; i < kBins; ++i) frequency[i] = {enhanced[i * 2], enhanced[i * 2 + 1]};
         for (int i = 1; i < kBins - 1; ++i) frequency[kN - i] = std::conj(frequency[i]);

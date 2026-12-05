@@ -123,8 +123,8 @@ struct MessageRowState: Equatable {
         revision = message.revision ?? 1
         deleted = message.isDeleted
         extras = UIKitNativeMessageExtras.shows(message) ? message : nil
-        // Answers for its message links: a change reconfigures the row.
-        linkCards = MainActor.assumeIsolated { MessageLinkCards.shared.cards(for: message).map { $0.card } }
+        // Answers for its message links: passive read here; visible cells ask for updates.
+        linkCards = MainActor.assumeIsolated { MessageLinkCards.shared.cachedCards(for: message).map { $0.card } }
         pendingContent = nil
         pending = false
         pendingError = nil
@@ -721,6 +721,9 @@ final class MessageRowView: UIView, UIGestureRecognizerDelegate {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        if !adminBadge.isHidden, adminBadge.bounds.width > 0, adminBadge.bounds.height > 0 {
+            adminBadge.layer.shadowPath = UIBezierPath(roundedRect: adminBadge.bounds, cornerRadius: adminBadge.layer.cornerRadius).cgPath
+        }
         // A rotation or a different card width rewraps the chips.
         let width = column.bounds.width
         if width > 0, abs(width - chipsWidth) > 0.5, let state {
@@ -1432,15 +1435,34 @@ final class JoinRunCell: UICollectionViewCell, UITextViewDelegate {
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        open = nil
+        people = []
+        for view in faces.arrangedSubviews { (view as? AvatarView)?.cancel() }
+    }
+
     func configure(_ state: JoinRunState, open: @escaping (_ messageID: String) -> Void) {
         self.open = open
         people = state.run.people
-        faces.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        for person in state.run.people.prefix(Self.maxFaces) {
-            let face = AvatarView(side: 22)
-            face.layer.borderWidth = 2; face.layer.borderColor = UIKitStyle.conversation.resolvedColor(with: traitCollection).cgColor
+        let shown = Array(state.run.people.prefix(Self.maxFaces))
+        while faces.arrangedSubviews.count > shown.count {
+            let extra = faces.arrangedSubviews.last!
+            (extra as? AvatarView)?.cancel()
+            extra.removeFromSuperview()
+        }
+        let borderColor = UIKitStyle.conversation.resolvedColor(with: traitCollection).cgColor
+        for (index, person) in shown.enumerated() {
+            let face: AvatarView
+            if index < faces.arrangedSubviews.count, let existing = faces.arrangedSubviews[index] as? AvatarView {
+                face = existing
+            } else {
+                face = AvatarView(side: 22)
+                face.layer.borderWidth = 2
+                faces.addArrangedSubview(face)
+            }
+            face.layer.borderColor = borderColor
             face.show(name: person.author.name, avatarID: person.author.avatarId, picture: person.author.avatarPicture)
-            faces.addArrangedSubview(face)
         }
         lineCenter.constant = ceil(UIKitStyle.font(13, .bold).lineHeight) / 2
         let line = NSMutableAttributedString()

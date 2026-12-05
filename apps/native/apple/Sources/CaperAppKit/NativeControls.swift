@@ -72,7 +72,9 @@ class NativeView: NSView {
 
     private func setHovered(_ hovered: Bool) {
         guard isHovered != hovered else { return }
-        isHovered = hovered; hoverChanged()
+        isHovered = hovered
+        HoverSync.noteHover(self, hovered)
+        hoverChanged()
     }
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -453,13 +455,13 @@ final class NativeButton: NSButton, HoverSyncing {
     func syncHover() {
         let next = window?.isKeyWindow == true && pointerIsOver
         guard hovered != next else { return }
-        hovered = next; hoverDidChange()
+        hovered = next; HoverSync.noteHover(self, next); hoverDidChange()
     }
-    override func mouseEntered(with event: NSEvent) { hovered = true; hoverDidChange() }
-    override func mouseExited(with event: NSEvent) { hovered = false; hoverDidChange() }
+    override func mouseEntered(with event: NSEvent) { hovered = true; HoverSync.noteHover(self, true); hoverDidChange() }
+    override func mouseExited(with event: NSEvent) { hovered = false; HoverSync.noteHover(self, false); hoverDidChange() }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window == nil { hovered = false; hoverDidChange() }
+        if window == nil { hovered = false; HoverSync.noteHover(self, false); hoverDidChange() }
     }
     /// A right-click shows the button's `menu` as a Caper menu, not NSMenu's,
     /// and stops there rather than reaching the row or message behind it.

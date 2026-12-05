@@ -928,22 +928,26 @@ async fn publish_denoised_input(
     epoch: u64,
     published: impl FnOnce(&[i16]),
 ) -> Result<ProcessedVoice, String> {
-    let pcm = frame.data.as_ref().to_vec();
-    let started = Instant::now();
+    let mut input = [0i16; crate::dpdfnet_dsp::HOP];
+    if frame.data.len() != input.len() {
+        return Err("invalid 48 kHz mono microphone frame".into());
+    }
+    input.copy_from_slice(frame.data.as_ref());
     let (processor, processed) = tokio::task::spawn_blocking(move || {
         let mut processor = processor;
+        let mut enhanced = [0i16; crate::dpdfnet_dsp::HOP];
+        let started = Instant::now();
         let processed = processor
-            .process(&pcm, settings)
-            .map(|(_, enhanced)| enhanced);
+            .process_enhanced_into(&input, settings, &mut enhanced)
+            .map(|()| enhanced);
+        processor.observe_wall_time(started.elapsed());
         (processor, processed)
     })
     .await
     .map_err(|_| "microphone processing worker stopped".to_owned())?;
-    let mut processor = processor;
-    processor.observe_wall_time(started.elapsed());
     let data = processed?;
     let frame = AudioFrame {
-        data: data.into(),
+        data: std::borrow::Cow::Borrowed(&data[..]),
         sample_rate: 48_000,
         num_channels: 1,
         samples_per_channel: frame.samples_per_channel,

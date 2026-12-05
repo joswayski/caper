@@ -413,16 +413,23 @@ async fn record_squishes(
         .map_err(|_| unavailable())?;
     }
 
-    for (mood, count) in moods {
+    if !moods.is_empty() {
+        let mut mood_keys: Vec<&str> = Vec::with_capacity(moods.len());
+        let mut mood_counts: Vec<i64> = Vec::with_capacity(moods.len());
+        for (mood, count) in moods {
+            mood_keys.push(mood);
+            mood_counts.push(count);
+        }
         sqlx::query(
             "INSERT INTO public.caper_squish_moods (mood, total, updated_at)
-             VALUES ($1, $2, now())
+             SELECT m, c, now()
+             FROM unnest($1::text[], $2::bigint[]) AS t(m, c)
              ON CONFLICT (mood) DO UPDATE
              SET total = public.caper_squish_moods.total + EXCLUDED.total,
                  updated_at = now()",
         )
-        .bind(mood)
-        .bind(count)
+        .bind(&mood_keys)
+        .bind(&mood_counts)
         .execute(&mut *tx)
         .await
         .map_err(|_| unavailable())?;

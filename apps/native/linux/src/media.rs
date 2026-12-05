@@ -332,10 +332,11 @@ impl Media {
                 self.signals.clone(),
                 self.generation.get(),
             );
+            let cairo_format = gtk::check_version(4, 14, 0).is_none();
             std::thread::spawn(move || {
                 let full = key.starts_with(FULL_KEY);
                 let result = api.fetch_media(&url).and_then(|bytes| {
-                    if full {
+                    let mut decoded = if full {
                         caper_client::attachments::decode_image(&bytes, FULL_EDGE)
                             .map(|image| vec![(image, Duration::ZERO)])
                     } else {
@@ -344,12 +345,28 @@ impl Media {
                                 .map(|image| vec![(image, Duration::ZERO)])
                         })
                     }
-                    .ok_or(None)
+                    .ok_or(None)?;
+                    if cairo_format {
+                        for (image, _) in &mut decoded {
+                            for pixel in image.pixels.as_chunks_mut::<4>().0 {
+                                pixel.swap(0, 2);
+                                let alpha = u16::from(pixel[3]);
+                                if alpha < 255 {
+                                    for channel in &mut pixel[..3] {
+                                        *channel =
+                                            ((u16::from(*channel) * alpha + 127) / 255) as u8;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Ok(decoded)
                 });
                 let _ = signals.try_send(Signal::Media {
                     generation,
                     key,
                     url,
+                    premultiplied_bgra: cairo_format,
                     result,
                 });
             });
@@ -363,25 +380,31 @@ impl Media {
         generation: u64,
         key: String,
         url: String,
+        premultiplied_bgra: bool,
         result: Result<Vec<(Rgba, Duration)>, Option<u16>>,
     ) {
         if generation != self.generation.get() {
             return;
         }
         self.in_flight.set(self.in_flight.get().saturating_sub(1));
-        let frames: Option<Frames> = result.as_ref().ok().and_then(|frames| {
-            frames
-                .iter()
-                .map(|(image, delay)| texture(image).map(|texture| (texture, *delay)))
-                .collect()
-        });
+        let (frames, status): (Option<Frames>, Option<u16>) = match result {
+            Ok(raw_frames) => (
+                raw_frames
+                    .into_iter()
+                    .map(|(image, delay)| {
+                        texture_owned(image, premultiplied_bgra).map(|texture| (texture, delay))
+                    })
+                    .collect(),
+                None,
+            ),
+            Err(status) => (None, status),
+        };
         match frames {
             Some(frames) if !frames.is_empty() => {
                 let frames = self.ready(&key, frames);
                 self.wake(&key, &frames);
             }
             _ => {
-                let status = result.err().flatten();
                 let retried = self.retried.borrow().contains(&key);
                 let refresh = !unsigned(&key)
                     && on_fetch_failure(status, retried) == FailureAction::RefreshThenRetry;
@@ -429,6 +452,9 @@ impl Media {
     ) -> Option<String> {
         {
             let mut fresh = self.fresh.borrow_mut();
+            if fresh.len() >= 512 {
+                fresh.clear();
+            }
             for (id, url) in &urls {
                 if requested.contains(id) {
                     fresh.insert(id.clone(), url.clone());
@@ -532,6 +558,20 @@ pub fn texture(image: &Rgba) -> Option<gdk::Texture> {
         image.pixels.clone(),
         false,
         false,
+    ))
+}
+
+fn texture_owned(image: Rgba, premultiplied_bgra: bool) -> Option<gdk::Texture> {
+    let [width, height] = image.size;
+    if width == 0 || height == 0 || image.pixels.len() != width * height * 4 {
+        return None;
+    }
+    Some(crate::images::texture_from(
+        width,
+        height,
+        image.pixels,
+        premultiplied_bgra,
+        premultiplied_bgra,
     ))
 }
 

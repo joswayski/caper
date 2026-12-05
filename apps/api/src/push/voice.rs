@@ -51,31 +51,40 @@ pub(crate) async fn joined(state: &AppState, participant: Uuid) -> Result<(), Ap
     .fetch_one(&mut *tx)
     .await
     .map_err(super::database_error)?;
-    let channels: Vec<String> = sqlx::query_scalar(
-        "SELECT external_id FROM public.channels WHERE space_id=$1 AND deleted_at IS NULL",
-    )
-    .bind(space)
-    .fetch_all(&mut *tx)
-    .await
-    .map_err(super::database_error)?;
-    // Occupancy only decides anything once the cooldown has passed; skip the
-    // media-store read per channel, under the space's row lock, otherwise, and
-    // read a few channels at a time when it does.
-    let mut reads = futures_util::stream::iter(channels.into_iter().filter(|_| cooled))
-        .map(|channel| {
-            let mut room = state.clone();
-            room.media_channel = Some(channel);
-            async move { occupied_by_others(&room, participant).await }
-        })
-        .buffer_unordered(8);
+    // Occupancy only decides anything once the cooldown has passed; skip both
+    // the channel query and media-store reads under the space's row lock otherwise.
     let mut occupied = false;
-    while let Some(busy) = reads.next().await {
-        if busy? {
-            occupied = true;
-            break;
+    if cooled {
+        let mut channels: Vec<String> = sqlx::query_scalar(
+            "SELECT external_id FROM public.channels WHERE space_id=$1 AND deleted_at IS NULL",
+        )
+        .bind(space)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(super::database_error)?;
+        // When backed by Valkey, intersect with the active-rooms set (1 SMEMBERS)
+        // instead of issuing HGETALL for every idle text/voice channel in the space.
+        if let Some(store) = &state.store
+            && let Ok(active) = store.active_channels().await
+        {
+            let active: std::collections::HashSet<String> = active.into_iter().collect();
+            channels.retain(|channel| active.contains(channel));
         }
+        let mut reads = futures_util::stream::iter(channels)
+            .map(|channel| {
+                let mut room = state.clone();
+                room.media_channel = Some(channel);
+                async move { occupied_by_others(&room, participant).await }
+            })
+            .buffer_unordered(8);
+        while let Some(busy) = reads.next().await {
+            if busy? {
+                occupied = true;
+                break;
+            }
+        }
+        drop(reads);
     }
-    drop(reads);
     // A successful join becomes visible to the next space-serialized join only
     // here, after provider setup, even when no notification can be sent.
     let activated = activate(state, participant).await?;

@@ -4495,6 +4495,37 @@ export default function Spaces({
     });
     setSpaces((current) => current.map((space) => (space.id === next.space.id ? next.space : space)));
   };
+  const viewerMemberRoles = detail?.members.find((member) => member.id === account?.id)?.roleIds;
+  const memberRoleAuthority = useMemo(
+    () => ({
+      bits: permissions,
+      rank: viewerRank(owner, viewerMemberRoles, detail?.roles),
+    }),
+    [permissions, owner, viewerMemberRoles, detail?.roles],
+  );
+  const channelMemberIds = channel?.private ? detail?.channelMembers?.[channel.id] : undefined;
+  const memberPresenceChannel = useMemo(
+    () => (channel && channelMemberIds ? { name: channel.name, memberIds: channelMemberIds } : undefined),
+    [channel?.name, channelMemberIds],
+  );
+  const detailRef = useRef(detail);
+  detailRef.current = detail;
+  const replaceDetailRef = useRef(replaceDetail);
+  replaceDetailRef.current = replaceDetail;
+  const onMemberRolesStable = useCallback((memberId: string, roleIds: string[]) => {
+    const current = detailRef.current;
+    if (!current) return;
+    replaceDetailRef.current({
+      ...current,
+      members: current.members.map((member) => (member.id === memberId ? { ...member, roleIds } : member)),
+    });
+  }, []);
+  const messagePersonRef = useRef<(username: string) => Promise<void>>(async () => {});
+  const messagePersonStable = useCallback((username: string) => messagePersonRef.current(username), []);
+  const blockAuthorRef = useRef<(author: ChatAuthor) => void>(() => {});
+  const blockAuthorStable = useCallback((author: ChatAuthor) => blockAuthorRef.current(author), []);
+  const profileSpacesRef = useRef<(personId: string) => Space[]>(() => []);
+  const profileSpacesStable = useCallback((personId: string) => profileSpacesRef.current(personId), []);
   const changeChannelMembership = async (action: () => Promise<unknown>, openChannel?: string, left?: Channel) => {
     if (!detail || membershipSubmitting.current) return;
     const spaceId = detail.space.id;
@@ -5873,6 +5904,9 @@ export default function Spaces({
     directView || !detail.members.some((member) => member.id === personId)
       ? inviteSpaces
       : inviteSpaces.filter((space) => space.id !== detail.space.id);
+  messagePersonRef.current = messagePerson;
+  blockAuthorRef.current = blockAuthor;
+  profileSpacesRef.current = profileSpaces;
   // The open channel's permissions drive its composer, message actions and voice.
   const spaceChannelBits = (item: Channel) => channelBits(item, detail.space, account?.id);
 
@@ -6058,33 +6092,15 @@ export default function Spaces({
                   snapshots={presenceSnapshots}
                   members={detail.members}
                   roles={detail.roles}
-                  roleAuthority={{
-                    bits: permissions,
-                    rank: viewerRank(
-                      owner,
-                      detail.members.find((member) => member.id === account?.id)?.roleIds,
-                      detail.roles,
-                    ),
-                  }}
-                  onMemberRoles={(memberId, roleIds) =>
-                    replaceDetail({
-                      ...detail,
-                      members: detail.members.map((member) =>
-                        member.id === memberId ? { ...member, roleIds } : member,
-                      ),
-                    })
-                  }
+                  roleAuthority={memberRoleAuthority}
+                  onMemberRoles={onMemberRolesStable}
                   memberCount={detail.memberCount}
-                  channel={
-                    channel.private && detail.channelMembers?.[channel.id]
-                      ? { name: channel.name, memberIds: detail.channelMembers[channel.id] }
-                      : undefined
-                  }
+                  channel={memberPresenceChannel}
                   demo={detail.space.demo}
                   accountId={account?.id}
-                  onMessagePerson={messagePerson}
-                  onBlockAuthor={blockAuthor}
-                  profileSpaces={profileSpaces}
+                  onMessagePerson={messagePersonStable}
+                  onBlockAuthor={blockAuthorStable}
+                  profileSpaces={profileSpacesStable}
                   onClose={onClose}
                 />
               )

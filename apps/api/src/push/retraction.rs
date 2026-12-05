@@ -101,16 +101,44 @@ pub(super) async fn retract_pending(workers: &Workers) -> Result<bool, ()> {
     if claimed.is_empty() {
         return Ok(false);
     }
+    let apns_users: std::collections::HashSet<i64> = claimed
+        .iter()
+        .filter(|row| {
+            row.device_live
+                && matches!(
+                    Platform::parse(&row.transport),
+                    Some(Platform::Apns | Platform::ApnsSandbox)
+                )
+        })
+        .map(|row| row.recipient_id)
+        .collect();
+    let badge_counts: std::collections::HashMap<i64, Option<i64>> = stream::iter(apns_users)
+        .map(|user_id| async move {
+            (
+                user_id,
+                super::badge::count(&workers.pool, user_id).await.ok(),
+            )
+        })
+        .buffer_unordered(CONCURRENCY)
+        .collect()
+        .await;
     stream::iter(claimed)
-        .for_each_concurrent(CONCURRENCY, |claimed| async move {
-            let outcome = attempt(workers, &claimed).await;
-            record(workers, &claimed, outcome).await;
+        .for_each_concurrent(CONCURRENCY, |claimed| {
+            let badge = badge_counts.get(&claimed.recipient_id).copied().flatten();
+            async move {
+                let outcome = attempt(workers, &claimed, badge).await;
+                record(workers, &claimed, outcome).await;
+            }
         })
         .await;
     Ok(true)
 }
 
-async fn attempt(workers: &Workers, claimed: &Claimed) -> Result<Outcome, &'static str> {
+async fn attempt(
+    workers: &Workers,
+    claimed: &Claimed,
+    badge_count: Option<i64>,
+) -> Result<Outcome, &'static str> {
     if !claimed.device_live {
         return Err("device revoked");
     }
@@ -131,9 +159,7 @@ async fn attempt(workers: &Workers, claimed: &Claimed) -> Result<Outcome, &'stat
             .await);
     }
     if matches!(platform, Platform::Apns | Platform::ApnsSandbox) {
-        alert.badge_count = super::badge::count(&workers.pool, claimed.recipient_id)
-            .await
-            .ok();
+        alert.badge_count = badge_count;
     }
     let outcome = workers
         .push

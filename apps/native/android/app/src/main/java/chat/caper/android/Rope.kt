@@ -76,12 +76,13 @@ internal object Rope {
             while (pending >= SUBSTEP) {
                 pending -= SUBSTEP
                 moved = 0.0
-                val lambda = DoubleArray(SEGMENTS)
+                lambda.fill(0.0)
                 for (i in 1 until last) {
-                    val speed = hypot(x[i] - px[i], y[i] - py[i]) / SUBSTEP
+                    val dpx = x[i] - px[i]; val dpy = y[i] - py[i]
+                    val speed = kotlin.math.sqrt(dpx * dpx + dpy * dpy) / SUBSTEP
                     val slow = keep / (1.0 + feel.air * speed * SUBSTEP)
-                    val vx = (x[i] - px[i]) * slow
-                    val vy = (y[i] - py[i]) * slow
+                    val vx = dpx * slow
+                    val vy = dpy * slow
                     px[i] = x[i]; py[i] = y[i]
                     x[i] += vx; y[i] += vy + fy * SUBSTEP * SUBSTEP
                     moved = maxOf(moved, kotlin.math.abs(vx), kotlin.math.abs(vy))
@@ -96,7 +97,7 @@ internal object Rope {
                     for (k in 0 until last) {
                         val i = if (pass % 2 == 0) k else last - 1 - k
                         val dx = x[i + 1] - x[i]; val dy = y[i + 1] - y[i]
-                        val distance = maxOf(hypot(dx, dy), 1e-6)
+                        val distance = maxOf(kotlin.math.sqrt(dx * dx + dy * dy), 1e-6)
                         val wa = if (i == 0) 0.0 else 1.0
                         val wb = if (i + 1 == last) 0.0 else 1.0
                         val delta = (-(distance - segment) - softness * lambda[i]) / (wa + wb + softness)
@@ -107,13 +108,18 @@ internal object Rope {
                     }
                     for (c in obstacles) for (i in 1 until last) {
                         val dx = x[i] - c.x; val dy = y[i] - c.y
-                        val distance = hypot(dx, dy)
-                        if (distance < c.r && distance > 1e-6) { x[i] = c.x + dx / distance * c.r; y[i] = c.y + dy / distance * c.r }
+                        val distSq = dx * dx + dy * dy
+                        if (distSq < c.r * c.r && distSq > 1e-12) {
+                            val distance = kotlin.math.sqrt(distSq)
+                            x[i] = c.x + dx / distance * c.r; y[i] = c.y + dy / distance * c.r
+                        }
                     }
                 }
             }
             return moved
         }
+
+        private val lambda = DoubleArray(SEGMENTS)
 
         fun settle(start: Point, end: Point, obstacles: List<Circle>) {
             var calm = 0
@@ -132,9 +138,10 @@ internal object Rope {
 
     /** Where one reply's string is tied: both cup mouths, and the avatars' radii (0 for none). */
     data class Anchors(val source: Point, val sourceR: Double, val target: Point, val targetR: Double) {
-        val avatars: List<Circle>
-            get() = listOf(target to targetR, source to sourceR).filter { it.second > 0 }
-                .map { (p, r) -> Circle(p.x + r, p.y, r + 1.5) }
+        val avatars: List<Circle> = buildList(2) {
+            if (targetR > 0) add(Circle(target.x + targetR, target.y, targetR + 1.5))
+            if (sourceR > 0) add(Circle(source.x + sourceR, source.y, sourceR + 1.5))
+        }
     }
 
     private fun back(mouth: Point, turn: Double) = Point(mouth.x - CUP * cos(turn), mouth.y - CUP * sin(turn))

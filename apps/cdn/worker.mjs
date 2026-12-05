@@ -245,6 +245,8 @@ export default {
         response.headers.set("cache-control", browserCache(expires, now));
         response.headers.set("access-control-allow-origin", "*");
         return response;
+      } else if (hit) {
+        hit.body?.cancel?.().catch(() => {});
       }
     }
 
@@ -295,6 +297,13 @@ export default {
       const { suffix } = object.range;
       const offset = object.range.offset ?? (suffix === undefined ? 0 : object.size - Math.min(suffix, object.size));
       const length = object.range.length ?? object.size - offset;
+      if (length <= 0) {
+        object.body.cancel?.().catch(() => {});
+        return new Response(null, {
+          status: 416,
+          headers: { "cache-control": "no-store", "content-range": `bytes */${object.size}` },
+        });
+      }
       headers.set("content-range", `bytes ${offset}-${offset + length - 1}/${object.size}`);
       headers.set("content-length", String(length));
       return new Response(object.body, { status: 206, headers });

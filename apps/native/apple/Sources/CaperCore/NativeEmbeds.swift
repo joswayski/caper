@@ -29,7 +29,8 @@ private enum NativeEmbedSource {
 @MainActor private final class NativeEmbedMedia: EmbedNativeView {
     private let source: NativeEmbedSource
     private let title: String
-    private let picture = CALayer(), animation = AVPlayerLayer()
+    private let picture = CALayer()
+    private var animation: AVPlayerLayer?
     private var pictureTask: Task<Void, Never>?, playTask: Task<Void, Never>?
     private var loop: LoopingPlayback?
     private var player: AVPlayer?
@@ -38,28 +39,32 @@ private enum NativeEmbedSource {
     private var userPaused = false, active = false, playing = false
     #if os(macOS)
     private let button = AppKitMediaHitTarget()
-    private let playerView = AVPlayerView()
+    private var playerView: AVPlayerView?
     /// A looping GIF clip holds still while the window is minimized or covered.
     private lazy var visibility = AppKitWindowVisibility { [weak self] in self?.visibilityChanged() }
     #else
     private let button = UIButton(type: .custom)
-    private let playerController = AVPlayerViewController()
+    private var playerController: AVPlayerViewController?
     #endif
     init(_ source: NativeEmbedSource, title: String) {
         self.source = source; self.title = title
         super.init(frame: .zero)
         #if os(macOS)
         wantsLayer = true; layer?.backgroundColor = AppKitKit.raised.cgColor; layer?.cornerRadius = CaperTheme.Radius.item; layer?.masksToBounds = true
-        layer?.addSublayer(picture); layer?.addSublayer(animation)
+        layer?.addSublayer(picture)
         button.handler = { [weak self] in self?.activate() }; button.setAccessibilityLabel(title)
-        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(motionChanged), name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
+        if case .video(let video) = source, video.gif {
+            NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(motionChanged), name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
+        }
         #else
         backgroundColor = UIColor(CaperTheme.raised); layer.cornerRadius = CaperTheme.Radius.item; clipsToBounds = true
-        layer.addSublayer(picture); layer.addSublayer(animation)
+        layer.addSublayer(picture)
         button.addTarget(self, action: #selector(activate), for: .touchUpInside); button.accessibilityLabel = title
-        NotificationCenter.default.addObserver(self, selector: #selector(motionChanged), name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
+        if case .video(let video) = source, video.gif {
+            NotificationCenter.default.addObserver(self, selector: #selector(motionChanged), name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
+        }
         #endif
-        picture.contentsGravity = .resizeAspectFill; picture.masksToBounds = true; animation.videoGravity = .resizeAspectFill
+        picture.contentsGravity = .resizeAspectFill; picture.masksToBounds = true
         addSubview(button); navigation.openURL = OpenURLAction { url in nativeOpenEmbed(url); return .handled }
         updateButton()
         // Height follows the width the layout gives (capped at the media's own
@@ -99,13 +104,33 @@ private enum NativeEmbedSource {
         true
         #endif
     }
+    private func ensureAnimationLayer() -> AVPlayerLayer {
+        if let animation { return animation }
+        let layer = AVPlayerLayer()
+        layer.videoGravity = .resizeAspectFill
+        layer.frame = picture.frame
+        #if os(macOS)
+        self.layer?.insertSublayer(layer, above: picture)
+        #else
+        self.layer.insertSublayer(layer, above: picture)
+        #endif
+        animation = layer
+        return layer
+    }
     private func attachmentChanged(_ attached: Bool) {
         active = attached
         if !attached {
-            pictureTask?.cancel(); playTask?.cancel(); loop?.stop(); loop = nil; animation.player = nil; player?.pause()
+            pictureTask?.cancel(); playTask?.cancel(); loop?.stop(); loop = nil
+            animation?.player = nil
+            player?.pause(); player = nil
             web?.stopLoading(); web?.removeFromSuperview(); web = nil
-            #if os(iOS)
-            playerController.willMove(toParent: nil); playerController.view.removeFromSuperview(); playerController.removeFromParent()
+            #if os(macOS)
+            playerView?.player = nil; playerView?.removeFromSuperview()
+            #else
+            if let playerController {
+                playerController.player = nil
+                playerController.willMove(toParent: nil); playerController.view.removeFromSuperview(); playerController.removeFromParent()
+            }
             #endif
             playing = false; updateButton(); return
         }
@@ -122,7 +147,7 @@ private enum NativeEmbedSource {
         guard active, case .video(let video) = source, video.gif else { return }
         if CaperAccessibility.reduceMotion {
             playTask?.cancel(); playTask = nil; loop?.stop(); loop = nil
-            animation.player = nil; playing = false; updateButton()
+            animation?.player = nil; playing = false; updateButton()
         }
         else if !userPaused { startLoop(video) }
     }
@@ -148,25 +173,35 @@ private enum NativeEmbedSource {
         guard !automatic || !CaperAccessibility.reduceMotion else { return }
         if let loop { if shows { loop.player.play() }; playing = true; updateButton(); return }
         guard let url = LinkEmbeds.openableURL(video.url) else { return }
-        let loop = LoopingPlayback(url: url); self.loop = loop; animation.player = loop.player
+        let loop = LoopingPlayback(url: url); self.loop = loop; ensureAnimationLayer().player = loop.player
         playTask = Task { [weak self] in
             let loaded = await loop.loads()
             guard !Task.isCancelled, let self, self.loop === loop, active else { return }
             if loaded, !automatic || !CaperAccessibility.reduceMotion, !userPaused { playing = true; if shows { loop.player.play() } }
-            else { loop.stop(); self.loop = nil; animation.player = nil; playing = false }
+            else { loop.stop(); self.loop = nil; animation?.player = nil; playing = false }
             updateButton()
         }
     }
     private func attachPlayer() {
         #if os(macOS)
-        playerView.player = player; if playerView.superview == nil { addSubview(playerView) }
+        let view = playerView ?? {
+            let created = AVPlayerView()
+            playerView = created
+            return created
+        }()
+        view.player = player; if view.superview == nil { addSubview(view) }
         #else
-        playerController.player = player
-        if playerController.parent == nil {
+        let controller = playerController ?? {
+            let created = AVPlayerViewController()
+            playerController = created
+            return created
+        }()
+        controller.player = player
+        if controller.parent == nil {
             var responder: UIResponder? = next
             while let current = responder {
                 if let parent = current as? UIViewController {
-                    parent.addChild(playerController); addSubview(playerController.view); playerController.didMove(toParent: parent); break
+                    parent.addChild(controller); addSubview(controller.view); controller.didMove(toParent: parent); break
                 }
                 responder = current.next
             }
@@ -193,11 +228,11 @@ private enum NativeEmbedSource {
     private func layoutMedia() {
         CATransaction.begin(); CATransaction.setDisableActions(true)
         let frame = CGRect(x: 0, y: 0, width: min(bounds.width, source.size.width), height: bounds.height)
-        picture.frame = frame; animation.frame = frame; button.frame = frame; web?.frame = frame
+        picture.frame = frame; animation?.frame = frame; button.frame = frame; web?.frame = frame
         #if os(macOS)
-        playerView.frame = frame
+        playerView?.frame = frame
         #else
-        if playerController.isViewLoaded { playerController.view.frame = frame }
+        if let playerController, playerController.isViewLoaded { playerController.view.frame = frame }
         #endif
         CATransaction.commit()
     }

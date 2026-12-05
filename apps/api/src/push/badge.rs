@@ -111,19 +111,34 @@ pub(super) async fn sync_pending(workers: &Workers) -> Result<bool, ()> {
     if claimed.is_empty() {
         return Ok(false);
     }
+    let live_users: std::collections::HashSet<i64> = claimed
+        .iter()
+        .filter(|row| row.live && Platform::parse(&row.transport).is_some())
+        .map(|row| row.user_id)
+        .collect();
+    let badge_counts: std::collections::HashMap<i64, Result<i64, ()>> = stream::iter(live_users)
+        .map(
+            |user_id| async move { (user_id, count(&workers.pool, user_id).await.map_err(|_| ())) },
+        )
+        .buffer_unordered(CONCURRENCY)
+        .collect()
+        .await;
     stream::iter(claimed)
-        .for_each_concurrent(CONCURRENCY, |claimed| async move {
-            sync(workers, &claimed).await;
+        .for_each_concurrent(CONCURRENCY, |claimed| {
+            let cached = badge_counts.get(&claimed.user_id).copied();
+            async move {
+                sync(workers, &claimed, cached).await;
+            }
         })
         .await;
     Ok(true)
 }
 
-async fn sync(workers: &Workers, claimed: &Claimed) {
+async fn sync(workers: &Workers, claimed: &Claimed, cached_count: Option<Result<i64, ()>>) {
     let pool = &workers.pool;
     let platform = Platform::parse(&claimed.transport);
     let (outcome, count) = match (claimed.live, platform) {
-        (true, Some(platform)) => match count(pool, claimed.user_id).await {
+        (true, Some(platform)) => match cached_count.unwrap_or(Err(())) {
             // Already showing it: nothing to send.
             Ok(count) if Some(count) == claimed.badge_count => (Outcome::Delivered, Some(count)),
             Ok(count) => (
@@ -133,7 +148,7 @@ async fn sync(workers: &Workers, claimed: &Claimed) {
                     .await,
                 Some(count),
             ),
-            Err(_) => (
+            Err(()) => (
                 Outcome::Retry {
                     error: "badge count unavailable".into(),
                     after: None,

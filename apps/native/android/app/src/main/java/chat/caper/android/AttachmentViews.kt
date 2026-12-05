@@ -437,9 +437,8 @@ internal fun replyAttachmentPreviewUrl(attachment: ChatAttachment): String? = wh
         modifier = modifier, contentScale = scale,
         onSuccess = { state ->
             val image = state.result.image
-            // Retain only a still from an animated drawable, not its playback state.
-            val preview = if (image.shareable) image else image.asDrawable(context.resources).toBitmap().asImage()
-            loader.memoryCache?.set(previewKey, MemoryCache.Value(preview))
+            // Retain only shareable stills; rasterizing animated drawables via toBitmap() blocks the main thread.
+            if (image.shareable) loader.memoryCache?.set(previewKey, MemoryCache.Value(image))
         },
         onError = { error -> if (data != null) onLoadFailed(attachment, error.result.throwable.httpStatus()) },
     )

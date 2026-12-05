@@ -467,7 +467,7 @@ public struct SpacesResponse: Codable, Sendable {
     }
 }
 
-public struct SpaceDetail: Codable, Sendable {
+public struct SpaceDetail: Codable, Equatable, Sendable {
     public let space: Space
     public let channels: [Channel]
     /// The space's channel categories in display order; empty on older servers.

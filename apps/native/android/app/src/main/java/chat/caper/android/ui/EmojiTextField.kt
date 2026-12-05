@@ -98,13 +98,15 @@ private val FormatExitEase = CubicBezierEasing(0.45f, 0f, 0.2f, 1f)
     var restoringHistory by remember { mutableStateOf(false) }
     SideEffect { history.remember(value.text) }
     val clipboard = androidx.compose.ui.platform.LocalClipboard.current
-    val visibleClipboard = remember(clipboard, value.text, value.selection) {
+    val latestValue by androidx.compose.runtime.rememberUpdatedState(value)
+    val visibleClipboard = remember(clipboard) {
         object : androidx.compose.ui.platform.Clipboard by clipboard {
             override suspend fun setClipEntry(clipEntry: androidx.compose.ui.platform.ClipEntry?) {
-                val selected = value.text.substring(value.selection.min, value.selection.max)
+                val current = latestValue
+                val selected = current.text.substring(current.selection.min, current.selection.max)
                 val entry = if (clipEntry?.clipData?.itemCount == 1 && clipEntry.clipData.getItemAt(0).text?.toString() == selected) {
                     androidx.compose.ui.platform.ClipEntry(android.content.ClipData.newPlainText("message",
-                        chat.caper.android.data.copiedFormatText(value.text, value.selection.min, value.selection.max)))
+                        chat.caper.android.data.copiedFormatText(current.text, current.selection.min, current.selection.max)))
                 } else clipEntry
                 clipboard.setClipEntry(entry)
             }
@@ -127,7 +129,7 @@ private val FormatExitEase = CubicBezierEasing(0.45f, 0f, 0.2f, 1f)
                     val first = text[start].code
                     val maybeEmoji = first >= 0x80 || (end - start > 1 && (first == '#'.code || first == '*'.code || first in '0'.code..'9'.code))
                     if (maybeEmoji) {
-                        EmojiArtwork.name(context, text.substring(start, end))?.let { add(Triple(start, end, it)) }
+                        EmojiArtwork.nameIfLoaded(text.substring(start, end))?.let { add(Triple(start, end, it)) }
                     }
                     start = end; end = iterator.next()
                 }
@@ -256,16 +258,24 @@ private val FormatExitEase = CubicBezierEasing(0.45f, 0f, 0.2f, 1f)
                                         val still = reducedMotion()
                                         val lastStyles = remember { mutableIntStateOf(0) }
                                         val lastAllowed = remember { mutableIntStateOf(0) }
-                                        if (showFormat) {
-                                            lastStyles.intValue = selectionStyles(value.text, value.selection.min, value.selection.max)
-                                            var allowedMask = 0
-                                            for (bit in intArrayOf(
-                                                FormatStyle.BOLD, FormatStyle.ITALIC, FormatStyle.UNDERLINE, FormatStyle.STRIKETHROUGH,
-                                                FormatStyle.CODE, FormatStyle.CODE_BLOCK, FormatStyle.QUOTE, FormatStyle.SPOILER,
-                                            )) {
-                                                if (formatted(bit) != null) allowedMask = allowedMask or bit
+                                        val computedFormat = remember(showFormat, value.text, value.selection.min, value.selection.max) {
+                                            if (!showFormat) null else {
+                                                val styles = selectionStyles(value.text, value.selection.min, value.selection.max)
+                                                var allowedMask = 0
+                                                for (bit in intArrayOf(
+                                                    FormatStyle.BOLD, FormatStyle.ITALIC, FormatStyle.UNDERLINE, FormatStyle.STRIKETHROUGH,
+                                                    FormatStyle.CODE, FormatStyle.CODE_BLOCK, FormatStyle.QUOTE, FormatStyle.SPOILER,
+                                                )) {
+                                                    if (toggleFormat(value.text, value.selection.min, value.selection.max, bit) != null) {
+                                                        allowedMask = allowedMask or bit
+                                                    }
+                                                }
+                                                styles to allowedMask
                                             }
-                                            lastAllowed.intValue = allowedMask
+                                        }
+                                        if (computedFormat != null) {
+                                            lastStyles.intValue = computedFormat.first
+                                            lastAllowed.intValue = computedFormat.second
                                         }
                                         AnimatedVisibility(
                                             visible = showFormat,

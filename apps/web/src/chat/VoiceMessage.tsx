@@ -63,9 +63,10 @@ export function VoicePlayer({
     return () => observer.disconnect();
   }, []);
   const bars = useMemo(() => resampleWaveform(waveform, count), [waveform, count]);
-  const progress = duration ? Math.min(1, position / duration) : 0;
-  const started = playing || position > 0;
-  positionRef.current = playing ? positionRef.current : position;
+  const currentPosition = playing ? positionRef.current : position;
+  const progress = duration ? Math.min(1, currentPosition / duration) : 0;
+  const started = playing || currentPosition > 0;
+  positionRef.current = currentPosition;
 
   useEffect(() => {
     if (!playing) return;
@@ -151,7 +152,7 @@ export function VoicePlayer({
   };
 
   const total = formatVoiceDuration(duration);
-  const time = started ? formatVoiceDuration(Math.max(0, duration - position), "ceil") : total;
+  const time = started ? formatVoiceDuration(Math.max(0, duration - currentPosition), "ceil") : total;
   return (
     <div className="chat-voice" data-playing={playing || undefined} data-compact={compact || undefined}>
       <button
@@ -175,8 +176,8 @@ export function VoicePlayer({
         aria-label="Voice message position"
         aria-valuemin={0}
         aria-valuemax={Math.round(duration / 1_000)}
-        aria-valuenow={Math.round(position / 1_000)}
-        aria-valuetext={`${spokenDuration(position)} of ${spokenDuration(duration)}`}
+        aria-valuenow={Math.round(currentPosition / 1_000)}
+        aria-valuetext={`${spokenDuration(currentPosition)} of ${spokenDuration(duration)}`}
         data-flat={!waveform || undefined}
         onPointerDown={(event) => {
           if (!event.isPrimary || event.button !== 0) return;

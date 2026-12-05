@@ -2091,9 +2091,12 @@ internal fun headerSubtitle(members: Int?, inVoice: Int): String = listOfNotNull
     val name = state.account?.displayName ?: "Guest"
     // Web: account spaces show the server's presence for you; General and guests show local presence.
     val accountPresence = state.account != null && state.selectedSpace?.space?.demo == false
+    val lifecycleOwner = LocalLifecycleOwner.current
     var local by remember { mutableStateOf("offline") }
-    if (!accountPresence) LaunchedEffect(state.gateway) {
-        while (true) { local = viewModel.localPresence(); kotlinx.coroutines.delay(1_000) }
+    if (!accountPresence) LaunchedEffect(state.gateway, lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) { local = viewModel.localPresence(); kotlinx.coroutines.delay(1_000) }
+        }
     }
     Box {
         Avatar(
@@ -4592,8 +4595,9 @@ private class PickerChoice(val key: String, val entry: EmojiEntry?, val custom: 
     var motion by remember(motionKey) { mutableStateOf<Job?>(null) }
     // The heading row grows with the text size; the upper cup follows its avatar's centre.
     var headingHeight by remember { mutableIntStateOf(0) }
+    val ropePath = remember(motionKey) { Path() }
     DisposableEffect(motionKey, hidden, still) {
-        onDispose { motion?.cancel(); motion = null; dangle[0]?.rest() }
+        onDispose { motion?.cancel(); motion = null }
     }
     val action = if (onOpen == null || reference.deleted) Modifier else Modifier.clickable(role = Role.Button, onClickLabel = "View original message", onClick = onOpen)
     Column(Modifier.fillMaxWidth().onGloballyPositioned { coordinates ->
@@ -4614,11 +4618,11 @@ private class PickerChoice(val key: String, val entry: EmojiEntry?, val custom: 
         }
     }.drawWithContent {
         drawContent()
-        if (hidden) return@drawWithContent
+        if (hidden || headingHeight <= 0) return@drawWithContent
         // Each cup's mouth meets its avatar's left edge at the avatar's vertical centre: the quoted author's 16dp
         // avatar opens the heading row, inside the card (62dp, as the text column) and its 10dp padding, below the
         // 9dp top and 6dp padding; the replying author's 34dp avatar sits 4dp below this context, 18dp in.
-        val sourceX = 72.dp.toPx(); val sourceY = 15.dp.toPx() + (if (headingHeight > 0) headingHeight.toFloat() else 18.dp.toPx()) / 2
+        val sourceX = 72.dp.toPx(); val sourceY = 15.dp.toPx() + headingHeight.toFloat() / 2
         val targetX = 18.dp.toPx(); val bottom = size.height + 21.dp.toPx()
         // Row-local dp, so scrolling moves the frame, not the anchors.
         val anchors = Rope.Anchors(
@@ -4628,19 +4632,16 @@ private class PickerChoice(val key: String, val entry: EmojiEntry?, val custom: 
         val current = dangle[0]?.takeIf { it.anchors == anchors } ?: Rope.Dangle(motionKey, anchors).also { dangle[0] = it }
         frame // Redraw each simulated frame.
         val thread = current.thread
-        val px = { i: Int -> Offset(thread.x[i].toFloat() * density, thread.y[i].toFloat() * density) }
-        val path = Path().apply {
-            val start = px(0)
-            moveTo(start.x, start.y)
-            for (i in 1 until Rope.SEGMENTS) {
-                val p = px(i); val n = px(i + 1)
-                quadraticTo(p.x, p.y, (p.x + n.x) / 2, (p.y + n.y) / 2)
-            }
-            val end = px(Rope.SEGMENTS)
-            lineTo(end.x, end.y)
+        ropePath.rewind()
+        ropePath.moveTo(thread.x[0].toFloat() * density, thread.y[0].toFloat() * density)
+        for (i in 1 until Rope.SEGMENTS) {
+            val px = thread.x[i].toFloat() * density; val py = thread.y[i].toFloat() * density
+            val nx = thread.x[i + 1].toFloat() * density; val ny = thread.y[i + 1].toFloat() * density
+            ropePath.quadraticTo(px, py, (px + nx) / 2, (py + ny) / 2)
         }
+        ropePath.lineTo(thread.x[Rope.SEGMENTS].toFloat() * density, thread.y[Rope.SEGMENTS].toFloat() * density)
         // Tin-can red, like the cups' metal: artwork, not a theme colour.
-        drawPath(path, Color(0xFFD9363E).copy(alpha = 0.85f), style = Stroke(1.1.dp.toPx(), cap = StrokeCap.Round))
+        drawPath(ropePath, Color(0xFFD9363E).copy(alpha = 0.85f), style = Stroke(1.1.dp.toPx(), cap = StrokeCap.Round))
         val degrees = 180f / kotlin.math.PI.toFloat()
         replySocket(Offset(sourceX, sourceY), current.sourceTurn.toFloat() * degrees)
         replySocket(Offset(targetX, bottom), current.targetTurn.toFloat() * degrees)

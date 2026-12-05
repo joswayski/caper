@@ -363,6 +363,11 @@ private val EmbedMediaShape = ItemShape
 @SuppressLint("SetJavaScriptEnabled")
 @Composable private fun EmbedPlayerPage(url: String, uriHandler: UriHandler, modifier: Modifier) {
     val latestHandler by rememberUpdatedState(uriHandler)
+    var webView by remember { mutableStateOf<WebView?>(null) }
+    LifecycleStartEffect(webView) {
+        webView?.onResume()
+        onStopOrDispose { webView?.onPause() }
+    }
     AndroidView(
         factory = { context ->
             // A device whose WebView is missing or updating plays it in the browser instead.
@@ -394,10 +399,13 @@ private val EmbedMediaShape = ItemShape
                     }
                 }
                 loadUrl(url)
+                webView = this
             }
         },
         onRelease = { view ->
+            if (webView === view) webView = null
             (view as? WebView)?.apply {
+                onPause()
                 stopLoading()
                 clearHistory()
                 clearCache(true)

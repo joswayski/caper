@@ -77,9 +77,16 @@ fn bgra_into(image: &caper_client::Rgba, out: &mut Vec<u8>) {
     out.clear();
     out.reserve(image.pixels.len());
     for p in image.pixels.as_chunks::<4>().0 {
-        let a = p[3] as u32;
-        let m = |c: u8| ((c as u32 * a + 127) / 255) as u8;
-        out.extend_from_slice(&[m(p[2]), m(p[1]), m(p[0]), p[3]]);
+        let a = p[3];
+        if a == 255 {
+            out.extend_from_slice(&[p[2], p[1], p[0], 255]);
+        } else if a == 0 {
+            out.extend_from_slice(&[0, 0, 0, 0]);
+        } else {
+            let a32 = u32::from(a);
+            let m = |c: u8| ((u32::from(c) * a32 + 127) / 255) as u8;
+            out.extend_from_slice(&[m(p[2]), m(p[1]), m(p[0]), a]);
+        }
     }
 }
 

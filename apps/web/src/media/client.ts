@@ -177,6 +177,11 @@ export function prepareVoiceJoin(apiRoot: string) {
   if (!channelId || typeof window === "undefined") return; // The public demo creates on join.
   const now = Date.now();
   if (now - (prepared.get(apiRoot) ?? -Infinity) < PREPARE_INTERVAL_MS) return;
+  if (prepared.size >= 64) {
+    for (const [key, at] of prepared) {
+      if (now - at >= PREPARE_INTERVAL_MS) prepared.delete(key);
+    }
+  }
   prepared.set(apiRoot, now);
   void appGateway()
     .command({ method: "media.prepare", channelId, body: {}, timeoutMs: 5_000 })

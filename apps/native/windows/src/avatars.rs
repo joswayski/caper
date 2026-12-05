@@ -51,7 +51,7 @@ impl Avatar {
     }
 }
 
-type Loaded = (String, String, Option<caper_client::pictures::Frames>);
+type Loaded = (u64, String, String, Option<caper_client::pictures::Frames>);
 
 /// An uploaded picture on the GPU: its frames and how long each shows.
 struct Picture {
@@ -94,6 +94,8 @@ struct Cache {
     pictures: HashMap<String, std::rc::Rc<Picture>>,
     used: HashMap<String, u64>,
     clock: u64,
+    /// Bumped on sign-out so in-flight loads from the previous account drop.
+    generation: u64,
     /// Windows' animation setting, read once a second at most.
     motion: (bool, Option<Instant>),
     loading: HashSet<String>,
@@ -120,6 +122,7 @@ impl Default for Cache {
             pictures: HashMap::new(),
             used: HashMap::new(),
             clock: 0,
+            generation: 0,
             motion: (true, None),
             loading: HashSet::new(),
             failed: HashMap::new(),
@@ -221,6 +224,8 @@ pub fn connect(api: Api, hwnd: HWND) {
 /// Signed out: pictures belong to the account that saw them.
 pub fn clear() {
     CACHE.with_borrow_mut(|c| {
+        c.generation = c.generation.wrapping_add(1);
+        c.loading.clear();
         c.decoded.clear();
         c.pictures.clear();
         c.used.clear();
@@ -261,7 +266,10 @@ pub fn save_local(key: &str, asset: &str) {
 pub fn poll() -> bool {
     CACHE.with_borrow_mut(|c| {
         let mut ready = false;
-        while let Ok((asset, url, image)) = c.rx.try_recv() {
+        while let Ok((generation, asset, url, image)) = c.rx.try_recv() {
+            if generation != c.generation {
+                continue;
+            }
             c.loading.remove(&asset);
             match image {
                 Some(image) => {
@@ -430,7 +438,7 @@ fn fetch(c: &mut Cache, asset: &str, url: &str) {
         return;
     }
     c.loading.insert(asset.to_owned());
-    let (api, tx, hwnd) = (api.clone(), c.tx.clone(), c.hwnd);
+    let (api, tx, hwnd, generation) = (api.clone(), c.tx.clone(), c.hwnd, c.generation);
     let whole = c.whole.contains(asset);
     let (asset, url) = (asset.to_owned(), url.to_owned());
     std::thread::spawn(move || {
@@ -447,7 +455,7 @@ fn fetch(c: &mut Cache, asset: &str, url: &str) {
             })
             .filter(|f| f.iter().all(|(i, _)| i.size[0] > 0 && i.size[1] > 0))
             .filter(|f| !f.is_empty());
-        let _ = tx.send((asset, url, frames));
+        let _ = tx.send((generation, asset, url, frames));
         unsafe {
             let _ = PostMessageW(
                 Some(HWND(hwnd as _)),

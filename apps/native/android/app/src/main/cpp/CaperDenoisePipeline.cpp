@@ -6,10 +6,10 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
-#include <condition_variable>
 #include <cstdint>
 #include <cstring>
-#include <mutex>
+#include <ctime>
+#include <semaphore.h>
 #include <thread>
 
 namespace {
@@ -49,43 +49,44 @@ struct CaperDenoisePipeline {
     std::atomic<int> mode{0};
     std::atomic<unsigned> completedHops{0};
     std::atomic<uint64_t> totalProcessingMicros{0}, maxProcessingMicros{0};
-    std::mutex wakeMutex;
-    std::condition_variable wakeCv;
-    std::atomic<uint64_t> wakeSeq{0};
+    sem_t wakeSem{};
+    std::atomic<bool> wakePending{false};
     std::thread worker;
 
     CaperDenoisePipeline(const char *path, double sampleRate)
         : model(CaperDpdfnetCreate(path)), fallback(rnnoise_create(nullptr)), rate(sampleRate) {
+        sem_init(&wakeSem, 0, 0);
         mode.store(model ? 1 : fallback ? 2 : 0, std::memory_order_release);
         if (mode.load(std::memory_order_acquire)) worker = std::thread([this] { run(); });
     }
     ~CaperDenoisePipeline() {
-        {
-            std::lock_guard<std::mutex> lock(wakeMutex);
-            stopping.store(true, std::memory_order_release);
-            wakeSeq.fetch_add(1, std::memory_order_release);
-        }
-        wakeCv.notify_one();
+        stopping.store(true, std::memory_order_release);
+        notifyWorker();
         if (worker.joinable()) worker.join();
+        sem_destroy(&wakeSem);
         CaperDpdfnetDestroy(model);
         rnnoise_destroy(fallback);
     }
 
-    // Lock-free on real-time audio callbacks; wakes the worker immediately.
+    // Lock-free and async-signal-safe on real-time audio callbacks; never drops a wakeup.
     void notifyWorker() {
-        wakeSeq.fetch_add(1, std::memory_order_release);
-        wakeCv.notify_one();
+        if (!wakePending.exchange(true, std::memory_order_acq_rel)) {
+            sem_post(&wakeSem);
+        }
     }
 
     void waitForSamples() {
-        uint64_t observed = wakeSeq.load(std::memory_order_acquire);
         if (stopping.load(std::memory_order_acquire) || failed.load(std::memory_order_acquire)) return;
-        std::unique_lock<std::mutex> lock(wakeMutex);
-        wakeCv.wait_for(lock, std::chrono::milliseconds(50), [&] {
-            return wakeSeq.load(std::memory_order_acquire) != observed ||
-                   stopping.load(std::memory_order_acquire) ||
-                   failed.load(std::memory_order_acquire);
-        });
+        if (wakePending.exchange(false, std::memory_order_acq_rel) && incoming.count() > 0) return;
+        struct timespec ts{};
+        clock_gettime(CLOCK_REALTIME, &ts);
+        ts.tv_nsec += 50 * 1000 * 1000;
+        if (ts.tv_nsec >= 1000000000L) {
+            ts.tv_sec += 1;
+            ts.tv_nsec -= 1000000000L;
+        }
+        sem_timedwait(&wakeSem, &ts);
+        wakePending.store(false, std::memory_order_release);
     }
 
     void run() {
@@ -155,9 +156,9 @@ struct CaperDenoisePipeline {
                     value = 0;
                     mode.store(fallback ? 2 : 0, std::memory_order_release);
                 }
-                if (!outgoing.push(value, previousHopEpoch == hopEpoch ? hopEpoch : 0)) {
-                    failed.store(true, std::memory_order_release); break;
-                }
+                // Drop excess output samples under temporary backpressure instead of
+                // permanently failing and muting the microphone for the rest of the call.
+                (void)outgoing.push(value, previousHopEpoch == hopEpoch ? hopEpoch : 0);
                 outputPosition += 48000. / rate;
             }
             outputPosition -= kHop;
@@ -206,25 +207,23 @@ extern "C" int CaperDenoisePipelineProcess(CaperDenoisePipeline *pipeline,
         return 0;
     }
     // Switch to RNNoise at eight hops on the worker; allow a bounded further
-    // reserve for it to catch up. Beyond that, shed this block as silence
-    // instead of failing for the rest of the call: one slow first inference or
-    // a scheduling hiccup must not mute the microphone permanently. Raw capture
-    // is still never exposed.
-    if (pipeline->incoming.count() + frames > pipeline->rate * .16) {
-        std::memset(output, 0, frames * sizeof(int16_t));
-        std::memset(epochs, 0, frames * sizeof(uint32_t));
-        return 1;
-    }
-    const float scale = std::clamp(gain, 0, 200) / 100.f / 32768.f;
-    for (unsigned i = 0; i < frames; ++i) {
-        if (!pipeline->incoming.push(input[i] * scale, publicationEpoch)) {
-            pipeline->failed.store(true, std::memory_order_release);
-            std::memset(output, 0, frames * sizeof(int16_t));
-            std::memset(epochs, 0, frames * sizeof(uint32_t));
-            return 0;
+    // reserve for it to catch up. Beyond that, shed this input block while still
+    // draining outgoing so the worker never stalls behind a full output ring.
+    const bool shedInput = pipeline->incoming.count() + frames > pipeline->rate * .16;
+    if (!shedInput) {
+        const float scale = std::clamp(gain, 0, 200) / 100.f / 32768.f;
+        for (unsigned i = 0; i < frames; ++i) {
+            if (!pipeline->incoming.push(input[i] * scale, publicationEpoch)) {
+                pipeline->failed.store(true, std::memory_order_release);
+                std::memset(output, 0, frames * sizeof(int16_t));
+                std::memset(epochs, 0, frames * sizeof(uint32_t));
+                return 0;
+            }
         }
+        if (frames > 0) pipeline->notifyWorker();
+    } else {
+        pipeline->notifyWorker();
     }
-    if (frames > 0) pipeline->notifyWorker();
     // The caller may pass the same buffer for input and output. Never leave
     // raw capture in a short read or startup frame.
     std::memset(output, 0, frames * sizeof(int16_t));

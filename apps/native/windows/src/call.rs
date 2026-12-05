@@ -1918,17 +1918,35 @@ impl App {
                 && let Some(frame) = live.voice.own_screen_frame()
             {
                 let prev_seq = self.call_ui.preview_bitmap.as_ref().map(|(seq, ..)| *seq);
-                if prev_seq != Some(frame.sequence)
-                    && let Some(bmp) = crate::share_picker::bgra_bitmap(
+                if prev_seq != Some(frame.sequence) {
+                    let reused = if let Some((seq, w, h, bmp)) =
+                        self.call_ui.preview_bitmap.as_mut()
+                        && *w == frame.width
+                        && *h == frame.height
+                    {
+                        unsafe {
+                            bmp.CopyFromMemory(None, frame.pixels.as_ptr().cast(), frame.width * 4)
+                                .is_ok()
+                        }
+                        .then(|| {
+                            *seq = frame.sequence;
+                        })
+                        .is_some()
+                    } else {
+                        false
+                    };
+                    if reused {
+                        preview_updated = true;
+                    } else if let Some(bmp) = crate::share_picker::bgra_bitmap(
                         &self.g.dc,
                         frame.width,
                         frame.height,
                         &frame.pixels,
-                    )
-                {
-                    self.call_ui.preview_bitmap =
-                        Some((frame.sequence, frame.width, frame.height, bmp));
-                    preview_updated = true;
+                    ) {
+                        self.call_ui.preview_bitmap =
+                            Some((frame.sequence, frame.width, frame.height, bmp));
+                        preview_updated = true;
+                    }
                 }
             } else if live.voice.share.is_none() && self.call_ui.preview_bitmap.is_some() {
                 self.call_ui.preview_bitmap = None;

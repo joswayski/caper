@@ -25,9 +25,17 @@ fn sources(unread_only: bool) -> String {
         SELECT * FROM public.messages m
         WHERE m.channel_id=v.id AND m.channel_seq>v.read_seq AND m.deleted_at IS NULL
         UNION ALL
-        SELECT * FROM public.messages m
-        WHERE m.channel_id=v.id AND m.thread_root_id IS NOT NULL
-            AND m.channel_seq<=v.read_seq AND m.deleted_at IS NULL) m",
+        SELECT m.* FROM public.messages m
+        WHERE v.joined AND m.channel_id=v.id AND m.thread_root_id IS NOT NULL
+            AND m.channel_seq<=v.read_seq AND m.deleted_at IS NULL
+            AND m.thread_root_id IN (
+                SELECT DISTINCT COALESCE(p.thread_root_id, p.id)
+                FROM public.chat_sessions ps
+                JOIN public.messages p ON p.session_id=ps.id
+                WHERE ps.user_id=$1 AND p.channel_id=v.id)
+            AND m.channel_seq>COALESCE(
+                (SELECT tr.seq FROM public.thread_reads tr
+                 WHERE tr.thread_root_id=m.thread_root_id AND tr.user_id=$1), 0)) m",
             "r.seq IS NULL OR r.seq>v.read_seq",
         )
     } else {
@@ -39,6 +47,17 @@ fn sources(unread_only: bool) -> String {
     SOURCES
         .replace("{messages}", messages)
         .replace("{reaction_scope}", reaction)
+}
+
+/// Activity sources narrowed to specific message/reaction primary keys so
+/// `POST /api/notifications/inbox/read` does not scan a user's entire history.
+fn sources_for_ids() -> String {
+    SOURCES
+        .replace(
+            "{messages}",
+            "JOIN public.messages m ON m.channel_id=v.id AND m.deleted_at IS NULL AND m.id=ANY($3)",
+        )
+        .replace("{reaction_scope}", "r.id=ANY($4)")
 }
 
 const PAGE_SIZE: usize = 40;
@@ -171,6 +190,19 @@ async fn read(
         return Err(bad_request("provide between 1 and 100 inbox IDs"));
     }
     let pool = pool(&state)?;
+    let mut message_ids = Vec::new();
+    let mut reaction_ids = Vec::new();
+    for id in &input.ids {
+        if let Some(raw) = id.strip_prefix("m:")
+            && let Ok(parsed) = raw.parse::<i64>()
+        {
+            message_ids.push(parsed);
+        } else if let Some(raw) = id.strip_prefix("r:")
+            && let Ok(parsed) = raw.parse::<i64>()
+        {
+            reaction_ids.push(parsed);
+        }
+    }
     // Recheck visibility; opaque IDs from another account cannot acknowledge its
     // activity. Do not advance a channel past other messages the reader never saw.
     sqlx::query(&format!(
@@ -179,10 +211,12 @@ async fn read(
         SELECT $1,id FROM activity WHERE id=ANY($2)
         ON CONFLICT(user_id,item_id) DO UPDATE SET read_at=now(),revoked_at=NULL
         WHERE notification_inbox_reads.revoked_at IS NOT NULL",
-        sources(false)
+        sources_for_ids()
     ))
     .bind(principal.user.id)
     .bind(input.ids)
+    .bind(&message_ids)
+    .bind(&reaction_ids)
     .execute(pool)
     .await
     .map_err(database_error)?;

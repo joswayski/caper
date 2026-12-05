@@ -151,9 +151,9 @@ struct CaperDenoisePipeline {
                     value = 0;
                     mode.store(fallback ? 2 : 0, std::memory_order_release);
                 }
-                if (!outgoing.push(value, previousHopEpoch == hopEpoch ? hopEpoch : 0)) {
-                    failed.store(true, std::memory_order_release); break;
-                }
+                // If the audio callback briefly fell behind draining outgoing, drop
+                // excess samples instead of failing permanently and muting the mic.
+                (void)outgoing.push(value, previousHopEpoch == hopEpoch ? hopEpoch : 0);
                 outputPosition += 48000. / rate;
             }
             outputPosition -= kHop;
@@ -202,31 +202,23 @@ extern "C" int CaperDenoisePipelineProcess(CaperDenoisePipeline *pipeline,
         return 0;
     }
     // Switch to RNNoise at eight hops on the worker; allow a bounded further
-    // reserve for it to catch up. Beyond that, shed this block as silence
-    // instead of failing for the rest of the call: one slow first inference or
-    // a scheduling hiccup must not mute the microphone permanently. Raw capture
-    // is still never exposed.
-    if (pipeline->incoming.count() + frames > pipeline->rate * .16) {
-        std::memset(output, 0, frames * sizeof(int16_t));
-        std::memset(epochs, 0, frames * sizeof(uint32_t));
-        return 1;
-    }
-    const float scale = std::clamp(gain, 0, 200) / 100.f / 32768.f;
-    for (unsigned i = 0; i < frames; ++i) {
-        if (!pipeline->incoming.push(input[i] * scale, publicationEpoch)) {
-            pipeline->failed.store(true, std::memory_order_release);
+    // reserve for it to catch up. Beyond that, shed this incoming block
+    // instead of failing for the rest of the call, while still draining any
+    // completed output so the outgoing ring never backs up. Raw capture is
+    // still never exposed.
+    if (pipeline->incoming.count() + frames <= pipeline->rate * .16) {
+        const float scale = std::clamp(gain, 0, 200) / 100.f / 32768.f;
+        for (unsigned i = 0; i < frames; ++i) {
+            if (!pipeline->incoming.push(input[i] * scale, publicationEpoch)) {
+                break;
+            }
+        }
+        if (frames > 0) {
+            // Real-time audio callback must never block on wakeMutex; increment atomic
+            // sequence and notify without locking (waitForInput uses a bounded fallback).
             pipeline->wakeSeq.fetch_add(1, std::memory_order_release);
             pipeline->wakeCv.notify_one();
-            std::memset(output, 0, frames * sizeof(int16_t));
-            std::memset(epochs, 0, frames * sizeof(uint32_t));
-            return 0;
         }
-    }
-    if (frames > 0) {
-        // Real-time audio callback must never block on wakeMutex; increment atomic
-        // sequence and notify without locking (waitForInput uses a bounded fallback).
-        pipeline->wakeSeq.fetch_add(1, std::memory_order_release);
-        pipeline->wakeCv.notify_one();
     }
     // The caller may pass the same buffer for input and output. Never leave
     // raw capture in a short read or startup frame.

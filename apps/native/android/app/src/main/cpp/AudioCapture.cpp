@@ -15,7 +15,9 @@ struct Capture {
 
 extern "C" JNIEXPORT jlong JNICALL
 Java_chat_caper_android_voice_AudioCapture_create(JNIEnv *env, jobject, jstring path, jint rate) {
+    if (!path) return 0;
     const char *name = env->GetStringUTFChars(path, nullptr);
+    if (!name) return 0;
     auto *pipeline = CaperDenoisePipelineCreate(name, rate);
     env->ReleaseStringUTFChars(path, name);
     return pipeline ? reinterpret_cast<jlong>(new Capture{pipeline, {}, 0, rate}) : 0;
@@ -96,6 +98,7 @@ Java_chat_caper_android_voice_AudioCapture_diagnostics(JNIEnv *env, jobject, jlo
         static_cast<jlong>(stats.totalProcessingMicros), static_cast<jlong>(stats.maxProcessingMicros),
         static_cast<jlong>(stats.queuedInputFrames)};
     jlongArray result = env->NewLongArray(5);
+    if (!result) return nullptr;
     env->SetLongArrayRegion(result, 0, 5, values);
     return result;
 }

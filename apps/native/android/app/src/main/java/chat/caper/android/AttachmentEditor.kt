@@ -234,7 +234,7 @@ internal fun brushRingDiameter(strokePoints: Float, density: Float): Float = max
             else preparer.editorPicture(Uri.parse(source), kind)
         if (loaded == null) failed = true else picture = loaded
     }
-    if (pictureMode) DisposableEffect(picture) {
+    DisposableEffect(picture) {
         val owned = picture
         onDispose { owned?.recycle() }
     }

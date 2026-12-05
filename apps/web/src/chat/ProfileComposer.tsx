@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useState, useSyncExternalStore, type RefObject } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { Send } from "lucide-react";
 import AttachmentPicker from "./AttachmentPicker.tsx";
 import { getAccount, getRememberedAccount } from "../account/client.ts";
@@ -336,13 +336,27 @@ export default function ProfileComposer({
   }, [emojiOpen, choosingFile, recorder.active, sending, onStateChange]);
 
   // Grow with the draft, like the channel composer, up to the CSS max-height.
+  const baseHeightRef = useRef(0);
+  const resizeInputRef = useRef<() => void>(undefined);
   useLayoutEffect(() => {
     const element = input.current;
     if (!element) return;
     const resize = () => {
+      const height = element.offsetHeight;
+      const clientHeight = element.clientHeight;
+      const scrollHeight = element.scrollHeight;
+      const border = height - clientHeight;
+      if (element.value === "" && height > 0) baseHeightRef.current = height;
+      if (scrollHeight <= clientHeight && baseHeightRef.current > 0 && height <= baseHeightRef.current) return;
+      if (scrollHeight > clientHeight) {
+        element.style.height = `${scrollHeight + border}px`;
+        return;
+      }
       element.style.height = "0px";
       element.style.height = `${element.scrollHeight + element.offsetHeight - element.clientHeight}px`;
+      if (element.value === "" && element.offsetHeight > 0) baseHeightRef.current = element.offsetHeight;
     };
+    resizeInputRef.current = resize;
     resize();
     let width = element.clientWidth;
     const observer = new ResizeObserver(() => {
@@ -351,7 +365,13 @@ export default function ProfileComposer({
       resize();
     });
     observer.observe(element);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      resizeInputRef.current = undefined;
+    };
+  }, []);
+  useLayoutEffect(() => {
+    resizeInputRef.current?.();
   }, [draft.text]);
 
   const restoreFocus = () => requestAnimationFrame(() => input.current?.focus());

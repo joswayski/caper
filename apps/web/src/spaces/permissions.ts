@@ -187,14 +187,31 @@ interface RoleLike {
   everyone: boolean;
 }
 
+const sortedColoredRoles = new WeakMap<readonly RoleLike[], Array<{ id: string; css: string }>>();
+
+function coloredRolesFor(roles: readonly RoleLike[]) {
+  let cached = sortedColoredRoles.get(roles);
+  if (!cached) {
+    cached = [...roles]
+      .filter((item) => !item.everyone && roleColor(item.color))
+      .sort((a, b) => b.position - a.position)
+      .map((item) => ({ id: item.id, css: roleColor(item.color)! }));
+    sortedColoredRoles.set(roles, cached);
+  }
+  return cached;
+}
+
 /** The color of the member's highest colored role, as CSS, or undefined. */
 export function memberColor(roleIds: readonly string[] | undefined, roles: readonly RoleLike[] | undefined) {
   if (!roleIds?.length || !roles?.length) return;
+  const colored = coloredRolesFor(roles);
+  if (!colored.length) return;
+  if (roleIds.length === 1) {
+    const only = roleIds[0];
+    return colored.find((item) => item.id === only)?.css;
+  }
   const held = new Set(roleIds);
-  const role = [...roles]
-    .sort((a, b) => b.position - a.position)
-    .find((item) => !item.everyone && held.has(item.id) && roleColor(item.color));
-  return role && roleColor(role.color);
+  return colored.find((item) => held.has(item.id))?.css;
 }
 
 /**

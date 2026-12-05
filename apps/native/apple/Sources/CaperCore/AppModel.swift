@@ -1530,8 +1530,8 @@ public final class AppModel {
             }, people: { $0.flatMap(\.profiles) })
             guard generation == attempt, account != nil else { return }
             let wasRequest = selectedDirectMessage?.status == .incoming
-            directMessages = conversations
-            directMessagesError = nil
+            if directMessages != conversations { directMessages = conversations }
+            if directMessagesError != nil { directMessagesError = nil }
             // Accepted elsewhere (or by sending from an older client): reopen it
             // with a chat session so the composer works.
             if wasRequest, let selected = selectedDirectMessage, selected.status != .incoming {
@@ -2308,10 +2308,11 @@ public final class AppModel {
             let snapshot = try await api.spaceVoiceActivity()
             // A read from before you left voice would bring its badge back.
             guard generation == attempt, voiceLeaves == leaves, account != nil, !Task.isCancelled else { return }
-            voiceActivitySpaceIDs = Set(snapshot.spaceIds)
+            let nextActivity = Set(snapshot.spaceIds)
+            if voiceActivitySpaceIDs != nextActivity { voiceActivitySpaceIDs = nextActivity }
         } catch {
             guard generation == attempt else { return }
-            voiceActivitySpaceIDs = []
+            if !voiceActivitySpaceIDs.isEmpty { voiceActivitySpaceIDs = [] }
         }
     }
 
@@ -2347,10 +2348,13 @@ public final class AppModel {
             return
         }
         guard generation == attempt, unreadRevision == revision, account?.id == accountID, phase != .signedOut else { return }
-        unreadSpaces = snapshot.spaces
-        feedbackWaiting = snapshot.feedbackWaiting
+        if unreadSpaces != snapshot.spaces { unreadSpaces = snapshot.spaces }
+        if feedbackWaiting != snapshot.feedbackWaiting { feedbackWaiting = snapshot.feedbackWaiting }
         let previousUnread = activityUnread
-        if let count = snapshot.badgeCount { updateApplicationBadge(count); activityUnread = count }
+        if let count = snapshot.badgeCount {
+            updateApplicationBadge(count)
+            if activityUnread != count { activityUnread = count }
+        }
         // A closed inbox loads ahead until it has answered and whenever its
         // count changes, so opening it shows its rows (or its empty note) at
         // once instead of a loading state.
@@ -2501,9 +2505,10 @@ public final class AppModel {
               spaces == knownSpaces, invitations == knownInvitations else { return }
         let available = Set(response.spaces.map(\.id))
         for space in spaces where !available.contains(space.id) { invalidateNavigation(spaceID: space.id) }
-        limits = response.limits
-        spaces = fetchedSpaces(response.spaces, order: order)
-        invitations = response.invitations
+        if limits != response.limits { limits = response.limits }
+        let nextSpaces = fetchedSpaces(response.spaces, order: order)
+        if spaces != nextSpaces { spaces = nextSpaces }
+        if invitations != response.invitations { invitations = response.invitations }
         guard let current = detail, openingSpaceID == nil else { return }
         guard available.contains(current.space.id) else {
             // Removed from the open space elsewhere (or it was deleted).
@@ -3687,8 +3692,14 @@ public final class AppModel {
     }
 
     private func replace(detail: SpaceDetail) {
-        self.detail = detail
-        spaces = spaces.map { $0.id == detail.space.id ? detail.space.keepingPermissions(of: $0) : $0 }
+        let previous = self.detail
+        let joinedChannels = detail.channels.filter(\.joined)
+        let watchChanged = previous?.space.id != detail.space.id
+            || previous?.space.demo != detail.space.demo
+            || previous?.channels.filter(\.joined).map(\.id) != joinedChannels.map(\.id)
+        if previous != detail { self.detail = detail }
+        let nextSpaces = spaces.map { $0.id == detail.space.id ? detail.space.keepingPermissions(of: $0) : $0 }
+        if spaces != nextSpaces { spaces = nextSpaces }
         // A call here follows the channel's Speak and Stream bits as they change.
         if detail.space.demo != true, let callID = voice.context?.channelID, voice.context?.spaceID == detail.space.id,
            let channel = self.detail?.channels.first(where: { $0.id == callID }) {
@@ -3697,10 +3708,11 @@ public final class AppModel {
             if speak != voice.speakAllowed { Task { await voice.setSpeakAllowed(speak) } }
             voice.setStreamAllowed(SpacePermissions.has(bits, Permission.stream))
         }
+        guard watchChanged else { return }
         let attempt = generation
         Task { [weak self] in
             guard let self, self.generation == attempt, self.detail?.space.id == detail.space.id else { return }
-            await self.voicePresence.watch(spaceID: detail.space.id, channels: detail.channels.filter(\.joined), demo: detail.space.demo == true)
+            await self.voicePresence.watch(spaceID: detail.space.id, channels: joinedChannels, demo: detail.space.demo == true)
         }
     }
 

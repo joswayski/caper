@@ -50,8 +50,8 @@ public typealias ScreenVideoBase = UIView
     public func show(participantID: String?, voice: VoiceClient?) {
         self.participantID = participantID; self.voice = voice
         guard participantID != nil, let voice else { attach(nil); observation.stop(); return }
-        observation.start(reading: { [weak self] in
-            guard let self, let id = self.participantID else { return nil as RTCVideoTrack? }
+        observation.start(reading: { [weak self, weak voice] in
+            guard let self, let voice, let id = self.participantID else { return nil as RTCVideoTrack? }
             return voice.screenVideo[id]
         }) { [weak self] track in self?.attach(track) }
     }
@@ -60,9 +60,14 @@ public typealias ScreenVideoBase = UIView
     public func showOwn(voice: VoiceClient?) {
         self.participantID = nil; self.voice = voice
         guard let voice else { attach(nil); observation.stop(); return }
-        observation.start(reading: { voice.ownScreenVideo }) { [weak self] track in
+        observation.start(reading: { [weak voice] in voice?.ownScreenVideo }) { [weak self] track in
             self?.attach(track)
         }
+    }
+
+    isolated deinit {
+        observation.stop()
+        track?.remove(renderer)
     }
 
     private func attach(_ next: RTCVideoTrack?) {
@@ -94,14 +99,17 @@ public typealias ScreenVideoBase = UIView
     func start<Value>(reading: @escaping () -> Value, update: @escaping (Value) -> Void) {
         generation += 1
         let current = generation
-        func track() {
-            guard current == generation else { return }
-            let value = withObservationTracking(reading) {
-                Task { @MainActor in track() }
+        func track(_ observation: ScreenVideoObservation) {
+            guard current == observation.generation else { return }
+            let value = withObservationTracking(reading) { [weak observation] in
+                Task { @MainActor [weak observation] in
+                    guard let observation else { return }
+                    track(observation)
+                }
             }
             update(value)
         }
-        track()
+        track(self)
     }
     func stop() { generation += 1 }
 }

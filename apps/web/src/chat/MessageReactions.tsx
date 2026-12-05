@@ -57,15 +57,19 @@ function ReactionChip({
   const [open, setOpen] = useState(false);
   const [name, setName] = useState<string>();
   const [list, setList] = useState<ReactionList>();
-  const people = reactionPeople(
-    reaction,
-    authorId,
-    (channelId ? cachedReactors(channelId, message.id, message.reactionSeq) : undefined) ?? list,
-  );
   const custom = customOf(reaction);
   // A custom emoji's name comes with it; a standard one's loads from the catalog.
   const label = custom ? reactionLabel(emoji, custom) : emojiLabel(emoji, name);
-  const summary = people ? reactionSummary(people, authorId, label) : fallbackSummary(reaction, authorId, label);
+  const summary = open
+    ? (() => {
+        const people = reactionPeople(
+          reaction,
+          authorId,
+          (channelId ? cachedReactors(channelId, message.id, message.reactionSeq) : undefined) ?? list,
+        );
+        return people ? reactionSummary(people, authorId, label) : fallbackSummary(reaction, authorId, label);
+      })()
+    : undefined;
   const hold = useRef<{ timer: ReturnType<typeof setTimeout>; x: number; y: number }>(undefined);
   const held = useRef(false);
   const { refs, floatingStyles, context } = useFloating({

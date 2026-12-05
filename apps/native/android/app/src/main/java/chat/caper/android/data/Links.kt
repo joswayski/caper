@@ -25,6 +25,10 @@ private val recentLinks = RecentParses(::parseLinkSegments)
 internal fun linkSegments(text: String): List<LinkSegment> = recentLinks(text)
 
 private fun parseLinkSegments(text: String): List<LinkSegment> {
+    if (text.isEmpty()) return emptyList()
+    if (!text.contains("://") && !text.contains("www.", ignoreCase = true)) {
+        return listOf(LinkSegment(text))
+    }
     val spans = CaperMobile.linkSpans(text)
     val segments = mutableListOf<LinkSegment>()
     var plainStart = 0

@@ -137,7 +137,10 @@ export async function captureMicrophone(
     connectVoiceProcessing(voiceInput, destination, voiceProcessing);
   };
   /** Drops the processing graph and publishes the raw capture instead. */
+  let interimTimer: ReturnType<typeof setTimeout> | undefined;
   const releaseGraph = () => {
+    clearTimeout(interimTimer);
+    interimTimer = undefined;
     fallbackController.abort();
     destination?.stream.getTracks().forEach((track) => track.stop());
     naturalDestination?.stream.getTracks().forEach((track) => track.stop());
@@ -207,6 +210,8 @@ export async function captureMicrophone(
     stop() {
       if (stopped) return;
       stopped = true;
+      clearTimeout(interimTimer);
+      interimTimer = undefined;
       capture.end();
       fallbackController.abort();
       signal.removeEventListener("abort", microphone.stop);
@@ -480,12 +485,14 @@ export async function captureMicrophone(
       loadingNode.onprocessorerror = () => {
         if (node === loadingNode) bypass(true);
       };
-      const timer = setTimeout(() => {
+      interimTimer = setTimeout(() => {
+        interimTimer = undefined;
         if (!stopped && node === loadingNode && prepared === loading) bypass(true);
       }, 60_000);
       void loading.ready.then(
         async () => {
-          clearTimeout(timer);
+          clearTimeout(interimTimer);
+          interimTimer = undefined;
           if (stopped || node !== loadingNode || prepared !== loading || bypassing) return;
           // Complete the constraint change before connecting the model, as a fallback swap does.
           await raw.applyConstraints({ noiseSuppression: false }).catch(() => undefined);
@@ -504,7 +511,8 @@ export async function captureMicrophone(
           changed();
         },
         () => {
-          clearTimeout(timer);
+          clearTimeout(interimTimer);
+          interimTimer = undefined;
           if (!stopped && node === loadingNode && prepared === loading) bypass(true);
         },
       );

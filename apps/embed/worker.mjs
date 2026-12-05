@@ -197,8 +197,13 @@ async function proxyImage(target, request, ctx) {
     return new Response(null, { status: 502, headers: { "cache-control": "no-store" } });
   }
   const type = contentType(upstream);
-  const length = Number(upstream.headers.get("content-length"));
-  if (!upstream.ok || !IMAGE_TYPES.has(type) || length > MAX_IMAGE_BYTES) {
+  const rawLength = upstream.headers.get("content-length");
+  const length = rawLength === null ? null : Number(rawLength);
+  if (
+    !upstream.ok ||
+    !IMAGE_TYPES.has(type) ||
+    (length !== null && (!Number.isFinite(length) || length > MAX_IMAGE_BYTES))
+  ) {
     discard(upstream);
     return new Response(null, { status: upstream.ok ? 415 : 502, headers: { "cache-control": "no-store" } });
   }
@@ -220,7 +225,8 @@ async function proxyImage(target, request, ctx) {
     }),
   );
   const response = new Response(limited, { headers: mediaHeaders(type, length || undefined) });
-  if (cache && length && length <= MAX_IMAGE_BYTES) {
+  // Both known-length and chunked images are size-bounded by `limited` above.
+  if (cache && (length === null || length <= MAX_IMAGE_BYTES)) {
     const copy = response.clone();
     copy.headers.set("cache-control", "public, max-age=604800");
     ctx?.waitUntil?.(cache.put(key, copy).catch(() => {}));
@@ -248,13 +254,13 @@ async function handleInstagram(code, part, request, ctx, origin) {
   const files = await cached(origin, "instagram-v1", code, TIKTOK_TTL, ctx, () => instagramFiles(code)).catch(
     () => null,
   );
-  if (!files) return new Response(null, { status: 404, headers: { "cache-control": "no-store" } });
-  if (part === "avatar")
-    return files.avatar ? proxyImage(files.avatar, request, ctx) : new Response(null, { status: 404 });
+  const miss = () => new Response(null, { status: 404, headers: { "cache-control": "no-store" } });
+  if (!files) return miss();
+  if (part === "avatar") return files.avatar ? proxyImage(files.avatar, request, ctx) : miss();
   const [kind, index] = part.split("/");
   const entry = files.media[Number(index)];
   const target = kind === "image" ? entry?.image : entry?.video;
-  if (!target) return new Response(null, { status: 404 });
+  if (!target) return miss();
   if (kind === "image") return proxyImage(target, request, ctx);
   const location = fetchableUrl(target);
   if (!location || location.protocol !== "https:" || !INSTAGRAM_CDN.test(location.hostname)) {
@@ -270,14 +276,15 @@ const TIKTOK_CDN = /(^|\.)(tiktokcdn(-us|-eu)?\.com|tiktokv\.com|tiktok\.com|byt
 
 async function handleTikTok(id, part, request, ctx, origin) {
   const item = await tiktok(id, origin, ctx).catch(() => null);
-  if (!item) return new Response(null, { status: 404, headers: { "cache-control": "no-store" } });
-  if (part === "cover") return item.cover ? proxyImage(item.cover, request, ctx) : new Response(null, { status: 404 });
+  const miss = () => new Response(null, { status: 404, headers: { "cache-control": "no-store" } });
+  if (!item) return miss();
+  if (part === "cover") return item.cover ? proxyImage(item.cover, request, ctx) : miss();
   const image = /^image\/(\d{1,2})$/.exec(part);
   if (image) {
     const target = item.images[Number(image[1])];
-    return target ? proxyImage(target, request, ctx) : new Response(null, { status: 404 });
+    return target ? proxyImage(target, request, ctx) : miss();
   }
-  if (part !== "video" || !item.play) return new Response(null, { status: 404 });
+  if (part !== "video" || !item.play) return miss();
   const playUrl = fetchableUrl(item.play);
   if (!playUrl || playUrl.protocol !== "https:" || !TIKTOK_CDN.test(playUrl.hostname)) {
     return new Response(null, { status: 502, headers: { "cache-control": "no-store" } });

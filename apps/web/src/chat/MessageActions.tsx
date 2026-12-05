@@ -46,10 +46,19 @@ export interface MessageActionTarget {
 }
 
 const defaultQuickReactions = ["👍", "❤️", "😂"];
-/** The account's quick reactions (from the API); the account store only notifies when they change. */
+let cachedQuickReactions: string[] = defaultQuickReactions;
+/** The account's quick reactions (from the API); keep reference stable unless entries change. */
 function quickReactionsSnapshot() {
   const quick = getRememberedAccount()?.quickReactions;
-  return quick?.length ? quick : defaultQuickReactions;
+  const next = quick?.length ? quick : defaultQuickReactions;
+  if (
+    next.length === cachedQuickReactions.length &&
+    next.every((item, index) => item === cachedQuickReactions[index])
+  ) {
+    return cachedQuickReactions;
+  }
+  cachedQuickReactions = next;
+  return cachedQuickReactions;
 }
 export function useQuickReactions() {
   return useSyncExternalStore(subscribeAccount, quickReactionsSnapshot, () => defaultQuickReactions);

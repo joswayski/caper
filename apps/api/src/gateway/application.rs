@@ -540,8 +540,8 @@ async fn serve(socket: WebSocket, state: Gateway, identity: Identity) {
     let mut drain = state.drain.subscribe();
     let mut deadline = None;
     let mut budget = 60u32;
-    let mut activity_at =
-        tokio::time::Instant::now() - Duration::from_secs(state.application.idle_seconds.max(600));
+    let mut activity_synced_at = tokio::time::Instant::now();
+    let mut activity_base_age_ms = state.application.idle_seconds.max(600).saturating_mul(1000);
     let _ = send(&out, json!({"type":"hello","idleTimeoutSeconds":state.application.idle_seconds.max(1),"serverTime":chrono::Utc::now().timestamp_millis()})).await;
     if *drain.borrow_and_update() {
         let _ = send(&out, json!({"type":"migrating"})).await;
@@ -562,8 +562,10 @@ async fn serve(socket: WebSocket, state: Gateway, identity: Identity) {
                 if last_heartbeat.elapsed() > Duration::from_secs(30) || identity.check(&state).await.is_err() { break; }
                 // A failed renewal is retried next tick inside the 40-second
                 // lease; only a refused session (too many) ends the socket.
+                let elapsed_ms = activity_synced_at.elapsed().as_millis().min(u64::MAX as u128) as u64;
+                let activity_age_ms = activity_base_age_ms.saturating_add(elapsed_ms);
                 if let (Some(user), Some(presence)) = (&identity.external_id, &state.application.presence)
-                    && refused(presence.renew(user, &connection, activity_at.elapsed().as_millis().min(u64::MAX as u128) as u64).await) { break; }
+                    && refused(presence.renew(user, &connection, activity_age_ms).await) { break; }
                 if send(&out, json!({"type":"heartbeat"})).await.is_err() { break; }
             }
             _ = commands.join_next(), if !commands.is_empty() => {}
@@ -581,7 +583,8 @@ async fn serve(socket: WebSocket, state: Gateway, identity: Identity) {
                         last_heartbeat = tokio::time::Instant::now();
                         // Client activity is a hint, never an account/auth claim.
                         let age = activity_age_ms.min(86_400_000);
-                        activity_at = tokio::time::Instant::now() - Duration::from_millis(age);
+                        activity_synced_at = tokio::time::Instant::now();
+                        activity_base_age_ms = age;
                         if let (Some(user), Some(presence)) = (&identity.external_id, &state.application.presence)
                             && refused(presence.renew(user, &connection, age).await) { break; }
                     }
@@ -1084,7 +1087,13 @@ async fn presence_subscription(
                             })
                             .collect::<Vec<_>>(),
                     );
-                    for chunk in ids.chunks(100) {
+                    let missing: Vec<String> = ids
+                        .iter()
+                        .zip(feeds.iter())
+                        .filter(|(_, feed)| feed.value.borrow().is_null())
+                        .map(|(id, _)| id.clone())
+                        .collect();
+                    for chunk in missing.chunks(100) {
                         state
                             .application
                             .update_people(presence.statuses(chunk).await?);
@@ -1190,7 +1199,11 @@ async fn execute(
         if !valid_id(channel) {
             return Err(invalid());
         }
-        crate::spaces::channel_participation(&state.chat.pool, channel, identity.user).await?;
+        // Typing pulses write no Valkey receipt and are authorized inside the
+        // dispatched route, so avoid running channel_participation twice.
+        if operation.is_some() {
+            crate::spaces::channel_participation(&state.chat.pool, channel, identity.user).await?;
+        }
     }
     // Typing pulses are disposable: authorize and publish them, but never retain
     // a receipt for every keystroke burst. Only media commands need replay safety.

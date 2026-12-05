@@ -639,7 +639,10 @@ class VoiceEngine(
         return kotlinx.coroutines.suspendCancellableCoroutine { continuation -> resources.use {
             val current = peer ?: error("Voice transport is unavailable.")
             current.getStats { report -> guardCallback(continuation) {
-                if (!resources.isOpen) return@guardCallback
+                if (!resources.isOpen) {
+                    if (continuation.isActive) continuation.resumeWithException(CancellationException("Voice call ended."))
+                    return@guardCallback
+                }
                 val levels = mutableMapOf<String, Double>()
                 for (stat in report.statsMap.values) {
                     if (stat.members["kind"] != "audio") continue
@@ -660,7 +663,10 @@ class VoiceEngine(
         resources.use {
             val current = peer ?: error("Voice transport is unavailable.")
             current.getStats { report -> guardCallback(continuation) {
-            if (!resources.isOpen) return@guardCallback
+            if (!resources.isOpen) {
+                if (continuation.isActive) continuation.resumeWithException(CancellationException("Voice call ended."))
+                return@guardCallback
+            }
             val stats = report.statsMap.values
             fun numbers(type: String, key: String) = stats.filter { it.type == type }.mapNotNull { (it.members[key] as? Number)?.toLong() }
             val received = numbers("inbound-rtp", "bytesReceived").sum()

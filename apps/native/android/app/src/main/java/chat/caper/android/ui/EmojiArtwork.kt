@@ -6,6 +6,8 @@ import android.graphics.BitmapFactory
 import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.FilterQuality
@@ -58,11 +60,19 @@ internal object EmojiArtwork {
         return emojiName(emoji, index)
     }
 
+    /** Non-blocking name lookup for UI composition; returns null until the background catalog finishes loading. */
+    fun nameIfLoaded(emoji: String): String? = names?.let { emojiName(emoji, it) }
+
     fun id(emoji: String): String {
         val points = emoji.codePoints().toArray()
         val zwj = points.contains(0x200d)
         return points.filter { zwj || it != 0xfe0f }.joinToString("-") { it.toString(16) }
     }
+
+    /** Fast memory-only lookup; never decodes a 16 MB PNG sprite sheet on the Main thread. */
+    fun cachedBitmap(emoji: String): Bitmap? = crops.get(id(emoji))
+
+    private val sheetLock = Any()
 
     fun bitmap(context: Context, emoji: String): Bitmap? {
         val id = id(emoji)
@@ -71,9 +81,11 @@ internal object EmojiArtwork {
             catalog(context); entries!!
         }
         val entry = index[id] ?: return null
-        val sheet = pages.get(entry.sheet) ?: context.assets.open("sheet-${entry.sheet}.png").use {
-            BitmapFactory.decodeStream(it)
-        }.also { pages.put(entry.sheet, it) }
+        val sheet = pages.get(entry.sheet) ?: synchronized(sheetLock) {
+            pages.get(entry.sheet) ?: context.assets.open("sheet-${entry.sheet}.png").use {
+                BitmapFactory.decodeStream(it)
+            }.also { pages.put(entry.sheet, it) }
+        }
         return Bitmap.createBitmap(sheet, entry.x, entry.y, CELL_EDGE, CELL_EDGE).also {
             crops.put(id, it)
         }
@@ -100,6 +112,13 @@ private fun withoutVariationSelectors(emoji: String) = emoji.replace("\uFE0F", "
 
 @Composable internal fun EmojiImage(emoji: String, description: String?, modifier: Modifier = Modifier) {
     val context = androidx.compose.ui.platform.LocalContext.current
-    val bitmap = remember(emoji) { EmojiArtwork.bitmap(context, emoji)?.asImageBitmap() }
-    if (bitmap != null) Image(bitmap, description, modifier, filterQuality = FilterQuality.High)
+    val cached = remember(emoji) { EmojiArtwork.cachedBitmap(emoji)?.asImageBitmap() }
+    val bitmap by androidx.compose.runtime.produceState(initialValue = cached, key1 = emoji) {
+        if (value == null) {
+            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                EmojiArtwork.bitmap(context.applicationContext, emoji)?.asImageBitmap()
+            }
+        }
+    }
+    if (bitmap != null) Image(bitmap!!, description, modifier, filterQuality = FilterQuality.High)
 }

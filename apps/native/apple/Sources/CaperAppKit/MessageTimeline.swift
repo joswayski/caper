@@ -31,6 +31,8 @@ enum PendingAction { case retry, edit, dismiss }
     /// message shows the line, and the rest stay one-point rows.
     private var joinRuns: [String: JoinRuns.Run] = [:]
     private var rows: [String: MessageCell] = [:]
+    private var reusePool: [MessageCell] = []
+    private static let maxReusePool = 24
     private var rendering = false
     private var conversationID: String?
     private var viewerID: String?
@@ -509,6 +511,10 @@ enum PendingAction { case retry, edit, dismiss }
                 row.cancelArrivalMotion()
                 if row.body.selectedRange().length > 0 { selection[id] = (row.body.string, row.body.selectedRange()) }
                 row.removeFromSuperview()
+                if reusePool.count < Self.maxReusePool {
+                    row.prepareForReuse()
+                    reusePool.append(row)
+                }
             }
             document.setFrameSize(NSSize(width: width, height: max(viewport, contentEnd)))
             // A conversation shorter than the pane rests on the composer, as
@@ -585,21 +591,25 @@ enum PendingAction { case retry, edit, dismiss }
         let row: MessageCell
         if let existing = rows[id] { row = existing }
         else {
-            row = MessageCell()
-            row.openAuthor = { [weak self] author, view in self?.openAuthor?(author, view) }
-            row.hoverAuthor = { [weak self] author, entered, view in self?.hoverAuthor?(author, entered, view) }
-            row.body.openMention = { [weak self] mention, view, rect in self?.openMention?(mention, view, rect) }
-            row.body.openMessageLink = { [weak self] url in self?.openMessageLink?(url) ?? false }
-            row.body.typeToCompose = { [weak self] event in self?.typeToCompose?(event) ?? false }
-            row.makeAttachments = { [weak self] in self?.makeAttachments?($0) }
-            row.makeReply = { [weak self] in self?.makeReply?($0) }
-            row.makePendingAttachments = { [weak self] in self?.makePendingAttachments?($0) }
-            row.makePendingReply = { [weak self] in self?.makePendingReply?($0) }
-            row.pendingAction = { [weak self] pending, action in self?.pendingAction?(pending, action) }
-            row.messageMenu = { [weak self] message, view in self?.messageMenu?(message, view) }
-            row.messageAction = { [weak self] message, action, view in self?.messageAction?(message, action, view) }
-            row.hoverReaction = { [weak self] message, emoji, entered, view in self?.hoverReaction?(message, emoji, entered, view) }
-            row.menuClosed = { [weak self] in self?.refreshHover() }
+            if let recycled = reusePool.popLast() {
+                row = recycled
+            } else {
+                row = MessageCell()
+                row.openAuthor = { [weak self] author, view in self?.openAuthor?(author, view) }
+                row.hoverAuthor = { [weak self] author, entered, view in self?.hoverAuthor?(author, entered, view) }
+                row.body.openMention = { [weak self] mention, view, rect in self?.openMention?(mention, view, rect) }
+                row.body.openMessageLink = { [weak self] url in self?.openMessageLink?(url) ?? false }
+                row.body.typeToCompose = { [weak self] event in self?.typeToCompose?(event) ?? false }
+                row.makeAttachments = { [weak self] in self?.makeAttachments?($0) }
+                row.makeReply = { [weak self] in self?.makeReply?($0) }
+                row.makePendingAttachments = { [weak self] in self?.makePendingAttachments?($0) }
+                row.makePendingReply = { [weak self] in self?.makePendingReply?($0) }
+                row.pendingAction = { [weak self] pending, action in self?.pendingAction?(pending, action) }
+                row.messageMenu = { [weak self] message, view in self?.messageMenu?(message, view) }
+                row.messageAction = { [weak self] message, action, view in self?.messageAction?(message, action, view) }
+                row.hoverReaction = { [weak self] message, emoji, entered, view in self?.hoverReaction?(message, emoji, entered, view) }
+                row.menuClosed = { [weak self] in self?.refreshHover() }
+            }
             row.heightChanged = { [weak self, weak row] in
                 guard let self, let row, self.rows[id] === row else { return }
                 let anchor = self.geometry.anchor(at: self.contentView.bounds.minY)
@@ -1074,6 +1084,21 @@ enum PendingAction { case retry, edit, dismiss }
         layer?.removeAnimation(forKey: "caperArrivalBlur")
         layer?.filters = nil
         layerUsesCoreImageFilters = false
+    }
+
+    func prepareForReuse() {
+        cancelArrivalMotion()
+        markJumpTarget(since: nil)
+        leaveJoin()
+        clearHover()
+        quote?.removeFromSuperview(); quote = nil
+        attachments?.removeFromSuperview(); attachments = nil
+        reactions.forEach { $0.removeFromSuperview() }; reactions = []
+        message = nil; pending = nil; pendingAuthor = nil; blockedRun = nil; callLine = nil
+        linkCards = []; revealedSpoilers = []
+        body.setSelectedRange(NSRange(location: 0, length: 0))
+        alphaValue = 1
+        layer?.setAffineTransform(.identity)
     }
 
     override func applyTheme() {
@@ -1631,22 +1656,34 @@ enum PendingAction { case retry, edit, dismiss }
         if blockedRun != nil { return dayHeight + 48 }
         if joinRun != nil {
             guard !joinFolded else { return 1 }
-            body.textContainer?.containerSize = NSSize(width: joinTextWidth, height: .greatestFiniteMagnitude)
-            body.layoutManager?.ensureLayout(for: body.textContainer!)
-            let nativeHeight = body.layoutManager?.usedRect(for: body.textContainer!).height ?? 0
-            joinTextHeight = max(20, max(NativePresentation.textHeight(body.attributedString(), width: joinTextWidth), ceil(nativeHeight)))
+            let measured: CGFloat
+            if let layoutManager = body.layoutManager, let container = body.textContainer {
+                container.containerSize = NSSize(width: joinTextWidth, height: .greatestFiniteMagnitude)
+                layoutManager.ensureLayout(for: container)
+                measured = ceil(layoutManager.usedRect(for: container).height)
+            } else {
+                measured = NativePresentation.textHeight(body.attributedString(), width: joinTextWidth)
+            }
+            joinTextHeight = max(20, measured)
             return dayHeight + max(36, joinTextHeight + 12)
         }
         let textWidth = max(40, width - textInset - 20)
-        body.textContainer?.containerSize = NSSize(width: textWidth, height: .greatestFiniteMagnitude)
-        let text = body.attributedString()
-        let coreTextHeight = NativePresentation.textHeight(text, width: textWidth)
-        body.layoutManager?.ensureLayout(for: body.textContainer!)
-        let nativeHeight = body.layoutManager?.usedRect(for: body.textContainer!).height ?? 0
         attachmentHeight = attachments?.height(for: textWidth) ?? 0
         quoteHeight = quote?.height(for: max(40, width - 40)) ?? 0
-        let textHeight = body.string.isEmpty && attachments != nil ? 0
-            : max(20, max(coreTextHeight, ceil(nativeHeight))) + (editedFrame(width: textWidth)?.ownLine == true ? 18 : 0)
+        let textHeight: CGFloat
+        if body.string.isEmpty && attachments != nil {
+            textHeight = 0
+        } else {
+            let measured: CGFloat
+            if let layoutManager = body.layoutManager, let container = body.textContainer {
+                container.containerSize = NSSize(width: textWidth, height: .greatestFiniteMagnitude)
+                layoutManager.ensureLayout(for: container)
+                measured = ceil(layoutManager.usedRect(for: container).height)
+            } else {
+                measured = NativePresentation.textHeight(body.attributedString(), width: textWidth)
+            }
+            textHeight = max(20, measured) + (editedFrame(width: textWidth)?.ownLine == true ? 18 : 0)
+        }
         let avatarMinHeight = grouped ? 0 : topInset + pinHeight + quoteHeight + 4 + 36 + bottomPadding
         let height = max(avatarMinHeight, textTop + textHeight + attachmentHeight + reactionHeight + failureHeight + threadHeight + bottomPadding)
         guard pending == nil, callLine == nil else { return height }

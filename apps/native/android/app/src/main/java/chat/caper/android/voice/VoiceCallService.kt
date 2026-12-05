@@ -309,10 +309,18 @@ class VoiceCallService : Service() {
                 speaking = launch {
                     val lastLoud = mutableMapOf<String, Long>()
                     while (isActive) {
-                        delay(100)
+                        val uiObserving = mutableState.subscriptionCount.value > 0
+                        delay(if (uiObserving) 100 else 500)
                         val call = state.value
                         // Not while another app holds the audio: the input comes back with the focus.
                         if (call.phase == VoiceState.Phase.CONNECTED && !call.microphoneLost && !reopeningMicrophone && !mutedForFocus && current.captureStalled()) scope.launch { microphoneStalled(current, attempt) }
+                        if (!uiObserving) {
+                            if (state.value.speakingParticipants.isNotEmpty()) {
+                                lastLoud.clear()
+                                applyCurrentCallResult(current, engine, attempt, attempts) { update { it.copy(speakingParticipants = emptySet()) } }
+                            }
+                            continue
+                        }
                         val levels = if (call.phase == VoiceState.Phase.CONNECTED) runCatching { withTimeout(1_000) { current.audioLevels() } }.getOrNull() ?: continue else emptyMap()
                         val muted = call.participants.filter { if (it.id == call.selfId) call.muted else it.muted }.map { it.id }.toSet()
                         val next = SpeakingActivity.update(levels, muted, lastLoud, android.os.SystemClock.elapsedRealtime())

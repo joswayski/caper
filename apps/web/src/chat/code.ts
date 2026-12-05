@@ -159,14 +159,21 @@ export function parseMessageBlocks(text: string): MessageBlock[] {
   const out: MessageBlock[] = [];
   let proseStart: number | undefined;
   let proseEnd = 0;
+  let noMultilineFenceClose = false;
   for (let idx = 0; idx < lines.length;) {
-    const close = fencedBlockEnd(text, lines, idx);
+    const [openStart, openEnd] = lines[idx];
+    let close: number | undefined;
+    if (singleLineFence(text, openStart, openEnd)) {
+      close = idx;
+    } else if (!noMultilineFenceClose && text.startsWith("```", openStart)) {
+      close = fencedBlockEnd(text, lines, idx);
+      if (close === undefined) noMultilineFenceClose = true;
+    }
     if (close !== undefined) {
       if (proseStart !== undefined && proseStart < proseEnd) {
         out.push({ kind: "prose", text: text.slice(proseStart, proseEnd), start: proseStart, end: proseEnd });
       }
       proseStart = undefined;
-      const [openStart, openEnd] = lines[idx];
       let declared: string | undefined;
       let codeStart: number;
       let codeEnd: number;
@@ -187,9 +194,8 @@ export function parseMessageBlocks(text: string): MessageBlock[] {
       out.push({ kind: "code", declared, language, detected, code, start: codeStart, end: codeEnd });
       idx = close + 1;
     } else {
-      const [s, e] = lines[idx];
-      if (proseStart === undefined) proseStart = s;
-      proseEnd = e;
+      if (proseStart === undefined) proseStart = openStart;
+      proseEnd = openEnd;
       idx++;
     }
   }

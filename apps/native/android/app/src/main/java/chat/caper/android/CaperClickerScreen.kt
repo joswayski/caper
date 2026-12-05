@@ -60,6 +60,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import chat.caper.android.ui.Action
 import chat.caper.android.ui.Blackout
 import chat.caper.android.ui.Border
@@ -533,23 +536,38 @@ internal fun CaperClickerDialog(
     var confirmReset by remember { mutableStateOf(false) }
     var buyMode by remember { mutableStateOf(ClickerBuyMode.One) }
 
-    LaunchedEffect(Unit) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner) {
         CaperClickerEngine.setEasterEggUnlocked(context, true)
         // Real elapsed time (including device sleep), so production keeps up when the loop is throttled.
         var last = SystemClock.elapsedRealtimeNanos()
         var sinceSave = 0.0
-        while (true) {
-            delay(100L)
-            val now = SystemClock.elapsedRealtimeNanos()
-            val dt = (now - last) / 1_000_000_000.0
-            last = now
-            engine.tick(dt)
-            sinceSave += dt
-            if (sinceSave >= 2.0) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            val resumedAt = SystemClock.elapsedRealtimeNanos()
+            val awayDt = (resumedAt - last) / 1_000_000_000.0
+            last = resumedAt
+            if (awayDt > 0.0) {
+                engine.tick(awayDt)
+                revision++
+            }
+            try {
+                while (true) {
+                    delay(100L)
+                    val now = SystemClock.elapsedRealtimeNanos()
+                    val dt = (now - last) / 1_000_000_000.0
+                    last = now
+                    engine.tick(dt)
+                    sinceSave += dt
+                    if (sinceSave >= 2.0) {
+                        engine.save(context)
+                        sinceSave = 0.0
+                    }
+                    revision++
+                }
+            } finally {
                 engine.save(context)
                 sinceSave = 0.0
             }
-            revision++
         }
     }
 

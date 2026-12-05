@@ -53,13 +53,15 @@ let profileRevision = 0;
 const accountListeners = new Set<() => void>();
 
 function rememberAccount<T extends Account | null>(account: T): T {
-  const changed = JSON.stringify(currentAccount) !== JSON.stringify(account ?? undefined);
+  const next = account ?? undefined;
+  const changed = JSON.stringify(currentAccount) !== JSON.stringify(next);
+  if (!changed) return (currentAccount ?? null) as T;
   if (account === null || (currentAccount && currentAccount.id !== account.id)) {
     setApplicationBadge(0);
     unreadChanged();
   }
-  currentAccount = account ?? undefined;
-  if (changed) for (const listener of accountListeners) listener();
+  currentAccount = next;
+  for (const listener of accountListeners) listener();
   return account;
 }
 
@@ -77,9 +79,12 @@ export function withAccountProfile<T extends { id: string; username?: string | n
   person: T,
   account: Account | undefined,
 ): T {
-  return person.id === account?.id && account.username && account.displayName
-    ? withPicture({ ...person, username: account.username, displayName: account.displayName }, account)
-    : person;
+  if (person.id !== account?.id || !account.username || !account.displayName) return person;
+  const named =
+    person.username === account.username && person.displayName === account.displayName
+      ? person
+      : { ...person, username: account.username, displayName: account.displayName };
+  return withPicture(named, account);
 }
 
 /** Someone's latest known names and picture: a live update for them, and the saved account for you. */

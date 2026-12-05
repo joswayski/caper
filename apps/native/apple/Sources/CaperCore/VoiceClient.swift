@@ -1211,9 +1211,14 @@ public final class VoiceClient {
         screenShareSettings = nil; watching = []; screenVideo = [:]
         remoteVideoByMID = [:]; kindByMID = [:]; lastSnapshot = nil
         #if !os(iOS)
-        microphone?.isEnabled = false
-        remoteAudio.forEach { $0.isEnabled = false }
-        peer?.close()
+        let oldPeer = peer, oldMicrophone = microphone, oldRemoteAudio = remoteAudio
+        if oldPeer != nil || oldMicrophone != nil || !oldRemoteAudio.isEmpty {
+            Task.detached(priority: .userInitiated) {
+                oldMicrophone?.isEnabled = false
+                oldRemoteAudio.forEach { $0.isEnabled = false }
+                oldPeer?.close()
+            }
+        }
         #endif
         peer = nil; delegate = nil; microphone = nil
         remoteAudio = []; remoteAudioByMID = [:]; participantByMID = [:]

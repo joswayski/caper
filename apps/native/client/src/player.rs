@@ -67,6 +67,7 @@ struct Frame {
 struct Session {
     start_ms: u64,
     frames: Receiver<Frame>,
+    recycle: SyncSender<Vec<u8>>,
     next: Option<Frame>,
     video_done: bool,
     video: Arc<Mutex<Option<Child>>>,
@@ -272,7 +273,9 @@ impl Player {
             match &session.next {
                 // Paused: show only the first frame at or after the seek.
                 Some(frame) if frame.pts_ms <= clock || (paused && !session.shown_any) => {
-                    shown = session.next.take();
+                    if let Some(dropped) = shown.replace(session.next.take().unwrap()) {
+                        let _ = session.recycle.try_send(dropped.pixels);
+                    }
                     if paused {
                         break;
                     }
@@ -283,6 +286,7 @@ impl Player {
         if let Some(frame) = shown {
             session.shown_any = true;
             show(self.size, &frame.pixels);
+            let _ = session.recycle.try_send(frame.pixels);
         }
         if paused {
             return (!session.shown_any && !session.video_done)
@@ -313,9 +317,11 @@ impl Session {
         if player.audio_only {
             // No frames ever come: the picture is done from the start.
             let (_, frames) = mpsc::sync_channel(1);
+            let (recycle, _) = mpsc::sync_channel(1);
             return Ok(Self {
                 start_ms,
                 frames,
+                recycle,
                 next: None,
                 video_done: true,
                 video: Arc::new(Mutex::new(None)),
@@ -339,13 +345,17 @@ impl Session {
             .map_err(|error| format!("Could not start FFmpeg: {error}"))?;
         let stdout = video.stdout.take().ok_or("FFmpeg has no output")?;
         let (sender, frames) = mpsc::sync_channel(VIDEO_FRAMES);
+        let (recycle, recycled) = mpsc::sync_channel(VIDEO_FRAMES + 2);
         let frame_bytes = width * height * 4;
         let interval = 1000.0 / f64::from(player.fps);
-        std::thread::spawn(move || read_frames(stdout, frame_bytes, start_ms, interval, sender));
+        std::thread::spawn(move || {
+            read_frames(stdout, frame_bytes, start_ms, interval, sender, recycled)
+        });
         let audio = Audio::start(player, &seek, play);
         Ok(Self {
             start_ms,
             frames,
+            recycle,
             next: None,
             video_done: false,
             video: Arc::new(Mutex::new(Some(video))),
@@ -387,9 +397,13 @@ fn read_frames(
     start_ms: u64,
     interval: f64,
     sender: SyncSender<Frame>,
+    recycled: Receiver<Vec<u8>>,
 ) {
     for index in 0_u64.. {
-        let mut pixels = vec![0; frame_bytes];
+        let mut pixels = match recycled.try_recv() {
+            Ok(buf) if buf.len() == frame_bytes => buf,
+            _ => vec![0; frame_bytes],
+        };
         if stdout.read_exact(&mut pixels).is_err() {
             return;
         }
@@ -450,6 +464,7 @@ impl Audio {
             chunks,
             chunk: Vec::new(),
             at: 0,
+            pending_played: 0,
             played: played.clone(),
             finished: finished.clone(),
         };
@@ -535,8 +550,19 @@ struct PcmSource {
     chunks: Receiver<Vec<f32>>,
     chunk: Vec<f32>,
     at: usize,
+    pending_played: u64,
     played: Arc<AtomicU64>,
     finished: Arc<AtomicBool>,
+}
+
+impl Drop for PcmSource {
+    fn drop(&mut self) {
+        if self.pending_played > 0 {
+            self.played
+                .fetch_add(self.pending_played, Ordering::Relaxed);
+            self.pending_played = 0;
+        }
+    }
 }
 
 impl Iterator for PcmSource {
@@ -544,6 +570,11 @@ impl Iterator for PcmSource {
 
     fn next(&mut self) -> Option<f32> {
         if self.at >= self.chunk.len() {
+            if self.pending_played > 0 {
+                self.played
+                    .fetch_add(self.pending_played, Ordering::Relaxed);
+                self.pending_played = 0;
+            }
             match self.chunks.try_recv() {
                 Ok(chunk) => {
                     self.chunk = chunk;
@@ -558,7 +589,12 @@ impl Iterator for PcmSource {
         }
         let sample = self.chunk.get(self.at).copied()?;
         self.at += 1;
-        self.played.fetch_add(1, Ordering::Relaxed);
+        self.pending_played += 1;
+        if self.pending_played >= 256 {
+            self.played
+                .fetch_add(self.pending_played, Ordering::Relaxed);
+            self.pending_played = 0;
+        }
         Some(sample)
     }
 }

@@ -646,8 +646,16 @@ impl App {
                 return glib::ControlFlow::Break;
             };
             app.receive_reports();
-            app.render_voice();
-            app.render_layout();
+            let minimized = app
+                .ui
+                .window
+                .surface()
+                .and_then(|s| s.downcast::<gdk::Toplevel>().ok())
+                .is_some_and(|top| top.state().contains(gdk::ToplevelState::MINIMIZED));
+            if app.ui.window.is_visible() && !minimized {
+                app.render_voice();
+                app.render_layout();
+            }
             if matches!(app.voice.borrow().state.phase, Phase::Idle) {
                 app.voice_ticking.set(false);
                 app.render();

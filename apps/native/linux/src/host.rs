@@ -16,6 +16,7 @@ pub enum Signal {
     /// An uploaded picture finished loading: its frames, one for a still
     /// (`None` on failure).
     Picture {
+        generation: u64,
         asset: String,
         url: String,
         image: Option<caper_client::pictures::Frames>,
@@ -29,6 +30,7 @@ pub enum Signal {
         generation: u64,
         key: String,
         url: String,
+        premultiplied_bgra: bool,
         result: Result<Vec<(caper_client::Rgba, std::time::Duration)>, Option<u16>>,
     },
 }

@@ -136,21 +136,24 @@ async fn admit(connection: &mut PgConnection, user: i64, targets: &[i64]) -> Res
     if found.len() != locked.len() {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "account not found"));
     }
-    for &target in targets {
-        let (you_blocked, they_blocked, known, policy): (bool, bool, bool, String) = sqlx::query_as(
-            "SELECT EXISTS(SELECT 1 FROM public.user_blocks WHERE blocker_id=$1 AND blocked_id=$2 AND deleted_at IS NULL),
-                    EXISTS(SELECT 1 FROM public.user_blocks WHERE blocker_id=$2 AND blocked_id=$1 AND deleted_at IS NULL),
-                    EXISTS(SELECT 1 FROM public.space_members a JOIN public.space_members b ON b.space_id=a.space_id JOIN public.spaces s ON s.id=a.space_id
-                           WHERE a.user_id=$1 AND b.user_id=$2 AND a.deleted_at IS NULL AND b.deleted_at IS NULL AND s.deleted_at IS NULL AND NOT s.demo)
-                    OR EXISTS(SELECT 1 FROM public.direct_conversations d JOIN public.channels c ON c.id=d.channel_id AND c.deleted_at IS NULL
-                           WHERE d.low_user_id=LEAST($1::bigint,$2::bigint) AND d.high_user_id=GREATEST($1::bigint,$2::bigint) AND d.accepted_at IS NOT NULL),
-                    (SELECT dm_policy FROM public.users WHERE id=$2)",
-        )
-        .bind(user)
-        .bind(target)
-        .fetch_one(&mut *connection)
-        .await
-        .map_err(|_| chat::unavailable())?;
+    let rows: Vec<(bool, bool, bool, String)> = sqlx::query_as(
+        "SELECT EXISTS(SELECT 1 FROM public.user_blocks WHERE blocker_id=$1 AND blocked_id=t.target AND deleted_at IS NULL),
+                EXISTS(SELECT 1 FROM public.user_blocks WHERE blocker_id=t.target AND blocked_id=$1 AND deleted_at IS NULL),
+                EXISTS(SELECT 1 FROM public.space_members a JOIN public.space_members b ON b.space_id=a.space_id JOIN public.spaces s ON s.id=a.space_id
+                       WHERE a.user_id=$1 AND b.user_id=t.target AND a.deleted_at IS NULL AND b.deleted_at IS NULL AND s.deleted_at IS NULL AND NOT s.demo)
+                OR EXISTS(SELECT 1 FROM public.direct_conversations d JOIN public.channels c ON c.id=d.channel_id AND c.deleted_at IS NULL
+                       WHERE d.low_user_id=LEAST($1::bigint,t.target) AND d.high_user_id=GREATEST($1::bigint,t.target) AND d.accepted_at IS NOT NULL),
+                u.dm_policy
+         FROM unnest($2::bigint[]) WITH ORDINALITY AS t(target, ord)
+         JOIN public.users u ON u.id=t.target
+         ORDER BY t.ord",
+    )
+    .bind(user)
+    .bind(targets)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(|_| chat::unavailable())?;
+    for (you_blocked, they_blocked, known, policy) in rows {
         if you_blocked {
             return Err(blocked_by_you());
         }

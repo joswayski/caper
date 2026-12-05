@@ -1738,24 +1738,22 @@ async fn urls(
     .fetch_all(pool)
     .await
     .map_err(database_error)?;
-    let mut allowed: HashMap<String, bool> = HashMap::new();
+    let distinct_channels: Vec<String> = rows
+        .iter()
+        .map(|(_, channel, _)| channel.clone())
+        .collect::<std::collections::HashSet<_>>()
+        .into_iter()
+        .collect();
+    let allowed = crate::spaces::accessible_channels(pool, &distinct_channels, principal.user.id)
+        .await
+        .unwrap_or_default();
     let now = Utc::now().timestamp();
     let mut out = Map::new();
     for (asset, channel, preview) in rows {
         if out.contains_key(&asset) {
             continue;
         }
-        let ok = match allowed.get(&channel) {
-            Some(ok) => *ok,
-            None => {
-                let ok = channel_access(pool, &channel, Some(principal.user.id))
-                    .await
-                    .is_ok();
-                allowed.insert(channel, ok);
-                ok
-            }
-        };
-        if ok {
+        if allowed.contains(&channel) {
             let mut urls = json!({"url": signer.attachment_url(&original_key(&asset), now)});
             if preview {
                 urls["previewUrl"] = json!(signer.attachment_url(&preview_key(&asset), now));
@@ -2324,18 +2322,25 @@ impl PurgeSweep {
                 ceiling
             }
         };
+        // Unsent deleted rows must still wait for UNSENT_RELEASE_SECONDS before
+        // delete_objects marks purged_at=now(), matching purge()'s quota guard.
+        // Uploaded rows clean their temporary staging keys once and stamp
+        // staging_purged_at so historical assets are not re-deleted forever.
         let rows: Vec<(i64, String, bool, bool, Option<String>)> = sqlx::query_as(
             "SELECT id, external_id, preview_content_type IS NOT NULL,
                     deleted_at IS NOT NULL AND message_id IS NULL,
                     CASE WHEN uploaded_at IS NULL THEN multipart_upload_id END
              FROM public.assets
-             WHERE ((deleted_at IS NOT NULL AND message_id IS NULL)
-                    OR (uploaded_at IS NOT NULL AND created_at < now() - interval '15 minutes'))
+             WHERE ((deleted_at IS NOT NULL AND message_id IS NULL
+                     AND (purged_at IS NOT NULL OR created_at < now() - make_interval(secs => $3)))
+                    OR (uploaded_at IS NOT NULL AND staging_purged_at IS NULL
+                        AND created_at < now() - make_interval(secs => $3)))
                AND id > $1 AND id <= $2
              ORDER BY id LIMIT 25",
         )
         .bind(self.cursor)
         .bind(ceiling)
+        .bind(UNSENT_RELEASE_SECONDS as f64)
         .fetch_all(&assets.pool)
         .await
         .map_err(|_| ())?;
@@ -2349,24 +2354,44 @@ impl PurgeSweep {
         // Advance even on delete failure; the next pass retries without
         // letting a few failing keys starve all the later records.
         let mut deleted = Vec::new();
-        let mut failed = false;
+        let mut staging = Vec::new();
         for (id, external, preview, remove_all, upload_id) in rows {
             if remove_all {
                 deleted.push((id, external, preview, upload_id));
             } else {
-                failed |= assets
+                staging.push((id, external, preview));
+            }
+        }
+        let attempted_staging = staging.len();
+        let cleaned_staging: Vec<i64> = futures_util::stream::iter(staging)
+            .map(|(id, external, preview)| async move {
+                let mut ok = assets
                     .r2
                     .delete(&privacy::staged(&original_key(&external)))
                     .await
-                    .is_err();
+                    .is_ok();
                 if preview {
-                    failed |= assets
+                    ok &= assets
                         .r2
                         .delete(&privacy::staged(&preview_key(&external)))
                         .await
-                        .is_err();
+                        .is_ok();
                 }
-            }
+                ok.then_some(id)
+            })
+            .buffer_unordered(8)
+            .filter_map(std::future::ready)
+            .collect()
+            .await;
+        let failed = cleaned_staging.len() < attempted_staging;
+        if !cleaned_staging.is_empty() {
+            sqlx::query(
+                "UPDATE public.assets SET staging_purged_at=now() WHERE id = ANY($1) AND staging_purged_at IS NULL",
+            )
+            .bind(&cleaned_staging)
+            .execute(&assets.pool)
+            .await
+            .map_err(|_| ())?;
         }
         delete_objects(assets, deleted).await?;
         if failed { Err(()) } else { Ok(()) }

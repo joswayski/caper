@@ -474,7 +474,7 @@ private val FrameSide = 112.dp
             }
         }
         DisposableEffect(directory) { onDispose {
-            if (!handedOff) directory.deleteRecursively()
+            if (!handedOff) kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch { directory.deleteRecursively() }
             onPending(false)
         } }
         fun upload(edit: AttachmentEdit?) {

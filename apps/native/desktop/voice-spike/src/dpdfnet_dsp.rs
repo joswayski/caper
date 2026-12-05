@@ -5,76 +5,137 @@ const N: usize = 960;
 pub const HOP: usize = 480;
 const BINS: usize = 481;
 
+struct Stage {
+    radix: usize,
+    m: usize,
+    q: usize,
+    /// `W_{r*m}^{j * a}` for `j in 0..m`, `a in 0..radix` (interleaved re, im).
+    twiddles: Vec<f64>,
+    /// `W_r^{s * a}` for `s in 0..radix`, `a in 0..radix` (interleaved re, im).
+    radix_twiddles: Vec<f64>,
+}
+
 struct Plan {
     n: usize,
-    radix: usize,
-    size: usize,
-    roots: Vec<f64>,
+    stages: Vec<Stage>,
+    scratch: Vec<f64>,
     output: Vec<f64>,
-    children: Vec<Self>,
 }
 
 impl Plan {
     fn new(n: usize, inverse: bool) -> Self {
-        if n == 1 {
-            return Self {
-                n,
-                radix: 0,
-                size: 0,
-                roots: vec![],
-                output: vec![0.0; 2],
-                children: vec![],
-            };
-        }
-        let radix = [2, 3, 5]
-            .into_iter()
-            .find(|value| n.is_multiple_of(*value))
-            .unwrap_or(n);
-        let size = n / radix;
-        let mut roots = vec![0.0; n * radix * 2];
-        for index in 0..n {
-            for r in 0..radix {
-                let sign = if inverse { 1.0 } else { -1.0 };
-                let angle = sign * std::f64::consts::TAU * (r * index) as f64 / n as f64;
-                let at = (index * radix + r) * 2;
-                roots[at] = angle.cos();
-                roots[at + 1] = angle.sin();
+        let sign = if inverse { 1.0 } else { -1.0 };
+        let mut stages = Vec::new();
+        let mut remaining = n;
+        let mut m = 1;
+        while remaining > 1 {
+            let radix = [2, 3, 5]
+                .into_iter()
+                .find(|value| remaining.is_multiple_of(*value))
+                .unwrap_or(remaining);
+            let q = remaining / radix;
+            let rm = radix * m;
+            let mut twiddles = vec![0.0; m * radix * 2];
+            for j in 0..m {
+                for a in 0..radix {
+                    let angle = sign * std::f64::consts::TAU * (j * a) as f64 / rm as f64;
+                    let at = (j * radix + a) * 2;
+                    twiddles[at] = angle.cos();
+                    twiddles[at + 1] = angle.sin();
+                }
             }
+            let mut radix_twiddles = vec![0.0; radix * radix * 2];
+            for s in 0..radix {
+                for a in 0..radix {
+                    let angle = sign * std::f64::consts::TAU * (s * a) as f64 / radix as f64;
+                    let at = (s * radix + a) * 2;
+                    radix_twiddles[at] = angle.cos();
+                    radix_twiddles[at + 1] = angle.sin();
+                }
+            }
+            stages.push(Stage {
+                radix,
+                m,
+                q,
+                twiddles,
+                radix_twiddles,
+            });
+            m = rm;
+            remaining = q;
         }
         Self {
             n,
-            radix,
-            size,
-            roots,
+            stages,
+            scratch: vec![0.0; n * 2],
             output: vec![0.0; n * 2],
-            children: (0..radix).map(|_| Self::new(size, inverse)).collect(),
         }
     }
 
-    fn execute(&mut self, input: &[f64], offset: usize, stride: usize) {
-        if self.n == 1 {
-            self.output
-                .copy_from_slice(&input[offset * 2..offset * 2 + 2]);
+    fn execute(&mut self, input: &[f64], _offset: usize, _stride: usize) {
+        if self.n <= 1 || self.stages.is_empty() {
+            self.output[..self.n * 2].copy_from_slice(&input[..self.n * 2]);
             return;
         }
-        for (r, child) in self.children.iter_mut().enumerate() {
-            child.execute(input, offset + r * stride, stride * self.radix);
-        }
-        for q in 0..self.size {
-            for s in 0..self.radix {
-                let index = q + self.size * s;
-                let (mut re, mut im) = (0.0, 0.0);
-                for r in 0..self.radix {
-                    let part = &self.children[r].output;
-                    let (pr, pi) = (part[q * 2], part[q * 2 + 1]);
-                    let at = (index * self.radix + r) * 2;
-                    let (cr, ci) = (self.roots[at], self.roots[at + 1]);
-                    re += pr * cr - pi * ci;
-                    im += pr * ci + pi * cr;
+        // Choose starting buffer so the final stage always writes into `self.output`.
+        let mut into_output = self.stages.len() % 2 == 1;
+        let first_src = if into_output {
+            &mut self.scratch
+        } else {
+            &mut self.output
+        };
+        first_src.copy_from_slice(&input[..self.n * 2]);
+        let mut vals = [(0.0_f64, 0.0_f64); 8];
+        for stage in &self.stages {
+            let (src, dst) = if into_output {
+                (&self.scratch[..], &mut self.output[..])
+            } else {
+                (&self.output[..], &mut self.scratch[..])
+            };
+            let r = stage.radix;
+            let m = stage.m;
+            let q = stage.q;
+            for k in 0..q {
+                for j in 0..m {
+                    // Load `a = 0` without multiplying by unity twiddle.
+                    let idx0 = (k * m + j) * 2;
+                    vals[0] = (src[idx0], src[idx0 + 1]);
+                    let tw_base = j * r;
+                    for a in 1..r {
+                        let s_idx = ((a * q + k) * m + j) * 2;
+                        let (sr, si) = (src[s_idx], src[s_idx + 1]);
+                        let tw_idx = (tw_base + a) * 2;
+                        let (wr, wi) = (stage.twiddles[tw_idx], stage.twiddles[tw_idx + 1]);
+                        vals[a] = (sr * wr - si * wi, sr * wi + si * wr);
+                    }
+                    let dst_base = k * r * m + j;
+                    if r == 2 {
+                        let d0 = dst_base * 2;
+                        let d1 = (dst_base + m) * 2;
+                        dst[d0] = vals[0].0 + vals[1].0;
+                        dst[d0 + 1] = vals[0].1 + vals[1].1;
+                        dst[d1] = vals[0].0 - vals[1].0;
+                        dst[d1 + 1] = vals[0].1 - vals[1].1;
+                    } else {
+                        for s in 0..r {
+                            let (mut re, mut im) = vals[0];
+                            let rt_base = s * r;
+                            for (a, &(vr, vi)) in vals.iter().enumerate().take(r).skip(1) {
+                                let rt_idx = (rt_base + a) * 2;
+                                let (cr, ci) = (
+                                    stage.radix_twiddles[rt_idx],
+                                    stage.radix_twiddles[rt_idx + 1],
+                                );
+                                re += vr * cr - vi * ci;
+                                im += vr * ci + vi * cr;
+                            }
+                            let d_idx = (dst_base + s * m) * 2;
+                            dst[d_idx] = re;
+                            dst[d_idx + 1] = im;
+                        }
+                    }
                 }
-                self.output[index * 2] = re;
-                self.output[index * 2 + 1] = im;
             }
+            into_output = !into_output;
         }
     }
 }

@@ -10,7 +10,7 @@ import {
   type Ref,
 } from "react";
 import { autoUpdate, flip, FloatingPortal, offset, shift, useFloating } from "@floating-ui/react";
-import { EditorState, TextSelection } from "prosemirror-state";
+import { EditorState, Plugin, PluginKey, TextSelection } from "prosemirror-state";
 import { Decoration, DecorationSet, EditorView } from "prosemirror-view";
 import { history, undo, redo } from "prosemirror-history";
 import { keymap } from "prosemirror-keymap";
@@ -203,9 +203,58 @@ export default function MentionTextarea({
     };
   }, [value]);
 
+  const decorationKey = useRef(new PluginKey<DecorationSet>("caper-composer-decorations"));
   useLayoutEffect(() => {
     const field = input.current!;
+    const buildDecorations = (doc: EditorState["doc"]) => {
+      const decorations: Decoration[] = [];
+      let position = 0;
+      for (const segment of draftMentionSegments(
+        doc.textContent,
+        current.current.people,
+        current.current.specialMentions,
+      )) {
+        if (segment.mention)
+          decorations.push(
+            Decoration.inline(position, position + segment.text.length, { class: "chat-draft-mention" }),
+          );
+        for (const part of linkSegments(segment.text)) {
+          if (part.href) {
+            decorations.push(
+              Decoration.inline(position, position + part.text.length, {
+                class: "chat-draft-link",
+                spellcheck: "false",
+              }),
+              // Reserve decorative icon space on the first character, without
+              // adding a document position, clipboard character or keyboard stop.
+              Decoration.inline(position, position + Array.from(part.text)[0].length, { class: "chat-link-start" }),
+            );
+          }
+          position += part.text.length;
+        }
+      }
+      position = 0;
+      for (const part of emojiSegments(doc.textContent)) {
+        if (part.emoji)
+          decorations.push(Decoration.inline(position, position + part.text.length, { "data-emoji": "" }));
+        position += part.text.length;
+      }
+      return DecorationSet.create(doc, decorations);
+    };
+    const key = decorationKey.current;
+    const decorationPlugin = new Plugin<DecorationSet>({
+      key,
+      state: {
+        init: (_config, state) => buildDecorations(state.doc),
+        apply: (tr, prev, _oldState, newState) =>
+          tr.docChanged || tr.getMeta(key) ? buildDecorations(newState.doc) : prev,
+      },
+      props: {
+        decorations: (state) => key.getState(state),
+      },
+    });
     const plugins = () => [
+      decorationPlugin,
       history(),
       keymap({
         "Mod-z": undo,
@@ -239,41 +288,6 @@ export default function MentionTextarea({
             current.current.onValueChange(source.current, field);
           }
           track.current();
-        },
-        decorations(state) {
-          const decorations: Decoration[] = [];
-          let position = 0;
-          for (const segment of draftMentionSegments(
-            state.doc.textContent,
-            current.current.people,
-            current.current.specialMentions,
-          )) {
-            if (segment.mention)
-              decorations.push(
-                Decoration.inline(position, position + segment.text.length, { class: "chat-draft-mention" }),
-              );
-            for (const part of linkSegments(segment.text)) {
-              if (part.href) {
-                decorations.push(
-                  Decoration.inline(position, position + part.text.length, {
-                    class: "chat-draft-link",
-                    spellcheck: "false",
-                  }),
-                  // Reserve decorative icon space on the first character, without
-                  // adding a document position, clipboard character or keyboard stop.
-                  Decoration.inline(position, position + Array.from(part.text)[0].length, { class: "chat-link-start" }),
-                );
-              }
-              position += part.text.length;
-            }
-          }
-          position = 0;
-          for (const part of emojiSegments(state.doc.textContent)) {
-            if (part.emoji)
-              decorations.push(Decoration.inline(position, position + part.text.length, { "data-emoji": "" }));
-            position += part.text.length;
-          }
-          return DecorationSet.create(state.doc, decorations);
         },
         handlePaste(editor, event) {
           // Never import arbitrary HTML, remote images or a pasted link's hidden href.
@@ -345,19 +359,27 @@ export default function MentionTextarea({
   }, []);
 
   useLayoutEffect(() => {
-    const editor = view.current!;
-    if (value !== source.current && !editor.composing) {
-      const doc = composerDocument(value);
-      source.current = value;
-      if (!value) {
-        // A sent/discarded draft must not be resurrected by undo in the next message.
-        editor.updateState(EditorState.create({ doc, plugins: editor.state.plugins }));
-      } else {
-        editor.dispatch(editor.state.tr.replaceWith(0, editor.state.doc.content.size, doc.content));
-      }
+    const editor = view.current;
+    if (!editor || value === source.current || editor.composing) return;
+    const doc = composerDocument(value);
+    source.current = value;
+    if (!value) {
+      // A sent/discarded draft must not be resurrected by undo in the next message.
+      editor.updateState(EditorState.create({ doc, plugins: editor.state.plugins }));
+    } else {
+      editor.dispatch(editor.state.tr.replaceWith(0, editor.state.doc.content.size, doc.content));
     }
-    editor.setProps({ editable: () => !disabled && !readOnly });
-  }, [value, disabled, readOnly, people, specialMentions]);
+  }, [value]);
+
+  useLayoutEffect(() => {
+    view.current?.setProps({ editable: () => !disabled && !readOnly });
+  }, [disabled, readOnly]);
+
+  useLayoutEffect(() => {
+    const editor = view.current;
+    if (!editor || !editor.state.doc.textContent.includes("@")) return;
+    editor.updateState(editor.state.apply(editor.state.tr.setMeta(decorationKey.current, true)));
+  }, [people, specialMentions]);
 
   return (
     <div className="chat-mention-input" data-disabled={disabled || undefined}>

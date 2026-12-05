@@ -374,19 +374,23 @@ const MemberPresence = memo(function MemberPresence({
   };
 
   const PresenceHeading = inChannel ? "h4" : "h3";
-  const presenceGroups = (members: Member[]) =>
-    (["Online", "Offline", "Status unavailable", "More members"] as const).map((label) => {
-      const grouped = members.filter((member) => {
-        const status = statusOf(member);
-        const unwatched = !firstPage.has(member.id) && !watchedIds.has(member.id);
-        return label === "Online"
-          ? status === "online" || status === "idle"
-          : label === "Offline"
-            ? status === "offline"
-            : label === "Status unavailable"
-              ? !status && !unwatched
-              : unwatched;
-      });
+  const presenceGroups = (members: Member[]) => {
+    const buckets: Record<"Online" | "Offline" | "Status unavailable" | "More members", Member[]> = {
+      Online: [],
+      Offline: [],
+      "Status unavailable": [],
+      "More members": [],
+    };
+    for (const member of members) {
+      const status = statusOf(member);
+      const unwatched = !firstPage.has(member.id) && !watchedIds.has(member.id);
+      if (status === "online" || status === "idle") buckets.Online.push(member);
+      else if (status === "offline") buckets.Offline.push(member);
+      else if (unwatched) buckets["More members"].push(member);
+      else buckets["Status unavailable"].push(member);
+    }
+    return (["Online", "Offline", "Status unavailable", "More members"] as const).map((label) => {
+      const grouped = buckets[label];
       if (!grouped.length) return null;
       return (
         <section className="member-presence-group" aria-label={label} key={label}>
@@ -398,6 +402,7 @@ const MemberPresence = memo(function MemberPresence({
         </section>
       );
     });
+  };
 
   return (
     <aside

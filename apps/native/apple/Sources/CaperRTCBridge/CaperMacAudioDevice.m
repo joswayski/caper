@@ -5,6 +5,7 @@
 #import <AudioUnit/AudioUnit.h>
 #import <CoreAudio/CoreAudio.h>
 #import <math.h>
+#import <os/lock.h>
 #import <stdatomic.h>
 #import <unistd.h>
 
@@ -116,6 +117,33 @@ static double CaperHardwareRate(AudioDeviceID route) {
 @interface CaperMacAudioDevice () <RTCAudioDevice>
 @end
 
+@interface CaperRouteListenerBox : NSObject
+- (instancetype)initWithDevice:(CaperMacAudioDevice *)device;
+- (CaperMacAudioDevice *)strongDevice;
+- (void)invalidate;
+@end
+
+@implementation CaperRouteListenerBox {
+    os_unfair_lock _lock;
+    __weak CaperMacAudioDevice *_device;
+}
+- (instancetype)initWithDevice:(CaperMacAudioDevice *)device {
+    if ((self = [super init])) { _lock = OS_UNFAIR_LOCK_INIT; _device = device; }
+    return self;
+}
+- (CaperMacAudioDevice *)strongDevice {
+    os_unfair_lock_lock(&_lock);
+    CaperMacAudioDevice *device = _device;
+    os_unfair_lock_unlock(&_lock);
+    return device;
+}
+- (void)invalidate {
+    os_unfair_lock_lock(&_lock);
+    _device = nil;
+    os_unfair_lock_unlock(&_lock);
+}
+@end
+
 static void CaperNotifyInputRoutesChanged(CaperMacAudioDevice *device, BOOL reopenFailed) {
     void (^changed)(BOOL) = device.inputRoutesChanged;
     if (changed) { dispatch_async(dispatch_get_main_queue(), ^{ changed(reopenFailed); }); }
@@ -123,7 +151,8 @@ static void CaperNotifyInputRoutesChanged(CaperMacAudioDevice *device, BOOL reop
 
 static OSStatus CaperDefaultRouteChanged(AudioObjectID object, UInt32 count,
                                          const AudioObjectPropertyAddress *addresses, void *context) {
-    CaperMacAudioDevice *device = (__bridge CaperMacAudioDevice *)context;
+    CaperMacAudioDevice *device = [(__bridge CaperRouteListenerBox *)context strongDevice];
+    if (!device) { return noErr; }
     for (UInt32 i = 0; i < count; i++) {
         if (addresses[i].mSelector == kAudioHardwarePropertyDefaultInputDevice) {
             dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -170,6 +199,7 @@ static OSStatus CaperDefaultRouteChanged(AudioObjectID object, UInt32 count,
     uint32_t _captureEpochs[kCaperMaxFrames];
     double _denoiserRate;
     BOOL _comparisonOwnsInput;
+    CaperRouteListenerBox *_listenerBox;
     BOOL _inputListener;
     BOOL _outputListener;
     BOOL _devicesListener;
@@ -231,14 +261,19 @@ static OSStatus CaperDefaultRouteChanged(AudioObjectID object, UInt32 count,
     }
 }
 - (void)dealloc {
+    [_listenerBox invalidate];
+    void *listenerContext = (__bridge void *)_listenerBox;
     AudioObjectPropertyAddress input = CaperAddress(kAudioHardwarePropertyDefaultInputDevice, kAudioObjectPropertyScopeGlobal);
     AudioObjectPropertyAddress output = CaperAddress(kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal);
     AudioObjectPropertyAddress devices = CaperAddress(kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal);
-    if (_inputListener) { AudioObjectRemovePropertyListener(kAudioObjectSystemObject, &input, CaperDefaultRouteChanged, (__bridge void *)self); _inputListener = NO; }
-    if (_outputListener) { AudioObjectRemovePropertyListener(kAudioObjectSystemObject, &output, CaperDefaultRouteChanged, (__bridge void *)self); _outputListener = NO; }
-    if (_devicesListener) { AudioObjectRemovePropertyListener(kAudioObjectSystemObject, &devices, CaperDefaultRouteChanged, (__bridge void *)self); _devicesListener = NO; }
+    if (_inputListener) { AudioObjectRemovePropertyListener(kAudioObjectSystemObject, &input, CaperDefaultRouteChanged, listenerContext); _inputListener = NO; }
+    if (_outputListener) { AudioObjectRemovePropertyListener(kAudioObjectSystemObject, &output, CaperDefaultRouteChanged, listenerContext); _outputListener = NO; }
+    if (_devicesListener) { AudioObjectRemovePropertyListener(kAudioObjectSystemObject, &devices, CaperDefaultRouteChanged, listenerContext); _devicesListener = NO; }
+    _listenerBox = nil;
     [self disposeInput:YES]; [self disposeInput:NO];
     CaperDenoisePipelineDestroy(_denoiser);
+    free(_comparisonNatural); _comparisonNatural = NULL;
+    free(_comparisonEnhanced); _comparisonEnhanced = NULL;
 }
 + (NSArray<CaperAudioRoute *> *)inputRoutes { return CaperRoutes(YES); }
 + (NSArray<CaperAudioRoute *> *)outputRoutes { return CaperRoutes(NO); }
@@ -680,13 +715,15 @@ static OSStatus CaperOutputCallback(void *context, AudioUnitRenderActionFlags *f
 - (BOOL)initializeWithDelegate:(id<RTCAudioDeviceDelegate>)delegate {
     @synchronized (self) { _lifecycle++; _terminating = NO; _delegate = delegate; }
     if (_syntheticTest) { return YES; }
+    if (!_listenerBox) { _listenerBox = [[CaperRouteListenerBox alloc] initWithDevice:self]; }
+    void *listenerContext = (__bridge void *)_listenerBox;
     AudioObjectPropertyAddress input = CaperAddress(kAudioHardwarePropertyDefaultInputDevice, kAudioObjectPropertyScopeGlobal);
     AudioObjectPropertyAddress output = CaperAddress(kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal);
-    _inputListener = AudioObjectAddPropertyListener(kAudioObjectSystemObject, &input, CaperDefaultRouteChanged, (__bridge void *)self) == noErr;
-    _outputListener = AudioObjectAddPropertyListener(kAudioObjectSystemObject, &output, CaperDefaultRouteChanged, (__bridge void *)self) == noErr;
+    _inputListener = AudioObjectAddPropertyListener(kAudioObjectSystemObject, &input, CaperDefaultRouteChanged, listenerContext) == noErr;
+    _outputListener = AudioObjectAddPropertyListener(kAudioObjectSystemObject, &output, CaperDefaultRouteChanged, listenerContext) == noErr;
     // Reports a selected input that vanished; the device still works without it.
     AudioObjectPropertyAddress devices = CaperAddress(kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal);
-    _devicesListener = AudioObjectAddPropertyListener(kAudioObjectSystemObject, &devices, CaperDefaultRouteChanged, (__bridge void *)self) == noErr;
+    _devicesListener = AudioObjectAddPropertyListener(kAudioObjectSystemObject, &devices, CaperDefaultRouteChanged, listenerContext) == noErr;
     if (_inputListener && _outputListener) { return YES; }
     [self terminateDevice];
     return NO;
@@ -694,12 +731,15 @@ static OSStatus CaperOutputCallback(void *context, AudioUnitRenderActionFlags *f
 - (BOOL)terminateDevice {
     @synchronized (self) { _lifecycle++; _terminating = YES; }
     [self endComparisonOnOwner];
+    [_listenerBox invalidate];
+    void *listenerContext = (__bridge void *)_listenerBox;
     AudioObjectPropertyAddress input = CaperAddress(kAudioHardwarePropertyDefaultInputDevice, kAudioObjectPropertyScopeGlobal);
     AudioObjectPropertyAddress output = CaperAddress(kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal);
-    if (_inputListener) { AudioObjectRemovePropertyListener(kAudioObjectSystemObject, &input, CaperDefaultRouteChanged, (__bridge void *)self); _inputListener = NO; }
-    if (_outputListener) { AudioObjectRemovePropertyListener(kAudioObjectSystemObject, &output, CaperDefaultRouteChanged, (__bridge void *)self); _outputListener = NO; }
+    if (_inputListener) { AudioObjectRemovePropertyListener(kAudioObjectSystemObject, &input, CaperDefaultRouteChanged, listenerContext); _inputListener = NO; }
+    if (_outputListener) { AudioObjectRemovePropertyListener(kAudioObjectSystemObject, &output, CaperDefaultRouteChanged, listenerContext); _outputListener = NO; }
     AudioObjectPropertyAddress devices = CaperAddress(kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal);
-    if (_devicesListener) { AudioObjectRemovePropertyListener(kAudioObjectSystemObject, &devices, CaperDefaultRouteChanged, (__bridge void *)self); _devicesListener = NO; }
+    if (_devicesListener) { AudioObjectRemovePropertyListener(kAudioObjectSystemObject, &devices, CaperDefaultRouteChanged, listenerContext); _devicesListener = NO; }
+    _listenerBox = nil;
     [self disposeInput:YES]; [self disposeInput:NO];
     @synchronized (self) { CaperDenoisePipelineDestroy(_denoiser); _denoiser = NULL; }
     _recording = NO; _playing = NO;

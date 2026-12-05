@@ -37,7 +37,6 @@ export function useTimelineMotion(
     let until = 0;
     let watchUntil = 0;
     let pinUntil = 0;
-    let frame = 0;
     let scrollFrame = 0;
     let near = true;
     // More than a screen above the live end nothing can glide, so skip the
@@ -53,13 +52,14 @@ export function useTimelineMotion(
     const stop = () => {
       until = 0;
       watchUntil = 0;
-      cancelAnimationFrame(frame);
-      frame = 0;
+      clearTimeout(cleanupTimer);
+      cleanupTimer = undefined;
       cancelAnimationFrame(scrollFrame);
       scrollFrame = 0;
       for (const animation of animations.values()) animation.cancel();
       animations.clear();
     };
+    let cleanupTimer: ReturnType<typeof setTimeout> | undefined;
     const measure = () => {
       if (far) return;
       const now = performance.now();
@@ -110,13 +110,18 @@ export function useTimelineMotion(
       }
       positions = next;
       near = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 80;
-      if (now < until) {
-        if (!frame)
-          frame = requestAnimationFrame(() => {
-            frame = 0;
-            measure();
-          });
-      } else {
+      clearTimeout(cleanupTimer);
+      cleanupTimer = undefined;
+      if (now < until && animations.size) {
+        cleanupTimer = setTimeout(
+          () => {
+            cleanupTimer = undefined;
+            for (const animation of animations.values()) animation.cancel();
+            animations.clear();
+          },
+          Math.max(0, until - now) + 16,
+        );
+      } else if (now >= until) {
         for (const animation of animations.values()) animation.cancel();
         animations.clear();
       }

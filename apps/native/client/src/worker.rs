@@ -2023,18 +2023,68 @@ fn manage<H: Host>(
                         | Command::Account { .. }
                         | Command::Admin { .. }
                 );
-                thread::spawn(move || {
+                let heavy = matches!(
+                    command,
+                    Command::Upload { .. }
+                        | Command::Download { .. }
+                        | Command::DownloadDraftFile { .. }
+                );
+                command_pool(heavy).submit(Box::new(move || {
                     execute(&api, command, &events, &host);
                     if refresh_badge {
                         badge.refresh();
                     }
-                });
+                }));
             }
         }
     }
     badge.account(None);
     if let Some(control) = gateway {
         control.stop();
+    }
+}
+
+struct CommandPool {
+    sender: mpsc::Sender<Box<dyn FnOnce() + Send>>,
+}
+
+impl CommandPool {
+    fn new(name: &'static str, workers: usize) -> Self {
+        let (sender, receiver) = mpsc::channel::<Box<dyn FnOnce() + Send>>();
+        let shared = Arc::new(Mutex::new(receiver));
+        for index in 0..workers {
+            let rx = shared.clone();
+            let _ = thread::Builder::new()
+                .name(format!("{name}-{index}"))
+                .spawn(move || {
+                    loop {
+                        let job = {
+                            let guard =
+                                rx.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                            guard.recv()
+                        };
+                        match job {
+                            Ok(job) => job(),
+                            Err(_) => break,
+                        }
+                    }
+                });
+        }
+        Self { sender }
+    }
+
+    fn submit(&self, job: Box<dyn FnOnce() + Send>) {
+        let _ = self.sender.send(job);
+    }
+}
+
+fn command_pool(heavy: bool) -> &'static CommandPool {
+    static INTERACTIVE: std::sync::OnceLock<CommandPool> = std::sync::OnceLock::new();
+    static HEAVY: std::sync::OnceLock<CommandPool> = std::sync::OnceLock::new();
+    if heavy {
+        HEAVY.get_or_init(|| CommandPool::new("caper-transfer", 4))
+    } else {
+        INTERACTIVE.get_or_init(|| CommandPool::new("caper-worker", 8))
     }
 }
 

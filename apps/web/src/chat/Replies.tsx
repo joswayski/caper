@@ -109,13 +109,20 @@ export function ReplyContext({
   const Source = reference.deleted ? "div" : "button";
   useLayoutEffect(() => {
     const element = root.current!;
+    let lastActionsTop = "";
     const update = () => {
+      const parent = element.parentElement!;
       const bounds = element.getBoundingClientRect();
-      const avatar = element.parentElement!.querySelector<HTMLElement>(":scope > .chat-avatar");
+      const parentBounds = parent.getBoundingClientRect();
+      const avatar = parent.querySelector<HTMLElement>(":scope > .chat-avatar");
       const target = avatar?.getBoundingClientRect();
       const sourceElement = element.querySelector<HTMLElement>(".chat-reply-avatar, .chat-reply-heading")!;
       const source = sourceElement.getBoundingClientRect();
-      setConnection({
+      // The same context appears in the timeline, threads, pending rows and Pins.
+      const actions = parent.querySelector<HTMLElement>(":scope > .chat-pin-marker")?.getBoundingClientRect() ?? target;
+      const content = excerpt.current;
+      const nextClipped = !!content && content.scrollHeight > parseFloat(getComputedStyle(content).lineHeight) * 3 + 1;
+      const next = {
         sourceX: source.left - bounds.left,
         sourceY: source.top + source.height / 2 - bounds.top,
         // The avatars are solid: the rope drapes around them, never through.
@@ -123,17 +130,23 @@ export function ReplyContext({
         targetX: target ? target.left - bounds.left : 0,
         height: target ? target.top + target.height / 2 - bounds.top : bounds.height + 35,
         targetR: target ? target.width / 2 : 0,
-      });
-      // The same context appears in the timeline, threads, pending rows and Pins.
-      const actions =
-        element.parentElement!.querySelector<HTMLElement>(":scope > .chat-pin-marker")?.getBoundingClientRect() ??
-        target;
-      element.parentElement!.style.setProperty(
-        "--reply-actions-top",
-        `${(actions?.top ?? bounds.bottom + 18) - element.parentElement!.getBoundingClientRect().top - 6}px`,
+      };
+      const nextActionsTop = `${(actions?.top ?? bounds.bottom + 18) - parentBounds.top - 6}px`;
+      if (nextActionsTop !== lastActionsTop) {
+        lastActionsTop = nextActionsTop;
+        parent.style.setProperty("--reply-actions-top", nextActionsTop);
+      }
+      setConnection((previous) =>
+        previous.sourceX === next.sourceX &&
+        previous.sourceY === next.sourceY &&
+        previous.sourceR === next.sourceR &&
+        previous.targetX === next.targetX &&
+        previous.height === next.height &&
+        previous.targetR === next.targetR
+          ? previous
+          : next,
       );
-      const content = excerpt.current;
-      setClipped(!!content && content.scrollHeight > parseFloat(getComputedStyle(content).lineHeight) * 3 + 1);
+      setClipped(nextClipped);
     };
     update();
     const observer = new ResizeObserver(update);
@@ -176,6 +189,7 @@ export function ReplyContext({
       return current + (Math.max(-0.45, Math.min(0.45, away * 0.45)) - current) * 0.25;
     };
     let frame = 0;
+    let scrollCheck = 0;
     let previousTime = 0;
     let previousScroll = scroller?.scrollTop ?? 0;
     // Content velocity on screen (px/s, smoothed: wheel ticks arrive as steps,
@@ -196,6 +210,8 @@ export function ReplyContext({
     const stop = () => {
       cancelAnimationFrame(frame);
       frame = 0;
+      cancelAnimationFrame(scrollCheck);
+      scrollCheck = 0;
     };
     const rest = () => {
       stop();
@@ -226,7 +242,8 @@ export function ReplyContext({
         moved < 0.003 && Math.abs(velocity) < 1 && Math.abs(sourceTurn) + Math.abs(targetTurn) < 0.002 ? quiet + 1 : 0;
       frame = quiet > 20 ? 0 : requestAnimationFrame(step);
     };
-    const scroll = () => {
+    const checkScroll = () => {
+      scrollCheck = 0;
       const bounds = element.getBoundingClientRect();
       const viewport = scroller!.getBoundingClientRect();
       if (motion.matches || bounds.bottom + 35 < viewport.top || bounds.top > viewport.bottom) {
@@ -242,11 +259,18 @@ export function ReplyContext({
         frame = requestAnimationFrame(step);
       }
     };
+    const scroll = () => {
+      if (motion.matches) {
+        if (frame) rest();
+        return;
+      }
+      scrollCheck ||= requestAnimationFrame(checkScroll);
+    };
     draw();
     scroller?.addEventListener("scroll", scroll, { passive: true });
     motion.addEventListener("change", rest);
     return () => {
-      cancelAnimationFrame(frame);
+      stop();
       scroller?.removeEventListener("scroll", scroll);
       motion.removeEventListener("change", rest);
     };

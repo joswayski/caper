@@ -404,8 +404,26 @@ async fn publish_inner(
     name: Option<&str>,
     voice: bool,
 ) -> Result<i64, ApiError> {
-    let directory = tempfile::tempdir().map_err(|_| unavailable())?;
-    let input = directory.path().join("input");
+    let dir = tokio::task::spawn_blocking(tempfile::tempdir)
+        .await
+        .map_err(|_| unavailable())?
+        .map_err(|_| unavailable())?
+        .keep();
+    let result = publish_in_dir(&dir, r2, key, expected, content_type, name, voice).await;
+    let _ = fs::remove_dir_all(&dir).await;
+    result
+}
+
+async fn publish_in_dir(
+    dir: &std::path::Path,
+    r2: &R2,
+    key: &str,
+    expected: i64,
+    content_type: &str,
+    name: Option<&str>,
+    voice: bool,
+) -> Result<i64, ApiError> {
+    let input = dir.join("input");
     let mut file = fs::File::create(&input).await.map_err(|_| unavailable())?;
     let mut response = r2
         .http
@@ -453,11 +471,11 @@ async fn publish_inner(
             };
             // Supply our detected type, never the client's filename or declared
             // extension. ExifTool needs the extension for some container writers.
-            let typed_input = directory.path().join(format!("source.{extension}"));
+            let typed_input = dir.join(format!("source.{extension}"));
             fs::rename(&input, &typed_input)
                 .await
                 .map_err(|_| unavailable())?;
-            let path = directory.path().join(format!("clean.{clean_extension}"));
+            let path = dir.join(format!("clean.{clean_extension}"));
             clean(
                 &typed_input,
                 &path,

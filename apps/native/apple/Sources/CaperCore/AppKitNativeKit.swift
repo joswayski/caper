@@ -106,6 +106,8 @@ public extension NSView {
 /// Re-reads hover in whatever any scroll view scrolled, so rows that slide
 /// out from under (or into) a still pointer follow it, as web's :hover does.
 @MainActor public enum HoverSync {
+    private static let tracked = NSHashTable<NSView>.weakObjects()
+
     public static func start() {
         NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: nil, queue: .main) { note in
             MainActor.assumeIsolated {
@@ -113,10 +115,29 @@ public extension NSView {
             }
         }
     }
+
+    public static func noteHover(_ view: NSView, _ hovered: Bool) {
+        if hovered { tracked.add(view) } else { tracked.remove(view) }
+    }
+
     public static func sync(_ view: NSView) {
         guard !view.isHidden else { return }
-        (view as? HoverSyncing)?.syncHover()
-        view.subviews.forEach(sync)
+        var visited = Set<ObjectIdentifier>()
+        for candidate in tracked.allObjects where candidate === view || candidate.isDescendant(of: view) {
+            visited.insert(ObjectIdentifier(candidate))
+            (candidate as? HoverSyncing)?.syncHover()
+        }
+        guard let window = view.window else { return }
+        let point = view.superview?.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+            ?? window.mouseLocationOutsideOfEventStream
+        var current = view.hitTest(point)
+        while let node = current {
+            if visited.insert(ObjectIdentifier(node)).inserted {
+                (node as? HoverSyncing)?.syncHover()
+            }
+            if node === view { break }
+            current = node.superview
+        }
     }
 }
 
@@ -476,7 +497,7 @@ private final class AppKitKitButtonCell: NSButtonCell {
     }
     private func setHovered(_ value: Bool) {
         guard hovered != value else { return }
-        hovered = value; refresh()
+        hovered = value; HoverSync.noteHover(self, value); refresh()
         AppKitTooltip.hover(self, text: tip, entered: value)
     }
     override func mouseDown(with event: NSEvent) {
@@ -663,15 +684,15 @@ private final class AppKitKitButtonCell: NSButtonCell {
     }
     public override func mouseEntered(with event: NSEvent) {
         guard AppKitKit.windowActive(window) else { return }
-        hovered = true; updateBorder()
+        hovered = true; HoverSync.noteHover(self, true); updateBorder()
     }
-    public override func mouseExited(with event: NSEvent) { hovered = false; updateBorder() }
+    public override func mouseExited(with event: NSEvent) { hovered = false; HoverSync.noteHover(self, false); updateBorder() }
     public func syncHover() {
         let next = AppKitKit.windowActive(window) && pointerIsOver
         guard hovered != next else { return }
-        hovered = next; updateBorder()
+        hovered = next; HoverSync.noteHover(self, next); updateBorder()
     }
-    public override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); if window == nil { hovered = false; updateBorder() } }
+    public override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); if window == nil { hovered = false; HoverSync.noteHover(self, false); updateBorder() } }
 
     public override func becomeFirstResponder() -> Bool {
         let became = super.becomeFirstResponder()
@@ -830,12 +851,12 @@ final class AppKitKitFlippedView: NSView {
         let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
         addTrackingArea(area); tracking = area
     }
-    override func mouseEntered(with event: NSEvent) { hovered = true; fade() }
-    override func mouseExited(with event: NSEvent) { hovered = false; fade() }
+    override func mouseEntered(with event: NSEvent) { hovered = true; HoverSync.noteHover(self, true); fade() }
+    override func mouseExited(with event: NSEvent) { hovered = false; HoverSync.noteHover(self, false); fade() }
     func syncHover() {
         let next = pointerIsOver
         guard hovered != next else { return }
-        hovered = next; fade()
+        hovered = next; HoverSync.noteHover(self, next); fade()
     }
     /// A plain link's 200 ms ease-in-out cross-fade to the new colour and
     /// underline; at once with Reduce motion.
@@ -1025,12 +1046,12 @@ final class AppKitKitFlippedView: NSView {
         let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
         addTrackingArea(area); tracking = area
     }
-    public override func mouseEntered(with event: NSEvent) { hovered = true; needsDisplay = true }
-    public override func mouseExited(with event: NSEvent) { hovered = false; needsDisplay = true }
+    public override func mouseEntered(with event: NSEvent) { hovered = true; HoverSync.noteHover(self, true); needsDisplay = true }
+    public override func mouseExited(with event: NSEvent) { hovered = false; HoverSync.noteHover(self, false); needsDisplay = true }
     public func syncHover() {
         let next = window?.isKeyWindow == true && pointerIsOver
         guard hovered != next else { return }
-        hovered = next; needsDisplay = true
+        hovered = next; HoverSync.noteHover(self, next); needsDisplay = true
     }
     public override func resetCursorRects() { if isEnabled { addCursorRect(bounds, cursor: .pointingHand) } }
     public override func becomeFirstResponder() -> Bool { needsDisplay = true; return super.becomeFirstResponder() }
@@ -1198,12 +1219,12 @@ final class AppKitKitFlippedView: NSView {
         let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
         addTrackingArea(area); tracking = area
     }
-    public override func mouseEntered(with event: NSEvent) { hovered = true; needsDisplay = true }
-    public override func mouseExited(with event: NSEvent) { hovered = false; needsDisplay = true }
+    public override func mouseEntered(with event: NSEvent) { hovered = true; HoverSync.noteHover(self, true); needsDisplay = true }
+    public override func mouseExited(with event: NSEvent) { hovered = false; HoverSync.noteHover(self, false); needsDisplay = true }
     public func syncHover() {
         let next = window?.isKeyWindow == true && pointerIsOver
         guard hovered != next else { return }
-        hovered = next; needsDisplay = true
+        hovered = next; HoverSync.noteHover(self, next); needsDisplay = true
     }
     public override func resetCursorRects() { if isEnabled { addCursorRect(bounds, cursor: .pointingHand) } }
     public override func becomeFirstResponder() -> Bool { needsDisplay = true; return super.becomeFirstResponder() }

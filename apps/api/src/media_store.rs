@@ -72,7 +72,7 @@ enum ReadError {
 
 pub(super) struct ValkeyStore {
     client: redis::Client,
-    reads: Mutex<MultiplexedConnection>,
+    reads: Mutex<(u64, MultiplexedConnection)>,
     repairing: Mutex<()>,
     transactions: Mutex<Vec<MultiplexedConnection>>,
     slots: Semaphore,
@@ -92,6 +92,21 @@ impl Drop for ValkeyStore {
 }
 
 impl ValkeyStore {
+    async fn open_multiplexed(client: &redis::Client) -> Result<MultiplexedConnection, ApiError> {
+        // Keep the socket response timeout just under AppState's outer IO_TIMEOUT
+        // so a silently wedged TCP connection surfaces as ReadError::Io and triggers repair.
+        let response_timeout = IO_TIMEOUT
+            .checked_sub(Duration::from_millis(400))
+            .unwrap_or(IO_TIMEOUT);
+        let config = redis::AsyncConnectionConfig::new()
+            .set_connection_timeout(IO_TIMEOUT)
+            .set_response_timeout(response_timeout);
+        client
+            .get_multiplexed_async_connection_with_config(&config)
+            .await
+            .map_err(|_| unavailable())
+    }
+
     async fn connect(url: &str, key: &str) -> Result<(Arc<Self>, PubSub), ApiError> {
         // Process-only opt-in, matching DATABASE_ALLOW_INSECURE: a hosted secret
         // cannot disable transport requirements. Only the Compose hostname qualifies.
@@ -100,16 +115,13 @@ impl ValkeyStore {
             .is_some_and(|value| value == "true" || value == "1");
         validate_url(url, allow_insecure)?;
         let client = redis::Client::open(url).map_err(|_| unavailable())?;
-        let reads = client
-            .get_multiplexed_async_connection()
-            .await
-            .map_err(|_| unavailable())?;
+        let reads = Self::open_multiplexed(&client).await?;
         let mut pubsub = client.get_async_pubsub().await.map_err(|_| unavailable())?;
         let topic = format!("{key}:changed");
         pubsub.subscribe(&topic).await.map_err(|_| unavailable())?;
         let store = Arc::new(Self {
             client,
-            reads: Mutex::new(reads),
+            reads: Mutex::new((0, reads)),
             repairing: Mutex::new(()),
             transactions: Mutex::new(Vec::new()),
             // Bound concurrent transaction connections while letting unrelated
@@ -133,14 +145,44 @@ impl ValkeyStore {
         )
     }
 
+    async fn repair_reads(&self, failed_gen: u64) -> Result<MultiplexedConnection, ApiError> {
+        let _repair = self.repairing.try_lock().map_err(|_| unavailable())?;
+        {
+            let guard = self.reads.lock().await;
+            if guard.0 != failed_gen {
+                return Ok(guard.1.clone());
+            }
+        }
+        let connection = Self::open_multiplexed(&self.client).await?;
+        let mut guard = self.reads.lock().await;
+        if guard.0 == failed_gen {
+            guard.0 = guard.0.wrapping_add(1);
+            guard.1 = connection.clone();
+            Ok(connection)
+        } else {
+            Ok(guard.1.clone())
+        }
+    }
+
     pub(super) async fn active_channels(&self) -> Result<Vec<String>, ApiError> {
         tokio::time::timeout(IO_TIMEOUT, async {
-            let mut connection = self.reads.lock().await.clone();
-            redis::cmd("SMEMBERS")
-                .arg(format!("{}:active", self.key))
-                .query_async(&mut connection)
+            let active_key = format!("{}:active", self.key);
+            let (generation, mut connection) = self.reads.lock().await.clone();
+            match redis::cmd("SMEMBERS")
+                .arg(&active_key)
+                .query_async::<Vec<String>>(&mut connection)
                 .await
-                .map_err(|_| unavailable())
+            {
+                Ok(channels) => Ok(channels),
+                Err(_) => {
+                    let mut connection = self.repair_reads(generation).await?;
+                    redis::cmd("SMEMBERS")
+                        .arg(&active_key)
+                        .query_async(&mut connection)
+                        .await
+                        .map_err(|_| unavailable())
+                }
+            }
         })
         .await
         .map_err(|_| unavailable())?
@@ -182,24 +224,16 @@ impl ValkeyStore {
         let key = self.room_key(channel);
         // Establish a fresh connection after an I/O error; never read a local
         // replica/cache as authoritative state.
-        let mut connection = self.reads.lock().await.clone();
+        let (generation, mut connection) = self.reads.lock().await.clone();
         match self.read_connection(&mut connection, &key).await {
             Ok(state) => Ok(state),
             Err(ReadError::Schema) => Err(unavailable()),
             Err(ReadError::Io) => {
                 // Serialize reconnects so a blip doesn't trigger a connection storm.
-                let _repair = self.repairing.try_lock().map_err(|_| unavailable())?;
-                let mut connection = self
-                    .client
-                    .get_multiplexed_async_connection()
+                let mut connection = self.repair_reads(generation).await?;
+                self.read_connection(&mut connection, &key)
                     .await
-                    .map_err(|_| unavailable())?;
-                let state = self
-                    .read_connection(&mut connection, &key)
-                    .await
-                    .map_err(|_| unavailable())?;
-                *self.reads.lock().await = connection;
-                Ok(state)
+                    .map_err(|_| unavailable())
             }
         }
     }
@@ -234,11 +268,7 @@ impl ValkeyStore {
         let pooled = self.transactions.lock().await.pop();
         let mut connection = match pooled {
             Some(connection) => connection,
-            None => self
-                .client
-                .get_multiplexed_async_connection()
-                .await
-                .map_err(|_| unavailable())?,
+            None => Self::open_multiplexed(&self.client).await?,
         };
         // AppState::update bounds this entire operation with IO_TIMEOUT. A burst
         // can legitimately lose more than 16 races before its deadline; only a
@@ -252,11 +282,7 @@ impl ValkeyStore {
             {
                 // A pooled connection may have died during an outage. Reconnect
                 // only before any write was sent; never replay an ambiguous EXEC.
-                connection = self
-                    .client
-                    .get_multiplexed_async_connection()
-                    .await
-                    .map_err(|_| unavailable())?;
+                connection = Self::open_multiplexed(&self.client).await?;
                 redis::cmd("WATCH")
                     .arg(&key)
                     .query_async::<()>(&mut connection)
