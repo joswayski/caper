@@ -188,7 +188,7 @@ final class ProfilePictureTests: XCTestCase {
         XCTAssertFalse(ProfilePicturePolicy.gifUploadsUnchanged(header("GIF89a", width: 0, height: 10)))
         XCTAssertFalse(ProfilePicturePolicy.gifUploadsUnchanged(square + Data(count: ProfilePicturePolicy.gifMaxBytes)), "over 5 MiB")
         XCTAssertEqual(ProfilePicturePolicy.gifMaxBytes, 5_242_880)
-        XCTAssertEqual(ProfilePicturePolicy.stillMaxBytes, 1_048_576)
+        XCTAssertEqual(ProfilePicturePolicy.stillMaxBytes, 5_242_880)
         // A slice that does not start at index 0 reads the same.
         let sliced = (Data([1, 2]) + square).dropFirst(2)
         XCTAssertEqual(ProfilePicturePolicy.gifSize(sliced)?.width, 1024)

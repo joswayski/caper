@@ -177,7 +177,7 @@ object PicturePreparer {
         return scaled
     }
 
-    /** Lossy WebP within 1 MiB; PNG, then JPEG, only if this device cannot encode WebP. */
+    /** Lossy WebP within 5 MiB; PNG, then JPEG, only if this device cannot encode WebP. */
     private fun encode(square: Bitmap): PreparedPicture? {
         @Suppress("DEPRECATION")
         val webp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) Bitmap.CompressFormat.WEBP_LOSSY else Bitmap.CompressFormat.WEBP

@@ -9,7 +9,7 @@ use crate::ApiError;
 pub(super) const PART_BYTES: i64 = 64 * 1024 * 1024;
 /// R2's limits: parts per upload, and bytes per `PUT` or per copied part.
 const MAX_PARTS: i64 = 10_000;
-pub(super) const MAX_SINGLE_BYTES: i64 = 5 * 1024 * 1024 * 1024;
+pub(crate) const MAX_SINGLE_BYTES: i64 = 5 * 1024 * 1024 * 1024;
 /// Server-side copies move this much per part.
 const COPY_PART_BYTES: i64 = 1024 * 1024 * 1024;
 /// R2 answers a copy or an assembly only once it has moved the bytes, which

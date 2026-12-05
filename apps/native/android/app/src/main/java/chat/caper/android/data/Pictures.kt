@@ -16,8 +16,8 @@ import kotlinx.coroutines.ensureActive
 object PicturePolicy {
     /** A GIF or animated WebP/PNG up to this size (and [MAX_SIDE]) uploads unchanged; a bigger GIF is shrunk to fit. */
     const val GIF_MAX_BYTES = 5L * 1024 * 1024
-    /** Any other picture must end up within 1 MiB. */
-    const val STILL_MAX_BYTES = 1024L * 1024
+    /** Any other picture must end up within 5 MiB. */
+    const val STILL_MAX_BYTES = 5L * 1024 * 1024
     /** Neither side of a stored picture may exceed this. */
     const val MAX_SIDE = 1024
     /** Re-encoded pictures are squares of at most this many pixels. */

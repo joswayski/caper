@@ -12,6 +12,7 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as ClickerRouteImport } from './routes/clicker'
 import { Route as DemoRouteImport } from './routes/demo'
+import { Route as DocsRouteImport } from './routes/docs'
 import { Route as DownloadRouteImport } from './routes/download'
 import { Route as HealthRouteImport } from './routes/health'
 import { Route as LoaderPreviewRouteImport } from './routes/loader-preview'
@@ -23,6 +24,9 @@ import { Route as SpacesRouteImport } from './routes/spaces'
 import { Route as StatsRouteImport } from './routes/stats'
 import { Route as DotwellKnownAppleAppSiteAssociationRouteImport } from './routes/[.]well-known.apple-app-site-association'
 import { Route as DotwellKnownAssetlinksDotjsonRouteImport } from './routes/[.]well-known.assetlinks[.]json'
+import { Route as DocsIndexRouteImport } from './routes/docs.index'
+import { Route as DocsLimitsRouteImport } from './routes/docs.limits'
+import { Route as DocsPermissionsRouteImport } from './routes/docs.permissions'
 import { Route as InviteCodeRouteImport } from './routes/invite.$code'
 import { Route as MChannelMessageRouteImport } from './routes/m.$channel.$message'
 
@@ -39,6 +43,11 @@ const ClickerRoute = ClickerRouteImport.update({
 const DemoRoute = DemoRouteImport.update({
   id: '/demo',
   path: '/demo',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DocsRoute = DocsRouteImport.update({
+  id: '/docs',
+  path: '/docs',
   getParentRoute: () => rootRouteImport,
 } as any)
 const DownloadRoute = DownloadRouteImport.update({
@@ -98,6 +107,21 @@ const DotwellKnownAssetlinksDotjsonRoute =
     path: '/.well-known/assetlinks.json',
     getParentRoute: () => rootRouteImport,
   } as any)
+const DocsIndexRoute = DocsIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => DocsRoute,
+} as any)
+const DocsLimitsRoute = DocsLimitsRouteImport.update({
+  id: '/limits',
+  path: '/limits',
+  getParentRoute: () => DocsRoute,
+} as any)
+const DocsPermissionsRoute = DocsPermissionsRouteImport.update({
+  id: '/permissions',
+  path: '/permissions',
+  getParentRoute: () => DocsRoute,
+} as any)
 const InviteCodeRoute = InviteCodeRouteImport.update({
   id: '/invite/$code',
   path: '/invite/$code',
@@ -113,6 +137,7 @@ export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/clicker': typeof ClickerRoute
   '/demo': typeof DemoRoute
+  '/docs': typeof DocsRouteWithChildren
   '/download': typeof DownloadRoute
   '/health': typeof HealthRoute
   '/loader-preview': typeof LoaderPreviewRoute
@@ -124,7 +149,10 @@ export interface FileRoutesByFullPath {
   '/stats': typeof StatsRoute
   '/.well-known/apple-app-site-association': typeof DotwellKnownAppleAppSiteAssociationRoute
   '/.well-known/assetlinks.json': typeof DotwellKnownAssetlinksDotjsonRoute
+  '/docs/limits': typeof DocsLimitsRoute
+  '/docs/permissions': typeof DocsPermissionsRoute
   '/invite/$code': typeof InviteCodeRoute
+  '/docs/': typeof DocsIndexRoute
   '/m/$channel/$message': typeof MChannelMessageRoute
 }
 export interface FileRoutesByTo {
@@ -142,7 +170,10 @@ export interface FileRoutesByTo {
   '/stats': typeof StatsRoute
   '/.well-known/apple-app-site-association': typeof DotwellKnownAppleAppSiteAssociationRoute
   '/.well-known/assetlinks.json': typeof DotwellKnownAssetlinksDotjsonRoute
+  '/docs/limits': typeof DocsLimitsRoute
+  '/docs/permissions': typeof DocsPermissionsRoute
   '/invite/$code': typeof InviteCodeRoute
+  '/docs': typeof DocsIndexRoute
   '/m/$channel/$message': typeof MChannelMessageRoute
 }
 export interface FileRoutesById {
@@ -150,6 +181,7 @@ export interface FileRoutesById {
   '/': typeof IndexRoute
   '/clicker': typeof ClickerRoute
   '/demo': typeof DemoRoute
+  '/docs': typeof DocsRouteWithChildren
   '/download': typeof DownloadRoute
   '/health': typeof HealthRoute
   '/loader-preview': typeof LoaderPreviewRoute
@@ -161,7 +193,10 @@ export interface FileRoutesById {
   '/stats': typeof StatsRoute
   '/.well-known/apple-app-site-association': typeof DotwellKnownAppleAppSiteAssociationRoute
   '/.well-known/assetlinks.json': typeof DotwellKnownAssetlinksDotjsonRoute
+  '/docs/limits': typeof DocsLimitsRoute
+  '/docs/permissions': typeof DocsPermissionsRoute
   '/invite/$code': typeof InviteCodeRoute
+  '/docs/': typeof DocsIndexRoute
   '/m/$channel/$message': typeof MChannelMessageRoute
 }
 export interface FileRouteTypes {
@@ -170,6 +205,7 @@ export interface FileRouteTypes {
     | '/'
     | '/clicker'
     | '/demo'
+    | '/docs'
     | '/download'
     | '/health'
     | '/loader-preview'
@@ -181,7 +217,10 @@ export interface FileRouteTypes {
     | '/stats'
     | '/.well-known/apple-app-site-association'
     | '/.well-known/assetlinks.json'
+    | '/docs/limits'
+    | '/docs/permissions'
     | '/invite/$code'
+    | '/docs/'
     | '/m/$channel/$message'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -199,13 +238,17 @@ export interface FileRouteTypes {
     | '/stats'
     | '/.well-known/apple-app-site-association'
     | '/.well-known/assetlinks.json'
+    | '/docs/limits'
+    | '/docs/permissions'
     | '/invite/$code'
+    | '/docs'
     | '/m/$channel/$message'
   id:
     | '__root__'
     | '/'
     | '/clicker'
     | '/demo'
+    | '/docs'
     | '/download'
     | '/health'
     | '/loader-preview'
@@ -217,7 +260,10 @@ export interface FileRouteTypes {
     | '/stats'
     | '/.well-known/apple-app-site-association'
     | '/.well-known/assetlinks.json'
+    | '/docs/limits'
+    | '/docs/permissions'
     | '/invite/$code'
+    | '/docs/'
     | '/m/$channel/$message'
   fileRoutesById: FileRoutesById
 }
@@ -225,6 +271,7 @@ export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   ClickerRoute: typeof ClickerRoute
   DemoRoute: typeof DemoRoute
+  DocsRoute: typeof DocsRouteWithChildren
   DownloadRoute: typeof DownloadRoute
   HealthRoute: typeof HealthRoute
   LoaderPreviewRoute: typeof LoaderPreviewRoute
@@ -261,6 +308,13 @@ declare module '@tanstack/react-router' {
       path: '/demo'
       fullPath: '/demo'
       preLoaderRoute: typeof DemoRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/docs': {
+      id: '/docs'
+      path: '/docs'
+      fullPath: '/docs'
+      preLoaderRoute: typeof DocsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/download': {
@@ -340,6 +394,27 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DotwellKnownAssetlinksDotjsonRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/docs/': {
+      id: '/docs/'
+      path: '/'
+      fullPath: '/docs/'
+      preLoaderRoute: typeof DocsIndexRouteImport
+      parentRoute: typeof DocsRoute
+    }
+    '/docs/limits': {
+      id: '/docs/limits'
+      path: '/limits'
+      fullPath: '/docs/limits'
+      preLoaderRoute: typeof DocsLimitsRouteImport
+      parentRoute: typeof DocsRoute
+    }
+    '/docs/permissions': {
+      id: '/docs/permissions'
+      path: '/permissions'
+      fullPath: '/docs/permissions'
+      preLoaderRoute: typeof DocsPermissionsRouteImport
+      parentRoute: typeof DocsRoute
+    }
     '/invite/$code': {
       id: '/invite/$code'
       path: '/invite/$code'
@@ -357,10 +432,25 @@ declare module '@tanstack/react-router' {
   }
 }
 
+interface DocsRouteChildren {
+  DocsLimitsRoute: typeof DocsLimitsRoute
+  DocsPermissionsRoute: typeof DocsPermissionsRoute
+  DocsIndexRoute: typeof DocsIndexRoute
+}
+
+const DocsRouteChildren: DocsRouteChildren = {
+  DocsLimitsRoute: DocsLimitsRoute,
+  DocsPermissionsRoute: DocsPermissionsRoute,
+  DocsIndexRoute: DocsIndexRoute,
+}
+
+const DocsRouteWithChildren = DocsRoute._addFileChildren(DocsRouteChildren)
+
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   ClickerRoute: ClickerRoute,
   DemoRoute: DemoRoute,
+  DocsRoute: DocsRouteWithChildren,
   DownloadRoute: DownloadRoute,
   HealthRoute: HealthRoute,
   LoaderPreviewRoute: LoaderPreviewRoute,

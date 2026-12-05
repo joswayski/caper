@@ -23,11 +23,11 @@ mod live;
 /// about 5 MB.
 const BODY_LIMIT: usize = 8 * 1024 * 1024;
 /// The recording limit plus a little for the recorder stopping late.
-const MAX_SECONDS: u64 = 610;
+pub(crate) const MAX_SECONDS: u64 = 610;
 const TASK: &str = "dictate";
 /// Dictations an account may make in an hour, shared across API replicas.
 const PER_HOUR: i32 = 120;
-const MAX_TEXT_CHARS: usize = 4_000;
+pub(crate) const MAX_TEXT_CHARS: usize = 4_000;
 
 /// Its own body limit: the app's 256 KiB is far too small for audio. Merge
 /// after the app-wide limit so that limit doesn't wrap this route as well.

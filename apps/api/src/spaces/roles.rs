@@ -17,7 +17,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Transaction};
 
-const ROLES_PER_SPACE: i64 = 100;
+pub(crate) const ROLES_PER_SPACE: i64 = 100;
+pub(crate) const MAX_ROLE_NAME: usize = 64;
 const AUDIT_PAGE: i64 = 50;
 
 #[derive(Debug, Serialize)]
@@ -147,7 +148,7 @@ fn grantable(changed: i64, held: i64) -> Result<(), ApiError> {
 fn role_name(value: &str) -> Result<String, ApiError> {
     let value = value.trim();
     if value.is_empty()
-        || value.chars().count() > 64
+        || value.chars().count() > MAX_ROLE_NAME
         || !crate::names::visible(value)
         || value.eq_ignore_ascii_case("@everyone")
     {

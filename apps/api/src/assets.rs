@@ -24,33 +24,33 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use std::{collections::HashMap, fmt::Write as _, sync::Arc, time::Duration};
 
-const DEFAULT_QUOTA_BYTES: i64 = 10 * 1024 * 1024 * 1024;
+pub(crate) const DEFAULT_QUOTA_BYTES: i64 = 10 * 1024 * 1024 * 1024;
 const PREVIEW_MAX_BYTES: i64 = 512 * 1024;
 const UPLOAD_URL_SECONDS: u64 = 15 * 60;
 /// Photos, video and audio are cleaned on the API pod's scratch disk, which
 /// holds the source and the result at once, so they stay within one `PUT`.
 /// Other files can be as large as the owner's storage allows.
-const MAX_CLEANED_BYTES: i64 = multipart::MAX_SINGLE_BYTES;
+pub(crate) const MAX_CLEANED_BYTES: i64 = multipart::MAX_SINGLE_BYTES;
 /// Part URLs requested at once.
 const MAX_PART_URLS: usize = 100;
 /// Unsent rows keep their reservation until every presigned `PUT` for them has
 /// expired, with a margin for an upload that started just before expiry, so a
 /// reused URL can't store bytes the quota no longer counts.
 const UNSENT_RELEASE_SECONDS: i64 = UPLOAD_URL_SECONDS as i64 + 15 * 60;
-const CREATES_PER_MINUTE: i64 = 30;
-const MAX_PENDING: i64 = 20;
+pub(crate) const CREATES_PER_MINUTE: i64 = 30;
+pub(crate) const MAX_PENDING: i64 = 20;
 pub(crate) const MAX_PER_MESSAGE: usize = 10;
-const MAX_DIMENSION: i32 = 32_768;
-const MAX_DURATION_MS: i32 = 24 * 60 * 60 * 1000;
+pub(crate) const MAX_DIMENSION: i32 = 32_768;
+pub(crate) const MAX_DURATION_MS: i32 = 24 * 60 * 60 * 1000;
 const PURGE_INTERVAL: Duration = Duration::from_secs(60);
 /// Deleted files stay readable to moderators for a day before R2 removal.
 const PURGE_DELAY_HOURS: i32 = 24;
 const DAY: i64 = 24 * 60 * 60;
 const HOUR: i64 = 60 * 60;
 
-mod multipart;
+pub(crate) mod multipart;
 mod privacy;
-mod voice;
+pub(crate) mod voice;
 
 pub(crate) use voice::{record_calls, spawn_transcriber, speech_audio};
 
@@ -796,6 +796,14 @@ impl Assets {
             compression: Compression::default(),
             transcribe: false,
         }
+    }
+
+    pub(crate) fn quota_bytes(&self) -> i64 {
+        self.quota_bytes
+    }
+
+    pub(crate) fn compression(&self) -> Compression {
+        self.compression.clone()
     }
 }
 

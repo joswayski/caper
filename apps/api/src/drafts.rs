@@ -12,9 +12,9 @@ use std::collections::HashMap;
 
 /// Room for a long message being written; sending still enforces the
 /// message limit.
-const MAX_CHARACTERS: usize = 16_000;
+pub(crate) const MAX_CHARACTERS: usize = 16_000;
 /// The most recently changed drafts a device loads.
-const LIMIT: i64 = 500;
+pub(crate) const LIMIT: i64 = 500;
 
 /// `c` (a channel) is one the account (`$1`) can read: a channel of a space
 /// it belongs to (a private one needs ownership or a grant), or its DM.

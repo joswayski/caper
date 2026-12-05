@@ -1,0 +1,522 @@
+{
+  "$comment": "User-facing product limits across Caper. apps/api/src/limits.rs verifies every constant against the real enforcement code and serves live values at GET /api/limits; apps/web renders /docs/limits from this file plus live overrides.",
+  "schemaVersion": 1,
+  "sections": [
+    {
+      "id": "messages",
+      "title": "Messages & formatting",
+      "description": "Text length, attachments, reactions, pins, forwarding, synced drafts, scheduled sends, and per-channel send budgets.",
+      "limits": [
+        {
+          "key": "messages.maxCharacters",
+          "label": "Message length",
+          "value": 4000,
+          "unit": "characters",
+          "scope": "Per message",
+          "note": "Counted in Unicode scalar values. Messages with attachments may omit text."
+        },
+        {
+          "key": "messages.attachmentsPerMessage",
+          "label": "Attachments",
+          "value": 10,
+          "unit": "files",
+          "scope": "Per message",
+          "note": "Photos, videos, voice notes, and generic files attached to a single message."
+        },
+        {
+          "key": "messages.mentionsPerMessage",
+          "label": "User mentions",
+          "value": 20,
+          "unit": "mentions",
+          "scope": "Per message",
+          "note": "Distinct @username mentions resolved per message."
+        },
+        {
+          "key": "messages.linkPreviewsPerMessage",
+          "label": "Link previews",
+          "value": 5,
+          "unit": "previews",
+          "scope": "Per message",
+          "note": "First five distinct URLs in a message receive rich link preview cards."
+        },
+        {
+          "key": "messages.distinctReactionsPerMessage",
+          "label": "Distinct reactions",
+          "value": 50,
+          "unit": "emoji",
+          "scope": "Per message",
+          "note": "Unique Unicode or custom emoji types on a single message."
+        },
+        {
+          "key": "messages.totalReactionsPerMessage",
+          "label": "Total reactions",
+          "value": 1000,
+          "unit": "reactions",
+          "scope": "Per message",
+          "note": "Combined reaction count across all people and emoji on one message."
+        },
+        {
+          "key": "messages.pinsPerChannel",
+          "label": "Pinned messages",
+          "value": 100,
+          "unit": "pins",
+          "scope": "Per channel",
+          "note": "Applies to each space channel and direct message conversation."
+        },
+        {
+          "key": "messages.forwardsPerMessage",
+          "label": "Message forwards",
+          "value": 100,
+          "unit": "forwards",
+          "scope": "Per message",
+          "note": "Total live forwards of one original message across all accounts."
+        },
+        {
+          "key": "messages.forwardsPerMessagePerAccount",
+          "label": "Forwards per account",
+          "value": 10,
+          "unit": "forwards",
+          "scope": "Per message",
+          "note": "How many times one account can forward the same original message."
+        },
+        {
+          "key": "messages.draftMaxCharacters",
+          "label": "Synced draft length",
+          "value": 16000,
+          "unit": "characters",
+          "scope": "Per draft",
+          "note": "Longer than the send cap so works-in-progress never truncate while editing."
+        },
+        {
+          "key": "messages.draftsPerAccount",
+          "label": "Synced drafts",
+          "value": 500,
+          "unit": "drafts",
+          "scope": "Per account",
+          "note": "Saved across channels, threads, and direct messages."
+        },
+        {
+          "key": "messages.scheduledPending",
+          "label": "Scheduled messages",
+          "value": 100,
+          "unit": "messages",
+          "scope": "Per account",
+          "note": "Pending messages waiting to be sent later."
+        },
+        {
+          "key": "messages.scheduledMaxAheadDays",
+          "label": "Schedule horizon",
+          "value": 120,
+          "unit": "days",
+          "scope": "Per scheduled message",
+          "note": "Maximum time into the future a message can be scheduled."
+        },
+        {
+          "key": "messages.sendRatePerChannel",
+          "label": "Send rate (personal)",
+          "value": 30,
+          "unit": "per_minute",
+          "scope": "Per account, per channel",
+          "note": "Burst ceiling for one account posting into the same conversation."
+        },
+        {
+          "key": "messages.channelSendRate",
+          "label": "Send rate (channel)",
+          "value": 120,
+          "unit": "per_minute",
+          "scope": "Per channel",
+          "note": "Combined messages per minute across all members in one channel."
+        }
+      ]
+    },
+    {
+      "id": "files",
+      "title": "Files, photos & media",
+      "description": "Upload ceilings, per-account storage quota, client-side media optimization targets, voice notes, and dictation.",
+      "limits": [
+        {
+          "key": "files.maxFileBytes",
+          "label": "Maximum file size",
+          "value": 5368709120,
+          "unit": "bytes",
+          "scope": "Per file",
+          "note": "Ceiling for photos, videos, audio, and single-request uploads. Generic files uploaded via multipart can use up to your remaining storage quota."
+        },
+        {
+          "key": "files.storageQuotaBytes",
+          "label": "Account storage quota",
+          "value": 10737418240,
+          "unit": "bytes",
+          "scope": "Per account",
+          "configurable": true,
+          "note": "Counts uploaded originals and previews until purged (about 24 hours after deletion). Profile pictures, space icons, and custom emoji do not count toward this quota."
+        },
+        {
+          "key": "files.photoMaxEdgePx",
+          "label": "Photo optimization max edge",
+          "value": 4096,
+          "unit": "px",
+          "scope": "Per photo",
+          "configurable": true,
+          "note": "Longest side after client optimization (AVIF or WebP; flat screenshots use lossless PNG). Set to 0 to keep original dimensions."
+        },
+        {
+          "key": "files.videoMaxHeightPx",
+          "label": "Video compression max height",
+          "value": 1440,
+          "unit": "px",
+          "scope": "Per video",
+          "configurable": true,
+          "note": "Short-edge ceiling when clients transcode videos to H.264 before upload. Set to 0 to upload unchanged."
+        },
+        {
+          "key": "files.videoMaxBitrateKbps",
+          "label": "Video compression target bitrate",
+          "value": 8000,
+          "unit": "kbps",
+          "scope": "Per video",
+          "configurable": true,
+          "note": "Baseline bitrate target at 1080p30; scales proportionally for higher resolutions and frame rates."
+        },
+        {
+          "key": "files.maxMediaDimensionPx",
+          "label": "Media dimension ceiling",
+          "value": 32768,
+          "unit": "px",
+          "scope": "Per side",
+          "note": "Maximum accepted width or height metadata for uploaded image and video attachments."
+        },
+        {
+          "key": "files.maxMediaDurationSeconds",
+          "label": "Audio & video duration",
+          "value": 86400,
+          "unit": "seconds",
+          "scope": "Per attachment",
+          "note": "Maximum reported duration for attached audio or video files."
+        },
+        {
+          "key": "files.voiceMessageMaxSeconds",
+          "label": "Voice message length",
+          "value": 600,
+          "unit": "seconds",
+          "scope": "Per voice message",
+          "note": "Recorded as mono AAC with waveform and automatic transcription when enabled."
+        },
+        {
+          "key": "files.dictationMaxSeconds",
+          "label": "Dictation recording",
+          "value": 600,
+          "unit": "seconds",
+          "scope": "Per recording",
+          "note": "Audio is transcribed into your draft and discarded immediately; returned text caps at 4,000 characters."
+        },
+        {
+          "key": "files.uploadsPerMinute",
+          "label": "Upload rate",
+          "value": 30,
+          "unit": "per_minute",
+          "scope": "Per account",
+          "note": "New file upload reservations started per minute."
+        },
+        {
+          "key": "files.pendingUploads",
+          "label": "Concurrent pending uploads",
+          "value": 20,
+          "unit": "concurrent",
+          "scope": "Per account",
+          "note": "In-flight uploads awaiting completion. Unfinished reservations expire automatically."
+        }
+      ]
+    },
+    {
+      "id": "voice",
+      "title": "Voice calls & screen sharing",
+      "description": "Real-time voice channel capacity and screen-share stream caps over Cloudflare Realtime.",
+      "limits": [
+        {
+          "key": "voice.maxParticipants",
+          "label": "Voice call participants",
+          "value": 25,
+          "unit": "people",
+          "scope": "Per call",
+          "note": "Simultaneous participants in a channel voice call or group DM call."
+        },
+        {
+          "key": "voice.maxScreenShares",
+          "label": "Simultaneous screen shares",
+          "value": 2,
+          "unit": "shares",
+          "scope": "Per call",
+          "configurable": true,
+          "note": "Concurrent screen shares inside one voice call (hard server ceiling is 4)."
+        },
+        {
+          "key": "voice.screenShareMaxHeightPx",
+          "label": "Screen share resolution",
+          "value": 1080,
+          "unit": "px",
+          "scope": "Per stream",
+          "note": "Maximum vertical resolution published for a screen share."
+        },
+        {
+          "key": "voice.screenShareMaxFps",
+          "label": "Screen share frame rate",
+          "value": 60,
+          "unit": "fps",
+          "scope": "Per stream",
+          "note": "Maximum frame rate published for a screen share."
+        },
+        {
+          "key": "voice.screenShareMaxBitrateKbps",
+          "label": "Screen share bitrate",
+          "value": 8000,
+          "unit": "kbps",
+          "scope": "Per stream",
+          "note": "Maximum video bitrate for a screen share stream."
+        },
+        {
+          "key": "voice.screenShareCheckMinutes",
+          "label": "Still sharing check-in",
+          "value": 30,
+          "unit": "minutes",
+          "scope": "Per share",
+          "note": "Sharers are prompted every 30 minutes and automatically stopped after 60 seconds without a response."
+        }
+      ]
+    },
+    {
+      "id": "spaces",
+      "title": "Spaces, channels & invites",
+      "description": "Space ownership and membership quotas, structure caps, naming limits, and invite links.",
+      "limits": [
+        {
+          "key": "spaces.ownedPerAccount",
+          "label": "Owned spaces",
+          "value": 20,
+          "unit": "spaces",
+          "scope": "Per account",
+          "configurable": true,
+          "note": "Owned spaces also count toward your total space memberships."
+        },
+        {
+          "key": "spaces.totalPerAccount",
+          "label": "Total space memberships",
+          "value": 100,
+          "unit": "spaces",
+          "scope": "Per account",
+          "configurable": true,
+          "note": "Maximum spaces an account can belong to at the same time."
+        },
+        {
+          "key": "spaces.channelsPerSpace",
+          "label": "Channels",
+          "value": 100,
+          "unit": "channels",
+          "scope": "Per space",
+          "configurable": true,
+          "note": "Every channel supports both text and voice."
+        },
+        {
+          "key": "spaces.categoriesPerSpace",
+          "label": "Channel categories",
+          "value": 50,
+          "unit": "categories",
+          "scope": "Per space",
+          "note": "Collapsible sections for organizing channels in the sidebar."
+        },
+        {
+          "key": "spaces.rolesPerSpace",
+          "label": "Roles",
+          "value": 100,
+          "unit": "roles",
+          "scope": "Per space",
+          "note": "Custom roles per space in addition to the built-in @everyone role."
+        },
+        {
+          "key": "spaces.spaceNameMaxCharacters",
+          "label": "Space name length",
+          "value": 80,
+          "unit": "characters",
+          "scope": "Per space",
+          "note": "Must contain at least one visible character."
+        },
+        {
+          "key": "spaces.channelNameMaxCharacters",
+          "label": "Channel name length",
+          "value": 80,
+          "unit": "characters",
+          "scope": "Per channel",
+          "note": "Lowercase ASCII letters separated by single hyphens (for example, design-review)."
+        },
+        {
+          "key": "spaces.categoryNameMaxCharacters",
+          "label": "Category name length",
+          "value": 50,
+          "unit": "characters",
+          "scope": "Per category",
+          "note": "Must contain at least one visible character."
+        },
+        {
+          "key": "spaces.roleNameMaxCharacters",
+          "label": "Role name length",
+          "value": 64,
+          "unit": "characters",
+          "scope": "Per role",
+          "note": "Cannot be @everyone; must contain at least one visible character."
+        },
+        {
+          "key": "spaces.activeInviteLinksPerSpace",
+          "label": "Active invite links",
+          "value": 100,
+          "unit": "links",
+          "scope": "Per space",
+          "note": "Revoked or expired links do not count toward this cap."
+        },
+        {
+          "key": "spaces.inviteLinkMaxUses",
+          "label": "Invite link max uses",
+          "value": 10000,
+          "unit": "uses",
+          "scope": "Per invite link",
+          "note": "New links default to 100 uses; owners can also leave max uses unlimited."
+        },
+        {
+          "key": "spaces.inviteLinkMaxAgeDays",
+          "label": "Invite link max age",
+          "value": 365,
+          "unit": "days",
+          "scope": "Per invite link",
+          "note": "Configurable from 60 seconds up to 365 days (30 days by default), or never expiring."
+        },
+        {
+          "key": "spaces.vanityNamesPerSpace",
+          "label": "Vanity invite names",
+          "value": 5,
+          "unit": "names",
+          "scope": "Per space",
+          "note": "Lifetime slugs reserved to one space under /invite/<name>; switching back to a previous name is free."
+        }
+      ]
+    },
+    {
+      "id": "direct",
+      "title": "Direct messages",
+      "description": "One-on-one and group DM limits.",
+      "limits": [
+        {
+          "key": "direct.groupMembers",
+          "label": "Group DM members",
+          "value": 10,
+          "unit": "people",
+          "scope": "Per group DM",
+          "note": "Total members in a group direct message including the creator."
+        },
+        {
+          "key": "direct.groupNameMaxCharacters",
+          "label": "Group DM name length",
+          "value": 80,
+          "unit": "characters",
+          "scope": "Per group DM",
+          "note": "Optional custom name; when cleared, the group lists its members."
+        }
+      ]
+    },
+    {
+      "id": "profiles",
+      "title": "Profiles, pictures & custom emoji",
+      "description": "Identity rules, profile picture and space icon budgets, custom emoji specs, and typing statuses.",
+      "limits": [
+        {
+          "key": "profiles.usernameMaxCharacters",
+          "label": "Username length",
+          "min": 3,
+          "value": 32,
+          "unit": "characters",
+          "scope": "Per account",
+          "note": "Lowercase ASCII letters, digits, and underscores (a-z, 0-9, _)."
+        },
+        {
+          "key": "profiles.displayNameMaxCharacters",
+          "label": "Display name length",
+          "value": 64,
+          "unit": "characters",
+          "scope": "Per account",
+          "note": "Shown across messages, members lists, and notifications."
+        },
+        {
+          "key": "profiles.pictureMaxBytes",
+          "label": "Profile picture & space icon size",
+          "value": 5242880,
+          "unit": "bytes",
+          "scope": "Per picture",
+          "note": "Applies to both still and animated avatars and space icons (PNG, JPEG, WebP, and GIF). Larger GIFs are automatically shrunk on device."
+        },
+        {
+          "key": "profiles.pictureMaxDimensionPx",
+          "label": "Profile picture & space icon dimensions",
+          "value": 1024,
+          "unit": "px",
+          "scope": "Per side",
+          "note": "Maximum width or height accepted for avatars and space icons. Clients crop still uploads to a 512 px square."
+        },
+        {
+          "key": "profiles.pictureUploadsPerDay",
+          "label": "Picture uploads",
+          "value": 50,
+          "unit": "per_day",
+          "scope": "Per account",
+          "note": "Combined daily uploads for profile pictures and space icons."
+        },
+        {
+          "key": "profiles.customEmojiMaxBytes",
+          "label": "Custom emoji file size",
+          "value": 262144,
+          "unit": "bytes",
+          "scope": "Per emoji",
+          "note": "Still or animated PNG, JPEG, WebP, or GIF."
+        },
+        {
+          "key": "profiles.customEmojiMaxDimensionPx",
+          "label": "Custom emoji dimensions",
+          "value": 256,
+          "unit": "px",
+          "scope": "Per side",
+          "note": "Server ceiling; clients fit uploads to 128 px for crisp reactions."
+        },
+        {
+          "key": "profiles.customEmojiNameMaxCharacters",
+          "label": "Custom emoji name length",
+          "min": 2,
+          "value": 32,
+          "unit": "characters",
+          "scope": "Per emoji",
+          "note": "Lowercase letters, digits, and underscores, unique within each space."
+        },
+        {
+          "key": "profiles.customEmojiUploadsPerDay",
+          "label": "Custom emoji uploads",
+          "value": 200,
+          "unit": "per_day",
+          "scope": "Per account",
+          "note": "Tracked separately from profile picture and space icon uploads."
+        },
+        {
+          "key": "profiles.typingStatusEmojis",
+          "label": "Typing status emoji",
+          "value": 3,
+          "unit": "emoji",
+          "scope": "Per account",
+          "note": "Custom emoji shown beside your typing indicator."
+        },
+        {
+          "key": "profiles.typingStatusVerbMaxCharacters",
+          "label": "Typing status verb length",
+          "value": 24,
+          "unit": "characters",
+          "scope": "Per account",
+          "note": "Custom action phrase shown while typing (for example, \"cooking\")."
+        }
+      ]
+    }
+  ]
+}

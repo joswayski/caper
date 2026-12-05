@@ -2192,7 +2192,7 @@ async fn pictures_apply_on_completion_are_kept_outside_quota_and_sign_on_the_way
         ),
         (StatusCode::BAD_REQUEST, Some("picture_type"))
     );
-    // Still-only JPEGs stop at 1 MB; types that may animate allow 5 MB.
+    // Still and animated pictures share the 5 MiB ceiling.
     for (content_type, size) in [
         ("image/jpeg", crate::pictures::STILL_MAX_BYTES + 1),
         ("image/png", crate::pictures::ANIMATED_MAX_BYTES + 1),

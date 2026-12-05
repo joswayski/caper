@@ -6,8 +6,8 @@ use sqlx::{Postgres, Transaction};
 
 /// Forwards of one original, in total and by any one account. Projection
 /// rewrites every forward whenever the original changes.
-const MAX_FORWARDS: i64 = 100;
-const MAX_FORWARDS_PER_ACCOUNT: i64 = 10;
+pub(crate) const MAX_FORWARDS: i64 = 100;
+pub(crate) const MAX_FORWARDS_PER_ACCOUNT: i64 = 10;
 
 #[cfg(test)]
 mod tests;

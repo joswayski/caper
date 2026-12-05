@@ -4,8 +4,8 @@
 
 /** GIFs and animated WebP/PNG up to this size (and edge) upload unchanged; bigger GIFs are shrunk to fit it (gif-shrink.ts). */
 export const MAX_GIF_BYTES = 5 * 1024 * 1024;
-/** Every other picture is re-encoded and must end at or under 1 MiB. */
-export const MAX_PICTURE_BYTES = 1024 * 1024;
+/** Every other picture is re-encoded and must end at or under 5 MiB. */
+export const MAX_PICTURE_BYTES = 5 * 1024 * 1024;
 /** The server's largest accepted width or height, in pixels. */
 export const MAX_PICTURE_EDGE = 1024;
 /** Re-encoded pictures are square, at most this many pixels on a side. */

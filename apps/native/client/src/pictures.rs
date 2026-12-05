@@ -15,8 +15,8 @@ pub const UNAVAILABLE: &str = "Picture uploads aren’t available right now.";
 /// GIFs and animated WebP/PNG upload unchanged up to this size (the API's
 /// limit); bigger GIFs are shrunk to fit it.
 pub const MAX_GIF_BYTES: usize = 5 * 1024 * 1024;
-/// Every other picture is re-encoded to at most this size.
-pub const MAX_STILL_BYTES: usize = 1024 * 1024;
+/// Every other picture is re-encoded to at most this size (5 MiB).
+pub const MAX_STILL_BYTES: usize = 5 * 1024 * 1024;
 /// The API's largest picture edge.
 pub const MAX_DIMENSION: u32 = 1024;
 /// Re-encoded pictures are squares of at most this edge.

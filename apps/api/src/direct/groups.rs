@@ -59,12 +59,14 @@ fn require_profile(principal: &Principal) -> Result<(), ApiError> {
     }
 }
 
+pub(crate) const MAX_GROUP_NAME: usize = 80;
+
 /// `None` clears the name, so the group shows its members' names.
 fn group_name(value: Option<&str>) -> Result<Option<String>, ApiError> {
     let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
         return Ok(None);
     };
-    if value.chars().count() > 80 || !crate::names::visible(value) {
+    if value.chars().count() > MAX_GROUP_NAME || !crate::names::visible(value) {
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "invalid group name"));
     }
     Ok(Some(value.to_owned()))

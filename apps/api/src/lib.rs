@@ -114,6 +114,7 @@ mod feedback;
 mod formatting;
 pub mod gateway;
 mod klipy;
+mod limits;
 #[path = "../../../shared/messages/links.rs"]
 mod links;
 // The API only parses links; clients build them.
@@ -1281,6 +1282,7 @@ fn app_router(state: AppState, test_only_routes: Router<AppState>) -> Router {
         .merge(updates::routes())
         .merge(whats_new::routes())
         .merge(stats::routes())
+        .merge(limits::routes())
         .merge(protected)
         .merge(channel_media::routes())
         .merge(chat::routes())
@@ -1351,6 +1353,7 @@ fn app_router(state: AppState, test_only_routes: Router<AppState>) -> Router {
                                 | "/api/updates/android"
                                 | "/api/whats-new"
                                 | "/api/stats"
+                                | "/api/limits"
                         )
                     });
                 let mut response = if request
@@ -1708,6 +1711,8 @@ struct ProfileInput {
     avatar: Option<pictures::ProfileAvatar>,
 }
 
+pub(crate) const DISPLAY_NAME_MAX: usize = 64;
+
 async fn account_profile(
     State(state): State<AppState>,
     Extension(principal): Extension<auth::Principal>,
@@ -1719,7 +1724,7 @@ async fn account_profile(
     // while it is unchanged, so editing the username alone still works.
     let unchanged = principal.user.display_name.as_deref().map(str::trim) == Some(display_name);
     if !accounts::valid_username(&username)
-        || !(1..=64).contains(&display_name.chars().count())
+        || !(1..=DISPLAY_NAME_MAX).contains(&display_name.chars().count())
         || display_name.chars().any(char::is_control)
         || (!unchanged && !names::visible(display_name))
     {

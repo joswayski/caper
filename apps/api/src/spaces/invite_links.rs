@@ -12,10 +12,10 @@ const CODE_LENGTH: usize = 10;
 const DEFAULT_MAX_AGE: i64 = 30 * 24 * 60 * 60;
 const DEFAULT_MAX_USES: i32 = 100;
 /// Expiry from one minute to a year, in seconds; `None` never expires.
-const MAX_AGE: std::ops::RangeInclusive<i64> = 60..=31_536_000;
+pub(crate) const MAX_AGE: std::ops::RangeInclusive<i64> = 60..=31_536_000;
 /// Spaces have no member cap, so this bound is a practical one.
-const MAX_USES: std::ops::RangeInclusive<i32> = 1..=10_000;
-const ACTIVE_LINKS_PER_SPACE: i64 = 100;
+pub(crate) const MAX_USES: std::ops::RangeInclusive<i32> = 1..=10_000;
+pub(crate) const ACTIVE_LINKS_PER_SPACE: i64 = 100;
 const LIVE: &str = "l.revoked_at IS NULL AND (l.expires_at IS NULL OR l.expires_at > now())
      AND (l.max_uses IS NULL OR l.uses < l.max_uses)";
 
@@ -181,7 +181,7 @@ const RESERVED_VANITY: &[&str] = &[
 ];
 /// Each name a space ever used stays reserved for it, so this caps how many
 /// names one space can hold. Switching back to an earlier name is free.
-const VANITY_NAMES_PER_SPACE: i64 = 5;
+pub(crate) const VANITY_NAMES_PER_SPACE: i64 = 5;
 
 fn validate(input: &LinkInput) -> Result<(), ApiError> {
     if input.max_age.is_some_and(|age| !MAX_AGE.contains(&age)) {

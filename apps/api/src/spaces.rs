@@ -9,11 +9,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Transaction};
 
-mod invite_links;
+pub(crate) mod invite_links;
 mod joining;
 mod official;
 pub(crate) mod permissions;
-mod roles;
+pub(crate) mod roles;
 mod unread;
 mod voice_activity;
 pub(crate) use invite_links::{accept as accept_invite_link, preview as preview_invite_link};
@@ -391,7 +391,7 @@ struct ChannelCategoryInput {
     category: Option<String>,
 }
 
-const CATEGORIES_PER_SPACE: i64 = 50;
+pub(crate) const CATEGORIES_PER_SPACE: i64 = 50;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -547,9 +547,13 @@ pub(crate) fn routes() -> Router<AppState> {
         )
 }
 
+pub(crate) const MAX_SPACE_NAME: usize = 80;
+pub(crate) const MAX_CATEGORY_NAME: usize = 50;
+pub(crate) const MAX_CHANNEL_NAME: usize = 80;
+
 fn space_name(value: &str) -> Result<String, ApiError> {
     let value = value.trim();
-    if value.is_empty() || value.chars().count() > 80 || !crate::names::visible(value) {
+    if value.is_empty() || value.chars().count() > MAX_SPACE_NAME || !crate::names::visible(value) {
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "invalid space name"));
     }
     Ok(value.to_owned())
@@ -557,7 +561,10 @@ fn space_name(value: &str) -> Result<String, ApiError> {
 
 fn category_name(value: &str) -> Result<String, ApiError> {
     let value = value.trim();
-    if value.is_empty() || value.chars().count() > 50 || !crate::names::visible(value) {
+    if value.is_empty()
+        || value.chars().count() > MAX_CATEGORY_NAME
+        || !crate::names::visible(value)
+    {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
             "invalid category name",
@@ -589,7 +596,7 @@ pub(crate) const CHANNEL_CATEGORY: &str = "(SELECT k.external_id FROM public.cha
 
 fn channel_name(value: &str) -> Result<&str, ApiError> {
     if value.is_empty()
-        || value.len() > 80
+        || value.len() > MAX_CHANNEL_NAME
         || !value
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte == b'-')

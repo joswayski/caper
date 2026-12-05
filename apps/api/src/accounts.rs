@@ -5,8 +5,11 @@ use std::collections::HashSet;
 
 use crate::RuntimeEnvironment;
 
+pub(crate) const USERNAME_MIN: usize = 3;
+pub(crate) const USERNAME_MAX: usize = 32;
+
 pub(crate) fn valid_username(username: &str) -> bool {
-    (3..=32).contains(&username.len())
+    (USERNAME_MIN..=USERNAME_MAX).contains(&username.len())
         && username
             .bytes()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')

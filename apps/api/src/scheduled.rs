@@ -26,9 +26,9 @@ use std::{collections::HashMap, time::Duration};
 use uuid::Uuid;
 
 /// Pending messages an account may have at once.
-const MAX_PENDING: i64 = 100;
+pub(crate) const MAX_PENDING: i64 = 100;
 /// How far ahead a message may be scheduled, as in Slack.
-const MAX_AHEAD_DAYS: i64 = 120;
+pub(crate) const MAX_AHEAD_DAYS: i64 = 120;
 /// Busy or rate-limited sends are retried this many times before failing.
 const MAX_ATTEMPTS: i16 = 8;
 /// How often each replica looks for due messages.

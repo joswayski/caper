@@ -33,7 +33,7 @@ use uuid::Uuid;
 
 mod deletion;
 mod editing;
-mod forwarding;
+pub(crate) mod forwarding;
 pub(crate) use forwarding::{ForwardInput, forward_as};
 mod message_links;
 mod thread_reads;
@@ -45,6 +45,12 @@ pub(crate) const TYPING_TOPIC: &str = "caper:chat:v1:typing";
 pub(crate) const PROFILE_TOPIC: &str = "caper:profiles:v1";
 const PAGE: i64 = 50;
 const BROKER_TIMEOUT: Duration = Duration::from_secs(2);
+pub(crate) const MAX_TEXT_CHARACTERS: usize = 4_000;
+pub(crate) const MAX_REACTION_KINDS: i64 = 50;
+pub(crate) const MAX_REACTIONS_TOTAL: i64 = 1_000;
+pub(crate) const MAX_PINS_PER_CHANNEL: i64 = 100;
+pub(crate) const PERSONAL_MESSAGES_PER_MINUTE: i64 = 30;
+pub(crate) const CHANNEL_MESSAGES_PER_MINUTE: i64 = 120;
 
 /// Unsequenced broker events: typing, media processing progress and link
 /// previews. Gateways forward them without touching the durable delivery cursor.
@@ -856,7 +862,7 @@ fn prepare_text(text: &str) -> Result<Value, ApiError> {
 /// Text may be empty only when the message carries attachments.
 fn prepare_content(text: &str, has_attachments: bool) -> Result<Value, ApiError> {
     if (text.trim().is_empty() && !has_attachments)
-        || text.chars().count() > 4000
+        || text.chars().count() > MAX_TEXT_CHARACTERS
         || text
             .chars()
             .any(|c| c.is_control() && c != '\n' && c != '\t')
@@ -1428,7 +1434,7 @@ pub(crate) async fn send_as(
     // sessions can't be used to take a whole channel's budget.
     let (global, personal): (i64, i64) = sqlx::query_as("SELECT count(*), count(*) FILTER (WHERE m.session_id = $2 OR cs.user_id = $3) FROM public.messages m JOIN public.chat_sessions cs ON cs.id = m.session_id WHERE m.channel_id = $1 AND m.created_at > now() - interval '1 minute'")
         .bind(channel_id).bind(session_id).bind(user_id).fetch_one(&mut *tx).await.map_err(database_error)?;
-    if global >= 120 || personal >= 30 {
+    if global >= CHANNEL_MESSAGES_PER_MINUTE || personal >= PERSONAL_MESSAGES_PER_MINUTE {
         return Err(ApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
             "sending too quickly; try again shortly",
@@ -1766,7 +1772,7 @@ async fn persist_reaction(
             let (kinds, actors, total): (i64, i64, i64) = sqlx::query_as(
                 "SELECT count(DISTINCT emoji),count(*) FILTER (WHERE emoji=$2),count(*) FROM public.message_reactions WHERE message_id=$1 AND deleted_at IS NULL")
                 .bind(message_id).bind(emoji).fetch_one(&mut *tx).await.map_err(database_error)?;
-            if (actors == 0 && kinds >= 50) || total >= 1000 {
+            if (actors == 0 && kinds >= MAX_REACTION_KINDS) || total >= MAX_REACTIONS_TOTAL {
                 return Err(ApiError::new(
                     StatusCode::CONFLICT,
                     "reaction limit reached",
@@ -1939,7 +1945,7 @@ async fn persist_pin(
         if active {
             let count: i64 = sqlx::query_scalar("SELECT count(*) FROM public.messages WHERE channel_id=$1 AND jsonb_typeof(payload->'pin')='object'")
                 .bind(channel_id).fetch_one(&mut *tx).await.map_err(database_error)?;
-            if count >= 100 {
+            if count >= MAX_PINS_PER_CHANNEL {
                 return Err(ApiError::new(
                     StatusCode::CONFLICT,
                     "channel pin limit reached (100)",

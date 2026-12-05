@@ -16,7 +16,7 @@ use std::{process::Stdio, time::Duration};
 use tokio::{fs, io::AsyncWriteExt, process::Command};
 
 pub(super) const NAME: &str = "Voice message.m4a";
-pub(super) const MAX_DURATION_MS: i32 = 10 * 60 * 1000;
+pub(crate) const MAX_DURATION_MS: i32 = 10 * 60 * 1000;
 const MAX_WAVEFORM_BYTES: usize = 256;
 const TASK: &str = "transcribe";
 const MAX_ATTEMPTS: i16 = 3;

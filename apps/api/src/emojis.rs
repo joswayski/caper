@@ -35,7 +35,8 @@ pub(crate) const PER_DAY: i64 = 200;
 /// How a reaction refers to a custom emoji: `custom:{id}`.
 pub(crate) const PREFIX: &str = "custom:";
 const ID_LENGTH: usize = 12;
-const NAME_MAX: usize = 32;
+pub(crate) const NAME_MIN: usize = 2;
+pub(crate) const NAME_MAX: usize = 32;
 
 /// A reaction's `custom` object, from `message_reactions r` joined with
 /// [`REACTION_JOIN`]. NULL for a Unicode emoji.
@@ -127,7 +128,7 @@ pub(crate) async fn creatable_space(
 /// or underscores.
 fn emoji_name(value: &str) -> Result<String, ApiError> {
     let name = value.trim().trim_matches(':').to_ascii_lowercase();
-    if (2..=NAME_MAX).contains(&name.len())
+    if (NAME_MIN..=NAME_MAX).contains(&name.len())
         && name
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')

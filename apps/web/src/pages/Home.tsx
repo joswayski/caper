@@ -12,7 +12,17 @@ import {
   useInteractions,
   useRole,
 } from "@floating-ui/react";
-import { ChartNoAxesColumnIncreasing, Check, ChevronDown, Copy, ExternalLink, Hash, Mail, X } from "lucide-react";
+import {
+  BookOpen,
+  ChartNoAxesColumnIncreasing,
+  Check,
+  ChevronDown,
+  Copy,
+  ExternalLink,
+  Hash,
+  Mail,
+  X,
+} from "lucide-react";
 import AccountNav from "../account/AccountNav";
 import type { Account } from "../account/client";
 import LiveWindow from "../components/LiveWindow";
@@ -79,6 +89,10 @@ export default function Home({ account, initialNow, latestChanges, downloadPlatf
       <header className="site-header">
         <Wordmark />
         <div className="site-header-actions">
+          <a className="stats-link" href="/docs">
+            <BookOpen aria-hidden="true" />
+            <span className="stats-link-label">Docs</span>
+          </a>
           <a className="stats-link" href="/stats">
             <ChartNoAxesColumnIncreasing aria-hidden="true" />
             <span className="stats-link-label">Stats</span>
@@ -141,6 +155,9 @@ export default function Home({ account, initialNow, latestChanges, downloadPlatf
           <p className="latest-changes-empty">No recent changes to show.</p>
         )}
         <footer className="mt-10 flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-border pt-6 text-xs text-content-muted">
+          <a href="/docs" className="text-content-muted no-underline hover:text-content hover:underline">
+            Docs
+          </a>
           <a href="/privacy" className="text-content-muted no-underline hover:text-content hover:underline">
             Privacy
           </a>

@@ -66,7 +66,7 @@ public struct PreparedPicture: Equatable, Sendable {
 public enum PictureError: Error, Equatable, Sendable {
     /// Not a picture this device can decode.
     case unreadable
-    /// Still over its limit after re-encoding (1 MiB, or 5 MiB for a shrunk GIF).
+    /// Still over its limit after re-encoding (5 MiB).
     case tooLarge
 }
 
@@ -74,8 +74,8 @@ public enum PictureError: Error, Equatable, Sendable {
 public enum ProfilePicturePolicy {
     /// GIFs upload unchanged up to this size (5 MiB); bigger ones are shrunk to fit it.
     public static let gifMaxBytes = 5 * 1_024 * 1_024
-    /// Every other picture after re-encoding (1 MiB).
-    public static let stillMaxBytes = 1_024 * 1_024
+    /// Every other picture after re-encoding (5 MiB).
+    public static let stillMaxBytes = 5 * 1_024 * 1_024
     /// The server's largest accepted width or height.
     public static let maxDimension = 1_024
     /// Stills are scaled to at most this square edge.
@@ -311,7 +311,7 @@ public enum ProfilePicturePreparer {
     /// 1024 × 1024, else shrunk by `GIFShrink` to a square that fits.
     /// Animated WebP and APNG within those limits upload unchanged too.
     /// Anything else ImageIO decodes (PNG, JPEG, HEIC, WebP, AVIF, BMP…) becomes an oriented, centre-cropped square of at
-    /// most 512 px, as lossy WebP (PNG/JPEG if WebP fails), at most 1 MiB.
+    /// most 512 px, as lossy WebP (PNG/JPEG if WebP fails), at most 5 MiB.
     /// Re-encoding drops EXIF/GPS metadata; HEIC and AVIF are never uploaded.
     public static func prepare(_ data: Data) throws -> PreparedPicture {
         if ProfilePicturePolicy.isGIF(data) { return try prepareGIF(data) }
@@ -365,7 +365,7 @@ public enum ProfilePicturePreparer {
         return context.makeImage()
     }
 
-    /// Lossy WebP at the first quality that fits 1 MiB; if libwebp fails,
+    /// Lossy WebP at the first quality that fits 5 MiB; if libwebp fails,
     /// PNG for transparent pictures, else JPEG on white. Only pixels are
     /// written, never metadata.
     static func encode(_ image: CGImage) -> (data: Data, contentType: String)? {

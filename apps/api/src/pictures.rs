@@ -18,8 +18,10 @@ use axum::{
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-/// Still pictures arrive cropped and resized to at most 512 px by the client.
-pub(crate) const STILL_MAX_BYTES: i64 = 1024 * 1024;
+/// Still pictures and space icons share the 5 MiB limit with animated ones.
+/// Clients still re-encode everyday photos to a square 512 px WebP, while
+/// larger lossless PNGs or direct uploads up to 5 MiB are also accepted.
+pub(crate) const STILL_MAX_BYTES: i64 = 5 * 1024 * 1024;
 /// GIFs and animated WebP/PNG upload unchanged so they keep their animation.
 pub(crate) const ANIMATED_MAX_BYTES: i64 = 5 * 1024 * 1024;
 pub(crate) const MAX_DIMENSION: u32 = 1024;
@@ -83,9 +85,7 @@ pub(crate) fn allowed_type(content_type: &str) -> bool {
     )
 }
 
-/// The reservation limit. WebP and PNG may be animated, which only the
-/// stored bytes show, so completion applies the still limit to those
-/// ([`accepts`]).
+/// The reservation limit for a picture (profile picture or space icon).
 pub(crate) fn max_bytes(content_type: &str) -> i64 {
     if matches!(content_type, "image/gif" | "image/webp" | "image/png") {
         ANIMATED_MAX_BYTES
@@ -248,8 +248,8 @@ pub(crate) fn animated(content_type: &str, head: &[u8]) -> bool {
 }
 
 /// Whether stored picture bytes, `size` in all, may be used: within 1024 px,
-/// and within the still limit unless they are a GIF or an animation. Emoji
-/// have one smaller limit for both.
+/// and within 5 MiB for profile pictures and space icons. Emoji have one
+/// smaller limit for both.
 pub(crate) fn accepts(purpose: Purpose, content_type: &str, head: &[u8], size: i64) -> bool {
     let limit = if purpose == Purpose::Emoji {
         crate::emojis::MAX_BYTES

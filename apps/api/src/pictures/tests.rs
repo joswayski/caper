@@ -165,7 +165,6 @@ fn only_animations_use_the_animated_size_limit() {
     assert!(!animated("image/png", &png(64, 64)));
     assert!(!animated("image/gif", &gif(64, 64)));
 
-    let big = STILL_MAX_BYTES + 1;
     assert!(accepts(
         Purpose::Avatar,
         "image/webp",
@@ -176,16 +175,37 @@ fn only_animations_use_the_animated_size_limit() {
         Purpose::Avatar,
         "image/png",
         &apng(&[b"acTL"]),
-        big
+        ANIMATED_MAX_BYTES
     ));
-    assert!(accepts(Purpose::Avatar, "image/gif", &gif(64, 64), big));
-    assert!(!accepts(Purpose::Avatar, "image/webp", &still_webp, big));
-    assert!(!accepts(Purpose::Avatar, "image/png", &png(64, 64), big));
+    assert!(accepts(
+        Purpose::Avatar,
+        "image/gif",
+        &gif(64, 64),
+        ANIMATED_MAX_BYTES
+    ));
+    assert!(accepts(
+        Purpose::Avatar,
+        "image/webp",
+        &still_webp,
+        STILL_MAX_BYTES
+    ));
     assert!(accepts(
         Purpose::Avatar,
         "image/png",
         &png(64, 64),
         STILL_MAX_BYTES
+    ));
+    assert!(!accepts(
+        Purpose::Avatar,
+        "image/webp",
+        &still_webp,
+        STILL_MAX_BYTES + 1
+    ));
+    assert!(!accepts(
+        Purpose::Avatar,
+        "image/png",
+        &png(64, 64),
+        STILL_MAX_BYTES + 1
     ));
     assert!(!accepts(
         Purpose::Avatar,
@@ -238,7 +258,6 @@ fn reservations_check_type_size_and_dimensions() {
         )),
         Some("picture_type")
     );
-    // WebP and PNG may be animated: completion applies the still limit.
     assert!(
         check_reservation(
             Purpose::Avatar,
