@@ -1183,7 +1183,7 @@ impl App {
             return None;
         }
         let (bx, by, _, _) = self.thread_box_rect()?;
-        let x0 = self.thread_x()?;
+        let x0 = self.thread_x();
         let origin_x = bx + composer::PAD + t.composer.inset.0;
         let target_x = t
             .composer

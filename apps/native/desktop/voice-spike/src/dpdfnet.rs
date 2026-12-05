@@ -138,10 +138,14 @@ mod tests {
         let mut model = Dpdfnet::new().unwrap();
         // Independently generated with Python onnxruntime==1.23.2 and the
         // shipped metadata/model: one zero spectrum with fresh recurrent state.
-        let (_, next) = Dpdfnet::infer(
+        let mut spec_out = vec![0.0; 962];
+        let mut next = vec![0.0; 90228];
+        Dpdfnet::infer_into(
             &mut model.session,
             &vec![0.0; 962],
             &initial_state().unwrap(),
+            &mut spec_out,
+            &mut next,
         )
         .unwrap();
         for (actual, reference) in
