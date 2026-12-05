@@ -33,7 +33,13 @@ MAX_SNAPSHOT_BYTES = 64 * 1024
 MAX_INPUT_CHARS = 400_000
 MAX_RESPONSE_BYTES = 128 * 1024
 DEFAULT_MODEL = "gemini-4-hydrogen"
-DEFAULT_FALLBACK_MODEL = "meta/muse-spark-1.3"
+DEFAULT_FALLBACK_MODELS = (
+    "particle-ai/particle-1:free",
+    "nvidia/nemotron-3.5-super-vl:free",
+    "baidu/ernie-5.5-flash-preview:free",
+    "openrouter/free",
+)
+OPENROUTER_MODEL_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}/[a-z0-9][a-z0-9._-]{0,63}(?::[a-z0-9._-]{1,32})?")
 DEFAULT_THINKING_LEVEL = "medium"
 THINKING_LEVELS = ("low", "medium", "high", "xhigh")
 PROVIDER_TIMEOUT_SECONDS = 300
@@ -502,11 +508,20 @@ def ask_gemini(prompt):
     return parse_json("".join(texts))
 
 
-def ask_openrouter(prompt):
-    """The fallback writer, used when Gemini fails or answers invalidly."""
-    model = os.environ.get("OPENROUTER_MODEL") or DEFAULT_FALLBACK_MODEL
-    if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}/[a-z0-9][a-z0-9._-]{0,63}", model):
-        raise GenerationError("OPENROUTER_MODEL must be an OpenRouter model ID")
+def openrouter_models():
+    raw = (os.environ.get("OPENROUTER_MODEL") or "").strip()
+    if not raw:
+        return DEFAULT_FALLBACK_MODELS
+    models = tuple(item.strip() for item in raw.split(","))
+    if not all(OPENROUTER_MODEL_ID.fullmatch(model) for model in models):
+        raise GenerationError("OPENROUTER_MODEL must be one or more OpenRouter model IDs")
+    return models
+
+
+def ask_openrouter(prompt, model):
+    """One OpenRouter fallback attempt, used when Gemini fails or answers invalidly."""
+    if not OPENROUTER_MODEL_ID.fullmatch(model):
+        raise GenerationError("OPENROUTER_MODEL must be one or more OpenRouter model IDs")
     body = {
         "model": model,
         "max_tokens": 32768,
@@ -541,16 +556,23 @@ def ask_openrouter(prompt):
 
 
 def ask(prompt, ranges, commits, platforms):
-    """Gemini's validated answer, else the OpenRouter fallback's when its key is set."""
-    providers = [ask_gemini] + ([ask_openrouter] if os.environ.get("OPENROUTER_API_KEY") else [])
-    for provider in providers:
+    """Gemini's validated answer, else the OpenRouter fallbacks when OPENROUTER_API_KEY is set."""
+    try:
+        result = ask_gemini(prompt)
+        return result, validate_highlights(result, ranges, commits, platforms)
+    except GenerationError as error:
+        if not os.environ.get("OPENROUTER_API_KEY"):
+            raise
+        print(f"whats-new: {error}; asking the fallback model", file=sys.stderr)
+    models = openrouter_models()
+    for index, model in enumerate(models):
         try:
-            result = provider(prompt)
+            result = ask_openrouter(prompt, model)
             return result, validate_highlights(result, ranges, commits, platforms)
         except GenerationError as error:
-            if provider is providers[-1]:
+            if index == len(models) - 1:
                 raise
-            print(f"whats-new: {error}; asking the fallback model", file=sys.stderr)
+            print(f"whats-new: {error}; asking the next fallback model", file=sys.stderr)
 
 
 def evidence_hash(prompt):

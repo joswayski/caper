@@ -564,9 +564,13 @@ class HighlightsTests(unittest.TestCase):
             fallback.append(body)
             self.assertEqual(request.full_url, "https://openrouter.ai/api/v1/chat/completions")
             self.assertEqual(request.get_header("Authorization"), "Bearer fake-openrouter-key")
-            self.assertEqual(body["model"], "meta/muse-spark-1.3")
             self.assertEqual(body["response_format"]["json_schema"]["schema"], notes.OUTPUT_SCHEMA)
             self.assertEqual(body["messages"][1]["content"], prompt_of(self.requests[-1]))
+            if body["model"] == "particle-ai/particle-1:free":
+                raise urllib.error.HTTPError(
+                    "https://openrouter.ai/api/v1/chat/completions", 404, "gone", {}, io.BytesIO(b"{}")
+                )
+            self.assertEqual(body["model"], "nvidia/nemotron-3.5-super-vl:free")
             answer = {"highlights": [highlight([newest], title="Clearer channel controls")]}
             message = {"content": json.dumps(answer)}
             return io.BytesIO(encoded({"choices": [{"finish_reason": "stop", "message": message}]}))
@@ -594,7 +598,61 @@ class HighlightsTests(unittest.TestCase):
                 fail()
                 feeds = self.generate(newest)
                 self.assertEqual(feeds["web"]["releases"][-1]["highlights"][0]["title"], "Clearer channel controls")
-        self.assertEqual(len(fallback), 2)
+        self.assertEqual(
+            [body["model"] for body in fallback],
+            [
+                "particle-ai/particle-1:free",
+                "nvidia/nemotron-3.5-super-vl:free",
+                "particle-ai/particle-1:free",
+                "nvidia/nemotron-3.5-super-vl:free",
+            ],
+        )
+
+    def test_openrouter_model_override_accepts_free_lists_and_rejects_invalid_ids(self):
+        self.seed()
+        newest = self.commit("Improve channel controls")
+        seen = []
+
+        def route(request, timeout):
+            if not request.full_url.startswith("https://openrouter.ai/"):
+                raise urllib.error.HTTPError("https://example.test", 402, "depleted", {}, io.BytesIO(b"{}"))
+            body = json.loads(request.data)
+            seen.append(body["model"])
+            if len(seen) == 1:
+                bad = {"highlights": [highlight(["0" * 40], title="Invented change")]}
+                return io.BytesIO(
+                    encoded({"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(bad)}}]})
+                )
+            good = {"highlights": [highlight([newest], title="Clearer channel controls")]}
+            return io.BytesIO(
+                encoded({"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(good)}}]})
+            )
+
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "OPENROUTER_API_KEY": "fake-openrouter-key",
+                    "OPENROUTER_MODEL": " vendor/first:free , openrouter/free ",
+                },
+            ),
+            patch.object(notes.urllib.request, "urlopen", side_effect=route),
+            patch.object(notes, "wait_before_retry"),
+        ):
+            feeds = self.generate(newest)
+            self.assertEqual(feeds["web"]["releases"][-1]["highlights"][0]["title"], "Clearer channel controls")
+        self.assertEqual(seen, ["vendor/first:free", "openrouter/free"])
+
+        for bad_setting in ("bad model", "vendor/first:free,", "vendor/model:bad suffix"):
+            with (
+                self.subTest(setting=bad_setting),
+                patch.dict(os.environ, {"OPENROUTER_API_KEY": "fake-openrouter-key", "OPENROUTER_MODEL": bad_setting}),
+                patch.object(notes.urllib.request, "urlopen", side_effect=route),
+                patch.object(notes, "wait_before_retry"),
+            ):
+                self.github = FakeGitHub()
+                self.seed()
+                self.assert_cli_failure(newest, "OPENROUTER_MODEL")
 
     def assert_cli_failure(self, revision, expected):
         before = {path.relative_to(self.output): path.read_bytes() for path in self.output.rglob("*.json")}

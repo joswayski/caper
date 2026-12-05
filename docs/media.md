@@ -5837,11 +5837,14 @@ flight.
   `./scripts/store-ship-dispatch-secrets.sh --profile production` (from the
   infrastructure checkout).
 - The generator defaults to `gemini-4-hydrogen` at the `medium` thinking level,
-  with `meta/muse-spark-1.3` as the OpenRouter fallback. Optional Actions
+  with free OpenRouter models (`particle-ai/particle-1:free`,
+  `nvidia/nemotron-3.5-super-vl:free`, `baidu/ernie-5.5-flash-preview:free`,
+  `openrouter/free`) tried in order as the OpenRouter fallback. Optional Actions
   variables `CAPER_RELEASE_NOTES_MODEL` (a Gemini model ID),
   `CAPER_RELEASE_NOTES_THINKING_LEVEL` (`low`, `medium`, `high` or `xhigh`) and
-  `CAPER_RELEASE_NOTES_FALLBACK_MODEL` (an OpenRouter model ID whose provider
-  supports structured outputs) override them.
+  `CAPER_RELEASE_NOTES_FALLBACK_MODEL` (one or a comma-separated list of
+  OpenRouter model IDs whose providers support structured outputs) override
+  them.
 
 Repair a failed generation only for a revision that actually shipped:
 
