@@ -33,6 +33,8 @@ enum StartupCache {
         return snapshot
     }
 
+    private static let ioQueue = DispatchQueue(label: "chat.caper.startup-cache", qos: .utility)
+
     @MainActor static func save(_ model: AppModel) {
         guard model.phase == .ready, let account = model.account, let url else { return }
         let chat = model.chat
@@ -44,13 +46,17 @@ enum StartupCache {
         let snapshot = StartupSnapshot(
             origin: CaperUIKitLaunch.origin.absoluteString, accountID: account.id, spaces: model.spaces, detail: model.detail,
             channelID: channelID, channelName: chat.channelName, messages: Array(messages))
-        guard let data = try? JSONEncoder().encode(snapshot) else { return }
-        // Readable after first unlock only, like the Keychain session.
-        try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        ioQueue.async {
+            guard let data = try? JSONEncoder().encode(snapshot) else { return }
+            // Readable after first unlock only, like the Keychain session.
+            try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        }
     }
 
     static func clear() {
         guard let url else { return }
-        try? FileManager.default.removeItem(at: url)
+        ioQueue.async {
+            try? FileManager.default.removeItem(at: url)
+        }
     }
 }

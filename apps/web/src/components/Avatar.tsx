@@ -19,8 +19,12 @@ export interface AvatarPerson extends PersonPicture {
 /** Decorative; the adjacent account/member/author name supplies the label. */
 export default function Avatar({ person, name }: { person?: AvatarPerson | null; name: string }) {
   const account = useSyncExternalStore(subscribeAccount, getRememberedAccount, () => undefined);
-  const profiles = useSyncExternalStore(subscribeProfiles, getProfiles, getServerProfiles);
-  const latest = person?.id ? profiles.get(person.id) : undefined;
+  const personId = person?.id;
+  const latest = useSyncExternalStore(
+    subscribeProfiles,
+    () => (personId ? getProfiles().get(personId) : undefined),
+    () => (personId ? getServerProfiles().get(personId) : undefined),
+  );
   const shown: AvatarPerson | null | undefined =
     person?.id && person.id === account?.id
       ? {

@@ -248,6 +248,7 @@ export default function ThreadPanel({
   }, [hasPreview]);
   // Start at one line like the channel composer, growing for typed or wrapped text.
   const sizedFor = useRef<string>(undefined);
+  const resizeComposer = useRef<() => void>(undefined);
   useLayoutEffect(() => {
     const input = composer.current;
     if (!input) return;
@@ -264,6 +265,7 @@ export default function ThreadPanel({
       if (input.style.height !== before && follow.current && scroll.current && !state.thread?.hasNewer)
         scroll.current.scrollTop = scroll.current.scrollHeight;
     };
+    resizeComposer.current = resizeInput;
     resizeInput();
     let width = input.clientWidth;
     const observer = new ResizeObserver(() => {
@@ -272,8 +274,14 @@ export default function ThreadPanel({
       resizeInput();
     });
     observer.observe(input);
-    return () => observer.disconnect();
-  }, [draft.text, rootId, readOnly, state.thread?.hasNewer]);
+    return () => {
+      observer.disconnect();
+      if (resizeComposer.current === resizeInput) resizeComposer.current = undefined;
+    };
+  }, [rootId, readOnly, state.thread?.hasNewer]);
+  useLayoutEffect(() => {
+    resizeComposer.current?.();
+  }, [draft.text]);
   const channelId = state.channelId;
   const update = (change: Partial<typeof draft>) => {
     if (rootId) {

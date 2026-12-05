@@ -152,6 +152,10 @@ export class AppGateway {
   private reconnects = 0;
   private idleTimeoutMs = 600_000;
   private readonly subscriptions = new Map<string, LogicalSubscription>();
+  private readonly sharedFeeds = new Map<
+    string,
+    { id: string; online: boolean; listeners: Set<SubscriptionCallbacks>; ready: Promise<void> }
+  >();
   private readonly commands = new Map<string, PendingCommand>();
   private readonly socketFactory: SocketFactory;
   private readonly random: () => number;
@@ -171,6 +175,67 @@ export class AppGateway {
     if (request.kind === "presence" && (request.userIds?.length ?? 0) > 100) {
       throw new Error("Presence subscriptions support at most 100 users.");
     }
+    const sharedKey =
+      (request.kind === "notifications" || request.kind === "profiles") &&
+      request.after === undefined &&
+      !request.channelId &&
+      !request.spaceId &&
+      !request.token &&
+      !callbacks.cursor
+        ? request.kind
+        : undefined;
+    if (sharedKey) {
+      const existing = this.sharedFeeds.get(sharedKey);
+      if (existing) {
+        existing.listeners.add(callbacks);
+        callbacks.status?.(existing.online);
+        return {
+          id: existing.id,
+          ready: existing.ready,
+          unsubscribe: () => {
+            existing.listeners.delete(callbacks);
+            if (existing.listeners.size === 0 && this.sharedFeeds.get(sharedKey) === existing) {
+              this.sharedFeeds.delete(sharedKey);
+              this.unsubscribe(existing.id);
+            }
+          },
+        };
+      }
+      const listeners = new Set<SubscriptionCallbacks>([callbacks]);
+      const shared = { id: "", online: false, listeners, ready: Promise.resolve() };
+      const fanned: SubscriptionCallbacks = {
+        event: (value) => {
+          for (const listener of Array.from(listeners)) listener.event(value);
+        },
+        status: (online) => {
+          shared.online = online;
+          for (const listener of Array.from(listeners)) listener.status?.(online);
+        },
+        error: (error) => {
+          if (this.sharedFeeds.get(sharedKey) === shared) this.sharedFeeds.delete(sharedKey);
+          for (const listener of Array.from(listeners)) listener.error?.(error);
+        },
+      };
+      const base = this.subscribeWire(request, fanned);
+      shared.id = base.id;
+      shared.ready = base.ready;
+      this.sharedFeeds.set(sharedKey, shared);
+      return {
+        id: base.id,
+        ready: base.ready,
+        unsubscribe: () => {
+          listeners.delete(callbacks);
+          if (listeners.size === 0 && this.sharedFeeds.get(sharedKey) === shared) {
+            this.sharedFeeds.delete(sharedKey);
+            base.unsubscribe();
+          }
+        },
+      };
+    }
+    return this.subscribeWire(request, callbacks);
+  }
+
+  private subscribeWire(request: SubscriptionRequest, callbacks: SubscriptionCallbacks): GatewaySubscription {
     const id = crypto.randomUUID();
     let resolve!: () => void;
     let reject!: (error: Error) => void;
@@ -268,6 +333,7 @@ export class AppGateway {
       if (!subscription.readySettled) subscription.reject(new DOMException("Gateway closed.", "AbortError"));
     }
     this.subscriptions.clear();
+    this.sharedFeeds.clear();
     // oxlint-disable-next-line unicorn/no-useless-spread -- Cleanup mutates the commands map; keep the original key set.
     for (const id of [...this.commands.keys()])
       this.finishCommand(id, undefined, new DOMException("Gateway closed.", "AbortError"));

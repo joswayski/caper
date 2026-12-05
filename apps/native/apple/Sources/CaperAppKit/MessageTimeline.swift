@@ -139,7 +139,11 @@ enum PendingAction { case retry, edit, dismiss }
         document.setAccessibilityElement(false)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    deinit { NotificationCenter.default.removeObserver(self) }
+    deinit {
+        jumpAnimation?.invalidate()
+        NotificationCenter.default.removeObserver(self)
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+    }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -373,9 +377,9 @@ enum PendingAction { case retry, edit, dismiss }
         jump.count = 0
         let began = CACurrentMediaTime()
         // Rows measure as they come into view, so the end is read again each frame.
-        let timer = Timer(timeInterval: 1.0 / 120, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 1.0 / 120, repeats: true) { [weak self] timer in
             MainActor.assumeIsolated {
-                guard let self else { return }
+                guard let self else { timer.invalidate(); return }
                 let t = min(1, (CACurrentMediaTime() - began) / 0.26)
                 let eased = 1 - pow(1 - t, 3)
                 let end = max(0, self.contentEnd - self.contentSize.height)

@@ -70,6 +70,7 @@ pub(super) struct ValkeyStore {
     reads: Mutex<MultiplexedConnection>,
     transactions: Mutex<Vec<MultiplexedConnection>>,
     slots: Semaphore,
+    room_locks: std::sync::Mutex<HashMap<String, std::sync::Weak<Mutex<()>>>>,
     key: String,
     topic: String,
     subscribed: Arc<AtomicBool>,
@@ -104,8 +105,10 @@ impl ValkeyStore {
             client,
             reads: Mutex::new(reads),
             transactions: Mutex::new(Vec::new()),
-            // Bound transaction connections and contention across local writers.
-            slots: Semaphore::new(1),
+            // Bound concurrent transaction connections while letting unrelated
+            // voice rooms mutate concurrently (same-room writers serialize via room_locks).
+            slots: Semaphore::new(8),
+            room_locks: std::sync::Mutex::new(HashMap::new()),
             key: key.into(),
             topic,
             subscribed: Arc::new(AtomicBool::new(true)),
@@ -188,6 +191,19 @@ impl ValkeyStore {
         }
     }
 
+    fn room_lock(&self, key: &str) -> Arc<Mutex<()>> {
+        let mut locks = self.room_locks.lock().unwrap();
+        if let Some(existing) = locks.get(key).and_then(std::sync::Weak::upgrade) {
+            return existing;
+        }
+        if locks.len() >= 64 {
+            locks.retain(|_, weak| weak.strong_count() > 0);
+        }
+        let lock = Arc::new(Mutex::new(()));
+        locks.insert(key.to_owned(), Arc::downgrade(&lock));
+        lock
+    }
+
     async fn update<T>(
         &self,
         channel: Option<&str>,
@@ -196,8 +212,10 @@ impl ValkeyStore {
         if !self.subscribed.load(Ordering::Acquire) {
             return Err(unavailable());
         }
-        let _permit = self.slots.acquire().await.map_err(|_| unavailable())?;
         let key = self.room_key(channel);
+        let room_lock = self.room_lock(&key);
+        let _room_guard = room_lock.lock().await;
+        let _permit = self.slots.acquire().await.map_err(|_| unavailable())?;
         // WATCH is connection-scoped. Never clone/share this connection while
         // a transaction is in progress; errors/cancellation discard it.
         let pooled = self.transactions.lock().await.pop();

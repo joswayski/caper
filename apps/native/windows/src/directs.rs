@@ -1874,7 +1874,7 @@ impl App {
         let inactive =
             unsafe { IsIconic(self.hwnd).as_bool() || GetForegroundWindow() != self.hwnd };
         if inactive {
-            self.empty_squishy_last = None;
+            self.set_empty_squishy_timer(false);
             return;
         }
         let now = std::time::Instant::now();
@@ -1885,11 +1885,8 @@ impl App {
         self.empty_squishy
             .set_reduced_motion(!crate::files::motion());
         if self.empty_squishy.is_idle_at_rest() {
-            if let Some((squishes, flings)) = self.empty_squishy_batcher.tick(dt)
-                && let Some(l) = &self.live
-            {
-                l.report_squishes(squishes, flings);
-            }
+            self.flush_empty_squishy();
+            self.set_empty_squishy_timer(false);
             return;
         }
         self.empty_squishy.step(dt);
@@ -1996,7 +1993,9 @@ impl App {
             self.empty_squishy = caper_client::squishy::SquishyCaper::new(!crate::files::motion());
             self.empty_squishy_key = Some(scene_key);
         }
-        self.set_empty_squishy_timer(true);
+        let inactive =
+            unsafe { IsIconic(self.hwnd).as_bool() || GetForegroundWindow() != self.hwnd };
+        self.set_empty_squishy_timer(!inactive && !self.empty_squishy.is_idle_at_rest());
         let (title, note) = self.c.empty_text();
         let lw = self.list_w();
         let vh = self.vh();

@@ -114,12 +114,20 @@ export default function MemberPresence({
   };
   useEffect(() => {
     if (!paged || !filter) return;
+    let cancelled = false;
     const timer = setTimeout(() => {
       listSpaceMembers(spaceId, { q: filter })
-        .then((page) => setFound({ query: filter, members: page.members }))
-        .catch(() => setFound({ query: filter, members: [] }));
+        .then((page) => {
+          if (!cancelled) setFound({ query: filter, members: page.members });
+        })
+        .catch(() => {
+          if (!cancelled) setFound({ query: filter, members: [] });
+        });
     }, 250);
-    return () => clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [paged, filter, spaceId]);
   // Presence for members past the first page, which "all members" covers.
   const watched = (searched ?? extra?.members ?? [])

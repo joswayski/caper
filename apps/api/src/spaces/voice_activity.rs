@@ -35,27 +35,28 @@ pub(super) async fn list(
         } else {
             participating_channel_spaces(pool, &channels, principal.user.id).await?
         };
-        for room in rooms {
-            let Some(space) = room
-                .media_channel
-                .as_ref()
-                .and_then(|channel| participating.get(channel))
-                .and_then(|id| spaces.get(id))
-            else {
-                continue;
-            };
-            if active.contains(space) {
-                continue;
-            }
-            let occupied = room
-                .read(|registry| {
-                    Ok(crate::presence_snapshot(registry)["participants"]
-                        .as_array()
-                        .is_some_and(|participants| !participants.is_empty()))
+        let checks: Vec<_> = rooms
+            .into_iter()
+            .filter_map(|room| {
+                let space = room
+                    .media_channel
+                    .as_ref()
+                    .and_then(|channel| participating.get(channel))
+                    .and_then(|id| spaces.get(id))?
+                    .clone();
+                Some(async move {
+                    let occupied = room
+                        .read(|registry| {
+                            Ok(registry.participants.values().any(|p| p.monitor.is_none()))
+                        })
+                        .await?;
+                    Ok::<_, ApiError>((space, occupied))
                 })
-                .await?;
+            })
+            .collect();
+        for (space, occupied) in futures_util::future::try_join_all(checks).await? {
             if occupied {
-                active.insert(space.clone());
+                active.insert(space);
             }
         }
     }

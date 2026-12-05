@@ -57,6 +57,88 @@ fn build_squishy_area_with_caption(
     });
 
     // Drag / press / release interaction
+    // Frame-clock tick callback: runs only while the window is active and the
+    // squishy is animating (or reduced motion is off), stopping when idle or
+    // unfocused so the display frame clock does not wake at 60-144 Hz.
+    let last_frame = Rc::new(Cell::new(0_i64));
+    let drawn_at_rest = Rc::new(Cell::new(false));
+    let tick_active = Rc::new(Cell::new(false));
+    let ensure_tick: Rc<dyn Fn()> = {
+        let area_ref = area.clone();
+        let tick_engine = engine.clone();
+        let tick_batch = batcher.clone();
+        let tick_report = on_report.clone();
+        let last_frame = last_frame.clone();
+        let drawn_at_rest = drawn_at_rest.clone();
+        let tick_active = tick_active.clone();
+        let sub = sub.clone();
+        Rc::new(move || {
+            if tick_active.replace(true) {
+                return;
+            }
+            let tick_engine = tick_engine.clone();
+            let tick_batch = tick_batch.clone();
+            let tick_report = tick_report.clone();
+            let last_frame = last_frame.clone();
+            let drawn_at_rest = drawn_at_rest.clone();
+            let tick_active = tick_active.clone();
+            let sub = sub.clone();
+            area_ref.add_tick_callback(move |widget, clock| {
+                let active = widget
+                    .root()
+                    .and_downcast::<gtk::Window>()
+                    .is_none_or(|w| w.is_active());
+                if !active {
+                    last_frame.set(0);
+                    tick_active.set(false);
+                    return glib::ControlFlow::Break;
+                }
+                let now = clock.frame_time();
+                let prev = last_frame.replace(now);
+                let dt = if prev == 0 {
+                    1.0 / 60.0
+                } else {
+                    ((now - prev).max(0) as f64 / 1_000_000.0) as f32
+                };
+                let mut state = tick_engine.borrow_mut();
+                state.set_reduced_motion(!crate::images::motion());
+                if state.is_idle_at_rest() {
+                    drop(state);
+                    if let Some((squishes, flings)) = tick_batch.borrow_mut().take() {
+                        tick_report(squishes, flings);
+                    }
+                    if !drawn_at_rest.replace(true) {
+                        widget.queue_draw();
+                    }
+                    last_frame.set(0);
+                    tick_active.set(false);
+                    return glib::ControlFlow::Break;
+                }
+                drawn_at_rest.set(false);
+                state.step(dt);
+                if let Some(sub_ref) = &sub {
+                    if let Some(caption) = state.sub_caption() {
+                        if sub_ref.text().as_str() != caption {
+                            sub_ref.set_text(&caption);
+                        }
+                        sub_ref.set_opacity(1.0);
+                    } else {
+                        if sub_ref.text().as_str() != "psst — squish me" {
+                            sub_ref.set_text("psst — squish me");
+                        }
+                        sub_ref.set_opacity(f64::from(state.hint_opacity()));
+                    }
+                }
+                drop(state);
+                if let Some((squishes, flings)) = tick_batch.borrow_mut().tick(dt) {
+                    tick_report(squishes, flings);
+                }
+                widget.queue_draw();
+                glib::ControlFlow::Continue
+            });
+        })
+    };
+
     let drag = gtk::GestureDrag::new();
     let drag_origin = Rc::new(Cell::new((0.0_f64, 0.0_f64)));
 
@@ -64,6 +146,7 @@ fn build_squishy_area_with_caption(
         let eng = engine.clone();
         let origin = drag_origin.clone();
         let area_ref = area.clone();
+        let wake = ensure_tick.clone();
         drag.connect_drag_begin(move |_, x, y| {
             origin.set((x, y));
             let (nx, ny) = to_normalized(x, y, area_ref.width(), area_ref.height());
@@ -76,16 +159,19 @@ fn build_squishy_area_with_caption(
             drop(state);
             area_ref.set_cursor_from_name(Some("grabbing"));
             area_ref.queue_draw();
+            wake();
         });
     }
     {
         let eng = engine.clone();
         let origin = drag_origin.clone();
         let area_ref = area.clone();
+        let wake = ensure_tick.clone();
         drag.connect_drag_update(move |_, ox, oy| {
             let (sx, sy) = origin.get();
             let (nx, ny) = to_normalized(sx + ox, sy + oy, area_ref.width(), area_ref.height());
             eng.borrow_mut().move_pointer(nx, ny);
+            wake();
         });
     }
     {
@@ -94,6 +180,7 @@ fn build_squishy_area_with_caption(
         let report = on_report.clone();
         let squish_cb = on_squish.clone();
         let area_ref = area.clone();
+        let wake = ensure_tick.clone();
         drag.connect_drag_end(move |_, _, _| {
             let mut state = eng.borrow_mut();
             let was_pressed = state.pressed;
@@ -120,11 +207,13 @@ fn build_squishy_area_with_caption(
             }
             area_ref.set_cursor_from_name(Some("grab"));
             area_ref.queue_draw();
+            wake();
         });
     }
     {
         let eng = engine.clone();
         let area_ref = area.clone();
+        let wake = ensure_tick.clone();
         drag.connect_cancel(move |_, _| {
             let mut state = eng.borrow_mut();
             if state.pressed {
@@ -133,6 +222,7 @@ fn build_squishy_area_with_caption(
             drop(state);
             area_ref.set_cursor_from_name(Some("grab"));
             area_ref.queue_draw();
+            wake();
         });
     }
     area.add_controller(drag);
@@ -142,15 +232,19 @@ fn build_squishy_area_with_caption(
     {
         let eng = engine.clone();
         let area_ref = area.clone();
+        let wake = ensure_tick.clone();
         motion.connect_motion(move |_, x, y| {
             let (nx, ny) = to_normalized(x, y, area_ref.width(), area_ref.height());
             eng.borrow_mut().move_pointer(nx, ny);
+            wake();
         });
     }
     {
         let eng = engine.clone();
+        let wake = ensure_tick.clone();
         motion.connect_leave(move |_| {
             eng.borrow_mut().leave_pointer();
+            wake();
         });
     }
     area.add_controller(motion);
@@ -163,6 +257,7 @@ fn build_squishy_area_with_caption(
         let report = on_report.clone();
         let squish_cb = on_squish;
         let area_ref = area.clone();
+        let wake = ensure_tick.clone();
         keys.connect_key_pressed(move |_, key, _, mods| {
             if matches!(key, gdk::Key::space | gdk::Key::Return | gdk::Key::KP_Enter) {
                 let mut state = eng.borrow_mut();
@@ -184,6 +279,7 @@ fn build_squishy_area_with_caption(
                     report(squishes, flings);
                 }
                 area_ref.queue_draw();
+                wake();
                 return glib::Propagation::Stop;
             }
             glib::Propagation::Proceed
@@ -191,62 +287,25 @@ fn build_squishy_area_with_caption(
     }
     area.add_controller(keys);
 
-    // Frame-clock tick callback (GTK only invokes it while the widget is mapped & visible)
-    let last_frame = Rc::new(Cell::new(0_i64));
-    let tick_engine = engine.clone();
-    let tick_batch = batcher.clone();
-    let tick_report = on_report.clone();
-    let drawn_at_rest = Rc::new(Cell::new(false));
-    area.add_tick_callback(move |widget, clock| {
-        let active = widget
-            .root()
-            .and_downcast::<gtk::Window>()
-            .is_none_or(|w| w.is_active());
-        if !active {
-            last_frame.set(0);
-            return glib::ControlFlow::Continue;
-        }
-        let now = clock.frame_time();
-        let prev = last_frame.replace(now);
-        let dt = if prev == 0 {
-            1.0 / 60.0
-        } else {
-            ((now - prev).max(0) as f64 / 1_000_000.0) as f32
-        };
-        let mut state = tick_engine.borrow_mut();
-        state.set_reduced_motion(!crate::images::motion());
-        if state.is_idle_at_rest() {
-            drop(state);
-            if let Some((squishes, flings)) = tick_batch.borrow_mut().tick(dt) {
-                tick_report(squishes, flings);
+    // Re-arm the tick callback when the widget maps or its host window regains focus.
+    {
+        let wake = ensure_tick.clone();
+        let watched_window = Rc::new(Cell::new(false));
+        area.connect_map(move |widget| {
+            if !watched_window.replace(true)
+                && let Some(window) = widget.root().and_downcast::<gtk::Window>()
+            {
+                let wake_focus = wake.clone();
+                window.connect_is_active_notify(move |w| {
+                    if w.is_active() {
+                        wake_focus();
+                    }
+                });
             }
-            if !drawn_at_rest.replace(true) {
-                widget.queue_draw();
-            }
-            return glib::ControlFlow::Continue;
-        }
-        drawn_at_rest.set(false);
-        state.step(dt);
-        if let Some(sub_ref) = &sub {
-            if let Some(caption) = state.sub_caption() {
-                if sub_ref.text().as_str() != caption {
-                    sub_ref.set_text(&caption);
-                }
-                sub_ref.set_opacity(1.0);
-            } else {
-                if sub_ref.text().as_str() != "psst — squish me" {
-                    sub_ref.set_text("psst — squish me");
-                }
-                sub_ref.set_opacity(f64::from(state.hint_opacity()));
-            }
-        }
-        drop(state);
-        if let Some((squishes, flings)) = tick_batch.borrow_mut().tick(dt) {
-            tick_report(squishes, flings);
-        }
-        widget.queue_draw();
-        glib::ControlFlow::Continue
-    });
+            wake();
+        });
+    }
+    ensure_tick();
 
     // Flush any pending squishes as soon as the widget hides or unmaps.
     {

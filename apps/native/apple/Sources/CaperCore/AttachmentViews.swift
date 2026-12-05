@@ -199,7 +199,11 @@ final class AttachmentImageLoader: @unchecked Sendable {
     /// Bound decode work and retained pixels. Lower playback resolution when
     /// needed instead of turning an otherwise ordinary GIF into a still.
     private static let maxAnimationFrames = 600
+    #if os(iOS)
+    private static let maxAnimationBytes = 64 * 1024 * 1024
+    #else
     private static let maxAnimationBytes = 192 * 1024 * 1024
+    #endif
 
     /// The media viewer's original: every frame of an animated GIF, WebP or
     /// PNG, or one still (cached like `load`).

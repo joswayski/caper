@@ -3575,7 +3575,11 @@ impl App {
                 TIMER_GIFS => self.gifs_tick(),
                 TIMER_GIF_FRAMES => self.next_picker_frame(),
                 TIMER_UNREAD => {
-                    if let Some(l) = &mut self.live {
+                    if let Some(l) = &mut self.live
+                        && unsafe {
+                            !IsIconic(self.hwnd).as_bool() && IsWindowVisible(self.hwnd).as_bool()
+                        }
+                    {
                         l.refresh_unread();
                     }
                 }
@@ -5307,26 +5311,40 @@ impl App {
 
     fn draw_dirty_panels(&mut self, d: Dirty) -> Result<()> {
         let s = self.scale;
-        let preview_thumb = self.preview_thumb(false);
-        let (space_badges, channel_badges) = self.badges();
-        let space_muted: Vec<bool> = (0..self.c.spaces.len())
-            .map(|i| self.space_muted(i).is_some())
-            .collect();
+        let preview_thumb = if d.composer {
+            self.preview_thumb(false)
+        } else {
+            None
+        };
+        let (space_badges, channel_badges) = if d.rail || d.sidebar {
+            self.badges()
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        let space_muted: Vec<bool> = if d.rail {
+            (0..self.c.spaces.len())
+                .map(|i| self.space_muted(i).is_some())
+                .collect()
+        } else {
+            Vec::new()
+        };
         let g = &self.g;
         let c = &self.c;
         // Invitations: the rail's tiles and Join with invite link (while
         // signed in), and the sidebar's private channel invitations.
-        let (rail_invites, side_invites) = self.invite_names();
-        let rail_invites = self
-            .invite_spots()
-            .contains(&invites::Spot::Join)
-            .then_some(rail_invites);
+        let (rail_invites, side_invites, create_space, channel_plus) = if d.rail || d.sidebar {
+            let (rail_names, side_names) = self.invite_names();
+            let spots = self.invite_spots();
+            let rail_invites = spots.contains(&invites::Spot::Join).then_some(rail_names);
+            let create_space = self.invite_enabled(invites::Spot::Create);
+            let channel_plus = spots
+                .contains(&invites::Spot::NewChannel)
+                .then(|| self.invite_enabled(invites::Spot::NewChannel));
+            (rail_invites, side_names, create_space, channel_plus)
+        } else {
+            (None, Vec::new(), false, None)
+        };
         let (invite_hover, invites_top) = (self.hover_invite, self.invites_top());
-        let create_space = self.invite_enabled(invites::Spot::Create);
-        let channel_plus = self
-            .invite_spots()
-            .contains(&invites::Spot::NewChannel)
-            .then(|| self.invite_enabled(invites::Spot::NewChannel));
         // Panels showing an animated avatar, and its soonest next frame.
         let mut animated = Dirty::default();
         let mut avatar_next: Option<Duration> = None;

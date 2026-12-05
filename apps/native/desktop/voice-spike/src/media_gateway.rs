@@ -277,6 +277,7 @@ fn run(
 ) {
     let mut attempt = 0_u32;
     while !stop.load(Ordering::Relaxed) {
+        let started = Instant::now();
         let result = connect_once(
             &endpoint,
             account_token.as_deref(),
@@ -291,12 +292,17 @@ fn run(
             return;
         }
         match result {
-            Ok(()) => {}
+            Ok(()) => {
+                attempt = 0;
+            }
             Err(Failure::Denied(detail)) => {
                 let _ = events.send(Event::AccessDenied { generation, detail });
                 return;
             }
             Err(Failure::Retry(detail)) => {
+                if started.elapsed() >= Duration::from_secs(5) {
+                    attempt = 0;
+                }
                 let _ = events.send(Event::Offline { generation, detail });
             }
         }

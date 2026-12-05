@@ -6,13 +6,26 @@ const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
 /** Longest side of a reduced-motion still: sharp at the largest avatar on a 2x screen. */
 const STILL_EDGE = 256;
 
+let motionQuery: MediaQueryList | undefined;
+const motionListeners = new Set<() => void>();
+const notifyMotion = () => {
+  for (const listener of motionListeners) listener();
+};
 function subscribeMotion(listener: () => void) {
   if (typeof matchMedia === "undefined") return () => {};
-  const query = matchMedia(REDUCED_MOTION);
-  query.addEventListener("change", listener);
-  return () => query.removeEventListener("change", listener);
+  motionQuery ??= matchMedia(REDUCED_MOTION);
+  if (motionListeners.size === 0) motionQuery.addEventListener("change", notifyMotion);
+  motionListeners.add(listener);
+  return () => {
+    motionListeners.delete(listener);
+    if (motionListeners.size === 0) motionQuery?.removeEventListener("change", notifyMotion);
+  };
 }
-const reducedMotion = () => typeof matchMedia !== "undefined" && matchMedia(REDUCED_MOTION).matches;
+const reducedMotion = () => {
+  if (typeof matchMedia === "undefined") return false;
+  motionQuery ??= matchMedia(REDUCED_MOTION);
+  return motionQuery.matches;
+};
 
 /**
  * A custom picture (profile picture or space icon) laid over the mascot or

@@ -290,8 +290,11 @@ internal object VoicePlayback {
 
     /** Back to idle: nothing selected, the next play starts from the beginning. */
     fun stop() {
-        player?.run { pause(); stop(); clearMediaItems() }
+        player?.run { pause(); stop(); clearMediaItems(); release() }
+        player = null
         source = null
+        latestUrl = { null }
+        failure = {}
         status = Status()
     }
 

@@ -1915,12 +1915,16 @@ export class PublicCallClient {
   /** While true, every stats sample (once a second) updates the view. */
   watchDiagnostics(watched: boolean) {
     this.diagnosticsWatched = watched;
-    if (watched && this.diagnostics) this.emit();
+    if (watched) {
+      if (this.diagnostics) this.emit();
+      void this.readStats();
+    }
   }
 
   private async readStats() {
     const pc = this.pc;
     if (!pc || this.phase !== "connected") return;
+    if (this.diagnostics && (!this.diagnosticsWatched || (typeof document !== "undefined" && document.hidden))) return;
     try {
       const peers = [pc, this.receivePc].filter((peer): peer is RTCPeerConnection => !!peer);
       const reports = await Promise.all(peers.map((peer) => peer.getStats()));

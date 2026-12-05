@@ -989,6 +989,11 @@ impl AvatarView {
         }
     }
 
+    pub fn clear(&self) {
+        crate::animate::stop(&self.picture);
+        self.picture.set_paintable(None::<&gdk::Paintable>);
+    }
+
     pub fn set(&self, images: &Images, avatar: &Avatar) {
         let edge = (self.size * self.root.scale_factor()).max(0) as u32;
         let texture = images.avatar(avatar, edge);

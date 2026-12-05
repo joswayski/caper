@@ -1878,17 +1878,21 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         catch (error: Throwable) { if (request == accountGeneration) failed(message(error)) }
     }
 
-    private fun startDirectRefresh() {
+    private fun startDirectRefresh(immediate: Boolean = true) {
         directRefresh?.cancel()
-        refreshUnreadSpaces()
-        refreshVoiceActivity()
+        directRefresh = null
+        if (!foreground) return
+        if (immediate) {
+            refreshUnreadSpaces()
+            refreshVoiceActivity()
+        }
         directRefresh = viewModelScope.launch {
             // Restarts on every change: a drop goes back to the short interval at once.
             notificationsLive.collectLatest { live ->
                 // Live again after a drop: one refresh covers what the gap may have missed. (A return to the app
                 // reopens the feed on purpose and refreshes in setForeground instead.)
                 if (live && notificationsDropped) { notificationsDropped = false; refreshShell() }
-                while (true) { delay(shellPollIntervalMs(live)); refreshShell() }
+                while (true) { delay(shellPollIntervalMs(live)); if (foreground) refreshShell() }
             }
         }
     }
@@ -2251,7 +2255,14 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         IncomingCalls.foreground = active
         publishForegroundConversation()
         syncProfileFeed()
-        if (!active) { refreshShareShortcuts(); drafts.dirtyKeys().forEach(::flushDraft); return }
+        if (!active) {
+            directRefresh?.cancel()
+            directRefresh = null
+            refreshShareShortcuts()
+            drafts.dirtyKeys().forEach(::flushDraft)
+            return
+        }
+        if (accountToken != null) startDirectRefresh(immediate = false)
         refreshDirectConversations()
         refreshExpiringUrls()
         // The zone may have changed while away.

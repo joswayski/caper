@@ -560,7 +560,11 @@ async fn serve(socket: WebSocket, state: Gateway, identity: Identity) {
             }
             _ = commands.join_next(), if !commands.is_empty() => {}
             frame = source.next() => {
-                let Some(Ok(Message::Text(text))) = frame else { break; };
+                let text = match frame {
+                    Some(Ok(Message::Text(text))) => text,
+                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+                    _ => break,
+                };
                 if budget == 0 { break; }
                 budget -= 1;
                 let Ok(frame) = serde_json::from_str::<Frame>(&text) else { break; };

@@ -112,9 +112,11 @@ export default function MentionTextarea({
   const trackSelection = () => {
     const editor = view.current;
     if (!editor || editor.composing) return;
-    setSelection(!editor.state.selection.empty && editor.hasFocus());
-    renderSelection((revision) => revision + 1);
+    const hasSelection = !editor.state.selection.empty && editor.hasFocus();
+    setSelection(hasSelection);
     current.current.onSelect?.({ currentTarget: input.current! });
+    if (!hasSelection) return;
+    renderSelection((revision) => revision + 1);
     formatting.refs.setPositionReference({
       contextElement: input.current!,
       getBoundingClientRect: () => {

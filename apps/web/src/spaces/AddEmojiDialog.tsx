@@ -35,8 +35,13 @@ function AddEmojiDialog({ initialSpaceId, onClose }: { initialSpaceId?: string; 
   // An upload kept after a name clash, so only the name is sent again.
   const uploaded = useRef<{ picture: PreparedPicture; spaceId: string; asset: string }>(undefined);
   const input = useRef<HTMLInputElement>(null);
+  const mounted = useRef(true);
   useEffect(() => {
+    mounted.current = true;
     void loadEmojiSpaces().catch(() => {});
+    return () => {
+      mounted.current = false;
+    };
   }, []);
   useEffect(() => () => (preview ? URL.revokeObjectURL(preview) : undefined), [preview]);
   const chosen = allowed.find((space) => space.id === spaceId) ?? allowed[0];
@@ -48,13 +53,15 @@ function AddEmojiDialog({ initialSpaceId, onClose }: { initialSpaceId?: string; 
     setStage("preparing");
     try {
       const prepared = await prepareEmoji(file);
+      if (!mounted.current) return;
       setPicture(prepared);
       setPreview(URL.createObjectURL(prepared.blob));
       if (!name) setName(suggestedEmojiName(file.name));
     } catch (reason) {
+      if (!mounted.current) return;
       setError(reason instanceof PictureError ? reason.message : "That picture couldn’t be opened. Try another one.");
     } finally {
-      setStage("idle");
+      if (mounted.current) setStage("idle");
     }
   };
 

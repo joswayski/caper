@@ -388,13 +388,23 @@ impl Media {
                 if refresh {
                     self.retried.borrow_mut().insert(key.clone());
                 }
-                self.entries.borrow_mut().insert(
+                let mut entries = self.entries.borrow_mut();
+                let failed_count = entries
+                    .values()
+                    .filter(|entry| matches!(entry, Entry::Failed { .. }))
+                    .count();
+                if failed_count >= 256 {
+                    entries.retain(|_, entry| !matches!(entry, Entry::Failed { .. }));
+                    self.retried.borrow_mut().clear();
+                }
+                entries.insert(
                     key.clone(),
                     Entry::Failed {
                         url,
                         awaiting_refresh: refresh,
                     },
                 );
+                drop(entries);
                 if refresh {
                     self.want_refresh(refresh_id(&key), true);
                 }

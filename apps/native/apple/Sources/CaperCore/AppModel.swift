@@ -6078,6 +6078,9 @@ public final class ChatModel {
             // A slower response for an older revision must not replace a newer list.
             if let cached = reactorCache[messageID]?.list,
                (try? Sequence.compare(cached.reactionSeq, list.reactionSeq)) == .orderedDescending { return }
+            if reactorCache[messageID] == nil, reactorCache.count >= 64, let oldest = reactorCache.keys.first {
+                reactorCache.removeValue(forKey: oldest)
+            }
             reactorCache[messageID] = (seq, list)
         case .failure:
             reactorFailures.insert(messageID)

@@ -79,6 +79,9 @@ impl Picture {
 }
 
 const MAX_PICTURES: usize = 512;
+const MAX_ANIMATED_PICTURES: usize = 64;
+const MAX_DECODED: usize = 64;
+const MAX_FAILED: usize = 512;
 
 struct Cache {
     api: Option<Api>,
@@ -133,7 +136,42 @@ impl Cache {
         self.used.insert(asset.to_owned(), self.clock);
     }
 
+    fn trim_decoded(&mut self) {
+        while self.decoded.len() > MAX_DECODED {
+            let Some(oldest) = self
+                .decoded
+                .keys()
+                .min_by_key(|k| self.used.get(*k).copied().unwrap_or(0))
+                .cloned()
+            else {
+                break;
+            };
+            self.decoded.remove(&oldest);
+            self.used.remove(&oldest);
+        }
+    }
+
     fn trim_pictures(&mut self) {
+        let mut animated = self
+            .pictures
+            .values()
+            .filter(|p| p.frames.len() > 1)
+            .count();
+        while animated > MAX_ANIMATED_PICTURES {
+            let Some(oldest) = self
+                .pictures
+                .iter()
+                .filter(|(_, p)| p.frames.len() > 1)
+                .min_by_key(|(k, _)| self.used.get(*k).copied().unwrap_or(0))
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            self.pictures.remove(&oldest);
+            self.used.remove(&oldest);
+            self.glows.remove(&oldest);
+            animated -= 1;
+        }
         while self.pictures.len() > MAX_PICTURES {
             let Some(oldest) = self
                 .pictures
@@ -226,10 +264,15 @@ pub fn poll() -> bool {
                     c.pictures.remove(&asset);
                     c.glows
                         .insert(asset.clone(), image.first().and_then(|(i, _)| glow(i)));
+                    c.touch(&asset);
                     c.decoded.insert(asset, image);
+                    c.trim_decoded();
                     ready = true;
                 }
                 None => {
+                    if c.failed.len() >= MAX_FAILED {
+                        c.failed.clear();
+                    }
                     c.failed.insert(asset, url);
                 }
             }

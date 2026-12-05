@@ -505,6 +505,8 @@ export class ChatClient {
   stop() {
     this.generation++;
     this.controller.abort();
+    for (const request of this.threadRequests.values()) request.controller.abort();
+    this.threadRequests.clear();
     this.releaseUploads();
     clearTimeout(this.typingIdleTimer);
     clearTimeout(this.typingExpiryTimer);

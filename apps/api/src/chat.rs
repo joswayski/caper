@@ -483,8 +483,25 @@ async fn signed_conversation_window(
     let after = query.after.as_deref().map(cursor).transpose()?;
     let limit = if anchor.is_some() { 32 } else { PAGE + 1 };
     // Bound by the captured committed head. Later commits are replayed by WS.
-    let mut rows: Vec<(Value, Option<i16>, Option<String>)> = sqlx::query_as("SELECT m.payload,u.avatar_id,u.display_name FROM public.messages m JOIN public.chat_sessions cs ON cs.id=m.session_id LEFT JOIN public.users u ON u.id=cs.user_id AND u.deleted_at IS NULL WHERE m.channel_id=$1 AND m.channel_seq <= $2 AND ($3::bigint IS NULL OR m.channel_seq < $3) AND ($4::bigint IS NULL OR m.channel_seq > $4) AND ($5::bigint IS NULL OR m.channel_seq <= $5) AND (($6::bigint IS NULL AND (m.thread_root_id IS NULL OR m.broadcast)) OR m.thread_root_id=$6) ORDER BY CASE WHEN $4::bigint IS NOT NULL THEN m.channel_seq END ASC, m.channel_seq DESC LIMIT $7")
-        .bind(channel_id).bind(head).bind(before).bind(after).bind(anchor).bind(root_id).bind(limit).fetch_all(&mut *tx).await.map_err(database_error)?;
+    // Static channel/thread and ASC/DESC queries let PostgreSQL use the partial
+    // messages_channel_timeline and messages_thread_timeline btree indexes directly.
+    let mut upper = head;
+    if let Some(before) = before {
+        upper = upper.min(before - 1);
+    }
+    if let Some(anchor) = anchor {
+        upper = upper.min(anchor);
+    }
+    let mut rows: Vec<(Value, Option<i16>, Option<String>)> = match (root_id, after) {
+        (None, None) => sqlx::query_as("SELECT m.payload,u.avatar_id,u.display_name FROM public.messages m JOIN public.chat_sessions cs ON cs.id=m.session_id LEFT JOIN public.users u ON u.id=cs.user_id AND u.deleted_at IS NULL WHERE m.channel_id=$1 AND m.channel_seq <= $2 AND (m.thread_root_id IS NULL OR m.broadcast) ORDER BY m.channel_seq DESC LIMIT $3")
+            .bind(channel_id).bind(upper).bind(limit).fetch_all(&mut *tx).await.map_err(database_error)?,
+        (None, Some(after)) => sqlx::query_as("SELECT m.payload,u.avatar_id,u.display_name FROM public.messages m JOIN public.chat_sessions cs ON cs.id=m.session_id LEFT JOIN public.users u ON u.id=cs.user_id AND u.deleted_at IS NULL WHERE m.channel_id=$1 AND m.channel_seq > $2 AND m.channel_seq <= $3 AND (m.thread_root_id IS NULL OR m.broadcast) ORDER BY m.channel_seq ASC LIMIT $4")
+            .bind(channel_id).bind(after).bind(upper).bind(limit).fetch_all(&mut *tx).await.map_err(database_error)?,
+        (Some(root_id), None) => sqlx::query_as("SELECT m.payload,u.avatar_id,u.display_name FROM public.messages m JOIN public.chat_sessions cs ON cs.id=m.session_id LEFT JOIN public.users u ON u.id=cs.user_id AND u.deleted_at IS NULL WHERE m.channel_id=$1 AND m.thread_root_id=$2 AND m.thread_root_id IS NOT NULL AND m.channel_seq <= $3 ORDER BY m.channel_seq DESC LIMIT $4")
+            .bind(channel_id).bind(root_id).bind(upper).bind(limit).fetch_all(&mut *tx).await.map_err(database_error)?,
+        (Some(root_id), Some(after)) => sqlx::query_as("SELECT m.payload,u.avatar_id,u.display_name FROM public.messages m JOIN public.chat_sessions cs ON cs.id=m.session_id LEFT JOIN public.users u ON u.id=cs.user_id AND u.deleted_at IS NULL WHERE m.channel_id=$1 AND m.thread_root_id=$2 AND m.thread_root_id IS NOT NULL AND m.channel_seq > $3 AND m.channel_seq <= $4 ORDER BY m.channel_seq ASC LIMIT $5")
+            .bind(channel_id).bind(root_id).bind(after).bind(upper).bind(limit).fetch_all(&mut *tx).await.map_err(database_error)?,
+    };
     let page_size = if anchor.is_some() { 31 } else { PAGE as usize };
     let overflow = rows.len() > page_size;
     rows.truncate(page_size);
@@ -494,8 +511,12 @@ async fn signed_conversation_window(
         rows.reverse();
     }
     if let Some(anchor) = anchor {
-        let mut following: Vec<(Value, Option<i16>, Option<String>)> = sqlx::query_as("SELECT m.payload,u.avatar_id,u.display_name FROM public.messages m JOIN public.chat_sessions cs ON cs.id=m.session_id LEFT JOIN public.users u ON u.id=cs.user_id AND u.deleted_at IS NULL WHERE m.channel_id=$1 AND m.channel_seq <= $2 AND m.channel_seq > $3 AND (($4::bigint IS NULL AND (m.thread_root_id IS NULL OR m.broadcast)) OR m.thread_root_id=$4) ORDER BY m.channel_seq ASC LIMIT 31")
-            .bind(channel_id).bind(head).bind(anchor).bind(root_id).fetch_all(&mut *tx).await.map_err(database_error)?;
+        let mut following: Vec<(Value, Option<i16>, Option<String>)> = match root_id {
+            None => sqlx::query_as("SELECT m.payload,u.avatar_id,u.display_name FROM public.messages m JOIN public.chat_sessions cs ON cs.id=m.session_id LEFT JOIN public.users u ON u.id=cs.user_id AND u.deleted_at IS NULL WHERE m.channel_id=$1 AND m.channel_seq > $2 AND m.channel_seq <= $3 AND (m.thread_root_id IS NULL OR m.broadcast) ORDER BY m.channel_seq ASC LIMIT 31")
+                .bind(channel_id).bind(anchor).bind(head).fetch_all(&mut *tx).await.map_err(database_error)?,
+            Some(root_id) => sqlx::query_as("SELECT m.payload,u.avatar_id,u.display_name FROM public.messages m JOIN public.chat_sessions cs ON cs.id=m.session_id LEFT JOIN public.users u ON u.id=cs.user_id AND u.deleted_at IS NULL WHERE m.channel_id=$1 AND m.thread_root_id=$2 AND m.thread_root_id IS NOT NULL AND m.channel_seq > $3 AND m.channel_seq <= $4 ORDER BY m.channel_seq ASC LIMIT 31")
+                .bind(channel_id).bind(root_id).bind(anchor).bind(head).fetch_all(&mut *tx).await.map_err(database_error)?,
+        };
         newer = following.len() > 30;
         following.truncate(30);
         rows.extend(following);

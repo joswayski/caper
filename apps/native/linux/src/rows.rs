@@ -1711,6 +1711,22 @@ pub fn factory(images: Rc<Images>, handler: Handler, spare: usize) -> gtk::Signa
         if let Some(widgets) = live.borrow_mut().remove(item)
             && pool.borrow().len() < spare * 2
         {
+            for container in [
+                &widgets.content,
+                &widgets.forward,
+                &widgets.links,
+                &widgets.reactions,
+            ] {
+                while let Some(child) = container.first_child() {
+                    crate::animate::stop(&child);
+                    container.remove(&child);
+                }
+            }
+            widgets.avatar.clear();
+            widgets.quote_avatar.clear();
+            for face in &widgets.join_faces {
+                face.clear();
+            }
             *widgets.row.borrow_mut() = None;
             pool.borrow_mut().push(widgets);
         }

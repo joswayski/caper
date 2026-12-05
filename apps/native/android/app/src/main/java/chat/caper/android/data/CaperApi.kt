@@ -30,12 +30,28 @@ internal const val CLIENT_LABEL = "android/" + BuildConfig.VERSION_NAME
 
 class ApiException(val status: Int, override val message: String, val code: String? = null, val attemptsRemaining: Int? = null) : IOException(message)
 
+/** Process-wide OkHttpClient sharing one Dispatcher, ConnectionPool, and TaskRunner across API and WebSocket clients. */
+internal object SharedHttpClient {
+    val base: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+    }
+    val api: OkHttpClient by lazy {
+        base.newBuilder()
+            .callTimeout(java.time.Duration.ofSeconds(30))
+            .build()
+    }
+    val webSocket: OkHttpClient by lazy {
+        base.newBuilder()
+            .readTimeout(0, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .build()
+    }
+}
+
 class CaperApi(
-    client: OkHttpClient = OkHttpClient.Builder()
-        .callTimeout(java.time.Duration.ofSeconds(30))
-        .followRedirects(false)
-        .followSslRedirects(false)
-        .build(),
+    client: OkHttpClient = SharedHttpClient.api,
     baseUrl: String = BuildConfig.API_BASE_URL,
     @PublishedApi internal val json: Json = Json { ignoreUnknownKeys = true },
 ) {

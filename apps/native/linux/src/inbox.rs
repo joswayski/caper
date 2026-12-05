@@ -345,8 +345,9 @@ impl App {
                 && state.inbox.due()
             {
                 app.load_inbox(&mut state, false, true);
+                drop(state);
+                app.render_inbox();
             }
-            app.render_inbox();
             glib::ControlFlow::Continue
         });
         *self.inbox_window.borrow_mut() = Some(InboxWindow {

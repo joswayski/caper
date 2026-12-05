@@ -273,13 +273,30 @@ function AnimatedVideo({
     if (!video) return;
     video.muted = true;
     const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    let visible = true;
     const apply = () => {
-      if (preview || motion.matches) video.pause();
+      if (preview || motion.matches || document.hidden || !visible) video.pause();
       else void video.play().catch(() => undefined);
     };
+    let observer: IntersectionObserver | undefined;
+    if (typeof IntersectionObserver !== "undefined") {
+      observer = new IntersectionObserver(
+        (entries) => {
+          visible = entries.some((entry) => entry.isIntersecting);
+          apply();
+        },
+        { threshold: 0.01 },
+      );
+      observer.observe(video);
+    }
     apply();
     motion.addEventListener("change", apply);
-    return () => motion.removeEventListener("change", apply);
+    document.addEventListener("visibilitychange", apply);
+    return () => {
+      observer?.disconnect();
+      motion.removeEventListener("change", apply);
+      document.removeEventListener("visibilitychange", apply);
+    };
   }, [attachment.url, preview]);
   const toggle = () => {
     const video = ref.current;
@@ -299,7 +316,7 @@ function AnimatedVideo({
         muted
         loop
         playsInline
-        preload="auto"
+        preload="metadata"
         aria-label={attachment.name}
         onClick={toggle}
         onPlay={() => setPaused(false)}

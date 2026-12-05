@@ -98,8 +98,10 @@ export function useComposerSuggestions({
     };
   }, [emojiOpen, emojiChoices]);
   const track = (element: ComposerInput) => {
-    setSelection({ start: element.selectionStart, end: element.selectionEnd });
-    const nextKey = `${element.value}:${element.selectionStart}:${element.selectionEnd}`;
+    const start = element.selectionStart;
+    const end = element.selectionEnd;
+    setSelection({ start, end });
+    const nextKey = `${element.value}:${start}:${end}`;
     setDismissed((current) => (current === nextKey ? current : undefined));
   };
   const apply = (token: EmojiToken, text: string) => {

@@ -24,8 +24,7 @@ class ProfileFeedClient(
     /** Each time a socket's profiles subscription is ready (first connect, reconnects, handoffs): reload what has no replay. */
     private val onProfilesReady: () -> Unit = {},
     private val json: Json = Json { ignoreUnknownKeys = true },
-    private val client: OkHttpClient = OkHttpClient.Builder().readTimeout(0, TimeUnit.MILLISECONDS)
-        .followRedirects(false).followSslRedirects(false).build(),
+    private val client: OkHttpClient = SharedHttpClient.webSocket,
     private val helloTimeoutMs: Long = 10_000, private val receiveTimeoutMs: Long = 30_000,
     private val heartbeatIntervalMs: Long = 10_000,
 ) : AutoCloseable {

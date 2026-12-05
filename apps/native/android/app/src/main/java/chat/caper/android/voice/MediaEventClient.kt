@@ -14,8 +14,7 @@ internal class MediaEventClient(
     private val mediaToken: String, private val onSnapshot: (MediaSnapshot) -> Unit,
     private val onTerminal: (Throwable) -> Unit,
     private val json: Json = Json { ignoreUnknownKeys = true },
-    private val client: OkHttpClient = OkHttpClient.Builder().readTimeout(0, TimeUnit.MILLISECONDS)
-        .followRedirects(false).followSslRedirects(false).build(),
+    private val client: OkHttpClient = chat.caper.android.data.SharedHttpClient.webSocket,
     private val monotonicMs: () -> Long = { System.nanoTime() / 1_000_000 },
     private val helloTimeoutMs: Long = 10_000, private val receiveTimeoutMs: Long = 30_000,
     private val heartbeatIntervalMs: Long = 10_000, private val catchupTimeoutMs: Long = 15_000,

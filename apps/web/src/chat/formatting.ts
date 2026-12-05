@@ -106,9 +106,21 @@ export function formattedMessage(text: string) {
     if (part.href) links.push([offset, offset + part.text.length]);
     offset += part.text.length;
   }
+  const inLink = (index: number) => {
+    let lo = 0;
+    let hi = links.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >>> 1;
+      const [start, end] = links[mid];
+      if (index < start) hi = mid - 1;
+      else if (index >= end) lo = mid + 1;
+      else return true;
+    }
+    return false;
+  };
   const word = (character: string | undefined) => !!character && /[A-Za-z0-9_@]/.test(character);
   const markerAt = (index: number, marker: string) => {
-    if (!text.startsWith(marker, index) || links.some(([start, end]) => index >= start && index < end)) return false;
+    if (!text.startsWith(marker, index) || (links.length > 0 && inLink(index))) return false;
     let slashes = 0;
     for (let i = index - 1; i >= 0 && text[i] === "\\"; i--) slashes++;
     if (slashes % 2) return false;
@@ -139,6 +151,10 @@ export function formattedMessage(text: string) {
   const parse = (start: number, end: number, style: number) => {
     let plain = start;
     let index = start;
+    // Once a scan for a closing delimiter fails up to `limit` (either `end` or
+    // the end of the current line for backticks), no later opener before `limit`
+    // can find a closer either; remember that bound to keep unmatched runs O(n).
+    const noCloseUntil: Partial<Record<FormatStyle, number>> = {};
     scan: while (index < end) {
       for (const [name, marker] of inlineMarkers) {
         const bit = styleBits[name];
@@ -148,14 +164,19 @@ export function formattedMessage(text: string) {
         if (
           style & bit ||
           inner >= end ||
+          (noCloseUntil[name] !== undefined && index < noCloseUntil[name]!) ||
           !markerAt(index, marker) ||
           formatSpace(text[inner]) ||
           (singleUnderscore && index > start && word(text[index - 1])) ||
           (singleUnderscore && text[inner] === "_")
         )
           continue;
+        let scanEnd = end;
         for (let close = inner + 1; close + marker.length <= end; close++) {
-          if (backtick && text[close - 1] === "\n") break;
+          if (backtick && text[close - 1] === "\n") {
+            scanEnd = close;
+            break;
+          }
           if (!markerAt(close, marker) || formatSpace(text[close - 1])) continue;
           if (singleUnderscore && close + marker.length < end && word(text[close + marker.length])) continue;
           if (singleUnderscore && text[close - 1] === "_") continue;
@@ -167,6 +188,7 @@ export function formattedMessage(text: string) {
           plain = index;
           continue scan;
         }
+        noCloseUntil[name] = scanEnd;
       }
       index++;
     }
@@ -180,26 +202,32 @@ export function formattedMessage(text: string) {
     if (newline < 0) break;
     start = end + 1;
   }
-  const isFence = Array<boolean>(rawLines.length).fill(false);
+  const fenceEnd = Array<number | undefined>(rawLines.length);
+  let noMultilineFenceClose = false;
   for (let idx = 0; idx < rawLines.length;) {
-    const close = fencedBlockEnd(text, rawLines, idx);
+    const [start, end] = rawLines[idx];
+    const close =
+      noMultilineFenceClose && !singleLineFence(text, start, end) ? undefined : fencedBlockEnd(text, rawLines, idx);
     if (close !== undefined) {
-      for (let k = idx; k <= close; k++) isFence[k] = true;
+      for (let k = idx; k <= close; k++) fenceEnd[k] = close;
       idx = close + 1;
-    } else idx++;
+    } else {
+      if (end >= start + 3 && text.startsWith("```", start) && validFenceInfo(text, start + 3, end))
+        noMultilineFenceClose = true;
+      idx++;
+    }
   }
-  const lines: [number, number, boolean, boolean][] = rawLines.map(([s, e], i) => [
+  const lines: [number, number, boolean, number | undefined][] = rawLines.map(([s, e], i) => [
     s,
     e,
-    !isFence[i] && quotedLine(text, s, e),
-    isFence[i],
+    fenceEnd[i] === undefined && quotedLine(text, s, e),
+    fenceEnd[i],
   ]);
   for (let index = 0; index < lines.length;) {
     const [start, end, quoted, fence] = lines[index];
-    if (fence) {
-      const close = fencedBlockEnd(text, rawLines, index) ?? index;
-      append(start, lines[close][1], styleBits.codeBlock);
-      index = close + 1;
+    if (fence !== undefined) {
+      append(start, lines[fence][1], styleBits.codeBlock);
+      index = fence + 1;
     } else if (quoted) {
       parse(start + 2, end, styleBits.quote);
       index++;
