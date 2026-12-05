@@ -10,6 +10,10 @@ use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 const CODE_LIFETIME: Duration = Duration::minutes(10);
+/// Minimum wait before replacing an unconsumed, unexpired code for the same
+/// email and source. Prevents bypassing the resend cooldown via "Use a
+/// different email" or repeated requests while keeping the active code usable.
+const CODE_COOLDOWN: Duration = Duration::seconds(60);
 const SESSION_LIFETIME: Duration = Duration::days(30);
 /// Use renews a session at most this often, so requests don't each write.
 const SESSION_RENEWAL: Duration = Duration::days(1);
@@ -123,6 +127,14 @@ struct AuthenticatedSession {
     renew: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RequestedCode {
+    pub challenge_id: Uuid,
+    pub resend_after_seconds: u64,
+    pub resends_remaining: u8,
+    pub reused: bool,
+}
+
 #[derive(Debug)]
 pub(crate) struct VerifiedSession {
     pub user: accounts::User,
@@ -211,7 +223,7 @@ impl AuthVerifier {
         pool: Option<&PgPool>,
         email: &str,
         ip: IpAddr,
-    ) -> Result<Uuid, ApiError> {
+    ) -> Result<RequestedCode, ApiError> {
         let auth = self.enabled()?;
         let pool = pool.ok_or_else(unavailable)?;
         let email = normalize_email(email)?;
@@ -247,18 +259,21 @@ impl AuthVerifier {
         .await
         .map_err(database_unavailable)?;
 
+        let cooldown_secs = CODE_COOLDOWN.num_seconds();
         // One round trip while every sign-in request waits on the global lock.
         // The strict per-email windows count only this requester's codes, so a
         // stranger asking for someone else's address cannot lock its owner out.
         // The looser absolute daily cap still bounds email bombing from many
         // addresses.
-        let (email_recent, email_daily, email_daily_all, ip_hourly, global_hourly): (
-            i64,
-            i64,
-            i64,
-            i64,
-            i64,
-        ) = sqlx::query_as(
+        let (
+            email_recent,
+            email_daily,
+            email_daily_all,
+            ip_hourly,
+            global_hourly,
+            active_id,
+            active_cooldown,
+        ): (i64, i64, i64, i64, i64, Option<Uuid>, Option<i64>) = sqlx::query_as(
             "SELECT
                 (SELECT count(*) FROM public.auth_email_challenges
                  WHERE email = $1 AND request_ip_hash = $2
@@ -271,28 +286,100 @@ impl AuthVerifier {
                 (SELECT count(*) FROM public.auth_email_challenges
                  WHERE request_ip_hash = $2 AND created_at > now() - interval '1 hour'),
                 (SELECT count(*) FROM public.auth_email_challenges
-                 WHERE created_at > now() - interval '1 hour')",
+                 WHERE created_at > now() - interval '1 hour'),
+                active.id,
+                active.cooldown_remaining_secs
+             FROM (SELECT 1) AS _
+             LEFT JOIN LATERAL (
+                 SELECT id,
+                        GREATEST(
+                            0,
+                            LEAST(
+                                $3,
+                                ceil(extract(epoch FROM (created_at + make_interval(secs => $3::float8) - now())))::bigint
+                            )
+                        ) AS cooldown_remaining_secs
+                 FROM public.auth_email_challenges
+                 WHERE email = $1
+                   AND request_ip_hash = $2
+                   AND consumed_at IS NULL
+                   AND expires_at > now()
+                 ORDER BY created_at DESC
+                 LIMIT 1
+             ) AS active ON true",
         )
         .bind(&email)
         .bind(&ip_hash)
+        .bind(cooldown_secs)
         .fetch_one(&mut *transaction)
         .await
         .map_err(database_unavailable)?;
 
+        // While this requester still has a fresh, unconsumed code for this
+        // address, reuse it without emailing again (for example after clicking
+        // "Use a different email" and entering the same address).
+        if let (Some(active_id), Some(remaining_secs)) = (active_id, active_cooldown)
+            && remaining_secs > 0
+        {
+            transaction.commit().await.map_err(database_unavailable)?;
+            return Ok(RequestedCode {
+                challenge_id: active_id,
+                resend_after_seconds: remaining_secs as u64,
+                resends_remaining: remaining_for_requester(
+                    auth.limits,
+                    email_recent,
+                    email_daily,
+                    ip_hourly,
+                ),
+                reused: true,
+            });
+        }
+
+        let requester_limited = email_recent >= auth.limits.email_15m
+            || email_daily >= auth.limits.email_daily
+            || ip_hourly >= auth.limits.ip_hourly;
+        if requester_limited {
+            transaction.commit().await.map_err(database_unavailable)?;
+            return Ok(match active_id {
+                Some(active_id) => RequestedCode {
+                    challenge_id: active_id,
+                    resend_after_seconds: 0,
+                    resends_remaining: 0,
+                    reused: true,
+                },
+                None => RequestedCode {
+                    challenge_id: Uuid::new_v4(),
+                    resend_after_seconds: 0,
+                    resends_remaining: 0,
+                    reused: false,
+                },
+            });
+        }
+
         let id = Uuid::new_v4();
+        let resends_remaining = remaining_for_requester(
+            auth.limits,
+            email_recent + 1,
+            email_daily + 1,
+            ip_hourly + 1,
+        );
         let review_code = auth
             .review
             .as_ref()
             .filter(|review| review.email == email)
             .map(|review| review.code.clone());
-        if email_recent >= auth.limits.email_15m
-            || email_daily >= auth.limits.email_daily
-            || email_daily_all >= auth.limits.email_daily_cap
-            || ip_hourly >= auth.limits.ip_hourly
+        // Cross-source and global caps stay indistinguishable from a normal send
+        // so one caller cannot infer other people's requests for an address.
+        if email_daily_all >= auth.limits.email_daily_cap
             || global_hourly >= auth.limits.global_hourly
         {
             transaction.commit().await.map_err(database_unavailable)?;
-            return Ok(id);
+            return Ok(RequestedCode {
+                challenge_id: id,
+                resend_after_seconds: cooldown_secs as u64,
+                resends_remaining,
+                reused: false,
+            });
         }
 
         let is_review = review_code.is_some();
@@ -325,9 +412,15 @@ impl AuthVerifier {
         .map_err(database_unavailable)?;
         transaction.commit().await.map_err(database_unavailable)?;
 
+        let requested = RequestedCode {
+            challenge_id: id,
+            resend_after_seconds: cooldown_secs as u64,
+            resends_remaining,
+            reused: false,
+        };
         if is_review {
             tracing::info!("app review sign-in code requested");
-            return Ok(id);
+            return Ok(requested);
         }
         if auth.sender.send_login_code(&email, &code).await.is_err() {
             let _ = sqlx::query(
@@ -338,7 +431,7 @@ impl AuthVerifier {
             .await;
             return Err(unavailable());
         }
-        Ok(id)
+        Ok(requested)
     }
 
     pub async fn verify_code(
@@ -616,6 +709,19 @@ pub(crate) fn rate_limit_network(ip: IpAddr) -> IpAddr {
     }
 }
 
+fn remaining_for_requester(
+    limits: AuthLimits,
+    email_recent: i64,
+    email_daily: i64,
+    ip_hourly: i64,
+) -> u8 {
+    let remaining = (limits.email_15m - email_recent)
+        .min(limits.email_daily - email_daily)
+        .min(limits.ip_hourly - ip_hourly)
+        .max(0);
+    u8::try_from(remaining).unwrap_or(u8::MAX)
+}
+
 fn keyed_hash(secret: &[u8], domain: &[u8], value: &[u8]) -> Vec<u8> {
     let mut mac = HmacSha256::new_from_slice(secret).expect("HMAC accepts any key length");
     mac.update(domain);
@@ -884,6 +990,12 @@ mod tests {
         assert!(parse_limit_value("LIMIT", Some("0".into()), 3, 10).is_err());
         assert!(parse_limit_value("LIMIT", Some("11".into()), 3, 10).is_err());
         assert!(parse_limit_value("LIMIT", Some("many".into()), 3, 10).is_err());
+        let defaults = AuthLimits::default();
+        assert_eq!(remaining_for_requester(defaults, 1, 1, 1), 2);
+        assert_eq!(remaining_for_requester(defaults, 2, 2, 2), 1);
+        assert_eq!(remaining_for_requester(defaults, 3, 3, 3), 0);
+        assert_eq!(remaining_for_requester(defaults, 1, 5, 5), 0);
+        assert_eq!(remaining_for_requester(defaults, 1, 1, 10), 0);
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -908,18 +1020,39 @@ mod tests {
             .request_code(Some(&pool), " Person@Caper.CHAT ", ip)
             .await
             .unwrap();
+        assert!(!challenge.reused);
+        assert_eq!(challenge.resend_after_seconds, 60);
+        assert_eq!(challenge.resends_remaining, 2);
         let deliveries = sender.deliveries.lock().unwrap().clone();
         assert_eq!(deliveries[0].0, "person@caper.chat");
         let code = &deliveries[0].1;
+
+        // Re-requesting the same email during the 60-second cooldown (for
+        // example via "Use a different email") reuses the active challenge
+        // without sending another email.
+        let reused = verifier
+            .request_code(Some(&pool), "person@caper.chat", ip)
+            .await
+            .unwrap();
+        assert_eq!(reused.challenge_id, challenge.challenge_id);
+        assert!(reused.reused);
+        assert!((1..=60).contains(&reused.resend_after_seconds));
+        assert_eq!(reused.resends_remaining, 2);
+        assert_eq!(
+            sender.deliveries.lock().unwrap().len(),
+            1,
+            "a repeated request within the cooldown must not send another email"
+        );
+
         let wrong_code = if code == "AAAAAA" { "BBBBBB" } else { "AAAAAA" };
         let wrong = verifier
-            .verify_code(Some(&pool), challenge, wrong_code)
+            .verify_code(Some(&pool), challenge.challenge_id, wrong_code)
             .await
             .unwrap_err();
         assert_eq!(wrong.status, axum::http::StatusCode::UNAUTHORIZED);
         assert_eq!(wrong.attempts_remaining, Some(2));
         let session = verifier
-            .verify_code(Some(&pool), challenge, code)
+            .verify_code(Some(&pool), challenge.challenge_id, code)
             .await
             .unwrap();
         assert!(session.user_created);
@@ -950,6 +1083,8 @@ mod tests {
             .request_code(Some(&pool), "person@caper.chat", ip)
             .await
             .unwrap();
+        assert!(!repeat_challenge.reused);
+        assert_eq!(repeat_challenge.resends_remaining, 1);
         let retained: (i64, i64) = sqlx::query_as(
             r"SELECT (SELECT count(*) FROM public.auth_email_challenges WHERE id = $1),
                      (SELECT count(*) FROM public.account_sessions WHERE token_hash = '\x00')",
@@ -961,7 +1096,7 @@ mod tests {
         assert_eq!(retained, (0, 1));
         let repeat_code = sender.deliveries.lock().unwrap().last().unwrap().1.clone();
         let repeat_session = verifier
-            .verify_code(Some(&pool), repeat_challenge, &repeat_code)
+            .verify_code(Some(&pool), repeat_challenge.challenge_id, &repeat_code)
             .await
             .unwrap();
         assert!(!repeat_session.user_created);
@@ -1034,18 +1169,37 @@ mod tests {
                 .is_err()
         );
 
-        for _ in 0..3 {
-            verifier
-                .request_code(Some(&pool), "person@caper.chat", ip)
-                .await
-                .unwrap();
-        }
+        let third = verifier
+            .request_code(Some(&pool), "person@caper.chat", ip)
+            .await
+            .unwrap();
+        assert!(!third.reused);
+        assert_eq!(third.resends_remaining, 0);
+        // Past the 60-second cooldown, a fourth request within 15 minutes still
+        // sends nothing and reuses the active third challenge.
+        sqlx::query(
+            "UPDATE public.auth_email_challenges SET created_at = now() - interval '61 seconds' WHERE id = $1",
+        )
+        .bind(third.challenge_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let fourth = verifier
+            .request_code(Some(&pool), "person@caper.chat", ip)
+            .await
+            .unwrap();
+        assert_eq!(fourth.challenge_id, third.challenge_id);
+        assert!(fourth.reused);
+        assert_eq!(fourth.resends_remaining, 0);
+        assert_eq!(fourth.resend_after_seconds, 0);
         assert_eq!(
             sender.deliveries.lock().unwrap().len(),
             3,
             "the fourth request in 15 minutes must be silently throttled"
         );
 
+        // Exhausting a code's attempts consumes it so "Email me a new code"
+        // works immediately without waiting out the 60-second cooldown.
         let exhausted = verifier
             .request_code(Some(&pool), "attempts@caper.chat", ip)
             .await
@@ -1058,34 +1212,58 @@ mod tests {
         };
         for expected in [2, 1, 0] {
             let error = verifier
-                .verify_code(Some(&pool), exhausted, incorrect)
+                .verify_code(Some(&pool), exhausted.challenge_id, incorrect)
                 .await
                 .unwrap_err();
             assert_eq!(error.attempts_remaining, Some(expected));
         }
         let consumed = verifier
-            .verify_code(Some(&pool), exhausted, &exhausted_code)
+            .verify_code(Some(&pool), exhausted.challenge_id, &exhausted_code)
             .await
             .unwrap_err();
         assert_eq!(consumed.attempts_remaining, Some(0));
+        let fresh_after_exhausted = verifier
+            .request_code(Some(&pool), "attempts@caper.chat", ip)
+            .await
+            .unwrap();
+        assert_ne!(fresh_after_exhausted.challenge_id, exhausted.challenge_id);
+        assert!(!fresh_after_exhausted.reused);
+        assert_eq!(fresh_after_exhausted.resends_remaining, 1);
 
         let old = verifier
             .request_code(Some(&pool), "replacement@caper.chat", ip)
             .await
             .unwrap();
         let old_code = sender.deliveries.lock().unwrap().last().unwrap().1.clone();
+        // Before 60 seconds, a duplicate request reuses `old` and leaves it valid.
+        let duplicate = verifier
+            .request_code(Some(&pool), "replacement@caper.chat", ip)
+            .await
+            .unwrap();
+        assert_eq!(duplicate.challenge_id, old.challenge_id);
+        assert!(duplicate.reused);
+        // After 60 seconds, a new code supersedes `old`.
+        sqlx::query(
+            "UPDATE public.auth_email_challenges SET created_at = now() - interval '61 seconds' WHERE id = $1",
+        )
+        .bind(old.challenge_id)
+        .execute(&pool)
+        .await
+        .unwrap();
         let replacement = verifier
             .request_code(Some(&pool), "replacement@caper.chat", ip)
             .await
             .unwrap();
+        assert!(!replacement.reused);
+        assert_ne!(replacement.challenge_id, old.challenge_id);
         let replacement_code = sender.deliveries.lock().unwrap().last().unwrap().1.clone();
         let superseded = verifier
-            .verify_code(Some(&pool), old, &old_code)
+            .verify_code(Some(&pool), old.challenge_id, &old_code)
             .await
             .unwrap_err();
         assert_eq!(superseded.attempts_remaining, Some(0));
         verifier
-            .verify_code(Some(&pool), replacement, &replacement_code)
+            .verify_code(Some(&pool), replacement.challenge_id, &replacement_code)
             .await
             .unwrap();
     }
@@ -1113,9 +1291,32 @@ mod tests {
             .unwrap();
         let owner_code = sender.deliveries.lock().unwrap().last().unwrap().1.clone();
 
-        // Another source exhausts its own windows for the address. Rotating
-        // through one IPv6 /64 does not reset them.
-        for host in 1..=8 {
+        // Another source rotating through one IPv6 /64 shares the cooldown:
+        // rapid requests send only one code.
+        for host in 1..=4 {
+            let stranger: IpAddr = format!("2001:db8:1:2::{host}").parse().unwrap();
+            verifier
+                .request_code(Some(&pool), "victim@caper.chat", stranger)
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            sender.deliveries.lock().unwrap().len(),
+            2,
+            "rapid requests across one /64 reuse the active code during cooldown"
+        );
+        // Even spaced past the 60-second cooldown, the /64 is held to three
+        // codes in 15 minutes.
+        for host in 5..=8 {
+            sqlx::query(
+                "UPDATE public.auth_email_challenges
+                 SET created_at = created_at - interval '61 seconds'
+                 WHERE email = 'victim@caper.chat' AND id <> $1",
+            )
+            .bind(owner.challenge_id)
+            .execute(&pool)
+            .await
+            .unwrap();
             let stranger: IpAddr = format!("2001:db8:1:2::{host}").parse().unwrap();
             verifier
                 .request_code(Some(&pool), "victim@caper.chat", stranger)
@@ -1131,7 +1332,7 @@ mod tests {
         // The owner's pending code still works, and the owner can still ask
         // for a new one.
         verifier
-            .verify_code(Some(&pool), owner, &owner_code)
+            .verify_code(Some(&pool), owner.challenge_id, &owner_code)
             .await
             .unwrap();
         let again = verifier
@@ -1141,7 +1342,7 @@ mod tests {
         assert_eq!(sender.deliveries.lock().unwrap().len(), 5);
         let again_code = sender.deliveries.lock().unwrap().last().unwrap().1.clone();
         verifier
-            .verify_code(Some(&pool), again, &again_code)
+            .verify_code(Some(&pool), again.challenge_id, &again_code)
             .await
             .unwrap();
 
@@ -1188,12 +1389,12 @@ mod tests {
             .unwrap();
         assert!(sender.deliveries.lock().unwrap().is_empty());
         let wrong = verifier
-            .verify_code(Some(&pool), challenge, "AAAAAA")
+            .verify_code(Some(&pool), challenge.challenge_id, "AAAAAA")
             .await
             .unwrap_err();
         assert_eq!(wrong.attempts_remaining, Some(2));
         let session = verifier
-            .verify_code(Some(&pool), challenge, "K7MP3Q")
+            .verify_code(Some(&pool), challenge.challenge_id, "K7MP3Q")
             .await
             .unwrap();
         assert_eq!(session.user.email.as_deref(), Some("review@caper.chat"));
@@ -1202,7 +1403,7 @@ mod tests {
         // Each challenge is still single use.
         assert!(
             verifier
-                .verify_code(Some(&pool), challenge, "K7MP3Q")
+                .verify_code(Some(&pool), challenge.challenge_id, "K7MP3Q")
                 .await
                 .is_err()
         );
@@ -1218,26 +1419,38 @@ mod tests {
         if delivered[0].1 != "K7MP3Q" {
             assert!(
                 verifier
-                    .verify_code(Some(&pool), other, "K7MP3Q")
+                    .verify_code(Some(&pool), other.challenge_id, "K7MP3Q")
                     .await
                     .is_err()
             );
         }
 
         // The review account is rate limited like any other address.
-        for _ in 0..2 {
-            verifier
-                .request_code(Some(&pool), "review@caper.chat", ip)
-                .await
-                .unwrap();
-        }
+        let second = verifier
+            .request_code(Some(&pool), "review@caper.chat", ip)
+            .await
+            .unwrap();
+        verifier
+            .verify_code(Some(&pool), second.challenge_id, "K7MP3Q")
+            .await
+            .unwrap();
+        let third = verifier
+            .request_code(Some(&pool), "review@caper.chat", ip)
+            .await
+            .unwrap();
+        assert_eq!(third.resends_remaining, 0);
+        verifier
+            .verify_code(Some(&pool), third.challenge_id, "K7MP3Q")
+            .await
+            .unwrap();
         let throttled = verifier
             .request_code(Some(&pool), "review@caper.chat", ip)
             .await
             .unwrap();
+        assert_eq!(throttled.resends_remaining, 0);
         assert!(
             verifier
-                .verify_code(Some(&pool), throttled, "K7MP3Q")
+                .verify_code(Some(&pool), throttled.challenge_id, "K7MP3Q")
                 .await
                 .is_err(),
             "the fourth request in 15 minutes must not create a challenge"

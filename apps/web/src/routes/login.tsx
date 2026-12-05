@@ -38,7 +38,7 @@ function Login() {
   const [attemptsRemaining, setAttemptsRemaining] = useState<number>();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
-  const [resends, setResends] = useState(0);
+  const [resendsRemaining, setResendsRemaining] = useState(MAX_RESENDS);
   const [resendAt, setResendAt] = useState(0);
   const [now, setNow] = useState(() => Date.now());
   const [notice, setNotice] = useState<string>();
@@ -72,13 +72,30 @@ function Login() {
     setNotice(undefined);
     try {
       const result = await requestEmailCode(email);
+      const cooldownMs =
+        typeof result.resendAfterSeconds === "number"
+          ? Math.max(0, result.resendAfterSeconds) * 1000
+          : RESEND_COOLDOWN_MS;
+      const nextRemaining =
+        typeof result.resendsRemaining === "number"
+          ? Math.max(0, result.resendsRemaining)
+          : resend
+            ? Math.max(0, resendsRemaining - 1)
+            : MAX_RESENDS;
+      const timestamp = Date.now();
       setChallengeId(result.challengeId);
       setCode("");
       setAttemptsRemaining(undefined);
-      setResendAt(Date.now() + RESEND_COOLDOWN_MS);
-      setNow(Date.now());
-      if (resend) {
-        setResends((count) => count + 1);
+      setResendAt(cooldownMs > 0 ? timestamp + cooldownMs : 0);
+      setNow(timestamp);
+      setResendsRemaining(nextRemaining);
+      if (result.reused) {
+        setNotice(
+          nextRemaining > 0 && cooldownMs > 0
+            ? "We already sent a code to this email. Enter it below, or wait before requesting a new one."
+            : "We already sent a code to this email. Enter it below.",
+        );
+      } else if (resend) {
         setNotice("We sent a new code. Earlier codes no longer work.");
       }
     } catch (requestError) {
@@ -170,7 +187,7 @@ function Login() {
                   {notice}
                 </p>
               )}
-              {attemptsRemaining === 0 && resends >= MAX_RESENDS ? null : attemptsRemaining === 0 ? (
+              {attemptsRemaining === 0 && resendsRemaining <= 0 ? null : attemptsRemaining === 0 ? (
                 <button
                   className={`${primaryButtonClass} mt-3 min-w-[14.5rem]`}
                   type="button"
@@ -218,13 +235,13 @@ function Login() {
                   setError(undefined);
                   setAttemptsRemaining(undefined);
                   setNotice(undefined);
-                  setResends(0);
+                  setResendsRemaining(MAX_RESENDS);
                   setResendAt(0);
                 }}
               >
                 Use a different email
               </button>
-              {resends >= MAX_RESENDS ? (
+              {resendsRemaining <= 0 ? (
                 <p className="text-[.85rem] leading-[1.5] text-content-muted">
                   Still nothing? Check your spam folder, or try again in 15 minutes.
                 </p>

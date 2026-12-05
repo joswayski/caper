@@ -20,7 +20,6 @@ final class SignInViewController: UIViewController, UITextFieldDelegate {
     private lazy var resend = CaperButton("Resend code", kind: .plain, size: 14) { [weak self] in self?.sendNewCode() }
     private let observer = ModelObserver()
     private var email = ""
-    private var resent = false
     private var ticker: Timer?
 
     init(model: AppModel) {
@@ -149,7 +148,7 @@ final class SignInViewController: UIViewController, UITextFieldDelegate {
 
     private var codeStep: Bool { model.challengeID != nil }
     /// Past the resend limit no code would arrive.
-    private var resendExhausted: Bool { !NativePresentation.resend(secondsSince: nil, codesSent: model.codesSent, now: Date()).allowed }
+    private var resendExhausted: Bool { model.resendsRemaining <= 0 }
 
     private func render() {
         let busy = model.busy
@@ -186,7 +185,7 @@ final class SignInViewController: UIViewController, UITextFieldDelegate {
 
         var notes: [String] = []
         if code && model.loginAttemptsRemaining == 1 { notes.append("One attempt left. Check the code carefully.") }
-        if resent && model.error == nil { notes.append("We sent a new code. Earlier codes no longer work.") }
+        if code, let notice = model.codeNotice, model.error == nil { notes.append(notice) }
         if code && resendExhausted { notes.append("Still nothing? Check your spam folder, or try again in 15 minutes.") }
         note.text = notes.joined(separator: "\n\n")
         note.isHidden = notes.isEmpty
@@ -213,7 +212,7 @@ final class SignInViewController: UIViewController, UITextFieldDelegate {
     }
 
     private func renderResend() {
-        let state = NativePresentation.resend(secondsSince: model.codeSentAt, codesSent: model.codesSent, now: Date())
+        let state = NativePresentation.resend(availableAt: model.resendAvailableAt, resendsRemaining: model.resendsRemaining, now: Date())
         resend.isHidden = !codeStep || !state.allowed || model.loginAttemptsRemaining == 0
         resend.setTitle(state.label)
         resend.isEnabled = state.enabled && !model.busy
@@ -256,7 +255,6 @@ final class SignInViewController: UIViewController, UITextFieldDelegate {
     }
 
     private func useDifferentEmail() {
-        resent = false
         model.challengeID = nil
         model.error = nil
     }
@@ -264,12 +262,10 @@ final class SignInViewController: UIViewController, UITextFieldDelegate {
     private func sendNewCode() {
         guard !model.busy, codeStep, !resendExhausted else { return }
         let sent = model.codesSent
-        resent = false
         Task {
             await model.requestCode(email: email)
             guard model.codesSent > sent, model.challengeID != nil, model.error == nil else { return }
             field.text = ""
-            resent = true
             render()
         }
     }

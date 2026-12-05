@@ -22,7 +22,7 @@ use caper_client::notifications::Scope;
 use caper_client::permissions;
 use caper_client::reactions::Reacted;
 use caper_client::saved_drafts::{SavedDrafts, thread_key};
-use caper_client::sign_in::{MAX_RESENDS, resend_countdown, resend_wait};
+use caper_client::sign_in::{MAX_RESENDS, RESEND_COOLDOWN, resend_countdown, resend_wait_for};
 use caper_client::worker::{
     AccountOperation, AccountResult, AdminOperation, Command, Event, Worker, current,
 };
@@ -268,11 +268,12 @@ struct State {
     email: String,
     challenge: Option<String>,
     code_sent_at: Option<Instant>,
+    resend_cooldown: Duration,
     /// Code attempts the server allows before a new code is needed.
     attempts_remaining: Option<u64>,
     /// A new code arrived: the old one's field empties, as desktop.
     clear_code: bool,
-    resends: u8,
+    resends_remaining: u8,
     resending: bool,
     signin_status: Option<&'static str>,
     token: Option<String>,
@@ -1302,7 +1303,9 @@ impl App {
                 state.error = None;
                 state.signin_status = None;
                 state.attempts_remaining = None;
-                state.resends = 0;
+                state.code_sent_at = None;
+                state.resend_cooldown = RESEND_COOLDOWN;
+                state.resends_remaining = MAX_RESENDS;
             }
             app.render();
         });
@@ -1819,7 +1822,7 @@ impl App {
                 state.signin_status = None;
                 state.resending = resend;
                 if !resend {
-                    state.resends = 0;
+                    state.resends_remaining = MAX_RESENDS;
                 }
                 state.email.clone_from(&email);
                 self.worker.send(Command::RequestCode {
@@ -5314,15 +5317,17 @@ impl App {
                 let resend = std::mem::take(&mut state.resending);
                 match result {
                     Ok(challenge) => {
-                        state.challenge = Some(challenge);
+                        let cooldown = challenge.resend_cooldown();
+                        let resends_remaining =
+                            challenge.next_resends_remaining(state.resends_remaining, resend);
+                        let status = challenge.status_notice(resend, resends_remaining);
+                        state.challenge = Some(challenge.challenge_id);
                         state.code_sent_at = Some(Instant::now());
+                        state.resend_cooldown = cooldown;
                         state.attempts_remaining = None;
                         state.clear_code = true;
-                        if resend {
-                            state.resends = state.resends.saturating_add(1);
-                            state.signin_status =
-                                Some("We sent a new code. Earlier codes no longer work.");
-                        }
+                        state.resends_remaining = resends_remaining;
+                        state.signin_status = status;
                     }
                     Err(error) => state.error = Some(error),
                 }
@@ -6911,7 +6916,7 @@ impl App {
             !state.busy && ui.email.text().contains('@'),
         );
         let exhausted = state.attempts_remaining == Some(0);
-        let resends_left = state.resends < MAX_RESENDS;
+        let resends_left = state.resends_remaining > 0;
         ui.code.set_sensitive(!exhausted);
         if exhausted {
             // Counts as a resend; at the limit the API would send nothing.
@@ -7180,10 +7185,10 @@ impl App {
     fn render_resend(self: &Rc<Self>, state: &State) {
         let ui = &self.ui;
         ui.resend
-            .set_visible(state.resends < MAX_RESENDS && state.attempts_remaining != Some(0));
+            .set_visible(state.resends_remaining > 0 && state.attempts_remaining != Some(0));
         match state
             .code_sent_at
-            .and_then(|sent| resend_wait(sent.elapsed()))
+            .and_then(|sent| resend_wait_for(state.resend_cooldown, sent.elapsed()))
         {
             Some(wait) => {
                 let (label, next) = resend_countdown(wait);

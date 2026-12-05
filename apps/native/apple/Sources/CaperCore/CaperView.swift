@@ -8959,8 +8959,6 @@ private struct LoginPage: View {
     let close: () -> Void
     @State private var email = ""
     @State private var code = ""
-    /// A resend succeeded: "We sent a new code…" shows while there is no error.
-    @State private var resent = false
     @FocusState private var emailFocused: Bool
     @FocusState private var codeFocused: Bool
     var body: some View {
@@ -8995,15 +8993,15 @@ private struct LoginPage: View {
                     if model.loginAttemptsRemaining == 1 {
                         Text("One attempt left. Check the code carefully.").font(CaperTheme.font(14, weight: .bold)).padding(.top, 12)
                     }
-                    if resent && model.error == nil {
-                        Text("We sent a new code. Earlier codes no longer work.").font(CaperTheme.font(14)).foregroundStyle(CaperTheme.muted)
+                    if let notice = model.codeNotice, model.error == nil {
+                        Text(notice).font(CaperTheme.font(14)).foregroundStyle(CaperTheme.muted)
                             .fixedSize(horizontal: false, vertical: true).padding(.top, 12)
                             .accessibilityIdentifier("login-code-resent")
                     }
                     if model.loginAttemptsRemaining == 0 {
                         // Also a resend: it counts toward the limit and starts the wait. Past
                         // the limit no code would arrive, so only the note below remains.
-                        if model.codesSent <= CodeResend.maximumResends {
+                        if model.resendsRemaining > 0 {
                             Button { code = ""; sendNewCode() } label: { actionLabel("Email me a new code", busy: "Sending…") }
                                 .buttonStyle(LoginActionButton(minWidth: 232)).disabled(model.busy)
                                 .accessibilityLabel(model.busy ? "Sending…" : "Email me a new code")
@@ -9021,7 +9019,7 @@ private struct LoginPage: View {
                         HStack(alignment: .firstTextBaseline, spacing: 24) { differentEmailButton; resendButton }
                         VStack(alignment: .leading, spacing: 14) { differentEmailButton; resendButton }
                     }.padding(.top, 18)
-                    if model.codesSent > CodeResend.maximumResends {
+                    if model.resendsRemaining <= 0 {
                         // In place of Resend code: the server sends no more codes for now.
                         Text("Still nothing? Check your spam folder, or try again in 15 minutes.").foregroundStyle(CaperTheme.muted)
                             .fixedSize(horizontal: false, vertical: true).padding(.top, 14)
@@ -9058,7 +9056,7 @@ private struct LoginPage: View {
     }
 
     private var differentEmailButton: some View {
-        Button("Use a different email") { resent = false; model.challengeID = nil; model.error = nil }
+        Button("Use a different email") { model.challengeID = nil; model.error = nil }
             .buttonStyle(.plain).foregroundStyle(CaperTheme.muted).modifier(ControlHover()).disabled(model.busy)
     }
 
@@ -9066,9 +9064,9 @@ private struct LoginPage: View {
     /// m:ss countdown, and at most two resends per email entry. Hidden once the
     /// code's attempts are used up, where Email me a new code does the same.
     @ViewBuilder private var resendButton: some View {
-        if model.codesSent <= CodeResend.maximumResends && model.loginAttemptsRemaining != 0 {
+        if model.resendsRemaining > 0 && model.loginAttemptsRemaining != 0 {
             TimelineView(.periodic(from: model.codeSentAt ?? .now, by: 1)) { context in
-                let remaining = CodeResend.secondsRemaining(sentAt: model.codeSentAt, now: context.date)
+                let remaining = CodeResend.secondsRemaining(availableAt: model.resendAvailableAt, now: context.date)
                 let label = CodeResend.label(secondsRemaining: remaining)
                 Button(action: sendNewCode) {
                     // Sized for the countdown, so the row never re-wraps as it ticks.
@@ -9087,16 +9085,14 @@ private struct LoginPage: View {
 
     /// Requests another code for the same email, as the first request did.
     private func sendNewCode() {
-        guard !model.busy, model.challengeID != nil, model.codesSent <= CodeResend.maximumResends else { return }
+        guard !model.busy, model.challengeID != nil, model.resendsRemaining > 0 else { return }
         let sent = model.codesSent
-        resent = false
         Task {
             // On success the model switches to the new challenge and resets attempts.
             await model.requestCode(email: email)
             // Errors keep the sign-in mapping; focus returns to the code field when the request ends.
             guard model.codesSent > sent, model.challengeID != nil, model.error == nil else { return }
             code = ""
-            resent = true
         }
     }
 

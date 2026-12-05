@@ -27,4 +27,14 @@ class CodeResendTest {
         assertEquals("We sent a new code. Earlier codes no longer work.", RESENT_CODE_STATUS)
         assertEquals("Still nothing? Check your spam folder, or try again in 15 minutes.", RESEND_LIMIT_HINT)
     }
+
+    @Test fun `server cooldown and reused notices reflect remaining wait and budget`() {
+        val sentAt = 2_000_000L
+        assertEquals(38, resendSecondsLeft(sentAt, 38_000L, sentAt))
+        assertEquals(0, resendSecondsLeft(sentAt, 0L, sentAt))
+        assertEquals(REUSED_CODE_WAIT_STATUS, codeStatusNotice(reused = true, resend = false, resendsRemaining = 2, cooldownMillis = 38_000L))
+        assertEquals(REUSED_CODE_STATUS, codeStatusNotice(reused = true, resend = false, resendsRemaining = 0, cooldownMillis = 0L))
+        assertEquals(RESENT_CODE_STATUS, codeStatusNotice(reused = false, resend = true, resendsRemaining = 1, cooldownMillis = 60_000L))
+        assertEquals(null, codeStatusNotice(reused = false, resend = false, resendsRemaining = 2, cooldownMillis = 60_000L))
+    }
 }

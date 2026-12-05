@@ -1490,13 +1490,18 @@ async fn auth_email_request(
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse().ok())
         .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED));
-    let challenge_id = state
+    let requested = state
         .auth
         .request_code(state.database.as_ref(), &input.email, ip)
         .await?;
     Ok((
         StatusCode::ACCEPTED,
-        Json(json!({"challengeId": challenge_id})),
+        Json(json!({
+            "challengeId": requested.challenge_id,
+            "resendAfterSeconds": requested.resend_after_seconds,
+            "resendsRemaining": requested.resends_remaining,
+            "reused": requested.reused,
+        })),
     ))
 }
 

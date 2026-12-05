@@ -4,7 +4,10 @@
 //! with the API's resend limits and attempt counts.
 use crate::composer::Composer;
 use crate::gfx::{Gfx, fill_round, rect, stroke_round, wide};
-use caper_client::sign_in::{MAX_RESENDS, clean_sign_in_code, resend_countdown, resend_wait};
+use caper_client::sign_in::{
+    CodeChallenge, MAX_RESENDS, RESEND_COOLDOWN, clean_sign_in_code, resend_countdown,
+    resend_wait_for,
+};
 use std::time::{Duration, Instant};
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
@@ -58,8 +61,9 @@ pub struct SignIn {
     pub error: Option<String>,
     status: Option<&'static str>,
     attempts_remaining: Option<u64>,
-    resends: u8,
+    resends_remaining: u8,
     sent_at: Option<Instant>,
+    resend_cooldown: Duration,
     pub hover: Option<Part>,
     pub pressed: Option<Part>,
     /// Hit rectangles of the last draw, in client DIPs.
@@ -109,8 +113,9 @@ impl SignIn {
             error: None,
             status: None,
             attempts_remaining: None,
-            resends: 0,
+            resends_remaining: MAX_RESENDS,
             sent_at: None,
+            resend_cooldown: RESEND_COOLDOWN,
             hover: None,
             pressed: None,
             parts: Vec::new(),
@@ -232,7 +237,7 @@ impl SignIn {
     }
 
     fn resends_left(&self) -> bool {
-        self.resends < MAX_RESENDS
+        self.resends_remaining > 0
     }
 
     /// Time until "Resend code" is available, while it counts down.
@@ -240,7 +245,8 @@ impl SignIn {
         if self.challenge.is_none() || self.exhausted() || !self.resends_left() || self.loading {
             return None;
         }
-        self.sent_at.and_then(|sent| resend_wait(sent.elapsed()))
+        self.sent_at
+            .and_then(|sent| resend_wait_for(self.resend_cooldown, sent.elapsed()))
     }
 
     /// When the countdown's label next changes.
@@ -311,7 +317,8 @@ impl SignIn {
                 self.error = None;
                 self.attempts_remaining = None;
                 self.sent_at = None;
-                self.resends = 0;
+                self.resend_cooldown = RESEND_COOLDOWN;
+                self.resends_remaining = MAX_RESENDS;
                 self.resending = false;
                 self.status = None;
                 None
@@ -330,19 +337,22 @@ impl SignIn {
         Some(Request::Code(self.email_text()))
     }
 
-    pub fn code_requested(&mut self, result: std::result::Result<String, String>) {
+    pub fn code_requested(&mut self, result: std::result::Result<CodeChallenge, String>) {
         self.loading = false;
         let resend = std::mem::take(&mut self.resending);
         match result {
             Ok(challenge) => {
-                self.challenge = Some(challenge);
+                let cooldown = challenge.resend_cooldown();
+                let resends_remaining =
+                    challenge.next_resends_remaining(self.resends_remaining, resend);
+                let status = challenge.status_notice(resend, resends_remaining);
+                self.challenge = Some(challenge.challenge_id);
                 self.code = Composer::default();
                 self.attempts_remaining = None;
                 self.sent_at = Some(Instant::now());
-                if resend {
-                    self.resends = self.resends.saturating_add(1);
-                    self.status = Some("We sent a new code. Earlier codes no longer work.");
-                }
+                self.resend_cooldown = cooldown;
+                self.resends_remaining = resends_remaining;
+                self.status = status;
             }
             Err(error) => self.error = Some(error),
         }
@@ -808,7 +818,6 @@ fn width_of(g: &Gfx, text: &str) -> Result<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use caper_client::sign_in::RESEND_COOLDOWN;
 
     fn challenged() -> SignIn {
         let mut s = SignIn::new();
@@ -817,7 +826,7 @@ mod tests {
         assert!(
             matches!(s.activate(Part::Primary), Some(Request::Code(e)) if e == "me@example.com")
         );
-        s.code_requested(Ok("challenge".into()));
+        s.code_requested(Ok(CodeChallenge::fresh("challenge")));
         s
     }
 
@@ -830,8 +839,8 @@ mod tests {
             s.sent_at = Some(Instant::now() - RESEND_COOLDOWN);
             assert!(matches!(s.activate(Part::Resend), Some(Request::Code(_))));
             assert_eq!(s.primary_label(), "Sending…");
-            s.code_requested(Ok(format!("challenge-{sent}")));
-            assert_eq!(s.resends, sent);
+            s.code_requested(Ok(CodeChallenge::fresh(format!("challenge-{sent}"))));
+            assert_eq!(s.resends_remaining, MAX_RESENDS - sent);
             assert_eq!(
                 s.challenge.as_deref(),
                 Some(format!("challenge-{sent}").as_str())
@@ -839,6 +848,25 @@ mod tests {
         }
         s.sent_at = Some(Instant::now() - RESEND_COOLDOWN);
         assert!(s.activate(Part::Resend).is_none(), "no third resend");
+    }
+
+    #[test]
+    fn reused_code_keeps_server_cooldown_and_resends_remaining() {
+        let mut s = challenged();
+        s.activate(Part::OtherEmail);
+        assert!(matches!(s.activate(Part::Primary), Some(Request::Code(_))));
+        s.code_requested(Ok(CodeChallenge {
+            challenge_id: "challenge".into(),
+            resend_after_seconds: Some(42),
+            resends_remaining: Some(0),
+            reused: true,
+        }));
+        assert_eq!(s.challenge.as_deref(), Some("challenge"));
+        assert!(!s.resends_left());
+        assert_eq!(
+            s.status,
+            Some("We already sent a code to this email. Enter it below.")
+        );
     }
 
     #[test]

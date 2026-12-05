@@ -4512,13 +4512,22 @@ show by country.
 Each code is six uppercase characters from `ABCDEFGHJKMNPQRSTWXYZ23456789`
 (excluding ambiguous `0/O`, `1/I/L` and `U/V`). Codes expire after 10 minutes, are
 stored only as HMAC-SHA-256 values and allow `AUTH_CODE_ATTEMPTS` attempts
-(default 3). Request limits (see the configuration table) are enforced in
-PostgreSQL across replicas. Past a limit the API still returns a challenge ID but
-sends nothing, so clients cap resends: the code step offers **Resend code** 60
-seconds after each code is sent (with an m:ss countdown), at most twice per email
-entry, then shows "Still nothing? Check your spam folder, or try again in 15
-minutes." **Email me a new code** (after all attempts are used) counts as a resend.
-**Use a different email** resets the count.
+(default 3). Request limits (see the configuration table) and a 60-second
+cooldown per active (unconsumed, unexpired) code are enforced in PostgreSQL
+across replicas. Requesting another code for the same address from the same
+source while an active code is still within the 60-second cooldown—or after the
+source hits its window limit while an active code remains—reuses that active
+challenge without emailing another code and returns the remaining cooldown
+(`resendAfterSeconds`), remaining resend allowance (`resendsRemaining`), and
+`reused: true`. Past a cross-source or global cap, or when no active code
+remains past a requester limit, the API still returns a challenge ID and sends
+nothing. Clients drive **Resend code** (m:ss countdown) and the "Still nothing?
+Check your spam folder, or try again in 15 minutes." hint from those server
+fields (falling back to 60 seconds and at most two resends). **Email me a new
+code** (after all attempts are used) consumes the old code first so a new one
+can be sent immediately up to the window limit; **Use a different email** returns
+to the email step without resetting the server-side cooldown or limits for the
+previous address.
 
 Session tokens contain 256 random bits; only their SHA-256 hashes are stored.
 Sessions lapse after 30 days unused: an authenticated request renews the expiry

@@ -35,7 +35,12 @@ import kotlinx.serialization.json.JsonTransformingSerializer
         (quickReactions.take(3) + DEFAULT_QUICK_REACTIONS.filter { it !in quickReactions }).take(3)
 }
 val DEFAULT_QUICK_REACTIONS = listOf("👍", "❤️", "😂")
-@Serializable data class Challenge(val challengeId: String)
+@Serializable data class Challenge(
+    val challengeId: String,
+    val resendAfterSeconds: Int? = null,
+    val resendsRemaining: Int? = null,
+    val reused: Boolean = false,
+)
 @Serializable data class VerifyResult(val account: Account, val token: String)
 @Serializable data class Inviter(val username: String, val displayName: String)
 /**
@@ -769,6 +774,9 @@ sealed interface SessionScreen {
     data class Verify(
         val challengeId: String, val email: String, val attemptsRemaining: Int? = null,
         val resends: Int = 0, val sentAt: Long = 0,
+        val resendsRemaining: Int = chat.caper.android.data.MAX_CODE_RESENDS,
+        val resendCooldownMillis: Long = chat.caper.android.data.RESEND_COOLDOWN_MILLIS,
+        val notice: String? = null,
     ) : SessionScreen
     data class Profile(val account: Account) : SessionScreen
     /**

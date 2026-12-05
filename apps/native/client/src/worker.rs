@@ -1166,7 +1166,7 @@ pub enum Event {
     },
     CodeRequested {
         generation: u64,
-        result: Result<String, String>,
+        result: Result<crate::sign_in::CodeChallenge, String>,
     },
     Verified {
         generation: u64,

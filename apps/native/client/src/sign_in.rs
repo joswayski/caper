@@ -9,6 +9,62 @@ pub const RESEND_COOLDOWN: Duration = Duration::from_secs(60);
 /// never verify: one code plus at most two resends per email entry.
 pub const MAX_RESENDS: u8 = 2;
 
+/// Response from `POST /api/auth/email/request`. Optional fields fall back to
+/// the client defaults when talking to an older API or test fixture.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CodeChallenge {
+    pub challenge_id: String,
+    pub resend_after_seconds: Option<u64>,
+    pub resends_remaining: Option<u8>,
+    pub reused: bool,
+}
+
+impl CodeChallenge {
+    pub fn fresh(challenge_id: impl Into<String>) -> Self {
+        Self {
+            challenge_id: challenge_id.into(),
+            resend_after_seconds: None,
+            resends_remaining: None,
+            reused: false,
+        }
+    }
+
+    /// Wait before "Resend code" is available again.
+    pub fn resend_cooldown(&self) -> Duration {
+        self.resend_after_seconds
+            .map(Duration::from_secs)
+            .unwrap_or(RESEND_COOLDOWN)
+    }
+
+    /// Resends still allowed in the current window.
+    pub fn next_resends_remaining(&self, previous: u8, resend: bool) -> u8 {
+        self.resends_remaining.unwrap_or_else(|| {
+            if resend {
+                previous.saturating_sub(1)
+            } else {
+                MAX_RESENDS
+            }
+        })
+    }
+
+    /// Status line under the code field when a code was resent or reused.
+    pub fn status_notice(&self, resend: bool, resends_remaining: u8) -> Option<&'static str> {
+        if self.reused {
+            if resends_remaining > 0 && !self.resend_cooldown().is_zero() {
+                Some(
+                    "We already sent a code to this email. Enter it below, or wait before requesting a new one.",
+                )
+            } else {
+                Some("We already sent a code to this email. Enter it below.")
+            }
+        } else if resend {
+            Some("We sent a new code. Earlier codes no longer work.")
+        } else {
+            None
+        }
+    }
+}
+
 /// Web's sign-in code cleanup: uppercase, drop anything outside the code
 /// alphabet (spaces, dashes), then keep six characters.
 pub fn clean_sign_in_code(code: &mut String) {
@@ -19,9 +75,12 @@ pub fn clean_sign_in_code(code: &mut String) {
 
 /// How long "Resend code" still waits, `elapsed` after the latest code.
 pub fn resend_wait(elapsed: Duration) -> Option<Duration> {
-    RESEND_COOLDOWN
-        .checked_sub(elapsed)
-        .filter(|wait| !wait.is_zero())
+    resend_wait_for(RESEND_COOLDOWN, elapsed)
+}
+
+/// How long "Resend code" still waits for a specific server-reported cooldown.
+pub fn resend_wait_for(cooldown: Duration, elapsed: Duration) -> Option<Duration> {
+    cooldown.checked_sub(elapsed).filter(|wait| !wait.is_zero())
 }
 
 /// "Resend code in 0:42" (whole seconds rounded up), and how long until the
@@ -43,6 +102,11 @@ mod tests {
         assert_eq!(resend_wait(Duration::ZERO), Some(RESEND_COOLDOWN));
         assert_eq!(resend_wait(RESEND_COOLDOWN), None);
         assert_eq!(resend_wait(Duration::from_secs(90)), None);
+        assert_eq!(
+            resend_wait_for(Duration::from_secs(42), Duration::from_secs(10)),
+            Some(Duration::from_secs(32))
+        );
+        assert_eq!(resend_wait_for(Duration::ZERO, Duration::ZERO), None);
         let (label, changes) = resend_countdown(RESEND_COOLDOWN);
         assert_eq!(
             (label.as_str(), changes),
@@ -56,6 +120,35 @@ mod tests {
         assert_eq!(
             resend_countdown(Duration::from_millis(1)).0,
             "Resend code in 0:01"
+        );
+    }
+
+    #[test]
+    fn reused_challenges_keep_server_cooldown_and_remaining_count() {
+        let reused = CodeChallenge {
+            challenge_id: "existing".into(),
+            resend_after_seconds: Some(38),
+            resends_remaining: Some(2),
+            reused: true,
+        };
+        assert_eq!(reused.resend_cooldown(), Duration::from_secs(38));
+        assert_eq!(reused.next_resends_remaining(MAX_RESENDS, false), 2);
+        assert_eq!(
+            reused.status_notice(false, 2),
+            Some(
+                "We already sent a code to this email. Enter it below, or wait before requesting a new one."
+            )
+        );
+        let exhausted = CodeChallenge {
+            challenge_id: "existing".into(),
+            resend_after_seconds: Some(0),
+            resends_remaining: Some(0),
+            reused: true,
+        };
+        assert_eq!(exhausted.resend_cooldown(), Duration::ZERO);
+        assert_eq!(
+            exhausted.status_notice(false, 0),
+            Some("We already sent a code to this email. Enter it below.")
         );
     }
 }

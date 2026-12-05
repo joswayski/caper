@@ -25,4 +25,24 @@ final class CodeResendTests: XCTestCase {
         XCTAssertEqual(CodeResend.label(secondsRemaining: 0), "Resend code")
         XCTAssertEqual(CodeResend.maximumResends, 2, "three codes per email entry")
     }
+
+    func testServerCooldownAndReusedNotice() {
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        XCTAssertEqual(CodeResend.secondsRemaining(availableAt: now.addingTimeInterval(38.1), now: now), 39)
+        XCTAssertEqual(CodeResend.secondsRemaining(availableAt: now, now: now), 0)
+        XCTAssertEqual(CodeResend.secondsRemaining(availableAt: nil, now: now), 0)
+        XCTAssertEqual(
+            CodeResend.notice(reused: true, wasResend: false, resendsRemaining: 2, cooldown: 45),
+            "We already sent a code to this email. Enter it below, or wait before requesting a new one."
+        )
+        XCTAssertEqual(
+            CodeResend.notice(reused: true, wasResend: false, resendsRemaining: 0, cooldown: 0),
+            "We already sent a code to this email. Enter it below."
+        )
+        XCTAssertEqual(
+            CodeResend.notice(reused: false, wasResend: true, resendsRemaining: 1, cooldown: 60),
+            "We sent a new code. Earlier codes no longer work."
+        )
+        XCTAssertNil(CodeResend.notice(reused: false, wasResend: false, resendsRemaining: 2, cooldown: 60))
+    }
 }

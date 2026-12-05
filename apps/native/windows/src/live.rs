@@ -138,7 +138,7 @@ pub enum Update {
     /// No stored session (or restoring it failed, with the reason): sign in.
     SignedOut(Option<String>),
     /// A sign-in code was emailed (the challenge), or why not.
-    CodeRequested(Result<String, String>),
+    CodeRequested(Result<caper_client::sign_in::CodeChallenge, String>),
     /// The code was wrong, expired or used up, with attempts left.
     VerifyFailed(String, Option<u64>),
     /// Signed in: the account's spaces are loading.

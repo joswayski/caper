@@ -28,7 +28,11 @@ test("web account client uses cookie sessions across the complete onboarding flo
   const calls: Array<[string, RequestInit | undefined]> = [];
   mockFetch(t, (path, init) => {
     calls.push([path, init]);
-    if (path.endsWith("/request")) return Response.json({ challengeId: "challenge-1" }, { status: 202 });
+    if (path.endsWith("/request"))
+      return Response.json(
+        { challengeId: "challenge-1", resendAfterSeconds: 42, resendsRemaining: 2, reused: true },
+        { status: 202 },
+      );
     if (path.endsWith("/verify"))
       return Response.json({ account: { id: "public", username: null, displayName: null } });
     if (path.endsWith("/profile"))
@@ -37,7 +41,12 @@ test("web account client uses cookie sessions across the complete onboarding flo
     return Response.json({ id: "public", username: "caper_user", displayName: "Caper User" });
   });
 
-  assert.equal((await requestEmailCode("person@example.com")).challengeId, "challenge-1");
+  assert.deepEqual(await requestEmailCode("person@example.com"), {
+    challengeId: "challenge-1",
+    resendAfterSeconds: 42,
+    resendsRemaining: 2,
+    reused: true,
+  });
   assert.equal((await verifyEmailCode("challenge-1", "123456")).username, null);
   assert.equal(getRememberedAccount()!.username, null);
   assert.equal((await updateProfile("caper_user", "Caper User")).username, "caper_user");

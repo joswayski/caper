@@ -151,7 +151,7 @@ impl Api {
         }
     }
 
-    pub fn request_code(&self, email: &str) -> Result<String, ApiError> {
+    pub fn request_code(&self, email: &str) -> Result<crate::sign_in::CodeChallenge, ApiError> {
         let value: Value = self.request(
             Method::POST,
             "api/auth/email/request",
@@ -159,10 +159,18 @@ impl Api {
             None,
             Some(json!({"email":email})),
         )?;
-        value["challengeId"]
+        let challenge_id = value["challengeId"]
             .as_str()
             .map(str::to_owned)
-            .ok_or_else(|| invalid("The sign-in service returned an invalid challenge."))
+            .ok_or_else(|| invalid("The sign-in service returned an invalid challenge."))?;
+        Ok(crate::sign_in::CodeChallenge {
+            challenge_id,
+            resend_after_seconds: value["resendAfterSeconds"].as_u64(),
+            resends_remaining: value["resendsRemaining"]
+                .as_u64()
+                .map(|count| u8::try_from(count).unwrap_or(u8::MAX)),
+            reused: value["reused"].as_bool().unwrap_or(false),
+        })
     }
 
     pub fn verify_code(&self, challenge: &str, code: &str) -> Result<(Account, String), ApiError> {

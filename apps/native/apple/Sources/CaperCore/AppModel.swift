@@ -694,8 +694,15 @@ public final class AppModel {
     public var challengeID: String? {
         didSet {
             if challengeID != oldValue { loginAttemptsRemaining = nil }
-            // "Use a different email" (or signing out) starts the resend allowance over.
-            if challengeID == nil { codesSent = 0; codeSentAt = nil }
+            // "Use a different email" (or signing out) starts local UI state over;
+            // the server still enforces cooldown and window limits per email.
+            if challengeID == nil {
+                codesSent = 0
+                codeSentAt = nil
+                resendsRemaining = CodeResend.maximumResends
+                resendAvailableAt = nil
+                codeNotice = nil
+            }
         }
     }
     /// Remaining code attempts reported by the last rejected verification, as on web.
@@ -705,6 +712,12 @@ public final class AppModel {
     public private(set) var codesSent = 0
     /// When the latest code was emailed; Resend code waits a minute after each.
     public private(set) var codeSentAt: Date?
+    /// Additional codes allowed in the current window (from the server, or client fallback).
+    public private(set) var resendsRemaining = CodeResend.maximumResends
+    /// When Resend code becomes available again (from the server's cooldown).
+    public private(set) var resendAvailableAt: Date?
+    /// Status notice for a resent or reused code, shown while there is no error.
+    public private(set) var codeNotice: String?
     public var limits: SpaceLimits?
     /// The account's space list has loaded at least once. With no spaces,
     /// the workspace shows web's "Name your space" first-space form.
@@ -939,15 +952,23 @@ public final class AppModel {
 
     public func requestCode(email: String) async {
         let attempt = generation
+        let wasResend = self.challengeID != nil
         await work(generation: attempt) {
-            let challengeID: String
-            do { challengeID = try await self.api.requestCode(email: email) }
+            let challenge: EmailChallenge
+            do { challenge = try await self.api.requestCode(email: email) }
             catch { throw Self.loginFailure(error) }
             guard self.generation == attempt else { return }
-            self.challengeID = challengeID
+            let now = Date()
+            let cooldown = TimeInterval(max(0, challenge.resendAfterSeconds ?? Int(CodeResend.wait)))
+            let remaining = max(0, challenge.resendsRemaining ?? (wasResend ? self.resendsRemaining - 1 : CodeResend.maximumResends))
+            let reused = challenge.reused == true
+            self.challengeID = challenge.challengeId
             self.loginAttemptsRemaining = nil
-            self.codesSent += 1
-            self.codeSentAt = Date()
+            if !reused { self.codesSent += 1 }
+            self.codeSentAt = now
+            self.resendAvailableAt = cooldown > 0 ? now.addingTimeInterval(cooldown) : nil
+            self.resendsRemaining = remaining
+            self.codeNotice = CodeResend.notice(reused: reused, wasResend: wasResend, resendsRemaining: remaining, cooldown: cooldown)
         }
     }
 
@@ -3925,7 +3946,13 @@ enum CodeResend {
     /// Whole seconds until Resend code is available, rounded up; 0 when it is.
     static func secondsRemaining(sentAt: Date?, now: Date) -> Int {
         guard let sentAt else { return 0 }
-        return max(0, Int((wait - now.timeIntervalSince(sentAt)).rounded(.up)))
+        return secondsRemaining(availableAt: sentAt.addingTimeInterval(wait), now: now)
+    }
+
+    /// Whole seconds until `availableAt`, rounded up; 0 once it has passed.
+    static func secondsRemaining(availableAt: Date?, now: Date) -> Int {
+        guard let availableAt else { return 0 }
+        return max(0, Int(availableAt.timeIntervalSince(now).rounded(.up)))
     }
 
     /// The wait as m:ss, e.g. "0:42".
@@ -3937,6 +3964,16 @@ enum CodeResend {
     /// The button's label while waiting, then "Resend code".
     static func label(secondsRemaining: Int) -> String {
         secondsRemaining > 0 ? "Resend code in \(countdown(secondsRemaining))" : "Resend code"
+    }
+
+    /// Status line under the code field when a code was resent or reused.
+    static func notice(reused: Bool, wasResend: Bool, resendsRemaining: Int, cooldown: TimeInterval) -> String? {
+        if reused {
+            return resendsRemaining > 0 && cooldown > 0
+                ? "We already sent a code to this email. Enter it below, or wait before requesting a new one."
+                : "We already sent a code to this email. Enter it below."
+        }
+        return wasResend ? "We sent a new code. Earlier codes no longer work." : nil
     }
 }
 

@@ -132,6 +132,12 @@ public enum NativePresentation {
         return (CodeResend.label(secondsRemaining: seconds), seconds == 0 && allowed, allowed)
     }
 
+    public static func resend(availableAt: Date?, resendsRemaining: Int, now: Date) -> (label: String, enabled: Bool, allowed: Bool) {
+        let seconds = CodeResend.secondsRemaining(availableAt: availableAt, now: now)
+        let allowed = resendsRemaining > 0
+        return (CodeResend.label(secondsRemaining: seconds), seconds == 0 && allowed, allowed)
+    }
+
     /// Theme-aware syntax highlighting color for `shared/messages/code.rs::TokenKind`.
     #if os(macOS)
     private static func tokenColor(_ kind: Int32) -> NSColor {

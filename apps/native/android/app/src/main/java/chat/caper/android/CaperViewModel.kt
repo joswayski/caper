@@ -614,8 +614,18 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
 
     fun requestCode(email: String) = launchAccountAction { request ->
         val challenge = api.requestCode(email)
+        val cooldownMillis = challenge.resendAfterSeconds?.coerceAtLeast(0)?.times(1_000L) ?: RESEND_COOLDOWN_MILLIS
+        val resendsRemaining = challenge.resendsRemaining?.coerceAtLeast(0) ?: MAX_CODE_RESENDS
+        val notice = codeStatusNotice(challenge.reused, resend = false, resendsRemaining, cooldownMillis)
         if (request == accountGeneration) mutable.value = mutable.value.copy(
-            screen = SessionScreen.Verify(challenge.challengeId, email, sentAt = android.os.SystemClock.elapsedRealtime()),
+            screen = SessionScreen.Verify(
+                challenge.challengeId,
+                email,
+                sentAt = android.os.SystemClock.elapsedRealtime(),
+                resendsRemaining = resendsRemaining,
+                resendCooldownMillis = cooldownMillis,
+                notice = notice,
+            ),
         )
     }
 
@@ -625,10 +635,21 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun resendCode() = launchAccountAction { request ->
         val screen = mutable.value.screen as? SessionScreen.Verify ?: return@launchAccountAction
-        if (screen.resends >= MAX_CODE_RESENDS) return@launchAccountAction
+        if (screen.resendsRemaining <= 0) return@launchAccountAction
         val challenge = api.requestCode(screen.email)
+        val cooldownMillis = challenge.resendAfterSeconds?.coerceAtLeast(0)?.times(1_000L) ?: RESEND_COOLDOWN_MILLIS
+        val resendsRemaining = challenge.resendsRemaining?.coerceAtLeast(0) ?: (screen.resendsRemaining - 1).coerceAtLeast(0)
+        val notice = codeStatusNotice(challenge.reused, resend = true, resendsRemaining, cooldownMillis)
         if (request == accountGeneration && mutable.value.screen == screen) mutable.value = mutable.value.copy(
-            screen = SessionScreen.Verify(challenge.challengeId, screen.email, resends = screen.resends + 1, sentAt = android.os.SystemClock.elapsedRealtime()),
+            screen = SessionScreen.Verify(
+                challenge.challengeId,
+                screen.email,
+                resends = if (challenge.reused) screen.resends else screen.resends + 1,
+                sentAt = android.os.SystemClock.elapsedRealtime(),
+                resendsRemaining = resendsRemaining,
+                resendCooldownMillis = cooldownMillis,
+                notice = notice,
+            ),
         )
     }
 

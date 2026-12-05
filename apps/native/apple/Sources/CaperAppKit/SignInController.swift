@@ -78,7 +78,7 @@ import CaperCore
         code.isHidden = onboarding || !challenge
         username.isHidden = !onboarding; name.isHidden = !onboarding
         let exhausted = challenge && model.loginAttemptsRemaining == 0
-        let resendState = NativePresentation.resend(secondsSince: model.codeSentAt, codesSent: model.codesSent, now: Date())
+        let resendState = NativePresentation.resend(availableAt: model.resendAvailableAt, resendsRemaining: model.resendsRemaining, now: Date())
         changeEmail.isHidden = onboarding || !challenge
         resend.isHidden = changeEmail.isHidden || exhausted || !resendState.allowed
         submit.title = model.busy ? "Please wait…" : onboarding ? "Save profile" : exhausted ? "Email me a new code" : challenge ? "Sign in" : "Send code"
@@ -90,7 +90,16 @@ import CaperCore
         for field in [email, code, username, name] { field.isEnabled = !model.busy }
         code.isEnabled = !model.busy && !exhausted
         changeEmail.isEnabled = !model.busy
-        error.stringValue = model.error ?? ""
+        if let message = model.error {
+            error.textColor = NativeStyle.error
+            error.stringValue = message
+        } else if challenge, let notice = model.codeNotice {
+            error.textColor = NativeStyle.muted
+            error.stringValue = notice
+        } else {
+            error.textColor = NativeStyle.error
+            error.stringValue = ""
+        }
         view.needsLayout = true
         updateResend()
         if challenge != hadChallenge {
@@ -99,7 +108,7 @@ import CaperCore
         }
     }
     private func updateResend() {
-        let state = NativePresentation.resend(secondsSince: model.codeSentAt, codesSent: model.codesSent, now: Date())
+        let state = NativePresentation.resend(availableAt: model.resendAvailableAt, resendsRemaining: model.resendsRemaining, now: Date())
         resend.title = state.label
         resend.setAccessibilityLabel(state.label)
         resend.isEnabled = state.enabled && !model.busy

@@ -121,8 +121,15 @@ export async function getAccount(): Promise<Account | null> {
   }
 }
 
+export interface EmailCodeChallenge {
+  challengeId: string;
+  resendAfterSeconds?: number;
+  resendsRemaining?: number;
+  reused?: boolean;
+}
+
 export function requestEmailCode(email: string) {
-  return request<{ challengeId: string }>("/api/auth/email/request", {
+  return request<EmailCodeChallenge>("/api/auth/email/request", {
     method: "POST",
     body: JSON.stringify({ email }),
   });

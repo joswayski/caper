@@ -24,7 +24,12 @@ public struct APIError: LocalizedError, Equatable {
 }
 
 private struct ErrorBody: Decodable { let error: String?; let attemptsRemaining: Int?; let code: String? }
-private struct Challenge: Decodable { let challengeId: String }
+public struct EmailChallenge: Decodable, Sendable, Equatable {
+    public let challengeId: String
+    public let resendAfterSeconds: Int?
+    public let resendsRemaining: Int?
+    public let reused: Bool?
+}
 private struct Verification: Decodable { let account: Account; let token: String }
 private struct SessionInput: Encodable { let name: String }
 private struct EmailInput: Encodable { let email: String }
@@ -283,9 +288,8 @@ public actor APIClient {
         }
     }
 
-    public func requestCode(email: String) async throws -> String {
-        let result: Challenge = try await request("api/auth/email/request", method: "POST", body: EmailInput(email: email))
-        return result.challengeId
+    public func requestCode(email: String) async throws -> EmailChallenge {
+        try await request("api/auth/email/request", method: "POST", body: EmailInput(email: email))
     }
 
     public func verify(challengeId: String, code: String) async throws -> Account {
