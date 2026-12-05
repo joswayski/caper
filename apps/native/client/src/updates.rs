@@ -647,9 +647,10 @@ mod tests {
     }
 
     #[test]
-    fn checks_every_minute_with_the_existing_startup_delay() {
+    fn checks_on_the_configured_cadence_with_the_existing_startup_delay() {
         assert_eq!(FIRST_CHECK.as_secs(), 20);
-        assert_eq!(CHECK_EVERY.as_secs(), 60);
+        assert_eq!(CHECK_EVERY.as_secs(), 15 * 60);
+        assert_eq!(CHECK_EVERY_WHEN_AVAILABLE.as_secs(), 30 * 60);
     }
 
     #[test]
