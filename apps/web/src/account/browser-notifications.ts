@@ -359,7 +359,11 @@ export function watchBrowserNotifications(
         ...(image ? { image } : {}),
       };
       const registration = actionable(event) ? await notificationWorker() : undefined;
-      if (registration && active) {
+      if (!active) {
+        if (image) URL.revokeObjectURL(image);
+        return;
+      }
+      if (registration) {
         const persistent: ActionOptions = {
           ...options,
           data: { location, messageId: event.messageId, accountId },
@@ -372,7 +376,8 @@ export function watchBrowserNotifications(
         await registration.showNotification(event.title, persistent as NotificationOptions);
         // The browser read the image when it showed the notification.
         if (image) URL.revokeObjectURL(image);
-        if (retracted.has(identity)) for (const shown of await workerNotifications(options.tag)) shown.close();
+        if (!active || retracted.has(identity))
+          for (const shown of await workerNotifications(options.tag)) shown.close();
         return;
       }
       const notification = new Notification(event.title, options);

@@ -172,7 +172,7 @@ impl App {
     pub fn open_support(&mut self, page: Page) {
         if !self.live.as_ref().is_some_and(|l| match page {
             Page::Feedback => l.feedback_team,
-            Page::Connection => l.voice.diagnostics.is_some(),
+            Page::Connection => l.voice.connection_details_available(),
             _ => false,
         }) {
             return;
@@ -198,6 +198,11 @@ impl App {
         {
             live.feedback_shown = true;
             live.load_feedback(false);
+        }
+        if page == Page::Connection
+            && let Some(live) = &self.live
+        {
+            live.voice.set_watching_diagnostics(true);
         }
         unsafe {
             SetTimer(Some(self.hwnd), TIMER_INBOX, 1000, None);

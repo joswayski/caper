@@ -1,5 +1,5 @@
 import { Play } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { useReducedMotion } from "../components/Picture.tsx";
 import { dateFormatter } from "./dates.ts";
 import LinkedText from "./LinkedText.tsx";
@@ -270,7 +270,7 @@ export function DraftEmbed({ embed, onRemove }: { embed: ChatEmbed; onRemove: ()
  * Cards the row had when it was first drawn (history, a row scrolled back into
  * view, a send that carried its composer card) appear in place; cards that load
  * while it is on screen fade in. */
-export function MessageEmbeds({ embeds }: { embeds: ChatEmbed[] }) {
+export const MessageEmbeds = memo(function MessageEmbeds({ embeds }: { embeds: ChatEmbed[] }) {
   const [initial] = useState(() => new Set(embeds.map((embed) => embed.url)));
   if (!embeds.length) return null;
   return (
@@ -281,4 +281,4 @@ export function MessageEmbeds({ embeds }: { embeds: ChatEmbed[] }) {
       ))}
     </div>
   );
-}
+});

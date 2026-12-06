@@ -314,12 +314,13 @@ export class PublicCallClient {
   private readonly fetchTransport?: typeof fetch;
 
   private readonly changed: (state: CallViewState) => void;
+  private releaseCallAudio?: () => void;
   constructor(changed: (state: CallViewState) => void, apiRoot = "/api/media", fetchTransport?: typeof fetch) {
     this.changed = changed;
     this.apiRoot = apiRoot;
     this.fetchTransport = fetchTransport;
     // Voice messages record with this call's processing and borrow its model.
-    provideCallAudio(() => ({
+    this.releaseCallAudio = provideCallAudio(() => ({
       noiseSuppression: this.noiseSuppression,
       audioSetup: this.audioSetup,
       voiceProcessingStrength: this.voiceProcessingStrength,
@@ -1902,6 +1903,7 @@ export class PublicCallClient {
   private startPolling() {
     window.clearInterval(this.pollTimer);
     window.clearInterval(this.statsTimer);
+    this.statsTimer = undefined;
     // Gateway snapshots handle discovery; command snapshots still renew the lease and repair missed state.
     const generation = this.generation;
     if (this.pollAgain)
@@ -1916,15 +1918,22 @@ export class PublicCallClient {
       15_000,
     );
     void this.readStats();
-    this.statsTimer = window.setInterval(() => void this.readStats(), 1_000);
+    if (this.diagnosticsWatched) {
+      this.statsTimer = window.setInterval(() => void this.readStats(), 1_000);
+    }
   }
 
   /** While true, every stats sample (once a second) updates the view. */
   watchDiagnostics(watched: boolean) {
     this.diagnosticsWatched = watched;
+    window.clearInterval(this.statsTimer);
+    this.statsTimer = undefined;
     if (watched) {
       if (this.diagnostics) this.emit();
-      void this.readStats();
+      if (this.phase === "connected") {
+        void this.readStats();
+        this.statsTimer = window.setInterval(() => void this.readStats(), 1_000);
+      }
     }
   }
 
@@ -2218,7 +2227,13 @@ export class PublicCallClient {
     if (this.phase === "idle") return;
     this.leaveImmediately();
     this.emit();
-    this.prepareMicrophone();
+  }
+
+  /** Releases the call-audio provider slot in addition to stopping the active call. */
+  destroy() {
+    this.leaveImmediately();
+    this.releaseCallAudio?.();
+    this.releaseCallAudio = undefined;
   }
 
   leaveImmediately() {
@@ -2267,6 +2282,7 @@ export class PublicCallClient {
     for (const capture of this.captures.values()) capture.stop();
     this.captures.clear();
     window.clearInterval(this.statsTimer);
+    this.statsTimer = undefined;
     this.diagnostics = undefined;
     this.previousStats = undefined;
     this.mediaDetail = undefined;

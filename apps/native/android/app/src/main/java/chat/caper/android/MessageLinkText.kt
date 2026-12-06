@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
@@ -81,7 +82,7 @@ import chat.caper.android.ui.RadiusSmall
     }
     // Web fades a revealed spoiler's background from the hidden one, over the fast motion token.
     val still = reducedMotion()
-    val shown = spoilers.filter { it.item == SPOILER_SHOWN }.map { it.start until it.end }.toSet()
+    val shown = remember(spoilers) { spoilers.filter { it.item == SPOILER_SHOWN }.map { it.start until it.end }.toSet() }
     var previous by remember { mutableStateOf(shown) }
     val revealing = remember { Animatable(1f) }
     val arriving = remember(shown) { shown - previous }

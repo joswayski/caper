@@ -36,11 +36,14 @@ import Observation
             speaking.stop(); sheet?.dismiss(animated: false); sheet = nil
         }
     }
-    isolated deinit { timer?.invalidate(); refresh?.cancel() }
+    isolated deinit {
+        timer?.invalidate()
+        refresh?.cancel()
+        NotificationCenter.default.removeObserver(self)
+    }
     @objc private func becameActive() {
         speaking.sampling = true
-        guard timer == nil else { return }
-        timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.tick() } }
+        tick()
     }
     /// What an inactive tick() did: stop a refresh, and start afresh next time.
     @objc private func resigningActive() {
@@ -55,14 +58,30 @@ import Observation
             let ready = model.phase == .ready
             if ready && !wasReady { CaperRuntime.showWhatsNewPreview(model) }
             wasReady = ready
-            speaking.sync(); sync()
+            let notes = model.whatsNew
+            _ = (model.account?.id, model.spacesLoaded, model.restoringWorkspace,
+                 notes.settled, notes.hasSnapshot, notes.workspaceModalOpen, notes.settingsOpen, model.voice.phase)
+            speaking.sync(); tick(); sync()
         } onChange: { [weak self] in Task { @MainActor in self?.observe(token) } }
+    }
+    private func scheduleRetry(after interval: TimeInterval) {
+        timer?.invalidate()
+        timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.timer = nil
+                self?.tick()
+            }
+        }
     }
     private func tick() {
         let active = view.window?.windowScene?.activationState == .foregroundActive && model.phase == .ready
             && model.account != nil && model.spacesLoaded && !model.restoringWorkspace
         defer { wasActive = active }
-        guard active else { refreshGeneration += 1; refresh?.cancel(); refresh = nil; return }
+        guard active else {
+            timer?.invalidate(); timer = nil
+            refreshGeneration += 1; refresh?.cancel(); refresh = nil
+            return
+        }
         if !wasActive { lastRefresh = nil }
         let notes = model.whatsNew
         if notes.settled {
@@ -70,16 +89,33 @@ import Observation
             sync()
             return
         }
-        if !notes.hasSnapshot, refresh == nil, lastRefresh.map({ Date().timeIntervalSince($0) >= 60 }) ?? true {
+        if !notes.hasSnapshot {
+            guard refresh == nil else { return }
+            if let lastRefresh {
+                let remaining = 60 - Date().timeIntervalSince(lastRefresh)
+                if remaining > 0 { scheduleRetry(after: remaining); return }
+            }
             lastRefresh = Date()
             refreshGeneration += 1; let token = refreshGeneration
             refresh = Task { [weak self] in
                 await notes.refresh()
-                guard let self, self.refreshGeneration == token else { return }; self.refresh = nil
+                guard let self, self.refreshGeneration == token else { return }
+                self.refresh = nil
+                self.tick()
             }
+            return
         }
-        if (model.voice.phase == .idle || model.voice.phase == .failed), !notes.workspaceModalOpen,
-           !notes.settingsOpen, !WhatsNewModel.nativeModalOpen { notes.presentAutomatically() }
+        guard (model.voice.phase == .idle || model.voice.phase == .failed),
+              !notes.workspaceModalOpen, !notes.settingsOpen else {
+            timer?.invalidate(); timer = nil
+            return
+        }
+        if WhatsNewModel.nativeModalOpen {
+            if timer == nil { scheduleRetry(after: 2) }
+            return
+        }
+        timer?.invalidate(); timer = nil
+        notes.presentAutomatically()
         sync()
     }
     private func sync() {

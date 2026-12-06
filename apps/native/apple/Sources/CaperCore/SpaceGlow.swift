@@ -1764,6 +1764,7 @@ public typealias SpaceGlowColor = UIColor
         #endif
         center.addObserver(self, selector: #selector(themeChanged), name: CaperThemeStore.didChangeNotification, object: nil)
         center.addObserver(self, selector: #selector(paletteLoaded), name: SpaceGlowPalette.didLoadNotification, object: nil)
+        center.addObserver(self, selector: #selector(motionChanged), name: Notification.Name.NSProcessInfoPowerStateDidChange, object: nil)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
@@ -1776,7 +1777,7 @@ public typealias SpaceGlowColor = UIColor
         guard tiles != self.tiles || selected != selectedID || geometry != self.geometry else { return }
         let reselected = selected != selectedID
         let next = selected.flatMap { id in tiles.firstIndex { $0.id == id } }.map { Float(tiles[$0].center) }
-        let (now, reduceMotion) = (CACurrentMediaTime(), CaperAccessibility.reduceMotion)
+        let (now, reduceMotion) = (CACurrentMediaTime(), CaperAccessibility.reduceMotion || ProcessInfo.processInfo.isLowPowerModeEnabled)
         let palettes = tiles.map { SpaceGlowPalette.colors(for: $0.picture) }
         driver.mutate { s in
             s.navMode = false
@@ -2001,9 +2002,12 @@ public typealias SpaceGlowColor = UIColor
             CATransaction.commit()
         }
         let size = CGSize(width: (frame.width * scale).rounded(.up), height: (frame.height * scale).rounded(.up))
-        driver.mutate { s in
-            if s.spills != spills || s.spillSize != size { s.spills = spills; s.spillSize = size; s.stale = true }
+        let becameStale = driver.mutate { s -> Bool in
+            guard s.spills != spills || s.spillSize != size else { return false }
+            s.spills = spills; s.spillSize = size; s.stale = true
+            return true
         }
+        if becameStale { refresh() }
     }
 
     /// The rail scrolled: update the sidebar slice or legacy spill offset.
@@ -2074,30 +2078,29 @@ public typealias SpaceGlowColor = UIColor
         metal.isHidden = !showing
         spill.isHidden = !showing
         let visible = showing && onScreen
-        let reduceMotion = CaperAccessibility.reduceMotion
+        let reduceMotion = CaperAccessibility.reduceMotion || ProcessInfo.processInfo.isLowPowerModeEnabled
         let animates = visible && active && !covered && !reduceMotion
         let now = CACurrentMediaTime()
-        let still = driver.mutate { s -> Bool in
+        let (needsMotion, still) = driver.mutate { s -> (Bool, Bool) in
             s.visible = visible
             s.reduceMotion = reduceMotion
-            guard !animates else { return false }
-            if s.navMode {
-                if s.navMoving {
-                    s.snapNavToTarget()
-                    s.stale = true
+            if !animates {
+                if s.navMode {
+                    if s.navMoving {
+                        s.snapNavToTarget()
+                        s.stale = true
+                    }
+                } else if let targetY = s.targetY, s.spring != .at(targetY) {
+                    s.spring = .at(targetY); s.stale = true
                 }
-            } else if let targetY = s.targetY, s.spring != .at(targetY) {
-                s.spring = .at(targetY); s.stale = true
+                if now - s.selectedAt < 1.1 { s.selectedAt = 0; s.stale = true }
+                return (false, visible && s.stale)
             }
-            if now - s.selectedAt < 1.1 { s.selectedAt = 0; s.stale = true }
-            return visible && s.stale
+            return (s.isFast(now: now), visible && s.stale)
         }
-        let restartFast = animates && link != nil && driver.mutate { s in
-            s.slowMode && (s.isFast(now: now))
-        }
-        if animates {
+        if animates && needsMotion {
             if link == nil { startLink(resetClock: true) }
-            else if restartFast { startLink(resetClock: false) }
+            else { driver.resume() }
             driver.pace()
         } else {
             if link != nil { link = nil; driver.stop() }
@@ -2148,13 +2151,14 @@ public typealias SpaceGlowColor = UIColor
                 } else if let id = s.navSelectedSpace, let idx = tileIDs.firstIndex(of: id) {
                     s.navTargetColors = palettes[idx]
                 }
+                if s.reduceMotion { s.snapNavToTarget() } else { s.navMoving = true }
             }
             s.stale = true
         }
         refresh()
     }
     @objc private func motionChanged() {
-        let reduceMotion = CaperAccessibility.reduceMotion
+        let reduceMotion = CaperAccessibility.reduceMotion || ProcessInfo.processInfo.isLowPowerModeEnabled
         driver.mutate { s in
             if reduceMotion {
                 if s.navMode { s.snapNavToTarget() }
@@ -2392,8 +2396,21 @@ private final class SpaceGlowDriver: @unchecked Sendable {
         }
     }
 
+    /// Unpauses the display link immediately when new motion starts.
+    func resume() {
+        SpaceGlowRenderer.shared?.perform { [self] in
+            guard let link else { return }
+            if link.isPaused {
+                mutate { $0.lastTick = nil; $0.slowMode = false }
+                fast = true
+                link.preferredFrameRateRange = .default
+                link.isPaused = false
+            }
+        }
+    }
+
     /// Sets the link's rate for the current state at once, so a new selection
-    /// doesn't wait for the next slow-drift frame.
+    /// doesn't wait for the next frame.
     func pace() {
         SpaceGlowRenderer.shared?.perform { [self] in pace(CACurrentMediaTime()) }
     }
@@ -2411,14 +2428,19 @@ private final class SpaceGlowDriver: @unchecked Sendable {
         pace(now)
     }
 
-    /// The display's rate while the liquid glides or the rim glints; 20 fps for the drift.
+    /// The display's rate while the liquid glides or the rim glints; pauses at rest.
     private func pace(_ now: CFTimeInterval) {
         guard let link else { return }
         let fast = mutate { $0.isFast(now: now) }
         guard fast != self.fast else { return }
         self.fast = fast
         mutate { $0.slowMode = !fast }
-        link.preferredFrameRateRange = fast ? .default : CAFrameRateRange(minimum: 8, maximum: 20, preferred: 20)
+        if fast {
+            link.preferredFrameRateRange = .default
+            link.isPaused = false
+        } else {
+            link.isPaused = true
+        }
     }
 
     private func draw(_ now: CFTimeInterval, advance: Bool) {

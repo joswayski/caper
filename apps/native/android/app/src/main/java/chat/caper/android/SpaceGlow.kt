@@ -1266,16 +1266,26 @@ private class SpaceGlowMotion {
     }
 }
 
+internal val LocalSpaceGlowPaused = androidx.compose.runtime.compositionLocalOf { false }
+
 /**
  * Draws the selected space's glow behind the rail's tiles. Apply it inside the rail's scroll, after
  * its padding, so it draws in the coordinates the tiles are placed in: [centres] holds each space
  * tile's centre y there, in pixels, and the tiles sit centred across the rail. Nothing draws while no
  * space is selected.
  */
-@Composable internal fun Modifier.spaceGlow(spaces: List<Space>, selectedId: String?, centres: Map<String, Float>, tileHalf: Float, tileRadius: Float): Modifier {
+@Composable internal fun Modifier.spaceGlow(
+    spaces: List<Space>,
+    selectedId: String?,
+    centres: Map<String, Float>,
+    tileHalf: Float,
+    tileRadius: Float,
+    paused: Boolean = false,
+): Modifier {
     val pixelsPerPoint = LocalDensity.current.density
     val still = reducedMotion()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val isPaused = paused || LocalSpaceGlowPaused.current
     // A device whose AGSL compiler rejects the shader keeps the static plate instead of crashing.
     val shader = remember {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) runCatching { GlowShader() }.getOrNull() else null
@@ -1292,8 +1302,9 @@ private class SpaceGlowMotion {
             tiles to colors
         }
     }
-    LaunchedEffect(lifecycle, still, shader, target) {
-        // Paused while the app is not in front.
+    LaunchedEffect(lifecycle, still, shader, target, isPaused) {
+        if (isPaused) return@LaunchedEffect
+        // Paused while the app is not in front or covered by an opaque screen.
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { motion.run(target, selection, still, drift = shader != null) }
     }
     return drawBehind {

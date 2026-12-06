@@ -902,6 +902,10 @@ public final class AppModel {
         }
     }
 
+    isolated deinit {
+        if let timeZoneObserver { NotificationCenter.default.removeObserver(timeZoneObserver) }
+    }
+
     #if os(macOS)
     /// At launch: notification clicks, including a push that launched Caper,
     /// reach the app from here on.
@@ -2245,6 +2249,7 @@ public final class AppModel {
 
     public func applicationActivityChanged(active: Bool) {
         foreground = active
+        MessageLinkCards.shared.setPaused(!active)
         if active { receiveShares() } else { refreshShareRecents(); chat.flushDraftSaves() }
         if active, account != nil {
             chat.refreshDraftUploads()
@@ -4657,7 +4662,8 @@ public enum ReactorsState: Equatable, Sendable {
 
 @MainActor @Observable
 public final class ChatModel {
-    private var messageSnapshots: [ChatMessage] = []
+    private var messageSnapshots: [ChatMessage] = [] { didSet { snapshotsRevision &+= 1 } }
+    @ObservationIgnored private var snapshotsRevision = 0
     /// Authors (and their nested copies) show other people's live profile
     /// updates and your own saved profile.
     public var messages: [ChatMessage] {
@@ -4665,18 +4671,22 @@ public final class ChatModel {
             // Reads stay observed; the mapped list is reused until the
             // snapshots, the profile directory or your own profile change.
             let profiles = profileDirectory(), own = profileAuthor
-            if let cache = profiledCache, cache.snapshots == messageSnapshots, cache.own == own, cache.profiles == profiles {
+            _ = messageSnapshots.count
+            let snapRev = snapshotsRevision
+            if let cache = profiledCache, cache.snapshotsRev == snapRev,
+               cache.profileEpoch == profiles.epoch, cache.profileRev == profiles.revision,
+               cache.own == own {
                 return cache.result
             }
             let result = messageSnapshots.map { profiles.apply($0).withProfile(own) }
-            profiledCache = (messageSnapshots, profiles, own, result)
+            profiledCache = (snapRev, profiles.epoch, profiles.revision, own, result)
             return result
         }
         set { messageSnapshots = newValue }
     }
-    /// Array equality returns at once for the same storage, so a hit costs no per-message work.
-    @ObservationIgnored private var profiledCache: (snapshots: [ChatMessage], profiles: ProfileDirectory, own: ChatAuthor?, result: [ChatMessage])?
-    @ObservationIgnored private var displayedCache: (messages: [ChatMessage], mutations: Int, own: ChatAuthor?, result: [ChatMessage])?
+    @ObservationIgnored private var profiledCache: (snapshotsRev: Int, profileEpoch: UUID, profileRev: Int, own: ChatAuthor?, result: [ChatMessage])?
+    @ObservationIgnored private var displayedCache: (snapshotsRev: Int, profileEpoch: UUID, profileRev: Int, mutations: Int, own: ChatAuthor?, result: [ChatMessage])?
+    @ObservationIgnored private var displayedChannelCache: (snapshotsRev: Int, profileEpoch: UUID, profileRev: Int, mutations: Int, own: ChatAuthor?, threadOnlyRev: Int, start: String?, end: String?, result: [ChatMessage])?
     @ObservationIgnored private var mutationsRevision = 0
     private var pinnedMessageSnapshots: [ChatMessage] = []
     public var pinnedMessages: [ChatMessage] {
@@ -4695,11 +4705,16 @@ public final class ChatModel {
         return list.map { mutations.project($0).withProfile(own) }
     }
     public var displayedMessages: [ChatMessage] {
-        let source = messages, own = profileAuthor
+        let source = messages, profiles = profileDirectory(), own = profileAuthor
         _ = mutations.edits.count // Observed, like `project`.
-        if let cache = displayedCache, cache.messages == source, cache.mutations == mutationsRevision, cache.own == own { return cache.result }
+        let snapRev = snapshotsRevision
+        if let cache = displayedCache, cache.snapshotsRev == snapRev,
+           cache.profileEpoch == profiles.epoch, cache.profileRev == profiles.revision,
+           cache.mutations == mutationsRevision, cache.own == own {
+            return cache.result
+        }
         let result = projected(source)
-        displayedCache = (source, mutationsRevision, own, result)
+        displayedCache = (snapRev, profiles.epoch, profiles.revision, mutationsRevision, own, result)
         return result
     }
     public var displayedPins: [ChatMessage] { profiled(mutations.pinned(messages: messages, confirmed: pinnedMessages)) }
@@ -4710,7 +4725,7 @@ public final class ChatModel {
             if oldValue != draft {
                 composerRevision += 1
                 if !syncingDraft, let draftChannelID { draftEdited(DraftKey(channelID: draftChannelID, threadRootID: nil), persist: false) }
-                saveDrafts()
+                saveDrafts(immediate: draft.isEmpty)
             }
             // A sent or cleared draft starts over: the next link gets its card again.
             if draft.isEmpty { removedPreviewLink = nil }
@@ -4914,7 +4929,8 @@ public final class ChatModel {
     private var threadBefore: String?
     private var threadRequest = 0
     private var threadPages: [String: (hasMore: Bool, before: String?, hasNewer: Bool, after: String?, windowStart: String?, windowEnd: String?)] = [:]
-    private var threadOnlyRows: Set<String> = []
+    private var threadOnlyRows: Set<String> = [] { didSet { threadOnlyRevision &+= 1 } }
+    @ObservationIgnored private var threadOnlyRevision = 0
     private var threadDrafts: [String: String] = [:]
     /// Unsent text of other conversations by channel or DM ID, restored on return.
     private var drafts: [String: String] = [:]
@@ -4931,6 +4947,9 @@ public final class ChatModel {
     @ObservationIgnored private var draftSync = DraftSync()
     @ObservationIgnored private var threadDraftChannels: [String: String] = [:]
     @ObservationIgnored private var draftSaveTimers: [DraftKey: Task<Void, Never>] = [:]
+    @ObservationIgnored private var draftPersistTask: Task<Void, Never>?
+    @ObservationIgnored private var draftPersistDirty = false
+    @ObservationIgnored private var lastDraftPersist: ContinuousClock.Instant?
     /// Synced tiles downloading for Edit; removing the tile cancels its download.
     @ObservationIgnored private var syncedDownloads: [String: Task<LocalAttachmentFile, Error>] = [:]
     /// Changes when the account's drafts are adopted or discarded, so a save
@@ -4979,7 +4998,24 @@ public final class ChatModel {
     private var restoredDraft: String?
     private var threadBroadcasts: [String: Bool] = [:]
     public var channelMessages: [ChatMessage] { messages.filter { $0.isChannelMessage && !threadOnlyRows.contains($0.id) && Self.inWindow($0, start: windowStart, end: windowEnd) } }
-    public var displayedChannelMessages: [ChatMessage] { projected(channelMessages).filter { !$0.isDeleted } }
+    public var displayedChannelMessages: [ChatMessage] {
+        let displayed = displayedMessages
+        let profiles = profileDirectory(), own = profileAuthor
+        let start = windowStart, end = windowEnd
+        _ = threadOnlyRows.count
+        let snapRev = snapshotsRevision, threadRev = threadOnlyRevision
+        if let cache = displayedChannelCache, cache.snapshotsRev == snapRev,
+           cache.profileEpoch == profiles.epoch, cache.profileRev == profiles.revision,
+           cache.mutations == mutationsRevision, cache.own == own,
+           cache.threadOnlyRev == threadRev, cache.start == start, cache.end == end {
+            return cache.result
+        }
+        let result = displayed.filter {
+            $0.isChannelMessage && !$0.isDeleted && !threadOnlyRows.contains($0.id) && Self.inWindow($0, start: start, end: end)
+        }
+        displayedChannelCache = (snapRev, profiles.epoch, profiles.revision, mutationsRevision, own, threadRev, start, end, result)
+        return result
+    }
     public var threadMessages: [ChatMessage] { messages.filter { $0.threadRootId != nil && $0.threadRootId == threadRootID && Self.inWindow($0, start: threadWindowStart, end: threadWindowEnd) } }
     public var displayedThreadMessages: [ChatMessage] { projected(threadMessages).filter { !$0.isDeleted } }
     private static func inWindow(_ message: ChatMessage, start: String?, end: String?) -> Bool {
@@ -4997,7 +5033,7 @@ public final class ChatModel {
                     threadDraftChannels[threadRootID] = draftChannelID
                     draftEdited(DraftKey(channelID: draftChannelID, threadRootID: threadRootID), persist: false)
                 }
-                if changed { saveDrafts() }
+                if changed { saveDrafts(immediate: newValue.isEmpty) }
                 // As the channel draft: a sent or cleared reply starts over.
                 if newValue.isEmpty { removedThreadPreviewLinks[threadRootID] = nil }
             }
@@ -6336,6 +6372,7 @@ public final class ChatModel {
         clearLocal()
         if discardingDrafts {
             // Logout: another account on this device must never see them.
+            draftPersistTask?.cancel(); draftPersistTask = nil; draftPersistDirty = false; lastDraftPersist = nil
             if let draftsAccountID { SavedDrafts.remove(accountID: draftsAccountID, defaults: draftDefaults) }
             draftsAccountID = nil; draftChannelID = nil
             drafts = [:]; threadDrafts = [:]; threadBroadcasts = [:]
@@ -6343,6 +6380,8 @@ public final class ChatModel {
             discardStagedFiles(keepingUploads: true)
             scheduledMessages = []; loadedTimeZones = nil; timeZonesLoad = nil
             scheduleInRecipientZone = false; scheduleNotice = nil; scheduledEpoch += 1
+        } else if draftPersistDirty {
+            persistDraftsNow()
         }
         if let oldSubscription { await gateway.unsubscribe(oldSubscription) }
     }
@@ -6549,9 +6588,30 @@ public final class ChatModel {
         draftSync.dirty = Set((saved.dirty ?? []).map { DraftKey(id: $0) }.filter { !$0.channelID.isEmpty })
     }
 
-    /// Keeps every draft, the open conversation's included, on every change.
-    private func saveDrafts() {
+    /// Persists device drafts to UserDefaults, throttling rapid keystrokes to
+    /// 350 ms while flushing immediately on the leading edge, clears, channel
+    /// switches, sends, and backgrounding.
+    private func saveDrafts(immediate: Bool = false) {
+        guard draftsAccountID != nil else { return }
+        if immediate || lastDraftPersist.map({ ContinuousClock.now - $0 >= .milliseconds(350) }) ?? true {
+            persistDraftsNow()
+            return
+        }
+        draftPersistDirty = true
+        draftPersistTask?.cancel()
+        draftPersistTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled else { return }
+            self?.persistDraftsNow()
+        }
+    }
+
+    private func persistDraftsNow() {
+        draftPersistTask?.cancel()
+        draftPersistTask = nil
+        draftPersistDirty = false
         guard let draftsAccountID else { return }
+        lastDraftPersist = .now
         SavedDrafts.save(SavedDrafts(conversations: deviceConversationDrafts(), threads: threadDrafts, threadChannels: threadDraftChannels,
                                      dirty: draftSync.dirty.map(\.id)),
                          accountID: draftsAccountID, defaults: draftDefaults)
@@ -6567,6 +6627,7 @@ public final class ChatModel {
     private func resetDraftSync() {
         draftSaveTimers.values.forEach { $0.cancel() }
         draftSaveTimers = [:]; draftSync = DraftSync(); threadDraftChannels = [:]
+        draftPersistTask?.cancel(); draftPersistTask = nil; draftPersistDirty = false; lastDraftPersist = nil
         draftEpoch += 1
     }
 
@@ -6593,6 +6654,8 @@ public final class ChatModel {
     /// Saves every draft still waiting out its second: leaving a conversation
     /// or thread, and going to the background.
     public func flushDraftSaves() {
+        if draftPersistDirty { persistDraftsNow() }
+        lastDraftPersist = nil
         for key in Array(draftSaveTimers.keys) { saveDraft(key) }
     }
 

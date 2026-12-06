@@ -62,6 +62,7 @@ import chat.caper.android.voice.isSharing
 import chat.caper.android.voice.sharers
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import java.util.Locale
 import kotlinx.coroutines.delay
@@ -574,12 +575,13 @@ private val SubRowFaceSize = 20.dp
     val step = SubRowFaceSize - 5.dp
     Row(Modifier.clearAndSetSemantics {}, verticalAlignment = Alignment.CenterVertically) {
         if (isOwnCall && voice != null) {
+            val liveSpeaking by VoiceCallService.speakingParticipants.collectAsStateWithLifecycle()
             Box(Modifier.size(width = step * (shown.size - 1) + SubRowFaceSize, height = SubRowFaceSize)) {
                 shown.forEachIndexed { index, person ->
                     key(person.id) {
                         val name = callName(person, voice, account)
                         val (asset, url) = callPicture(person, voice, account)
-                        val speaking = person.id in voice.speakingParticipants
+                        val speaking = person.id in liveSpeaking || person.id in voice.speakingParticipants
                         Avatar(
                             name, SubRowFaceSize,
                             Modifier.offset(x = step * index).zIndex(if (speaking) 1f else 0f),
@@ -593,17 +595,24 @@ private val SubRowFaceSize = 20.dp
                     }
                 }
             }
+            if (overflow > 0) {
+                val foldedSpeaking = people.drop(3).any { it.id in liveSpeaking || it.id in voice.speakingParticipants }
+                Box(
+                    Modifier.padding(start = 4.dp).height(SubRowFaceSize).clip(PillShape).background(LiveRoomBorder)
+                        .then(if (foldedSpeaking) Modifier.border(1.5.dp, VoiceSessionGreen, PillShape) else Modifier)
+                        .padding(horizontal = 5.dp),
+                    contentAlignment = Alignment.Center,
+                ) { Text("+$overflow", color = Text, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1, style = TabularNumbers) }
+            }
         } else {
             VoiceFaces(people, 3, SubRowFaceSize, ring)
-        }
-        if (overflow > 0) {
-            val foldedSpeaking = isOwnCall && voice != null && people.drop(3).any { it.id in voice.speakingParticipants }
-            Box(
-                Modifier.padding(start = 4.dp).height(SubRowFaceSize).clip(PillShape).background(LiveRoomBorder)
-                    .then(if (foldedSpeaking) Modifier.border(1.5.dp, VoiceSessionGreen, PillShape) else Modifier)
-                    .padding(horizontal = 5.dp),
-                contentAlignment = Alignment.Center,
-            ) { Text("+$overflow", color = Text, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1, style = TabularNumbers) }
+            if (overflow > 0) {
+                Box(
+                    Modifier.padding(start = 4.dp).height(SubRowFaceSize).clip(PillShape).background(LiveRoomBorder)
+                        .padding(horizontal = 5.dp),
+                    contentAlignment = Alignment.Center,
+                ) { Text("+$overflow", color = Text, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1, style = TabularNumbers) }
+            }
         }
     }
 }
@@ -809,6 +818,7 @@ private val DrawerFaceSize = 20.dp
     val shown = others.take(4)
     val overflow = others.size - shown.size
     if (shown.isEmpty()) return
+    val liveSpeaking by VoiceCallService.speakingParticipants.collectAsStateWithLifecycle()
     val step = DrawerFaceSize - 5.dp
     Row(Modifier.padding(horizontal = 2.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(width = step * (shown.size - 1) + DrawerFaceSize, height = DrawerFaceSize)) {
@@ -816,7 +826,7 @@ private val DrawerFaceSize = 20.dp
                 key(person.id) {
                     val name = callName(person, voice, account)
                     val (asset, url) = callPicture(person, voice, account)
-                    val speaking = person.id in voice.speakingParticipants
+                    val speaking = person.id in liveSpeaking || person.id in voice.speakingParticipants
                     val sharing = voice.isSharing(person)
                     Avatar(
                         name, DrawerFaceSize,
@@ -833,7 +843,7 @@ private val DrawerFaceSize = 20.dp
             }
         }
         if (overflow > 0) {
-            val foldedSpeaking = others.drop(4).any { it.id in voice.speakingParticipants }
+            val foldedSpeaking = others.drop(4).any { it.id in liveSpeaking || it.id in voice.speakingParticipants }
             Box(
                 Modifier.padding(start = 4.dp).height(DrawerFaceSize).clip(PillShape).background(LiveRoomBorder)
                     .then(if (foldedSpeaking) Modifier.border(1.5.dp, VoiceSessionGreen, PillShape) else Modifier)
@@ -948,7 +958,8 @@ private val DrawerFaceSize = 20.dp
     val self = person.id == voice.selfId
     val name = callName(person, voice, account)
     val (asset, url) = callPicture(person, voice, account)
-    val speaking = person.id in voice.speakingParticipants
+    val liveSpeaking by VoiceCallService.speakingParticipants.collectAsStateWithLifecycle()
+    val speaking = person.id in liveSpeaking || person.id in voice.speakingParticipants
     val locallyMuted = !self && person.id in voice.locallyMutedParticipants
     val status = voiceListStatus(self, speaking, locallyMuted, if (self) voice.deafened else person.deafened, if (self) voice.muted else person.muted)
     // Only a connected call has someone else's audio to adjust; your own row has none.
@@ -1121,6 +1132,7 @@ private val StripFaceSize = 20.dp
     val shown = people.take(stripFacesShown(people.size))
     val folded = people.drop(shown.size)
     if (shown.isEmpty()) return
+    val liveSpeaking by VoiceCallService.speakingParticipants.collectAsStateWithLifecycle()
     val step = StripFaceSize - 6.dp
     // 4dp each side keeps room for an end face's ring.
     Row(modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1129,7 +1141,7 @@ private val StripFaceSize = 20.dp
                 key(person.id) {
                     val name = callName(person, voice, account)
                     val (asset, url) = callPicture(person, voice, account)
-                    val speaking = person.id in voice.speakingParticipants
+                    val speaking = person.id in liveSpeaking || person.id in voice.speakingParticipants
                     // The strip's one summary replaces these; on their own (in tests) they name each face.
                     Avatar(name, StripFaceSize, Modifier.offset(x = step * index).zIndex(if (speaking) 1f else 0f)
                         .semantics { contentDescription = if (person.id == voice.selfId) "$name (you)" else name },
@@ -1142,7 +1154,7 @@ private val StripFaceSize = 20.dp
             val chip = PillShape
             Box(
                 Modifier.padding(start = 4.dp).height(StripFaceSize).clip(chip).background(LiveRoomBorder)
-                    .then(if (folded.any { it.id in voice.speakingParticipants }) Modifier.border(1.5.dp, VoiceSessionGreen, chip) else Modifier)
+                    .then(if (folded.any { it.id in liveSpeaking || it.id in voice.speakingParticipants }) Modifier.border(1.5.dp, VoiceSessionGreen, chip) else Modifier)
                     .padding(horizontal = 6.dp),
                 contentAlignment = Alignment.Center,
             ) { Text("+${folded.size}", color = Text, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1, style = TabularNumbers) }

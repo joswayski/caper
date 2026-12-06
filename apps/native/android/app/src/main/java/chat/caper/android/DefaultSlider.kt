@@ -22,6 +22,7 @@ internal fun DefaultSlider(
     enabled: Boolean = true,
     valueRange: ClosedFloatingPointRange<Float>,
     defaultValue: Float,
+    onValueChangeFinished: (() -> Unit)? = null,
 ) {
     var pointerDown by remember { mutableStateOf(false) }
     Slider(
@@ -32,6 +33,7 @@ internal fun DefaultSlider(
         },
         enabled = enabled,
         valueRange = valueRange,
+        onValueChangeFinished = onValueChangeFinished,
         modifier = modifier.pointerInput(Unit) {
             try {
                 awaitPointerEventScope {

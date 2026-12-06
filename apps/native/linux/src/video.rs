@@ -372,7 +372,7 @@ impl Stage {
                 fit,
             );
             if stage.attachment.animated {
-                player.toggle_mute();
+                player.set_looping(true);
             }
             player.play();
             if let Some(controls) = &stage.controls {
@@ -446,17 +446,18 @@ impl Stage {
             let mut player = self.player.borrow_mut();
             let player = player.as_mut()?;
             let frame = &self.frame;
-            let next = player.update(|[width, height], rgba| {
+            let next = player.update_owned(|[width, height], rgba| {
                 let texture = gdk::MemoryTexture::new(
                     width as i32,
                     height as i32,
                     gdk::MemoryFormat::R8g8b8a8,
-                    &glib::Bytes::from(rgba),
+                    &glib::Bytes::from_owned(rgba),
                     width * 4,
                 );
                 frame.set_paintable(Some(&texture));
             });
-            // GIF-style videos loop, like a GIF.
+            // GIF-style videos loop via FFmpeg `-stream_loop -1`; fall back to
+            // a seek only if a stream unexpectedly ended.
             if self.attachment.animated && player.state() == State::Ended {
                 player.seek(0, true);
                 Some(Duration::ZERO)

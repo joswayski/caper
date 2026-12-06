@@ -150,8 +150,18 @@ impl AppState {
 
     pub(super) async fn media_rooms(&self) -> Result<Vec<Self>, ApiError> {
         let channels = self.active_media_channels().await?;
-        let mut rooms = Vec::with_capacity(channels.len() + 1);
-        rooms.push(self.clone());
+        let include_demo = if self.store.is_some() {
+            // The public demo room is retired in production (only mounted by
+            // test_app); avoid polling it on every cleanup/activity tick.
+            false
+        } else {
+            let r = self.registry.lock().await;
+            !r.participants.is_empty() || !r.reservations.is_empty() || !r.cleanup.is_empty()
+        };
+        let mut rooms = Vec::with_capacity(channels.len() + usize::from(include_demo));
+        if include_demo {
+            rooms.push(self.clone());
+        }
         for channel in channels {
             let mut room = self.clone();
             room.media_channel = Some(channel);

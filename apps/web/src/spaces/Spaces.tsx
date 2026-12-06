@@ -6,6 +6,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -3938,8 +3939,14 @@ export default function Spaces({
   useEffect(() => {
     if (!account) return;
     let current = true;
-    const refresh = () => {
-      if (document.visibilityState !== "visible") return;
+    let refreshing = false;
+    let lastAt = 0;
+    const refresh = (force = false) => {
+      if (document.visibilityState !== "visible" || refreshing) return;
+      const now = Date.now();
+      if (!force && now - lastAt < 1_500) return;
+      refreshing = true;
+      lastAt = now;
       void listDirectConversations()
         .then((result) => {
           if (current) {
@@ -3949,12 +3956,16 @@ export default function Spaces({
         })
         .catch((reason) => {
           if (current) setDirectError(errorMessage(reason));
+        })
+        .finally(() => {
+          refreshing = false;
         });
     };
+    const onVisible = () => refresh(false);
     // Account initialization below owns the first read. Start only the poll
     // here, otherwise mounting the page fetches the same DM list twice.
-    const stopPoll = shellPoll(refresh);
-    document.addEventListener("visibilitychange", refresh);
+    const stopPoll = shellPoll(() => refresh(true));
+    document.addEventListener("visibilitychange", onVisible);
     // Blocked accounts' messages collapse in every chat.
     void refreshBlocks().catch(() => undefined);
     // Mutes dim sidebar rows; menus and settings read the same copy.
@@ -3962,7 +3973,7 @@ export default function Spaces({
     return () => {
       current = false;
       stopPoll();
-      document.removeEventListener("visibilitychange", refresh);
+      document.removeEventListener("visibilitychange", onVisible);
     };
   }, [account?.id]);
 
@@ -4412,6 +4423,7 @@ export default function Spaces({
   latestInvitationId.current = invitation?.id;
   const latestChoose = useRef(choose);
   latestChoose.current = choose;
+  const latestReplaceDetail = useRef<(incoming: SpaceDetail) => void>(() => undefined);
   useEffect(() => {
     if (loading || !account) return;
     let current = true;
@@ -4458,7 +4470,7 @@ export default function Spaces({
             !deepEqual(next, shownDetail.current)
           ) {
             const shown = shownChannel.current;
-            replaceDetail(next);
+            latestReplaceDetail.current(next);
             // Behind an open DM the sidebar just updates: nothing on screen changed.
             if (shown && !latestSelected.current.dmId && !next.channels.some((item) => item.id === shown)) {
               // The open channel was deleted or closed to this account: say
@@ -4579,18 +4591,20 @@ export default function Spaces({
   const replaceDetail = (incoming: SpaceDetail) => {
     navigation.current.forget(incoming.space.id);
     // A partial update (a rename's space, an older server) keeps the bits already known.
-    const next = keepPermissions(incoming, detail);
+    const next = keepPermissions(incoming, shownDetail.current);
     setView((current) => {
       if (!current || current.detail.space.id !== next.space.id) return current;
-      const retained = next.channels.some((item) => item.id === current.channelId);
+      const merged = keepPermissions(next, current.detail);
+      const retained = merged.channels.some((item) => item.id === current.channelId);
       const updated = retained
-        ? { ...current, detail: next }
-        : { detail: next, channelId: next.channels.find((item) => item.joined !== false)?.id };
+        ? { ...current, detail: merged }
+        : { detail: merged, channelId: merged.channels.find((item) => item.joined !== false)?.id };
       navigation.current.remember(updated);
       return updated;
     });
     setSpaces((current) => current.map((space) => (space.id === next.space.id ? next.space : space)));
   };
+  latestReplaceDetail.current = replaceDetail;
   const selfMemberRank = useMemo(
     () =>
       detail ? viewerRank(owner, detail.members.find((member) => member.id === account?.id)?.roleIds, detail.roles) : 0,
@@ -4657,6 +4671,39 @@ export default function Spaces({
         : inviteSpaces.filter((space) => space.id !== detailSpaceId),
     [directView, detailSpaceId, detailMembers, inviteSpaces],
   );
+  const mentionDirectory = useMemo(
+    () => [
+      ...(visitView?.target.reporter ? [visitView.target.reporter] : []),
+      ...(directView || visitView || !detail ? [] : detail.members),
+      ...(people ?? []),
+      ...directs.flatMap((conversation) => (conversation.group ? conversation.group.members : [conversation.peer])),
+    ],
+    [visitView?.target.reporter, directView, visitView, detail?.members, people, directs],
+  );
+  const railMenuTopRef = useRef(0);
+  railMenuTopRef.current = railMenu?.top ?? 0;
+  const placeRailSpaceMenuRef = useRef<(() => void) | undefined>(undefined);
+  const attachRailSpaceMenu = useCallback((menu: HTMLDetailsElement | null) => {
+    if (!menu) {
+      placeRailSpaceMenuRef.current = undefined;
+      return;
+    }
+    // Keep it on screen, including when Notifications or Mute expand.
+    const place = () => {
+      menu.style.top = `${Math.max(8, Math.min(railMenuTopRef.current, window.innerHeight - menu.offsetHeight - 8))}px`;
+    };
+    placeRailSpaceMenuRef.current = place;
+    place();
+    const observer = new ResizeObserver(place);
+    observer.observe(menu);
+    return () => {
+      if (placeRailSpaceMenuRef.current === place) placeRailSpaceMenuRef.current = undefined;
+      observer.disconnect();
+    };
+  }, []);
+  useLayoutEffect(() => {
+    if (railMenu) placeRailSpaceMenuRef.current?.();
+  }, [railMenu?.top, railMenu?.space.id]);
   const changeChannelMembership = async (action: () => Promise<unknown>, openChannel?: string, left?: Channel) => {
     if (!detail || membershipSubmitting.current) return;
     const spaceId = detail.space.id;
@@ -5439,17 +5486,7 @@ export default function Spaces({
       open
       className="space-menu rail-space-menu"
       style={{ top: railMenu.top, left: railMenu.left }}
-      ref={(menu) => {
-        if (!menu) return;
-        // Keep it on screen, including when Notifications or Mute expand.
-        const place = () => {
-          menu.style.top = `${Math.max(8, Math.min(railMenu.top, window.innerHeight - menu.offsetHeight - 8))}px`;
-        };
-        place();
-        const observer = new ResizeObserver(place);
-        observer.observe(menu);
-        return () => observer.disconnect();
-      }}
+      ref={attachRailSpaceMenu}
       onToggle={(event) => {
         if (!event.currentTarget.open) setRailMenu(undefined);
       }}
@@ -6156,12 +6193,7 @@ export default function Spaces({
                 ? detail.members
                 : undefined
         }
-        mentionDirectory={[
-          ...(visitView?.target.reporter ? [visitView.target.reporter] : []),
-          ...(directView || visitView ? [] : detail.members),
-          ...(people ?? []),
-          ...directs.flatMap((conversation) => (conversation.group ? conversation.group.members : [conversation.peer])),
-        ]}
+        mentionDirectory={mentionDirectory}
         onMessagePerson={messagePerson}
         profileSpaces={profileSpaces}
         onOpenForward={async (message) => {

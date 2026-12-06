@@ -1804,11 +1804,11 @@ fn manage<H: Host>(
                 {
                     let api = api.clone();
                     let token = token.clone();
-                    thread::spawn(move || {
+                    command_pool(false).submit(Box::new(move || {
                         if let Ok(settings) = api.notification_settings(&token) {
                             crate::os_notifications::follow_pause(&settings);
                         }
-                    });
+                    }));
                 }
                 let events = events.clone();
                 let host = host.clone();

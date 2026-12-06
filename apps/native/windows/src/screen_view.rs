@@ -573,6 +573,14 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 close(hwnd);
                 LRESULT(0)
             }
+            WM_NCDESTROY => {
+                VIEWS.with(|views| {
+                    if let Ok(mut views) = views.try_borrow_mut() {
+                        views.remove(&key(hwnd));
+                    }
+                });
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
             _ => DefWindowProcW(hwnd, msg, wp, lp),
         }
     }

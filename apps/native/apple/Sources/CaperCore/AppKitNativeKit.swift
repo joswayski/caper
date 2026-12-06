@@ -107,6 +107,7 @@ public extension NSView {
 /// Re-reads hover in whatever any scroll view scrolled, so rows that slide
 /// out from under (or into) a still pointer follow it, as web's :hover does.
 @MainActor public enum HoverSync {
+    private static var started = false
     private static let tracked = NSHashTable<NSView>.weakObjects()
     private static var activeWindow: NSWindow?
     private static var activeMouseLocation: NSPoint?
@@ -116,6 +117,8 @@ public extension NSView {
     }
 
     public static func start() {
+        guard !started else { return }
+        started = true
         NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: nil, queue: .main) { note in
             MainActor.assumeIsolated {
                 if let document = (note.object as? NSClipView)?.documentView { sync(document) }

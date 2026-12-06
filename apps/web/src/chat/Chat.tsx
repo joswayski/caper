@@ -1181,10 +1181,24 @@ export default function Chat({
 
   useEffect(() => {
     if (!onLocalPresenceChange) return;
-    const update = () => onLocalPresenceChange(appGateway().localPresence(state.online));
-    update();
-    const timer = setInterval(update, 1_000);
-    return () => clearInterval(timer);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const schedule = () => {
+      clearTimeout(timer);
+      timer = undefined;
+      const gateway = appGateway();
+      onLocalPresenceChange(gateway.localPresence(state.online));
+      if (!state.online || (typeof document !== "undefined" && document.hidden)) return;
+      const delay = gateway.localIdleDelay?.(state.online);
+      if (delay !== undefined) timer = setTimeout(schedule, delay + 50);
+    };
+    schedule();
+    const stopActivity = appGateway().onActivity?.(schedule);
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", schedule);
+    return () => {
+      clearTimeout(timer);
+      stopActivity?.();
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", schedule);
+    };
   }, [state.online, onLocalPresenceChange]);
 
   useEffect(() => {
@@ -1806,7 +1820,8 @@ export default function Chat({
     ]);
   }, [state.messages, threadRootId, blockedIds, ownId]);
   useLayoutEffect(() => {
-    const target = state.messages.find((message) => message.id === jumpMessage?.id);
+    if (!jumpMessage) return;
+    const target = state.messages.find((message) => message.id === jumpMessage.id);
     const run = target && (target.threadRootId ? threadRuns : channelRuns).get(target.clientMessageId);
     if (run) setRevealedRuns((current) => (current.has(run.first) ? current : new Set([...current, run.first])));
   }, [jumpMessage, state.messages, threadRuns, channelRuns]);
@@ -2744,7 +2759,12 @@ export default function Chat({
                         </header>
                         {message.content.text && (
                           <p>
-                            <MessageText message={message} mentionNames={mentionNames} actions={rowActions} />
+                            <MessageText
+                              text={message.content.text}
+                              mentions={message.content.mentions}
+                              mentionNames={mentionNames}
+                              actions={rowActions}
+                            />
                           </p>
                         )}
                         <MessageGif content={message.content} />

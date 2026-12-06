@@ -339,18 +339,26 @@ async fn create_conversation(pool: &PgPool, user: i64, username: &str) -> Result
 const LOOKUPS_PER_HOUR: i32 = 60;
 
 async fn lookup_rate_limit(pool: &PgPool, user: i64) -> Result<(), ApiError> {
+    lookup_rate_limit_n(pool, user, 1).await
+}
+
+async fn lookup_rate_limit_n(pool: &PgPool, user: i64, count: i32) -> Result<(), ApiError> {
+    if count <= 0 {
+        return Ok(());
+    }
     // `attempts=0` leaves the invitation window untouched for a new row.
     let attempts: i32 = sqlx::query_scalar(
-        "INSERT INTO public.space_invite_limits(user_id,attempts,direct_attempts) VALUES($1,0,1)
+        "INSERT INTO public.space_invite_limits(user_id,attempts,direct_attempts) VALUES($1,0,$3)
          ON CONFLICT(user_id) DO UPDATE SET
-           direct_attempts=CASE WHEN space_invite_limits.direct_window_start <= now()-interval '1 hour' THEN 1
-                                ELSE LEAST(space_invite_limits.direct_attempts+1,$2+1) END,
+           direct_attempts=CASE WHEN space_invite_limits.direct_window_start <= now()-interval '1 hour' THEN $3
+                                ELSE LEAST(space_invite_limits.direct_attempts+$3,$2+1) END,
            direct_window_start=CASE WHEN space_invite_limits.direct_window_start <= now()-interval '1 hour' THEN now()
                                     ELSE space_invite_limits.direct_window_start END
          RETURNING direct_attempts",
     )
     .bind(user)
     .bind(LOOKUPS_PER_HOUR)
+    .bind(count)
     .fetch_one(pool)
     .await
     .map_err(|_| chat::unavailable())?;

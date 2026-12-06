@@ -15,8 +15,9 @@ use caper_client::custom_emoji::CustomEmoji;
 use caper_client::model::DirectGroup;
 use gtk::{gdk, glib, prelude::*};
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
+use std::time::Duration;
 
 /// Avatar textures are drawn at this size and scaled down by GTK.
 const AVATAR_EDGE: u32 = 72;
@@ -31,6 +32,10 @@ const SHEET_EDGE: usize = caper_client::emoji::SHEET_EDGE as usize;
 const EMOJI_EDGE: usize = caper_client::emoji::CELL_EDGE as usize;
 /// Emoji cells kept before the ones nothing shows are dropped.
 const EMOJI_KEPT: usize = 128;
+/// Release the decoded 16 MiB Twemoji sheet after this much idle time.
+const EMOJI_SHEET_IDLE: Duration = Duration::from_secs(8);
+/// Cap rendered mascot SVG textures in RAM.
+const MAX_MASCOTS: usize = 128;
 
 /// The Lucide icons the client draws (`desktop/resources/icons`, white
 /// strokes recoloured per use).
@@ -228,9 +233,11 @@ struct Pictures {
     /// Pictures (asset id and URL) asked for while the fetches were busy,
     /// the latest last: one starts as each fetch finishes.
     waiting: Vec<(String, String)>,
-    /// Each loaded picture's two glow colours (`caper_client::space_glow`),
+    /// Each loaded space icon's two glow colours (`caper_client::space_glow`),
     /// `None` for one without a clear colour.
     glows: HashMap<String, Option<[caper_client::space_glow::Rgb; 2]>>,
+    /// Space icon assets whose glow colours should be computed off the UI thread.
+    want_glow: HashSet<String>,
     /// Custom emoji: decoded whole and letterboxed, never cropped.
     whole: HashSet<String>,
     /// Bumped on sign-out so in-flight loads from the previous account drop.
@@ -269,10 +276,13 @@ impl Pictures {
             self.used.remove(&oldest);
             self.shown.remove(&oldest);
             self.glows.remove(&oldest);
+            self.want_glow.remove(&oldest);
             self.whole.remove(&oldest);
         }
     }
 }
+
+type DecodedSheet = (usize, Vec<u8>);
 
 pub struct Images {
     /// Message media: attachments, link previews and GIFs.
@@ -285,15 +295,25 @@ pub struct Images {
     signals: async_channel::Sender<Signal>,
     icons: RefCell<HashMap<(Icon, &'static str), gdk::Texture>>,
     mascots: RefCell<HashMap<u16, gdk::Texture>>,
+    mascot_order: RefCell<VecDeque<u16>>,
     pictures: RefCell<Pictures>,
     /// The Twemoji sheet decoded last (`caper_client::emoji::sheet`), by its
-    /// index. A decoded sheet is 16 MiB, so only one stays: runs of emoji
-    /// (a picker category, a message's reactions) mostly share theirs.
-    emoji_sheet: RefCell<Option<(usize, Vec<u8>)>>,
+    /// index. A decoded sheet is 16 MiB, so only one stays and is evicted
+    /// after [`EMOJI_SHEET_IDLE`] without emoji lookups.
+    emoji_sheet: Rc<RefCell<Option<DecodedSheet>>>,
+    emoji_sheet_timer: Rc<RefCell<Option<glib::SourceId>>>,
     /// Each emoji's 128px cell by catalog id, and the count past which cells
     /// nothing shows are dropped (`EMOJI_KEPT` at first).
     emoji: RefCell<HashMap<String, gdk::Texture>>,
     emoji_trim: Cell<usize>,
+}
+
+impl Drop for Images {
+    fn drop(&mut self) {
+        if let Some(timer) = self.emoji_sheet_timer.borrow_mut().take() {
+            timer.remove();
+        }
+    }
 }
 
 impl Images {
@@ -307,11 +327,30 @@ impl Images {
             signals,
             icons: RefCell::default(),
             mascots: RefCell::default(),
+            mascot_order: RefCell::default(),
             pictures: RefCell::default(),
-            emoji_sheet: RefCell::default(),
+            emoji_sheet: Rc::default(),
+            emoji_sheet_timer: Rc::default(),
             emoji: RefCell::default(),
             emoji_trim: Cell::new(EMOJI_KEPT),
         }
+    }
+
+    fn arm_emoji_sheet_eviction(&self) {
+        if let Some(timer) = self.emoji_sheet_timer.borrow_mut().take() {
+            timer.remove();
+        }
+        let sheet = Rc::downgrade(&self.emoji_sheet);
+        let timer_slot = Rc::downgrade(&self.emoji_sheet_timer);
+        let id = glib::timeout_add_local_once(EMOJI_SHEET_IDLE, move || {
+            if let Some(timer_slot) = timer_slot.upgrade() {
+                *timer_slot.borrow_mut() = None;
+            }
+            if let Some(sheet) = sheet.upgrade() {
+                *sheet.borrow_mut() = None;
+            }
+        });
+        *self.emoji_sheet_timer.borrow_mut() = Some(id);
     }
 
     /// `icon` stroked in `color` (`#rrggbb`).
@@ -373,6 +412,8 @@ impl Images {
             let start = (row * SHEET_EDGE + x) * 4;
             cell.extend_from_slice(&sheet[start..start + EMOJI_EDGE * 4]);
         }
+        drop(decoded);
+        self.arm_emoji_sheet_eviction();
         // `download` writes GDK's default format, premultiplied BGRA.
         let texture = texture_from(EMOJI_EDGE, EMOJI_EDGE, cell, true, true);
         let mut cells = self.emoji.borrow_mut();
@@ -409,6 +450,15 @@ impl Images {
         avatar.mascot.and_then(|index| self.mascot(index))
     }
 
+    /// Like [`Self::avatar`], for a space icon whose glow colours should be
+    /// computed on the background fetch thread.
+    pub fn space_icon(&self, avatar: &Avatar, edge: u32) -> Option<gdk::Texture> {
+        if let Some((asset, _)) = &avatar.picture {
+            self.pictures.borrow_mut().want_glow.insert(asset.clone());
+        }
+        self.avatar(avatar, edge)
+    }
+
     /// Whether `avatar`'s uploaded picture has loaded, so rows can tell
     /// when theirs changed.
     pub fn picture_ready(&self, avatar: &Avatar) -> bool {
@@ -426,7 +476,16 @@ impl Images {
             caper_client::avatar_images::SVG[usize::from(index)],
             AVATAR_EDGE,
         )?;
-        self.mascots.borrow_mut().insert(index, texture.clone());
+        let mut mascots = self.mascots.borrow_mut();
+        let mut order = self.mascot_order.borrow_mut();
+        while mascots.len() >= MAX_MASCOTS {
+            let Some(oldest) = order.pop_front() else {
+                break;
+            };
+            mascots.remove(&oldest);
+        }
+        mascots.insert(index, texture.clone());
+        order.push_back(index);
         Some(texture)
     }
 
@@ -472,6 +531,7 @@ impl Images {
         let generation = pictures.generation;
         let animate = motion();
         let whole = pictures.whole.contains(asset);
+        let want_glow = !whole && pictures.want_glow.contains(asset);
         let (api, signals) = (self.api.clone(), self.signals.clone());
         let (asset, url) = (asset.to_owned(), url.to_owned());
         std::thread::spawn(move || {
@@ -487,14 +547,12 @@ impl Images {
                 })
                 .filter(|frames| !frames.is_empty())
                 .map(|frames| fit(frames, edge));
-            let glow_colors = if whole {
-                None
-            } else {
+            let glow_colors = want_glow.then(|| {
                 image
                     .as_ref()
                     .and_then(|frames| frames.first())
-                    .and_then(|(first, _)| glow(first))
-            };
+                    .and_then(|(first, _)| glow_for(first))
+            });
             let _ = signals.try_send(Signal::Picture {
                 generation,
                 asset,
@@ -514,8 +572,8 @@ impl Images {
     /// A fetch finished: keep the picture, or remember the URL that failed.
     /// `edge` is the size the fetch kept it at (`DISPLAY_EDGE` for a picture
     /// this client just prepared, which is whole).
-    /// `precomputed_glow` is `Some(colors)` when computed off-thread, or `None`
-    /// for local uploads where it is computed here.
+    /// `precomputed_glow` is `Some(colors)` for space icons computed off-thread,
+    /// or `None` for non-space-icon avatars/emoji.
     pub fn loaded(
         &self,
         generation: u64,
@@ -530,14 +588,7 @@ impl Images {
             return;
         }
         pictures.loading.remove(&asset);
-        if frames.as_ref().is_some_and(|frames| !frames.is_empty()) {
-            let glow_colors = match precomputed_glow {
-                Some(colors) => colors,
-                None => frames
-                    .as_ref()
-                    .and_then(|frames| frames.first())
-                    .and_then(|(first, _)| glow(first)),
-            };
+        if let Some(glow_colors) = precomputed_glow {
             pictures.glows.insert(asset.clone(), glow_colors);
         }
         let frames: Option<AnimationFrames> = frames.and_then(|frames| {
@@ -675,6 +726,9 @@ impl Images {
 
     pub fn clear_pictures(&self) {
         self.media.clear();
+        if let Some(timer) = self.emoji_sheet_timer.borrow_mut().take() {
+            timer.remove();
+        }
         *self.emoji_sheet.borrow_mut() = None;
         let mut pictures = self.pictures.borrow_mut();
         pictures.generation = pictures.generation.wrapping_add(1);
@@ -686,6 +740,7 @@ impl Images {
         pictures.waiting.clear();
         pictures.failed.clear();
         pictures.glows.clear();
+        pictures.want_glow.clear();
         pictures.whole.clear();
     }
 }
@@ -902,7 +957,7 @@ fn fit(frames: caper_client::pictures::Frames, edge: u32) -> caper_client::pictu
 }
 
 /// A picture's glow colours, sampled at most 32 px square.
-fn glow(image: &Rgba) -> Option<[caper_client::space_glow::Rgb; 2]> {
+pub fn glow_for(image: &Rgba) -> Option<[caper_client::space_glow::Rgb; 2]> {
     let [width, height] = image.size;
     if width.max(height) <= 32 {
         return caper_client::space_glow::icon_colors(&image.pixels);

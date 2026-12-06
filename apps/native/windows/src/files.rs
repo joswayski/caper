@@ -26,9 +26,14 @@ const GAP: f32 = 8.0;
 /// A covered spoiler file card's size, as in egui.
 const COVER: (f32, f32) = (180.0, 100.0);
 
+/// One-shot timer that releases `timeBeginPeriod(1)` after 1 s without frames.
+pub const TIMER_FINE_RELEASE: usize = 63;
+
 thread_local! {
-    /// When a GIF frame was last scheduled, while 1 ms timers are held.
-    static FINE_TIMERS: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+    /// When a GIF frame was last scheduled and the HWND holding `TIMER_FINE_RELEASE`.
+    static FINE_TIMERS: std::cell::Cell<Option<(Instant, isize)>> = const { std::cell::Cell::new(None) };
+    /// Reused scratch buffer for GIF/video RGBA→BGRA uploads on the UI thread.
+    static FRAME: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Arms timer `id` for a GIF frame due in `next`. Windows' default 15.6 ms
@@ -38,7 +43,10 @@ thread_local! {
 /// `release_fine_timers` gives them back once none has been for a second.
 pub fn arm_frame_timer(hwnd: windows::Win32::Foundation::HWND, id: usize, next: Duration) {
     use windows::Win32::UI::WindowsAndMessaging::SetTimer;
-    if FINE_TIMERS.replace(Some(Instant::now())).is_none() {
+    if FINE_TIMERS
+        .replace(Some((Instant::now(), hwnd.0 as isize)))
+        .is_none()
+    {
         unsafe { windows::Win32::Media::timeBeginPeriod(1) };
     }
     // Rounded up, so it never wakes just before the frame changes.
@@ -46,20 +54,51 @@ pub fn arm_frame_timer(hwnd: windows::Win32::Foundation::HWND, id: usize, next: 
         .as_micros()
         .div_ceil(1000)
         .clamp(1, u128::from(u32::MAX)) as u32;
-    unsafe { SetTimer(Some(hwnd), id, ms, None) };
+    unsafe {
+        SetTimer(Some(hwnd), id, ms, None);
+        // Guarantee `timeEndPeriod(1)` runs even if the message loop stays parked in `WaitMessage`.
+        SetTimer(Some(hwnd), TIMER_FINE_RELEASE, 1100, None);
+    }
 }
 
 /// Ends `arm_frame_timer`'s 1 ms timers once no frame was scheduled for a
-/// second (GIFs paused, scrolled away or closed). The message loop calls it
-/// before waiting.
+/// second (GIFs paused, scrolled away or closed). The message loop and
+/// `TIMER_FINE_RELEASE` call it.
 pub fn release_fine_timers() {
-    if FINE_TIMERS
-        .get()
-        .is_some_and(|at| at.elapsed() > Duration::from_secs(1))
+    if let Some((at, hwnd)) = FINE_TIMERS.get()
+        && at.elapsed() > Duration::from_secs(1)
     {
         FINE_TIMERS.set(None);
-        unsafe { windows::Win32::Media::timeEndPeriod(1) };
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::KillTimer(
+                Some(windows::Win32::Foundation::HWND(hwnd as _)),
+                TIMER_FINE_RELEASE,
+            );
+            windows::Win32::Media::timeEndPeriod(1);
+        }
     }
+}
+
+/// Immediately releases `timeBeginPeriod(1)` (e.g. on minimize, deactivate,
+/// or when animations stop).
+pub fn release_fine_timers_now() {
+    if let Some((_, hwnd)) = FINE_TIMERS.take() {
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::KillTimer(
+                Some(windows::Win32::Foundation::HWND(hwnd as _)),
+                TIMER_FINE_RELEASE,
+            );
+            windows::Win32::Media::timeEndPeriod(1);
+        }
+    }
+}
+
+/// Frees the reused RGBA→BGRA frame scratch buffer when playback stops.
+pub fn clear_frame_scratch() {
+    FRAME.with_borrow_mut(|pixels| {
+        pixels.clear();
+        pixels.shrink_to_fit();
+    });
 }
 
 /// Direct2D bitmaps for the shared media cache.
@@ -72,7 +111,8 @@ fn bgra(image: &caper_client::Rgba) -> Vec<u8> {
     out
 }
 
-/// Unmultiplied RGBA to premultiplied BGRA into a reused buffer.
+/// Unmultiplied RGBA to premultiplied BGRA into a reused buffer, fast-pathing
+/// fully opaque and transparent pixels.
 fn bgra_into(rgba: &[u8], out: &mut Vec<u8>) {
     out.clear();
     out.reserve(rgba.len());
@@ -91,7 +131,8 @@ fn bgra_into(rgba: &[u8], out: &mut Vec<u8>) {
 }
 
 /// Uploads unmultiplied RGBA pixels into `frame` (reusing the bitmap when
-/// dimensions match) using a thread-local scratch buffer instead of copying `rgba`.
+/// dimensions match) using the shared thread-local scratch buffer instead of
+/// copying `rgba`.
 pub fn update_rgba(
     dc: &ID2D1DeviceContext,
     frame: &mut Option<ID2D1Bitmap1>,
@@ -101,16 +142,14 @@ pub fn update_rgba(
     if size[0] == 0 || size[1] == 0 || rgba.len() < size[0] * size[1] * 4 {
         return;
     }
-    thread_local! {
-        static FRAME: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
-    }
     let (w, h) = (size[0] as u32, size[1] as u32);
+    let expected = size[0] * size[1] * 4;
     let same = frame.as_ref().is_some_and(|b| unsafe {
         let s = b.GetPixelSize();
         s.width == w && s.height == h
     });
     FRAME.with_borrow_mut(|pixels| {
-        bgra_into(rgba, pixels);
+        bgra_into(&rgba[..expected], pixels);
         match frame {
             Some(b) if same => unsafe {
                 let _ = b.CopyFromMemory(None, pixels.as_ptr().cast(), w * 4);
@@ -166,9 +205,6 @@ impl Textures for D2d {
 
     fn update(&mut self, texture: &mut ID2D1Bitmap1, image: &caper_client::Rgba) {
         // A GIF's every frame lands here: convert into one reused buffer.
-        thread_local! {
-            static FRAME: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
-        }
         FRAME.with_borrow_mut(|pixels| {
             bgra_into(&image.pixels, pixels);
             unsafe {

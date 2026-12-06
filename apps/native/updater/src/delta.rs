@@ -189,8 +189,8 @@ pub fn apply(
                     qbsdiff::Bspatch::new(&delta)?.apply(&base_bytes, &mut output)?;
                 }
                 Source::Full { offset, length } => {
-                    let compressed = read_data(&mut bundle, data_start, *offset, *length)?;
-                    let mut decoder = bzip2::read::BzDecoder::new(&compressed[..]);
+                    seek_data(&mut bundle, data_start, *offset, *length)?;
+                    let mut decoder = bzip2::read::BzDecoder::new((&mut bundle).take(*length));
                     io::copy(&mut (&mut decoder).take(size + 1), &mut output)?;
                 }
             }
@@ -240,7 +240,7 @@ fn read_header(bundle: &mut fs::File) -> io::Result<(Header, u64)> {
     Ok((header, (MAGIC.len() + 4) as u64 + u64::from(length)))
 }
 
-fn read_data(bundle: &mut fs::File, start: u64, offset: u64, length: u64) -> io::Result<Vec<u8>> {
+fn seek_data(bundle: &mut fs::File, start: u64, offset: u64, length: u64) -> io::Result<()> {
     let end = start
         .checked_add(offset)
         .and_then(|position| position.checked_add(length))
@@ -249,6 +249,11 @@ fn read_data(bundle: &mut fs::File, start: u64, offset: u64, length: u64) -> io:
         return Err(error("patch data is out of range"));
     }
     bundle.seek(SeekFrom::Start(start + offset))?;
+    Ok(())
+}
+
+fn read_data(bundle: &mut fs::File, start: u64, offset: u64, length: u64) -> io::Result<Vec<u8>> {
+    seek_data(bundle, start, offset, length)?;
     let mut bytes = vec![0; length as usize];
     bundle.read_exact(&mut bytes)?;
     Ok(bytes)
@@ -267,7 +272,7 @@ fn read_base(install: &Path, path: &str, size: u64, sha256: &str) -> io::Result<
     if size > MAX_FILE_BYTES {
         return Err(error("patch base is too large"));
     }
-    let mut bytes = Vec::new();
+    let mut bytes = Vec::with_capacity(size as usize);
     open_base(install, path)?
         .take(size + 1)
         .read_to_end(&mut bytes)?;

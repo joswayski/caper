@@ -1072,8 +1072,9 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
             }
         }
         let reload = changed.filter { if case let .row(id) = $0 { nextRows[id]?.remeasures(from: rows[id]) == true } else { false } }
+        let reloadSet = Set(reload)
         snapshot.reloadItems(reload)
-        snapshot.reconfigureItems(changed.filter { !reload.contains($0) })
+        snapshot.reconfigureItems(changed.filter { !reloadSet.contains($0) })
         rows = nextRows
         days = nextDays
         blockedRuns = nextRuns

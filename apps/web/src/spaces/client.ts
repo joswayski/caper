@@ -723,9 +723,12 @@ export function listSpaceVoiceActivity() {
   return request<{ spaceIds: string[] }>("/api/spaces/voice-activity", { signal: AbortSignal.timeout(10_000) });
 }
 
-export function getSpace(spaceId: string) {
+export function getSpace(spaceId: string, signal?: AbortSignal) {
+  const timeout = AbortSignal.timeout(10_000);
   return withPeople(
-    request<SpaceDetail>(`/api/spaces/${pathId(spaceId)}`, { signal: AbortSignal.timeout(10_000) }),
+    request<SpaceDetail>(`/api/spaces/${pathId(spaceId)}`, {
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    }),
     (value) => value.members,
   );
 }
@@ -827,7 +830,7 @@ export function deleteChannel(spaceId: string, channelId: string) {
 }
 
 /** One page of members (owner first, then by username); `next` continues it. `q` searches the whole space. */
-export function listSpaceMembers(spaceId: string, page: { after?: string; q?: string } = {}) {
+export function listSpaceMembers(spaceId: string, page: { after?: string; q?: string } = {}, signal?: AbortSignal) {
   const params = new URLSearchParams();
   if (page.after) params.set("after", page.after);
   if (page.q) params.set("q", page.q);
@@ -835,6 +838,7 @@ export function listSpaceMembers(spaceId: string, page: { after?: string; q?: st
   return withPeople(
     request<{ members: Member[]; next: string | null; memberCount: number }>(
       `/api/spaces/${pathId(spaceId)}/members${search}`,
+      signal ? { signal } : undefined,
     ),
     (value) => value.members,
   );

@@ -181,7 +181,7 @@ final class AttachmentImageLoader: @unchecked Sendable {
                     kCGImageSourceShouldCacheImmediately: true,
                     kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
                 ]
-                guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+                guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
                       let decoded = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { throw AttachmentLoadError.undecodable }
                 let image = DisplayPixels.prepare(decoded)
                 self.cache.setObject(CachedAttachmentImage(image), forKey: key as NSString, cost: image.bytesPerRow * image.height)

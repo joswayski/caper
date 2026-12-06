@@ -32,7 +32,12 @@ pub fn load() -> CaperClicker {
     }
 }
 
+static SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static PENDING_SAVE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+static SAVING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn write(contents: &str) {
+    let _guard = SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = storage_path();
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -44,18 +49,68 @@ thread_local! {
     static LAST_SAVED: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
-pub fn save(game: &CaperClicker) {
-    write(&game.serialize(now_ms()));
-    LAST_SAVED.with_borrow_mut(|last| *last = Some(game.serialize(0)));
-}
-
 fn save_if_changed(game: &CaperClicker) {
     let sig = game.serialize(0);
     if LAST_SAVED.with_borrow(|last| last.as_deref() == Some(sig.as_str())) {
         return;
     }
+    *PENDING_SAVE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     write(&game.serialize(now_ms()));
     LAST_SAVED.with_borrow_mut(|last| *last = Some(sig));
+}
+
+fn save_if_changed_async(game: &CaperClicker) {
+    let sig = game.serialize(0);
+    if LAST_SAVED.with_borrow(|last| last.as_deref() == Some(sig.as_str())) {
+        return;
+    }
+    LAST_SAVED.with_borrow_mut(|last| *last = Some(sig));
+    save_async(game);
+}
+
+fn save_async(game: &CaperClicker) {
+    LAST_SAVED.with_borrow_mut(|last| *last = Some(game.serialize(0)));
+    let payload = game.serialize(now_ms());
+    *PENDING_SAVE.lock().unwrap_or_else(|e| e.into_inner()) = Some(payload);
+    if SAVING
+        .compare_exchange(
+            false,
+            true,
+            std::sync::atomic::Ordering::AcqRel,
+            std::sync::atomic::Ordering::Acquire,
+        )
+        .is_ok()
+    {
+        std::thread::spawn(|| {
+            loop {
+                let next = PENDING_SAVE
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take();
+                let Some(contents) = next else {
+                    SAVING.store(false, std::sync::atomic::Ordering::Release);
+                    let more = PENDING_SAVE
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .is_some();
+                    if !more
+                        || SAVING
+                            .compare_exchange(
+                                false,
+                                true,
+                                std::sync::atomic::Ordering::AcqRel,
+                                std::sync::atomic::Ordering::Acquire,
+                            )
+                            .is_err()
+                    {
+                        break;
+                    }
+                    continue;
+                };
+                write(&contents);
+            }
+        });
+    }
 }
 
 pub fn is_unlocked() -> bool {
@@ -83,7 +138,7 @@ pub fn open_window(parent: &gtk::Window, on_report: Rc<dyn Fn(u32, u32)>) {
     // Pay the time away before the save below stamps a fresh `saved_at`.
     let offline = initial.apply_offline(now_ms());
     initial.unlocked_easter_egg = true;
-    save(&initial);
+    save_async(&initial);
 
     let game = Rc::new(RefCell::new(initial));
     let banner: Banner = Rc::new(RefCell::new(None));
@@ -382,7 +437,7 @@ pub fn open_window(parent: &gtk::Window, on_report: Rc<dyn Fn(u32, u32)>) {
                                         caper_client::squishy::SquishySound::Blep,
                                         g.upgrades.len() as u32,
                                     );
-                                    save(&g);
+                                    save_async(&g);
                                 }
                                 ok
                             };
@@ -456,7 +511,7 @@ pub fn open_window(parent: &gtk::Window, on_report: Rc<dyn Fn(u32, u32)>) {
                             caper_client::squishy::SquishySound::Boing,
                             g.owned_count(gen_id),
                         );
-                        save(&g);
+                        save_async(&g);
                     }
                     ok
                 };
@@ -492,7 +547,7 @@ pub fn open_window(parent: &gtk::Window, on_report: Rc<dyn Fn(u32, u32)>) {
                         caper_client::squishy::SquishySound::Dizzy,
                         g.total_clicks as u32,
                     );
-                    save(&g);
+                    save_async(&g);
                 }
                 res
             };
@@ -566,7 +621,7 @@ pub fn open_window(parent: &gtk::Window, on_report: Rc<dyn Fn(u32, u32)>) {
                 {
                     let mut g = game_r.borrow_mut();
                     g.reset_game();
-                    save(&g);
+                    save_async(&g);
                 }
                 show(&banner_r, "Jar rinsed clean. Fresh brine!".into());
                 earned_r.borrow_mut().clear();
@@ -617,7 +672,7 @@ pub fn open_window(parent: &gtk::Window, on_report: Rc<dyn Fn(u32, u32)>) {
             let count = ticks.get().wrapping_add(1);
             ticks.set(count);
             if count.is_multiple_of(20) {
-                save_if_changed(&game_tick.borrow());
+                save_if_changed_async(&game_tick.borrow());
             }
             refresh_tick();
             glib::ControlFlow::Continue

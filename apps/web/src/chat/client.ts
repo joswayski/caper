@@ -748,6 +748,28 @@ export class ChatClient {
     this.update({ thread: undefined });
   }
 
+  private static readonly MAX_CACHED_THREADS = 24;
+
+  private cacheThreadPage(rootId: string, page: ThreadViewState) {
+    this.threadPages.delete(rootId);
+    this.threadPages.set(rootId, page);
+    if (this.threadPages.size > ChatClient.MAX_CACHED_THREADS) {
+      const activeRootId = this.state.thread?.rootId;
+      for (const key of this.threadPages.keys()) {
+        if (key === activeRootId || key === rootId) continue;
+        this.threadPages.delete(key);
+        if (this.threadPages.size <= ChatClient.MAX_CACHED_THREADS) break;
+      }
+    }
+  }
+
+  private pendingThreadRequests(rootId: string) {
+    const prefix = `${rootId}:`;
+    const matches: Array<[string, { promise: Promise<void>; controller: AbortController }]> = [];
+    for (const entry of this.threadRequests) if (entry[0].startsWith(prefix)) matches.push(entry);
+    return matches;
+  }
+
   async openThread(rootId: string, around?: string) {
     if (this.state.thread?.rootId !== rootId) this.threadReadsPaused.clear();
     if (around) {
@@ -758,10 +780,12 @@ export class ChatClient {
       return;
     }
     if (this.state.thread?.rootId === rootId) {
-      await this.threadRequests.get(rootId)?.promise;
+      const pending = this.pendingThreadRequests(rootId);
+      if (pending.length) await Promise.all(pending.map(([, request]) => request.promise));
       return;
     }
     const cached = this.threadPages.get(rootId);
+    if (cached) this.cacheThreadPage(rootId, cached);
     this.update({
       thread: cached ?? {
         rootId,
@@ -780,8 +804,10 @@ export class ChatClient {
   async retryThread(around?: string) {
     const rootId = this.state.thread?.rootId;
     if (!rootId) return;
-    this.threadRequests.get(rootId)?.controller.abort();
-    this.threadRequests.delete(rootId);
+    for (const [key, request] of this.pendingThreadRequests(rootId)) {
+      request.controller.abort();
+      this.threadRequests.delete(key);
+    }
     this.threadPages.delete(rootId);
     await this.loadThreadPage(rootId, false, around);
   }
@@ -797,8 +823,6 @@ export class ChatClient {
   }
 
   private loadThreadPage(rootId: string, older = false, around?: string, newer = false): Promise<void> {
-    const pending = this.threadRequests.get(rootId);
-    if (pending) return pending.promise;
     const channelId = this.state.channelId;
     if (!channelId || this.controller.signal.aborted || this.loadingHistory) return Promise.resolve();
     const thread = this.threadPages.get(rootId) ?? {
@@ -807,6 +831,17 @@ export class ChatClient {
       loadingOlder: false,
       hasMore: false,
     };
+    const requestKey = `${rootId}:${
+      around
+        ? `around:${around}`
+        : newer
+          ? `newer:${thread.after ?? ""}`
+          : older
+            ? `older:${thread.before ?? ""}`
+            : "initial"
+    }`;
+    const pending = this.threadRequests.get(requestKey);
+    if (pending) return pending.promise;
     const controller = new AbortController();
     const generation = this.generation;
     const current = () =>
@@ -862,7 +897,8 @@ export class ChatClient {
         )
           throw new Error("The chat service returned an invalid thread.");
         // Merge instead of replacing: live replies/reactions may arrive during GET.
-        const loaded = new Set(this.timeline.messages.map((message) => message.id));
+        const beforeMessages = this.timeline.messages;
+        const loaded = new Set(beforeMessages.map((message) => message.id));
         const rows = [history.root, ...history.messages];
         for (const message of rows)
           if (isChannelMessage(message) && !loaded.has(message.id)) this.threadOnlyRows.add(message.id);
@@ -882,11 +918,15 @@ export class ChatClient {
           windowEnd: older ? thread.windowEnd : history.hasNewer ? history.messages.at(-1)?.seq : undefined,
           focusMessageId: around ?? (older || newer ? thread.focusMessageId : undefined),
         };
-        this.threadPages.set(rootId, pageState);
-        this.update({
-          messages: this.timeline.messages,
-          ...(visible() ? { thread: pageState } : {}),
-        });
+        this.cacheThreadPage(rootId, pageState);
+        const isVisible = visible();
+        const nextMessages = this.timeline.messages;
+        if (isVisible || nextMessages !== beforeMessages) {
+          this.update({
+            messages: nextMessages,
+            ...(isVisible ? { thread: pageState } : {}),
+          });
+        }
       } catch (error) {
         if (visible())
           this.update({
@@ -903,9 +943,9 @@ export class ChatClient {
           });
       }
     })().finally(() => {
-      if (this.threadRequests.get(rootId)?.controller === controller) this.threadRequests.delete(rootId);
+      if (this.threadRequests.get(requestKey)?.controller === controller) this.threadRequests.delete(requestKey);
     });
-    this.threadRequests.set(rootId, { promise, controller });
+    this.threadRequests.set(requestKey, { promise, controller });
     return promise;
   }
 

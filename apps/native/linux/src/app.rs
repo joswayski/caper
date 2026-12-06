@@ -1236,8 +1236,7 @@ pub fn start(
                     glow,
                     edge,
                 } => {
-                    app.images
-                        .loaded(generation, asset, url, image, Some(glow), edge);
+                    app.images.loaded(generation, asset, url, image, glow, edge);
                     app.rendered_members.borrow_mut().take();
                     // Pictures arrive in bursts (a space's avatars): one
                     // sidebar rebuild after the burst, not one per picture.
@@ -7886,7 +7885,7 @@ impl App {
                             )),
                         };
                         self.images
-                            .avatar(&avatar, edge)
+                            .space_icon(&avatar, edge)
                             .map(|_| icon.asset.to_owned())
                     });
                     RailSpaceKey {

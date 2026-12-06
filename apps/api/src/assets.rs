@@ -1490,7 +1490,7 @@ async fn complete_inner(
     }
     // Acquire the DB transaction only after R2 I/O and media cleaning finish.
     let mut tx = assets.pool.begin().await.map_err(database_error)?;
-    let mut row: Row = sqlx::query_as(&format!(
+    let Some(mut row): Option<Row> = sqlx::query_as(&format!(
         "SELECT {COLUMNS} FROM public.assets WHERE external_id=$1 AND owner_id=$2 AND deleted_at IS NULL FOR UPDATE"
     ))
     .bind(&asset)
@@ -1498,7 +1498,16 @@ async fn complete_inner(
     .fetch_optional(&mut *tx)
     .await
     .map_err(database_error)?
-    .ok_or_else(not_found)?;
+    else {
+        // Cancelled or deleted while publishing. Drop tx and clean up best-effort now;
+        // purge/PurgeSweep covers any missed keys.
+        drop(tx);
+        for (key, _, _) in &checks {
+            let _ = assets.r2.delete(key).await;
+            let _ = assets.r2.delete(&privacy::staged(key)).await;
+        }
+        return Err(not_found());
+    };
     if row.uploaded_at.is_some() {
         tx.commit().await.map_err(database_error)?;
         return completed(&state, assets, &row, principal.user.id).await;

@@ -257,6 +257,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -295,6 +297,7 @@ class MainActivity : ComponentActivity() {
             level == android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
             EmojiArtwork.trimMemory()
             AttachDrawerCache.trimMemory()
+            AttachmentImages.trimMemory(this)
         }
     }
     // Type to compose, as on Win32: a hardware key no field took (nothing has focus, as after a
@@ -333,9 +336,20 @@ class MainActivity : ComponentActivity() {
             intent.getStringExtra(CaperNotifications.EXTRA_CONVERSATION_ID)?.let(viewModel::requestCallJoin)
     }
 
+    override fun onStart() {
+        super.onStart()
+        viewModel.setForeground(true)
+        VoiceCallService.setForeground(true)
+    }
+
+    override fun onStop() {
+        viewModel.setForeground(false)
+        VoiceCallService.setForeground(false)
+        super.onStop()
+    }
+
     override fun onResume() {
         super.onResume()
-        viewModel.setForeground(true)
         if (BuildConfig.FIXTURE_MODE) return
         brandingJob?.cancel()
         brandingJob = lifecycleScope.launch {
@@ -347,7 +361,6 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
-        viewModel.setForeground(false)
         brandingJob?.cancel()
         brandingJob = null
         super.onPause()
@@ -523,15 +536,20 @@ internal data class VoiceJoinIntent(
     // A message link (from another app, a message or a card) opens once Home shows; the API checks access.
     val openedMessageLink by viewModel.messageLinkToOpen.collectAsStateWithLifecycle()
     LaunchedEffect(openedMessageLink) { if (openedMessageLink != null) { overlay = null; viewModel.openPendingMessageLink() } }
+    val localLinks = LocalMessageLinks.current
+    LaunchedEffect(state.account?.id) { localLinks?.clearCache() }
     Scaffold(containerColor = Blackout) { padding ->
         // The bottom inset Scaffold pads for is part of the keyboard's, so only the rest is added.
         // A finger that slides off a button, row or image never presses it, on every screen.
         // Navigation keys go ahead of the focused field; Escape only once nothing else took it.
         Box(Modifier.fillMaxSize().onPreviewKeyEvent { navigationKey(it.nativeKeyEvent, viewModel, keyContext) }
             .onKeyEvent { escapeMarksRead(it.nativeKeyEvent, viewModel) }.swipeCancelsPresses().padding(padding).consumeWindowInsets(padding).imePadding()) {
-            // Settings covers the app: what's underneath leaves the accessibility tree while it is open.
-            Box(Modifier.fillMaxSize().then(if (settingsPage != null && homeVisible) Modifier.clearAndSetSemantics {} else Modifier)) {
-            CompositionLocalProvider(LocalSettingsFocus provides settingsFocus) { when (val screen = state.screen) {
+        // Settings covers the app: what's underneath leaves the accessibility tree while it is open.
+        Box(Modifier.fillMaxSize().then(if (settingsPage != null && homeVisible) Modifier.clearAndSetSemantics {} else Modifier)) {
+        CompositionLocalProvider(
+            LocalSettingsFocus provides settingsFocus,
+            LocalSpaceGlowPaused provides (settingsPage != null && homeVisible),
+        ) { when (val screen = state.screen) {
                 SessionScreen.Loading -> BrandLoading(viewModel::reportSquishes)
                 SessionScreen.SignedOut -> LoginScreen(state.busy, state.error, viewModel::clearError, viewModel::requestCode)
                 is SessionScreen.Verify -> VerifyScreen(screen, state.busy, state.error, viewModel::clearError, viewModel::showLogin, viewModel::verify, viewModel::resendCode)
@@ -2156,6 +2174,15 @@ internal fun headerSubtitle(members: Int?, inVoice: Int): String = listOfNotNull
     }
 }
 
+@Composable private fun AccountBarAvatar(state: AppUiState, viewModel: CaperViewModel, voice: VoiceState, dnd: Boolean) {
+    val canSpeak = inVoice(voice) && !voice.muted && voice.selfId != null
+    val selfSpeaking = if (canSpeak) {
+        val liveSpeaking by VoiceCallService.speakingParticipants.collectAsStateWithLifecycle()
+        voice.selfId in liveSpeaking || voice.selfId in voice.speakingParticipants
+    } else false
+    AccountAvatar(state, viewModel, dnd = dnd, speaking = selfSpeaking)
+}
+
 @Composable private fun AccountAvatar(state: AppUiState, viewModel: CaperViewModel, dnd: Boolean = false, speaking: Boolean = false) {
     val name = state.account?.displayName ?: "Guest"
     // Web: account spaces show the server's presence for you; General and guests show local presence.
@@ -2216,7 +2243,6 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
         voicePending -> LiveCallAmberBorder
         else -> LiveCallBorder
     }
-    val selfSpeaking = inCall && !voice.muted && voice.selfId != null && voice.selfId in voice.speakingParticipants
     var profileMenuOpen by remember { mutableStateOf(false) }
     // "Update available" above the account bar, as on desktop.
     val updateAvailable by viewModel.phoneUpdate.available.collectAsStateWithLifecycle()
@@ -2263,7 +2289,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                         // avatar shows alone; the button above still names the account.
                         val nameFits = maxWidth >= 30.dp + 7.dp + 44.dp
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            AccountAvatar(state, viewModel, dnd = dndLabel != null, speaking = selfSpeaking)
+                            AccountBarAvatar(state, viewModel, voice, dnd = dndLabel != null)
                             if (nameFits) {
                                 Spacer(Modifier.width(7.dp))
                                 Column {
@@ -3519,7 +3545,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                     }
                 }
                 maxSeq
-            }.collect { seq ->
+            }.distinctUntilChanged().collect { seq ->
                 if (seq != null) viewModel.threadReplyVisible(channel, root, seq)
             }
         }
@@ -3587,6 +3613,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
     val firstRow = if (inThread) 0 else 1
     val newer = !inThread && state.hasNewerMessages
     val keys = remember(rows) { rows.map { it.key } }
+    val followReactions = remember(messages) { messages.takeLast(FOLLOW_REACTION_ROWS).map { it.reactions } }
     val threadPaging = state.thread?.loading == true && !skeleton
     // The newest of your outgoing messages: each send, queued or not, reveals the latest row.
     FollowLatest(listState, follow, FollowFrame(keys, outgoing.lastOrNull()?.clientMessageId,
@@ -3594,7 +3621,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
         loadingOlder = if (inThread) threadPaging else state.loadingOlder,
         historical = if (inThread) state.thread?.hasNewer == true else state.hasNewerMessages,
         loadingNewer = if (inThread) threadPaging && state.thread?.hasNewer == true else state.loadingNewer,
-        reactions = messages.takeLast(FOLLOW_REACTION_ROWS).map { it.reactions },
+        reactions = followReactions,
         jump = state.focusRevision.takeIf { state.focusedMessageId?.let { id -> messages.any { it.id == id } } == true }),
         firstRow, firstRow + rows.size + outgoing.size + listOf(skeleton, empty, newer).count { it } - 1, ready = !skeleton, displacement = displacement)
     // Screen readers hear the newest message as it arrives (web's polite live region); a blocked
@@ -3658,6 +3685,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
     val unreadThreads = state.unreadThreads
     val rowPendingStatus by rememberUpdatedState(pendingStatus)
     val emptyNotes = empty && state.selectedDirect?.isSelf(state.account?.id) == true
+    val emptyConversationId = state.selectedChannel?.id ?: state.selectedDirectId ?: "empty"
     val emptyDetail = if (!empty || emptyNotes || state.visit != null) null else state.selectedChannel?.name.orEmpty().let { name ->
         when {
             state.selectedChannel?.direct != true -> "Start the conversation in #$name."
@@ -3796,7 +3824,6 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
             }
         } }
         if (empty) item(contentType = "empty") { Box(Modifier.fillParentMaxSize(), contentAlignment = Alignment.Center) {
-            val emptyConversationId = state.selectedChannel?.id ?: state.selectedDirectId ?: "empty"
             // Inset like messages, so longer notes wrap clear of the edges on phones.
             Column(Modifier.padding(horizontal = 18.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 key(emptyConversationId, inThread) {
@@ -3958,9 +3985,24 @@ internal fun liveAppend(before: FollowFrame?, now: FollowFrame): Boolean {
     if (before == null || before.historical || now.historical || before.loadingOlder || now.loadingOlder ||
         before.loadingNewer || now.loadingNewer || before.jump != now.jump || before.clientIds.isEmpty()) return false
     // A remote row may arrive just before the pending row; confirmation retains its client ID.
-    val previousRows = before.clientIds.filterNot { it == before.pendingId }
-    val currentRows = now.clientIds.filterNot { it == now.pendingId }
-    return currentRows.take(previousRows.size) == previousRows && now.clientIds.any { it !in before.clientIds }
+    val prevIds = before.clientIds
+    val currIds = now.clientIds
+    val prevPending = before.pendingId
+    val currPending = now.pendingId
+    var i = 0
+    var j = 0
+    while (i < prevIds.size) {
+        if (prevIds[i] == prevPending) { i++; continue }
+        while (j < currIds.size && currIds[j] == currPending) j++
+        if (j >= currIds.size || currIds[j] != prevIds[i]) return false
+        i++
+        j++
+    }
+    val beforeSet = HashSet<String>(prevIds.size * 2).apply { addAll(prevIds) }
+    for (id in currIds) {
+        if (id !in beforeSet) return true
+    }
+    return false
 }
 
 /** Recent rows whose reaction chips can grow the bottom of the list: more than a screen of short messages. */
@@ -4599,17 +4641,7 @@ private val emojiPickerCategories = listOf(
  * Picker order approximating web's: smileys (the emoticon block, then other faces) before people, then the other
  * categories with flags last. The catalog itself is in code point order; sorting is stable within each group.
  */
-internal val emojiPickerOrder: Comparator<EmojiEntry> = compareBy<EmojiEntry>(
-    { entry -> emojiPickerCategories.indexOfFirst { it.first == entry.category }.let { rank -> if (rank < 0) emojiPickerCategories.size else rank } },
-    {
-        val point = it.id.substringBefore('-').toIntOrNull(16) ?: 0
-        when {
-            it.category != "smileys_people" || point in 0x1f600..0x1f64f -> 0
-            "face" in it.name || "face" in it.keywords.split(' ') -> 1
-            else -> 2
-        }
-    },
-)
+internal val emojiPickerOrder: Comparator<EmojiEntry> = chat.caper.android.ui.emojiPickerEntryOrder
 
 /** [reactions]: a reaction picker, which also offers your spaces' custom emoji and Add emoji. Message text stays standard. */
 @Composable internal fun EmojiPicker(onDismiss: () -> Unit, title: String = "Add reaction", reactions: CaperViewModel? = null, select: (String) -> Unit) {
@@ -4625,13 +4657,14 @@ private class PickerChoice(val key: String, val entry: EmojiEntry?, val custom: 
 
 @Composable internal fun EmojiPickerContent(onDismiss: () -> Unit, title: String = "Insert emoji", reactions: CaperViewModel? = null, select: (String) -> Unit) {
     val context = LocalContext.current
-    // Picker order, as on web: smileys and people first, flags last.
-    val catalog = remember { EmojiArtwork.catalog(context).filter { it.selectable }.sortedWith(emojiPickerOrder) }
+    // Picker order, as on web: smileys and people first, flags last (precomputed off Main during catalog load).
+    val catalog = remember { EmojiArtwork.pickerCatalog(context) }
     var query by rememberSaveable { mutableStateOf("") }
     var category by rememberSaveable { mutableStateOf(emojiPickerCategories.first().first) }
     var adding by remember { mutableStateOf(false) }
     // Show the last list at once and refresh it each time a reaction picker opens; a failure leaves none.
-    val emojiSpaces = reactions?.state?.collectAsState()?.value?.emojiSpaces
+    val emojiSpacesFlow = remember(reactions) { reactions?.state?.map { it.emojiSpaces }?.distinctUntilChanged() }
+    val emojiSpaces = emojiSpacesFlow?.collectAsStateWithLifecycle(initialValue = reactions?.state?.value?.emojiSpaces ?: emptyList())?.value
     if (reactions != null) LaunchedEffect(Unit) { reactions.loadEmojiSpaces() }
     val spaces = emojiSpaces.orEmpty().filter { it.emojis.isNotEmpty() }
     val canAdd = reactions != null && emojiSpaces.orEmpty().any { it.canCreate }
@@ -4964,13 +4997,15 @@ internal const val DELETED_REPLY = "Original message was deleted."
             }
             // A grouped row's "(edited)" follows its text instead.
             val inlineEdited = grouped && edited
+            // Pending messages have emphasis but no mention or link actions.
+            val links = remember(text, mentions, pending, deleted) {
+                if (deleted || pending || text.isEmpty()) emptyList() else messageLinkRanges(text, mentions.map { it.start until it.end })
+            }
             // A file-only message has empty text: show just its files.
             if (deleted) Text(DELETED_MESSAGE, color = TextMuted, fontSize = 14.sp, lineHeight = 21.sp, fontStyle = FontStyle.Italic)
             else if (text.isNotEmpty() || inlineEdited) {
                 val parsedBlocks = remember(text) { chat.caper.android.data.parseMessageBlocks(text) }
                 val hasCodeBlocks = remember(parsedBlocks) { parsedBlocks.any { it is chat.caper.android.data.ParsedMessageBlock.Code } }
-                // Pending messages have emphasis but no mention or link actions.
-                val links = remember(text, mentions, pending) { if (pending) emptyList() else messageLinkRanges(text, mentions.map { it.start until it.end }) }
                 // Spoilers this row has revealed, by index; tapping one shows it until the row leaves.
                 var revealed by remember(text) { mutableStateOf(emptySet<Int>()) }
                 if (hasCodeBlocks) {
@@ -5055,7 +5090,10 @@ internal const val DELETED_REPLY = "Original message was deleted."
                 caption = listOf(author, timeLabel(createdAt, hour24)).filter { it.isNotEmpty() }.joinToString(" · "),
             )
             if (!deleted) MessageEmbeds(embeds)
-            if (!deleted && !pending) MessageLinkCards(text)
+            if (!deleted && !pending) {
+                val cardLinks = remember(links) { links.mapNotNull { chat.caper.android.data.messageLink(it.href) }.distinctBy { it.second }.take(5) }
+                if (cardLinks.isNotEmpty()) MessageLinkCards(text, precomputedLinks = cardLinks)
+            }
         }
     }
 }
@@ -5401,12 +5439,14 @@ internal fun openExternalLink(uriHandler: UriHandler, href: String) {
 /** A typist's emoji (up to 3) in the dots' place, bouncing in turn like them, still when animations are off. */
 @Composable private fun TypingEmojis(emojis: List<String>) {
     val still = reducedMotion()
-    val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "typing-emojis")
+    val transition = if (still) null else androidx.compose.animation.core.rememberInfiniteTransition(label = "typing-emojis")
     // The label says who is typing; the emoji are decoration.
     Row(Modifier.clearAndSetSemantics {}, horizontalArrangement = Arrangement.spacedBy(1.dp), verticalAlignment = Alignment.CenterVertically) {
         emojis.forEachIndexed { index, emoji ->
-            val bounce = if (still) null else typingBounce(transition, index)
-            EmojiImage(emoji, null, Modifier.size(12.dp).graphicsLayer { translationY = -2.dp.toPx() * (bounce?.value ?: 0f) })
+            val bounceState = transition?.let { typingBounce(it, index) }
+            EmojiImage(emoji, null, Modifier.size(12.dp).graphicsLayer {
+                translationY = -2.dp.toPx() * (bounceState?.value ?: 0f)
+            })
         }
     }
 }
@@ -5426,14 +5466,14 @@ internal fun openExternalLink(uriHandler: UriHandler, href: String) {
 /** Web's three 4px dots: 1.2 s bounce staggered by .15 s, still when animations are off. */
 @Composable private fun TypingDots() {
     val still = reducedMotion()
-    val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "typing-dots")
+    val transition = if (still) null else androidx.compose.animation.core.rememberInfiniteTransition(label = "typing-dots")
     Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
         repeat(3) { index ->
-            val bounce = if (still) null else typingBounce(transition, index)
+            val bounceState = transition?.let { typingBounce(it, index) }
             Box(Modifier.size(4.dp).graphicsLayer {
-                val b = bounce?.value ?: 0f
-                translationY = -3.dp.toPx() * b
-                alpha = .45f + .55f * b
+                val bounce = bounceState?.value ?: 0f
+                translationY = -3.dp.toPx() * bounce
+                alpha = .45f + .55f * bounce
             }.clip(CircleShape).background(TextMuted))
         }
     }

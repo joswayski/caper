@@ -35,25 +35,30 @@ pub(super) async fn list(
         } else {
             participating_channel_spaces(pool, &channels, principal.user.id).await?
         };
-        let checks: Vec<_> = rooms
-            .into_iter()
-            .filter_map(|room| {
-                let space = room
-                    .media_channel
-                    .as_ref()
-                    .and_then(|channel| participating.get(channel))
-                    .and_then(|id| spaces.get(id))?
-                    .clone();
-                Some(async move {
-                    let occupied = room
-                        .read(|registry| {
-                            Ok(registry.participants.values().any(|p| p.monitor.is_none()))
-                        })
-                        .await?;
-                    Ok::<_, ApiError>((space, occupied))
-                })
-            })
-            .collect();
+        let mut by_space: HashMap<String, Vec<AppState>> = HashMap::new();
+        for room in rooms {
+            if let Some(space) = room
+                .media_channel
+                .as_ref()
+                .and_then(|channel| participating.get(channel))
+                .and_then(|id| spaces.get(id))
+            {
+                by_space.entry(space.clone()).or_default().push(room);
+            }
+        }
+        let checks = by_space.into_iter().map(|(space, rooms)| async move {
+            for room in rooms {
+                let occupied = room
+                    .read(|registry| {
+                        Ok(registry.participants.values().any(|p| p.monitor.is_none()))
+                    })
+                    .await?;
+                if occupied {
+                    return Ok::<_, ApiError>((space, true));
+                }
+            }
+            Ok((space, false))
+        });
         for (space, occupied) in futures_util::future::try_join_all(checks).await? {
             if occupied {
                 active.insert(space);

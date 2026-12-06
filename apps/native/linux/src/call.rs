@@ -957,6 +957,30 @@ impl App {
             return;
         };
         let ui = &self.ui;
+        let minimized = ui
+            .window
+            .surface()
+            .and_then(|surface| surface.downcast::<gtk::gdk::Toplevel>().ok())
+            .is_some_and(|toplevel| {
+                toplevel
+                    .state()
+                    .contains(gtk::gdk::ToplevelState::MINIMIZED)
+            });
+        if !ui.window.is_visible() || minimized {
+            self.enforce_speak(&state);
+            drop(state);
+            let now = Instant::now();
+            let mut voice = self.voice.borrow_mut();
+            if let Some(sound) = voice.poll_ring_sound(now) {
+                let volume = if sound == VoiceSound::Ring {
+                    voice.preferences.master_percent * 3 / 4
+                } else {
+                    voice.preferences.master_percent
+                };
+                sound.play(volume);
+            }
+            return;
+        }
         self.render_direct_call(&state);
         let channel = state
             .channel
@@ -1011,40 +1035,58 @@ impl App {
                     ui.voice_join.set_widget_name(&name);
                     crate::app::rename(ui.voice_join.upcast_ref(), &name);
                 }
-                ui.voice_join.set_sensitive(enabled);
-                ui.voice_join.set_tooltip_text(Some(&tooltip));
+                if ui.voice_join.is_sensitive() != enabled {
+                    ui.voice_join.set_sensitive(enabled);
+                }
+                if ui.voice_join.tooltip_text().as_deref() != Some(tooltip.as_str()) {
+                    ui.voice_join.set_tooltip_text(Some(&tooltip));
+                }
                 // Leave lives on the call card; Switch is neutral. As on
                 // desktop, a wide window's voice lives in the sidebar's
                 // channel rows; only a narrow one offers it here.
-                ui.voice_join
-                    .set_visible(action != Action::Leave && self.narrow.get());
-                if matches!(
+                let show_join = action != Action::Leave && self.narrow.get();
+                if ui.voice_join.is_visible() != show_join {
+                    ui.voice_join.set_visible(show_join);
+                }
+                let primary = matches!(
                     action,
                     Action::Join {
                         switching: false,
                         ..
                     }
-                ) {
-                    ui.voice_join.add_css_class("primary");
-                } else {
-                    ui.voice_join.remove_css_class("primary");
+                );
+                if primary != ui.voice_join.has_css_class("primary") {
+                    if primary {
+                        ui.voice_join.add_css_class("primary");
+                    } else {
+                        ui.voice_join.remove_css_class("primary");
+                    }
                 }
             }
-            _ => ui.voice_join.set_visible(false),
+            _ => {
+                if ui.voice_join.is_visible() {
+                    ui.voice_join.set_visible(false);
+                }
+            }
         }
         self.enforce_speak(&state);
         let speech_denied = self.speech_denied(&state);
         let stream_denied = self.stream_denied(&state);
-        ui.mic.set_sensitive(!speech_denied);
+        if ui.mic.is_sensitive() != !speech_denied {
+            ui.mic.set_sensitive(!speech_denied);
+        }
         let voice = self.voice.borrow();
         let audio = voice.state.audio;
-        ui.mic.set_tooltip_text(Some(if speech_denied {
+        let mic_tooltip = if speech_denied {
             permissions::SPEAK_DENIED
         } else if audio.muted {
             "Unmute"
         } else {
             "Mute"
-        }));
+        };
+        if ui.mic.tooltip_text().as_deref() != Some(mic_tooltip) {
+            ui.mic.set_tooltip_text(Some(mic_tooltip));
+        }
         let toggles = (audio.muted, audio.deafened);
         let previous = self.rendered_toggles.replace(Some(toggles));
         if previous != Some(toggles) {
@@ -1056,10 +1098,12 @@ impl App {
                 (&ui.deafen, &ui.output_options, audio.deafened),
             ] {
                 for b in [button, chevron] {
-                    if off {
-                        b.add_css_class("voice-off");
-                    } else {
-                        b.remove_css_class("voice-off");
+                    if off != b.has_css_class("voice-off") {
+                        if off {
+                            b.add_css_class("voice-off");
+                        } else {
+                            b.remove_css_class("voice-off");
+                        }
                     }
                 }
                 let image = self.images.icon_image(Icon::ChevronDown, tint(off), 12);
@@ -1095,8 +1139,10 @@ impl App {
                 ),
                 previous.is_some_and(|(_, deafened)| deafened != audio.deafened),
             )));
-            ui.deafen
-                .set_tooltip_text(Some(if audio.deafened { "Undeafen" } else { "Deafen" }));
+            let deafen_tip = if audio.deafened { "Undeafen" } else { "Deafen" };
+            if ui.deafen.tooltip_text().as_deref() != Some(deafen_tip) {
+                ui.deafen.set_tooltip_text(Some(deafen_tip));
+            }
         }
 
         // The call card redraws when what it shows changes; the timer ticks.
@@ -1160,10 +1206,13 @@ impl App {
                 if avatar.root().is_none() {
                     return false;
                 }
-                if voice.speaking(id, *muted, now) {
-                    avatar.add_css_class("speaking");
-                } else {
-                    avatar.remove_css_class("speaking");
+                let speaking = voice.speaking(id, *muted, now);
+                if speaking != avatar.has_css_class("speaking") {
+                    if speaking {
+                        avatar.add_css_class("speaking");
+                    } else {
+                        avatar.remove_css_class("speaking");
+                    }
                 }
                 true
             });
@@ -1171,10 +1220,12 @@ impl App {
         let self_speaking = matches!(voice.state.phase, Phase::Connected(_))
             && !voice.self_id.is_empty()
             && voice.speaking(&voice.self_id, audio.muted, now);
-        if self_speaking {
-            ui.account_avatar.root.add_css_class("speaking");
-        } else {
-            ui.account_avatar.root.remove_css_class("speaking");
+        if self_speaking != ui.account_avatar.root.has_css_class("speaking") {
+            if self_speaking {
+                ui.account_avatar.root.add_css_class("speaking");
+            } else {
+                ui.account_avatar.root.remove_css_class("speaking");
+            }
         }
         drop(voice);
         drop(state);
@@ -1190,7 +1241,10 @@ impl App {
             }
         }
         if let Some(label) = self.voice_timer.borrow().as_ref() {
-            label.set_label(timer.as_deref().unwrap_or_default());
+            let next_timer = timer.as_deref().unwrap_or_default();
+            if label.label().as_str() != next_timer {
+                label.set_label(next_timer);
+            }
         }
         self.render_screens();
         if *self.rendered_card.borrow() == key {

@@ -162,17 +162,22 @@ class GatewayClient(
         }
     }
 
-    @Synchronized fun watchMedia(channelIds: List<String>, demo: Boolean) {
-        require(channelIds.size <= 24)
-        val desired = if (demo) listOf("") else channelIds.distinct().take(24)
-        mediaSubscriptions.filterValues { it !in desired }.keys.toList().forEach { id ->
-            streams().forEach { s -> if (s.hello) s.socket.send("""{"type":"unsubscribe","id":"$id"}"""); s.subscribed.remove(id); s.mediaPosition.remove(id) }
-            val channel = mediaSubscriptions.remove(id)!!; mediaRevisions.remove(id); onMedia(channel, emptyList(), null)
+    fun watchMedia(channelIds: List<String>, demo: Boolean) {
+        val callbacks = ArrayList<() -> Unit>()
+        synchronized(this) {
+            require(channelIds.size <= 24)
+            val desired = if (demo) listOf("") else channelIds.distinct().take(24)
+            mediaSubscriptions.filterValues { it !in desired }.keys.toList().forEach { id ->
+                streams().forEach { s -> if (s.hello) s.socket.send("""{"type":"unsubscribe","id":"$id"}"""); s.subscribed.remove(id); s.mediaPosition.remove(id) }
+                val channel = mediaSubscriptions.remove(id)!!; mediaRevisions.remove(id)
+                callbacks.add { onMedia(channel, emptyList(), null) }
+            }
+            desired.filter { it !in mediaSubscriptions.values }.forEach { channel ->
+                val id = UUID.randomUUID().toString(); mediaSubscriptions[id] = channel
+                streams().filter { it.hello }.forEach { sendMediaSubscription(it.socket, id, channel) }
+            }
         }
-        desired.filter { it !in mediaSubscriptions.values }.forEach { channel ->
-            val id = UUID.randomUUID().toString(); mediaSubscriptions[id] = channel
-            streams().filter { it.hello }.forEach { sendMediaSubscription(it.socket, id, channel) }
-        }
+        callbacks.forEach { it() }
     }
 
     private fun streams() = listOfNotNull(active, candidate)
@@ -204,39 +209,46 @@ class GatewayClient(
             val denied = response?.code in setOf(401, 403, 404); findAndFail(ws, denied)
         }
     }
-    @Synchronized private fun findAndFail(ws: WebSocket, terminal: Boolean) { streams().find { it.socket === ws }?.let { fail(it, terminal) } }
-
-    @Synchronized private fun receive(s: Stream, frame: JsonObject) {
-        if (s !== active && s !== candidate) return
-        when (frame["type"]?.jsonPrimitive?.content) {
-            "hello" -> {
-                require(!s.hello); s.hello = true; attempts = 0
-                serverOffsetMs = frame["serverTime"]?.jsonPrimitive?.content?.toLongOrNull()?.minus(System.currentTimeMillis()) ?: 0
-                frame["idleTimeoutSeconds"]?.jsonPrimitive?.content?.toLongOrNull()?.let { idleTimeoutMs = it * 1_000 }
-                s.chatPosition = cursor
-                // `embeds`: this client draws link cards, so the gateway may send `message.embeds`.
-                s.socket.send("""{"type":"subscribe","id":"$subscriptionId","kind":"chat","channelId":"$channelId","after":"$cursor","embeds":true}""")
-                presenceSubscriptionId?.let { sendPresenceSubscription(s.socket) }
-                extraPresence.forEach { (id, ids) -> sendExtraPresenceSubscription(s.socket, id, ids) }
-                mediaSubscriptions.forEach { (id, channel) -> s.mediaPosition[id] = -1; sendMediaSubscription(s.socket, id, channel) }
-                if (profilesWanted) s.socket.send(PROFILES_SUBSCRIBE)
-                s.heartbeat = scope.launch { while (true) { delay(heartbeatIntervalMs); val age = (System.currentTimeMillis() - lastActivityAt).coerceAtLeast(0); s.socket.send("""{"type":"heartbeat","activityAgeMs":$age}""") } }
-                armWatchdog(s, receiveTimeoutMs)
-            }
-            "heartbeat" -> armWatchdog(s, receiveTimeoutMs)
-            "migrating" -> if (s === active) open(true) else fail(s, false)
-            "subscribed" -> {
-                val id = frame["id"]?.jsonPrimitive?.content ?: return
-                if (id == subscriptionId) s.chatSubscribed = true else if (id == presenceSubscriptionId || id in mediaSubscriptions || id in extraPresence) s.subscribed.add(id)
-                if (s === active && id == subscriptionId) mutableStatus.value = GatewayStatus.LIVE
-                maybePromote(s)
-            }
-            "event" -> receiveEvent(s, frame["id"]?.jsonPrimitive?.content ?: return, frame["event"]?.jsonObject ?: return)
-            "error" -> receiveError(s, frame)
-        }
+    private fun findAndFail(ws: WebSocket, terminal: Boolean) {
+        val stream = synchronized(this) { streams().find { it.socket === ws } } ?: return
+        fail(stream, terminal)
     }
 
-    private fun receiveEvent(s: Stream, id: String, event: JsonObject) {
+    private fun receive(s: Stream, frame: JsonObject) {
+        val callbacks = ArrayList<() -> Unit>()
+        synchronized(this) {
+            if (s !== active && s !== candidate) return
+            when (frame["type"]?.jsonPrimitive?.content) {
+                "hello" -> {
+                    require(!s.hello); s.hello = true; attempts = 0
+                    serverOffsetMs = frame["serverTime"]?.jsonPrimitive?.content?.toLongOrNull()?.minus(System.currentTimeMillis()) ?: 0
+                    frame["idleTimeoutSeconds"]?.jsonPrimitive?.content?.toLongOrNull()?.let { idleTimeoutMs = it * 1_000 }
+                    s.chatPosition = cursor
+                    // `embeds`: this client draws link cards, so the gateway may send `message.embeds`.
+                    s.socket.send("""{"type":"subscribe","id":"$subscriptionId","kind":"chat","channelId":"$channelId","after":"$cursor","embeds":true}""")
+                    presenceSubscriptionId?.let { sendPresenceSubscription(s.socket) }
+                    extraPresence.forEach { (id, ids) -> sendExtraPresenceSubscription(s.socket, id, ids) }
+                    mediaSubscriptions.forEach { (id, channel) -> s.mediaPosition[id] = -1; sendMediaSubscription(s.socket, id, channel) }
+                    if (profilesWanted) s.socket.send(PROFILES_SUBSCRIBE)
+                    s.heartbeat = scope.launch { while (true) { delay(heartbeatIntervalMs); val age = (System.currentTimeMillis() - lastActivityAt).coerceAtLeast(0); s.socket.send("""{"type":"heartbeat","activityAgeMs":$age}""") } }
+                    armWatchdog(s, receiveTimeoutMs)
+                }
+                "heartbeat" -> armWatchdog(s, receiveTimeoutMs)
+                "migrating" -> if (s === active) open(true) else failLocked(s, false, callbacks = callbacks)
+                "subscribed" -> {
+                    val id = frame["id"]?.jsonPrimitive?.content ?: return
+                    if (id == subscriptionId) s.chatSubscribed = true else if (id == presenceSubscriptionId || id in mediaSubscriptions || id in extraPresence) s.subscribed.add(id)
+                    if (s === active && id == subscriptionId) mutableStatus.value = GatewayStatus.LIVE
+                    maybePromoteLocked(s, callbacks)
+                }
+                "event" -> receiveEventLocked(s, frame["id"]?.jsonPrimitive?.content ?: return, frame["event"]?.jsonObject ?: return, callbacks)
+                "error" -> receiveErrorLocked(s, frame, callbacks)
+            }
+        }
+        callbacks.forEach { it() }
+    }
+
+    private fun receiveEventLocked(s: Stream, id: String, event: JsonObject, callbacks: MutableList<() -> Unit>) {
         if (id == subscriptionId) when (event["type"]?.jsonPrimitive?.content) {
             "message.created" -> {
                 val next = event["seq"]?.jsonPrimitive?.content ?: return
@@ -246,9 +258,9 @@ class GatewayClient(
                 val applied = cursor.toBigIntegerOrNull() ?: error("Invalid cursor")
                 if (n == applied + BigInteger.ONE) {
                     val message = json.decodeFromJsonElement(ChatMessage.serializer(), event.getValue("message")).validated(channelId)
-                    require(message.seq == next); cursor = next; onMessage(message)
+                    require(message.seq == next); cursor = next; callbacks.add { onMessage(message) }
                 } else if (n > applied) error("Logical delivery gap")
-                maybePromote(s)
+                maybePromoteLocked(s, callbacks)
             }
             "message.reactions" -> {
                 val update = json.decodeFromJsonElement(ReactionUpdate.serializer(), event).validated(channelId)
@@ -259,9 +271,9 @@ class GatewayClient(
                 val applied = cursor.toBigIntegerOrNull() ?: error("Invalid cursor")
                 if (n == applied + BigInteger.ONE) {
                     cursor = next
-                    onReaction(update)
+                    callbacks.add { onReaction(update) }
                 } else if (n > applied) error("Logical delivery gap")
-                maybePromote(s)
+                maybePromoteLocked(s, callbacks)
             }
             "message.attachments" -> {
                 val next = attachmentsSequence(event, channelId)
@@ -272,9 +284,9 @@ class GatewayClient(
                 if (n == applied + BigInteger.ONE) {
                     val update = json.decodeFromJsonElement(AttachmentsUpdate.serializer(), event).validated(channelId)
                     cursor = next
-                    onAttachments(update)
+                    callbacks.add { onAttachments(update) }
                 } else if (n > applied) error("Logical delivery gap")
-                maybePromote(s)
+                maybePromoteLocked(s, callbacks)
             }
             // A DM call record's final state, sequenced exactly like `message.attachments`.
             "message.call" -> {
@@ -286,14 +298,14 @@ class GatewayClient(
                 if (n == applied + BigInteger.ONE) {
                     val update = json.decodeFromJsonElement(MessageCallUpdate.serializer(), event).validated(channelId)
                     cursor = next
-                    onCall(update)
+                    callbacks.add { onCall(update) }
                 } else if (n > applied) error("Logical delivery gap")
-                maybePromote(s)
+                maybePromoteLocked(s, callbacks)
             }
             // Ephemeral and unsequenced like typing; a malformed one is dropped, never fatal.
-            "attachment.progress" -> if (s === active) attachmentProgress(event, channelId)?.let(onAttachmentProgress)
+            "attachment.progress" -> if (s === active) attachmentProgress(event, channelId)?.let { progress -> callbacks.add { onAttachmentProgress(progress) } }
             // Unsequenced too, and idempotent (applied only to its revision), so either stream of a handoff may deliver it.
-            "message.embeds" -> embedsUpdate(event, channelId)?.let(onEmbeds)
+            "message.embeds" -> embedsUpdate(event, channelId)?.let { update -> callbacks.add { onEmbeds(update) } }
             "message.pin" -> {
                 val update = json.decodeFromJsonElement(PinUpdate.serializer(), event).validated(channelId)
                 val next = update.seq
@@ -302,9 +314,9 @@ class GatewayClient(
                 if (n == local + BigInteger.ONE) s.chatPosition = next else if (n > local) error("Non-contiguous replay")
                 val applied = cursor.toBigIntegerOrNull() ?: error("Invalid cursor")
                 if (n == applied + BigInteger.ONE) {
-                    cursor = next; onPin(update)
+                    cursor = next; callbacks.add { onPin(update) }
                 } else if (n > applied) error("Logical delivery gap")
-                maybePromote(s)
+                maybePromoteLocked(s, callbacks)
             }
             "message.forward" -> {
                 val update = json.decodeFromJsonElement(ForwardUpdate.serializer(), event).validated(channelId)
@@ -313,9 +325,9 @@ class GatewayClient(
                 val local = s.chatPosition.toBigInteger()
                 if (n == local + BigInteger.ONE) s.chatPosition = next else if (n > local) error("Non-contiguous replay")
                 val applied = cursor.toBigInteger()
-                if (n == applied + BigInteger.ONE) { cursor = next; onForward(update) }
+                if (n == applied + BigInteger.ONE) { cursor = next; callbacks.add { onForward(update) } }
                 else if (n > applied) error("Logical delivery gap")
-                maybePromote(s)
+                maybePromoteLocked(s, callbacks)
             }
             "message.edited" -> {
                 val update = json.decodeFromJsonElement(EditUpdate.serializer(), event).validated(channelId)
@@ -325,9 +337,9 @@ class GatewayClient(
                 if (n == local + BigInteger.ONE) s.chatPosition = next else if (n > local) error("Non-contiguous replay")
                 val applied = BigInteger(cursor)
                 if (n == applied + BigInteger.ONE) {
-                    cursor = next; onEdit(update)
+                    cursor = next; callbacks.add { onEdit(update) }
                 } else if (n > applied) error("Logical delivery gap")
-                maybePromote(s)
+                maybePromoteLocked(s, callbacks)
             }
             "typing.updated" -> if (s === active) {
                 val authorJson = event.getValue("author").jsonObject
@@ -336,22 +348,22 @@ class GatewayClient(
                     ?: json.decodeFromJsonElement(ChatAuthor.serializer(), JsonObject(authorJson - "typingStatus"))
                 val typing = event["typing"]?.jsonPrimitive?.content?.toBooleanStrictOrNull() ?: return
                 val revision = event["revision"]?.jsonPrimitive?.content ?: return; require(revision.toLongOrNull() != null)
-                onTyping(author, typing, revision)
+                callbacks.add { onTyping(author, typing, revision) }
             }
-            "ready" -> { val checkpoint = event["cursor"]?.jsonPrimitive?.content ?: return; require(checkpoint == s.chatPosition); s.chatReady = true; maybePromote(s) }
+            "ready" -> { val checkpoint = event["cursor"]?.jsonPrimitive?.content ?: return; require(checkpoint == s.chatPosition); s.chatReady = true; maybePromoteLocked(s, callbacks) }
             // The cursor is too old to replay: stop this stream and reload history. Access is unchanged.
-            "resync_required" -> if (s === active) { fail(s, true, revoked = false); onResync() } else fail(s, false)
+            "resync_required" -> if (s === active) { failLocked(s, true, revoked = false, callbacks = callbacks); callbacks.add(onResync) } else failLocked(s, false, callbacks = callbacks)
         } else if (id == PROFILES_SUBSCRIPTION) {
             // No replay and idempotent: only the live stream applies them, so a handoff can't reorder them.
-            if (s === active) profileEvent(event, json)?.let(onProfile)
+            if (s === active) profileEvent(event, json)?.let { ev -> callbacks.add { onProfile(ev) } }
         } else if (id == presenceSubscriptionId && event["type"]?.jsonPrimitive?.content == "snapshot") {
             val snapshot = json.decodeFromJsonElement(PresenceSnapshot.serializer(), event)
-            if (s === active) onPresence(snapshot) else { s.pendingPresence = snapshot; maybePromote(s) }
+            if (s === active) callbacks.add { onPresence(snapshot) } else { s.pendingPresence = snapshot; maybePromoteLocked(s, callbacks) }
         } else if (id in extraPresence) {
             if (event["type"]?.jsonPrimitive?.content != "snapshot") return
             val snapshot = json.decodeFromJsonElement(PresenceSnapshot.serializer(), event)
             // Optional for a handoff: a candidate keeps the latest and hands it over when it takes over.
-            if (s === active) onExtraPresence(snapshot) else s.pendingExtraPresence[id] = snapshot
+            if (s === active) callbacks.add { onExtraPresence(snapshot) } else s.pendingExtraPresence[id] = snapshot
         } else {
             val channel = mediaSubscriptions[id] ?: return
             if (event["type"]?.jsonPrimitive?.content != "snapshot") return
@@ -361,40 +373,52 @@ class GatewayClient(
             if (snapshot.revision > (s.mediaPosition[id] ?: -1)) s.mediaPosition[id] = snapshot.revision
             if (snapshot.revision > (mediaRevisions[id] ?: -1)) {
                 mediaRevisions[id] = snapshot.revision
-                onMedia(channel, snapshot.participants.map { it.asParticipant() }, snapshot.sessionStartedAt)
+                val participants = snapshot.participants.map { it.asParticipant() }
+                val startedAt = snapshot.sessionStartedAt
+                callbacks.add { onMedia(channel, participants, startedAt) }
             }
-            maybePromote(s)
+            maybePromoteLocked(s, callbacks)
         }
     }
 
-    private fun receiveError(s: Stream, frame: JsonObject) {
+    private fun receiveErrorLocked(s: Stream, frame: JsonObject, callbacks: MutableList<() -> Unit>) {
         val id = frame["id"]?.jsonPrimitive?.content ?: return
         if (id == PROFILES_SUBSCRIPTION) { profilesWanted = false; return }
         // Extra members' status is best effort: a refused subscription just ends, never the stream.
         if (id in extraPresence) { extraPresence.remove(id); streams().forEach { it.subscribed.remove(id); it.pendingExtraPresence.remove(id) }; return }
         val denied = frame["status"]?.jsonPrimitive?.content?.toIntOrNull() in setOf(401, 403, 404)
-        if (s === candidate) return fail(s, false)
-        if (id in mediaSubscriptions && denied) { val channel = mediaSubscriptions.remove(id) ?: return; mediaRevisions.remove(id); onMedia(channel, emptyList(), null); onMediaDenied(channel) }
-        else if (id == subscriptionId || id == presenceSubscriptionId) fail(s, denied)
-        else fail(s, false)
+        if (s === candidate) return failLocked(s, false, callbacks = callbacks)
+        if (id in mediaSubscriptions && denied) {
+            val channel = mediaSubscriptions.remove(id) ?: return
+            mediaRevisions.remove(id)
+            callbacks.add { onMedia(channel, emptyList(), null) }
+            callbacks.add { onMediaDenied(channel) }
+        }
+        else if (id == subscriptionId || id == presenceSubscriptionId) failLocked(s, denied, callbacks = callbacks)
+        else failLocked(s, false, callbacks = callbacks)
     }
 
-    private fun maybePromote(s: Stream) {
+    private fun maybePromoteLocked(s: Stream, callbacks: MutableList<() -> Unit>) {
         if (s !== candidate || !s.hello || !s.chatSubscribed || !s.chatReady || s.chatPosition != cursor) return
         val required = mediaSubscriptions.keys + listOfNotNull(presenceSubscriptionId)
         if (!s.subscribed.containsAll(required) || !s.mediaSeen.containsAll(mediaSubscriptions.keys) ||
             (presenceSubscriptionId != null && s.pendingPresence == null) ||
             mediaSubscriptions.keys.any { (s.mediaPosition[it] ?: -1) < (mediaRevisions[it] ?: -1) }) return
         val old = active; candidate = null; active = s; s.catchup?.cancel(); mutableStatus.value = GatewayStatus.LIVE
-        s.pendingPresence?.let(onPresence); s.pendingPresence = null
-        s.pendingExtraPresence.filterKeys { it in extraPresence }.values.forEach(onExtraPresence); s.pendingExtraPresence.clear()
+        s.pendingPresence?.let { snap -> callbacks.add { onPresence(snap) } }; s.pendingPresence = null
+        val extras = s.pendingExtraPresence.filterKeys { it in extraPresence }.values.toList()
+        s.pendingExtraPresence.clear()
+        extras.forEach { snap -> callbacks.add { onExtraPresence(snap) } }
         old?.let { dispose(it, "migration complete", graceful = true) }
     }
 
-    fun sendTyping(chatToken: String, typing: Boolean) { active?.socket?.send(buildJsonObject {
-        put("type", "command"); put("id", UUID.randomUUID().toString()); put("issuedAt", System.currentTimeMillis() + serverOffsetMs)
-        put("method", "typing"); put("channelId", channelId); put("chatToken", chatToken); putJsonObject("body") { put("typing", typing) }
-    }.toString()) }
+    fun sendTyping(chatToken: String, typing: Boolean) {
+        val socket = synchronized(this) { active?.socket } ?: return
+        socket.send(buildJsonObject {
+            put("type", "command"); put("id", UUID.randomUUID().toString()); put("issuedAt", System.currentTimeMillis() + serverOffsetMs)
+            put("method", "typing"); put("channelId", channelId); put("chatToken", chatToken); putJsonObject("body") { put("typing", typing) }
+        }.toString())
+    }
     private fun sendPresenceSubscription(ws: WebSocket) { val id = presenceSubscriptionId ?: return; val space = presenceSpaceId ?: return
         ws.send(buildJsonObject { put("type", "subscribe"); put("id", id); put("kind", "presence"); put("spaceId", space); if (presenceAllMembers) put("allMembers", true) else putJsonArray("userIds") { presenceUserIds.forEach { add(it) } } }.toString()) }
     private fun sendExtraPresenceSubscription(ws: WebSocket, id: String, ids: List<String>) { val space = extraPresenceSpaceId ?: return
@@ -406,7 +430,13 @@ class GatewayClient(
     }
 
     /** [terminal] stops reconnecting; [revoked] also reports lost access (a terminal resync does not). */
-    @Synchronized private fun fail(s: Stream, terminal: Boolean, revoked: Boolean = terminal) {
+    private fun fail(s: Stream, terminal: Boolean, revoked: Boolean = terminal) {
+        val callbacks = ArrayList<() -> Unit>()
+        synchronized(this) { failLocked(s, terminal, revoked, callbacks) }
+        callbacks.forEach { it() }
+    }
+
+    private fun failLocked(s: Stream, terminal: Boolean, revoked: Boolean = terminal, callbacks: MutableList<() -> Unit>) {
         if (s !== active && s !== candidate) return
         if (s === candidate) {
             candidate = null
@@ -415,19 +445,33 @@ class GatewayClient(
             if (active != null) return scheduleCandidate()
             // The old stream already ended during the handoff, so nothing is live any more: publish
             // that (as an active failure does) instead of leaving LIVE and stale rosters up.
-            mediaRevisions.clear(); onMediaDisconnected(); mutableStatus.value = GatewayStatus.DISCONNECTED
+            mediaRevisions.clear(); callbacks.add(onMediaDisconnected); mutableStatus.value = GatewayStatus.DISCONNECTED
             scheduleActive()
             return
         }
         active = null; dispose(s, "stream failed")
         if (candidate != null && !terminal) { /* candidate remains isolated until it catches up */ return }
         if (terminal) { candidate?.let { dispose(it, "access ended") }; candidate = null }
-        mediaRevisions.clear(); onMediaDisconnected(); mutableStatus.value = if (revoked) GatewayStatus.ERROR else GatewayStatus.DISCONNECTED
-        if (revoked) onAccessDenied() else if (!terminal && !closed) scheduleActive()
+        mediaRevisions.clear(); callbacks.add(onMediaDisconnected); mutableStatus.value = if (revoked) GatewayStatus.ERROR else GatewayStatus.DISCONNECTED
+        if (revoked) callbacks.add(onAccessDenied) else if (!terminal && !closed) scheduleActive()
     }
-    private fun scheduleCandidate() { if (reconnect?.isActive == true) return; reconnect = scope.launch { delay(backoff()); synchronized(this@GatewayClient) { reconnect = null }; open(true) } }
-    private fun scheduleActive() { if (reconnect?.isActive == true) return; reconnect = scope.launch { delay(backoff()); synchronized(this@GatewayClient) { reconnect = null }; open(false) } }
-    private fun backoff() = (250L shl attempts.coerceAtMost(4)).coerceAtMost(5_000).also { attempts++ }
+    private fun scheduleCandidate() { if (reconnect?.isActive == true) return; val wait = nextBackoffLocked(); reconnect = scope.launch { delay(wait); synchronized(this@GatewayClient) { reconnect = null }; open(true) } }
+    private fun scheduleActive() { if (reconnect?.isActive == true) return; val wait = nextBackoffLocked(); reconnect = scope.launch { delay(wait); synchronized(this@GatewayClient) { reconnect = null }; open(false) } }
+    private fun nextBackoffLocked() = (250L shl attempts.coerceAtMost(4)).coerceAtMost(5_000).also { attempts++ }
 
-    @Synchronized override fun close() { closed = true; reconnect?.cancel(); val had = active != null || candidate != null; streams().forEach { dispose(it, "channel closed") }; active = null; candidate = null; mediaRevisions.clear(); if (had) onMediaDisconnected(); scope.cancel(); mutableStatus.value = GatewayStatus.DISCONNECTED }
+    override fun close() {
+        val notifyMediaDisconnected = synchronized(this) {
+            closed = true
+            reconnect?.cancel()
+            val had = active != null || candidate != null
+            streams().forEach { dispose(it, "channel closed") }
+            active = null
+            candidate = null
+            mediaRevisions.clear()
+            scope.cancel()
+            mutableStatus.value = GatewayStatus.DISCONNECTED
+            had
+        }
+        if (notifyMediaDisconnected) onMediaDisconnected()
+    }
 }

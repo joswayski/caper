@@ -92,8 +92,6 @@ internal class AudioCapture private constructor(private val handle: Long) {
 
     private fun silence(buffer: ByteBuffer, length: Int) { for (index in 0 until length) buffer.put(index, 0) }
 
-    private external fun create(path: String, rate: Int): Long
-    private external fun destroy(handle: Long)
     private external fun process(handle: Long, buffer: ByteBuffer, natural: ByteBuffer, frames: Int, gain: Int, strength: Int, epoch: Int): Int
     private external fun diagnostics(handle: Long): LongArray
     private external fun queueLocal(handle: Long, samples: ShortArray, frames: Int, gain: Int): Int
@@ -102,6 +100,9 @@ internal class AudioCapture private constructor(private val handle: Long) {
     companion object {
         init { System.loadLibrary("caper_audio") }
         @Volatile private var verifiedModelPath: String? = null
+        @JvmStatic private external fun create(path: String, rate: Int): Long
+        @JvmStatic private external fun destroy(handle: Long)
+
         fun prepare(context: Context): AudioCapture {
             val target = context.noBackupFilesDir.resolve("dpdfnet8_48khz_hr.onnx")
             val expected = "7b3afbb260a08fe9af3d16e3bda992971be1e7e951d1dee7c2d235f5c43f5631"
@@ -120,8 +121,7 @@ internal class AudioCapture private constructor(private val handle: Long) {
                     }
                 }
             }
-            val bridge = AudioCapture(0)
-            val handle = bridge.create(path, 48000)
+            val handle = create(path, 48000)
             check(handle != 0L) { "Audio processing is unavailable." }
             return AudioCapture(handle)
         }

@@ -241,10 +241,12 @@ fn extract_read_ids(ids: &[String]) -> (Vec<i64>, Vec<i64>) {
     for id in ids {
         if let Some(rest) = id.strip_prefix("m:")
             && let Ok(parsed) = rest.parse::<i64>()
+            && parsed.to_string() == rest
         {
             message_ids.push(parsed);
         } else if let Some(rest) = id.strip_prefix("r:")
             && let Ok(parsed) = rest.parse::<i64>()
+            && parsed.to_string() == rest
         {
             reaction_ids.push(parsed);
         }
@@ -331,6 +333,8 @@ mod tests {
     fn extract_read_ids_parses_only_numeric_message_and_reaction_ids() {
         let ids: Vec<String> = [
             "m:42",
+            "m:01",
+            "m:+5",
             "r:99",
             "d:7:1700000000",
             "s:5:1700000000",

@@ -26,6 +26,23 @@ import kotlinx.serialization.json.Json
     val selectable: Boolean, val sheet: Int, val x: Int, val y: Int,
 )
 
+private val PICKER_CATEGORY_RANK = mapOf(
+    "smileys_people" to 0, "animals_nature" to 1, "food_drink" to 2, "travel_places" to 3,
+    "activities" to 4, "objects" to 5, "symbols" to 6, "flags" to 7,
+)
+
+internal val emojiPickerEntryOrder: Comparator<EmojiEntry> = compareBy<EmojiEntry>(
+    { entry -> PICKER_CATEGORY_RANK[entry.category] ?: PICKER_CATEGORY_RANK.size },
+    {
+        val point = it.id.substringBefore('-').toIntOrNull(16) ?: 0
+        when {
+            it.category != "smileys_people" || point in 0x1f600..0x1f64f -> 0
+            "face" in it.name || "face" in it.keywords.split(' ') -> 1
+            else -> 2
+        }
+    },
+)
+
 internal object EmojiArtwork {
     private const val CELL_EDGE = 128
     private val crops = LruCache<String, Bitmap>(192)
@@ -40,27 +57,35 @@ internal object EmojiArtwork {
     }
     private val sheetLocks = ConcurrentHashMap<Int, Any>()
     @Volatile private var catalog: List<EmojiEntry>? = null
+    @Volatile private var pickerEntries: List<EmojiEntry>? = null
     @Volatile private var names: Map<String, String>? = null
     /** The catalog by ID, built once; the first entry wins, as a scan would find it. */
     @Volatile private var entries: Map<String, EmojiEntry>? = null
 
     /**
      * The catalog, read once (MainActivity starts it off the main thread at launch). The shared
-     * autocomplete searches the same bytes, and the name and ID lookups are built with it.
+     * autocomplete searches the same bytes, and the name, ID, and sorted picker lookups are built with it.
      */
     fun catalog(context: Context): List<EmojiEntry> {
         catalog?.let { return it }
         return synchronized(this) {
-            catalog ?: load(context.assets.open("catalog.json").use { it.readBytes() })
+            catalog ?: load(context.applicationContext.assets.open("catalog.json").use { it.readBytes() })
         }
+    }
+
+    /** Pre-filtered and pre-sorted selectable emoji for the picker, computed once inside [load]. */
+    fun pickerCatalog(context: Context): List<EmojiEntry> = pickerEntries ?: synchronized(this) {
+        catalog(context)
+        pickerEntries!!
     }
 
     private fun load(bytes: ByteArray): List<EmojiEntry> = synchronized(this) {
         chat.caper.android.data.CaperMobile.emojiCatalog(bytes)
-        Json { ignoreUnknownKeys = true }.decodeFromString<List<EmojiEntry>>(bytes.decodeToString()).also {
-            names = emojiNameIndex(it)
-            entries = HashMap<String, EmojiEntry>().apply { it.forEach { entry -> putIfAbsent(entry.id, entry) } }
-            catalog = it
+        Json { ignoreUnknownKeys = true }.decodeFromString<List<EmojiEntry>>(bytes.decodeToString()).also { list ->
+            names = emojiNameIndex(list)
+            entries = HashMap<String, EmojiEntry>(list.size * 2).apply { list.forEach { entry -> putIfAbsent(entry.id, entry) } }
+            pickerEntries = list.filter { it.selectable }.sortedWith(emojiPickerEntryOrder)
+            catalog = list
         }
     }
 
@@ -95,7 +120,7 @@ internal object EmojiArtwork {
         val entry = index[id] ?: return null
         val sheetLock = sheetLocks.computeIfAbsent(entry.sheet) { Any() }
         val sheet = pages.get(entry.sheet) ?: synchronized(sheetLock) {
-            pages.get(entry.sheet) ?: context.assets.open("sheet-${entry.sheet}.png").use {
+            pages.get(entry.sheet) ?: context.applicationContext.assets.open("sheet-${entry.sheet}.png").use {
                 BitmapFactory.decodeStream(it)
             }?.also { pages.put(entry.sheet, it) }
         } ?: return null

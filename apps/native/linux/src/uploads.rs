@@ -10,6 +10,7 @@ use caper_client::drafts::{Progress, Upload};
 use caper_client::model::AttachmentKind;
 use caper_client::uploads::{Scratch, format_bytes};
 use gtk::{glib, pango, prelude::*};
+use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -66,9 +67,64 @@ fn ring(progress: Progress) -> gtk::DrawingArea {
         }
     });
     if progress == Progress::Unknown && crate::images::motion() {
-        ring.add_tick_callback(|ring, _| {
-            ring.queue_draw();
-            glib::ControlFlow::Continue
+        type ActiveWatch = (glib::WeakRef<gtk::Window>, glib::SignalHandlerId);
+        let tick: Rc<RefCell<Option<gtk::TickCallbackId>>> = Rc::default();
+        let active_sig: Rc<RefCell<Option<ActiveWatch>>> = Rc::default();
+        let sync = {
+            let tick = tick.clone();
+            move |ring: &gtk::DrawingArea| {
+                let want = ring.is_mapped()
+                    && ring
+                        .root()
+                        .and_then(|root| root.downcast::<gtk::Window>().ok())
+                        .is_none_or(|window| window.is_active());
+                let mut slot = tick.borrow_mut();
+                if want {
+                    if slot.is_none() {
+                        *slot = Some(ring.add_tick_callback(|ring, _| {
+                            ring.queue_draw();
+                            glib::ControlFlow::Continue
+                        }));
+                    }
+                } else if let Some(id) = slot.take() {
+                    id.remove();
+                }
+            }
+        };
+        let sync_map = sync.clone();
+        let active_map = active_sig.clone();
+        ring.connect_map(move |ring| {
+            if let Some((old_win, old_id)) = active_map.borrow_mut().take()
+                && let Some(old_win) = old_win.upgrade()
+            {
+                old_win.disconnect(old_id);
+            }
+            if let Some(window) = ring
+                .root()
+                .and_then(|root| root.downcast::<gtk::Window>().ok())
+            {
+                let weak = ring.downgrade();
+                let sync = sync_map.clone();
+                let id = window.connect_is_active_notify(move |_| {
+                    if let Some(ring) = weak.upgrade() {
+                        sync(&ring);
+                    }
+                });
+                *active_map.borrow_mut() = Some((window.downgrade(), id));
+            }
+            sync_map(ring);
+        });
+        let tick_unmap = tick;
+        let active_unmap = active_sig;
+        ring.connect_unmap(move |_| {
+            if let Some(id) = tick_unmap.borrow_mut().take() {
+                id.remove();
+            }
+            if let Some((old_win, old_id)) = active_unmap.borrow_mut().take()
+                && let Some(old_win) = old_win.upgrade()
+            {
+                old_win.disconnect(old_id);
+            }
         });
     }
     ring

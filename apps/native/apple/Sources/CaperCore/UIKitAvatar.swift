@@ -10,6 +10,9 @@ import UIKit
     /// Held while shown, so the loader finds it again for other rows.
     private var frames: ProfilePictureFrames?
     private var loading: Task<Void, Never>?
+    private var currentName = ""
+    private var currentAvatarID: Int?
+    private var currentPicture: CaperPicture?
 
     public init(side: CGFloat, corner: CGFloat? = nil) {
         self.side = side
@@ -29,13 +32,31 @@ import UIKit
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     isolated deinit { loading?.cancel() }
 
+    public override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil {
+            loading?.cancel(); loading = nil
+            frames = nil
+            if pictureKey != nil {
+                pictureKey = nil
+                imageView.image = nil
+                imageView.contentMode = .scaleAspectFit
+            }
+        } else if frames == nil, loading == nil, let currentPicture {
+            show(name: currentName, avatarID: currentAvatarID, picture: currentPicture)
+        }
+    }
+
     public func cancel() { loading?.cancel(); loading = nil }
 
     public func show(name: String, avatarID: Int?, picture: CaperPicture? = nil) {
+        currentName = name
+        currentAvatarID = avatarID
+        currentPicture = picture
         let scale = window?.screen.scale ?? UIScreen.main.scale
         let pixelSize = ProfilePicturePolicy.displayPixelSize(points: side, scale: scale)
         let key = picture.map { ProfilePictureLoader.key(asset: $0.asset, pixelSize: pixelSize) }
-        if let key, key == pictureKey, imageView.contentMode == .scaleAspectFill { return }
+        if let key, key == pictureKey, imageView.contentMode == .scaleAspectFill, frames != nil { return }
         loading?.cancel(); loading = nil; pictureKey = key
         if let key, let frames = ProfilePictureLoader.shared.cached(key), let image = Self.image(frames, scale: scale) {
             showPicture(image, frames: frames); return

@@ -213,8 +213,22 @@ export default function Composer({
   });
 
   // `edit` already stored what was typed here; skip writing it again.
-  const stored = useRef<{ key: string; text: string }>(undefined);
+  const storedKeyRef = useRef<string | undefined>(draftKey);
+  const stored = useRef<{ key: string; text: string } | undefined>(
+    draftKey ? { key: draftKey, text: draft } : undefined,
+  );
   useEffect(() => {
+    if (draftKey !== storedKeyRef.current) {
+      storedKeyRef.current = draftKey;
+      if (!draftKey) {
+        stored.current = undefined;
+        return;
+      }
+      const loaded = readDraft(draftKey);
+      stored.current = { key: draftKey, text: loaded };
+      setDraft(loaded);
+      return;
+    }
     if (!draftKey || (stored.current?.key === draftKey && stored.current.text === draft)) return;
     saveDraft(draftKey, draft);
     stored.current = { key: draftKey, text: draft };
@@ -222,7 +236,7 @@ export default function Composer({
   // Typed here: kept on the device and synced to the account's other devices.
   const edit = (text: string) => {
     setDraft(text);
-    if (!draftKey) return;
+    if (!draftKey || draftKey !== storedKeyRef.current) return;
     editDraft(draftKey, text);
     stored.current = { key: draftKey, text };
   };

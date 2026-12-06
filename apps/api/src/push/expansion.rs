@@ -504,13 +504,16 @@ async fn devices(
     if recipients.is_empty() {
         return Ok(Vec::new());
     }
-    let ids: Vec<i64> = recipients.iter().map(|r| r.id).collect();
     let platforms: Vec<&str> = workers
         .push
         .platforms()
         .iter()
         .map(|p: &Platform| p.name())
         .collect();
+    if platforms.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids: Vec<i64> = recipients.iter().map(|r| r.id).collect();
     let devices: Vec<(i64, i64, String)> = sqlx::query_as(
         "SELECT d.user_id, d.id, encode(substring(d.account_session_hash FROM 1 FOR 8), 'hex')
          FROM public.notification_devices d

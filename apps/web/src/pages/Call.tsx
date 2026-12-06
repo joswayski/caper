@@ -137,18 +137,61 @@ function withPublicPresence(
   };
 }
 
+let sessionClockNow = Date.now();
+const sessionClockListeners = new Set<() => void>();
+let sessionClockTimer: number | undefined;
+let sessionClockVisibilityBound = false;
+
+function notifySessionClock() {
+  sessionClockNow = Date.now();
+  for (const listener of sessionClockListeners) listener();
+}
+
+function startSessionClock() {
+  if (sessionClockTimer !== undefined || typeof window === "undefined" || document.hidden) return;
+  sessionClockTimer = window.setInterval(notifySessionClock, 1_000);
+}
+
+function stopSessionClock() {
+  if (sessionClockTimer === undefined) return;
+  window.clearInterval(sessionClockTimer);
+  sessionClockTimer = undefined;
+}
+
+function onSessionClockVisibility() {
+  if (document.hidden) stopSessionClock();
+  else {
+    notifySessionClock();
+    if (sessionClockListeners.size > 0) startSessionClock();
+  }
+}
+
+function subscribeSessionClock(listener: () => void) {
+  if (sessionClockListeners.size === 0) sessionClockNow = Date.now();
+  sessionClockListeners.add(listener);
+  if (typeof document !== "undefined" && !sessionClockVisibilityBound) {
+    sessionClockVisibilityBound = true;
+    document.addEventListener("visibilitychange", onSessionClockVisibility);
+  }
+  startSessionClock();
+  return () => {
+    sessionClockListeners.delete(listener);
+    if (sessionClockListeners.size === 0) {
+      stopSessionClock();
+      if (typeof document !== "undefined" && sessionClockVisibilityBound) {
+        sessionClockVisibilityBound = false;
+        document.removeEventListener("visibilitychange", onSessionClockVisibility);
+      }
+    }
+  };
+}
+
+function getSessionClockSnapshot() {
+  return sessionClockNow;
+}
+
 function VoiceSessionTimer({ startedAt }: { startedAt: number }) {
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    const tick = () => setNow(Date.now());
-    tick();
-    const timer = window.setInterval(tick, 1_000);
-    document.addEventListener("visibilitychange", tick);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", tick);
-    };
-  }, [startedAt]);
+  const now = useSyncExternalStore(subscribeSessionClock, getSessionClockSnapshot, getSessionClockSnapshot);
   return (
     <span
       className="voice-session-timer"
@@ -1270,7 +1313,7 @@ export default function Call({
     return () => {
       current = false;
       window.removeEventListener("pagehide", unload);
-      clientRef.current?.leaveImmediately();
+      clientRef.current?.destroy();
     };
   }, []);
 
@@ -1625,7 +1668,7 @@ export default function Call({
     setVoiceError(undefined);
     if (clientRoot.current !== root || !idle) {
       const previous = clientRef.current!;
-      previous.leaveImmediately();
+      previous.destroy();
       const client = createClient(root);
       client.copyAudioPreferencesFrom(previous);
     }

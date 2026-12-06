@@ -403,16 +403,29 @@ class VoiceEngine(
         val token = mediaToken ?: error("Voice session is unavailable.")
         val local = resources.use {
             val egl = ScreenVideo.egl ?: throw ScreenShareRefused("This phone can’t share its screen.")
+            val currentFactory = factory ?: error("Voice transport is unavailable.")
             val helper = SurfaceTextureHelper.create("caper-screen", egl.eglBaseContext) ?: throw ScreenShareRefused("This phone can’t share its screen.")
-            val videoSource = factory!!.createVideoSource(true)
-            val capturer = ScreenCapturerAndroid(projection, object : MediaProjection.Callback() {
-                override fun onStop() = guardCallback { onProjectionStopped() }
-            })
-            val created = LocalShare(capturer, helper, videoSource, factory!!.createVideoTrack("caper-screen", videoSource))
+            var videoSource: org.webrtc.VideoSource? = null
+            var track: org.webrtc.VideoTrack? = null
+            var capturer: ScreenCapturerAndroid? = null
+            val created = try {
+                videoSource = currentFactory.createVideoSource(true)
+                capturer = ScreenCapturerAndroid(projection, object : MediaProjection.Callback() {
+                    override fun onStop() = guardCallback { onProjectionStopped() }
+                })
+                track = currentFactory.createVideoTrack("caper-screen", videoSource)
+                LocalShare(capturer, helper, videoSource, track)
+            } catch (error: Throwable) {
+                runCatching { capturer?.dispose() }
+                runCatching { track?.dispose() }
+                runCatching { videoSource?.dispose() }
+                runCatching { helper.dispose() }
+                throw error
+            }
             share = created
             try {
-                capturer.initialize(helper, appContext, videoSource.capturerObserver)
-                capturer.startCapture(width, height, settings.maxFrameRate)
+                created.capturer.initialize(helper, appContext, created.source.capturerObserver)
+                created.capturer.startCapture(width, height, settings.maxFrameRate)
                 val encoding = RtpParameters.Encoding(null, true, null).apply {
                     maxBitrateBps = settings.maxBitrateKbps * 1000
                     maxFramerate = settings.maxFrameRate

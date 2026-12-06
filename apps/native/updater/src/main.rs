@@ -1189,6 +1189,9 @@ fn process_running(pid: u32) -> bool {
     let Ok(pid) = i32::try_from(pid) else {
         return false;
     };
+    if pid <= 0 {
+        return false;
+    }
     // Signal 0 only checks whether the process exists.
     // SAFETY: kill with signal 0 has no effect beyond the existence check.
     unsafe { libc::kill(pid, 0) == 0 }

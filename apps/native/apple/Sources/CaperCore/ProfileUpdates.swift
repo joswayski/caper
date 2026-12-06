@@ -110,11 +110,14 @@ public struct ProfileDirectory: Equatable, Sendable {
         fileprivate let revision: Int
     }
 
+    private static let maxEntries = 2_000
     private var people: [String: Person] = [:]
     /// A directory from another session (before a logout) ignores old fetches.
-    private let epoch = UUID()
-    private var revision = 0
+    public let epoch = UUID()
+    public private(set) var revision = 0
     private var eventRevisions: [String: Int] = [:]
+    private var accessOrder: [String: Int] = [:]
+    private var accessTick = 0
 
     public init(_ people: [Person] = []) { people.forEach { record($0) } }
 
@@ -127,8 +130,11 @@ public struct ProfileDirectory: Equatable, Sendable {
     /// A `profile.updated` event: the newest state for that person.
     public mutating func record(_ person: Person) {
         revision += 1
+        accessTick += 1
         people[person.id] = person
         eventRevisions[person.id] = revision
+        accessOrder[person.id] = accessTick
+        pruneIfNeeded()
     }
 
     /// Current profiles from a server list fetched since `mark`: the newest
@@ -136,8 +142,30 @@ public struct ProfileDirectory: Equatable, Sendable {
     /// whose event arrived while the request was in flight.
     public mutating func recordFetched(_ fetched: [Person], since mark: Mark) {
         guard mark.epoch == epoch else { return }
+        var changed = false
         for person in fetched where !person.id.isEmpty && (eventRevisions[person.id] ?? 0) <= mark.revision {
-            people[person.id] = person
+            accessTick += 1
+            accessOrder[person.id] = accessTick
+            if people[person.id] != person {
+                people[person.id] = person
+                changed = true
+            }
+        }
+        if changed {
+            revision += 1
+            pruneIfNeeded()
+        }
+    }
+
+    private mutating func pruneIfNeeded() {
+        guard people.count > Self.maxEntries else { return }
+        let target = Self.maxEntries - 200
+        let sorted = accessOrder.sorted { $0.value < $1.value }
+        let removeCount = max(0, people.count - target)
+        for (id, _) in sorted.prefix(removeCount) {
+            people.removeValue(forKey: id)
+            eventRevisions.removeValue(forKey: id)
+            accessOrder.removeValue(forKey: id)
         }
     }
 

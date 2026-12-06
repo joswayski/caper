@@ -117,11 +117,11 @@ impl Gateway {
                                 if message.get_channel_name() == chat::PROFILE_TOPIC {
                                     if let Ok(text) = message.get_payload::<String>()
                                         && let Ok(update) = serde_json::from_str::<Value>(&text) {
-                                        state.application.dispatch_profiles(&update);
+                                        state.application.dispatch_profiles(&update, state.chat.cdn.as_deref());
                                     }
                                 } else if let Ok(text) = message.get_payload::<String>()
                                     && let Ok(event) = serde_json::from_str::<Value>(&text) {
-                                    state.application.dispatch(&event);
+                                    state.application.dispatch(event, state.chat.cdn.as_deref());
                                 }
                             }
                             from_tick = async {

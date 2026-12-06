@@ -8,6 +8,7 @@ use caper_client::clicker::{
 };
 use caper_client::squishy::{SquishBatcher, SquishyCaper, SquishySound};
 use std::path::PathBuf;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use windows::core::Result;
 
@@ -48,16 +49,88 @@ pub fn load_game() -> CaperClicker {
         .map_or_else(CaperClicker::new, |raw| CaperClicker::deserialize(&raw))
 }
 
-pub fn save_game(game: &CaperClicker) {
-    let Some(path) = storage_path() else { return };
+static SAVE_LOCK: Mutex<()> = Mutex::new(());
+static PENDING_SAVE: Mutex<Option<(PathBuf, String)>> = Mutex::new(None);
+static SAVING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn write_save_file(path: &std::path::Path, data: &str) {
+    let _guard = SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let _ = std::fs::write(path, game.serialize(now_ms()));
+    let _ = std::fs::write(path, data);
+}
+
+pub fn save_game(game: &CaperClicker) {
+    let Some(path) = storage_path() else { return };
+    *PENDING_SAVE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    let data = game.serialize(now_ms());
+    write_save_file(&path, &data);
+}
+
+pub fn save_game_async(game: &CaperClicker) {
+    let Some(path) = storage_path() else { return };
+    let data = game.serialize(now_ms());
+    *PENDING_SAVE.lock().unwrap_or_else(|e| e.into_inner()) = Some((path, data));
+    if SAVING
+        .compare_exchange(
+            false,
+            true,
+            std::sync::atomic::Ordering::AcqRel,
+            std::sync::atomic::Ordering::Acquire,
+        )
+        .is_ok()
+    {
+        let _ = std::thread::Builder::new()
+            .name("caper-clicker-save".into())
+            .spawn(|| {
+                loop {
+                    let next = PENDING_SAVE
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .take();
+                    let Some((path, data)) = next else {
+                        SAVING.store(false, std::sync::atomic::Ordering::Release);
+                        let more = PENDING_SAVE
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .is_some();
+                        if !more
+                            || SAVING
+                                .compare_exchange(
+                                    false,
+                                    true,
+                                    std::sync::atomic::Ordering::AcqRel,
+                                    std::sync::atomic::Ordering::Acquire,
+                                )
+                                .is_err()
+                        {
+                            break;
+                        }
+                        continue;
+                    };
+                    write_save_file(&path, &data);
+                }
+            });
+    }
 }
 
 pub fn is_unlocked() -> bool {
     load_game().unlocked_easter_egg
+}
+
+/// Snapshot of text/button-affecting clicker state so 60 fps mascot wobble
+/// doesn't trigger a full DirectWrite relayout when nothing textual changed.
+#[derive(PartialEq, Eq)]
+pub struct LayoutSig {
+    capers: String,
+    frenzy_sec: u32,
+    golden_sec: Option<u32>,
+    combo: Option<String>,
+    achievements: usize,
+    upgrades: usize,
+    banner_len: usize,
+    last_earned_len: usize,
 }
 
 impl ClickerState {
@@ -68,7 +141,7 @@ impl ClickerState {
         let mut game = load_game();
         let earned = game.apply_offline(now_ms());
         game.unlocked_easter_egg = true;
-        save_game(&game);
+        save_game_async(&game);
         let last_saved = game.serialize(0);
         let mut state = Self {
             game,
@@ -90,6 +163,20 @@ impl ClickerState {
         state
     }
 
+    pub fn layout_sig(&self) -> LayoutSig {
+        let g = &self.game;
+        LayoutSig {
+            capers: format_capers(g.capers),
+            frenzy_sec: g.frenzy_sec.ceil() as u32,
+            golden_sec: g.golden.as_ref().map(|x| x.remaining_sec.ceil() as u32),
+            combo: g.combo_label(),
+            achievements: g.achievements.len(),
+            upgrades: g.visible_upgrades().len(),
+            banner_len: self.banner.len(),
+            last_earned_len: self.last_earned.len(),
+        }
+    }
+
     /// Shows `text` for the next four seconds.
     pub fn set_banner(&mut self, text: String) {
         self.banner = text;
@@ -102,6 +189,15 @@ impl ClickerState {
             return;
         }
         save_game(&self.game);
+        self.last_saved = sig;
+    }
+
+    pub fn save_async(&mut self) {
+        let sig = self.game.serialize(0);
+        if sig == self.last_saved {
+            return;
+        }
+        save_game_async(&self.game);
         self.last_saved = sig;
     }
 
@@ -170,7 +266,7 @@ impl ClickerState {
         self.save_accum += elapsed;
         if self.save_accum >= 2.0 {
             self.save_accum = 0.0;
-            self.save();
+            self.save_async();
         }
         self.batcher.tick(dt as f32)
     }

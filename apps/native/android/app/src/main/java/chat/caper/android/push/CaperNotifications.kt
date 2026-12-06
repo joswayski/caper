@@ -100,17 +100,22 @@ internal object CaperNotifications {
     // not the system's previous snapshot. After a process restart extras restore it.
     private val pendingPosts = HashMap<String, Pair<Long, Notification>>()
 
+    private fun prunePendingPosts(now: Long) {
+        pendingPosts.entries.removeAll { now - it.value.first >= 5_000L }
+    }
+
     private fun currentNotification(manager: NotificationManager, tag: String): Notification? {
-        pendingPosts[tag]?.let { (posted, notification) ->
-            if (android.os.SystemClock.elapsedRealtime() - posted < 5_000) return notification
-            pendingPosts.remove(tag)
-        }
+        val now = android.os.SystemClock.elapsedRealtime()
+        prunePendingPosts(now)
+        pendingPosts[tag]?.let { (_, notification) -> return notification }
         return manager.activeNotifications.firstOrNull { it.tag == tag && it.id == NOTIFICATION_ID }?.notification
     }
 
     private fun post(manager: NotificationManager, tag: String, notification: Notification) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        prunePendingPosts(now)
         manager.notify(tag, NOTIFICATION_ID, notification)
-        pendingPosts[tag] = android.os.SystemClock.elapsedRealtime() to notification
+        pendingPosts[tag] = now to notification
     }
 
     fun createChannels(context: Context) {

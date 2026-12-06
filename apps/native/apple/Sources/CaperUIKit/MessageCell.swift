@@ -11,6 +11,8 @@ struct RowContext {
     let reactionErrors: [String: String]
     let pinErrors: [String: String]
     let focusedAt: Date
+    let dateFormat: CaperDateFormat
+    let timeFormat: CaperTimeFormat
 
     @MainActor init(_ chat: ChatModel) {
         unreadThreads = chat.unreadThreadRoots
@@ -18,6 +20,8 @@ struct RowContext {
         reactionErrors = chat.reactionErrors
         pinErrors = chat.pinErrors
         focusedAt = chat.focusedAt
+        dateFormat = CaperDateFormatStore.shared.format
+        timeFormat = CaperDateFormatStore.shared.timeFormat
     }
 }
 
@@ -113,9 +117,9 @@ struct MessageRowState: Equatable {
         avatarID = message.author.avatarId
         picture = message.author.avatarPicture
         createdAt = message.createdAt
-        // Read from the store, so the observed render runs again when it changes.
-        dateFormat = CaperDateFormatStore.shared.format
-        timeFormat = CaperDateFormatStore.shared.timeFormat
+        // Read once from RowContext when present, falling back to the store.
+        dateFormat = context?.dateFormat ?? CaperDateFormatStore.shared.format
+        timeFormat = context?.timeFormat ?? CaperDateFormatStore.shared.timeFormat
         text = message.isDeleted ? "" : message.content.text
         mentions = message.content.mentions
         self.grouped = grouped
@@ -750,6 +754,14 @@ final class MessageRowView: UIView, UIGestureRecognizerDelegate, UITextViewDeleg
     /// The text's VoiceOver label ("Spoiler" for each hidden one) and the
     /// row's actions, which follow the links and spoilers it shows.
     private func describeBody(_ row: MessageRowState, timeText: String) {
+        let assistive = UIAccessibility.isVoiceOverRunning || UIAccessibility.isSwitchControlRunning
+        guard assistive else {
+            body.accessibilityLabel = row.call.map { CallRecord.accessibilityLabel($0, time: timeText) }
+                ?? (row.grouped ? "\(row.authorName), \(timeText): \(row.text)" : row.text)
+            body.accessibilityValue = nil
+            [header, body, note, gutter].forEach { $0.accessibilityCustomActions = nil }
+            return
+        }
         let shown = body.attributedText ?? NSAttributedString()
         let spoken = LinkPills.plain(NativePresentation.spokenText(shown))
         body.accessibilityLabel = row.call.map { CallRecord.accessibilityLabel($0, time: timeText) }

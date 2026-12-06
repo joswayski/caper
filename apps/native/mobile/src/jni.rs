@@ -7,6 +7,7 @@ use jni_sys::{
     JNI_FALSE, JNI_TRUE, JNIEnv, jboolean, jbyte, jbyteArray, jclass, jint, jintArray, jsize,
     jstring,
 };
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 /// Streams cleaned bytes into a new file; status codes match the C ABI.
 ///
@@ -20,26 +21,29 @@ pub unsafe extern "system" fn Java_chat_caper_android_data_CaperMobile_cleanMeta
     destination: jstring,
     mime: jstring,
 ) -> jint {
-    // SAFETY: the JVM supplies live string references for this call.
-    let values = unsafe {
-        (
-            string(env, source),
-            string(env, destination),
-            string(env, mime),
-        )
-    };
-    match values {
-        (Some(source), Some(destination), Some(mime)) => {
-            crate::media::clean_metadata(&source, &destination, &mime)
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: the JVM supplies live string references for this call.
+        let values = unsafe {
+            (
+                string(env, source),
+                string(env, destination),
+                string(env, mime),
+            )
+        };
+        match values {
+            (Some(source), Some(destination), Some(mime)) => {
+                crate::media::clean_metadata(&source, &destination, &mime)
+            }
+            _ => 3,
         }
-        _ => 3,
-    }
+    }))
+    .unwrap_or(3)
 }
 
 /// # Safety
 /// `env` must be the calling thread's JNI environment and `text` a live string.
 unsafe fn string(env: *mut JNIEnv, text: jstring) -> Option<String> {
-    if text.is_null() {
+    if env.is_null() || text.is_null() {
         return None;
     }
     // SAFETY: a JNI environment always carries its function table.
@@ -50,7 +54,13 @@ unsafe fn string(env: *mut JNIEnv, text: jstring) -> Option<String> {
     };
     // SAFETY: `text` is a live string reference for this native call.
     let len = unsafe { length(env, text) };
-    let mut units = vec![0u16; usize::try_from(len).unwrap_or_default()];
+    if len < 0 {
+        return None;
+    }
+    if len == 0 {
+        return Some(String::new());
+    }
+    let mut units = vec![0u16; len as usize];
     // SAFETY: `units` holds exactly `len` UTF-16 units.
     unsafe { region(env, text, 0, len, units.as_mut_ptr()) };
     Some(String::from_utf16_lossy(&units))
@@ -59,6 +69,9 @@ unsafe fn string(env: *mut JNIEnv, text: jstring) -> Option<String> {
 /// # Safety
 /// `env` must be the calling thread's JNI environment.
 unsafe fn int_array(env: *mut JNIEnv, values: &[i32]) -> jintArray {
+    if env.is_null() {
+        return std::ptr::null_mut();
+    }
     // SAFETY: a JNI environment always carries its function table.
     let functions = unsafe { &**env };
     let (Some(new_array), Some(set_region)) = (functions.NewIntArray, functions.SetIntArrayRegion)
@@ -71,7 +84,7 @@ unsafe fn int_array(env: *mut JNIEnv, values: &[i32]) -> jintArray {
     // SAFETY: on failure NewIntArray returns null with OutOfMemoryError pending,
     // which Kotlin throws when this call returns.
     let array = unsafe { new_array(env, count) };
-    if !array.is_null() {
+    if !array.is_null() && count > 0 {
         // SAFETY: `array` has room for `count` ints from `values`.
         unsafe { set_region(env, array, 0, count, values.as_ptr().cast::<jint>()) };
     }
@@ -99,8 +112,11 @@ pub unsafe extern "system" fn Java_chat_caper_android_data_CaperMobile_formatSpa
     _class: jclass,
     text: jstring,
 ) -> jintArray {
-    // SAFETY: forwarded from the JVM's call.
-    unsafe { spans(env, text, crate::format_spans) }
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: forwarded from the JVM's call.
+        unsafe { spans(env, text, crate::format_spans) }
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 /// `CaperMobile.linkSpans(text)`: `crate::link_spans(text, false)`.
@@ -113,8 +129,11 @@ pub unsafe extern "system" fn Java_chat_caper_android_data_CaperMobile_linkSpans
     _class: jclass,
     text: jstring,
 ) -> jintArray {
-    // SAFETY: forwarded from the JVM's call.
-    unsafe { spans(env, text, crate::link_spans) }
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: forwarded from the JVM's call.
+        unsafe { spans(env, text, crate::link_spans) }
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 /// `CaperMobile.mentionSpans(text)`: `crate::mention_spans(text, false)`.
@@ -127,8 +146,11 @@ pub unsafe extern "system" fn Java_chat_caper_android_data_CaperMobile_mentionSp
     _class: jclass,
     text: jstring,
 ) -> jintArray {
-    // SAFETY: forwarded from the JVM's call.
-    unsafe { spans(env, text, crate::mention_spans) }
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: forwarded from the JVM's call.
+        unsafe { spans(env, text, crate::mention_spans) }
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 /// `CaperMobile.historyDiffSpans(before, after)`:
@@ -143,14 +165,17 @@ pub unsafe extern "system" fn Java_chat_caper_android_data_CaperMobile_historyDi
     before: jstring,
     after: jstring,
 ) -> jintArray {
-    // SAFETY: forwarded from the JVM's call.
-    match unsafe { (string(env, before), string(env, after)) } {
+    catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: forwarded from the JVM's call.
-        (Some(before), Some(after)) => unsafe {
-            int_array(env, &crate::history_diff_spans(&before, &after, false))
-        },
-        _ => std::ptr::null_mut(),
-    }
+        match unsafe { (string(env, before), string(env, after)) } {
+            // SAFETY: forwarded from the JVM's call.
+            (Some(before), Some(after)) => unsafe {
+                int_array(env, &crate::history_diff_spans(&before, &after, false))
+            },
+            _ => std::ptr::null_mut(),
+        }
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 /// `CaperMobile.composerToggle(text, start, end, style)`:
@@ -167,12 +192,17 @@ pub unsafe extern "system" fn Java_chat_caper_android_data_CaperMobile_composerT
     end: jint,
     style: jint,
 ) -> jintArray {
-    // SAFETY: forwarded from the JVM's call.
-    match unsafe { string(env, text) } {
+    catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: forwarded from the JVM's call.
-        Some(text) => unsafe { int_array(env, &crate::composer_toggle(&text, start, end, style)) },
-        None => std::ptr::null_mut(),
-    }
+        match unsafe { string(env, text) } {
+            // SAFETY: forwarded from the JVM's call.
+            Some(text) => unsafe {
+                int_array(env, &crate::composer_toggle(&text, start, end, style))
+            },
+            None => std::ptr::null_mut(),
+        }
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 /// `CaperMobile.selectionStyles(text, start, end)`: `crate::selection_styles`.
@@ -187,8 +217,11 @@ pub unsafe extern "system" fn Java_chat_caper_android_data_CaperMobile_selection
     start: jint,
     end: jint,
 ) -> jint {
-    // SAFETY: forwarded from the JVM's call.
-    unsafe { string(env, text) }.map_or(0, |text| crate::selection_styles(&text, start, end))
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: forwarded from the JVM's call.
+        unsafe { string(env, text) }.map_or(0, |text| crate::selection_styles(&text, start, end))
+    }))
+    .unwrap_or(0)
 }
 
 /// `CaperMobile.composerEdit(previous, next, start, end, continuing)`:
@@ -206,17 +239,20 @@ pub unsafe extern "system" fn Java_chat_caper_android_data_CaperMobile_composerE
     end: jint,
     continuing: jint,
 ) -> jintArray {
-    // SAFETY: forwarded from the JVM's call.
-    match unsafe { (string(env, previous), string(env, next)) } {
+    catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: forwarded from the JVM's call.
-        (Some(previous), Some(next)) => unsafe {
-            int_array(
-                env,
-                &crate::composer_edit(&previous, &next, start, end, continuing),
-            )
-        },
-        _ => std::ptr::null_mut(),
-    }
+        match unsafe { (string(env, previous), string(env, next)) } {
+            // SAFETY: forwarded from the JVM's call.
+            (Some(previous), Some(next)) => unsafe {
+                int_array(
+                    env,
+                    &crate::composer_edit(&previous, &next, start, end, continuing),
+                )
+            },
+            _ => std::ptr::null_mut(),
+        }
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 /// `CaperMobile.emojiCatalog(json)`: `crate::emoji_catalog`, from the bytes
@@ -230,28 +266,34 @@ pub unsafe extern "system" fn Java_chat_caper_android_data_CaperMobile_emojiCata
     _class: jclass,
     json: jbyteArray,
 ) -> jboolean {
-    if crate::emoji_catalog_loaded() {
-        return JNI_TRUE;
-    }
-    if json.is_null() {
-        return JNI_FALSE;
-    }
-    // SAFETY: a JNI environment always carries its function table.
-    let functions = unsafe { &**env };
-    let (Some(length), Some(region)) = (functions.GetArrayLength, functions.GetByteArrayRegion)
-    else {
-        return JNI_FALSE;
-    };
-    // SAFETY: `json` is a live array reference for this native call.
-    let len = unsafe { length(env, json) };
-    let mut bytes = vec![0u8; usize::try_from(len).unwrap_or_default()];
-    // SAFETY: `bytes` holds exactly `len` bytes.
-    unsafe { region(env, json, 0, len, bytes.as_mut_ptr().cast::<jbyte>()) };
-    if crate::emoji_catalog(&bytes) {
-        JNI_TRUE
-    } else {
-        JNI_FALSE
-    }
+    catch_unwind(AssertUnwindSafe(|| {
+        if crate::emoji_catalog_loaded() {
+            return JNI_TRUE;
+        }
+        if env.is_null() || json.is_null() {
+            return JNI_FALSE;
+        }
+        // SAFETY: a JNI environment always carries its function table.
+        let functions = unsafe { &**env };
+        let (Some(length), Some(region)) = (functions.GetArrayLength, functions.GetByteArrayRegion)
+        else {
+            return JNI_FALSE;
+        };
+        // SAFETY: `json` is a live array reference for this native call.
+        let len = unsafe { length(env, json) };
+        if len <= 0 {
+            return JNI_FALSE;
+        }
+        let mut bytes = vec![0u8; len as usize];
+        // SAFETY: `bytes` holds exactly `len` bytes.
+        unsafe { region(env, json, 0, len, bytes.as_mut_ptr().cast::<jbyte>()) };
+        if crate::emoji_catalog(&bytes) {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        }
+    }))
+    .unwrap_or(JNI_FALSE)
 }
 
 /// `CaperMobile.emojiToken(text, caret)`: `crate::emoji_token`.
@@ -265,12 +307,15 @@ pub unsafe extern "system" fn Java_chat_caper_android_data_CaperMobile_emojiToke
     text: jstring,
     caret: jint,
 ) -> jintArray {
-    // SAFETY: forwarded from the JVM's call.
-    match unsafe { string(env, text) } {
+    catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: forwarded from the JVM's call.
-        Some(text) => unsafe { int_array(env, &crate::emoji_token(&text, caret)) },
-        None => std::ptr::null_mut(),
-    }
+        match unsafe { string(env, text) } {
+            // SAFETY: forwarded from the JVM's call.
+            Some(text) => unsafe { int_array(env, &crate::emoji_token(&text, caret)) },
+            None => std::ptr::null_mut(),
+        }
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 /// `CaperMobile.emojiSuggestions(query)`: `crate::emoji_suggestions`.
@@ -283,12 +328,15 @@ pub unsafe extern "system" fn Java_chat_caper_android_data_CaperMobile_emojiSugg
     _class: jclass,
     query: jstring,
 ) -> jintArray {
-    // SAFETY: forwarded from the JVM's call.
-    match unsafe { string(env, query) } {
+    catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: forwarded from the JVM's call.
-        Some(query) => unsafe { int_array(env, &crate::emoji_suggestions(&query)) },
-        None => std::ptr::null_mut(),
-    }
+        match unsafe { string(env, query) } {
+            // SAFETY: forwarded from the JVM's call.
+            Some(query) => unsafe { int_array(env, &crate::emoji_suggestions(&query)) },
+            None => std::ptr::null_mut(),
+        }
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 /// `CaperMobile.nameHasHidden(text)`: `crate::names::has_hidden(text)`.
@@ -301,11 +349,14 @@ pub unsafe extern "system" fn Java_chat_caper_android_data_CaperMobile_nameHasHi
     _class: jclass,
     text: jstring,
 ) -> jboolean {
-    // SAFETY: forwarded from the JVM's call.
-    match unsafe { string(env, text) } {
-        Some(text) if crate::names::has_hidden(&text) => JNI_TRUE,
-        _ => JNI_FALSE,
-    }
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: forwarded from the JVM's call.
+        match unsafe { string(env, text) } {
+            Some(text) if crate::names::has_hidden(&text) => JNI_TRUE,
+            _ => JNI_FALSE,
+        }
+    }))
+    .unwrap_or(JNI_FALSE)
 }
 
 /// `CaperMobile.channelName(text)`: `crate::channel_name`.
@@ -318,12 +369,15 @@ pub unsafe extern "system" fn Java_chat_caper_android_data_CaperMobile_channelNa
     _class: jclass,
     text: jstring,
 ) -> jintArray {
-    // SAFETY: forwarded from the JVM's call.
-    match unsafe { string(env, text) } {
+    catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: forwarded from the JVM's call.
-        Some(text) => unsafe { int_array(env, &crate::channel_name(&text)) },
-        None => std::ptr::null_mut(),
-    }
+        match unsafe { string(env, text) } {
+            // SAFETY: forwarded from the JVM's call.
+            Some(text) => unsafe { int_array(env, &crate::channel_name(&text)) },
+            None => std::ptr::null_mut(),
+        }
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 /// `CaperMobile.nameError(text, channel)`: `crate::name_error`.
@@ -337,12 +391,17 @@ pub unsafe extern "system" fn Java_chat_caper_android_data_CaperMobile_nameError
     text: jstring,
     channel: jboolean,
 ) -> jintArray {
-    // SAFETY: forwarded from the JVM's call.
-    match unsafe { string(env, text) } {
+    catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: forwarded from the JVM's call.
-        Some(text) => unsafe { int_array(env, &crate::name_error(&text, channel != JNI_FALSE)) },
-        None => std::ptr::null_mut(),
-    }
+        match unsafe { string(env, text) } {
+            // SAFETY: forwarded from the JVM's call.
+            Some(text) => unsafe {
+                int_array(env, &crate::name_error(&text, channel != JNI_FALSE))
+            },
+            None => std::ptr::null_mut(),
+        }
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 /// `CaperMobile.spaceName(text)`: `crate::space_name_span(text, false)`.
@@ -355,12 +414,15 @@ pub unsafe extern "system" fn Java_chat_caper_android_data_CaperMobile_spaceName
     _class: jclass,
     text: jstring,
 ) -> jintArray {
-    // SAFETY: forwarded from the JVM's call.
-    match unsafe { string(env, text) } {
+    catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: forwarded from the JVM's call.
-        Some(text) => unsafe { int_array(env, &crate::space_name_span(&text, false)) },
-        None => std::ptr::null_mut(),
-    }
+        match unsafe { string(env, text) } {
+            // SAFETY: forwarded from the JVM's call.
+            Some(text) => unsafe { int_array(env, &crate::space_name_span(&text, false)) },
+            None => std::ptr::null_mut(),
+        }
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 /// `CaperMobile.inviteCode(text)`: `crate::invite_code`.
@@ -373,12 +435,15 @@ pub unsafe extern "system" fn Java_chat_caper_android_data_CaperMobile_inviteCod
     _class: jclass,
     text: jstring,
 ) -> jintArray {
-    // SAFETY: forwarded from the JVM's call.
-    match unsafe { string(env, text) } {
+    catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: forwarded from the JVM's call.
-        Some(text) => unsafe { int_array(env, &crate::invite_code(&text)) },
-        None => std::ptr::null_mut(),
-    }
+        match unsafe { string(env, text) } {
+            // SAFETY: forwarded from the JVM's call.
+            Some(text) => unsafe { int_array(env, &crate::invite_code(&text)) },
+            None => std::ptr::null_mut(),
+        }
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 /// `CaperMobile.messageLink(text)`: `crate::message_link`.
@@ -391,12 +456,15 @@ pub unsafe extern "system" fn Java_chat_caper_android_data_CaperMobile_messageLi
     _class: jclass,
     text: jstring,
 ) -> jintArray {
-    // SAFETY: forwarded from the JVM's call.
-    match unsafe { string(env, text) } {
+    catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: forwarded from the JVM's call.
-        Some(text) => unsafe { int_array(env, &crate::message_link(&text)) },
-        None => std::ptr::null_mut(),
-    }
+        match unsafe { string(env, text) } {
+            // SAFETY: forwarded from the JVM's call.
+            Some(text) => unsafe { int_array(env, &crate::message_link(&text)) },
+            None => std::ptr::null_mut(),
+        }
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 /// `CaperMobile.codeBlocks(text)`: `crate::code_blocks(text, false)`.
@@ -409,8 +477,11 @@ pub unsafe extern "system" fn Java_chat_caper_android_data_CaperMobile_codeBlock
     _class: jclass,
     text: jstring,
 ) -> jintArray {
-    // SAFETY: forwarded from the JVM's call.
-    unsafe { spans(env, text, crate::code_blocks) }
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: forwarded from the JVM's call.
+        unsafe { spans(env, text, crate::code_blocks) }
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 /// `CaperMobile.highlightCode(code, language)`: `crate::highlight_code(code, language, false)`.
@@ -424,10 +495,13 @@ pub unsafe extern "system" fn Java_chat_caper_android_data_CaperMobile_highlight
     text: jstring,
     language: jint,
 ) -> jintArray {
-    // SAFETY: forwarded from the JVM's call.
-    match unsafe { string(env, text) } {
+    catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: forwarded from the JVM's call.
-        Some(text) => unsafe { int_array(env, &crate::highlight_code(&text, language, false)) },
-        None => std::ptr::null_mut(),
-    }
+        match unsafe { string(env, text) } {
+            // SAFETY: forwarded from the JVM's call.
+            Some(text) => unsafe { int_array(env, &crate::highlight_code(&text, language, false)) },
+            None => std::ptr::null_mut(),
+        }
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }

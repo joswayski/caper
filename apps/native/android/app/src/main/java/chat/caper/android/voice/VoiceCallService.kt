@@ -170,7 +170,7 @@ class VoiceCallService : Service() {
     override fun onCreate() {
         super.onCreate()
         active = this
-        if (sounds == null) sounds = runCatching { VoiceSounds(applicationContext) }.getOrNull()
+        sharedSounds(applicationContext)
         createNotificationChannel()
         audio = getSystemService(AudioManager::class.java)
         audio.registerAudioDeviceCallback(deviceCallback, null)
@@ -180,6 +180,7 @@ class VoiceCallService : Service() {
         // startForegroundService() requires startForeground() before any stop,
         // or Android kills the app. Satisfy it before every early exit.
         if (intent?.action == ACTION_START && !startForegroundSafely()) {
+            mutableSpeaking.value = emptySet()
             update { it.copy(phase = VoiceState.Phase.FAILED, error = "Voice could not start.", speakingParticipants = emptySet()) }
             stopSelf()
             return START_NOT_STICKY
@@ -198,7 +199,7 @@ class VoiceCallService : Service() {
                 intent.getBooleanExtra(EXTRA_DEMO, false),
                 joinStartedAt = intent.getLongExtra(EXTRA_JOIN_STARTED_AT, System.currentTimeMillis()),
                 sessionStartedAt = if (intent.hasExtra(EXTRA_SESSION_STARTED_AT)) intent.getLongExtra(EXTRA_SESSION_STARTED_AT, 0) else null,
-            ) else if (engine == null) stopForegroundAndSelf()
+            ) else if (engine == null && connectJob?.isActive != true) stopForegroundAndSelf()
             ACTION_MUTE -> scope.launch {
                 if (state.value.monitoring) return@launch
                 val (current, attempt) = currentCall() ?: return@launch
@@ -257,39 +258,67 @@ class VoiceCallService : Service() {
 
     private fun startCall(channelId: String, spaceId: String?, channelName: String, spaceName: String, displayName: String, demo: Boolean, previous: VoiceEngine? = null,
                           joinStartedAt: Long = System.currentTimeMillis(), sessionStartedAt: Long? = null) {
-        if (engine != null) return
+        if (engine != null || connectJob?.isActive == true) return
         invalidateJoinAuthorization()
-        val token = TokenStore(this).read()
-        if (!demo && token == null) return stopForegroundAndSelf()
         val attempt = attempts.begin()
         activeAttempt = attempt
-        val preferences = getSharedPreferences("audio", MODE_PRIVATE)
+        mutableSpeaking.value = emptySet()
         update { VoiceState(VoiceState.Phase.CONNECTING, channelId, spaceId, channelName, spaceName,
             muted = !speakAllowed || (previous?.muted ?: prejoin.muted), deafened = previous?.deafened ?: prejoin.deafened,
-            inputGain = preferences.getInt("inputGain", 100), processingStrength = preferences.getInt("strength", 25),
-            outputVolume = preferences.getInt("outputVolume", 100), sessionStartedAt = sessionStartedAt ?: joinStartedAt) }
-        val current = try {
+            inputGain = it.inputGain, processingStrength = it.processingStrength,
+            outputVolume = it.outputVolume, sessionStartedAt = sessionStartedAt ?: joinStartedAt) }
+        try {
             startForegroundNotification()
-            acquireAudio()
-            lateinit var created: VoiceEngine
-            created = VoiceEngine(this, CaperApi(), token, channelId, displayName, demo, joinStartedAt,
-                onTransportState = { transport -> scope.launch { transportState(created, attempt, transport) } },
-                onScreenChange = { ended -> scope.launch { screenChanged(created, attempt, ended) } },
-            )
-            if (previous != null) created.copyAudioIntentFrom(previous) else created.presetAudioIntent(prejoin)
-            // Without Speak in this channel you join muted (the server refuses the microphone track).
-            if (!speakAllowed) created.presetAudioIntent(created.audioIntent().copy().also { it.setMuted(true) })
-            created.also { engine = it }
         } catch (error: Throwable) {
             attempts.end()
             activeAttempt = null
-            releaseAudio()
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             update { it.copy(phase = VoiceState.Phase.FAILED, sessionStartedAt = null, error = error.message ?: "Voice could not start.", speakingParticipants = emptySet()) }
             stopSelf()
             return
         }
         connectJob = scope.launch {
+            val (token, inputGain, processingStrength, outputVolume) = withContext(Dispatchers.IO) {
+                val readToken = TokenStore(this@VoiceCallService).read()
+                val preferences = getSharedPreferences("audio", MODE_PRIVATE)
+                AudioStartupConfig(
+                    token = readToken,
+                    inputGain = preferences.getInt("inputGain", 100),
+                    processingStrength = preferences.getInt("strength", 25),
+                    outputVolume = preferences.getInt("outputVolume", 100),
+                )
+            }
+            if (!attempts.isCurrent(attempt)) return@launch
+            if (!demo && token == null) {
+                attempts.end()
+                activeAttempt = null
+                update { VoiceState(inputGain = inputGain, processingStrength = processingStrength, outputVolume = outputVolume, muted = prejoin.muted, deafened = prejoin.deafened) }
+                stopForegroundAndSelf()
+                return@launch
+            }
+            update { it.copy(inputGain = inputGain, processingStrength = processingStrength, outputVolume = outputVolume) }
+            val current = try {
+                acquireAudio()
+                lateinit var created: VoiceEngine
+                created = VoiceEngine(this@VoiceCallService, CaperApi(), token, channelId, displayName, demo, joinStartedAt,
+                    onTransportState = { transport -> scope.launch { transportState(created, attempt, transport) } },
+                    onScreenChange = { ended -> scope.launch { screenChanged(created, attempt, ended) } },
+                )
+                if (previous != null) created.copyAudioIntentFrom(previous) else created.presetAudioIntent(prejoin)
+                // Without Speak in this channel you join muted (the server refuses the microphone track).
+                if (!speakAllowed) created.presetAudioIntent(created.audioIntent().copy().also { it.setMuted(true) })
+                created.also { engine = it }
+            } catch (error: Throwable) {
+                if (error is CancellationException) throw error
+                attempts.end()
+                activeAttempt = null
+                releaseAudio()
+                ServiceCompat.stopForeground(this@VoiceCallService, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                mutableSpeaking.value = emptySet()
+                update { it.copy(phase = VoiceState.Phase.FAILED, sessionStartedAt = null, error = error.message ?: "Voice could not start.", speakingParticipants = emptySet()) }
+                stopSelf()
+                return@launch
+            }
             try {
                 current.connect { value -> scope.launch { participants(current, attempt, value) } }
                 if (engine !== current || !attempts.isCurrent(attempt)) { current.disconnect(); return@launch }
@@ -310,22 +339,24 @@ class VoiceCallService : Service() {
                 speaking = launch {
                     val lastLoud = mutableMapOf<String, Long>()
                     while (isActive) {
-                        val uiObserving = foregroundFlow.value && mutableState.subscriptionCount.value > 0
+                        val uiObserving = foregroundFlow.value && mutableSpeaking.subscriptionCount.value > 0
                         if (uiObserving) delay(100)
                         else if (!foregroundFlow.value) withTimeoutOrNull(1_000) { foregroundFlow.first { it } }
                         else delay(500)
                         val call = state.value
                         // Not while another app holds the audio: the input comes back with the focus.
                         if (call.phase == VoiceState.Phase.CONNECTED && !call.microphoneLost && !reopeningMicrophone && !mutedForFocus && current.captureStalled()) scope.launch { microphoneStalled(current, attempt) }
-                        if (!foregroundFlow.value || mutableState.subscriptionCount.value == 0) {
-                            if (lastLoud.isNotEmpty()) lastLoud.clear()
-                            if (call.speakingParticipants.isNotEmpty()) applyCurrentCallResult(current, engine, attempt, attempts) { update { it.copy(speakingParticipants = emptySet()) } }
+                        if (!foregroundFlow.value || mutableSpeaking.subscriptionCount.value == 0) {
+                            if (lastLoud.isNotEmpty() || mutableSpeaking.value.isNotEmpty()) {
+                                lastLoud.clear()
+                                applyCurrentCallResult(current, engine, attempt, attempts) { mutableSpeaking.value = emptySet() }
+                            }
                             continue
                         }
                         val levels = if (call.phase == VoiceState.Phase.CONNECTED) runCatching { withTimeout(1_000) { current.audioLevels() } }.getOrNull() ?: continue else emptyMap()
                         val muted = call.participants.filter { if (it.id == call.selfId) call.muted else it.muted }.map { it.id }.toSet()
                         val next = SpeakingActivity.update(levels, muted, lastLoud, android.os.SystemClock.elapsedRealtime())
-                        if (next != state.value.speakingParticipants) applyCurrentCallResult(current, engine, attempt, attempts) { update { it.copy(speakingParticipants = next) } }
+                        if (next != mutableSpeaking.value) applyCurrentCallResult(current, engine, attempt, attempts) { mutableSpeaking.value = next }
                     }
                 }
                 heartbeat = launch {
@@ -475,6 +506,7 @@ class VoiceCallService : Service() {
         heartbeat?.cancel(); speaking?.cancel(); turnRenewal?.cancel(); recovery?.cancel(); pullRetry?.cancel(); recovery = null; mediaEvents?.close(); mediaEvents = null
         shareCheck?.cancel(); shareCheck = null; projecting = false; cancelShareCheckNotice()
         val token = current.closeLocal()
+        mutableSpeaking.value = emptySet()
         update { it.copy(
             screenShareSettings = null, screenShare = null, watching = emptySet(), screenShareNotice = null,
             phase = VoiceState.Phase.FAILED,
@@ -514,6 +546,7 @@ class VoiceCallService : Service() {
         val token = current?.closeLocal()
         // Web keeps mute and deafen after leaving; the next join starts from them.
         if (current != null) prejoin = current.audioIntent()
+        mutableSpeaking.value = emptySet()
         update { VoiceState(inputGain = it.inputGain, processingStrength = it.processingStrength, outputVolume = it.outputVolume,
             muted = prejoin.muted, deafened = prejoin.deafened) }
         releaseAudio()
@@ -799,22 +832,44 @@ class VoiceCallService : Service() {
     private fun cancelShareCheckNotice() { getSystemService(NotificationManager::class.java).cancel(SHARE_CHECK_NOTIFICATION_ID) }
 
     override fun onDestroy() {
-        if (active === this) {
+        val wasActive = active === this
+        if (wasActive) {
             active = null
             invalidateJoinAuthorization()
         }
         attempts.end()
         connectJob?.cancel(); heartbeat?.cancel(); speaking?.cancel(); turnRenewal?.cancel(); recovery?.cancel(); pullRetry?.cancel(); mediaEvents?.close(); mediaEvents = null
         shareCheck?.cancel(); cancelShareCheckNotice()
+        ringTimeout?.cancel(); ringTimeout = null; stopRingPulse()
         val current = engine; engine = null
         if (comparisonEngine === current) { comparisonEngine = null; comparisonAttempt = null }
         activeAttempt = null
         val token = current?.closeLocal() // synchronous safety: mic and peer are closed before cancellation
+        if (current != null) prejoin = current.audioIntent()
+        if (wasActive) {
+            mutableSpeaking.value = emptySet()
+            mutableState.update {
+                VoiceState(
+                    inputGain = it.inputGain,
+                    processingStrength = it.processingStrength,
+                    outputVolume = it.outputVolume,
+                    muted = prejoin.muted,
+                    deafened = prejoin.deafened,
+                )
+            }
+        }
         if (current != null && token != null) CoroutineScope(SupervisorJob() + Dispatchers.IO).launch { current.leave(token) }
         audio.unregisterAudioDeviceCallback(deviceCallback)
         releaseAudio(); scope.cancel(); super.onDestroy()
     }
     override fun onBind(intent: Intent?): IBinder? = null
+
+    private data class AudioStartupConfig(
+        val token: String?,
+        val inputGain: Int,
+        val processingStrength: Int,
+        val outputVolume: Int,
+    )
 
     private fun currentCall(): Pair<VoiceEngine, Long>? {
         val current = engine ?: return null
@@ -870,17 +925,25 @@ class VoiceCallService : Service() {
         private const val NOTIFICATION_ID = 7401
         private val mutableState = MutableStateFlow(VoiceState())
         private val foregroundFlow = MutableStateFlow(true)
+        private val mutableSpeaking = MutableStateFlow<Set<String>>(emptySet())
         private val controlEpoch = CallAttemptGate()
         @Volatile private var active: VoiceCallService? = null
         /** Mute and deafen while no call exists; web joins unmuted by default. */
         @Volatile private var prejoin = VoiceMuteIntent(initiallyMuted = false)
         val state: StateFlow<VoiceState> = mutableState
-        fun setForeground(visible: Boolean) { foregroundFlow.value = visible }
+        /** High-frequency speaking activity isolated from [state] so speaking rings don't recompose the whole app. */
+        val speakingParticipants: StateFlow<Set<String>> = mutableSpeaking
+        fun setForeground(visible: Boolean) {
+            foregroundFlow.value = visible
+            if (!visible) mutableSpeaking.value = emptySet()
+        }
         /** Outlives the service, so Leave still chimes as the call's service stops. */
         @Volatile private var sounds: VoiceSounds? = null
         internal fun existingSounds(): VoiceSounds? = sounds
         internal fun sharedSounds(context: Context): VoiceSounds? =
-            sounds ?: runCatching { VoiceSounds(context.applicationContext) }.getOrNull()?.also { sounds = it }
+            sounds ?: synchronized(this) {
+                sounds ?: runCatching { VoiceSounds(context.applicationContext) }.getOrNull()?.also { sounds = it }
+            }
         /** Turns your call's "Calling…" into "No answer" once it stops ringing the others. */
         private var ringTimeout: Job? = null
         private var ringPulse: Job? = null
@@ -992,21 +1055,21 @@ class VoiceCallService : Service() {
             update { it.copy(muted = next.muted, deafened = next.deafened) }
         }
         fun selectRoute(context: Context, id: Int) { context.startService(Intent(context, VoiceCallService::class.java).setAction(ACTION_ROUTE).putExtra(EXTRA_ROUTE_ID, id)) }
-        fun setOutputVolume(context: Context, value: Int) {
+        fun setOutputVolume(context: Context, value: Int, persist: Boolean = true) {
             val next = value.coerceIn(0, 200)
-            context.getSharedPreferences("audio", Context.MODE_PRIVATE).edit().putInt("outputVolume", next).apply()
+            if (persist) context.applicationContext.getSharedPreferences("audio", Context.MODE_PRIVATE).edit().putInt("outputVolume", next).apply()
             active?.engine?.setOutputVolume(next)
             update { it.copy(outputVolume = next) }
         }
-        fun setInputGain(context: Context, value: Int) {
+        fun setInputGain(context: Context, value: Int, persist: Boolean = true) {
             val next = value.coerceIn(0, 200)
-            context.getSharedPreferences("audio", Context.MODE_PRIVATE).edit().putInt("inputGain", next).apply()
+            if (persist) context.applicationContext.getSharedPreferences("audio", Context.MODE_PRIVATE).edit().putInt("inputGain", next).apply()
             active?.engine?.setInputGain(next)
             update { it.copy(inputGain = next) }
         }
-        fun setProcessingStrength(context: Context, value: Int) {
+        fun setProcessingStrength(context: Context, value: Int, persist: Boolean = true) {
             val next = value.coerceIn(0, 100)
-            context.getSharedPreferences("audio", Context.MODE_PRIVATE).edit().putInt("strength", next).apply()
+            if (persist) context.applicationContext.getSharedPreferences("audio", Context.MODE_PRIVATE).edit().putInt("strength", next).apply()
             active?.engine?.setProcessingStrength(next)
             update { it.copy(processingStrength = next) }
         }

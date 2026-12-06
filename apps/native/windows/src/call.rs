@@ -1910,10 +1910,14 @@ impl App {
             {
                 let prev_seq = self.call_ui.preview_bitmap.as_ref().map(|(seq, ..)| *seq);
                 if prev_seq != Some(frame.sequence) {
+                    let expected = (frame.width as usize) * (frame.height as usize) * 4;
                     let reused = if let Some((seq, w, h, bmp)) =
                         self.call_ui.preview_bitmap.as_mut()
                         && *w == frame.width
                         && *h == frame.height
+                        && frame.width > 0
+                        && frame.height > 0
+                        && frame.pixels.len() >= expected
                     {
                         unsafe {
                             bmp.CopyFromMemory(None, frame.pixels.as_ptr().cast(), frame.width * 4)

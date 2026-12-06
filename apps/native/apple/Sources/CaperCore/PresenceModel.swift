@@ -8,7 +8,9 @@ public final class PresenceModel {
     public var error: String?
     public private(set) var statuses: [String: PresenceStatus] = [:]
     public private(set) var loading = false
+    private static let maxSnapshots = 32
     private var snapshots: [String: [String: PresenceStatus]] = [:]
+    @ObservationIgnored private var snapshotOrder: [String] = []
     /// Subscribes again when no snapshot arrives in time or the gateway ended
     /// the feed, so a blip never leaves the roster blank until relaunch.
     @ObservationIgnored private var retryTask: Task<Void, Never>?
@@ -218,7 +220,7 @@ public final class PresenceModel {
         generation += 1
         let previous = subscriptionID
         subscriptionID = nil; spaceID = nil; members = []; statuses = [:]
-        snapshots = [:]; loading = false
+        snapshots = [:]; snapshotOrder = []; loading = false
         retryTask?.cancel(); retryTask = nil
         searchTask?.cancel(); searchTask = nil
         pages = nil; firstPage = []; extraStatuses = [:]; watchedIDs = []; endLoaded = nil
@@ -243,7 +245,7 @@ public final class PresenceModel {
     func receive(_ event: [String: Any], generation attempt: Int) {
         guard generation == attempt else { return }
         if event["type"] as? String == "subscription.error" {
-            if let spaceID { snapshots[spaceID] = nil }
+            if let spaceID { snapshots[spaceID] = nil; snapshotOrder.removeAll { $0 == spaceID } }
             loading = false
             statuses = [:]; online = false
             error = event["error"] as? String ?? "Member presence is unavailable."
@@ -264,7 +266,15 @@ public final class PresenceModel {
             next[id] = status
         }
         retryTask?.cancel(); retries = 0; loading = false
-        if let spaceID { snapshots[spaceID] = next }
+        if let spaceID {
+            snapshots[spaceID] = next
+            snapshotOrder.removeAll { $0 == spaceID }
+            snapshotOrder.append(spaceID)
+            while snapshotOrder.count > Self.maxSnapshots {
+                let oldest = snapshotOrder.removeFirst()
+                if oldest != spaceID { snapshots.removeValue(forKey: oldest) }
+            }
+        }
         statuses = next; online = true; error = nil
     }
 }

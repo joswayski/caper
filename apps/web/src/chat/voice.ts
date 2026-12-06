@@ -1,4 +1,4 @@
-import { acquireAudioContext, releaseAudioContext } from "../media/audio-context.ts";
+import { acquireAudioContext, loadAudioWorkletModule, releaseAudioContext } from "../media/audio-context.ts";
 import { callAudio, type CallAudio } from "../media/call-audio.ts";
 import { captureMicrophone, type Microphone, type NoiseSuppression } from "../media/microphone.ts";
 import type { ComposerInput } from "./MentionTextarea.tsx";
@@ -636,7 +636,7 @@ export async function startVoiceRecording({
   let pcm: AudioWorkletNode | undefined;
   if (onPcm && context && source && typeof AudioWorkletNode !== "undefined") {
     try {
-      await context.audioWorklet.addModule("/audio/dictation-v1/pcm16k.js");
+      await loadAudioWorkletModule(context, "/audio/dictation-v1/pcm16k.js");
       pcm = new AudioWorkletNode(context, "caper-pcm16k", { numberOfInputs: 1, numberOfOutputs: 0 });
       pcm.port.onmessage = ({ data }) => {
         if (!finished && data instanceof ArrayBuffer) onPcm(new Int16Array(data));

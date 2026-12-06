@@ -11,6 +11,9 @@
 #include <cstring>
 #include <mutex>
 #include <thread>
+#ifdef __APPLE__
+#include <dispatch/dispatch.h>
+#endif
 
 namespace {
 constexpr unsigned kCapacity = 16384, kMask = kCapacity - 1, kHop = 480;
@@ -50,28 +53,72 @@ struct CaperDenoisePipeline {
     std::atomic<unsigned> completedHops{0};
     std::atomic<uint64_t> totalProcessingMicros{0}, maxProcessingMicros{0};
     std::atomic<uint32_t> wakeSeq{0};
+#ifdef __APPLE__
+    dispatch_semaphore_t wakeSem{nullptr};
+    std::atomic<bool> wakeSignaled{false};
+#else
     std::mutex wakeMutex;
     std::condition_variable wakeCv;
+#endif
     std::thread worker;
 
     CaperDenoisePipeline(const char *path, double sampleRate)
         : model(CaperDpdfnetCreate(path)), fallback(rnnoise_create(nullptr)), rate(sampleRate) {
+#ifdef __APPLE__
+        wakeSem = dispatch_semaphore_create(0);
+#endif
         mode.store(model ? 1 : fallback ? 2 : 0, std::memory_order_release);
         if (mode.load(std::memory_order_acquire)) worker = std::thread([this] { run(); });
     }
     ~CaperDenoisePipeline() {
-        stopping.store(true, std::memory_order_release);
+        stopping.store(true, std::memory_order_seq_cst);
+#ifdef __APPLE__
+        if (wakeSem) dispatch_semaphore_signal(wakeSem);
+#else
         {
             std::lock_guard<std::mutex> lock(wakeMutex);
             wakeSeq.fetch_add(1, std::memory_order_release);
         }
         wakeCv.notify_one();
+#endif
         if (worker.joinable()) worker.join();
+#ifdef __APPLE__
+#if !OS_OBJECT_USE_OBJC
+        if (wakeSem) dispatch_release(wakeSem);
+#endif
+#endif
         CaperDpdfnetDestroy(model);
         rnnoise_destroy(fallback);
     }
 
+    void signalWorker() {
+        wakeSeq.fetch_add(1, std::memory_order_release);
+#ifdef __APPLE__
+        // Lock-free binary wakeup: avoid syscalls while a wake token is already pending.
+        if (wakeSem && !wakeSignaled.exchange(true, std::memory_order_seq_cst)) {
+            dispatch_semaphore_signal(wakeSem);
+        }
+#else
+        wakeCv.notify_one();
+#endif
+    }
+
     void waitForInput(uint32_t observed) {
+#ifdef __APPLE__
+        (void)observed;
+        if (stopping.load(std::memory_order_acquire)
+            || failed.load(std::memory_order_acquire)
+            || incoming.count() > 0) {
+            return;
+        }
+        if (wakeSem) {
+            if (dispatch_semaphore_wait(wakeSem, dispatch_time(DISPATCH_TIME_NOW, 50LL * NSEC_PER_MSEC)) == 0) {
+                // Seq-cst store pairs with signalWorker()'s seq-cst exchange so a push
+                // racing this wake is always observed on the next loop iteration.
+                wakeSignaled.store(false, std::memory_order_seq_cst);
+            }
+        }
+#else
         if (stopping.load(std::memory_order_acquire)
             || failed.load(std::memory_order_acquire)
             || wakeSeq.load(std::memory_order_acquire) != observed
@@ -87,6 +134,7 @@ struct CaperDenoisePipeline {
                 || wakeSeq.load(std::memory_order_acquire) != observed
                 || incoming.count() > 0;
         });
+#endif
     }
 
     void run() {
@@ -220,10 +268,8 @@ extern "C" int CaperDenoisePipelineProcess(CaperDenoisePipeline *pipeline,
             }
         }
         if (frames > 0) {
-            // Real-time audio callback must never block on wakeMutex; increment atomic
-            // sequence and notify without locking (waitForInput uses a bounded fallback).
-            pipeline->wakeSeq.fetch_add(1, std::memory_order_release);
-            pipeline->wakeCv.notify_one();
+            // Real-time audio callback must never block on a mutex; wake worker lock-free.
+            pipeline->signalWorker();
         }
     }
     // The caller may pass the same buffer for input and output. Never leave

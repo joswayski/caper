@@ -51,8 +51,8 @@ use reqwest::{Client, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 use url::Url;
@@ -783,6 +783,46 @@ fn missing_saved_device(input: Option<&str>, output: Option<&str>) -> Option<Str
     }
 }
 
+fn monotonic_ms() -> u64 {
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
+    let epoch = EPOCH.get_or_init(Instant::now);
+    // Offset by 1 so 0 unambiguously means "never observed".
+    epoch.elapsed().as_millis().min(u128::from(u64::MAX - 1)) as u64 + 1
+}
+
+/// Shared local screen-share preview sink with observation tracking so
+/// `scale_bgra` is skipped while no UI is polling the preview.
+#[derive(Clone)]
+pub(crate) struct OwnScreenPreview {
+    pub(crate) frame: Arc<Mutex<Option<ScreenFrame>>>,
+    observed_ms: Arc<AtomicU64>,
+}
+
+impl OwnScreenPreview {
+    fn new() -> Self {
+        Self {
+            frame: Arc::new(Mutex::new(None)),
+            observed_ms: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    fn mark_observed(&self) {
+        self.observed_ms.store(monotonic_ms(), Ordering::Relaxed);
+    }
+
+    pub(crate) fn is_observed(&self) -> bool {
+        let last = self.observed_ms.load(Ordering::Relaxed);
+        last != 0 && monotonic_ms().saturating_sub(last) <= 1_000
+    }
+
+    fn clear(&self) {
+        self.observed_ms.store(0, Ordering::Relaxed);
+        if let Ok(mut guard) = self.frame.lock() {
+            *guard = None;
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct JoinControl {
     stop: watch::Sender<bool>,
@@ -804,7 +844,7 @@ pub struct JoinControl {
     /// The latest picture of each pulled screen, by track.
     screens: Arc<Mutex<BTreeMap<String, ScreenFrame>>>,
     /// The latest local preview frame of your own active screen share.
-    own_screen: Arc<Mutex<Option<ScreenFrame>>>,
+    own_screen: OwnScreenPreview,
 }
 
 type IssuedHook = Box<dyn FnOnce(&str) + Send>;
@@ -1054,7 +1094,7 @@ impl JoinControl {
             activity: Arc::new(Mutex::new(ActivityLog::default())),
             issued: Arc::new(Mutex::new(None)),
             screens: Arc::new(Mutex::new(BTreeMap::new())),
-            own_screen: Arc::new(Mutex::new(None)),
+            own_screen: OwnScreenPreview::new(),
         }
     }
 
@@ -1076,29 +1116,54 @@ impl JoinControl {
 
     /// The latest local preview picture of your own screen share.
     pub fn own_screen_frame(&self) -> Option<ScreenFrame> {
-        self.own_screen.lock().ok()?.clone()
+        self.own_screen.mark_observed();
+        self.own_screen.frame.lock().ok()?.clone()
     }
 
-    pub(crate) fn own_screen_sink(&self) -> Arc<Mutex<Option<ScreenFrame>>> {
+    pub(crate) fn own_screen_sink(&self) -> OwnScreenPreview {
         self.own_screen.clone()
     }
 
     pub(crate) fn clear_own_screen(&self) {
-        if let Ok(mut guard) = self.own_screen.lock() {
-            *guard = None;
-        }
+        self.own_screen.clear();
     }
 
     fn track_kind(&self, id: &str) -> Option<String> {
         self.playback.lock().ok()?.track_kinds.get(id).cloned()
     }
 
-    /// Converts a pulled screen's decoded frames for the viewer. Ends with
+    /// Converts a pulled screen's decoded frames for the viewer on a dedicated
+    /// thread so I420→BGRA conversion never blocks the Tokio runtime. Ends with
     /// the call or once the track is no longer pulled.
     async fn render_remote_video(self, id: String, track: RtcVideoTrack) {
         let mut stream = NativeVideoStream::new(track);
         let mut stopped = self.stop.subscribe();
-        let mut sequence = 0;
+        let (tx, rx) = std::sync::mpsc::sync_channel::<libwebrtc::video_frame::BoxVideoBuffer>(1);
+        let screens = self.screens.clone();
+        let track_id = id.clone();
+        let converter = std::thread::Builder::new()
+            .name("caper-remote-video".into())
+            .spawn(move || {
+                let mut sequence = 0_u64;
+                while let Ok(buffer) = rx.recv() {
+                    let Some((width, height, pixels)) = bgra_picture(buffer.as_ref()) else {
+                        continue;
+                    };
+                    sequence += 1;
+                    if let Ok(mut screens) = screens.lock() {
+                        screens.insert(
+                            track_id.clone(),
+                            ScreenFrame {
+                                width,
+                                height,
+                                pixels: Arc::new(pixels),
+                                sequence,
+                            },
+                        );
+                    }
+                }
+            })
+            .ok();
         while !*stopped.borrow() {
             let frame = tokio::select! {
                 biased;
@@ -1115,22 +1180,17 @@ impl JoinControl {
             {
                 break;
             }
-            let Some(picture) = bgra_picture(frame.buffer.as_ref()) else {
-                continue;
-            };
-            sequence += 1;
-            let (width, height, pixels) = picture;
-            if let Ok(mut screens) = self.screens.lock() {
-                screens.insert(
-                    id.clone(),
-                    ScreenFrame {
-                        width,
-                        height,
-                        pixels: Arc::new(pixels),
-                        sequence,
-                    },
-                );
+            if converter.is_some() {
+                // Drop stale frames if conversion lags instead of blocking audio/signaling.
+                let _ = tx.try_send(frame.buffer);
             }
+        }
+        drop(tx);
+        if let Some(handle) = converter {
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = handle.join();
+            })
+            .await;
         }
         stream.close();
         if let Ok(mut screens) = self.screens.lock() {
@@ -1988,6 +2048,11 @@ impl NativeSession {
                     if capture_gate.is_cancelled() {
                         break;
                     }
+                    if capture_gate.requested_epoch().is_some()
+                        || capture_gate.live_epoch().is_some()
+                    {
+                        continue;
+                    }
                     tokio::select! {
                         biased;
                         _ = capture_stopped.changed() => break,
@@ -2005,6 +2070,9 @@ impl NativeSession {
                     if capture_gate.live_epoch() != epoch {
                         continue;
                     }
+                }
+                if capture_gate.live_epoch() != epoch {
+                    continue;
                 }
                 let frame = tokio::select! {
                     biased;

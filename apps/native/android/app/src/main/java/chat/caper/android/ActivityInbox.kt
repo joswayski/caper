@@ -40,6 +40,14 @@ import chat.caper.android.data.feedbackAge
 import chat.caper.android.data.groupActivity
 import chat.caper.android.ui.*
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+
+private data class ActivityInboxAccountSlice(
+    val own: String?,
+    val directConversations: List<chat.caper.android.model.DirectConversation>,
+    val blockedIds: Set<String>,
+)
 
 /** A modal inbox keeps the underlying chat draft and voice call mounted. */
 @Composable internal fun ActivityInboxEntry(viewModel: CaperViewModel, modifier: Modifier = Modifier.padding(horizontal = 16.dp), onOpened: () -> Unit) {
@@ -62,9 +70,19 @@ import kotlinx.coroutines.delay
 @Composable internal fun ActivityInboxModal(shown: Boolean, onDismiss: () -> Unit, viewModel: CaperViewModel, onOpened: () -> Unit) {
     if (!shown) return
     val inbox by viewModel.activityInbox.collectAsState()
-    val state by viewModel.state.collectAsState()
+    val accountSlice by remember(viewModel) {
+        viewModel.state.map {
+            ActivityInboxAccountSlice(
+                own = it.chatAuthorId ?: it.account?.id,
+                directConversations = it.directConversations,
+                blockedIds = it.blockedIds,
+            )
+        }.distinctUntilChanged()
+    }.collectAsState(initial = viewModel.state.value.let {
+        ActivityInboxAccountSlice(it.chatAuthorId ?: it.account?.id, it.directConversations, it.blockedIds)
+    })
     val epoch = viewModel.accountEpoch
-    val own = state.chatAuthorId ?: state.account?.id
+    val own = accountSlice.own
     var reacting by remember(epoch) { mutableStateOf<ActivityItem?>(null) }
     var picking by remember(epoch) { mutableStateOf(emptySet<String>()) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -171,8 +189,8 @@ import kotlinx.coroutines.delay
                             Text(item.body, color = Text, fontSize = 13.sp, maxLines = 3)
                             Text(activityLocation(item), color = TextMuted, fontSize = 12.sp)
                         }
-                        val direct = state.directConversations.firstOrNull { it.id == item.conversationId }
-                        val writable = item.canReply && direct?.incoming != true && direct?.blocked != true && direct?.peer?.id !in state.blockedIds
+                        val direct = accountSlice.directConversations.firstOrNull { it.id == item.conversationId }
+                        val writable = item.canReply && direct?.incoming != true && direct?.blocked != true && direct?.peer?.id !in accountSlice.blockedIds
                         val saving = item.id in inbox.reacting
                         if (writable) FlowRow(verticalArrangement = Arrangement.Center, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             TextButton({ viewModel.toggleActivityReply(item) }, Modifier.heightIn(min = 48.dp), enabled = !inbox.stale) { Text(if (item.id in inbox.expanded) "Close reply" else "Reply", color = TextMuted) }
@@ -230,9 +248,13 @@ internal fun activityLocation(item: ActivityItem): String =
 
 /** The profile-card composer, backed by a target-keyed draft rather than an actor DM. */
 @Composable private fun ActivityReplyComposer(viewModel: CaperViewModel, item: ActivityItem, writable: Boolean, pickerInteraction: (Boolean) -> Unit) {
-    val drafts by viewModel.profileDrafts.state.collectAsState()
-    val state by viewModel.state.collectAsState()
     val person = item.draftKey
+    val draft by remember(viewModel, person) {
+        viewModel.profileDrafts.state.map { it[person] ?: ProfileMessageDraft() }.distinctUntilChanged()
+    }.collectAsState(initial = viewModel.profileDrafts.state.value[person] ?: ProfileMessageDraft())
+    val capabilities by remember(viewModel) {
+        viewModel.state.map { it.uploadsEnabled to (it.klipy != null) }.distinctUntilChanged()
+    }.collectAsState(initial = viewModel.state.value.let { it.uploadsEnabled to (it.klipy != null) })
     val epoch = viewModel.accountEpoch
     val current = { viewModel.accountEpoch == epoch }
     DisposableEffect(person, epoch) { onDispose { pickerInteraction(false) } }
@@ -240,7 +262,7 @@ internal fun activityLocation(item: ActivityItem): String =
         if (current()) viewModel.stageProfileVoice(person, null, item.actorName, recording.file, recording.durationMs, recording.waveform)
         else recording.file.delete()
     }
-    ProfileMessageComposer(item.actorName, drafts[person] ?: ProfileMessageDraft(), writable, state.uploadsEnabled,
+    ProfileMessageComposer(item.actorName, draft, writable, capabilities.first,
         placeholder = item.replyLabel, voiceKey = person, sendLabel = "Send reply: ${item.replyLabel}",
         pickerInteraction = pickerInteraction,
         text = { if (current()) viewModel.profileDrafts.text(person, it) },
@@ -252,7 +274,7 @@ internal fun activityLocation(item: ActivityItem): String =
         edit = { key, change, preview -> if (current()) viewModel.editProfileAttachment(person, key, change, preview) else preview?.recycle() },
         retry = { if (current()) viewModel.retryProfileAttachment(person, it) },
         send = { if (current()) viewModel.sendActivityReply(item) },
-        loadMedia = viewModel::klipyPage, mediaAvailable = state.klipy != null,
+        loadMedia = viewModel::klipyPage, mediaAvailable = capabilities.second,
         sendMedia = { gif, kind, query -> current() && viewModel.sendActivityReply(item, gif, kind, query) },
         stageVoice = stage,
         recordVoice = { recording ->

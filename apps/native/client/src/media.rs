@@ -85,15 +85,12 @@ type ImageFrames = Vec<(Rgba, Duration)>;
 
 /// The spoiler cover: blur a bounded still on the CPU; never retain
 /// animation frames in the cover.
-pub fn blur(image: &Rgba) -> Rgba {
-    let rgba = image::RgbaImage::from_raw(
-        image.size[0] as u32,
-        image.size[1] as u32,
-        image.pixels.clone(),
-    )
-    .expect("thumbnail dimensions");
+pub fn blur(image: &Rgba) -> Option<Rgba> {
+    let width = u32::try_from(image.size[0]).ok().filter(|&w| w > 0)?;
+    let height = u32::try_from(image.size[1]).ok().filter(|&h| h > 0)?;
+    let rgba = image::RgbaImage::from_raw(width, height, image.pixels.clone())?;
     let small = image::imageops::thumbnail(&rgba, 32, 32);
-    Rgba::from_image(image::imageops::blur(&small, 8.0))
+    Some(Rgba::from_image(image::imageops::blur(&small, 8.0)))
 }
 
 enum Entry<T> {
@@ -299,7 +296,8 @@ impl<T: Textures> Media<T> {
     pub fn local_spoiler(&mut self, textures: &mut T, id: &str, image: &Rgba) -> ImageState<T::Id> {
         let cover_id = spoiler_key(id);
         if !self.images.contains_key(&cover_id)
-            && let Some(texture) = textures.create(&cover_id, &blur(image))
+            && let Some(blurred) = blur(image)
+            && let Some(texture) = textures.create(&cover_id, &blurred)
         {
             self.images.insert(
                 cover_id.clone(),
@@ -577,13 +575,13 @@ impl<T: Textures> Media<T> {
                     } else if gif {
                         decode_animation_at(&bytes, edge, ANIMATION_BYTES)
                     } else {
-                        decode_image(&bytes, edge).map(|image| {
+                        decode_image(&bytes, edge).and_then(|image| {
                             let image = if id.starts_with(BLUR_KEY) {
-                                blur(&image)
+                                blur(&image)?
                             } else {
                                 image
                             };
-                            vec![(image, Duration::ZERO)]
+                            Some(vec![(image, Duration::ZERO)])
                         })
                     }
                     .ok_or(None)
@@ -822,7 +820,7 @@ mod tests {
                 image.pixels[(y * 64 + x) * 4..][..4].copy_from_slice(&BLUE);
             }
         }
-        let blurred = blur(&image);
+        let blurred = blur(&image).unwrap();
         assert_eq!(blurred.size, [32, 32]);
         let pixel = &blurred.pixels[(16 * 32 + 15) * 4..][..4];
         assert!(pixel[0] > 0 && pixel[2] > 0);

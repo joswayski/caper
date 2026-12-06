@@ -127,7 +127,8 @@ impl Draft {
             && let Some(image) = &self.thumb
         {
             self.bitmap = tex.create("draft", image);
-            self.cover = tex.create("draft-cover", &caper_client::media::blur(image));
+            self.cover = caper_client::media::blur(image)
+                .and_then(|blurred| tex.create("draft-cover", &blurred));
         }
     }
 }

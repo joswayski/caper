@@ -7,7 +7,9 @@ import UIKit
 @MainActor final class UpdateAvailableButton: UIView {
     private let api: APIClient
     private let shine = UIKitUpdateShine()
+    private static let cooldown: TimeInterval = 15 * 60
     private var checking = false
+    private var lastCheckedAt: Date?
     private var observers: [NSObjectProtocol] = []
     private lazy var button = CaperButton("Update available", kind: .secondary, size: 13) {
         UIApplication.shared.open(PhoneUpdate.testFlight)
@@ -56,6 +58,7 @@ import UIKit
             return
         }
         guard let installed = PhoneUpdate.installed, !checking else { return }
+        if let lastCheckedAt, Date().timeIntervalSince(lastCheckedAt) < Self.cooldown { return }
         checking = true
         Task { [weak self, api] in
             let newest = try? await api.newestPhoneBuild(platform: "ios")
@@ -63,6 +66,7 @@ import UIKit
             self.checking = false
             // Keep what is shown when the check fails (offline, API restart).
             guard let newest else { return }
+            self.lastCheckedAt = Date()
             let available = newest > installed
             if self.isHidden == available { self.isHidden = !available }
         }

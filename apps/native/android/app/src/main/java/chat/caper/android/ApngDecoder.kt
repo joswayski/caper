@@ -54,11 +54,12 @@ internal class ApngDecoder(private val result: SourceFetchResult, private val op
         val apng = Apng.parse(bytes)
         val frames = apng?.let { decodeFrames(it, resources) }
         if (frames != null) {
+            val totalBytes = frames.sumOf { (bitmap, _) -> bitmap.allocationByteCount.toLong() }
             val drawable = AnimationDrawable().apply {
                 isOneShot = false
                 frames.forEach { (bitmap, delay) -> addFrame(BitmapDrawable(resources, bitmap), delay) }
             }
-            return DecodeResult(drawable.asImage(), isSampled = true)
+            return DecodeResult(SizedCoilImage(drawable.asImage(), totalBytes), isSampled = true)
         }
         // Not a playable APNG after all: its default image, downsampled to the requested size.
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -76,6 +77,8 @@ internal class ApngDecoder(private val result: SourceFetchResult, private val op
 
     private suspend fun decodeFrames(apng: Apng, resources: Resources): List<Pair<Bitmap, Int>>? {
         if (apng.frames.size < 2 || apng.frames.size > MAX_FRAMES) return null
+        // Cap the intermediate compositing canvas so oversized PNG dimensions cannot OOM.
+        if (apng.width.toLong() * apng.height.toLong() * 4L > MAX_CANVAS_BYTES) return null
         // An undefined size (the viewer's original) keeps the full canvas.
         val requested = min(options.size.width.pxOrElse { Int.MAX_VALUE }, options.size.height.pxOrElse { Int.MAX_VALUE })
         // Cover the requested square, never enlarging; then shrink until every frame fits the budget.
@@ -116,6 +119,11 @@ internal class ApngDecoder(private val result: SourceFetchResult, private val op
         }
     }
 
+    private class SizedCoilImage(
+        private val delegate: coil3.Image,
+        override val size: Long,
+    ) : coil3.Image by delegate
+
     class Factory : Decoder.Factory {
         override fun create(result: SourceFetchResult, options: Options, imageLoader: ImageLoader): Decoder? {
             val mime = result.mimeType
@@ -146,6 +154,7 @@ internal class ApngDecoder(private val result: SourceFetchResult, private val op
         const val HEADER_BYTES = 64 * 1024
         const val MAX_FRAMES = 300
         const val BYTE_BUDGET = 16 * 1024 * 1024
+        const val MAX_CANVAS_BYTES = 16L * 1024L * 1024L
         const val MIN_EDGE = 48
         const val DISPOSE_NONE = 0
         const val DISPOSE_PREVIOUS = 2

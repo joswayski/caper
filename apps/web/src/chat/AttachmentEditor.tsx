@@ -94,6 +94,7 @@ function videoFrame(file: Blob) {
       clearTimeout(timer);
       URL.revokeObjectURL(url);
       video.removeAttribute("src");
+      video.load();
       resolve(image);
     };
     const timer = setTimeout(() => done(), 10_000);
@@ -353,8 +354,10 @@ export default function AttachmentEditor({
     const element = canvas.current;
     if (!element || !picture || !layout || !rotated) return;
     const ratio = window.devicePixelRatio || 1;
-    element.width = Math.max(1, Math.round(layout.width * ratio));
-    element.height = Math.max(1, Math.round(layout.height * ratio));
+    const nextWidth = Math.max(1, Math.round(layout.width * ratio));
+    const nextHeight = Math.max(1, Math.round(layout.height * ratio));
+    if (element.width !== nextWidth) element.width = nextWidth;
+    if (element.height !== nextHeight) element.height = nextHeight;
     const context = element.getContext("2d");
     if (!context) return;
     context.setTransform(1, 0, 0, 1, 0, 0);

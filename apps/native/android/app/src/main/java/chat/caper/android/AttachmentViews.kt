@@ -127,6 +127,10 @@ internal object AttachmentImages {
 
     fun request(context: Context, data: Any?, key: String): ImageRequest =
         ImageRequest.Builder(context).data(data).memoryCacheKey(key).diskCacheKey(key).build()
+
+    fun trimMemory(@Suppress("UNUSED_PARAMETER") context: Context) {
+        loader?.memoryCache?.clear()
+    }
 }
 
 internal fun Throwable.httpStatus(): Int? = (this as? HttpException)?.response?.code
@@ -369,7 +373,7 @@ internal object InlineLoopingVideoSlots {
     val reportFailure by rememberUpdatedState(onLoadFailed)
     var failed by remember(url) { mutableStateOf(false) }
     val player = remember(url) {
-        ExoPlayer.Builder(context).build().apply {
+        ExoPlayer.Builder(context.applicationContext).build().apply {
             volume = 0f
             repeatMode = Player.REPEAT_MODE_ONE
             setMediaItem(MediaItem.fromUri(url))
@@ -398,6 +402,7 @@ internal object InlineLoopingVideoSlots {
             }
         },
         update = { it.player = player },
+        onRelease = { it.player = null },
         modifier = Modifier.matchParentSize(),
     )
 }
@@ -545,6 +550,7 @@ internal fun replyAttachmentPreviewUrl(attachment: ChatAttachment): String? = wh
         AndroidView(
             factory = { PlayerView(it).apply { useController = true; setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING) } },
             update = { it.player = player },
+            onRelease = { it.player = null },
             modifier = Modifier.fillMaxSize(),
         )
         if (playback.failed) Text("This file could not be played.", Modifier.align(Alignment.TopCenter).padding(12.dp), color = ErrorText, fontSize = 12.sp)
@@ -917,7 +923,7 @@ private val TileFaceInk = Color(0xFFF4F4F6)
     val context = LocalContext.current
     var failed by remember(uri) { mutableStateOf(false) }
     val player = remember(uri) {
-        ExoPlayer.Builder(context).build().apply {
+        ExoPlayer.Builder(context.applicationContext).build().apply {
             setAudioAttributes(AudioAttributes.DEFAULT, true)
             setMediaItem(MediaItem.fromUri(uri))
             addListener(object : Player.Listener {
@@ -945,6 +951,7 @@ private val TileFaceInk = Color(0xFFF4F4F6)
             }
         },
         update = { it.player = player },
+        onRelease = { it.player = null },
         modifier = Modifier.fillMaxSize(),
     )
 }

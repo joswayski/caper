@@ -1304,17 +1304,17 @@ impl App {
         dialog.connection.set_visible(
             self.voice
                 .try_borrow()
-                .is_ok_and(|voice| voice.diagnostics.is_some()),
+                .is_ok_and(|voice| voice.connection_details_available()),
         );
         dialog.diagnostics.set_visible(
             state
                 .account
                 .as_ref()
                 .is_some_and(|account| account.debug_enabled)
-                && self
-                    .voice
-                    .try_borrow()
-                    .is_ok_and(|voice| voice.diagnostics.is_some()),
+                && self.voice.try_borrow().is_ok_and(|voice| {
+                    voice.connection_details_available()
+                        || voice.audio_processing_report().is_some()
+                }),
         );
         // Notifications: only enabled once loaded.
         let level = settings.notifications.account_level();

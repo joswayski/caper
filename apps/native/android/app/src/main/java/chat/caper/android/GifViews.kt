@@ -350,10 +350,15 @@ private fun adWebView(context: Context): WebView = WebView(context).apply {
 
 /** A full-width "Sponsored" row, sized to the ad or else 100dp tall. */
 @Composable private fun KlipyAdTile(ad: KlipyItem.Ad) {
+    var activeWebView by remember { mutableStateOf<WebView?>(null) }
+    androidx.lifecycle.compose.LifecycleStartEffect(activeWebView) {
+        activeWebView?.onResume()
+        onStopOrDispose { activeWebView?.onPause() }
+    }
     Column(Modifier.fillMaxWidth().semantics(mergeDescendants = false) { contentDescription = "Sponsored" }, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text("Sponsored", color = TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
         AndroidView(
-            factory = { adWebView(it) },
+            factory = { adWebView(it).also { web -> activeWebView = web } },
             modifier = Modifier.fillMaxWidth().height((ad.height ?: 100).dp).clip(ItemShape),
             update = { view ->
                 if (view.tag != ad.html) {
@@ -361,7 +366,12 @@ private fun adWebView(context: Context): WebView = WebView(context).apply {
                     view.loadDataWithBaseURL(null, ad.html, "text/html", "utf-8", null)
                 }
             },
-            onRelease = { view -> view.stopLoading(); view.destroy() },
+            onRelease = { view ->
+                if (activeWebView === view) activeWebView = null
+                view.onPause()
+                view.stopLoading()
+                view.destroy()
+            },
         )
     }
 }

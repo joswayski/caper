@@ -5,7 +5,7 @@
 //! who started it, removes others; when the owner leaves, the longest-standing
 //! member takes over. Starting a group with exactly the people of an existing
 //! one reopens it unless the caller asks for a separate group.
-use super::{blocked_by_you, conversation, lookup_rate_limit, not_accepting, pool};
+use super::{blocked_by_you, conversation, lookup_rate_limit_n, not_accepting, pool};
 use crate::{
     ApiError, AppState,
     auth::{Principal, random_id},
@@ -97,9 +97,7 @@ async fn resolve(pool: &PgPool, user: i64, usernames: &[String]) -> Result<Vec<i
     }
     // Each name is charged like starting a DM, so lookups can't be probed
     // without limit through groups.
-    for _ in &names {
-        lookup_rate_limit(pool, user).await?;
-    }
+    lookup_rate_limit_n(pool, user, names.len() as i32).await?;
     // The Caper account answers feedback in its own DM, not in groups.
     let found: Vec<(i64, String)> = sqlx::query_as(
         "SELECT id,username FROM public.users WHERE username=ANY($1) AND display_name IS NOT NULL
@@ -138,32 +136,34 @@ async fn admit(connection: &mut PgConnection, user: i64, targets: &[i64]) -> Res
     if found.len() != locked.len() {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "account not found"));
     }
-    let rows: Vec<(bool, bool, bool, String)> = sqlx::query_as(
-        "SELECT EXISTS(SELECT 1 FROM public.user_blocks WHERE blocker_id=$1 AND blocked_id=t.target AND deleted_at IS NULL),
-                EXISTS(SELECT 1 FROM public.user_blocks WHERE blocker_id=t.target AND blocked_id=$1 AND deleted_at IS NULL),
-                EXISTS(SELECT 1 FROM public.space_members a JOIN public.space_members b ON b.space_id=a.space_id JOIN public.spaces s ON s.id=a.space_id
-                       WHERE a.user_id=$1 AND b.user_id=t.target AND a.deleted_at IS NULL AND b.deleted_at IS NULL AND s.deleted_at IS NULL AND NOT s.demo)
-                OR EXISTS(SELECT 1 FROM public.direct_conversations d JOIN public.channels c ON c.id=d.channel_id AND c.deleted_at IS NULL
-                       WHERE d.low_user_id=LEAST($1::bigint,t.target) AND d.high_user_id=GREATEST($1::bigint,t.target) AND d.accepted_at IS NOT NULL),
-                u.dm_policy
-         FROM unnest($2::bigint[]) WITH ORDINALITY AS t(target, ord)
-         JOIN public.users u ON u.id=t.target
-         ORDER BY t.ord",
-    )
-    .bind(user)
-    .bind(targets)
-    .fetch_all(&mut *connection)
-    .await
-    .map_err(|_| chat::unavailable())?;
-    for (you_blocked, they_blocked, known, policy) in rows {
-        if you_blocked {
-            return Err(blocked_by_you());
-        }
-        if they_blocked || policy == "nobody" {
-            return Err(not_accepting());
-        }
-        if !known {
-            return Err(not_allowed());
+    if !targets.is_empty() {
+        let rows: Vec<(bool, bool, bool, String)> = sqlx::query_as(
+            "SELECT EXISTS(SELECT 1 FROM public.user_blocks WHERE blocker_id=$1 AND blocked_id=t.target AND deleted_at IS NULL),
+                    EXISTS(SELECT 1 FROM public.user_blocks WHERE blocker_id=t.target AND blocked_id=$1 AND deleted_at IS NULL),
+                    EXISTS(SELECT 1 FROM public.space_members a JOIN public.space_members b ON b.space_id=a.space_id JOIN public.spaces s ON s.id=a.space_id
+                           WHERE a.user_id=$1 AND b.user_id=t.target AND a.deleted_at IS NULL AND b.deleted_at IS NULL AND s.deleted_at IS NULL AND NOT s.demo)
+                    OR EXISTS(SELECT 1 FROM public.direct_conversations d JOIN public.channels c ON c.id=d.channel_id AND c.deleted_at IS NULL
+                           WHERE d.low_user_id=LEAST($1::bigint,t.target) AND d.high_user_id=GREATEST($1::bigint,t.target) AND d.accepted_at IS NOT NULL),
+                    u.dm_policy
+             FROM unnest($2::bigint[]) WITH ORDINALITY AS t(target, ord)
+             JOIN public.users u ON u.id=t.target
+             ORDER BY t.ord",
+        )
+        .bind(user)
+        .bind(targets)
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(|_| chat::unavailable())?;
+        for (you_blocked, they_blocked, known, policy) in rows {
+            if you_blocked {
+                return Err(blocked_by_you());
+            }
+            if they_blocked || policy == "nobody" {
+                return Err(not_accepting());
+            }
+            if !known {
+                return Err(not_allowed());
+            }
         }
     }
     Ok(())

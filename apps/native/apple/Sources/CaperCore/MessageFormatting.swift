@@ -122,7 +122,21 @@ public struct ComposerTyping {
 /// The deliberately small Markdown subset shared with the web composer.
 public enum MessageFormatting {
     static func runs(_ text: String) -> [FormattedMessageRun] {
-        projection(text).runs
+        var source = text
+        return source.withUTF8 { bytes in
+            let spans = caper_mobile_format_spans(bytes.baseAddress, bytes.count)
+            defer { caper_mobile_ints_free(spans) }
+            var result: [FormattedMessageRun] = []
+            result.reserveCapacity(spans.len / 5)
+            for span in stride(from: 0, to: spans.len, by: 5) {
+                let values = spans.data.advanced(by: span)
+                let value = String(decoding: UnsafeBufferPointer(rebasing: bytes[Int(values[2])..<Int(values[3])]), as: UTF8.self)
+                let style = MessageStyle(rawValue: values[4])
+                if let last = result.last, last.style == style { result[result.count - 1].text += value }
+                else { result.append(.init(text: value, style: style)) }
+            }
+            return result
+        }
     }
 
     struct Projection {

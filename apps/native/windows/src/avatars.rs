@@ -47,7 +47,13 @@ impl Avatar {
 
     /// A space's icon: a picture, never a mascot.
     pub fn icon(space: &caper_client::model::Space) -> Self {
-        Self::new(None, &space.icon_asset, &space.icon_url)
+        let avatar = Self::new(None, &space.icon_asset, &space.icon_url);
+        if let Some((asset, _)) = &avatar.picture {
+            CACHE.with_borrow_mut(|c| {
+                c.want_glow.insert(asset.clone());
+            });
+        }
+        avatar
     }
 }
 
@@ -60,17 +66,14 @@ struct BgraFrame {
     delay: Duration,
 }
 
-type Loaded = (
-    u64,
-    String,
-    String,
-    Option<(Vec<BgraFrame>, Option<[caper_client::space_glow::Rgb; 2]>)>,
-);
+type GlowColors = Option<[caper_client::space_glow::Rgb; 2]>;
+type Loaded = (u64, String, String, Option<(Vec<BgraFrame>, GlowColors)>);
 
-/// An uploaded picture on the GPU: its frames and how long each shows.
+/// An uploaded picture on the GPU: its frames, total pixel bytes and how long each shows.
 struct Picture {
     frames: Vec<(ID2D1Bitmap1, Duration)>,
     total: Duration,
+    bytes: usize,
 }
 
 impl Picture {
@@ -94,6 +97,8 @@ impl Picture {
 
 const MAX_PICTURES: usize = 512;
 const MAX_ANIMATED_PICTURES: usize = 64;
+const MAX_ANIMATED_BYTES: usize = 32 * 1024 * 1024;
+const MAX_MASCOTS: usize = 128;
 const MAX_DECODED: usize = 64;
 const MAX_FAILED: usize = 512;
 
@@ -112,9 +117,11 @@ struct Cache {
     generation: u64,
     loading: HashSet<String>,
     failed: HashMap<String, String>,
-    /// Each loaded picture's two glow colours (`caper_client::space_glow`),
+    /// Space icon assets whose glow colours should be sampled off the UI thread.
+    want_glow: HashSet<String>,
+    /// Each loaded space icon's two glow colours (`caper_client::space_glow`),
     /// `None` for one without a clear colour.
-    glows: HashMap<String, Option<[caper_client::space_glow::Rgb; 2]>>,
+    glows: HashMap<String, GlowColors>,
     /// Custom emoji: decoded whole on a transparent square, never cropped.
     whole: HashSet<String>,
     /// A custom emoji's picture arrived since `take_emoji_loaded`.
@@ -137,6 +144,7 @@ impl Default for Cache {
             generation: 0,
             loading: HashSet::new(),
             failed: HashMap::new(),
+            want_glow: HashSet::new(),
             glows: HashMap::new(),
             whole: HashSet::new(),
             emoji_loaded: false,
@@ -175,13 +183,19 @@ impl Cache {
             .values()
             .filter(|p| p.frames.len() > 1)
             .count();
-        while animated > MAX_ANIMATED_PICTURES {
-            let Some(oldest) = self
+        let mut animated_bytes: usize = self
+            .pictures
+            .values()
+            .filter(|p| p.frames.len() > 1)
+            .map(|p| p.bytes)
+            .sum();
+        while animated > MAX_ANIMATED_PICTURES || animated_bytes > MAX_ANIMATED_BYTES {
+            let Some((oldest, bytes)) = self
                 .pictures
                 .iter()
                 .filter(|(_, p)| p.frames.len() > 1)
                 .min_by_key(|(k, _)| self.used.get(*k).copied().unwrap_or(0))
-                .map(|(k, _)| k.clone())
+                .map(|(k, p)| (k.clone(), p.bytes))
             else {
                 break;
             };
@@ -190,6 +204,7 @@ impl Cache {
             self.glows.remove(&oldest);
             self.whole.remove(&oldest);
             animated -= 1;
+            animated_bytes = animated_bytes.saturating_sub(bytes);
         }
         while self.pictures.len() > MAX_PICTURES {
             let Some(oldest) = self
@@ -241,6 +256,7 @@ pub fn clear() {
         c.pictures.clear();
         c.used.clear();
         c.failed.clear();
+        c.want_glow.clear();
         c.glows.clear();
         c.whole.clear();
     });
@@ -293,7 +309,11 @@ pub fn poll() -> bool {
                     c.emoji_loaded |= c.whole.contains(&asset);
                     c.failed.remove(&asset);
                     c.pictures.remove(&asset);
-                    c.glows.insert(asset.clone(), glow_colors);
+                    if let Some(colors) = glow_colors {
+                        c.glows.insert(asset.clone(), Some(colors));
+                    } else if c.want_glow.contains(&asset) {
+                        c.glows.insert(asset.clone(), None);
+                    }
                     c.touch(&asset);
                     c.decoded.insert(asset, frames);
                     c.trim_decoded();
@@ -412,6 +432,7 @@ fn picture_frame(
                 return Some((b.clone(), true, next));
             }
             if let Some(frames) = c.decoded.remove(asset) {
+                let bytes: usize = frames.iter().map(|frame| frame.pixels.len()).sum();
                 let bitmaps: Option<Vec<_>> = frames
                     .iter()
                     .map(|frame| {
@@ -422,7 +443,11 @@ fn picture_frame(
                     .collect();
                 if let Some(frames) = bitmaps.filter(|f| !f.is_empty()) {
                     let total = frames.iter().map(|(_, d)| *d).sum();
-                    let p = std::rc::Rc::new(Picture { frames, total });
+                    let p = std::rc::Rc::new(Picture {
+                        frames,
+                        total,
+                        bytes,
+                    });
                     c.pictures.insert(asset.clone(), p.clone());
                     c.touch(asset);
                     c.trim_pictures();
@@ -435,11 +460,15 @@ fn picture_frame(
             }
         }
         let index = avatar.mascot?;
-        c.mascots
-            .entry(index)
-            .or_insert_with(|| mascot(dc, index))
-            .clone()
-            .map(|b| (b, false, None))
+        if let Some(existing) = c.mascots.get(&index) {
+            return existing.clone().map(|b| (b, false, None));
+        }
+        if c.mascots.len() >= MAX_MASCOTS {
+            c.mascots.clear();
+        }
+        let created = mascot(dc, index);
+        c.mascots.insert(index, created.clone());
+        created.map(|b| (b, false, None))
     })
 }
 
@@ -456,6 +485,7 @@ fn fetch(c: &mut Cache, asset: &str, url: &str) {
     c.loading.insert(asset.to_owned());
     let (api, tx, hwnd, generation) = (api.clone(), c.tx.clone(), c.hwnd, c.generation);
     let whole = c.whole.contains(asset);
+    let compute_glow = !whole && c.want_glow.contains(asset);
     let (asset, url) = (asset.to_owned(), url.to_owned());
     std::thread::spawn(move || {
         let loaded = api
@@ -472,10 +502,10 @@ fn fetch(c: &mut Cache, asset: &str, url: &str) {
             .filter(|f| f.iter().all(|(i, _)| i.size[0] > 0 && i.size[1] > 0))
             .filter(|f| !f.is_empty())
             .map(|frames| {
-                let glow_colors = if whole {
-                    None
-                } else {
+                let glow_colors = if compute_glow {
                     frames.first().and_then(|(i, _)| glow(i))
+                } else {
+                    None
                 };
                 let bgra = frames
                     .into_iter()

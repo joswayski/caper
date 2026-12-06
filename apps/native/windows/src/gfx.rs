@@ -511,14 +511,20 @@ impl Gfx {
         self.solids.borrow_mut().clear();
     }
 
-    /// An opaque brush of colour c, created once. Fails only with the
-    /// device (a lost GPU), which the frame reports instead of aborting.
+    /// An opaque brush of colour c, created once (bounded at 256 colours).
+    /// Fails only with the device (a lost GPU), which the frame reports instead
+    /// of aborting.
     pub fn solid(&self, c: u32) -> Result<ID2D1SolidColorBrush> {
+        const MAX_SOLIDS: usize = 256;
         if let Some(brush) = self.solids.borrow().get(&c) {
             return Ok(brush.clone());
         }
         let brush = unsafe { self.dc.CreateSolidColorBrush(&color(c, 1.0), None)? };
-        self.solids.borrow_mut().insert(c, brush.clone());
+        let mut solids = self.solids.borrow_mut();
+        if solids.len() >= MAX_SOLIDS {
+            solids.clear();
+        }
+        solids.insert(c, brush.clone());
         Ok(brush)
     }
 

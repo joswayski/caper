@@ -537,7 +537,7 @@ internal class AttachmentPlayback(val player: ExoPlayer) {
     // The URL the player is reading.
     var source by remember(attachment.id) { mutableStateOf(url) }
     val playback = remember(attachment.id) {
-        AttachmentPlayback(ExoPlayer.Builder(context).build().apply {
+        AttachmentPlayback(ExoPlayer.Builder(context.applicationContext).build().apply {
             setAudioAttributes(AudioAttributes.DEFAULT, !silent)
             configure()
             setMediaItem(MediaItem.fromUri(url))
@@ -602,6 +602,7 @@ internal class AttachmentPlayback(val player: ExoPlayer) {
             }
         },
         update = { it.player = player },
+        onRelease = { it.player = null },
         modifier = Modifier.fillMaxSize(),
     )
     if (!playback.rendered) attachment.previewUrl?.let { AttachmentImage(attachment, it, "display", Modifier.fillMaxSize(), ContentScale.Fit, onLoadFailed) }

@@ -68,7 +68,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
             if (inbox.unreadOnly) inbox.copy(items = inbox.items.filter { it.unread }) else inbox
         }
     }
-    private val activityTargets = mutableMapOf<String, ActivityItem>()
+    private val activityTargets = boundedMap<String, ActivityItem>(256)
 
     internal fun toggleActivityReply(item: ActivityItem) {
         if (!item.canReply) return
@@ -93,7 +93,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
             activityMutable.value = activityMutable.value.let { it.copy(statuses = it.statuses + (item.id to "Reply sent")) }
             if (media == null) draft.files.forEach { discardDraftFiles(it.key) }
             else if (config != null) klipy.share(config, kind ?: if (media.sticker) KlipyKind.STICKERS else KlipyKind.GIFS,
-                media.slug, shareQuery, klipyUserAgent)
+                media.slug, shareQuery, klipyUserAgent())
             // Gateway updates the timeline. Do not navigate or acknowledge the inbox.
         }
         return true
@@ -283,7 +283,15 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     private var gateway: GatewayClient? = null
     private var gatewayTarget: Pair<String, Boolean>? = null
     private var gatewayPaused: Pair<String, Boolean>? = null
-    private val presenceSnapshots = mutableMapOf<String, Map<String, String>>()
+    private fun <K, V> boundedMap(limit: Int = 256): MutableMap<K, V> =
+        object : LinkedHashMap<K, V>(minOf(limit, 64), 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>?): Boolean = size > limit
+        }
+
+    private fun boundedSet(limit: Int): MutableSet<String> =
+        java.util.Collections.newSetFromMap(boundedMap<String, Boolean>(limit))
+
+    private val presenceSnapshots = boundedMap<String, Map<String, String>>(128)
     private var presenceTimeout: Job? = null
     /** The account-wide profiles feed: open while signed in, home and in the foreground. */
     private var profileFeed: ProfileFeedClient? = null
@@ -319,7 +327,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     /** The account's pending and failed scheduled messages, soonest first. */
     internal val scheduledMessages: StateFlow<ScheduledState> = scheduledMutable
     /** Sent and canceled ones never come back, even from a list read before they finished. */
-    private val scheduledFinished = mutableSetOf<String>()
+    private val scheduledFinished = boundedSet(256)
     /** Changes heard while the list reloads, applied over its answer. */
     private var scheduledHeard: MutableList<ScheduledMessage>? = null
     private var scheduledReload = 0L
@@ -335,12 +343,18 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     private val pendingSends = PendingSendTracker()
     /** KLIPY is called from the device itself, without Caper credentials (docs/media.md "GIFs and stickers (KLIPY)"). */
     private val klipy = KlipyClient(api.client)
-    /** The system WebView's user agent: KLIPY serves ads only to mobile user agents. */
-    private val klipyUserAgent: String? by lazy { runCatching { android.webkit.WebSettings.getDefaultUserAgent(getApplication()) }.getOrNull() }
-    private fun <K, V> boundedMap(limit: Int = 256): MutableMap<K, V> =
-        object : LinkedHashMap<K, V>(32, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>?): Boolean = size > limit
+    /** The system WebView's user agent: KLIPY serves ads only to mobile user agents. Computed off Main once. */
+    @Volatile private var cachedKlipyUserAgent: String? = null
+    @Volatile private var klipyUserAgentLoaded = false
+    private suspend fun klipyUserAgent(): String? {
+        if (klipyUserAgentLoaded) return cachedKlipyUserAgent
+        val resolved = withContext(Dispatchers.IO) {
+            runCatching { android.webkit.WebSettings.getDefaultUserAgent(getApplication()) }.getOrNull()
         }
+        cachedKlipyUserAgent = resolved
+        klipyUserAgentLoaded = true
+        return resolved
+    }
     private val unloadedReactions = boundedMap<String, ReactionUpdate>(256)
     /** Parents whose last reply was deleted, by that deletion's sequence. */
     private val emptiedThreads = boundedMap<String, java.math.BigInteger>(256)
@@ -350,7 +364,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     private data class ReactionIntent(val emoji: String, val active: Boolean, val version: Long, val custom: CustomEmoji? = null)
     private val reactionIntents = mutableMapOf<String, LinkedHashMap<String, ReactionIntent>>()
     private val reactionWorkers = mutableMapOf<String, Job>()
-    private val authoritativeReactionMessages = mutableMapOf<String, ChatMessage>()
+    private val authoritativeReactionMessages = boundedMap<String, ChatMessage>(512)
     private val reactorCache = ReactorCache()
     private val pinSnapshots = boundedMap<String, ChatMessage>(256)
     private val forwardSnapshots = linkedMapOf<String, ChatMessage>()
@@ -432,14 +446,14 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ThreadUi>?): Boolean = size > 16
         }
     /** Web/Apple: the channel last opened in each space, in memory; returning to the space reopens it. */
-    private val lastChannelBySpace = mutableMapOf<String, String>()
+    private val lastChannelBySpace = boundedMap<String, String>(128)
     /** Web's membershipRevision: a background reconcile never applies a snapshot taken while a change here ran. */
     private var membershipChanges = 0
     private var membershipRevision = 0L
     private var membershipRefresh: Job? = null
     private var unreadRevision = 0L
     private var unreadRefreshScheduled: Job? = null
-    private val channelReads = mutableMapOf<String, String>()
+    private val channelReads = boundedMap<String, String>(512)
     private var conversationVisible = true
     private var threadUnreadJob: Job? = null
     private var threadUnreadRevision = 0L
@@ -507,7 +521,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun loadHome() {
+    private fun loadHome(clearStoredToken: Boolean = false) {
         val requestAccountGeneration = accountGeneration
         val routing = ++homeRoutingRequests
         homeRouting = routing
@@ -520,14 +534,26 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 // Android Keystore decryption is a binder round trip: keep it off the main thread at launch.
-                val stored = withContext(Dispatchers.IO) { tokens.read() }
+                val stored = withContext(Dispatchers.IO) {
+                    if (clearStoredToken) {
+                        tokens.clear()
+                        null
+                    } else {
+                        tokens.read()
+                    }
+                }
                 // The space list and DMs need only the token: fetch them beside the account, not after it.
                 val spacesRequest = stored?.let { async { runCatching { api.spaces(it) } } }
                 val directsRequest = stored?.let { async { runCatching { api.directConversations(it) } } }
                 val account = if (stored == null) null else try {
                     api.me(stored).also { accountToken = stored }
                 } catch (error: CancellationException) { throw error } catch (error: Throwable) {
-                    if (error is ApiException && error.status == 401) { tokens.clear(); accountToken = null; clearAccountCaches(); null }
+                    if (error is ApiException && error.status == 401) {
+                        withContext(Dispatchers.IO) { tokens.clear() }
+                        accountToken = null
+                        clearAccountCaches()
+                        null
+                    }
                     else {
                         // A failed load keeps the session, as on web: its status page offers Try again.
                         if (requestAccountGeneration == accountGeneration) mutable.value = AppUiState(screen = SessionScreen.Unavailable(null, message(error)))
@@ -544,7 +570,8 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                     return@launch
                 }
                 // The account's unsent drafts, from before a restart or update too.
-                drafts.open(java.io.File(getApplication<Application>().noBackupFilesDir, "drafts"), account.id)
+                drafts.openAsync(java.io.File(getApplication<Application>().noBackupFilesDir, "drafts"), account.id)
+                if (requestAccountGeneration != accountGeneration) return@launch
                 val list = try { requireNotNull(spacesRequest).await().getOrThrow() } catch (error: CancellationException) { throw error } catch (error: Throwable) {
                     if (requestAccountGeneration == accountGeneration)
                         mutable.value = AppUiState(screen = SessionScreen.Unavailable(account, message(error)), account = account)
@@ -574,9 +601,12 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                 shortcutsRefreshedAt = 0L
                 refreshShareShortcuts()
                 startDirectRefresh()
-                if (PushRegistration.enabled(getApplication())) viewModelScope.launch {
-                    runCatching { PushRegistration.enable(getApplication()) }
-                } else offerPush(account.id, requestAccountGeneration)
+                viewModelScope.launch {
+                    val pushOn = PushRegistration.isEnabled(getApplication())
+                    if (requestAccountGeneration != accountGeneration) return@launch
+                    if (pushOn) runCatching { PushRegistration.enable(getApplication()) }
+                    else offerPush(account.id, requestAccountGeneration)
+                }
                 val pending = pendingDirectIntent?.let { id -> mutable.value.directConversations.firstOrNull { it.id == id } }
                 val pendingChannel = pendingChannelIntent?.takeIf { (space, _) -> list.spaces.any { it.id == space } }
                 pendingChannelIntent = null
@@ -670,7 +700,8 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         channelReads.clear()
         activityTargets.clear()
         profileRecipients.clear()
-        tokens.write(result.token)
+        withContext(Dispatchers.IO) { tokens.write(result.token) }
+        if (request != accountGeneration) return@launchAccountAction
         accountToken = result.token
         chatToken = null
         chatAuthor = null
@@ -766,7 +797,6 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         voiceActivityRefresh?.cancel(); voiceActivityRefresh = null
         mutable.value = mutable.value.copy(voiceActivitySpaceIds = emptySet())
         peopleRefresh?.cancel(); peopleRefresh = null
-        tokens.clear()
         draftSaveTimers.values.forEach { it.cancel() }; draftSaveTimers.clear()
         draftSaves.values.forEach { it.cancel() }; draftSaves.clear()
         drafts.clear()
@@ -786,7 +816,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         ShareShortcuts.clear(getApplication())
         // Local cleanup only: the server already revoked this session's push address.
         if (token != null) viewModelScope.launch { PushRegistration.disable(getApplication(), token) }
-        loadHome()
+        loadHome(clearStoredToken = true)
     }
 
     /**
@@ -984,7 +1014,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
             val error = try { PushRegistration.enable(getApplication()); null }
             catch (error: CancellationException) { throw error }
             catch (error: Throwable) { friendlyError(error, "Notifications could not be enabled.") }
-            if (error == null && accountId != null) PushRegistration.setTurnedOff(getApplication(), accountId, false)
+            if (error == null && accountId != null) withContext(Dispatchers.IO) { PushRegistration.setTurnedOff(getApplication(), accountId, false) }
             if (request == accountGeneration) done(error)
         }
     }
@@ -992,20 +1022,29 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     /** Turns push off on this phone and remembers it, so opening the app doesn't turn it back on. */
     fun disablePush(done: () -> Unit) {
         val token = accountToken
-        mutable.value.account?.id?.let { PushRegistration.setTurnedOff(getApplication(), it, true) }
-        viewModelScope.launch { PushRegistration.disable(getApplication(), token); done() }
+        val accountId = mutable.value.account?.id
+        viewModelScope.launch {
+            if (accountId != null) withContext(Dispatchers.IO) { PushRegistration.setTurnedOff(getApplication(), accountId, true) }
+            PushRegistration.disable(getApplication(), token)
+            done()
+        }
     }
 
     /** Push is on by default (see [pushOffer]); this runs each time the app opens with an account. */
     private fun offerPush(accountId: String, request: Long) {
         val app = getApplication<Application>()
-        if (!BuildConfig.FIREBASE_ENABLED || PushRegistration.turnedOff(app, accountId)) return
+        if (!BuildConfig.FIREBASE_ENABLED) return
         viewModelScope.launch {
+            if (withContext(Dispatchers.IO) { PushRegistration.turnedOff(app, accountId) }) return@launch
             val offered = canEnablePush()
             if (request != accountGeneration) return@launch
             val permitted = Build.VERSION.SDK_INT < 33 ||
                 ContextCompat.checkSelfPermission(app, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-            when (pushOffer(BuildConfig.FIREBASE_ENABLED, PushRegistration.turnedOff(app, accountId), offered, permitted, PushRegistration.asked(app, accountId))) {
+            val (turnedOff, asked) = withContext(Dispatchers.IO) {
+                PushRegistration.turnedOff(app, accountId) to PushRegistration.asked(app, accountId)
+            }
+            if (request != accountGeneration) return@launch
+            when (pushOffer(BuildConfig.FIREBASE_ENABLED, turnedOff, offered, permitted, asked)) {
                 PushOffer.ENABLE -> runCatching { PushRegistration.enable(app) }
                 PushOffer.ASK -> mutable.value = mutable.value.copy(pushPrompt = true)
                 PushOffer.NONE -> Unit
@@ -1015,7 +1054,8 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
 
     /** The activity is showing the prompt [offerPush] asked for. App open never asks this account again. */
     fun pushPromptShown() {
-        mutable.value.account?.id?.let { PushRegistration.markAsked(getApplication(), it) }
+        val accountId = mutable.value.account?.id
+        if (accountId != null) viewModelScope.launch(Dispatchers.IO) { PushRegistration.markAsked(getApplication(), accountId) }
         mutable.value = mutable.value.copy(pushPrompt = false)
     }
 
@@ -1323,7 +1363,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
             }
             files.forEach { discardDraftFiles(it.key) }
             if (media != null && config != null) viewModelScope.launch {
-                klipy.share(config, kind ?: if (media.sticker) KlipyKind.STICKERS else KlipyKind.GIFS, media.slug, shareQuery, klipyUserAgent)
+                klipy.share(config, kind ?: if (media.sticker) KlipyKind.STICKERS else KlipyKind.GIFS, media.slug, shareQuery, klipyUserAgent())
             }
             profileMessageSent(result.first, result.second, navigation, directNavigation, done)
         }
@@ -1894,7 +1934,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private val notificationSaveOrder = mutableMapOf<String, Mutex>()
+    private val notificationSaveOrder = boundedMap<String, Mutex>(256)
 
     /** Shows [edit] at once, saves it, and puts [key] back with a short error when the save fails. */
     private fun editNotifications(
@@ -2796,7 +2836,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private val preparedVoice = mutableMapOf<String, Long>()
+    private val preparedVoice = boundedMap<String, Long>(128)
 
     /**
      * Web's `media.prepare` when a signed-in member reaches for Join: the API
@@ -3894,7 +3934,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     /** One picker page straight from KLIPY: trending for a blank [query], otherwise search. */
     internal suspend fun klipyPage(kind: KlipyKind, query: String, page: Int, ads: KlipyAdRequest?): KlipyPage {
         val config = mutable.value.klipy ?: throw IOException("GIFs are unavailable.")
-        return klipy.page(config, kind, query, page, java.util.Locale.getDefault().country, ads, klipyUserAgent)
+        return klipy.page(config, kind, query, page, java.util.Locale.getDefault().country, ads, klipyUserAgent())
     }
 
     /**
@@ -3910,7 +3950,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         val author = chatAuthor ?: return false
         if (pendingSends.retrying(channel.id, author) != null) return false
         if (threadRootId != null && state.thread?.rootId != threadRootId) return false
-        val shared = { viewModelScope.launch { klipy.share(config, kind, gif.slug, query, klipyUserAgent) }; Unit }
+        val shared = { viewModelScope.launch { klipy.share(config, kind, gif.slug, query, klipyUserAgent()) }; Unit }
         return sendReady("", shared, threadRootId, broadcast, gif = gif)
     }
 
@@ -3923,7 +3963,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         return addAttachments(uris, null, target)
     }
 
-    private val profileRecipients = mutableMapOf<String, Pair<String?, String>>()
+    private val profileRecipients = boundedMap<String, Pair<String?, String>>(256)
 
     internal fun addProfileAttachments(person: String, id: String?, username: String, uris: List<Uri>): List<Job> {
         profileRecipients[person] = id to username

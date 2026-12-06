@@ -531,31 +531,176 @@ export default function SquishyCaper({
 
   useEffect(() => () => flushPendingSquishes(), []);
 
+  const svgRectRef = useRef<DOMRect | null>(null);
+  const getSvgRect = () => {
+    const el = svgRef.current;
+    if (!el) return null;
+    if (!svgRectRef.current) svgRectRef.current = el.getBoundingClientRect();
+    return svgRectRef.current;
+  };
+
+  useEffect(() => {
+    svgRectRef.current = null;
+    const el = svgRef.current;
+    if (!el || typeof window === "undefined") return;
+    const invalidate = () => {
+      svgRectRef.current = null;
+    };
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(invalidate) : undefined;
+    observer?.observe(el);
+    window.addEventListener("resize", invalidate, { passive: true });
+    window.addEventListener("scroll", invalidate, { passive: true, capture: true });
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", invalidate);
+      window.removeEventListener("scroll", invalidate, true);
+    };
+  }, [size]);
+
+  const domCacheRef = useRef<{
+    initialized: boolean;
+    bodyD: string;
+    topShineD: string;
+    shineD: string;
+    shadowCx: string;
+    shadowRx: string;
+    shadowRy: string;
+    shadowOpacity: string;
+    captionClass: string;
+    captionText: string;
+    captionOpacity: string;
+    blushGroup?: SVGGElement;
+    leftCheek?: SVGEllipseElement;
+    rightCheek?: SVGEllipseElement;
+    blushVisible: boolean;
+    idleGroup?: SVGGElement;
+    idleLeftEye?: SVGEllipseElement;
+    idleRightEye?: SVGEllipseElement;
+    idleMouth?: SVGPathElement;
+    idleVisible: boolean;
+    moodGroup?: SVGGElement;
+    moodHasContent: boolean;
+    particlesGroup?: SVGGElement;
+    particles: Map<number, SVGElement>;
+    calloutEl?: SVGTextElement;
+    calloutVisible: boolean;
+    calloutText: string;
+  }>({
+    initialized: false,
+    bodyD: "",
+    topShineD: "",
+    shineD: "",
+    shadowCx: "",
+    shadowRx: "",
+    shadowRy: "",
+    shadowOpacity: "",
+    captionClass: "",
+    captionText: "",
+    captionOpacity: "",
+    blushVisible: false,
+    idleVisible: true,
+    moodHasContent: false,
+    particles: new Map(),
+    calloutVisible: false,
+    calloutText: "",
+  });
+
   /** Syncs the current physics frame directly to SVG DOM nodes without React re-renders. */
   const syncDom = () => {
     const state = stateRef.current;
     if (!state || !svgRef.current) return;
+    const cache = domCacheRef.current;
 
     stageRef.current?.classList.toggle("is-pressed", state.pressed);
 
     const totalSquish = state.squish + state.idleSquish;
-    const shadowRx = Math.max(20, (44 + totalSquish * 14) * (1 + state.hopY * 0.85));
-    const shadowRy = Math.max(4, (8.5 + totalSquish * 2) * (1 + state.hopY * 0.65));
-    const shadowCx = CX + state.pullX * RADIUS * 0.24;
-    const shadowOpacity = Math.max(0.1, 0.28 + state.hopY * 0.4);
+    const shadowRx = String(Math.max(20, (44 + totalSquish * 14) * (1 + state.hopY * 0.85)));
+    const shadowRy = String(Math.max(4, (8.5 + totalSquish * 2) * (1 + state.hopY * 0.65)));
+    const shadowCx = String(CX + state.pullX * RADIUS * 0.24);
+    const shadowOpacity = String(Math.max(0.1, 0.28 + state.hopY * 0.4));
 
     if (shadowRef.current) {
-      shadowRef.current.setAttribute("cx", String(shadowCx));
-      shadowRef.current.setAttribute("rx", String(shadowRx));
-      shadowRef.current.setAttribute("ry", String(shadowRy));
-      shadowRef.current.style.opacity = String(shadowOpacity);
+      if (cache.shadowCx !== shadowCx) {
+        shadowRef.current.setAttribute("cx", shadowCx);
+        cache.shadowCx = shadowCx;
+      }
+      if (cache.shadowRx !== shadowRx) {
+        shadowRef.current.setAttribute("rx", shadowRx);
+        cache.shadowRx = shadowRx;
+      }
+      if (cache.shadowRy !== shadowRy) {
+        shadowRef.current.setAttribute("ry", shadowRy);
+        cache.shadowRy = shadowRy;
+      }
+      if (cache.shadowOpacity !== shadowOpacity) {
+        shadowRef.current.style.opacity = shadowOpacity;
+        cache.shadowOpacity = shadowOpacity;
+      }
     }
-    if (bodyRef.current) bodyRef.current.setAttribute("d", buildCaperBodyPath(state, CX, CY, RADIUS));
-    if (topShineRef.current) topShineRef.current.setAttribute("d", buildCaperTopShinePath(state, CX, CY, RADIUS));
-    if (shineRef.current) shineRef.current.setAttribute("d", buildCaperShinePath(state, CX, CY, RADIUS));
+    if (bodyRef.current) {
+      const d = buildCaperBodyPath(state, CX, CY, RADIUS);
+      if (cache.bodyD !== d) {
+        bodyRef.current.setAttribute("d", d);
+        cache.bodyD = d;
+      }
+    }
+    if (topShineRef.current) {
+      const d = buildCaperTopShinePath(state, CX, CY, RADIUS);
+      if (cache.topShineD !== d) {
+        topShineRef.current.setAttribute("d", d);
+        cache.topShineD = d;
+      }
+    }
+    if (shineRef.current) {
+      const d = buildCaperShinePath(state, CX, CY, RADIUS);
+      if (cache.shineD !== d) {
+        shineRef.current.setAttribute("d", d);
+        cache.shineD = d;
+      }
+    }
 
     const dynamic = dynamicRef.current;
     if (dynamic) {
+      if (!cache.initialized || cache.blushGroup?.parentNode !== dynamic) {
+        const blushGroup = svgEl("g", { class: "squishy-caper-blush", style: "display:none" });
+        const leftCheek = svgEl("ellipse", { rx: 6.4, ry: 4.0 });
+        const rightCheek = svgEl("ellipse", { rx: 6.4, ry: 4.0 });
+        blushGroup.append(leftCheek, rightCheek);
+
+        const idleGroup = svgEl("g", {});
+        const idleLeftEye = svgEl("ellipse", { rx: 4.4, ry: 4.4, class: "squishy-caper-face-fill" });
+        const idleRightEye = svgEl("ellipse", { rx: 4.4, ry: 4.4, class: "squishy-caper-face-fill" });
+        const idleMouth = svgEl("path", { class: "squishy-caper-face-stroke" });
+        idleGroup.append(idleLeftEye, idleRightEye, idleMouth);
+
+        const moodGroup = svgEl("g", {});
+        const particlesGroup = svgEl("g", {});
+        const calloutEl = svgEl("text", {
+          "text-anchor": "middle",
+          class: "squishy-caper-callout",
+          style: "display:none",
+        });
+
+        dynamic.replaceChildren(blushGroup, idleGroup, moodGroup, particlesGroup, calloutEl);
+        cache.initialized = true;
+        cache.blushGroup = blushGroup;
+        cache.leftCheek = leftCheek;
+        cache.rightCheek = rightCheek;
+        cache.blushVisible = false;
+        cache.idleGroup = idleGroup;
+        cache.idleLeftEye = idleLeftEye;
+        cache.idleRightEye = idleRightEye;
+        cache.idleMouth = idleMouth;
+        cache.idleVisible = true;
+        cache.moodGroup = moodGroup;
+        cache.moodHasContent = false;
+        cache.particlesGroup = particlesGroup;
+        cache.particles.clear();
+        cache.calloutEl = calloutEl;
+        cache.calloutVisible = false;
+        cache.calloutText = "";
+      }
+
       const facePt = (anchor: { x: number; y: number }, extraX = 0, extraY = 0) => {
         const d = deformCaperPoint(state, anchor.x + extraX, anchor.y + extraY, 0.09);
         return { x: CX + d.x * RADIUS, y: CY + d.y * RADIUS };
@@ -573,113 +718,163 @@ export default function SquishyCaper({
       const eyeScaleY = isBlinking ? Math.max(0.14, 1 - state.blinkProgress * 0.9) : 1;
       const tiltDeg = (state.spin * 180) / Math.PI - 16;
 
-      const nodes: SVGElement[] = [];
       if (blushOpacity > 0.02) {
-        const blushGroup = svgEl("g", { class: "squishy-caper-blush", style: `opacity:${blushOpacity}` });
-        blushGroup.append(
-          svgEl("ellipse", {
-            cx: leftCheek.x,
-            cy: leftCheek.y,
-            rx: 6.4,
-            ry: 4.0,
-            transform: `rotate(${tiltDeg} ${leftCheek.x} ${leftCheek.y})`,
-          }),
-          svgEl("ellipse", {
-            cx: rightCheek.x,
-            cy: rightCheek.y,
-            rx: 6.4,
-            ry: 4.0,
-            transform: `rotate(${tiltDeg} ${rightCheek.x} ${rightCheek.y})`,
-          }),
-        );
-        nodes.push(blushGroup);
+        if (!cache.blushVisible) {
+          cache.blushGroup!.style.display = "";
+          cache.blushVisible = true;
+        }
+        cache.blushGroup!.style.opacity = String(blushOpacity);
+        cache.leftCheek!.setAttribute("cx", String(leftCheek.x));
+        cache.leftCheek!.setAttribute("cy", String(leftCheek.y));
+        cache.leftCheek!.setAttribute("transform", `rotate(${tiltDeg} ${leftCheek.x} ${leftCheek.y})`);
+        cache.rightCheek!.setAttribute("cx", String(rightCheek.x));
+        cache.rightCheek!.setAttribute("cy", String(rightCheek.y));
+        cache.rightCheek!.setAttribute("transform", `rotate(${tiltDeg} ${rightCheek.x} ${rightCheek.y})`);
+      } else if (cache.blushVisible) {
+        cache.blushGroup!.style.display = "none";
+        cache.blushVisible = false;
       }
 
-      if (state.mood === "cool") {
-        nodes.push(
-          svgEl("path", {
-            d: `M ${leftEye.x} ${leftEye.y} L ${rightEye.x} ${rightEye.y}`,
-            class: "squishy-caper-face-stroke-thin",
-          }),
+      if (state.mood === "idle") {
+        if (!cache.idleVisible) {
+          cache.idleGroup!.style.display = "";
+          cache.idleVisible = true;
+        }
+        if (cache.moodHasContent) {
+          cache.moodGroup!.replaceChildren();
+          cache.moodHasContent = false;
+        }
+        const eyeRy = String(4.4 * eyeScaleY);
+        cache.idleLeftEye!.setAttribute("cx", String(leftEye.x));
+        cache.idleLeftEye!.setAttribute("cy", String(leftEye.y));
+        cache.idleLeftEye!.setAttribute("ry", eyeRy);
+        cache.idleLeftEye!.setAttribute("transform", `rotate(${tiltDeg} ${leftEye.x} ${leftEye.y})`);
+        cache.idleRightEye!.setAttribute("cx", String(rightEye.x));
+        cache.idleRightEye!.setAttribute("cy", String(rightEye.y));
+        cache.idleRightEye!.setAttribute("ry", eyeRy);
+        cache.idleRightEye!.setAttribute("transform", `rotate(${tiltDeg} ${rightEye.x} ${rightEye.y})`);
+        cache.idleMouth!.setAttribute(
+          "d",
+          `M ${mouth.x - 6.4} ${mouth.y - 0.4} Q ${mouth.x} ${mouth.y + 5.2} ${mouth.x + 6.4} ${mouth.y - 1.2}`,
         );
-      }
-      nodes.push(
-        buildEyeNode(leftEye.x, leftEye.y, state.mood, true, eyeScaleY, state.elapsed, tiltDeg),
-        buildEyeNode(rightEye.x, rightEye.y, state.mood, false, eyeScaleY, state.elapsed, tiltDeg),
-        buildMouthNode(mouth.x, mouth.y, state.mood, tiltDeg),
-      );
-
-      if (state.mood === "worried") {
-        nodes.push(
-          svgEl("path", {
-            d: `M ${rightEye.x + 15} ${rightEye.y - 12} C ${rightEye.x + 19} ${rightEye.y - 5}, ${rightEye.x + 19} ${rightEye.y + 1}, ${rightEye.x + 15} ${rightEye.y + 1} C ${rightEye.x + 11} ${rightEye.y + 1}, ${rightEye.x + 11} ${rightEye.y - 5}, ${rightEye.x + 15} ${rightEye.y - 12} Z`,
-            class: "squishy-caper-sweat",
-          }),
-        );
-      }
-
-      for (const particle of state.particles) {
-        const life = 1 - particle.age / particle.maxAge;
-        const px = CX + particle.x * RADIUS;
-        const py = CY + particle.y * RADIUS;
-        const r = particle.size * RADIUS * (0.65 + 0.5 * Math.sin(life * Math.PI));
-        const deg = (particle.rotation * 180) / Math.PI;
-        if (particle.kind === "star") {
-          nodes.push(
+        cache.idleMouth!.setAttribute("transform", `rotate(${tiltDeg} ${mouth.x} ${mouth.y})`);
+      } else {
+        if (cache.idleVisible) {
+          cache.idleGroup!.style.display = "none";
+          cache.idleVisible = false;
+        }
+        const moodNodes: SVGElement[] = [];
+        if (state.mood === "cool") {
+          moodNodes.push(
             svgEl("path", {
-              d: starPath(px, py, r * 1.15, r * 0.48),
-              class: "squishy-caper-star",
-              style: `opacity:${life}`,
-              transform: `rotate(${deg} ${px} ${py})`,
+              d: `M ${leftEye.x} ${leftEye.y} L ${rightEye.x} ${rightEye.y}`,
+              class: "squishy-caper-face-stroke-thin",
             }),
           );
-        } else if (particle.kind === "heart") {
-          nodes.push(
+        }
+        moodNodes.push(
+          buildEyeNode(leftEye.x, leftEye.y, state.mood, true, eyeScaleY, state.elapsed, tiltDeg),
+          buildEyeNode(rightEye.x, rightEye.y, state.mood, false, eyeScaleY, state.elapsed, tiltDeg),
+          buildMouthNode(mouth.x, mouth.y, state.mood, tiltDeg),
+        );
+        if (state.mood === "worried") {
+          moodNodes.push(
             svgEl("path", {
-              d: heartPath(px, py, r * 1.1),
-              class: "squishy-caper-heart",
-              style: `opacity:${life}`,
-              transform: `rotate(${deg * 0.35} ${px} ${py})`,
+              d: `M ${rightEye.x + 15} ${rightEye.y - 12} C ${rightEye.x + 19} ${rightEye.y - 5}, ${rightEye.x + 19} ${rightEye.y + 1}, ${rightEye.x + 15} ${rightEye.y + 1} C ${rightEye.x + 11} ${rightEye.y + 1}, ${rightEye.x + 11} ${rightEye.y - 5}, ${rightEye.x + 15} ${rightEye.y - 12} Z`,
+              class: "squishy-caper-sweat",
             }),
           );
-        } else {
-          nodes.push(
-            svgEl("circle", {
-              cx: px,
-              cy: py,
-              r,
-              class: "squishy-caper-bubble",
-              style: `opacity:${life * 0.85}`,
-            }),
-          );
+        }
+        cache.moodGroup!.replaceChildren(...moodNodes);
+        cache.moodHasContent = true;
+      }
+
+      if (state.particles.length > 0 || cache.particles.size > 0) {
+        const activeIds = new Set<number>();
+        for (const particle of state.particles) {
+          activeIds.add(particle.id);
+          const life = 1 - particle.age / particle.maxAge;
+          const px = CX + particle.x * RADIUS;
+          const py = CY + particle.y * RADIUS;
+          const r = particle.size * RADIUS * (0.65 + 0.5 * Math.sin(life * Math.PI));
+          const deg = (particle.rotation * 180) / Math.PI;
+          let el = cache.particles.get(particle.id);
+          if (particle.kind === "star") {
+            if (!el) {
+              el = svgEl("path", { class: "squishy-caper-star" });
+              cache.particles.set(particle.id, el);
+              cache.particlesGroup!.append(el);
+            }
+            el.setAttribute("d", starPath(px, py, r * 1.15, r * 0.48));
+            el.style.opacity = String(life);
+            el.setAttribute("transform", `rotate(${deg} ${px} ${py})`);
+          } else if (particle.kind === "heart") {
+            if (!el) {
+              el = svgEl("path", { class: "squishy-caper-heart" });
+              cache.particles.set(particle.id, el);
+              cache.particlesGroup!.append(el);
+            }
+            el.setAttribute("d", heartPath(px, py, r * 1.1));
+            el.style.opacity = String(life);
+            el.setAttribute("transform", `rotate(${deg * 0.35} ${px} ${py})`);
+          } else {
+            if (!el) {
+              el = svgEl("circle", { class: "squishy-caper-bubble" });
+              cache.particles.set(particle.id, el);
+              cache.particlesGroup!.append(el);
+            }
+            el.setAttribute("cx", String(px));
+            el.setAttribute("cy", String(py));
+            el.setAttribute("r", String(r));
+            el.style.opacity = String(life * 0.85);
+          }
+        }
+        for (const [id, el] of cache.particles) {
+          if (!activeIds.has(id)) {
+            el.remove();
+            cache.particles.delete(id);
+          }
         }
       }
 
       if (state.callout) {
-        const calloutNode = svgEl("text", {
-          x: CX + state.callout.x * RADIUS,
-          y: CY + state.callout.y * RADIUS - (state.callout.age / state.callout.maxAge) * 24,
-          "text-anchor": "middle",
-          class: "squishy-caper-callout",
-          style: `opacity:${Math.max(0, 1 - Math.pow(state.callout.age / state.callout.maxAge, 1.8))}`,
-        });
-        calloutNode.textContent = state.callout.text;
-        nodes.push(calloutNode);
+        const calloutEl = cache.calloutEl!;
+        if (!cache.calloutVisible) {
+          calloutEl.style.display = "";
+          cache.calloutVisible = true;
+        }
+        calloutEl.setAttribute("x", String(CX + state.callout.x * RADIUS));
+        calloutEl.setAttribute(
+          "y",
+          String(CY + state.callout.y * RADIUS - (state.callout.age / state.callout.maxAge) * 24),
+        );
+        calloutEl.style.opacity = String(Math.max(0, 1 - Math.pow(state.callout.age / state.callout.maxAge, 1.8)));
+        if (cache.calloutText !== state.callout.text) {
+          calloutEl.textContent = state.callout.text;
+          cache.calloutText = state.callout.text;
+        }
+      } else if (cache.calloutVisible) {
+        cache.calloutEl!.style.display = "none";
+        cache.calloutVisible = false;
       }
-
-      dynamic.replaceChildren(...nodes);
     }
 
     if (showCaptionRef.current && captionRef.current) {
       const subCaption = squishySubCaption(state);
-      if (subCaption) {
-        captionRef.current.className = "squishy-caper-quip";
-        captionRef.current.textContent = subCaption;
-        captionRef.current.style.opacity = "1";
-      } else {
-        captionRef.current.className = "squishy-caper-hint";
-        captionRef.current.textContent = "psst — squish me";
-        captionRef.current.style.opacity = String(squishyHintOpacity(state));
+      const nextClass = subCaption ? "squishy-caper-quip" : "squishy-caper-hint";
+      const nextText = subCaption ?? "psst — squish me";
+      const nextOpacity = subCaption ? "1" : String(squishyHintOpacity(state));
+      if (cache.captionClass !== nextClass) {
+        captionRef.current.className = nextClass;
+        cache.captionClass = nextClass;
+      }
+      if (cache.captionText !== nextText) {
+        captionRef.current.textContent = nextText;
+        cache.captionText = nextText;
+      }
+      if (cache.captionOpacity !== nextOpacity) {
+        captionRef.current.style.opacity = nextOpacity;
+        cache.captionOpacity = nextOpacity;
       }
     }
   };
@@ -725,15 +920,41 @@ export default function SquishyCaper({
 
   useEffect(() => {
     let rafId = 0;
+    let idleTimerId: ReturnType<typeof setTimeout> | undefined;
     let lastTime = performance.now();
     let telemetryCarry = 0;
     // Off screen (scrolled away or in a hidden panel), the mascot pauses like a hidden tab.
     let visible = true;
     let focused = typeof document === "undefined" || document.hasFocus();
 
+    const isActiveMotion = (state: SquishyCaperState) =>
+      state.pressed ||
+      state.hovering ||
+      state.mood !== "idle" ||
+      state.particles.length > 0 ||
+      state.callout !== null ||
+      Math.abs(state.squish) > 0.002 ||
+      Math.abs(state.squishV) > 0.002 ||
+      Math.abs(state.pullX) > 0.002 ||
+      Math.abs(state.pullY) > 0.002 ||
+      Math.abs(state.pullVx) > 0.002 ||
+      Math.abs(state.pullVy) > 0.002 ||
+      Math.abs(state.spin) > 0.002 ||
+      Math.abs(state.spinV) > 0.002;
+
     const needsFrames = () => {
       const state = stateRef.current;
       if (!state) return false;
+      if (state.error && !state.pressed && state.particles.length === 0 && state.callout === null) {
+        return (
+          Math.abs(state.squish) > 0.002 ||
+          Math.abs(state.squishV) > 0.002 ||
+          Math.abs(state.pullX) > 0.002 ||
+          Math.abs(state.pullY) > 0.002 ||
+          Math.abs(state.spin) > 0.002 ||
+          Math.abs(state.spinV) > 0.002
+        );
+      }
       if (!state.reducedMotion) return true;
       return (
         state.pressed ||
@@ -749,6 +970,25 @@ export default function SquishyCaper({
       if (rafId) {
         cancelAnimationFrame(rafId);
         rafId = 0;
+      }
+      if (idleTimerId !== undefined) {
+        clearTimeout(idleTimerId);
+        idleTimerId = undefined;
+      }
+    };
+
+    const scheduleNext = (state: SquishyCaperState) => {
+      if (!needsFrames()) return;
+      if (isActiveMotion(state)) {
+        rafId = requestAnimationFrame(frame);
+      } else {
+        // Gentle idle bounce/peek runs at ~30 fps instead of spinning 60–120 fps rAF.
+        idleTimerId = setTimeout(() => {
+          idleTimerId = undefined;
+          if (!document.hidden && visible && focused && needsFrames()) {
+            rafId = requestAnimationFrame(frame);
+          }
+        }, 33);
       }
     };
 
@@ -774,11 +1014,16 @@ export default function SquishyCaper({
           particles: state.particles.length,
         });
       }
-      if (needsFrames()) rafId = requestAnimationFrame(frame);
+      scheduleNext(state);
     };
 
     const start = () => {
-      if (rafId || document.hidden || !visible || !focused || !needsFrames()) return;
+      if (document.hidden || !visible || !focused || !needsFrames()) return;
+      if (idleTimerId !== undefined) {
+        clearTimeout(idleTimerId);
+        idleTimerId = undefined;
+      }
+      if (rafId) return;
       lastTime = performance.now();
       rafId = requestAnimationFrame(frame);
     };
@@ -826,10 +1071,8 @@ export default function SquishyCaper({
   const activePointerIdRef = useRef<number | null>(null);
 
   const toNormalized = (clientX: number, clientY: number): { nx: number; ny: number } => {
-    const el = svgRef.current;
-    if (!el) return { nx: 0, ny: 0 };
-    const rect = el.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return { nx: 0, ny: 0 };
+    const rect = getSvgRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return { nx: 0, ny: 0 };
     const vx = ((clientX - rect.left) / rect.width) * VIEW_SIZE;
     const vy = ((clientY - rect.top) / rect.height) * VIEW_SIZE;
     return {
@@ -893,13 +1136,12 @@ export default function SquishyCaper({
         return;
       }
       if (activePointerIdRef.current !== null && event.pointerId !== activePointerIdRef.current) return;
-      const el = svgRef.current;
-      if (!el) return;
-      const rect = el.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return;
+      const rect = getSvgRect();
+      if (!rect || rect.width <= 0 || rect.height <= 0) return;
       const vx = ((event.clientX - rect.left) / rect.width) * VIEW_SIZE;
       const vy = ((event.clientY - rect.top) / rect.height) * VIEW_SIZE;
       moveSquishy(state, (vx - CX) / RADIUS, (vy - CY) / RADIUS);
+      wakeLoopRef.current();
     };
 
     window.addEventListener("pointerup", onWindowPointerUp);
@@ -925,22 +1167,22 @@ export default function SquishyCaper({
     const onWindowMove = (event: globalThis.PointerEvent) => {
       if (event.pointerType === "touch") return;
       const state = stateRef.current;
-      const el = svgRef.current;
-      if (!state || !el) return;
+      if (!state) return;
       if (state.pressed) {
         if (event.pointerType === "mouse" && (event.buttons & 1) === 0) {
           finishReleaseRef.current();
         }
         return;
       }
-      const rect = el.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return;
+      const rect = getSvgRect();
+      if (!rect || rect.width <= 0 || rect.height <= 0) return;
       const centerX = rect.left + rect.width / 2;
       const centerY = rect.top + (rect.height * CY) / VIEW_SIZE;
       const scale = Math.max(rect.width * 1.4, 180);
       const nx = Math.tanh((event.clientX - centerX) / scale) * 1.9;
       const ny = Math.tanh((event.clientY - centerY) / scale) * 1.6;
       moveSquishy(state, nx, ny);
+      wakeLoopRef.current();
       if (idleTimer !== null) clearTimeout(idleTimer);
       idleTimer = setTimeout(() => {
         if (stateRef.current && !stateRef.current.pressed) {
@@ -970,6 +1212,7 @@ export default function SquishyCaper({
 
   const handlePointerEnter = () => {
     onInteractionRef.current?.({ type: "hover", pokes: stateRef.current!.pokes });
+    wakeLoopRef.current();
   };
 
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
@@ -999,6 +1242,7 @@ export default function SquishyCaper({
     }
     const { nx, ny } = toNormalized(event.clientX, event.clientY);
     moveSquishy(state, nx, ny);
+    wakeLoopRef.current();
   };
 
   const handlePointerUp = (event: PointerEvent<HTMLDivElement>) => {

@@ -1,5 +1,6 @@
 import {
   lazy,
+  memo,
   Suspense,
   useCallback,
   useContext,
@@ -333,10 +334,13 @@ function AnimatedVideo({
   );
 }
 
-export function MessageAttachments({
+const EMPTY_PROGRESS: Record<string, number> = {};
+const EMPTY_LOCAL_PREVIEWS: Record<string, LocalPreview> = {};
+
+export const MessageAttachments = memo(function MessageAttachments({
   attachments,
-  progress = {},
-  localPreviews = {},
+  progress = EMPTY_PROGRESS,
+  localPreviews = EMPTY_LOCAL_PREVIEWS,
   onExpired,
   onView,
 }: {
@@ -583,7 +587,7 @@ export function MessageAttachments({
       {files.length > 0 && <div className="chat-attachment-files">{files.map(renderAttachment)}</div>}
     </div>
   );
-}
+});
 
 export interface DraftAttachment extends UploadState {
   key: string;

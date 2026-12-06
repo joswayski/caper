@@ -30,13 +30,77 @@ import chat.caper.android.ui.Border
 import chat.caper.android.ui.TextMuted
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import android.os.SystemClock
 import chat.caper.android.ui.CardShape
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
 
 /** How rows resolve and open message links; CaperApp provides the signed-in account's. */
 internal class MessageLinks(
     val resolve: suspend (channel: String, message: String) -> ForwardSource?,
     val open: (url: String) -> Unit,
-)
+) {
+    private data class CachedEntry(val value: ForwardSource?, val fetchedAtMs: Long)
+
+    private val lock = Any()
+    private val cache = object : LinkedHashMap<Pair<String, String>, CachedEntry>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<String, String>, CachedEntry>?): Boolean =
+            size > MAX_CACHE_ENTRIES
+    }
+    private val inflight = HashMap<Pair<String, String>, Deferred<ForwardSource?>>()
+
+    fun cached(channel: String, message: String, nowMs: Long = SystemClock.elapsedRealtime()): ForwardSource? {
+        val entry = synchronized(lock) { cache[channel to message] } ?: return null
+        return if (nowMs - entry.fetchedAtMs < REFRESH_MS) entry.value else null
+    }
+
+    fun clearCache() {
+        synchronized(lock) { cache.clear() }
+    }
+
+    fun hasFreshCache(channel: String, message: String, nowMs: Long = SystemClock.elapsedRealtime()): Boolean {
+        val entry = synchronized(lock) { cache[channel to message] } ?: return false
+        return nowMs - entry.fetchedAtMs < REFRESH_MS
+    }
+
+    suspend fun resolveCached(channel: String, message: String, forceRefresh: Boolean = false): ForwardSource? {
+        val key = channel to message
+        val now = SystemClock.elapsedRealtime()
+        var existingDeferred: Deferred<ForwardSource?>? = null
+        var ownedDeferred: CompletableDeferred<ForwardSource?>? = null
+        synchronized(lock) {
+            if (!forceRefresh) {
+                val entry = cache[key]
+                if (entry != null && now - entry.fetchedAtMs < REFRESH_MS) return entry.value
+            }
+            existingDeferred = inflight[key]
+            if (existingDeferred == null) {
+                ownedDeferred = CompletableDeferred<ForwardSource?>().also { inflight[key] = it }
+            }
+        }
+        existingDeferred?.let { return it.await() }
+        val deferred = ownedDeferred!!
+        return try {
+            val result = resolve(channel, message)
+            synchronized(lock) {
+                cache[key] = CachedEntry(result, SystemClock.elapsedRealtime())
+                if (inflight[key] === deferred) inflight.remove(key)
+            }
+            deferred.complete(result)
+            result
+        } catch (error: Throwable) {
+            synchronized(lock) {
+                if (inflight[key] === deferred) inflight.remove(key)
+            }
+            deferred.completeExceptionally(error)
+            throw error
+        }
+    }
+
+    companion object {
+        private const val MAX_CACHE_ENTRIES = 128
+    }
+}
 internal val LocalMessageLinks = staticCompositionLocalOf<MessageLinks?> { null }
 
 /** Cards refresh this often while shown, so edits, reactions and deletions follow the original. */
@@ -50,19 +114,27 @@ internal fun messageLinksIn(text: String): List<Pair<String, String>> =
  * A live card of each message linked in [text] for readers the API lets see it (author, text,
  * files, embeds, Jump to message), and a neutral "Message you can’t view" for anyone else.
  */
-@Composable internal fun MessageLinkCards(text: String) {
+@Composable internal fun MessageLinkCards(text: String, precomputedLinks: List<Pair<String, String>>? = null) {
+    val parsed = precomputedLinks ?: remember(text) { messageLinksIn(text) }
+    if (parsed.isEmpty()) return
     val links = LocalMessageLinks.current ?: return
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    remember(text) { messageLinksIn(text) }.forEach { (channel, message) ->
+    parsed.forEach { (channel, message) ->
         key(channel, message) {
             // Loading and failures keep just the link in the text; nothing claims anything yet.
-            var resolved by remember(channel, message) { mutableStateOf<Result<ForwardSource?>?>(null) }
-            LaunchedEffect(channel, message, lifecycle) {
+            var resolved by remember(links, channel, message) {
+                mutableStateOf<Result<ForwardSource?>?>(
+                    if (links.hasFreshCache(channel, message)) Result.success(links.cached(channel, message)) else null,
+                )
+            }
+            LaunchedEffect(links, channel, message, lifecycle) {
                 lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                    var force = false
                     while (true) {
-                        try { resolved = Result.success(links.resolve(channel, message)) }
+                        try { resolved = Result.success(links.resolveCached(channel, message, forceRefresh = force)) }
                         catch (error: CancellationException) { throw error }
                         catch (error: Throwable) { if (resolved == null) resolved = Result.failure(error) }
+                        force = true
                         delay(REFRESH_MS)
                     }
                 }

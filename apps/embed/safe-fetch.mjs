@@ -85,6 +85,7 @@ export async function readText(response, limit, until) {
       text += decoder.decode(value, { stream: true });
       if (until?.(text)) break;
     }
+    text += decoder.decode();
   } finally {
     reader.cancel().catch(() => {});
   }

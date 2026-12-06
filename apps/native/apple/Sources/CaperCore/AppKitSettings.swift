@@ -932,6 +932,16 @@ import SwiftUI
     init(model: AppModel) { self.model = model; super.init(nibName: nil, bundle: nil) }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    isolated deinit {
+        timer?.invalidate()
+        observation.stop()
+        readiness.stop()
+        voiceSpeaking.stop()
+        speaking.stop()
+        NotificationCenter.default.removeObserver(self)
+        if let dismissMonitor { NSEvent.removeMonitor(dismissMonitor) }
+    }
+
     override func loadView() { view = NSView(frame: .zero) }
 
     private var ready: Bool { model.phase == .ready && model.account != nil && model.spacesLoaded && !model.restoringWorkspace }
@@ -948,12 +958,16 @@ import SwiftUI
             name: NSApplication.didChangeOcclusionStateNotification, object: nil)
         occlusionChanged()
         var wasReady = false
-        readiness.start(reading: { [model] in model.phase == .ready }) { [model] isReady in
+        readiness.start(reading: { [model] in
+            let notes = model.whatsNew
+            _ = (model.account?.id, model.spacesLoaded, model.restoringWorkspace,
+                 notes.settled, notes.hasSnapshot, notes.workspaceModalOpen, notes.settingsOpen, model.voice.phase)
+            return model.phase == .ready
+        }) { [weak self, model] isReady in
             if isReady && !wasReady { CaperRuntime.showWhatsNewPreview(model) }
             wasReady = isReady
+            self?.tick()
         }
-        // tick() does nothing while another app is active, so neither does the
-        // timer, and it stops once the notes are loaded and read.
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(activityChanged), name: NSApplication.didBecomeActiveNotification, object: nil)
         center.addObserver(self, selector: #selector(activityChanged), name: NSApplication.didResignActiveNotification, object: nil)
@@ -963,43 +977,64 @@ import SwiftUI
     @objc private func occlusionChanged() { speaking.sampling = NSApp.occlusionState.contains(.visible) }
 
     @objc private func activityChanged() {
-        if NSApp.isActive, timer == nil {
-            timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated { self?.tick() }
-            }
-        } else if !NSApp.isActive {
-            timer?.invalidate(); timer = nil
-            tick()
-        }
+        timer?.invalidate(); timer = nil
+        tick()
     }
 
     override func viewDidAppear() {
         super.viewDidAppear()
         sync()
+        tick()
     }
 
-    /// SwiftUI's two `.task`s: load the snapshot (retrying each minute until
-    /// one arrives) and present unread highlights when nothing else is modal.
+    private func scheduleRetry(after interval: TimeInterval) {
+        timer?.invalidate()
+        timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.timer = nil
+                self?.tick()
+            }
+        }
+    }
+
+    /// Loads the release-notes snapshot (retrying after 60 s when offline) and
+    /// presents unread highlights once ready, not in a call, and no modal is open.
     private func tick() {
         let live = ready && NSApp.isActive
         defer { wasLive = live }
-        guard live else { return }
+        guard live else { timer?.invalidate(); timer = nil; return }
         if !wasLive { lastRefresh = nil }
         let notes = model.whatsNew
-        // Until Caper is next activated: no more ticks (two a second) once
-        // there is nothing to load or present.
         if notes.settled { timer?.invalidate(); timer = nil; return }
-        if !notes.hasSnapshot, !refreshing, lastRefresh.map({ Date().timeIntervalSince($0) >= 60 }) ?? true {
+        if !notes.hasSnapshot {
+            guard !refreshing else { return }
+            if let lastRefresh {
+                let remaining = 60 - Date().timeIntervalSince(lastRefresh)
+                if remaining > 0 { scheduleRetry(after: remaining); return }
+            }
             refreshing = true; lastRefresh = Date()
             Task { [weak self] in
                 await notes.refresh()
-                self?.refreshing = false
+                guard let self else { return }
+                self.refreshing = false
+                self.tick()
             }
+            return
         }
-        guard model.voice.phase == .idle || model.voice.phase == .failed else { return }
-        if !notes.workspaceModalOpen && !notes.settingsOpen && !WhatsNewModel.nativeModalOpen {
-            notes.presentAutomatically()
+        guard model.voice.phase == .idle || model.voice.phase == .failed else {
+            timer?.invalidate(); timer = nil
+            return
         }
+        guard !notes.workspaceModalOpen && !notes.settingsOpen else {
+            timer?.invalidate(); timer = nil
+            return
+        }
+        if WhatsNewModel.nativeModalOpen {
+            if timer == nil { scheduleRetry(after: 2) }
+            return
+        }
+        timer?.invalidate(); timer = nil
+        notes.presentAutomatically()
     }
 
     private func sync() {

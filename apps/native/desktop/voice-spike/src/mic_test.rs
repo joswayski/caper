@@ -172,6 +172,7 @@ impl MicTestControl {
             devices.bound_epoch = None;
             self.playback_generation.fetch_add(1, Ordering::AcqRel);
             if devices.released {
+                self.gate_notify.notify_waiters();
                 return;
             }
             if let Some(track) = &devices.capture_track {
@@ -197,6 +198,7 @@ impl MicTestControl {
             }
             devices.released = true;
         }
+        self.gate_notify.notify_waiters();
     }
 
     fn ensure_active(&self) -> Result<(), String> {
@@ -280,6 +282,7 @@ impl MicTestControl {
             track.set_enabled(true);
             devices.bound_epoch = Some(devices.capture_epoch);
             devices.previously_live = true;
+            self.gate_notify.notify_waiters();
             Ok(())
         })();
         if result.is_err() {
@@ -290,6 +293,7 @@ impl MicTestControl {
             }
             devices.input.stop_recording();
             devices.input.set_adm_recording_enabled(false);
+            self.gate_notify.notify_waiters();
         }
         result
     }
@@ -330,6 +334,7 @@ impl MicTestControl {
             return Err("microphone capture changed".into());
         }
         devices.bound_epoch = None;
+        self.gate_notify.notify_waiters();
         if let Some(track) = devices.capture_track.take() {
             track.set_enabled(false);
         }
@@ -433,6 +438,7 @@ impl MicTestControl {
         if !was_live {
             devices.capture_epoch = devices.capture_epoch.wrapping_add(1);
             devices.bound_epoch = None;
+            self.gate_notify.notify_waiters();
         }
         if let Some(track) = &devices.capture_track {
             track.set_enabled(false);

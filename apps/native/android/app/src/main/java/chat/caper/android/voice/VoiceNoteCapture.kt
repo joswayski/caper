@@ -35,8 +35,9 @@ import kotlin.math.roundToInt
  * at the denoiser's pace, so the first words are kept. If processing can't load or fails part way,
  * the rest is recorded with the input gain alone. Nothing is published: no peer, track or gate.
  *
- * [start], [takePeak], [finish] and [cancel] run on Main; capture, processing and encoding run on
- * one worker, the model loads on another.
+ * [takePeak] is non-blocking; [start], [finish] and [cancel] perform blocking audio/codec I/O and
+ * run on a background I/O dispatcher; capture, processing and encoding run on one worker, and the
+ * model loads on another.
  */
 internal class VoiceNoteCapture private constructor(
     private val output: File,
@@ -320,11 +321,12 @@ internal class VoiceNoteCapture private constructor(
 
         /**
          * Opens the microphone and the encoder and starts recording; throws (holding nothing) when
-         * either can't start, so the caller can fall back to MediaRecorder. Main thread. [onPcm]
+         * either can't start, so the caller can fall back to MediaRecorder. Call off Main. [onPcm]
          * gets the recorded (processed) audio as 16 kHz mono, 100 ms at a time, on the worker.
          */
         fun start(context: Context, output: File, onPcm: ((ShortArray) -> Unit)? = null): VoiceNoteCapture {
-            val preferences = context.getSharedPreferences("audio", Context.MODE_PRIVATE)
+            val app = context.applicationContext
+            val preferences = app.getSharedPreferences("audio", Context.MODE_PRIVATE)
             val gain = preferences.getInt("inputGain", 100).coerceIn(0, 200)
             val strength = preferences.getInt("strength", 25).coerceIn(0, 100)
             var record: AudioRecord? = null
@@ -332,7 +334,7 @@ internal class VoiceNoteCapture private constructor(
             var muxer: MediaMuxer? = null
             val effects = mutableListOf<AudioEffect>()
             try {
-                check(context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                check(app.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
                     "Microphone permission is required for a voice message."
                 }
                 val minimum = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
@@ -357,7 +359,7 @@ internal class VoiceNoteCapture private constructor(
                 record.startRecording()
                 check(record.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "Microphone unavailable." }
                 return VoiceNoteCapture(output, record, effects, encoder, muxer, gain, strength, onPcm)
-                    .also { it.begin(context.applicationContext) }
+                    .also { it.begin(app) }
             } catch (error: Throwable) {
                 runCatching { record?.release() }
                 effects.forEach { runCatching { it.release() } }

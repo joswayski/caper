@@ -121,12 +121,32 @@ internal class ConversationDrafts(private val writer: Executor = Executor { it.r
     /** Opens [accountId]'s saved drafts in [dir] unless they are the ones open. A missing or unreadable file means none. */
     fun open(dir: File?, accountId: String) {
         if (accountId == account) return
+        val targetFile = targetFileFor(dir, accountId)
+        val saved = readSaved(targetFile)
+        applyOpened(accountId, targetFile, saved)
+    }
+
+    /** Off-Main counterpart to [open]: reads and parses the account's drafts JSON on Dispatchers.IO. */
+    suspend fun openAsync(dir: File?, accountId: String) {
+        if (accountId == account) return
+        val targetFile = targetFileFor(dir, accountId)
+        val saved = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { readSaved(targetFile) }
+        if (accountId == account) return
+        applyOpened(accountId, targetFile, saved)
+    }
+
+    private fun targetFileFor(dir: File?, accountId: String): File? =
+        dir?.takeIf { accountId.isNotEmpty() && accountId.all { it.isLetterOrDigit() || it == '-' || it == '_' } }
+            ?.let { File(it, "$accountId.json") }
+
+    private fun readSaved(targetFile: File?): JsonObject? =
+        runCatching { targetFile?.takeIf { it.exists() }?.readText()?.let { Json.parseToJsonElement(it).jsonObject } }.getOrNull()
+
+    private fun applyOpened(accountId: String, targetFile: File?, saved: JsonObject?) {
         account = accountId
         drafts.clear()
         sync.clear()
-        file = dir?.takeIf { accountId.isNotEmpty() && accountId.all { it.isLetterOrDigit() || it == '-' || it == '_' } }
-            ?.let { File(it, "$accountId.json") }
-        val saved = runCatching { file?.takeIf { it.exists() }?.readText()?.let { Json.parseToJsonElement(it).jsonObject } }.getOrNull()
+        file = targetFile
         saved?.forEach { (key, value) ->
             if (key == SYNC) return@forEach
             runCatching { value.jsonPrimitive.contentOrNull }.getOrNull()?.takeIf { it.isNotBlank() }?.let { drafts[key] = it }

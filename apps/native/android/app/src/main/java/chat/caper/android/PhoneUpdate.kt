@@ -18,7 +18,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -33,6 +33,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.FontWeight
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import chat.caper.android.data.CaperApi
 import chat.caper.android.data.isReleaseRevision
 import chat.caper.android.data.newestPhoneBuild
@@ -45,6 +48,7 @@ import kotlinx.coroutines.isActive
 
 private const val PLAY_LISTING = "https://play.google.com/store/apps/details?id=chat.caper.android"
 private val SHINE_COLORS = listOf(Color(0xFFA780F2), Color(0xFF68AFEC), Color(0xFF63D2C1), Color(0xFFD7CD82), Color(0xFFE58BB7))
+private val GLINT_COLORS = listOf(Color.Transparent, Color.White.copy(alpha = 0.45f), Color.Transparent)
 /** One glint: `MOTION_SLOW` × 3, every six seconds, as on desktop. */
 private const val SHINE_SWEEP = MOTION_SLOW * 3
 private const val SHINE_PERIOD = 6_000L
@@ -82,20 +86,27 @@ private fun installedFromPlay(context: Context): Boolean = runCatching {
  */
 @Composable internal fun UpdateAvailableButton(modifier: Modifier = Modifier, still: Boolean = reducedMotion()) {
     val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     // Frame time, not an Animatable, so the system animation scale only matters through `still`.
     var sweep by remember { mutableFloatStateOf(-1f) }
-    LaunchedEffect(still) {
+    LaunchedEffect(still, lifecycle) {
         sweep = -1f
         if (still) return@LaunchedEffect
-        while (isActive) {
-            val start = withFrameMillis { it }
-            do {
-                val elapsed = withFrameMillis { it } - start
-                // Constant speed: an ease-out spends most of it past the right edge.
-                sweep = (elapsed.toFloat() / SHINE_SWEEP).coerceAtMost(1f)
-            } while (elapsed < SHINE_SWEEP)
-            sweep = -1f
-            delay(SHINE_PERIOD - SHINE_SWEEP)
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            try {
+                while (isActive) {
+                    val start = withFrameMillis { it }
+                    do {
+                        val elapsed = withFrameMillis { it } - start
+                        // Constant speed: an ease-out spends most of it past the right edge.
+                        sweep = (elapsed.toFloat() / SHINE_SWEEP).coerceAtMost(1f)
+                    } while (elapsed < SHINE_SWEEP)
+                    sweep = -1f
+                    delay(SHINE_PERIOD - SHINE_SWEEP)
+                }
+            } finally {
+                sweep = -1f
+            }
         }
     }
     val open = {
@@ -104,28 +115,37 @@ private fun installedFromPlay(context: Context): Boolean = runCatching {
     }
     OutlinedButton(open,
         modifier.fillMaxWidth().heightIn(min = 44.dp)
-            .drawWithContent {
-                drawContent()
+            .drawWithCache {
                 val radius = RadiusControl.toPx() // MaterialTheme.shapes.small
-                // A soft 4dp glow under a 1dp line, inside the edge.
-                for ((width, alpha) in listOf(4.dp.toPx() to 0.12f, 1.dp.toPx() to 0.75f)) {
-                    val inset = width / 2
-                    drawRoundRect(Brush.horizontalGradient(SHINE_COLORS), topLeft = Offset(inset, inset),
-                        size = Size(size.width - width, size.height - width), cornerRadius = CornerRadius(radius - inset),
-                        alpha = alpha, style = Stroke(width))
-                }
-                val progress = sweep
-                if (progress < 0f) return@drawWithContent
-                // A 56dp band of white (45% at its middle), tilted 18°, from
-                // 80dp before the button to 80dp after it, over the label.
+                val borderBrush = Brush.horizontalGradient(SHINE_COLORS, startX = 0f, endX = size.width)
+                val glowWidth = 4.dp.toPx()
+                val glowInset = glowWidth / 2f
+                val glowSize = Size(size.width - glowWidth, size.height - glowWidth)
+                val glowCorner = CornerRadius(radius - glowInset)
+                val glowStroke = Stroke(glowWidth)
+                val lineWidth = 1.dp.toPx()
+                val lineInset = lineWidth / 2f
+                val lineSize = Size(size.width - lineWidth, size.height - lineWidth)
+                val lineCorner = CornerRadius(radius - lineInset)
+                val lineStroke = Stroke(lineWidth)
                 val band = 56.dp.toPx()
                 val travel = 80.dp.toPx()
-                val x = -travel + (size.width + 2 * travel) * progress
                 val corners = Path().apply { addRoundRect(RoundRect(0f, 0f, size.width, size.height, CornerRadius(radius))) }
-                clipPath(corners) {
-                    rotate(18f, Offset(x + band / 2, size.height / 2)) {
-                        drawRect(Brush.horizontalGradient(listOf(Color.Transparent, Color.White.copy(alpha = 0.45f), Color.Transparent), x, x + band),
-                            Offset(x, -size.height), Size(band, size.height * 3))
+                onDrawWithContent {
+                    drawContent()
+                    // A soft 4dp glow under a 1dp line, inside the edge.
+                    drawRoundRect(borderBrush, topLeft = Offset(glowInset, glowInset), size = glowSize, cornerRadius = glowCorner, alpha = 0.12f, style = glowStroke)
+                    drawRoundRect(borderBrush, topLeft = Offset(lineInset, lineInset), size = lineSize, cornerRadius = lineCorner, alpha = 0.75f, style = lineStroke)
+                    val progress = sweep
+                    if (progress < 0f) return@onDrawWithContent
+                    // A 56dp band of white (45% at its middle), tilted 18°, from
+                    // 80dp before the button to 80dp after it, over the label.
+                    val x = -travel + (size.width + 2 * travel) * progress
+                    clipPath(corners) {
+                        rotate(18f, Offset(x + band / 2, size.height / 2)) {
+                            drawRect(Brush.horizontalGradient(GLINT_COLORS, x, x + band),
+                                Offset(x, -size.height), Size(band, size.height * 3))
+                        }
                     }
                 }
             },

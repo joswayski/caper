@@ -832,7 +832,13 @@ impl App {
     /// accounts), as on the desktop.
     pub(super) fn open_report(self: &Rc<Self>, connection: bool) {
         if let Some(dialog) = self.report.borrow_mut().take() {
+            if dialog.connection {
+                self.voice.borrow().set_watching_diagnostics(false);
+            }
             dialog.window.destroy();
+        }
+        if connection {
+            self.voice.borrow().set_watching_diagnostics(true);
         }
         let title = if connection {
             "Connection details"
@@ -905,6 +911,9 @@ impl App {
         let weak = Rc::downgrade(self);
         window.connect_close_request(move |_| {
             if let Some(app) = weak.upgrade() {
+                if connection {
+                    app.voice.borrow().set_watching_diagnostics(false);
+                }
                 app.report.borrow_mut().take();
             }
             glib::Propagation::Proceed

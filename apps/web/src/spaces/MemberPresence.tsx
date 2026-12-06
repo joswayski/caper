@@ -18,6 +18,15 @@ const PRESENCE_LABELS = ["Online", "Offline", "Status unavailable", "More member
 type PresenceLabel = (typeof PRESENCE_LABELS)[number];
 type PresenceBuckets = readonly { label: PresenceLabel; members: Member[] }[];
 
+function sameStatuses(a: Record<string, Status> | undefined, b: Record<string, Status> | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  const aKeys = Object.keys(a);
+  if (aKeys.length !== Object.keys(b).length) return false;
+  for (const key of aKeys) if (a[key] !== b[key]) return false;
+  return true;
+}
+
 function bucketMembersByPresence(
   list: Member[],
   firstPage: ReadonlySet<string>,
@@ -233,18 +242,18 @@ const MemberPresence = memo(function MemberPresence({
   };
   useEffect(() => {
     if (!paged || !filter) return;
-    let cancelled = false;
+    const controller = new AbortController();
     const timer = setTimeout(() => {
-      listSpaceMembers(spaceId, { q: filter })
+      listSpaceMembers(spaceId, { q: filter }, controller.signal)
         .then((page) => {
-          if (!cancelled) setFound({ query: filter, members: page.members });
+          if (!controller.signal.aborted) setFound({ query: filter, members: page.members });
         })
         .catch(() => {
-          if (!cancelled) setFound({ query: filter, members: [] });
+          if (!controller.signal.aborted) setFound({ query: filter, members: [] });
         });
     }, 250);
     return () => {
-      cancelled = true;
+      controller.abort();
       clearTimeout(timer);
     };
   }, [paged, filter, spaceId]);
@@ -266,10 +275,19 @@ const MemberPresence = memo(function MemberPresence({
     for (let start = 0; start < ids.length; start += 100)
       stops.push(
         watchPresence(spaceId, ids.slice(start, start + 100), (values) =>
-          setExtraStatuses((current) => ({
-            ...current,
-            ...Object.fromEntries(values.map((value) => [value.userId, value.status])),
-          })),
+          setExtraStatuses((current) => {
+            let changed = false;
+            for (const value of values) {
+              if (current[value.userId] !== value.status) {
+                changed = true;
+                break;
+              }
+            }
+            if (!changed) return current;
+            const next = { ...current };
+            for (const value of values) next[value.userId] = value.status;
+            return next;
+          }),
         ),
       );
     return () => stops.forEach((stop) => stop());
@@ -324,7 +342,12 @@ const MemberPresence = memo(function MemberPresence({
   useEffect(() => {
     setLive(false);
     if (presence.accountId !== accountId) snapshots.clear();
-    setPresence({ spaceId, accountId, statuses: snapshots.get(spaceId) });
+    setPresence((current) => {
+      const next = snapshots.get(spaceId);
+      return current.spaceId === spaceId && current.accountId === accountId && sameStatuses(current.statuses, next)
+        ? current
+        : { spaceId, accountId, statuses: next };
+    });
     if (demo) return;
     let active = true;
     let attempt = 0;
@@ -335,7 +358,11 @@ const MemberPresence = memo(function MemberPresence({
       if (!active) return;
       snapshots.delete(spaceId);
       setLive(false);
-      setPresence({ spaceId, accountId, statuses: {} });
+      setPresence((current) =>
+        current.spaceId === spaceId && current.accountId === accountId && sameStatuses(current.statuses, {})
+          ? current
+          : { spaceId, accountId, statuses: {} },
+      );
     };
     // A stalled first snapshot or a feed the gateway ended subscribes again
     // with backoff, so a short outage never leaves the list blank until reload.
@@ -362,11 +389,15 @@ const MemberPresence = memo(function MemberPresence({
           if (!fresh()) return;
           clearTimeout(timer);
           retries = 0;
-          const statuses = Object.fromEntries(values.map((value) => [value.userId, value.status]));
-          snapshots.set(spaceId, statuses);
+          const nextStatuses = Object.fromEntries(values.map((value) => [value.userId, value.status]));
+          snapshots.set(spaceId, nextStatuses);
           received = true;
           setLive(true);
-          setPresence({ spaceId, accountId, statuses });
+          setPresence((prev) =>
+            prev.spaceId === spaceId && prev.accountId === accountId && sameStatuses(prev.statuses, nextStatuses)
+              ? prev
+              : { spaceId, accountId, statuses: nextStatuses },
+          );
         },
         (connected) => {
           if (!fresh()) return;

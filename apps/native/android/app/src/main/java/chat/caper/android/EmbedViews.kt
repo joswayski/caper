@@ -306,7 +306,7 @@ private val EmbedMediaShape = ItemShape
     val context = LocalContext.current
     var failed by remember(url) { mutableStateOf(false) }
     val player = remember(url) {
-        ExoPlayer.Builder(context).build().apply {
+        ExoPlayer.Builder(context.applicationContext).build().apply {
             // A GIF is silent, so it leaves other apps' audio alone.
             setAudioAttributes(AudioAttributes.DEFAULT, !gif)
             if (gif) { volume = 0f; repeatMode = Player.REPEAT_MODE_ONE }
@@ -333,6 +333,7 @@ private val EmbedMediaShape = ItemShape
             }
         },
         update = { it.player = player },
+        onRelease = { it.player = null },
         modifier = Modifier.matchParentSize(),
     )
 }

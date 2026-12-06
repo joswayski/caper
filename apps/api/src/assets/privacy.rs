@@ -6,7 +6,7 @@ use crate::ApiError;
 use std::{path::Path, process::Stdio, time::Duration};
 use tokio::{
     fs,
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncReadExt, AsyncWriteExt, BufWriter},
     process::Command,
     sync::Semaphore,
 };
@@ -19,6 +19,8 @@ const DEADLINE: Duration = Duration::from_secs(120);
 /// upload, so large files get time to finish instead of always timing out.
 const BYTES_PER_SECOND: u64 = 20_000_000;
 const MAX_DEADLINE: Duration = Duration::from_secs(15 * 60);
+/// Buffered scratch I/O size for streaming uploads/downloads through disk.
+const IO_BUFFER_BYTES: usize = 256 * 1024;
 /// Speech stays clear at this rate in mono; a minute is about half a megabyte.
 const VOICE_BITRATE: &str = "64k";
 pub(super) const VOICE_CONTENT_TYPE: &str = "audio/mp4";
@@ -431,7 +433,10 @@ async fn publish_in_dir(
     voice: bool,
 ) -> Result<i64, ApiError> {
     let input = dir.join("input");
-    let mut file = fs::File::create(&input).await.map_err(|_| unavailable())?;
+    let mut file = BufWriter::with_capacity(
+        IO_BUFFER_BYTES,
+        fs::File::create(&input).await.map_err(|_| unavailable())?,
+    );
     let mut response = r2
         .http
         .get(r2.presign("GET", &staged(key), 180, &[]))
@@ -529,7 +534,10 @@ async fn publish_in_dir(
         request = request.header(name, value);
     }
     let response = request
-        .body(reqwest::Body::wrap_stream(ReaderStream::new(file)))
+        .body(reqwest::Body::wrap_stream(ReaderStream::with_capacity(
+            file,
+            IO_BUFFER_BYTES,
+        )))
         .send()
         .await
         .map_err(|_| unavailable())?;

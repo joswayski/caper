@@ -24,6 +24,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -648,65 +652,134 @@ internal object SquishyCaperSounds {
         else -> SquishySoundKind.Boing
     }
 
+    private val pcmCache = ConcurrentHashMap<Long, ShortArray>()
+    private val queue = LinkedBlockingQueue<ShortArray>(2)
+    @Volatile private var workerStarted = false
+
     fun synthesizePcm(kind: SquishySoundKind, pokeIndex: Int): ShortArray {
         val pitchIdx = ((pokeIndex % PITCH_VARIATIONS.size) + PITCH_VARIATIONS.size) % PITCH_VARIATIONS.size
-        val pitch = PITCH_VARIATIONS[pitchIdx]
-        val duration = when (kind) {
-            SquishySoundKind.Squish -> 0.075
-            SquishySoundKind.Boing -> 0.145
-            SquishySoundKind.Blep -> 0.135
-            SquishySoundKind.Dizzy -> 0.21
-        }
-        val count = (SAMPLE_RATE * duration).toInt()
-        val out = ShortArray(count)
-        var phase = 0.0
-        var phase2 = 0.0
-
-        for (i in 0 until count) {
-            val t = i.toDouble() / SAMPLE_RATE
-            val sample = when (kind) {
-                SquishySoundKind.Squish -> {
-                    val u = min(1.0, t / 0.068)
-                    val freq = (275.0 * (148.0 / 275.0).pow(u)) * pitch
-                    phase += 2.0 * PI * freq / SAMPLE_RATE
-                    val env = min(1.0, t / 0.008) * exp(-t * 48.0)
-                    sin(phase) * env * 0.11
-                }
-                SquishySoundKind.Boing -> {
-                    val u = min(1.0, t / 0.09)
-                    val baseFreq = (if (u < 1.0) 210.0 * (415.0 / 210.0).pow(u) else 415.0 * (340.0 / 415.0).pow(min(1.0, (t - 0.09) / 0.055))) * pitch
-                    val wobble = sin(2.0 * PI * 24.0 * t) * 16.0 * pitch * exp(-t * 16.0)
-                    phase += 2.0 * PI * (baseFreq + wobble) / SAMPLE_RATE
-                    val env = min(1.0, t / 0.01) * exp(-t * 26.0)
-                    sin(phase) * env * 0.12
-                }
-                SquishySoundKind.Blep -> {
-                    val s1 = if (t < 0.055) {
-                        val freq = 345.0 * pitch * (1.0 + 0.12 * (t / 0.055))
-                        phase += 2.0 * PI * freq / SAMPLE_RATE
-                        sin(phase) * min(1.0, t / 0.007) * exp(-t * 42.0) * 0.10
-                    } else 0.0
-                    val s2 = if (t >= 0.048) {
-                        val t2 = t - 0.048
-                        val freq = 520.0 * pitch * (1.0 + 0.12 * min(1.0, t2 / 0.06))
-                        phase2 += 2.0 * PI * freq / SAMPLE_RATE
-                        sin(phase2) * min(1.0, t2 / 0.007) * exp(-t2 * 30.0) * 0.115
-                    } else 0.0
-                    s1 + s2
-                }
-                SquishySoundKind.Dizzy -> {
-                    val u = min(1.0, t / 0.16)
-                    val baseFreq = (260.0 * (585.0 / 260.0).pow(u)) * pitch
-                    val wobble = sin(2.0 * PI * 30.0 * t) * 28.0 * pitch * exp(-t * 11.0)
-                    phase += 2.0 * PI * (baseFreq + wobble) / SAMPLE_RATE
-                    phase2 += 2.0 * PI * (baseFreq * 2.0) / SAMPLE_RATE
-                    val env = min(1.0, t / 0.012) * exp(-t * 18.0)
-                    (sin(phase) * 0.115 + sin(phase2) * 0.025) * env
-                }
+        val cacheKey = (kind.ordinal.toLong() shl 32) or pitchIdx.toLong()
+        return pcmCache.computeIfAbsent(cacheKey) {
+            val pitch = PITCH_VARIATIONS[pitchIdx]
+            val duration = when (kind) {
+                SquishySoundKind.Squish -> 0.075
+                SquishySoundKind.Boing -> 0.145
+                SquishySoundKind.Blep -> 0.135
+                SquishySoundKind.Dizzy -> 0.21
             }
-            out[i] = (sample.coerceIn(-1.0, 1.0) * Short.MAX_VALUE).toInt().toShort()
+            val count = (SAMPLE_RATE * duration).toInt()
+            val out = ShortArray(count)
+            var phase = 0.0
+            var phase2 = 0.0
+
+            for (i in 0 until count) {
+                val t = i.toDouble() / SAMPLE_RATE
+                val sample = when (kind) {
+                    SquishySoundKind.Squish -> {
+                        val u = min(1.0, t / 0.068)
+                        val freq = (275.0 * (148.0 / 275.0).pow(u)) * pitch
+                        phase += 2.0 * PI * freq / SAMPLE_RATE
+                        val env = min(1.0, t / 0.008) * exp(-t * 48.0)
+                        sin(phase) * env * 0.11
+                    }
+                    SquishySoundKind.Boing -> {
+                        val u = min(1.0, t / 0.09)
+                        val baseFreq = (if (u < 1.0) 210.0 * (415.0 / 210.0).pow(u) else 415.0 * (340.0 / 415.0).pow(min(1.0, (t - 0.09) / 0.055))) * pitch
+                        val wobble = sin(2.0 * PI * 24.0 * t) * 16.0 * pitch * exp(-t * 16.0)
+                        phase += 2.0 * PI * (baseFreq + wobble) / SAMPLE_RATE
+                        val env = min(1.0, t / 0.01) * exp(-t * 26.0)
+                        sin(phase) * env * 0.12
+                    }
+                    SquishySoundKind.Blep -> {
+                        val s1 = if (t < 0.055) {
+                            val freq = 345.0 * pitch * (1.0 + 0.12 * (t / 0.055))
+                            phase += 2.0 * PI * freq / SAMPLE_RATE
+                            sin(phase) * min(1.0, t / 0.007) * exp(-t * 42.0) * 0.10
+                        } else 0.0
+                        val s2 = if (t >= 0.048) {
+                            val t2 = t - 0.048
+                            val freq = 520.0 * pitch * (1.0 + 0.12 * min(1.0, t2 / 0.06))
+                            phase2 += 2.0 * PI * freq / SAMPLE_RATE
+                            sin(phase2) * min(1.0, t2 / 0.007) * exp(-t2 * 30.0) * 0.115
+                        } else 0.0
+                        s1 + s2
+                    }
+                    SquishySoundKind.Dizzy -> {
+                        val u = min(1.0, t / 0.16)
+                        val baseFreq = (260.0 * (585.0 / 260.0).pow(u)) * pitch
+                        val wobble = sin(2.0 * PI * 30.0 * t) * 28.0 * pitch * exp(-t * 11.0)
+                        phase += 2.0 * PI * (baseFreq + wobble) / SAMPLE_RATE
+                        phase2 += 2.0 * PI * (baseFreq * 2.0) / SAMPLE_RATE
+                        val env = min(1.0, t / 0.012) * exp(-t * 18.0)
+                        (sin(phase) * 0.115 + sin(phase2) * 0.025) * env
+                    }
+                }
+                out[i] = (sample.coerceIn(-1.0, 1.0) * Short.MAX_VALUE).toInt().toShort()
+            }
+            out
         }
-        return out
+    }
+
+    private fun ensureWorker() {
+        if (workerStarted) return
+        synchronized(this) {
+            if (workerStarted) return
+            workerStarted = true
+            Thread({
+                var track: AudioTrack? = null
+                val minBytes = max(
+                    AudioTrack.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT),
+                    (SAMPLE_RATE * 0.22).toInt() * 2,
+                )
+                fun releaseTrack() {
+                    val current = track ?: return
+                    track = null
+                    runCatching { current.pause() }
+                    runCatching { current.flush() }
+                    runCatching { current.stop() }
+                    runCatching { current.release() }
+                }
+                while (true) {
+                    val pcm = try {
+                        if (track != null) queue.poll(2_000L, TimeUnit.MILLISECONDS) ?: run {
+                            releaseTrack()
+                            queue.take()
+                        } else {
+                            queue.take()
+                        }
+                    } catch (_: InterruptedException) {
+                        releaseTrack()
+                        return@Thread
+                    }
+                    runCatching {
+                        val active = track ?: AudioTrack.Builder()
+                            .setAudioAttributes(
+                                AudioAttributes.Builder()
+                                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                                    .build(),
+                            )
+                            .setAudioFormat(
+                                AudioFormat.Builder()
+                                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                                    .setSampleRate(SAMPLE_RATE)
+                                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                                    .build(),
+                            )
+                            .setBufferSizeInBytes(minBytes)
+                            .setTransferMode(AudioTrack.MODE_STREAM)
+                            .build()
+                            .also {
+                                it.play()
+                                track = it
+                            }
+                        active.write(pcm, 0, pcm.size)
+                    }.onFailure {
+                        releaseTrack()
+                    }
+                }
+            }, "squishy-sfx").apply { isDaemon = true }.start()
+        }
     }
 
     fun play(context: Context, kind: SquishySoundKind, pokeIndex: Int) {
@@ -716,35 +789,10 @@ internal object SquishyCaperSounds {
         if (audio.ringerMode != AudioManager.RINGER_MODE_NORMAL) return
         lastPlayedMs = now
         val pcm = synthesizePcm(kind, pokeIndex)
-        Thread({
-            runCatching {
-                val track = AudioTrack.Builder()
-                    .setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                            .build(),
-                    )
-                    .setAudioFormat(
-                        AudioFormat.Builder()
-                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                            .setSampleRate(SAMPLE_RATE)
-                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                            .build(),
-                    )
-                    .setBufferSizeInBytes(pcm.size * 2)
-                    .setTransferMode(AudioTrack.MODE_STATIC)
-                    .build()
-                try {
-                    track.write(pcm, 0, pcm.size)
-                    track.play()
-                    Thread.sleep(((pcm.size * 1000L) / SAMPLE_RATE) + 30L)
-                } finally {
-                    runCatching { track.stop() }
-                    track.release()
-                }
-            }
-        }, "squishy-sfx").apply { isDaemon = true }.start()
+        ensureWorker()
+        while (!queue.offer(pcm)) {
+            queue.poll()
+        }
     }
 }
 
@@ -796,22 +844,29 @@ internal fun SquishyCaperMascot(
         onDispose { flushPending() }
     }
 
-    LaunchedEffect(reduce) { engine.reducedMotion = reduce }
+    val wake = remember(engine) { Channel<Unit>(Channel.CONFLATED) }
+    val scratchPath = remember { Path() }
+
+    LaunchedEffect(reduce) {
+        engine.reducedMotion = reduce
+        wake.trySend(Unit)
+    }
     LaunchedEffect(error) {
         if (engine.error != error) {
             engine.error = error
             engine.mood = if (error) SquishyMood.Worried else SquishyMood.Idle
+            wake.trySend(Unit)
         }
     }
 
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(engine, lifecycle) {
+    LaunchedEffect(engine, lifecycle, wake) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             var lastNanos = 0L
             while (true) {
                 if (engine.isIdleAtRest) {
                     lastNanos = 0L
-                    delay(100)
+                    wake.receive()
                     continue
                 }
                 withFrameNanos { now ->
@@ -828,7 +883,7 @@ internal fun SquishyCaperMascot(
         modifier = modifier
             .size(size)
             .semantics { contentDescription = "Squishy Caper mascot, touch or drag to squish" }
-            .pointerInput(engine) {
+            .pointerInput(engine, wake) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val scale = min(this.size.width, this.size.height) / 200f
@@ -836,6 +891,7 @@ internal fun SquishyCaperMascot(
                     val cy = this.size.height / 2f + 4f * scale
                     val radius = max(1f, 52f * scale)
                     engine.press((down.position.x - cx) / radius, (down.position.y - cy) / radius)
+                    wake.trySend(Unit)
                     Haptics.tap(view)
                     SquishyCaperSounds.play(context, SquishySoundKind.Squish, engine.pokes)
                     frameTick++
@@ -847,11 +903,13 @@ internal fun SquishyCaperMascot(
                                 break
                             }
                             engine.move((change.position.x - cx) / radius, (change.position.y - cy) / radius)
+                            wake.trySend(Unit)
                             change.consume()
                         }
                     } finally {
                         if (engine.pressed) {
                             val flung = engine.release()
+                            wake.trySend(Unit)
                             // A squish counts when it is let go, so a press-and-drag is one squish.
                             recordEvent(1, if (engine.mood == SquishyMood.Dizzy) 1 else 0)
                             latestSquish?.invoke(flung, engine.lastPower)
@@ -868,7 +926,7 @@ internal fun SquishyCaperMascot(
         Canvas(Modifier.size(size)) {
             @Suppress("UNUSED_EXPRESSION")
             frameTick
-            drawSquishyCaper(engine)
+            drawSquishyCaper(engine, scratchPath)
         }
 
         val calloutScale = size / 160.dp
@@ -901,8 +959,9 @@ internal fun SquishyCaperLoader(
     val reduce = reducedMotion()
     val engine = remember { SquishyCaperEngine(reducedMotion = reduce) }
     var captionTick by remember { mutableIntStateOf(0) }
-
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+
+
     LaunchedEffect(engine, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
@@ -943,7 +1002,7 @@ internal fun SquishyCaperLoader(
     }
 }
 
-private fun DrawScope.drawSquishyCaper(engine: SquishyCaperEngine) {
+private fun DrawScope.drawSquishyCaper(engine: SquishyCaperEngine, scratch: Path) {
     val scale = min(size.width, size.height) / 200f
     val cx = size.width / 2f
     val cy = size.height / 2f + 4f * scale
@@ -973,44 +1032,45 @@ private fun DrawScope.drawSquishyCaper(engine: SquishyCaperEngine) {
     )
 
     // 2. Malleable Caper body
-    val bodyPath = Path().apply {
-        val start = mapBody(SquishyCaperEngine.BODY_START)
-        moveTo(start.x, start.y)
-        for (seg in SquishyCaperEngine.BODY_SEGMENTS) {
-            val c1 = mapBody(seg.c1)
-            val c2 = mapBody(seg.c2)
-            val to = mapBody(seg.to)
-            cubicTo(c1.x, c1.y, c2.x, c2.y, to.x, to.y)
-        }
-        close()
+    scratch.rewind()
+    val bodyStart = mapBody(SquishyCaperEngine.BODY_START)
+    scratch.moveTo(bodyStart.x, bodyStart.y)
+    for (seg in SquishyCaperEngine.BODY_SEGMENTS) {
+        val c1 = mapBody(seg.c1)
+        val c2 = mapBody(seg.c2)
+        val to = mapBody(seg.to)
+        scratch.cubicTo(c1.x, c1.y, c2.x, c2.y, to.x, to.y)
     }
-    drawPath(bodyPath, color = CaperGreen)
+    scratch.close()
+    drawPath(scratch, color = CaperGreen)
     drawPath(
-        bodyPath,
+        scratch,
         color = Color(0xFF375426),
         style = Stroke(width = 1.5f * scale, join = StrokeJoin.Round),
     )
 
     // 3. Soft highlights
-    val topShine = Path().apply {
+    scratch.rewind()
+    run {
         val s = mapBody(SquishyCaperEngine.TOP_SHINE_START)
         val c1 = mapBody(SquishyCaperEngine.TOP_SHINE_CUBIC.c1)
         val c2 = mapBody(SquishyCaperEngine.TOP_SHINE_CUBIC.c2)
         val to = mapBody(SquishyCaperEngine.TOP_SHINE_CUBIC.to)
-        moveTo(s.x, s.y)
-        cubicTo(c1.x, c1.y, c2.x, c2.y, to.x, to.y)
+        scratch.moveTo(s.x, s.y)
+        scratch.cubicTo(c1.x, c1.y, c2.x, c2.y, to.x, to.y)
     }
-    drawPath(topShine, color = Color(0x8C7AA85C), style = Stroke(width = 4.2f * scale, cap = StrokeCap.Round))
+    drawPath(scratch, color = Color(0x8C7AA85C), style = Stroke(width = 4.2f * scale, cap = StrokeCap.Round))
 
-    val shine = Path().apply {
+    scratch.rewind()
+    run {
         val s = mapBody(SquishyCaperEngine.SHINE_START)
         val c1 = mapBody(SquishyCaperEngine.SHINE_CUBIC.c1)
         val c2 = mapBody(SquishyCaperEngine.SHINE_CUBIC.c2)
         val to = mapBody(SquishyCaperEngine.SHINE_CUBIC.to)
-        moveTo(s.x, s.y)
-        cubicTo(c1.x, c1.y, c2.x, c2.y, to.x, to.y)
+        scratch.moveTo(s.x, s.y)
+        scratch.cubicTo(c1.x, c1.y, c2.x, c2.y, to.x, to.y)
     }
-    drawPath(shine, color = Color(0x6BC0E0A8), style = Stroke(width = 3.1f * scale, cap = StrokeCap.Round))
+    drawPath(scratch, color = Color(0x6BC0E0A8), style = Stroke(width = 3.1f * scale, cap = StrokeCap.Round))
 
     // 4. Face
     val tiltDeg = engine.spin * (180f / PI.toFloat()) - 16f
@@ -1023,17 +1083,13 @@ private fun DrawScope.drawSquishyCaper(engine: SquishyCaperEngine) {
     val blushAlpha = engine.blushOpacity
     if (blushAlpha > 0.02f) {
         val blush = Color(0xFFEA8383).copy(alpha = blushAlpha)
-        for (cheek in listOf(
-            mapFace(SquishyCaperEngine.LEFT_CHEEK, gazeX * 0.3f, gazeY * 0.25f),
-            mapFace(SquishyCaperEngine.RIGHT_CHEEK, gazeX * 0.3f, gazeY * 0.25f),
-        )) {
-            withTransform({ rotate(tiltDeg, pivot = cheek) }) {
-                drawOval(
-                    color = blush,
-                    topLeft = Offset(cheek.x - 6.4f * scale, cheek.y - 4f * scale),
-                    size = Size(12.8f * scale, 8f * scale),
-                )
-            }
+        val leftCheek = mapFace(SquishyCaperEngine.LEFT_CHEEK, gazeX * 0.3f, gazeY * 0.25f)
+        val rightCheek = mapFace(SquishyCaperEngine.RIGHT_CHEEK, gazeX * 0.3f, gazeY * 0.25f)
+        withTransform({ rotate(tiltDeg, pivot = leftCheek) }) {
+            drawOval(blush, Offset(leftCheek.x - 6.4f * scale, leftCheek.y - 4f * scale), Size(12.8f * scale, 8f * scale))
+        }
+        withTransform({ rotate(tiltDeg, pivot = rightCheek) }) {
+            drawOval(blush, Offset(rightCheek.x - 6.4f * scale, rightCheek.y - 4f * scale), Size(12.8f * scale, 8f * scale))
         }
     }
 
@@ -1045,9 +1101,9 @@ private fun DrawScope.drawSquishyCaper(engine: SquishyCaperEngine) {
     if (engine.mood == SquishyMood.Cool) {
         drawLine(ink, leftEye, rightEye, strokeWidth = 2.3f * scale, cap = StrokeCap.Round)
     }
-    drawSquishyEye(leftEye, engine.mood, true, scale, eyeScaleY, engine.elapsed, tiltDeg, ink, glint)
-    drawSquishyEye(rightEye, engine.mood, false, scale, eyeScaleY, engine.elapsed, tiltDeg, ink, glint)
-    drawSquishyMouth(mouth, engine.mood, scale, tiltDeg, ink)
+    drawSquishyEye(leftEye, engine.mood, true, scale, eyeScaleY, engine.elapsed, tiltDeg, ink, glint, scratch)
+    drawSquishyEye(rightEye, engine.mood, false, scale, eyeScaleY, engine.elapsed, tiltDeg, ink, glint, scratch)
+    drawSquishyMouth(mouth, engine.mood, scale, tiltDeg, ink, scratch)
 
     // 5. Floating particles
     for (p in engine.particles) {
@@ -1066,24 +1122,22 @@ private fun DrawScope.drawSquishyCaper(engine: SquishyCaperEngine) {
                     center = Offset.Zero,
                 )
                 SquishyParticleKind.Star -> {
-                    val star = Path().apply {
-                        for (i in 0 until 8) {
-                            val rad = if (i % 2 == 0) r * 1.15f else r * 0.48f
-                            val a = i * (PI.toFloat() / 4f) - PI.toFloat() / 2f
-                            if (i == 0) moveTo(cos(a) * rad, sin(a) * rad) else lineTo(cos(a) * rad, sin(a) * rad)
-                        }
-                        close()
+                    scratch.rewind()
+                    for (i in 0 until 8) {
+                        val rad = if (i % 2 == 0) r * 1.15f else r * 0.48f
+                        val a = i * (PI.toFloat() / 4f) - PI.toFloat() / 2f
+                        if (i == 0) scratch.moveTo(cos(a) * rad, sin(a) * rad) else scratch.lineTo(cos(a) * rad, sin(a) * rad)
                     }
-                    drawPath(star, color = PinGold.copy(alpha = life))
+                    scratch.close()
+                    drawPath(scratch, color = PinGold.copy(alpha = life))
                 }
                 SquishyParticleKind.Heart -> {
-                    val heart = Path().apply {
-                        moveTo(0f, r * 0.75f)
-                        cubicTo(-r * 1.2f, 0f, -r * 0.85f, -r * 0.95f, 0f, -r * 0.25f)
-                        cubicTo(r * 0.85f, -r * 0.95f, r * 1.2f, 0f, 0f, r * 0.75f)
-                        close()
-                    }
-                    drawPath(heart, color = Color(0xFFEB8090).copy(alpha = life))
+                    scratch.rewind()
+                    scratch.moveTo(0f, r * 0.75f)
+                    scratch.cubicTo(-r * 1.2f, 0f, -r * 0.85f, -r * 0.95f, 0f, -r * 0.25f)
+                    scratch.cubicTo(r * 0.85f, -r * 0.95f, r * 1.2f, 0f, 0f, r * 0.75f)
+                    scratch.close()
+                    drawPath(scratch, color = Color(0xFFEB8090).copy(alpha = life))
                 }
             }
         }
@@ -1100,6 +1154,7 @@ private fun DrawScope.drawSquishyEye(
     tiltDeg: Float,
     ink: Color,
     glint: Color,
+    scratch: Path,
 ) {
     val stroke = Stroke(width = 3.2f * scale, cap = StrokeCap.Round, join = StrokeJoin.Round)
     val thin = Stroke(width = 2.2f * scale, cap = StrokeCap.Round, join = StrokeJoin.Round)
@@ -1107,19 +1162,17 @@ private fun DrawScope.drawSquishyEye(
         when (mood) {
             SquishyMood.Squished -> withTransform({ rotate(tiltDeg, Offset.Zero) }) {
                 val dir = if (isLeft) 1f else -1f
-                val path = Path().apply {
-                    moveTo(-4.5f * dir * scale, -3.8f * scale)
-                    lineTo(3.2f * dir * scale, 0f)
-                    lineTo(-4.5f * dir * scale, 3.8f * scale)
-                }
-                drawPath(path, ink, style = stroke)
+                scratch.rewind()
+                scratch.moveTo(-4.5f * dir * scale, -3.8f * scale)
+                scratch.lineTo(3.2f * dir * scale, 0f)
+                scratch.lineTo(-4.5f * dir * scale, 3.8f * scale)
+                drawPath(scratch, ink, style = stroke)
             }
             SquishyMood.Happy -> withTransform({ rotate(tiltDeg, Offset.Zero) }) {
-                val path = Path().apply {
-                    moveTo(-4.8f * scale, 1.5f * scale)
-                    quadraticTo(0f, -5.5f * scale, 4.8f * scale, 1.5f * scale)
-                }
-                drawPath(path, ink, style = stroke)
+                scratch.rewind()
+                scratch.moveTo(-4.8f * scale, 1.5f * scale)
+                scratch.quadraticTo(0f, -5.5f * scale, 4.8f * scale, 1.5f * scale)
+                drawPath(scratch, ink, style = stroke)
             }
             SquishyMood.Stretched -> {
                 drawCircle(ink, radius = 5.4f * scale, center = Offset.Zero)
@@ -1128,16 +1181,15 @@ private fun DrawScope.drawSquishyEye(
             SquishyMood.Dizzy -> {
                 val spinDeg = (elapsed * 320f * (if (isLeft) 1f else -1f)) % 360f
                 withTransform({ rotate(spinDeg, Offset.Zero) }) {
-                    val spiral = Path().apply {
-                        val steps = 20
-                        for (i in 0..steps) {
-                            val t = i.toFloat() / steps
-                            val a = t * PI.toFloat() * 3.8f
-                            val r = t * 5f * scale
-                            if (i == 0) moveTo(cos(a) * r, sin(a) * r) else lineTo(cos(a) * r, sin(a) * r)
-                        }
+                    scratch.rewind()
+                    val steps = 20
+                    for (i in 0..steps) {
+                        val t = i.toFloat() / steps
+                        val a = t * PI.toFloat() * 3.8f
+                        val r = t * 5f * scale
+                        if (i == 0) scratch.moveTo(cos(a) * r, sin(a) * r) else scratch.lineTo(cos(a) * r, sin(a) * r)
                     }
-                    drawPath(spiral, ink, style = thin)
+                    drawPath(scratch, ink, style = thin)
                 }
             }
             SquishyMood.Yay -> withTransform({ rotate(tiltDeg, Offset.Zero) }) {
@@ -1147,122 +1199,109 @@ private fun DrawScope.drawSquishyEye(
             }
             SquishyMood.Cool -> withTransform({ rotate(tiltDeg, Offset.Zero) }) {
                 // Sunglasses lens; the bridge between the lenses is drawn with the face.
-                val lens = Path().apply {
-                    moveTo(-6.4f * scale, -3.2f * scale)
-                    lineTo(6.4f * scale, -3.2f * scale)
-                    cubicTo(6.4f * scale, 2.4f * scale, 4.2f * scale, 4.6f * scale, 0f, 4.6f * scale)
-                    cubicTo(-4.2f * scale, 4.6f * scale, -6.4f * scale, 2.4f * scale, -6.4f * scale, -3.2f * scale)
-                    close()
-                }
-                drawPath(lens, ink)
-                val shine = Path().apply {
-                    moveTo(-4.2f * scale, -1.8f * scale)
-                    lineTo(-2.4f * scale, -1.8f * scale)
-                    lineTo(-3.6f * scale, 1.6f * scale)
-                    lineTo(-4.8f * scale, 1.6f * scale)
-                    close()
-                }
-                drawPath(shine, glint)
+                scratch.rewind()
+                scratch.moveTo(-6.4f * scale, -3.2f * scale)
+                scratch.lineTo(6.4f * scale, -3.2f * scale)
+                scratch.cubicTo(6.4f * scale, 2.4f * scale, 4.2f * scale, 4.6f * scale, 0f, 4.6f * scale)
+                scratch.cubicTo(-4.2f * scale, 4.6f * scale, -6.4f * scale, 2.4f * scale, -6.4f * scale, -3.2f * scale)
+                scratch.close()
+                drawPath(scratch, ink)
+                scratch.rewind()
+                scratch.moveTo(-4.2f * scale, -1.8f * scale)
+                scratch.lineTo(-2.4f * scale, -1.8f * scale)
+                scratch.lineTo(-3.6f * scale, 1.6f * scale)
+                scratch.lineTo(-4.8f * scale, 1.6f * scale)
+                scratch.close()
+                drawPath(scratch, glint)
             }
             SquishyMood.Blep, SquishyMood.Wink -> if (isLeft) {
                 drawCircle(ink, radius = 5f * scale, center = Offset.Zero)
                 drawCircle(glint, radius = 1.5f * scale, center = Offset(-1.4f * scale, -1.5f * scale))
             } else {
                 withTransform({ rotate(tiltDeg, Offset.Zero) }) {
-                    val path = Path().apply {
-                        moveTo(-4.5f * scale, 0.5f * scale)
-                        quadraticTo(0f, -4.5f * scale, 4.5f * scale, 0.5f * scale)
-                    }
-                    drawPath(path, ink, style = stroke)
+                    scratch.rewind()
+                    scratch.moveTo(-4.5f * scale, 0.5f * scale)
+                    scratch.quadraticTo(0f, -4.5f * scale, 4.5f * scale, 0.5f * scale)
+                    drawPath(scratch, ink, style = stroke)
                 }
             }
             SquishyMood.Worried -> withTransform({ rotate(tiltDeg, Offset.Zero) }) {
                 drawCircle(ink, radius = 3.6f * scale, center = Offset(0f, 0.8f * scale))
-                val brow = Path().apply {
-                    if (isLeft) {
-                        moveTo(-5f * scale, -4.5f * scale); lineTo(3.5f * scale, -6.8f * scale)
-                    } else {
-                        moveTo(-3.5f * scale, -6.8f * scale); lineTo(5f * scale, -4.5f * scale)
-                    }
+                scratch.rewind()
+                if (isLeft) {
+                    scratch.moveTo(-5f * scale, -4.5f * scale); scratch.lineTo(3.5f * scale, -6.8f * scale)
+                } else {
+                    scratch.moveTo(-3.5f * scale, -6.8f * scale); scratch.lineTo(5f * scale, -4.5f * scale)
                 }
-                drawPath(brow, ink, style = thin)
+                drawPath(scratch, ink, style = thin)
             }
             SquishyMood.Love -> withTransform({ rotate(tiltDeg, Offset.Zero) }) {
                 val r = 5.6f * scale
                 val cy = 0.4f * scale
-                val heart = Path().apply {
-                    moveTo(0f, cy + r * 0.75f)
-                    cubicTo(-r * 1.2f, cy, -r * 0.85f, cy - r * 0.95f, 0f, cy - r * 0.25f)
-                    cubicTo(r * 0.85f, cy - r * 0.95f, r * 1.2f, cy, 0f, cy + r * 0.75f)
-                    close()
-                }
-                drawPath(heart, Color(0xFFEB8090))
-                drawPath(heart, ink, style = Stroke(width = 1.2f * scale, join = StrokeJoin.Round))
+                scratch.rewind()
+                scratch.moveTo(0f, cy + r * 0.75f)
+                scratch.cubicTo(-r * 1.2f, cy, -r * 0.85f, cy - r * 0.95f, 0f, cy - r * 0.25f)
+                scratch.cubicTo(r * 0.85f, cy - r * 0.95f, r * 1.2f, cy, 0f, cy + r * 0.75f)
+                scratch.close()
+                drawPath(scratch, Color(0xFFEB8090))
+                drawPath(scratch, ink, style = Stroke(width = 1.2f * scale, join = StrokeJoin.Round))
             }
             SquishyMood.Starry -> withTransform({
                 rotate(tiltDeg + sin(elapsed * 8f) * 10f, Offset.Zero)
             }) {
-                val star = Path().apply {
-                    for (i in 0 until 8) {
-                        val rad = if (i % 2 == 0) 6.2f * scale else 2.7f * scale
-                        val a = i * (PI.toFloat() / 4f) - PI.toFloat() / 2f
-                        if (i == 0) moveTo(cos(a) * rad, sin(a) * rad) else lineTo(cos(a) * rad, sin(a) * rad)
-                    }
-                    close()
+                scratch.rewind()
+                for (i in 0 until 8) {
+                    val rad = if (i % 2 == 0) 6.2f * scale else 2.7f * scale
+                    val a = i * (PI.toFloat() / 4f) - PI.toFloat() / 2f
+                    if (i == 0) scratch.moveTo(cos(a) * rad, sin(a) * rad) else scratch.lineTo(cos(a) * rad, sin(a) * rad)
                 }
-                drawPath(star, PinGold)
-                drawPath(star, ink, style = Stroke(width = 1.2f * scale, join = StrokeJoin.Round))
+                scratch.close()
+                drawPath(scratch, PinGold)
+                drawPath(scratch, ink, style = Stroke(width = 1.2f * scale, join = StrokeJoin.Round))
             }
             SquishyMood.Smug -> withTransform({ rotate(tiltDeg, Offset.Zero) }) {
-                val half = Path().apply {
-                    moveTo(-4.8f * scale, -1.2f * scale)
-                    lineTo(4.8f * scale, -1.2f * scale)
-                    quadraticTo(0f, 7.2f * scale, -4.8f * scale, -1.2f * scale)
-                    close()
-                }
-                drawPath(half, ink)
-                val lid = Path().apply {
-                    moveTo(-5.4f * scale, -1.4f * scale)
-                    lineTo(5.4f * scale, -1.4f * scale)
-                }
-                drawPath(lid, ink, style = thin)
+                scratch.rewind()
+                scratch.moveTo(-4.8f * scale, -1.2f * scale)
+                scratch.lineTo(4.8f * scale, -1.2f * scale)
+                scratch.quadraticTo(0f, 7.2f * scale, -4.8f * scale, -1.2f * scale)
+                scratch.close()
+                drawPath(scratch, ink)
+                scratch.rewind()
+                scratch.moveTo(-5.4f * scale, -1.4f * scale)
+                scratch.lineTo(5.4f * scale, -1.4f * scale)
+                drawPath(scratch, ink, style = thin)
             }
             SquishyMood.Shy -> withTransform({ rotate(tiltDeg, Offset.Zero) }) {
-                val path = Path().apply {
-                    moveTo(-4.2f * scale, -0.8f * scale)
-                    quadraticTo(0f, 3.6f * scale, 4.2f * scale, -0.8f * scale)
-                }
-                drawPath(path, ink, style = stroke)
+                scratch.rewind()
+                scratch.moveTo(-4.2f * scale, -0.8f * scale)
+                scratch.quadraticTo(0f, 3.6f * scale, 4.2f * scale, -0.8f * scale)
+                drawPath(scratch, ink, style = stroke)
             }
             SquishyMood.Giggle -> withTransform({ rotate(tiltDeg, Offset.Zero) }) {
                 val dir = if (isLeft) 1f else -1f
-                val path = Path().apply {
-                    moveTo(-4.6f * dir * scale, -3.2f * scale)
-                    lineTo(3.2f * dir * scale, 0.4f * scale)
-                    lineTo(-4.6f * dir * scale, 3.8f * scale)
-                }
-                drawPath(path, ink, style = stroke)
+                scratch.rewind()
+                scratch.moveTo(-4.6f * dir * scale, -3.2f * scale)
+                scratch.lineTo(3.2f * dir * scale, 0.4f * scale)
+                scratch.lineTo(-4.6f * dir * scale, 3.8f * scale)
+                drawPath(scratch, ink, style = stroke)
             }
             SquishyMood.Surprised -> withTransform({ rotate(tiltDeg, Offset.Zero) }) {
                 drawCircle(ink, radius = 5.2f * scale, center = Offset(0f, 0.6f * scale))
                 drawCircle(glint, radius = 1.9f * scale, center = Offset(-1.6f * scale, -1.1f * scale))
-                val brow = Path().apply {
-                    moveTo(-4.4f * scale, -6.6f * scale)
-                    quadraticTo(0f, -9.2f * scale, 4.4f * scale, -6.6f * scale)
-                }
-                drawPath(brow, ink, style = thin)
+                scratch.rewind()
+                scratch.moveTo(-4.4f * scale, -6.6f * scale)
+                scratch.quadraticTo(0f, -9.2f * scale, 4.4f * scale, -6.6f * scale)
+                drawPath(scratch, ink, style = thin)
             }
             SquishyMood.Sleepy -> withTransform({ rotate(tiltDeg, Offset.Zero) }) {
-                val arc = Path().apply {
-                    moveTo(-4.6f * scale, 0.2f * scale)
-                    quadraticTo(0f, 4.4f * scale, 4.6f * scale, 0.2f * scale)
-                }
-                drawPath(arc, ink, style = thin)
-                val lid = Path().apply {
-                    moveTo(-4.4f * scale, -2.6f * scale)
-                    lineTo(4.4f * scale, -2.6f * scale)
-                }
-                drawPath(lid, ink, style = thin)
+                scratch.rewind()
+                scratch.moveTo(-4.6f * scale, 0.2f * scale)
+                scratch.quadraticTo(0f, 4.4f * scale, 4.6f * scale, 0.2f * scale)
+                drawPath(scratch, ink, style = thin)
+                scratch.rewind()
+                scratch.moveTo(-4.4f * scale, -2.6f * scale)
+                scratch.lineTo(4.4f * scale, -2.6f * scale)
+                drawPath(scratch, ink, style = thin)
             }
             SquishyMood.Idle -> withTransform({ rotate(tiltDeg, Offset.Zero) }) {
                 val ry = 4.4f * eyeScaleY * scale
@@ -1278,6 +1317,7 @@ private fun DrawScope.drawSquishyMouth(
     scale: Float,
     tiltDeg: Float,
     ink: Color,
+    scratch: Path,
 ) {
     val stroke = Stroke(width = 3.2f * scale, cap = StrokeCap.Round, join = StrokeJoin.Round)
     val thin = Stroke(width = 2.3f * scale, cap = StrokeCap.Round, join = StrokeJoin.Round)
@@ -1297,49 +1337,43 @@ private fun DrawScope.drawSquishyMouth(
                 size = Size(8.4f * scale, 10.8f * scale),
             )
             SquishyMood.Happy, SquishyMood.Love, SquishyMood.Starry -> {
-                val path = Path().apply {
-                    moveTo(-7.5f * scale, -1.2f * scale)
-                    quadraticTo(0f, 8.5f * scale, 7.5f * scale, -1.2f * scale)
-                }
-                drawPath(path, ink, style = stroke)
+                scratch.rewind()
+                scratch.moveTo(-7.5f * scale, -1.2f * scale)
+                scratch.quadraticTo(0f, 8.5f * scale, 7.5f * scale, -1.2f * scale)
+                drawPath(scratch, ink, style = stroke)
             }
             SquishyMood.Blep -> {
-                val smile = Path().apply {
-                    moveTo(-6.5f * scale, -0.5f * scale)
-                    quadraticTo(0f, 4.5f * scale, 6.5f * scale, -0.5f * scale)
-                }
-                drawPath(smile, ink, style = stroke)
-                val tongue = Path().apply {
-                    moveTo(-2.6f * scale, 1.8f * scale)
-                    cubicTo(-3.2f * scale, 8.8f * scale, 3.8f * scale, 8.8f * scale, 3.2f * scale, 1.8f * scale)
-                    close()
-                }
-                drawPath(tongue, Color(0xFFE87282))
-                drawPath(tongue, ink, style = Stroke(width = 1.8f * scale, join = StrokeJoin.Round))
+                scratch.rewind()
+                scratch.moveTo(-6.5f * scale, -0.5f * scale)
+                scratch.quadraticTo(0f, 4.5f * scale, 6.5f * scale, -0.5f * scale)
+                drawPath(scratch, ink, style = stroke)
+                scratch.rewind()
+                scratch.moveTo(-2.6f * scale, 1.8f * scale)
+                scratch.cubicTo(-3.2f * scale, 8.8f * scale, 3.8f * scale, 8.8f * scale, 3.2f * scale, 1.8f * scale)
+                scratch.close()
+                drawPath(scratch, Color(0xFFE87282))
+                drawPath(scratch, ink, style = Stroke(width = 1.8f * scale, join = StrokeJoin.Round))
             }
             SquishyMood.Dizzy -> {
-                val wave = Path().apply {
-                    moveTo(-7.5f * scale, 1f * scale)
-                    quadraticTo(-3.8f * scale, -3f * scale, 0f, 1f * scale)
-                    quadraticTo(3.8f * scale, 5f * scale, 7.5f * scale, 1f * scale)
-                }
-                drawPath(wave, ink, style = thin)
+                scratch.rewind()
+                scratch.moveTo(-7.5f * scale, 1f * scale)
+                scratch.quadraticTo(-3.8f * scale, -3f * scale, 0f, 1f * scale)
+                scratch.quadraticTo(3.8f * scale, 5f * scale, 7.5f * scale, 1f * scale)
+                drawPath(scratch, ink, style = thin)
             }
             SquishyMood.Worried -> {
-                val frown = Path().apply {
-                    moveTo(-5.5f * scale, 3.2f * scale)
-                    quadraticTo(0f, -2.5f * scale, 5.5f * scale, 3.2f * scale)
-                }
-                drawPath(frown, ink, style = thin)
+                scratch.rewind()
+                scratch.moveTo(-5.5f * scale, 3.2f * scale)
+                scratch.quadraticTo(0f, -2.5f * scale, 5.5f * scale, 3.2f * scale)
+                drawPath(scratch, ink, style = thin)
             }
             SquishyMood.Yay -> {
-                val open = Path().apply {
-                    moveTo(-7.8f * scale, -1.6f * scale)
-                    lineTo(7.8f * scale, -1.6f * scale)
-                    quadraticTo(0f, 12.4f * scale, -7.8f * scale, -1.6f * scale)
-                    close()
-                }
-                drawPath(open, ink)
+                scratch.rewind()
+                scratch.moveTo(-7.8f * scale, -1.6f * scale)
+                scratch.lineTo(7.8f * scale, -1.6f * scale)
+                scratch.quadraticTo(0f, 12.4f * scale, -7.8f * scale, -1.6f * scale)
+                scratch.close()
+                drawPath(scratch, ink)
                 drawOval(
                     Color(0xFFE87282),
                     topLeft = Offset(-3.2f * scale, 2f * scale),
@@ -1347,37 +1381,33 @@ private fun DrawScope.drawSquishyMouth(
                 )
             }
             SquishyMood.Wink -> {
-                val open = Path().apply {
-                    moveTo(-6.6f * scale, -1.2f * scale)
-                    lineTo(7.2f * scale, -2.6f * scale)
-                    quadraticTo(1.6f * scale, 9.6f * scale, -6.6f * scale, -1.2f * scale)
-                    close()
-                }
-                drawPath(open, ink)
+                scratch.rewind()
+                scratch.moveTo(-6.6f * scale, -1.2f * scale)
+                scratch.lineTo(7.2f * scale, -2.6f * scale)
+                scratch.quadraticTo(1.6f * scale, 9.6f * scale, -6.6f * scale, -1.2f * scale)
+                scratch.close()
+                drawPath(scratch, ink)
             }
             SquishyMood.Smug, SquishyMood.Cool -> {
-                val smirk = Path().apply {
-                    moveTo(-5.5f * scale, 1.6f * scale)
-                    quadraticTo(1.2f * scale, 3.8f * scale, 6.8f * scale, -2.2f * scale)
-                }
-                drawPath(smirk, ink, style = stroke)
+                scratch.rewind()
+                scratch.moveTo(-5.5f * scale, 1.6f * scale)
+                scratch.quadraticTo(1.2f * scale, 3.8f * scale, 6.8f * scale, -2.2f * scale)
+                drawPath(scratch, ink, style = stroke)
             }
             SquishyMood.Shy -> {
-                val w = Path().apply {
-                    moveTo(-5.4f * scale, 0.4f * scale)
-                    quadraticTo(-2.7f * scale, 3.8f * scale, 0f, 0.6f * scale)
-                    quadraticTo(2.7f * scale, 3.8f * scale, 5.4f * scale, 0.4f * scale)
-                }
-                drawPath(w, ink, style = thin)
+                scratch.rewind()
+                scratch.moveTo(-5.4f * scale, 0.4f * scale)
+                scratch.quadraticTo(-2.7f * scale, 3.8f * scale, 0f, 0.6f * scale)
+                scratch.quadraticTo(2.7f * scale, 3.8f * scale, 5.4f * scale, 0.4f * scale)
+                drawPath(scratch, ink, style = thin)
             }
             SquishyMood.Giggle -> {
-                val laugh = Path().apply {
-                    moveTo(-7.2f * scale, -1.2f * scale)
-                    lineTo(7.2f * scale, -1.2f * scale)
-                    quadraticTo(0f, 10.2f * scale, -7.2f * scale, -1.2f * scale)
-                    close()
-                }
-                drawPath(laugh, ink)
+                scratch.rewind()
+                scratch.moveTo(-7.2f * scale, -1.2f * scale)
+                scratch.lineTo(7.2f * scale, -1.2f * scale)
+                scratch.quadraticTo(0f, 10.2f * scale, -7.2f * scale, -1.2f * scale)
+                scratch.close()
+                drawPath(scratch, ink)
             }
             SquishyMood.Surprised -> drawOval(
                 ink,
@@ -1391,11 +1421,10 @@ private fun DrawScope.drawSquishyMouth(
                 style = thin,
             )
             SquishyMood.Idle -> {
-                val smile = Path().apply {
-                    moveTo(-6.4f * scale, -0.4f * scale)
-                    quadraticTo(0f, 5.2f * scale, 6.4f * scale, -1.2f * scale)
-                }
-                drawPath(smile, ink, style = stroke)
+                scratch.rewind()
+                scratch.moveTo(-6.4f * scale, -0.4f * scale)
+                scratch.quadraticTo(0f, 5.2f * scale, 6.4f * scale, -1.2f * scale)
+                drawPath(scratch, ink, style = stroke)
             }
         }
     }

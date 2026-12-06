@@ -155,15 +155,21 @@ static OSStatus CaperDefaultRouteChanged(AudioObjectID object, UInt32 count,
     if (!device) { return noErr; }
     for (UInt32 i = 0; i < count; i++) {
         if (addresses[i].mSelector == kAudioHardwarePropertyDefaultInputDevice) {
+            __weak CaperMacAudioDevice *weakDevice = device;
             dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                CaperMacAudioDevice *strong = weakDevice;
+                if (!strong) { return; }
                 // A microphone test holds the input and refuses the switch; that is not a loss.
-                if (!device.inputUID.length && ![device selectInputUID:@""] && !device.isComparing) {
-                    CaperNotifyInputRoutesChanged(device, YES);
+                if (!strong.inputUID.length && ![strong selectInputUID:@""] && !strong.isComparing) {
+                    CaperNotifyInputRoutesChanged(strong, YES);
                 }
             });
         } else if (addresses[i].mSelector == kAudioHardwarePropertyDefaultOutputDevice) {
+            __weak CaperMacAudioDevice *weakDevice = device;
             dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-                if (!device.outputUID.length) { [device selectOutputUID:@""]; }
+                CaperMacAudioDevice *strong = weakDevice;
+                if (!strong) { return; }
+                if (!strong.outputUID.length) { [strong selectOutputUID:@""]; }
             });
         } else if (addresses[i].mSelector == kAudioHardwarePropertyDevices) {
             CaperNotifyInputRoutesChanged(device, NO);
@@ -174,6 +180,10 @@ static OSStatus CaperDefaultRouteChanged(AudioObjectID object, UInt32 count,
 
 @implementation CaperMacAudioDevice {
     id<RTCAudioDeviceDelegate> _delegate;
+    RTC_OBJC_TYPE(RTCAudioDeviceDeliverRecordedDataBlock) _deliverRecordedData;
+    RTC_OBJC_TYPE(RTCAudioDeviceGetPlayoutDataBlock) _getPlayoutData;
+    NSString *_inputUID;
+    NSString *_outputUID;
     AudioUnit _inputUnit;
     AudioUnit _outputUnit;
     _Atomic bool _recording;
@@ -226,6 +236,8 @@ static OSStatus CaperDefaultRouteChanged(AudioObjectID object, UInt32 count,
     }
     return self;
 }
+- (NSString *)inputUID { @synchronized (self) { return _inputUID; } }
+- (NSString *)outputUID { @synchronized (self) { return _outputUID; } }
 + (instancetype)syntheticTestDevice {
     CaperMacAudioDevice *device = [self new];
     device->_syntheticTest = YES;
@@ -298,7 +310,7 @@ static OSStatus CaperDefaultRouteChanged(AudioObjectID object, UInt32 count,
 }
 + (NSArray<CaperAudioRoute *> *)inputRoutes { return CaperRoutes(YES); }
 + (NSArray<CaperAudioRoute *> *)outputRoutes { return CaperRoutes(NO); }
-- (uint32_t)resolvedOutputDeviceID { return CaperResolveRoute(_outputUID, NO); }
+- (uint32_t)resolvedOutputDeviceID { return CaperResolveRoute(self.outputUID, NO); }
 - (NSInteger)inputGain { return atomic_load(&_gain); }
 - (void)setInputGain:(NSInteger)value {
     int next = (int)MAX(0, MIN(200, value));
@@ -453,8 +465,9 @@ static OSStatus CaperDeliverCapture(CaperMacAudioDevice *device, AudioUnitRender
         for (UInt32 i = 0; i < frames; i++) { peak = MAX(peak, abs((int)device->_capture[i])); }
         atomic_store_explicit(&device->_syntheticLastPublishedPeak, peak, memory_order_release);
     }
-    return device->_recording && device->_delegate
-        ? device->_delegate.deliverRecordedData(flags, time, 1, frames, &capture, NULL, NULL) : noErr;
+    __unsafe_unretained RTC_OBJC_TYPE(RTCAudioDeviceDeliverRecordedDataBlock) deliver = device->_deliverRecordedData;
+    return atomic_load_explicit(&device->_recording, memory_order_acquire) && deliver
+        ? deliver(flags, time, 1, frames, &capture, NULL, NULL) : noErr;
 }
 
 static OSStatus CaperInputCallback(void *context, AudioUnitRenderActionFlags *flags,
@@ -478,21 +491,22 @@ static OSStatus CaperInputCallback(void *context, AudioUnitRenderActionFlags *fl
 }
 
 - (NSData *)pullSyntheticPlayoutFrames:(uint32_t)frames {
-    if (!_syntheticTest || !_playing || !_delegate || frames > kCaperMaxFrames) { return nil; }
+    if (!_syntheticTest || !_playing || !_getPlayoutData || frames > kCaperMaxFrames) { return nil; }
     int16_t samples[kCaperMaxFrames] = {0};
     AudioBufferList data = {.mNumberBuffers = 1,
         .mBuffers = {{.mNumberChannels = 1, .mDataByteSize = frames * sizeof(int16_t), .mData = samples}}};
     AudioUnitRenderActionFlags flags = 0;
     AudioTimeStamp time = {0};
-    if (_delegate.getPlayoutData(&flags, &time, 0, frames, &data) != noErr) { return nil; }
+    if (_getPlayoutData(&flags, &time, 0, frames, &data) != noErr) { return nil; }
     return [NSData dataWithBytes:samples length:frames * sizeof(int16_t)];
 }
 
 static OSStatus CaperOutputCallback(void *context, AudioUnitRenderActionFlags *flags,
                                     const AudioTimeStamp *time, UInt32 bus, UInt32 frames, AudioBufferList *data) {
     CaperMacAudioDevice *device = (__bridge CaperMacAudioDevice *)context;
-    if (!device->_delegate) { return kAudio_ParamError; }
-    OSStatus status = device->_delegate.getPlayoutData(flags, time, bus, frames, data);
+    __unsafe_unretained RTC_OBJC_TYPE(RTCAudioDeviceGetPlayoutDataBlock) getPlayout = device->_getPlayoutData;
+    if (!getPlayout) { return kAudio_ParamError; }
+    OSStatus status = getPlayout(flags, time, bus, frames, data);
     if (status != noErr) {
         for (UInt32 i = 0; i < data->mNumberBuffers; i++) { memset(data->mBuffers[i].mData, 0, data->mBuffers[i].mDataByteSize); }
         *flags |= kAudioUnitRenderAction_OutputIsSilence;
@@ -501,7 +515,7 @@ static OSStatus CaperOutputCallback(void *context, AudioUnitRenderActionFlags *f
 }
 
 - (BOOL)createUnitForInput:(BOOL)input {
-    AudioDeviceID route = CaperResolveRoute(input ? _inputUID : _outputUID, input);
+    AudioDeviceID route = CaperResolveRoute(input ? self.inputUID : self.outputUID, input);
     if (route == kAudioObjectUnknown) { return NO; }
     AudioComponentDescription desc = {kAudioUnitType_Output, kAudioUnitSubType_HALOutput, kAudioUnitManufacturer_Apple, 0, 0};
     AudioComponent component = AudioComponentFindNext(NULL, &desc);
@@ -585,12 +599,12 @@ static OSStatus CaperOutputCallback(void *context, AudioUnitRenderActionFlags *f
     __block BOOL switched = NO;
     void (^change)(void) = ^{
         if (self->_delegate != delegate || self->_lifecycle != lifecycle || self->_terminating) { return; }
-        NSString *old = input ? self->_inputUID : self->_outputUID;
+        NSString *old = input ? self.inputUID : self.outputUID;
         BOOL active = input ? self->_recording : self->_playing;
         if (!active) {
             [self disposeInput:input];
             if (input) { self->_denoiserRate = 0; }
-            if (input) { self->_inputUID = [uid copy]; } else { self->_outputUID = [uid copy]; }
+            @synchronized (self) { if (input) { self->_inputUID = [uid copy]; } else { self->_outputUID = [uid copy]; } }
             switched = YES;
             return;
         }
@@ -598,12 +612,12 @@ static OSStatus CaperOutputCallback(void *context, AudioUnitRenderActionFlags *f
         else { [delegate notifyAudioOutputInterrupted]; }
         [self disposeInput:input];
         if (input) { self->_denoiserRate = 0; } // A new microphone needs fresh recurrent/OLA state.
-        if (input) { self->_inputUID = [uid copy]; } else { self->_outputUID = [uid copy]; }
+        @synchronized (self) { if (input) { self->_inputUID = [uid copy]; } else { self->_outputUID = [uid copy]; } }
         switched = [self createUnitForInput:input] && (!active || AudioOutputUnitStart(input ? self->_inputUnit : self->_outputUnit) == noErr);
         if (!switched) {
             [self disposeInput:input];
-            if (input) { self->_inputUID = old; self->_recording = NO; }
-            else { self->_outputUID = old; self->_playing = NO; }
+            @synchronized (self) { if (input) { self->_inputUID = old; } else { self->_outputUID = old; } }
+            if (input) { self->_recording = NO; } else { self->_playing = NO; }
             if ([self createUnitForInput:input] && active && AudioOutputUnitStart(input ? self->_inputUnit : self->_outputUnit) == noErr) {
                 if (input) { self->_recording = YES; } else { self->_playing = YES; }
             }
@@ -618,7 +632,8 @@ static OSStatus CaperOutputCallback(void *context, AudioUnitRenderActionFlags *f
 - (BOOL)selectOutputUID:(NSString *)uid { return [self switchInput:NO uid:uid]; }
 - (BOOL)reopenLostInput {
     if (!_delegate || self.isComparing) { return NO; }
-    NSString *uid = CaperResolveRoute(_inputUID, YES) == kAudioObjectUnknown ? @"" : _inputUID;
+    NSString *current = self.inputUID;
+    NSString *uid = CaperResolveRoute(current, YES) == kAudioObjectUnknown ? @"" : current;
     // The switch that lost the input cleared _recording although WebRTC still
     // expects capture. Mark it active so this switch starts the new unit; a
     // failed switch clears it again.
@@ -716,7 +731,7 @@ static OSStatus CaperOutputCallback(void *context, AudioUnitRenderActionFlags *f
     if (_syntheticTest) { return kCaperSampleRate; }
     double rate = atomic_load(&_inputRate);
     if (rate > 0) { return rate; }
-    rate = CaperHardwareRate(CaperResolveRoute(_inputUID, YES));
+    rate = CaperHardwareRate(CaperResolveRoute(self.inputUID, YES));
     return rate > 0 ? rate : kCaperSampleRate; // report a valid idle contract; opening an absent device still fails
 }
 - (NSTimeInterval)inputIOBufferDuration { return 0.02; }
@@ -726,7 +741,7 @@ static OSStatus CaperOutputCallback(void *context, AudioUnitRenderActionFlags *f
     if (_syntheticTest) { return kCaperSampleRate; }
     double rate = atomic_load(&_outputRate);
     if (rate > 0) { return rate; }
-    rate = CaperHardwareRate(CaperResolveRoute(_outputUID, NO));
+    rate = CaperHardwareRate(CaperResolveRoute(self.outputUID, NO));
     return rate > 0 ? rate : kCaperSampleRate;
 }
 - (NSTimeInterval)outputIOBufferDuration { return 0.02; }
@@ -734,7 +749,11 @@ static OSStatus CaperOutputCallback(void *context, AudioUnitRenderActionFlags *f
 - (NSTimeInterval)outputLatency { return 0; }
 - (BOOL)isInitialized { return _delegate != nil; }
 - (BOOL)initializeWithDelegate:(id<RTCAudioDeviceDelegate>)delegate {
-    @synchronized (self) { _lifecycle++; _terminating = NO; _delegate = delegate; }
+    @synchronized (self) {
+        _lifecycle++; _terminating = NO; _delegate = delegate;
+        _deliverRecordedData = [delegate.deliverRecordedData copy];
+        _getPlayoutData = [delegate.getPlayoutData copy];
+    }
     if (_syntheticTest) { return YES; }
     if (!_listenerBox) { _listenerBox = [[CaperRouteListenerBox alloc] initWithDevice:self]; }
     void *listenerContext = (__bridge void *)_listenerBox;
@@ -762,10 +781,12 @@ static OSStatus CaperOutputCallback(void *context, AudioUnitRenderActionFlags *f
     if (_devicesListener) { AudioObjectRemovePropertyListener(kAudioObjectSystemObject, &devices, CaperDefaultRouteChanged, listenerContext); _devicesListener = NO; }
     _listenerBox = nil;
     [self disposeInput:YES]; [self disposeInput:NO];
-    @synchronized (self) { CaperDenoisePipelineDestroy(_denoiser); _denoiser = NULL; _denoiserRate = 0; }
     _recording = NO; _playing = NO;
     _syntheticInputInitialized = NO; _syntheticOutputInitialized = NO;
-    @synchronized (self) { _delegate = nil; }
+    @synchronized (self) {
+        CaperDenoisePipelineDestroy(_denoiser); _denoiser = NULL; _denoiserRate = 0;
+        _deliverRecordedData = nil; _getPlayoutData = nil; _delegate = nil;
+    }
     return YES;
 }
 - (BOOL)isPlayoutInitialized { return _syntheticTest ? _syntheticOutputInitialized : _outputUnit != NULL; }

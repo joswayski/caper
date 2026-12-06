@@ -20,14 +20,12 @@ enum PendingAction { case retry, edit, dismiss }
     private var sendRejected = false
     private var sendUploadFailed = false
     private var canEditPending = true
-    private var activePending: PendingMessage? {
-        guard let pending, !entries.contains(where: { key($0) == pending.id }) else { return nil }
-        return pending
-    }
-    private var rowIDs: [String] { entries.map(key) + (activePending.map { [$0.id] } ?? []) }
+    private var activePending: PendingMessage?
+    private var rowIDs: [String] = []
     private var blocked: Set<String> = []
     private var revealed: Set<String> = []
     private var rows: [String: MessageCell] = [:]
+    private var dirtyRows: Set<String> = []
     private var reusePool: [MessageCell] = []
     private static let maxReusePool = 24
     private var rendering = false
@@ -163,7 +161,11 @@ enum PendingAction { case retry, edit, dismiss }
     @objc private func windowDidBecomeKey() { refreshHover() }
     @objc private func windowDidResignKey() { rows.values.forEach { $0.clearHover() } }
 
-    func refreshHover() { rows.values.forEach { $0.refreshHover() } }
+    func refreshHover() {
+        guard let window, window.isKeyWindow else { return }
+        let isTopWindow = NSWindow.windowNumber(at: NSEvent.mouseLocation, belowWindowWithWindowNumber: 0) == window.windowNumber
+        for row in rows.values { row.refreshHover(windowIsFrontmost: isTopWindow) }
+    }
 
     /// Keeps a message row highlighted while an anchored reaction picker is open.
     func setActiveMessageID(_ id: String?) {
@@ -184,6 +186,9 @@ enum PendingAction { case retry, edit, dismiss }
             row.applyTheme()
             row.needsDisplay = true
         }
+        for row in reusePool {
+            row.applyTheme()
+        }
         needsDisplay = true
     }
 
@@ -192,6 +197,7 @@ enum PendingAction { case retry, edit, dismiss }
     @objc private func handleDateFormatChange() {
         let anchor = geometry.anchor(at: contentView.bounds.minY)
         let ids = rowIDs
+        dirtyRows.formUnion(ids)
         geometry.replace(ids: ids, width: contentSize.width, invalidating: Set(ids))
         realize(anchor: anchor)
     }
@@ -274,6 +280,7 @@ enum PendingAction { case retry, edit, dismiss }
             invalid.insert(nextActivePending.id)
         }
         self.pending = pending
+        self.activePending = nextActivePending
         self.pendingAuthor = pendingAuthor
         self.pendingError = pendingError
         self.sendRejected = sendRejected
@@ -281,6 +288,7 @@ enum PendingAction { case retry, edit, dismiss }
         self.canEditPending = canEditPending
         self.messages = messages
         entries = next
+        rowIDs = next.map(key) + (nextActivePending.map { [$0.id] } ?? [])
         self.blocked = blocked
         self.conversationID = conversationID
         self.viewerID = viewerID
@@ -299,8 +307,11 @@ enum PendingAction { case retry, edit, dismiss }
             focusedID = nil
             pendingFocus = nil
             selection.removeAll()
+            dirtyRows.removeAll()
             for row in rows.values { recycle(row) }
             rows.removeAll()
+        } else {
+            dirtyRows.formUnion(invalid)
         }
         let ids = rowIDs
         arrivals.observe("timeline", key: conversationID ?? "", ids: ids, live: live && followEnd)
@@ -332,6 +343,7 @@ enum PendingAction { case retry, edit, dismiss }
         guard contentSize.width > 0, contentSize.height > 0 else { pendingFocus = id; return true }
         pendingFocus = nil
         followEnd = false
+        if focusedID != nil { rows.values.forEach { $0.markJumpTarget(since: nil) } }
         focusedID = id
         focusedAt = Date()
         revealed.insert(id)
@@ -341,6 +353,7 @@ enum PendingAction { case retry, edit, dismiss }
             canInteract: canInteract, reactionErrors: reactionErrors, pinErrors: pinErrors, pendingPins: pendingPins,
             canReact: canReact, canReply: canReply)
         guard let index = entries.firstIndex(where: { if case .message(let m) = $0 { return m.id == id }; return false }) else { return false }
+        dirtyRows.insert(key(entries[index]))
         realize(anchor: geometry.anchor(at: geometry.origin(of: index)))
         // Centred in the part the composer leaves visible.
         let offset = max(0, geometry.origin(of: index) - max(0, (contentSize.height - bottomReserve - geometry.height(at: index)) / 2))
@@ -350,6 +363,7 @@ enum PendingAction { case retry, edit, dismiss }
 
     func showLatest() {
         stopJumpAnimation()
+        if focusedID != nil { rows.values.forEach { $0.markJumpTarget(since: nil) } }
         focusedID = nil
         pendingFocus = nil
         followEnd = true
@@ -365,6 +379,7 @@ enum PendingAction { case retry, edit, dismiss }
         guard JumpToLatest.animates(distanceFromEnd: contentEnd - contentView.bounds.maxY, viewport: viewport,
                                     reduceMotion: CaperAccessibility.reduceMotion) else { showLatest(); return }
         stopJumpAnimation()
+        if focusedID != nil { rows.values.forEach { $0.markJumpTarget(since: nil) } }
         focusedID = nil
         pendingFocus = nil
         jump.count = 0
@@ -536,7 +551,7 @@ enum PendingAction { case retry, edit, dismiss }
             needed = place()
             passes += 1
         }
-        rows.values.forEach { $0.refreshHover() }
+        refreshHover()
         // These are real, selectable NSTextViews/buttons, not label-only mirrors.
         var children: [NSView] = needed.compactMap { rows[ids[$0]] }
         if let footer { children.append(footer) }
@@ -580,10 +595,13 @@ enum PendingAction { case retry, edit, dismiss }
     }
 
     private func cell(at index: Int) -> MessageCell {
-        let id = index < entries.count ? key(entries[index]) : activePending!.id
+        let id = rowIDs[index]
         let row: MessageCell
-        if let existing = rows[id] { row = existing }
-        else {
+        if let existing = rows[id] {
+            guard dirtyRows.remove(id) != nil else { return existing }
+            row = existing
+        } else {
+            dirtyRows.remove(id)
             if let recycled = reusePool.popLast() {
                 row = recycled
             } else {
@@ -1942,9 +1960,11 @@ enum PendingAction { case retry, edit, dismiss }
             clearHover()
         }
     }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window == nil {
+            jumpFade?.cancel(); jumpFade = nil
             hovered = false; menuOpen = false; actionActive = false; activeMenu = nil
             controls.setMenuOpen(false); controls.setReactionPickerOpen(false)
             updateControlsVisibility()
@@ -1955,7 +1975,9 @@ enum PendingAction { case retry, edit, dismiss }
     /// It holds a second, then crossfades back to the row's own look over four
     /// (`JumpHighlight`). Nil clears it from a reused row.
     func markJumpTarget(since start: Date?) {
-        jumpStart = start; paintJump()
+        jumpStart = start
+        if start == nil { jumpFade?.cancel(); jumpFade = nil }
+        paintJump()
     }
     @discardableResult private func paintJump() -> Float {
         let strength = Float(jumpStart.map { JumpHighlight.strength(since: $0) } ?? 0)
@@ -1965,7 +1987,7 @@ enum PendingAction { case retry, edit, dismiss }
         if strength > 0 {
             if jumpFade == nil {
                 jumpFade = Task { [weak self] in
-                    while true {
+                    while !Task.isCancelled {
                         do { try await Task.sleep(for: .milliseconds(33)) } catch { return }
                         guard let self else { return }
                         if self.paintJump() == 0 { self.jumpFade = nil; return }
@@ -2009,7 +2031,7 @@ enum PendingAction { case retry, edit, dismiss }
     }
     /// AppKit sends no mouseExited when scrolling moves a row out from under a
     /// still pointer, so its scroll view re-reads the pointer after each move.
-    func refreshHover() {
+    func refreshHover(windowIsFrontmost: Bool? = nil) {
         guard let window, window.isKeyWindow else { return }
         guard message != nil, callLine == nil else { clearHover(); return }
         // A row's visibleRect can be the whole visible history (views need
@@ -2018,16 +2040,17 @@ enum PendingAction { case retry, edit, dismiss }
         let point = convert(location, from: nil)
         let inside = (messageBounds.intersection(visibleRect).contains(point)
             || (hovered && !controls.isHidden && controls.frame.contains(point)))
-            && isFrontmost(at: location, in: window)
+            && isFrontmost(at: location, in: window, windowIsFrontmost: windowIsFrontmost)
         guard inside != hovered else { return }
         hovered = inside; updateControlsVisibility()
     }
     /// Tracking areas ignore whatever covers the row: a popover such as the
     /// GIF picker (its own window), the formatting bar, the composer's
     /// backdrop. As web's :hover, the row counts only where a click would reach it.
-    private func isFrontmost(at location: NSPoint, in window: NSWindow) -> Bool {
-        NSWindow.windowNumber(at: NSEvent.mouseLocation, belowWindowWithWindowNumber: 0) == window.windowNumber
-            && window.contentView?.hitTest(location)?.isDescendant(of: self) == true
+    private func isFrontmost(at location: NSPoint, in window: NSWindow, windowIsFrontmost: Bool? = nil) -> Bool {
+        let isTopWindow = windowIsFrontmost
+            ?? (NSWindow.windowNumber(at: NSEvent.mouseLocation, belowWindowWithWindowNumber: 0) == window.windowNumber)
+        return isTopWindow && window.contentView?.hitTest(location)?.isDescendant(of: self) == true
     }
     /// Exposed for view tests; true when hover, focus, menu or reaction picker marks this row.
     var isRowHighlighted: Bool { message != nil && (hovered || controls.hasFocus || menuOpen || actionActive) }

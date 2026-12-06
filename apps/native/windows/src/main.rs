@@ -3481,13 +3481,19 @@ impl App {
             self.resume_caret();
         }
         // Brought to the front: GIFs that paused behind other windows play.
-        if msg == WM_ACTIVATE && wp.0 & 0xffff != 0 {
-            self.resume_gifs();
-            self.shine_tick();
-            self.arm_signin_timer();
-            // The space glow's drift resumes.
-            self.dirty.rail = true;
-            self.need = true;
+        if msg == WM_ACTIVATE {
+            if wp.0 & 0xffff != 0 {
+                self.resume_gifs();
+                self.shine_tick();
+                self.arm_signin_timer();
+                self.resume_clicker_timer();
+                // The space glow's drift resumes.
+                self.dirty.rail = true;
+                self.need = true;
+            } else {
+                files::release_fine_timers_now();
+                self.pause_clicker_timer();
+            }
         }
         if let Some(r) = self.autoscroll_input(msg, wp, x, y) {
             return Some(r);
@@ -3671,10 +3677,14 @@ impl App {
             WM_SIZE => {
                 let (pw, ph) = ((lp.0 & 0xffff) as f32, ((lp.0 >> 16) & 0xffff) as f32);
                 self.resized(pw, ph);
-                if wp.0 != SIZE_MINIMIZED as usize {
+                if wp.0 == SIZE_MINIMIZED as usize {
+                    files::release_fine_timers_now();
+                    self.pause_clicker_timer();
+                } else {
                     self.resume_caret();
                     self.resume_gifs();
                     self.arm_call_timer();
+                    self.resume_clicker_timer();
                 }
                 // Nothing was drawn while minimized; GIFs resume with this frame.
                 self.need = true;
@@ -3707,6 +3717,7 @@ impl App {
                 invite_people::TIMER_COPIED => self.copied_tick(),
                 TIMER_MEDIA => self.next_gif_frame(),
                 TIMER_AVATARS => self.next_avatar_frame(),
+                files::TIMER_FINE_RELEASE => files::release_fine_timers(),
                 glow::TIMER_GLOW => {
                     unsafe {
                         let _ = KillTimer(Some(self.hwnd), glow::TIMER_GLOW);

@@ -338,7 +338,7 @@ test("DPDFNet suppression is the fixed default and prepares before capture", asy
   assert.deepEqual(engines, ["deepfilter", "rnnoise"]);
 });
 
-test("preparation does not allocate a spare during a call; Leave warms the next join, page exit does not", async (t) => {
+test("preparation does not allocate a spare during a call, on Leave, or on page exit", async (t) => {
   const { client, track } = setup(t);
   const prepare = vi.spyOn(DpdfnetPreparation.prototype, "prepare").mockImplementation(async () => undefined);
   const stop = vi.spyOn(DpdfnetPreparation.prototype, "stop").mockImplementation(() => undefined);
@@ -352,11 +352,14 @@ test("preparation does not allocate a spare during a call; Leave warms the next 
   client.prepareMicrophone();
   assert.equal(prepare.mock.calls.length, 1);
   await client.leave();
-  assert.equal(prepare.mock.calls.length, 2);
+  assert.equal(prepare.mock.calls.length, 1);
   assert.equal(stop.mock.calls.length, 1);
   client.leaveImmediately();
-  assert.equal(prepare.mock.calls.length, 2);
+  assert.equal(prepare.mock.calls.length, 1);
   assert.equal(stop.mock.calls.length, 2);
+  // Explicitly preparing again once idle still warms the next join.
+  client.prepareMicrophone();
+  assert.equal(prepare.mock.calls.length, 2);
 });
 
 test("connection diagnostics are structured and include live transport rates", async (t) => {

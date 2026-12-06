@@ -2611,6 +2611,11 @@ impl App {
                     let _ = KillTimer(Some(self.hwnd), TIMER_INBOX);
                 }
             }
+            if s.page == Page::Connection
+                && let Some(live) = &self.live
+            {
+                live.voice.set_watching_diagnostics(false);
+            }
             if s.page == Page::Feedback
                 && let Some(live) = &mut self.live
             {
@@ -2682,7 +2687,7 @@ impl App {
                 snap.inbox = Some(live.inbox_snapshot());
             }
             if s.is_some_and(|s| s.page == Page::Settings) {
-                snap.connection = live.voice.diagnostics.is_some();
+                snap.connection = live.voice.connection_details_available();
             }
             if s.is_some_and(|s| s.page == Page::AudioTest) {
                 snap.audio = Some(audio::snapshot(&live.voice));
@@ -3051,6 +3056,31 @@ impl App {
         self.events |= EV_SCREEN | EV_FOCUS;
     }
 
+    pub fn pause_clicker_timer(&mut self) {
+        if self
+            .settings
+            .as_ref()
+            .is_some_and(|s| s.page == Page::Clicker)
+        {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), clicker::TIMER_CLICKER);
+            }
+        }
+    }
+
+    pub fn resume_clicker_timer(&mut self) {
+        if let Some(s) = self.settings.as_mut().filter(|s| s.page == Page::Clicker) {
+            if let Some(c) = &mut s.clicker {
+                // Keep real-time earnings accurate on resume without physics jump.
+                let _ = c.step();
+            }
+            unsafe {
+                SetTimer(Some(self.hwnd), clicker::TIMER_CLICKER, 16, None);
+            }
+            self.settings_changed();
+        }
+    }
+
     pub fn clicker_tick(&mut self) {
         let Some(s) = self.settings.as_mut().filter(|s| s.page == Page::Clicker) else {
             unsafe {
@@ -3058,11 +3088,35 @@ impl App {
             }
             return;
         };
-        let flush = s.clicker.as_mut().and_then(clicker::ClickerState::step);
+        if unsafe { IsIconic(self.hwnd).as_bool() || GetForegroundWindow() != self.hwnd } {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), clicker::TIMER_CLICKER);
+            }
+            return;
+        }
+        let (before, flush, after, idle_at_rest) = match s.clicker.as_mut() {
+            Some(c) => {
+                let before = c.layout_sig();
+                let flush = c.step();
+                let after = c.layout_sig();
+                (
+                    Some(before),
+                    flush,
+                    Some(after),
+                    c.squishy.is_idle_at_rest(),
+                )
+            }
+            None => (None, None, None, true),
+        };
         if let (Some((squishes, flings)), Some(live)) = (flush, &self.live) {
             live.report_squishes(squishes, flings);
         }
-        self.settings_changed();
+        if before != after {
+            self.settings_changed();
+        } else if !idle_at_rest {
+            self.dirty.settings = true;
+            self.need = true;
+        }
     }
 
     /// Settings' version reads its label again after "Copied".

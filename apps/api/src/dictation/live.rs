@@ -44,6 +44,25 @@ const IDLE: Duration = Duration::from_secs(30);
 const FINISH: Duration = Duration::from_secs(60);
 /// Two seconds of audio per frame is plenty; clients send 20 to 250 ms.
 pub(super) const MAX_FRAME_BYTES: usize = 64 * 1024;
+/// Total 16 kHz samples allowed across a single live dictation session.
+const MAX_SAMPLES: usize = MAX_SECONDS as usize * RATE as usize;
+/// Clients stream at real time (~16 kHz); allow a generous initial burst for
+/// audio buffered while connecting, without letting a fast sender blast 10
+/// minutes of crafted phrases in milliseconds.
+const PACING_BURST_SECONDS: u64 = 15;
+/// Maximum transcribed phrases per live dictation session (a 10-minute session
+/// averages well under one phrase every five seconds).
+const MAX_PHRASES: usize = 120;
+
+fn allowed_samples(elapsed: Duration) -> usize {
+    let allowed_ms = elapsed
+        .as_millis()
+        .saturating_add(u128::from(PACING_BURST_SECONDS) * 1_000);
+    let samples = allowed_ms.saturating_mul(u128::from(RATE)) / 1_000;
+    usize::try_from(samples)
+        .unwrap_or(usize::MAX)
+        .min(MAX_SAMPLES)
+}
 
 /// Cuts a stream of samples into phrases at pauses.
 pub(super) struct Endpointer {
@@ -219,7 +238,8 @@ pub(super) async fn serve(mut socket: WebSocket, ai: Ai, pool: PgPool) {
     let mut received = 0usize;
     let mut shown = String::new();
     let mut finishing: Option<Instant> = None;
-    let session_deadline = Instant::now() + Duration::from_secs(MAX_SECONDS + 120);
+    let started = Instant::now();
+    let session_deadline = started + Duration::from_secs(MAX_SECONDS + 120);
     loop {
         if finishing.is_some() && phrases.iter().all(|p| p.text.is_some() || p.failed) {
             let message = if phrases.iter().any(|p| p.failed) {
@@ -247,9 +267,16 @@ pub(super) async fn serve(mut socket: WebSocket, ai: Ai, pool: PgPool) {
                         if bytes.len() % 2 != 0 {
                             return;
                         }
-                        // Past the limit (clients stop at ten minutes) audio is ignored.
-                        if received > MAX_SECONDS as usize * RATE as usize {
+                        let sample_count = bytes.len() / 2;
+                        // Past the limit (clients stop at ten minutes) or phrase cap, audio is ignored.
+                        if received.saturating_add(sample_count) > MAX_SAMPLES
+                            || phrases.len() >= MAX_PHRASES
+                        {
                             continue;
+                        }
+                        // Refuse audio arriving far faster than real time.
+                        if received.saturating_add(sample_count) > allowed_samples(started.elapsed()) {
+                            return;
                         }
                         let samples: Vec<i16> = bytes
                             .as_chunks::<2>()
@@ -259,6 +286,9 @@ pub(super) async fn serve(mut socket: WebSocket, ai: Ai, pool: PgPool) {
                             .collect();
                         received += samples.len();
                         for phrase in endpointer.push(&samples) {
+                            if phrases.len() >= MAX_PHRASES {
+                                break;
+                            }
                             if !transcribe(&mut tasks, phrases.len(), false, &phrase) {
                                 let _ = socket
                                     .send(Message::text(json!({"type": "failed"}).to_string()))
@@ -271,7 +301,8 @@ pub(super) async fn serve(mut socket: WebSocket, ai: Ai, pool: PgPool) {
                             });
                             interim_frames = 0;
                         }
-                        if let Some((open, frames)) = endpointer.speaking()
+                        if phrases.len() < MAX_PHRASES
+                            && let Some((open, frames)) = endpointer.speaking()
                             && !interim_busy
                             && frames >= interim_frames + INTERIM_EVERY
                             && transcribe(&mut tasks, phrases.len(), true, open)
@@ -286,7 +317,9 @@ pub(super) async fn serve(mut socket: WebSocket, ai: Ai, pool: PgPool) {
                         if !done {
                             return;
                         }
-                        if let Some(phrase) = endpointer.finish() {
+                        if phrases.len() < MAX_PHRASES
+                            && let Some(phrase) = endpointer.finish()
+                        {
                             if !transcribe(&mut tasks, phrases.len(), false, &phrase) {
                                 let _ = socket
                                     .send(Message::text(json!({"type": "failed"}).to_string()))
@@ -465,5 +498,17 @@ mod tests {
         assert_eq!(u32::from_le_bytes(file[24..28].try_into().unwrap()), 16_000);
         assert_eq!(u32::from_le_bytes(file[40..44].try_into().unwrap()), 6);
         assert_eq!(&file[44..], &[1, 0, 0xff, 0xff, 0, 1]);
+    }
+
+    #[test]
+    fn pacing_allows_initial_burst_and_caps_at_session_limit() {
+        let burst = PACING_BURST_SECONDS as usize * RATE as usize;
+        assert_eq!(allowed_samples(Duration::ZERO), burst);
+        assert_eq!(
+            allowed_samples(Duration::from_secs(10)),
+            burst + 10 * RATE as usize
+        );
+        assert_eq!(allowed_samples(Duration::from_secs(3600)), MAX_SAMPLES);
+        assert_eq!(allowed_samples(Duration::MAX), MAX_SAMPLES);
     }
 }

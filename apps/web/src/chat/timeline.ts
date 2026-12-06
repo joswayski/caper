@@ -41,6 +41,7 @@ export class ChatTimeline {
    * older copy of a reply cannot bring its summary back. */
   private readonly emptiedThreads = new Map<string, bigint>();
   private sortedMessages?: ChatMessage[];
+  private sortedPinnedMessages?: ChatMessage[];
 
   get cursor() {
     return this.cursorValue.toString();
@@ -62,10 +63,11 @@ export class ChatTimeline {
   }
 
   get pinnedMessages() {
+    if (this.sortedPinnedMessages) return this.sortedPinnedMessages;
     // A deleted message's unpin follows its deletion as a separate event.
-    return [...this.pinnedById.values()]
+    return (this.sortedPinnedMessages = [...this.pinnedById.values()]
       .filter((message) => !message.deletedAt)
-      .sort((a, b) => (sequence(b.pinSeq ?? "0") > sequence(a.pinSeq ?? "0") ? 1 : -1));
+      .sort((a, b) => (sequence(b.pinSeq ?? "0") > sequence(a.pinSeq ?? "0") ? 1 : -1)));
   }
 
   reset(messages: ChatMessage[], cursor: string, pinnedMessages: ChatMessage[] = []) {
@@ -87,6 +89,7 @@ export class ChatTimeline {
     this.emptiedThreads.clear();
     if (this.cursorValue === 0n) this.forwardUpdates.clear();
     this.sortedMessages = undefined;
+    this.sortedPinnedMessages = undefined;
     this.pinSnapshotCursor = 0n;
     this.pinnedById = new Map();
     for (const message of messages) this.merge(message);
@@ -148,6 +151,7 @@ export class ChatTimeline {
       if (existing && sequence(event.seq) > sequence(existing.reactionSeq ?? "0")) {
         collection.set(existing.id, { ...existing, reactions: event.reactions, reactionSeq: event.seq });
         if (collection === this.byId) this.sortedMessages = undefined;
+        else if (collection === this.pinnedById) this.sortedPinnedMessages = undefined;
       }
     }
     if (!this.byId.has(event.messageId)) {
@@ -168,6 +172,7 @@ export class ChatTimeline {
         collection.set(existing.id, next);
         changed = true;
         if (collection === this.byId) this.sortedMessages = undefined;
+        else if (collection === this.pinnedById) this.sortedPinnedMessages = undefined;
       }
     }
     if (!this.byId.has(event.messageId)) {
@@ -206,7 +211,13 @@ export class ChatTimeline {
     // Pinned copies (including pins outside loaded history) show the same files.
     for (const collection of [this.pinnedById, this.pinUpdates]) {
       const current = collection.get(event.messageId);
-      if (current) collection.set(event.messageId, withNewerAttachments(current, update));
+      if (current) {
+        const next = withNewerAttachments(current, update);
+        if (next !== current) {
+          collection.set(event.messageId, next);
+          if (collection === this.pinnedById) this.sortedPinnedMessages = undefined;
+        }
+      }
     }
   }
 
@@ -256,7 +267,10 @@ export class ChatTimeline {
       this.sortedMessages = undefined;
     }
     const pinned = this.pinnedById.get(message.id);
-    if (pinned) this.pinnedById.set(message.id, { ...pinned, forward: updated.forward, forwardSeq });
+    if (pinned && (pinned.forward !== updated.forward || pinned.forwardSeq !== forwardSeq)) {
+      this.pinnedById.set(message.id, { ...pinned, forward: updated.forward, forwardSeq });
+      this.sortedPinnedMessages = undefined;
+    }
   }
 
   // A mutation is not an insertion into channel/thread pagination.
@@ -270,6 +284,7 @@ export class ChatTimeline {
           if (item.replyTo?.id !== message.id) continue;
           collection.set(id, this.withEdit(item));
           if (collection === this.byId) this.sortedMessages = undefined;
+          else if (collection === this.pinnedById) this.sortedPinnedMessages = undefined;
         }
       }
       const current = collection.get(message.id);
@@ -278,6 +293,7 @@ export class ChatTimeline {
       if (updated !== current) {
         collection.set(message.id, updated);
         if (collection === this.byId) this.sortedMessages = undefined;
+        else if (collection === this.pinnedById) this.sortedPinnedMessages = undefined;
       }
     }
     if (message.deletedAt) this.mergeForwardMessage(message);
@@ -291,8 +307,10 @@ export class ChatTimeline {
     if ((emptied !== undefined && seq <= emptied) || (previous && seq <= sequence(previous.seq))) return;
     this.threadSummaries.set(rootId, summary);
     const root = this.byId.get(rootId);
-    if (root) this.byId.set(rootId, { ...root, thread: summary });
-    this.sortedMessages = undefined;
+    if (root) {
+      this.byId.set(rootId, { ...root, thread: summary });
+      this.sortedMessages = undefined;
+    }
   }
 
   // A deleted reply carries its thread's summary without it. The last one
@@ -374,7 +392,10 @@ export class ChatTimeline {
         snapshot.id,
         forward ? { ...pinned, forward: forward.forward, forwardSeq: forward.forwardSeq } : pinned,
       );
-    } else this.pinnedById.delete(snapshot.id);
+      this.sortedPinnedMessages = undefined;
+    } else if (this.pinnedById.delete(snapshot.id)) {
+      this.sortedPinnedMessages = undefined;
+    }
     const visible = this.byId.get(snapshot.id);
     if (visible && sequence(snapshot.pinSeq ?? "0") > sequence(visible.pinSeq ?? "0")) {
       this.byId.set(visible.id, { ...visible, pin: snapshot.pin, pinSeq: snapshot.pinSeq });

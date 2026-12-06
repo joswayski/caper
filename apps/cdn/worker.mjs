@@ -235,11 +235,18 @@ export default {
     const ranged = request.headers.has("range");
     const cacheKey = new Request(`${url.origin}/${key}`);
     const cache = globalThis.caches?.default;
-    if (!ranged && request.method === "GET" && cache) {
+    if (!ranged && cache) {
       const hit = await cache.match(cacheKey);
       // A GIF cached before it was set to loop is fetched again.
       if (hit) {
         if (hit.headers.get("content-type") !== "image/gif" || hit.headers.has("x-caper-gif-loop")) {
+          if (request.method === "HEAD") {
+            hit.body?.cancel?.().catch(() => {});
+            const headers = new Headers(hit.headers);
+            headers.set("cache-control", browserCache(expires, now));
+            headers.set("access-control-allow-origin", "*");
+            return new Response(null, { status: 200, headers });
+          }
           if (etagMatches(request.headers.get("if-none-match"), hit.headers.get("etag"))) {
             hit.body?.cancel?.().catch(() => {});
             const headers = new Headers(hit.headers);
@@ -304,7 +311,7 @@ export default {
       const offset = object.range.offset ?? (suffix === undefined ? 0 : object.size - Math.min(suffix, object.size));
       const length = object.range.length ?? object.size - offset;
       if (length <= 0) {
-        object.body.cancel?.().catch(() => {});
+        object.body?.cancel?.().catch(() => {});
         return new Response(null, {
           status: 416,
           headers: { "cache-control": "no-store", "content-range": `bytes */${object.size}` },

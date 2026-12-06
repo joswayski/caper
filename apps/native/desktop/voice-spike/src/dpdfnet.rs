@@ -18,7 +18,12 @@ struct Metadata {
     spec_norm_init: Vec<f32>,
 }
 
-fn initial_state() -> Result<Vec<f32>, String> {
+use std::sync::OnceLock;
+
+static ORT_INIT: OnceLock<Result<(), String>> = OnceLock::new();
+static INITIAL_STATE: OnceLock<Result<Vec<f32>, String>> = OnceLock::new();
+
+fn parse_initial_state() -> Result<Vec<f32>, String> {
     let metadata: Metadata = serde_json::from_str(METADATA).map_err(|e| e.to_string())?;
     if metadata.state_size != 90228
         || metadata.erb_norm_state_size != metadata.erb_norm_init.len()
@@ -33,6 +38,40 @@ fn initial_state() -> Result<Vec<f32>, String> {
     Ok(state)
 }
 
+fn initial_state() -> Result<Vec<f32>, String> {
+    INITIAL_STATE.get_or_init(parse_initial_state).clone()
+}
+
+fn init_ort() -> Result<(), String> {
+    ORT_INIT
+        .get_or_init(|| {
+            // Tests may specify a pinned runtime path. Packaged builds put the
+            // verified native library beside the executable (or in lib/ on Linux).
+            let path = std::env::var_os("CAPER_ONNXRUNTIME_LIBRARY")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| {
+                    let exe = std::env::current_exe().unwrap_or_default();
+                    let name = if cfg!(windows) {
+                        "onnxruntime.dll"
+                    } else {
+                        "libonnxruntime.so.1.23.2"
+                    };
+                    let adjacent = exe
+                        .parent()
+                        .unwrap_or_else(|| std::path::Path::new("."))
+                        .join(name);
+                    if adjacent.is_file() || cfg!(windows) {
+                        adjacent
+                    } else {
+                        std::path::PathBuf::from("/usr/lib/caper-desktop").join(name)
+                    }
+                });
+            ort::init_from(path).map_err(|e| e.to_string())?.commit();
+            Ok(())
+        })
+        .clone()
+}
+
 pub struct Dpdfnet {
     session: Session,
     stream: DpdfnetStream,
@@ -40,28 +79,7 @@ pub struct Dpdfnet {
 
 impl Dpdfnet {
     pub fn new() -> Result<Self, String> {
-        // Tests may specify a pinned runtime path. Packaged builds put the
-        // verified native library beside the executable (or in lib/ on Linux).
-        let path = std::env::var_os("CAPER_ONNXRUNTIME_LIBRARY")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| {
-                let exe = std::env::current_exe().unwrap_or_default();
-                let name = if cfg!(windows) {
-                    "onnxruntime.dll"
-                } else {
-                    "libonnxruntime.so.1.23.2"
-                };
-                let adjacent = exe
-                    .parent()
-                    .unwrap_or_else(|| std::path::Path::new("."))
-                    .join(name);
-                if adjacent.is_file() || cfg!(windows) {
-                    adjacent
-                } else {
-                    std::path::PathBuf::from("/usr/lib/caper-desktop").join(name)
-                }
-            });
-        ort::init_from(path).map_err(|e| e.to_string())?.commit();
+        init_ort()?;
         let mut session = Session::builder()
             .map_err(|e| e.to_string())?
             .with_intra_threads(1)

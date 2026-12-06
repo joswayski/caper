@@ -502,6 +502,16 @@ impl Media {
             }
         }
         {
+            let mut waiters = self.waiters.borrow_mut();
+            waiters.retain(|_, list| {
+                list.retain(|weak| {
+                    weak.upgrade()
+                        .is_some_and(|picture| picture.parent().is_some())
+                });
+                !list.is_empty()
+            });
+        }
+        {
             let mut entries = self.entries.borrow_mut();
             for id in requested {
                 for key in [id.clone(), Self::full_key(id)] {

@@ -249,20 +249,8 @@ test("sent emphasis composes with safe links and never interprets HTML", () => {
 test("inline code and fenced code blocks suppress links and mentions and highlight syntax", () => {
   const html = renderToStaticMarkup(
     <MessageText
-      message={{
-        id: "m-code",
-        channelId: "c",
-        seq: "2",
-        createdAt: "",
-        clientMessageId: "y",
-        author: { id: "author", name: "Author", isGuest: false },
-        content: {
-          version: 1,
-          type: "text",
-          text: "Use `https://example.com @alice`:\n```rust\npub fn hi() {}\n```",
-          mentions: [{ type: "user", id: "u", username: "alice" }],
-        },
-      }}
+      text={"Use `https://example.com @alice`:\n```rust\npub fn hi() {}\n```"}
+      mentions={[{ type: "user", id: "u", username: "alice" }]}
       mentionNames={new Map()}
       actions={{ openMention: () => {} }}
     />,
@@ -279,20 +267,8 @@ test("inline code and fenced code blocks suppress links and mentions and highlig
 test("emphasis inside a mention keeps one profile control and cannot create a mention boundary", () => {
   const html = renderToStaticMarkup(
     <MessageText
-      message={{
-        id: "m",
-        channelId: "c",
-        seq: "1",
-        createdAt: "",
-        clientMessageId: "x",
-        author: { id: "author", name: "Author", isGuest: false },
-        content: {
-          version: 1,
-          type: "text",
-          text: "@**alice** name**@alice**",
-          mentions: [{ type: "user", id: "u", username: "alice" }],
-        },
-      }}
+      text="@**alice** name**@alice**"
+      mentions={[{ type: "user", id: "u", username: "alice" }]}
       mentionNames={new Map()}
       actions={{ openMention: () => {} }}
     />,

@@ -17,6 +17,20 @@ import java.io.FileOutputStream
  * the uploaded still and a video's overlay alike (web `paintEdit`), so what you see is what is sent.
  */
 internal object EditPainter {
+    private class Scratch {
+        val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+        val bitmapRect = RectF()
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
+        val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        val strokePath = Path()
+    }
+
+    private val scratch = ThreadLocal.withInitial { Scratch() }
     @Volatile private var bold: Typeface? = null
 
     /** The app's bundled Figtree Bold, which text marks use everywhere. */
@@ -37,9 +51,11 @@ internal object EditPainter {
 
     /** Draws the upright [bitmap], stretched to [width] × [height], turned [rotation]° into the turned picture's space. */
     fun drawTurned(canvas: Canvas, bitmap: Bitmap, width: Float, height: Float, rotation: Int) {
+        val local = scratch.get()!!
+        local.bitmapRect.set(0f, 0f, width, height)
         canvas.save()
         turn(canvas, width, height, rotation)
-        canvas.drawBitmap(bitmap, null, RectF(0f, 0f, width, height), Paint(Paint.FILTER_BITMAP_FLAG))
+        canvas.drawBitmap(bitmap, null, local.bitmapRect, local.bitmapPaint)
         canvas.restore()
     }
 
@@ -62,36 +78,41 @@ internal object EditPainter {
      * polylines (a single point is a dot), and upright text centred on its point.
      */
     fun paintMarks(canvas: Canvas, marks: List<EditMark>, width: Float, height: Float, typeface: Typeface) {
+        if (marks.isEmpty()) return
+        val local = scratch.get()!!
         val edge = maxOf(width, height)
         for (mark in marks) {
             val color = AttachmentEdits.argb(mark.color)
             when (mark) {
                 is EditMark.Text -> {
                     if (mark.text.isEmpty()) continue
-                    val paint = textPaint(typeface, (mark.size * edge).toFloat(), color)
+                    val paint = local.textPaint
+                    paint.typeface = typeface
+                    paint.textSize = (mark.size * edge).toFloat()
+                    paint.color = color
                     canvas.drawText(mark.text, (mark.x * width).toFloat(), baseline(paint, (mark.y * height).toFloat()), paint)
                 }
                 is EditMark.Stroke -> {
                     if (mark.points.size < 2) continue
                     val lineWidth = (mark.width * edge).toFloat()
-                    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color }
                     if (mark.points.size < 4) {
-                        canvas.drawCircle((mark.points[0] * width).toFloat(), (mark.points[1] * height).toFloat(), lineWidth / 2f, paint)
+                        val dotPaint = local.dotPaint
+                        dotPaint.color = color
+                        canvas.drawCircle((mark.points[0] * width).toFloat(), (mark.points[1] * height).toFloat(), lineWidth / 2f, dotPaint)
                         continue
                     }
-                    paint.style = Paint.Style.STROKE
-                    paint.strokeWidth = lineWidth
-                    paint.strokeCap = Paint.Cap.ROUND
-                    paint.strokeJoin = Paint.Join.ROUND
-                    val path = Path().apply {
-                        moveTo((mark.points[0] * width).toFloat(), (mark.points[1] * height).toFloat())
-                        var index = 2
-                        while (index + 1 < mark.points.size) {
-                            lineTo((mark.points[index] * width).toFloat(), (mark.points[index + 1] * height).toFloat())
-                            index += 2
-                        }
+                    val strokePaint = local.strokePaint
+                    strokePaint.color = color
+                    strokePaint.strokeWidth = lineWidth
+                    val path = local.strokePath
+                    path.rewind()
+                    path.moveTo((mark.points[0] * width).toFloat(), (mark.points[1] * height).toFloat())
+                    var index = 2
+                    while (index + 1 < mark.points.size) {
+                        path.lineTo((mark.points[index] * width).toFloat(), (mark.points[index + 1] * height).toFloat())
+                        index += 2
                     }
-                    canvas.drawPath(path, paint)
+                    canvas.drawPath(path, strokePaint)
                 }
             }
         }

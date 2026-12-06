@@ -35,10 +35,10 @@ const RETRY_DELAYS_MS = [2_000, 5_000, 15_000, 60_000];
 let root: string | undefined;
 let current: WarmVoice | undefined;
 let creating = false;
+let createController: AbortController | undefined;
 let failures = 0;
 let unsupported = false;
 let timer: ReturnType<typeof setTimeout> | undefined;
-let createController: AbortController | undefined;
 let detach: (() => void) | undefined;
 let visibilityListening = false;
 
@@ -201,6 +201,7 @@ function watch(warm: WarmVoice) {
 }
 
 async function create(apiRoot: string, signal: AbortSignal): Promise<WarmVoice> {
+  signal.throwIfAborted();
   const main = new RTCPeerConnection({ bundlePolicy: "max-bundle" });
   const receive = new RTCPeerConnection({ bundlePolicy: "max-bundle" });
   try {
@@ -226,10 +227,13 @@ async function create(apiRoot: string, signal: AbortSignal): Promise<WarmVoice> 
     ) => {
       pc.setConfiguration({ ...pc.getConfiguration(), iceServers: response.iceServers });
       await pc.setLocalDescription(offer);
+      signal.throwIfAborted();
       await pc.setRemoteDescription(answer);
+      signal.throwIfAborted();
       await connected(pc, signal);
     };
     await Promise.all([connect(main, mainOffer, response.main), connect(receive, receiveOffer, response.receive)]);
+    signal.throwIfAborted();
     return { ticket: response.ticket, main, receive, iceServers: response.iceServers, connectedAt: performance.now() };
   } catch (error) {
     main.close();
@@ -242,7 +246,7 @@ function connected(pc: RTCPeerConnection, signal: AbortSignal) {
   if (signal.aborted) return Promise.reject(new DOMException("Warm connection aborted.", "AbortError"));
   if (pc.connectionState === "connected") return Promise.resolve();
   return new Promise<void>((resolve, reject) => {
-    const done = (error?: Error) => {
+    const done = (error?: unknown) => {
       clearTimeout(deadline);
       pc.removeEventListener("connectionstatechange", changed);
       signal.removeEventListener("abort", aborted);

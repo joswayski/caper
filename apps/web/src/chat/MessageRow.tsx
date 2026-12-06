@@ -136,6 +136,9 @@ export interface RowActions {
   retrySend(): void;
 }
 
+const EMPTY_ATTACHMENTS: ChatAttachment[] = [];
+const EMPTY_EMBEDS: ReturnType<typeof embedsOf> = [];
+
 /**
  * Message text with links, code blocks, and @mentions that open the person's
  * profile card. Without `actions` (a forwarded original), mentions are quiet,
@@ -143,21 +146,23 @@ export interface RowActions {
  * parsing (code highlighting included) only depends on these props.
  */
 export const MessageText = memo(function MessageText({
-  message,
+  text,
+  mentions,
   mentionNames,
   actions,
 }: {
-  message: ChatMessage;
+  text: string;
+  mentions?: ChatMessage["content"]["mentions"];
   mentionNames?: ReadonlyMap<string, string>;
   actions?: Pick<RowActions, "openMention">;
 }) {
-  return parseMessageBlocks(message.content.text).map((messageBlock) => {
+  return parseMessageBlocks(text).map((messageBlock) => {
     if (messageBlock.kind === "code") return <CodeBlockView key={messageBlock.start} block={messageBlock} />;
     const runs = formattedRuns(messageBlock.text);
     // Keep mentions out of inline code spans while preserving character offsets.
     const mentionScan = runs.map((run) => (run.code ? " ".repeat(run.text.length) : run.text)).join("");
     let offset = 0;
-    const segments = mentionSegments(mentionScan, message.content.mentions).map((segment) => {
+    const segments = mentionSegments(mentionScan, mentions).map((segment) => {
       const start = offset;
       offset += segment.text.length;
       return { segment, start, end: offset };
@@ -440,6 +445,26 @@ function MessageRowView({
   }, [jumpAt]);
   const latestQuick = useQuickReactions();
   const messageId = "content" in message ? message.id : undefined;
+  const latestMessage = useRef(message);
+  latestMessage.current = message;
+  const rawAttachments = "content" in message ? message.content.attachments : message.attachments;
+  const attachments = useMemo(() => {
+    if (!rawAttachments?.length) return EMPTY_ATTACHMENTS;
+    if ("content" in message) {
+      const valid = attachmentsOf(message);
+      return valid.length ? withFreshUrls(valid, freshUrls) : EMPTY_ATTACHMENTS;
+    }
+    return rawAttachments;
+  }, [rawAttachments, freshUrls, pending]);
+  const rawEmbeds = "content" in message ? (message.content as { embeds?: unknown }).embeds : message.embeds;
+  const embeds = useMemo(() => {
+    if (deleted || !Array.isArray(rawEmbeds) || !rawEmbeds.length) return EMPTY_EMBEDS;
+    if ("content" in message) {
+      const valid = embedsOf(message);
+      return valid.length ? valid : EMPTY_EMBEDS;
+    }
+    return rawEmbeds;
+  }, [rawEmbeds, deleted, pending]);
   const onViewAttachment = useCallback<ViewAttachment>(
     (attachmentId, anchor, onHideSpoiler) => {
       if (messageId) actions.viewFile(messageId)(attachmentId, anchor, onHideSpoiler);
@@ -451,6 +476,12 @@ function MessageRowView({
       if (messageId) actions.viewFile(messageId, true)(attachmentId, anchor, onHideSpoiler);
     },
     [actions, messageId],
+  );
+  const onOpenForward = useCallback(
+    (anchor: HTMLElement) => {
+      if ("content" in latestMessage.current) actions.openConversation(latestMessage.current, anchor);
+    },
+    [actions],
   );
   const onShowReactors = useCallback(
     (emoji: string, anchor: HTMLElement) => {
@@ -469,10 +500,6 @@ function MessageRowView({
   const onDismissReactionError = useCallback(() => {
     if (messageId) actions.dismissReactionError(messageId);
   }, [actions, messageId]);
-  const resolvedAttachments = useMemo(
-    () => ("content" in message ? withFreshUrls(attachmentsOf(message), freshUrls) : (message.attachments ?? [])),
-    [message, freshUrls],
-  );
   // The full date and time on hover, delegated to HoverTips via data-tip so
   // hovering never swaps DOM nodes or re-renders the message row.
   const fullTime = hydrated ? messageFullTime(message.createdAt, dayFormatter, timeFormatter) : "";
@@ -725,7 +752,12 @@ function MessageRowView({
                 {(!("content" in message) || message.content.text) && (
                   <p>
                     {"content" in message ? (
-                      <MessageText message={message} mentionNames={mentionNames} actions={actions} />
+                      <MessageText
+                        text={message.content.text}
+                        mentions={message.content.mentions}
+                        mentionNames={mentionNames}
+                        actions={actions}
+                      />
                     ) : (
                       message.text
                     )}
@@ -735,23 +767,19 @@ function MessageRowView({
                 )}
                 {!deleted && <MessageGif content={"content" in message ? message.content : message} />}
                 <MessageAttachments
-                  attachments={resolvedAttachments}
+                  attachments={attachments}
                   progress={attachmentProgress}
                   localPreviews={localPreviews}
                   onExpired={pending ? undefined : actions.refreshUrls}
                   onView={messageId ? onViewAttachment : undefined}
                 />
-                <MessageEmbeds embeds={"content" in message ? embedsOf(message) : (message.embeds ?? [])} />
+                <MessageEmbeds embeds={embeds} />
                 {"content" in message && !deleted && !pending && <MessageLinkCards text={message.content.text} />}
                 {"content" in message && reportsFeedback(message) && (
                   <p className="chat-feedback-note">Caper team has been notified 🫡</p>
                 )}
-                {"content" in message && !deleted && (
-                  <ForwardCard
-                    message={message}
-                    onOpen={(anchor) => actions.openConversation(message, anchor)}
-                    onView={onViewForwardAttachment}
-                  />
+                {"content" in message && !deleted && message.forward && (
+                  <ForwardCard message={message} onOpen={onOpenForward} onView={onViewForwardAttachment} />
                 )}
               </>
             )}
@@ -770,7 +798,7 @@ function MessageRowView({
                   latestQuick={latestQuick}
                   actions={actions}
                 />
-                {!deleted && (
+                {!deleted && (!!message.reactions?.length || !!reactionSave?.error) && (
                   <MessageReactions
                     message={message}
                     channelId={channelId}
@@ -929,8 +957,14 @@ const MessageTools = memo(function MessageTools({
           className="chat-reply-thread"
           aria-label={`Reply in thread to ${message.author.name}`}
           title="Reply in thread"
-          onMouseEnter={() => actions.prefetchThread(message.threadRootId ?? message.id)}
-          onFocus={() => actions.prefetchThread(message.threadRootId ?? message.id)}
+          onMouseEnter={() => {
+            if (message.threadRootId || message.thread?.replyCount)
+              actions.prefetchThread(message.threadRootId ?? message.id);
+          }}
+          onFocus={() => {
+            if (message.threadRootId || message.thread?.replyCount)
+              actions.prefetchThread(message.threadRootId ?? message.id);
+          }}
           onClick={() => actions.openThread(message.threadRootId ?? message.id, true)}
         >
           {tools && <Thread size={14} aria-hidden="true" />}

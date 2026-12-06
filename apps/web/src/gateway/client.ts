@@ -307,14 +307,34 @@ export class AppGateway {
     });
   }
 
+  private readonly activityListeners = new Set<() => void>();
+
   /** This tab's activity, not cross-device account presence. No new subscription. */
   localPresence(connected: boolean): PresenceStatus {
     if (!connected) return "offline";
     return Date.now() - lastActivityAt >= this.idleTimeoutMs ? "idle" : "online";
   }
 
+  /** Milliseconds until this tab becomes idle, or undefined when offline or already idle. */
+  localIdleDelay(connected: boolean): number | undefined {
+    if (!connected) return undefined;
+    const remaining = this.idleTimeoutMs - (Date.now() - lastActivityAt);
+    return remaining > 0 ? remaining : undefined;
+  }
+
+  /** Notifies when user activity wakes the tab out of idle. */
+  onActivity(listener: () => void) {
+    this.activityListeners.add(listener);
+    return () => {
+      this.activityListeners.delete(listener);
+    };
+  }
+
   reportActivity() {
-    lastActivityAt = Date.now();
+    const now = Date.now();
+    const wasIdle = now - lastActivityAt >= this.idleTimeoutMs;
+    lastActivityAt = now;
+    if (wasIdle) for (const listener of this.activityListeners) listener();
     if (this.activityTimer) return;
     this.activityTimer = setTimeout(() => {
       this.activityTimer = undefined;

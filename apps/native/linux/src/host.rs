@@ -20,7 +20,8 @@ pub enum Signal {
         asset: String,
         url: String,
         image: Option<caper_client::pictures::Frames>,
-        glow: Option<[caper_client::space_glow::Rgb; 2]>,
+        /// Precomputed space-icon glow colours, only for space icons.
+        glow: Option<Option<[caper_client::space_glow::Rgb; 2]>>,
         /// What an animation's frames were kept at (`Images::loaded`).
         edge: u32,
     },

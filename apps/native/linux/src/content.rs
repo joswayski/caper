@@ -6,7 +6,7 @@ use crate::images::{Icon, Images};
 use crate::rows::{Action, Handler};
 use caper_client::attachments::{frame_size, gallery, inline_source};
 use caper_client::model::{Attachment, AttachmentKind, AttachmentStatus, Embed, EmbedBlock};
-use gtk::{glib, pango, prelude::*};
+use gtk::{gdk, glib, pango, prelude::*};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -383,56 +383,124 @@ fn inline_video(
         view();
     });
     if attachment.animated {
-        let timer: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
-        let start_timer = {
-            let timer = timer.clone();
-            let play = play.clone();
-            let poster = poster.clone();
-            move |holder: &gtk::Box| {
-                if timer.borrow().is_some() {
-                    return;
-                }
-                let holder_ref = holder.downgrade();
-                let timer_ref = Rc::downgrade(&timer);
-                let play = play.clone();
-                let poster = poster.clone();
-                let id =
-                    glib::timeout_add_local(std::time::Duration::from_millis(400), move || {
-                        let Some(holder) = holder_ref.upgrade() else {
-                            if let Some(timer) = timer_ref.upgrade() {
-                                *timer.borrow_mut() = None;
-                            }
-                            return glib::ControlFlow::Break;
-                        };
-                        let animate = gtk::Settings::default()
-                            .is_none_or(|settings| settings.is_gtk_enable_animations());
-                        if animate
-                            && in_view(&holder)
-                            && crate::animate::visible(holder.upcast_ref())
-                        {
-                            play();
-                        } else {
-                            poster();
-                        }
-                        glib::ControlFlow::Continue
-                    });
-                *timer.borrow_mut() = Some(id);
-            }
-        };
-        let stop_timer = {
-            let timer = timer.clone();
-            let poster = poster.clone();
-            move || {
-                if let Some(id) = timer.borrow_mut().take() {
-                    id.remove();
-                }
-                poster();
-            }
-        };
-        holder.connect_map(move |holder| start_timer(holder));
-        holder.connect_unmap(move |_| stop_timer());
+        let play_rc: Rc<dyn Fn()> = Rc::new(play);
+        let poster_rc: Rc<dyn Fn()> = Rc::new(poster);
+        ANIMATED_VIDEOS.with_borrow_mut(|state| {
+            state.items.push(AnimatedVideo {
+                holder: holder.downgrade(),
+                play: play_rc,
+                poster: poster_rc.clone(),
+            });
+        });
+        holder.connect_map(|holder| {
+            watch_animated_video_ancestors(holder);
+            schedule_animated_videos_sync();
+        });
+        holder.connect_unmap(move |_| poster_rc());
+        schedule_animated_videos_sync();
     }
     holder.upcast()
+}
+
+struct AnimatedVideo {
+    holder: glib::WeakRef<gtk::Box>,
+    play: Rc<dyn Fn()>,
+    poster: Rc<dyn Fn()>,
+}
+
+#[derive(Default)]
+struct AnimatedVideos {
+    items: Vec<AnimatedVideo>,
+    pending: bool,
+    watched_scrollers: Vec<glib::WeakRef<gtk::ScrolledWindow>>,
+    watched_windows: Vec<glib::WeakRef<gtk::Window>>,
+    watched_toplevels: Vec<glib::WeakRef<gdk::Toplevel>>,
+}
+
+thread_local! {
+    static ANIMATED_VIDEOS: RefCell<AnimatedVideos> = RefCell::default();
+}
+
+fn watch_animated_video_ancestors(holder: &gtk::Box) {
+    ANIMATED_VIDEOS.with_borrow_mut(|state| {
+        state.watched_scrollers.retain(|s| s.upgrade().is_some());
+        state.watched_windows.retain(|w| w.upgrade().is_some());
+        state.watched_toplevels.retain(|t| t.upgrade().is_some());
+        if let Some(scroller) = holder
+            .ancestor(gtk::ScrolledWindow::static_type())
+            .and_then(|w| w.downcast::<gtk::ScrolledWindow>().ok())
+            && !state
+                .watched_scrollers
+                .iter()
+                .any(|s| s.upgrade().is_some_and(|existing| existing == scroller))
+        {
+            state.watched_scrollers.push(scroller.downgrade());
+            let vadj = scroller.vadjustment();
+            vadj.connect_value_changed(|_| schedule_animated_videos_sync());
+            vadj.connect_page_size_notify(|_| schedule_animated_videos_sync());
+            vadj.connect_upper_notify(|_| schedule_animated_videos_sync());
+        }
+        if let Some(window) = holder.root().and_then(|r| r.downcast::<gtk::Window>().ok())
+            && !state
+                .watched_windows
+                .iter()
+                .any(|w| w.upgrade().is_some_and(|existing| existing == window))
+        {
+            state.watched_windows.push(window.downgrade());
+            window.connect_is_active_notify(|_| schedule_animated_videos_sync());
+        }
+        if let Some(toplevel) = holder
+            .native()
+            .and_then(|n| n.surface())
+            .and_then(|s| s.downcast::<gdk::Toplevel>().ok())
+            && !state
+                .watched_toplevels
+                .iter()
+                .any(|t| t.upgrade().is_some_and(|existing| existing == toplevel))
+        {
+            state.watched_toplevels.push(toplevel.downgrade());
+            toplevel.connect_state_notify(|_| schedule_animated_videos_sync());
+        }
+    });
+}
+
+fn schedule_animated_videos_sync() {
+    let should_schedule = ANIMATED_VIDEOS.with_borrow_mut(|state| {
+        if state.pending || state.items.is_empty() {
+            false
+        } else {
+            state.pending = true;
+            true
+        }
+    });
+    if should_schedule {
+        glib::idle_add_local_once(sync_animated_videos);
+    }
+}
+
+fn sync_animated_videos() {
+    let live = ANIMATED_VIDEOS.with_borrow_mut(|state| {
+        state.pending = false;
+        let mut out = Vec::new();
+        state.items.retain(|item| {
+            let Some(holder) = item.holder.upgrade() else {
+                return false;
+            };
+            out.push((holder, item.play.clone(), item.poster.clone()));
+            true
+        });
+        out
+    });
+    let animate =
+        gtk::Settings::default().is_none_or(|settings| settings.is_gtk_enable_animations());
+    for (holder, play, poster) in live {
+        watch_animated_video_ancestors(&holder);
+        if animate && in_view(&holder) && crate::animate::visible(holder.upcast_ref()) {
+            play();
+        } else {
+            poster();
+        }
+    }
 }
 
 /// Whether any of `widget` shows in its scrolled window's viewport.

@@ -21,9 +21,12 @@ export interface CallAudio {
 let current: (() => CallAudio) | undefined;
 let standalone: CallAudio | undefined;
 
-/** The newest call client: the one the page shows. */
-export function provideCallAudio(read: () => CallAudio) {
+/** The newest call client: the one the page shows. Returns a disposer that clears the slot if still owned. */
+export function provideCallAudio(read: () => CallAudio): () => void {
   current = read;
+  return () => {
+    if (current === read) current = undefined;
+  };
 }
 
 /** Without a call client (a page with no voice), the call defaults and a page-wide preparation. */

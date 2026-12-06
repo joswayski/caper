@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <new>
 #include "CaperDenoisePipeline.h"
 #include "CaperVoiceDSP.h"
 
@@ -14,17 +15,20 @@ struct Capture {
 };
 
 extern "C" JNIEXPORT jlong JNICALL
-Java_chat_caper_android_voice_AudioCapture_create(JNIEnv *env, jobject, jstring path, jint rate) {
+Java_chat_caper_android_voice_AudioCapture_create(JNIEnv *env, jclass, jstring path, jint rate) {
     if (!path) return 0;
     const char *name = env->GetStringUTFChars(path, nullptr);
     if (!name) return 0;
     auto *pipeline = CaperDenoisePipelineCreate(name, rate);
     env->ReleaseStringUTFChars(path, name);
-    return pipeline ? reinterpret_cast<jlong>(new Capture{pipeline, {}, 0, rate}) : 0;
+    if (!pipeline) return 0;
+    auto *capture = new (std::nothrow) Capture{pipeline, {}, 0, rate};
+    if (!capture) { CaperDenoisePipelineDestroy(pipeline); return 0; }
+    return reinterpret_cast<jlong>(capture);
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_chat_caper_android_voice_AudioCapture_destroy(JNIEnv *, jobject, jlong handle) {
+Java_chat_caper_android_voice_AudioCapture_destroy(JNIEnv *, jclass, jlong handle) {
     auto *capture = reinterpret_cast<Capture *>(handle);
     if (capture) { CaperDenoisePipelineDestroy(capture->pipeline); delete capture; }
 }

@@ -1682,6 +1682,8 @@ pub(crate) async fn own_account(state: &AppState, user: &accounts::User) -> Valu
     account
 }
 
+const MAX_SIGNED_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
+
 /// Custom pictures leave as asset IDs and gain fresh signed URLs here, the way
 /// message attachments are signed as they leave: nothing stores a URL.
 async fn sign_picture_urls(
@@ -1701,7 +1703,7 @@ async fn sign_picture_urls(
         return response;
     }
     let (mut parts, body) = response.into_parts();
-    let Ok(bytes) = axum::body::to_bytes(body, usize::MAX).await else {
+    let Ok(bytes) = axum::body::to_bytes(body, MAX_SIGNED_RESPONSE_BYTES).await else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     if !pictures::mentioned(&bytes) {
@@ -1710,7 +1712,9 @@ async fn sign_picture_urls(
     let Ok(mut value) = serde_json::from_slice::<Value>(&bytes) else {
         return Response::from_parts(parts, axum::body::Body::from(bytes));
     };
-    pictures::sign(&mut value, &signer, chrono::Utc::now().timestamp());
+    if !pictures::sign(&mut value, &signer, chrono::Utc::now().timestamp()) {
+        return Response::from_parts(parts, axum::body::Body::from(bytes));
+    }
     parts.headers.remove(axum::http::header::CONTENT_LENGTH);
     Response::from_parts(parts, axum::body::Body::from(value.to_string()))
 }

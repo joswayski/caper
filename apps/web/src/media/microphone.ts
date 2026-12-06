@@ -1,3 +1,4 @@
+import { loadAudioWorkletModule } from "./audio-context.ts";
 import { NoiseAssets } from "./noise-assets.ts";
 import { DpdfnetPreparation } from "./dpdfnet-preparation.ts";
 import { beginCapture } from "../audio/session.ts";
@@ -270,8 +271,9 @@ export async function captureMicrophone(
   const presetName = mode === "deepfilter-gentle" ? "gentle" : mode === "deepfilter-strong" ? "strong" : "balanced";
 
   const addWorklet = async (engine: "dpdfnet8" | "noise") => {
-    if (context!.sampleRate !== 48_000) await context!.audioWorklet.addModule("/audio/resampler-v1/resampler.js");
-    await context!.audioWorklet.addModule(
+    if (context!.sampleRate !== 48_000) await loadAudioWorkletModule(context!, "/audio/resampler-v1/resampler.js");
+    await loadAudioWorkletModule(
+      context!,
       engine === "dpdfnet8" ? "/audio/dpdfnet8-v2/worklet-v4.js" : "/audio/noise-v1/worklet-v2.js",
     );
   };

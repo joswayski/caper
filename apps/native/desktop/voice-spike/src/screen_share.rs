@@ -3,7 +3,7 @@
 //! WebRTC video source (plus a local BGRA preview frame), and echo-free
 //! computer/application sound loopback on Windows and Linux.
 
-use super::ScreenFrame;
+use super::{OwnScreenPreview, ScreenFrame};
 use libwebrtc::audio_frame::AudioFrame;
 use libwebrtc::audio_source::native::NativeAudioSource;
 use libwebrtc::desktop_capturer::{
@@ -813,7 +813,7 @@ impl Capture {
         video: NativeVideoSource,
         max_height: u32,
         frame_rate: u32,
-        preview: Option<Arc<Mutex<Option<ScreenFrame>>>>,
+        preview: Option<OwnScreenPreview>,
     ) -> Result<Self, CaptureFailure> {
         let (first, started) = tokio::sync::oneshot::channel();
         let stop = Arc::new(AtomicBool::new(false));
@@ -900,7 +900,7 @@ fn capture(
     video: NativeVideoSource,
     max_height: u32,
     frame_rate: u32,
-    preview: Option<Arc<Mutex<Option<ScreenFrame>>>>,
+    preview: Option<OwnScreenPreview>,
     stop: &AtomicBool,
     ended: &Arc<AtomicBool>,
     first: Started,
@@ -945,8 +945,10 @@ fn capture(
                 return;
             };
             video.capture_frame(&VideoFrame::new(VideoRotation::VideoRotation0, buffer));
-            // Keep a local BGRA preview (~30 fps max, up to 960×540) so the sharer can see what they share.
+            // Keep a local BGRA preview (~30 fps max, up to 960×540) only while
+            // the UI is actually observing it; skip scaling when preview is hidden.
             if let Some(sink) = &preview
+                && sink.is_observed()
                 && last_preview.elapsed() >= Duration::from_millis(33)
                 && let Some((pw, ph, pixels)) = scale_bgra(
                     frame.data(),
@@ -959,7 +961,7 @@ fn capture(
             {
                 last_preview = Instant::now();
                 let sequence = preview_seq.fetch_add(1, Ordering::Relaxed) + 1;
-                if let Ok(mut guard) = sink.lock() {
+                if let Ok(mut guard) = sink.frame.lock() {
                     *guard = Some(ScreenFrame {
                         width: pw,
                         height: ph,

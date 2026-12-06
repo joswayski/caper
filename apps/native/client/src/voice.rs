@@ -12,6 +12,7 @@ use media::{
 use serde::{Deserialize, Serialize};
 use state::{CallContext, CallState, Phase};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -320,6 +321,22 @@ fn voice_sound(before: &Heard, after: &Heard, deafened: bool) -> Option<VoiceSou
     }
 }
 
+/// Which participants are actively speaking (local, remote participant IDs).
+type SpeakingSet = (bool, BTreeSet<String>);
+
+fn active_speaking(activity: &VoiceActivity, now: Instant) -> SpeakingSet {
+    let local = activity
+        .local
+        .is_some_and(|loud| now.saturating_duration_since(loud) < SPEAKING_RELEASE);
+    let participants = activity
+        .participants
+        .iter()
+        .filter(|(_, loud)| now.saturating_duration_since(**loud) < SPEAKING_RELEASE)
+        .map(|(id, _)| id.clone())
+        .collect();
+    (local, participants)
+}
+
 pub struct Voice {
     pub state: CallState,
     pub participants: Vec<Participant>,
@@ -329,6 +346,10 @@ pub struct Voice {
     pub diagnostics: Option<(media::Diagnostics, Instant)>,
     pub join_times: Option<JoinTimes>,
     pub activity: VoiceActivity,
+    /// Active speaking set pushed by the call worker only when it changes.
+    live_speaking: Option<SpeakingSet>,
+    /// True while a UI surface is displaying connection diagnostics.
+    watch_diagnostics: Arc<AtomicBool>,
     pub inputs: Vec<(String, String)>,
     pub outputs: Vec<(String, String)>,
     pub default_input: Option<String>,
@@ -404,6 +425,7 @@ enum Operation {
     Share { source: ShareSource, audio: bool },
     StopShare,
     ConfirmShare,
+    PollDiagnostics,
 }
 
 enum Report {
@@ -414,7 +436,7 @@ enum Report {
     Changed(u64, Result<(), VoiceError>),
     Diagnostics(u64, media::Diagnostics),
     Timing(u64, JoinTimes),
-    Activity(u64, VoiceActivity),
+    Activity(u64, VoiceActivity, SpeakingSet),
     Devices(
         u64,
         Result<media::AudioDevices, String>,
@@ -438,6 +460,27 @@ enum Report {
 }
 
 impl Voice {
+    /// Whether connection details can be opened (an active call or cached stats).
+    pub fn connection_details_available(&self) -> bool {
+        self.diagnostics.is_some()
+            || matches!(
+                self.state.phase,
+                Phase::Connected(_) | Phase::Reconnecting(_)
+            )
+    }
+
+    /// Enables or disables 3 s WebRTC connection diagnostics polling while
+    /// the Connection details view is open.
+    pub fn set_watching_diagnostics(&self, watching: bool) {
+        let prev = self.watch_diagnostics.swap(watching, Ordering::AcqRel);
+        if watching
+            && !prev
+            && let Some(commands) = &self.commands
+        {
+            let _ = commands.send(Operation::PollDiagnostics);
+        }
+    }
+
     pub fn audio_processing_report(&self) -> Option<serde_json::Value> {
         let stats = self.control.as_ref()?.audio_processing_diagnostics()?;
         Some(serde_json::json!({
@@ -463,6 +506,8 @@ impl Voice {
             diagnostics: None,
             join_times: None,
             activity: VoiceActivity::default(),
+            live_speaking: None,
+            watch_diagnostics: Arc::new(AtomicBool::new(false)),
             inputs: vec![],
             outputs: vec![],
             default_input: None,
@@ -638,6 +683,7 @@ impl Voice {
         let input = self.preferences.input.clone();
         let output = self.preferences.output.clone();
         let channel_id = scoped.then(|| self.state.active_channel().unwrap().to_owned());
+        let watch_diagnostics = self.watch_diagnostics.clone();
         std::thread::spawn(move || {
             let runtime = match tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
@@ -728,7 +774,7 @@ impl Voice {
             let mut polled: Option<Snapshot> = None;
             let mut next_snapshot = Instant::now();
             let mut next_diagnostics = Instant::now();
-            let mut activity = VoiceActivity::default();
+            let mut speaking: SpeakingSet = (false, BTreeSet::new());
             let mut inputs = None;
             let mut next_inputs = Instant::now();
             let mut next_turn = session
@@ -823,6 +869,9 @@ impl Voice {
                             report(&events, &repaint, Report::Failed(generation, error));
                         }
                         next_snapshot = Instant::now();
+                    }
+                    Ok(Operation::PollDiagnostics) => {
+                        next_diagnostics = Instant::now();
                     }
                     Ok(command) => {
                         let result = match command {
@@ -942,9 +991,14 @@ impl Voice {
                 }
                 if ready && !control.is_cancelled() {
                     let current = control.voice_activity();
-                    if current != activity {
-                        activity = current.clone();
-                        report(&events, &repaint, Report::Activity(generation, current));
+                    let next_speaking = active_speaking(&current, Instant::now());
+                    if next_speaking != speaking {
+                        speaking = next_speaking.clone();
+                        report(
+                            &events,
+                            &repaint,
+                            Report::Activity(generation, current, next_speaking),
+                        );
                     }
                 }
                 if control.take_capture_failure() {
@@ -965,7 +1019,11 @@ impl Voice {
                     }
                     next_inputs = Instant::now() + Duration::from_secs(2);
                 }
-                if ready && !control.is_cancelled() && Instant::now() >= next_diagnostics {
+                if ready
+                    && !control.is_cancelled()
+                    && watch_diagnostics.load(Ordering::Acquire)
+                    && Instant::now() >= next_diagnostics
+                {
                     if let Ok(Ok(stats)) = runtime.block_on(async {
                         tokio::time::timeout(Duration::from_secs(2), session.diagnostics()).await
                     }) {
@@ -1013,6 +1071,7 @@ impl Voice {
         self.diagnostics = None;
         self.join_times = None;
         self.activity = VoiceActivity::default();
+        self.live_speaking = None;
         self.participant_playback.clear();
         self.clear_lost_microphone();
         self.input_reopened = None;
@@ -1486,6 +1545,16 @@ impl Voice {
     /// Only this client's own call has levels; `muted` is the local mute for
     /// yourself and the roster's flag for others, as on web.
     pub fn speaking(&self, participant: &str, muted: bool, now: Instant) -> bool {
+        if muted {
+            return false;
+        }
+        if let Some((local, participants)) = &self.live_speaking {
+            return if participant == self.self_id {
+                *local
+            } else {
+                participants.contains(participant)
+            };
+        }
         let last_loud = if participant == self.self_id {
             self.activity.local
         } else {
@@ -1496,6 +1565,11 @@ impl Voice {
 
     /// When the next lit voice releases, so the UI repaints on time.
     pub fn next_speaking_release(&self, now: Instant) -> Option<Duration> {
+        if self.live_speaking.is_some() {
+            // The call worker pushes a fresh Report::Activity when a speaker
+            // drops below the release window, so no UI timer is needed.
+            return None;
+        }
         self.activity
             .local
             .iter()
@@ -1943,8 +2017,9 @@ impl Voice {
                 Report::Diagnostics(g, stats) if g == self.state.generation => {
                     self.diagnostics = Some((stats, Instant::now()));
                 }
-                Report::Activity(g, activity) if g == self.state.generation => {
+                Report::Activity(g, activity, speaking) if g == self.state.generation => {
                     self.activity = activity;
+                    self.live_speaking = Some(speaking);
                 }
                 Report::InputLost(g) if g == self.state.generation => {
                     self.input_lost(Instant::now());
@@ -3016,6 +3091,7 @@ mod tests {
                     local: Some(loud),
                     participants: BTreeMap::new(),
                 },
+                (true, BTreeSet::new()),
             ))
             .unwrap();
         voice.receive();

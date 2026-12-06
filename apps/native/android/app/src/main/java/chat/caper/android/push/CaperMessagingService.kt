@@ -13,6 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.security.MessageDigest
 
@@ -54,29 +55,31 @@ object PushRegistration {
         return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(ENABLED, null) == sessionKey(token)
     }
 
-    suspend fun enable(context: Context) {
-        if (!BuildConfig.FIREBASE_ENABLED) return
-        val accountToken = TokenStore(context).read() ?: return
+    suspend fun isEnabled(context: Context): Boolean = withContext(Dispatchers.IO) { enabled(context) }
+
+    suspend fun enable(context: Context) = withContext(Dispatchers.IO) {
+        if (!BuildConfig.FIREBASE_ENABLED) return@withContext
+        val accountToken = TokenStore(context).read() ?: return@withContext
         check(context.getSystemService(NotificationManager::class.java).areNotificationsEnabled()) { "Allow notifications in Android settings first." }
-        if ("fcm" !in CaperApi().pushConfig(accountToken).platforms) return
+        if ("fcm" !in CaperApi().pushConfig(accountToken).platforms) return@withContext
         val messaging = FirebaseMessaging.getInstance()
         messaging.isAutoInitEnabled = true
         val deviceToken = messaging.token.await()
-        if (TokenStore(context).read() != accountToken) return
+        if (TokenStore(context).read() != accountToken) return@withContext
         CaperNotifications.createChannels(context)
         CaperApi().registerPush(accountToken, deviceToken, BuildConfig.APPLICATION_ID)
         if (TokenStore(context).read() == accountToken) context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(ENABLED, sessionKey(accountToken)).apply()
     }
 
-    suspend fun register(context: Context, deviceToken: String) {
-        if (!enabled(context)) return
+    suspend fun register(context: Context, deviceToken: String) = withContext(Dispatchers.IO) {
+        if (!enabled(context)) return@withContext
         TokenStore(context).read()?.let { CaperApi().registerPush(it, deviceToken, BuildConfig.APPLICATION_ID) }
     }
 
-    suspend fun disable(context: Context, accountToken: String?) {
-        if (!BuildConfig.FIREBASE_ENABLED || accountToken == null) return
+    suspend fun disable(context: Context, accountToken: String?) = withContext(Dispatchers.IO) {
+        if (!BuildConfig.FIREBASE_ENABLED || accountToken == null) return@withContext
         val preferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        if (preferences.getString(ENABLED, null) != sessionKey(accountToken)) return
+        if (preferences.getString(ENABLED, null) != sessionKey(accountToken)) return@withContext
         preferences.edit().remove(ENABLED).apply()
         FirebaseMessaging.getInstance().isAutoInitEnabled = false
         CaperNotifications.cancelAll(context)

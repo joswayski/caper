@@ -50,6 +50,7 @@ import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** Which part of an options menu shows: its own items, the notification levels, or the mute choices. */
 internal enum class NotificationMenuPage { Main, Level, Mute }
@@ -283,18 +284,21 @@ internal enum class NotificationMenuPage { Main, Level, Mute }
  */
 @Composable internal fun NotificationSettingsSection(state: AppUiState, viewModel: CaperViewModel) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val account = state.account?.id
     var pushAvailable by remember(account) { mutableStateOf(false) }
-    var pushEnabled by remember(account) { mutableStateOf(PushRegistration.enabled(context)) }
+    var pushEnabled by remember(account) { mutableStateOf(false) }
     var pushWorking by remember(account) { mutableStateOf(false) }
     var pushError by remember(account) { mutableStateOf<String?>(null) }
     var pushRequestEpoch by remember { mutableLongStateOf(-1L) }
     val enablePush = {
         pushWorking = true
         viewModel.enablePush { error ->
-            pushWorking = false
-            pushEnabled = PushRegistration.enabled(context)
-            pushError = error
+            scope.launch {
+                pushEnabled = PushRegistration.isEnabled(context)
+                pushWorking = false
+                pushError = error
+            }
         }
     }
     val pushPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -304,6 +308,7 @@ internal enum class NotificationMenuPage { Main, Level, Mute }
     }
     LaunchedEffect(account) {
         viewModel.refreshNotificationSettings()
+        pushEnabled = PushRegistration.isEnabled(context)
         if (BuildConfig.FIREBASE_ENABLED && account != null) pushAvailable = viewModel.canEnablePush()
     }
     val settings = state.notificationSettings

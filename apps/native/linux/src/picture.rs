@@ -367,12 +367,17 @@ impl App {
                 Ok(changed) => {
                     // The uploaded frames show at once, before any fetch.
                     if let Some((asset, frames)) = changed.local {
+                        let glow = matches!(changed.applied, Applied::Space(_)).then(|| {
+                            frames
+                                .first()
+                                .and_then(|(first, _)| crate::images::glow_for(first))
+                        });
                         self.images.loaded(
                             self.images.generation(),
                             asset,
                             String::new(),
                             Some(frames),
-                            None,
+                            glow,
                             caper_client::pictures::DISPLAY_EDGE,
                         );
                     }

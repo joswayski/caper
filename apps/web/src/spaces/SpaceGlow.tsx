@@ -633,15 +633,16 @@ const SpaceGlow = memo(function SpaceGlow({
     const sideCanvas = panel?.querySelector<HTMLCanvasElement>(":scope > .nav-glow-sidebar") ?? null;
     if (!railCanvas || !rail) return;
 
-    const railSetup = setUp(railCanvas);
+    let railSetup = setUp(railCanvas);
     if (!railSetup) {
       rail.dataset.glow = "off";
       if (room) room.dataset.navGlow = "off";
       return;
     }
-    const sideSetup = sideCanvas ? setUp(sideCanvas) : undefined;
+    let sideSetup = sideCanvas ? setUp(sideCanvas) : undefined;
     if (room) room.dataset.navGlow = sideSetup ? "on" : "off";
-
+    let railLost = false;
+    let sideLost = false;
     const probe = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
     const reduced = matchMedia("(prefers-reduced-motion: reduce)");
     const narrow = matchMedia("(max-width: 760px)");
@@ -810,6 +811,7 @@ const SpaceGlow = memo(function SpaceGlow({
 
     const draw = (now: number) => {
       frame = 0;
+      if (railLost || !railSetup || railSetup.gl.isContextLost()) return;
       const dt = last ? Math.min(0.1, Math.max(0, (now - last) / 1000)) : 0;
       last = now;
       if (layoutDirty) readLayout();
@@ -819,7 +821,7 @@ const SpaceGlow = memo(function SpaceGlow({
       // covered glow lands at once and rests instead of being cut off mid-flight (Apple's `covered`).
       const covered = !open && narrow.matches;
 
-      const hasAny = !!activeSpaceRect || (!!sideSetup && !!activeRowRect);
+      const hasAny = !!activeSpaceRect || (!!sideSetup && !sideLost && !!activeRowRect);
       if (!hasAny || !railW) {
         if (lastHidden !== true) {
           railCanvas.style.visibility = "hidden";
@@ -835,7 +837,7 @@ const SpaceGlow = memo(function SpaceGlow({
       }
       if (lastHidden !== false) {
         railCanvas.style.visibility = "";
-        if (sideCanvas) sideCanvas.style.visibility = sideSetup ? "" : "hidden";
+        if (sideCanvas) sideCanvas.style.visibility = sideSetup && !sideLost ? "" : "hidden";
         lastHidden = false;
       }
 
@@ -1041,7 +1043,7 @@ const SpaceGlow = memo(function SpaceGlow({
         railCanvas.style.visibility = "hidden";
       }
 
-      if (sideCanvas && sideSetup) {
+      if (sideCanvas && sideSetup && !sideLost && !sideSetup.gl.isContextLost()) {
         const sideTransform = `translateY(${clampedMin}px)`;
         if (sideTransform !== lastSideTransform) {
           sideCanvas.style.transform = sideTransform;
@@ -1062,7 +1064,7 @@ const SpaceGlow = memo(function SpaceGlow({
     };
 
     const schedule = () => {
-      if (!frame) frame = requestAnimationFrame(draw);
+      if (!frame && !railLost && railSetup) frame = requestAnimationFrame(draw);
     };
     kick.current = (prime = false) => {
       layoutDirty = true;
@@ -1123,9 +1125,44 @@ const SpaceGlow = memo(function SpaceGlow({
     window.addEventListener("blur", onBlur);
     reduced.addEventListener("change", wake);
     colorScheme.addEventListener("change", onTheme);
-    const lost = (event: Event) => event.preventDefault();
-    railCanvas.addEventListener("webglcontextlost", lost);
-    sideCanvas?.addEventListener("webglcontextlost", lost);
+    const onRailLost = (event: Event) => {
+      event.preventDefault();
+      railLost = true;
+      cancelScheduled();
+      last = 0;
+    };
+    const onSideLost = (event: Event) => {
+      event.preventDefault();
+      sideLost = true;
+      if (sideCanvas) sideCanvas.style.visibility = "hidden";
+      if (room) room.dataset.navGlow = "off";
+    };
+    const onRailRestored = () => {
+      railLost = false;
+      railSetup = setUp(railCanvas);
+      if (!railSetup) {
+        rail.dataset.glow = "off";
+        return;
+      }
+      delete rail.dataset.glow;
+      lastRailHeight = "";
+      lastRailTransform = "";
+      lastHidden = undefined;
+      kick.current();
+    };
+    const onSideRestored = () => {
+      sideLost = false;
+      sideSetup = sideCanvas ? setUp(sideCanvas) : undefined;
+      if (room) room.dataset.navGlow = sideSetup ? "on" : "off";
+      lastSideHeight = "";
+      lastSideTransform = "";
+      lastHidden = undefined;
+      kick.current();
+    };
+    railCanvas.addEventListener("webglcontextlost", onRailLost);
+    railCanvas.addEventListener("webglcontextrestored", onRailRestored);
+    sideCanvas?.addEventListener("webglcontextlost", onSideLost);
+    sideCanvas?.addEventListener("webglcontextrestored", onSideRestored);
     schedule();
     return () => {
       cancelScheduled();
@@ -1139,10 +1176,12 @@ const SpaceGlow = memo(function SpaceGlow({
       window.removeEventListener("blur", onBlur);
       reduced.removeEventListener("change", wake);
       colorScheme.removeEventListener("change", onTheme);
-      railCanvas.removeEventListener("webglcontextlost", lost);
-      sideCanvas?.removeEventListener("webglcontextlost", lost);
+      railCanvas.removeEventListener("webglcontextlost", onRailLost);
+      railCanvas.removeEventListener("webglcontextrestored", onRailRestored);
+      sideCanvas?.removeEventListener("webglcontextlost", onSideLost);
+      sideCanvas?.removeEventListener("webglcontextrestored", onSideRestored);
       setTimeout(() => {
-        if (!railCanvas.isConnected) railSetup.gl.getExtension("WEBGL_lose_context")?.loseContext();
+        if (!railCanvas.isConnected) railSetup?.gl.getExtension("WEBGL_lose_context")?.loseContext();
         if (sideCanvas && !sideCanvas.isConnected) sideSetup?.gl.getExtension("WEBGL_lose_context")?.loseContext();
       });
       kick.current = () => {};

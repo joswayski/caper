@@ -160,10 +160,31 @@ import SwiftUI
 private enum SpoilerBlur {
     private static let context = CIContext()
     nonisolated(unsafe) private static let cache: NSCache<NSString, CGImage> = {
-        let cache = NSCache<NSString, CGImage>(); cache.totalCostLimit = 64 << 20; return cache
+        let cache = NSCache<NSString, CGImage>()
+        #if os(iOS)
+        cache.totalCostLimit = 16 << 20
+        #else
+        cache.totalCostLimit = 64 << 20
+        #endif
+        return cache
     }()
+    #if os(iOS)
+    nonisolated(unsafe) private static let lifecycleObservers: [NSObjectProtocol] = {
+        let center = NotificationCenter.default
+        let memory = center.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { _ in
+            cache.removeAllObjects()
+        }
+        let background = center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
+            cache.removeAllObjects()
+        }
+        return [memory, background]
+    }()
+    #endif
 
     static func blurred(_ still: CGImage, id: String) async -> CGImage? {
+        #if os(iOS)
+        _ = lifecycleObservers
+        #endif
         if let cached = cache.object(forKey: id as NSString) { return cached }
         let rendered = await Task.detached(priority: .userInitiated) { () -> CGImage? in
             let input = CIImage(cgImage: still)
@@ -274,8 +295,10 @@ import AppKit
     }
     private var frames: [CGRect] { NativeSentFiles.frames(files, width: bounds.width) { tiles[$0]?.height(for: $1) ?? 64 } }
     override func layout() {
-        super.layout(); for (file, frame) in zip(files, frames) { tiles[file.id]?.frame = frame }
-        let height = intrinsicContentSize.height
+        super.layout()
+        let rects = frames
+        for (file, frame) in zip(files, rects) { tiles[file.id]?.frame = frame }
+        let height = rects.map(\.maxY).max() ?? 0
         if height != lastHeight { lastHeight = height; invalidateIntrinsicContentSize(); DispatchQueue.main.async { [weak self] in self?.heightChanged?() } }
     }
 }
@@ -414,8 +437,10 @@ import UIKit
         NativeSentFiles.frames(files, width: bounds.width, compact: traitCollection.horizontalSizeClass == .compact) { tiles[$0]?.height(for: $1) ?? 64 }
     }
     override func layoutSubviews() {
-        super.layoutSubviews(); for (file, frame) in zip(files, frames) { tiles[file.id]?.frame = frame }
-        let height = intrinsicContentSize.height
+        super.layoutSubviews()
+        let rects = frames
+        for (file, frame) in zip(files, rects) { tiles[file.id]?.frame = frame }
+        let height = rects.map(\.maxY).max() ?? 0
         if height != lastHeight { lastHeight = height; invalidateIntrinsicContentSize(); heightChanged?() }
     }
 }
@@ -433,6 +458,7 @@ import UIKit
     private var file: ChatAttachment?
     private var revealed = false
     private var generation = 0
+    private var lifecycleObservers: [NSObjectProtocol] = []
     init(chat: ChatModel?, activate: @escaping () -> Void, hide: @escaping () -> Void) {
         self.chat = chat; self.hide = UIKitMessageDialog.button("Hide spoiler", action: hide)
         super.init(frame: .zero); layer.cornerRadius = CaperTheme.Radius.item; clipsToBounds = true
@@ -446,8 +472,18 @@ import UIKit
         for view in [badge, length] as [UIView] { view.isUserInteractionEnabled = false; view.isAccessibilityElement = false }
         addSubview(text); addSubview(badge); addSubview(length); addSubview(open); addSubview(self.hide)
         open.addAction(UIAction { _ in activate() }, for: .touchUpInside); media.changed = { [weak self] in self?.render() }
+        let center = NotificationCenter.default
+        lifecycleObservers = [
+            center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.media.setHidden(true) }
+            },
+            center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.media.setHidden(false) }
+            },
+        ]
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    isolated deinit { lifecycleObservers.forEach(NotificationCenter.default.removeObserver) }
     func update(_ file: ChatAttachment, revealed: Bool) {
         self.file = file; self.revealed = revealed
         if file.voice && file.kind == .audio && file.status == .ready && !file.unavailable && file.url != nil && (!file.spoiler || revealed) {
@@ -466,7 +502,17 @@ import UIKit
         return max(64, text.sizeThatFits(CGSize(width: max(1, width - 20), height: .greatestFiniteMagnitude)).height + 24)
     }
     func toggleAudio() { media.toggleAudio() }
-    override func didMoveToWindow() { super.didMoveToWindow(); generation += 1; if window != nil { if voice == nil { media.start() }; observe(generation) } else { media.stop() } }
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        generation += 1
+        if window != nil {
+            media.setHidden(UIApplication.shared.applicationState == .background)
+            if voice == nil { media.start() }
+            observe(generation)
+        } else {
+            media.stop()
+        }
+    }
     private func observe(_ token: Int) { guard window != nil, token == generation else { return }; withObservationTracking { render() } onChange: { [weak self] in Task { @MainActor in self?.observe(token) } } }
     private func render() {
         guard let file else { return }

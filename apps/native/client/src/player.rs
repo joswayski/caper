@@ -56,6 +56,7 @@ pub struct Player {
     position_ms: u64,
     volume: f32,
     muted: bool,
+    looping: bool,
     session: Option<Session>,
     error: Option<String>,
     audio_only: bool,
@@ -125,6 +126,7 @@ impl Player {
             position_ms: 0,
             volume: 1.0,
             muted: false,
+            looping: false,
             session: None,
             error: None,
             audio_only: false,
@@ -137,6 +139,15 @@ impl Player {
         Self {
             audio_only: true,
             ..Self::new(binary, input, 2, 2, duration_ms, None, [2.0, 2.0])
+        }
+    }
+
+    /// Enables seamless muted looping (for GIF-style animated videos): uses
+    /// FFmpeg `-stream_loop -1` and skips the audio decoder and rodio output.
+    pub fn set_looping(&mut self, looping: bool) {
+        self.looping = looping;
+        if looping {
+            self.muted = true;
         }
     }
 
@@ -191,11 +202,15 @@ impl Player {
 
     /// Current playback time.
     pub fn position_ms(&self) -> u64 {
-        match (&self.session, self.state) {
+        let pos = match (&self.session, self.state) {
             (Some(session), State::Playing) => session.clock_ms(),
             _ => self.position_ms,
+        };
+        if self.looping {
+            self.duration_ms.filter(|&d| d > 0).map_or(pos, |d| pos % d)
+        } else {
+            pos.min(self.duration_ms.unwrap_or(u64::MAX))
         }
-        .min(self.duration_ms.unwrap_or(u64::MAX))
     }
 
     pub fn play(&mut self) {
@@ -253,9 +268,7 @@ impl Player {
         }
     }
 
-    /// Advance to the frame for the current time, handing it to `show`
-    /// (its size and unpremultiplied RGBA); returns when to redraw.
-    pub fn update(&mut self, mut show: impl FnMut([usize; 2], &[u8])) -> Option<Duration> {
+    fn take_due_frame(&mut self) -> Option<(Option<Frame>, Option<Duration>)> {
         let session = self.session.as_mut()?;
         let paused = self.state != State::Playing;
         let clock = if paused {
@@ -287,30 +300,54 @@ impl Player {
                 _ => break,
             }
         }
-        if let Some(frame) = shown {
+        if shown.is_some() {
             session.shown_any = true;
-            show(self.size, &frame.pixels);
-            let _ = session.recycle.try_send(frame.pixels);
         }
         if paused {
-            return (!session.shown_any && !session.video_done)
-                .then_some(Duration::from_millis(10));
+            let next =
+                (!session.shown_any && !session.video_done).then_some(Duration::from_millis(10));
+            return Some((shown, next));
         }
         let audio_done = session.audio.as_ref().is_none_or(Audio::finished);
         if session.video_done && session.next.is_none() && audio_done {
             self.position_ms = self.duration_ms.unwrap_or(clock);
             self.session = None;
             self.state = State::Ended;
-            return None;
+            return Some((shown, None));
         }
-        // Audio ran out first: keep time with the wall clock from here.
+        // Audio ran out first (or muted looping video): keep time with wall clock.
         if audio_done && session.wall.is_none() {
             session.wall = Some((Instant::now(), clock));
         }
-        Some(match &session.next {
+        let next = Some(match &session.next {
             Some(frame) => Duration::from_millis(frame.pts_ms.saturating_sub(clock).clamp(1, 40)),
             None => Duration::from_millis(10),
-        })
+        });
+        Some((shown, next))
+    }
+
+    /// Advance to the frame for the current time, handing it to `show`
+    /// (its size and unpremultiplied RGBA) and recycling its buffer afterward;
+    /// returns when to redraw.
+    pub fn update(&mut self, mut show: impl FnMut([usize; 2], &[u8])) -> Option<Duration> {
+        let (shown, next) = self.take_due_frame()?;
+        if let Some(frame) = shown {
+            show(self.size, &frame.pixels);
+            if let Some(session) = &self.session {
+                let _ = session.recycle.try_send(frame.pixels);
+            }
+        }
+        next
+    }
+
+    /// Like [`Self::update`], handing ownership of the decoded RGBA `Vec<u8>`
+    /// to `show` (e.g. for zero-copy `glib::Bytes::from_owned`).
+    pub fn update_owned(&mut self, mut show: impl FnMut([usize; 2], Vec<u8>)) -> Option<Duration> {
+        let (shown, next) = self.take_due_frame()?;
+        if let Some(frame) = shown {
+            show(self.size, frame.pixels);
+        }
+        next
     }
 }
 
@@ -334,8 +371,16 @@ impl Session {
                 shown_any: false,
             });
         }
-        let mut video = crate::ffmpeg::command(&player.binary)
-            .args(["-loglevel", "error", "-ss", &seek, "-i", &player.input])
+        let mut command = crate::ffmpeg::command(&player.binary);
+        command.args(["-loglevel", "error"]);
+        if player.looping {
+            command.args(["-stream_loop", "-1"]);
+        }
+        if start_ms > 0 {
+            command.args(["-ss", &seek]);
+        }
+        let mut video = command
+            .args(["-i", &player.input])
             .args(["-map", "0:v:0", "-an", "-sn"])
             .args([
                 "-vf",
@@ -355,7 +400,16 @@ impl Session {
         std::thread::spawn(move || {
             read_frames(stdout, frame_bytes, start_ms, interval, sender, recycled)
         });
-        let audio = Audio::start(player, &seek, play);
+        let audio = if player.looping {
+            None
+        } else {
+            Audio::start(player, &seek, play)
+        };
+        let wall = if audio.is_none() && play {
+            Some((Instant::now(), start_ms))
+        } else {
+            None
+        };
         Ok(Self {
             start_ms,
             frames,
@@ -364,7 +418,7 @@ impl Session {
             video_done: false,
             video: Arc::new(Mutex::new(Some(video))),
             audio,
-            wall: None,
+            wall,
             shown_any: false,
         })
     }

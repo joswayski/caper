@@ -1876,15 +1876,17 @@ fn paint(session: &mut Session, cr: &cairo::Context, width: f64, height: f64) {
         let key = (shown.rotation, shown.marks.clone());
         if covered && let Some(rendered) = &rendered {
             // Blurred as a spoilered attachment's cover is.
-            let blurred =
-                caper_client::media::blur(&caper_client::Rgba::from_image(rendered.clone()));
-            session.cover = image::RgbaImage::from_raw(
-                blurred.size[0] as u32,
-                blurred.size[1] as u32,
-                blurred.pixels,
-            )
-            .and_then(|cover| surface(&cover))
-            .map(|cover| (key.0, key.1.clone(), cover));
+            session.cover =
+                caper_client::media::blur(&caper_client::Rgba::from_image(rendered.clone()))
+                    .and_then(|blurred| {
+                        image::RgbaImage::from_raw(
+                            blurred.size[0] as u32,
+                            blurred.size[1] as u32,
+                            blurred.pixels,
+                        )
+                    })
+                    .and_then(|cover| surface(&cover))
+                    .map(|cover| (key.0, key.1.clone(), cover));
         }
         session.rendered = rendered
             .and_then(|rendered| surface(&rendered))

@@ -108,6 +108,7 @@ public struct MessageLinkTarget: Equatable, Sendable {
     @ObservationIgnored private var shown: [String: Date] = [:]
     @ObservationIgnored private var tasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var paused = false
     @ObservationIgnored var resolve: ((MessageLinkTarget) async throws -> ForwardSource?)?
     @ObservationIgnored var open: ((URL) -> Bool)?
     nonisolated private static let maxEntries = 200
@@ -150,6 +151,20 @@ public struct MessageLinkTarget: Equatable, Sendable {
         return targets.compactMap { target in cards[target.messageID].map { Linked(target: target, card: $0) } }
     }
 
+    /// Cancels background polling while inactive; resumes on foreground.
+    public func setPaused(_ paused: Bool) {
+        guard self.paused != paused else { return }
+        self.paused = paused
+        if paused {
+            generation += 1
+            for task in tasks.values { task.cancel() }
+            tasks = [:]
+            pending = []
+        } else if !shown.isEmpty {
+            revision += 1
+        }
+    }
+
     /// Jump to message: opens it where it lives, as an opened link does.
     public func jump(_ target: MessageLinkTarget) {
         if let url = URL(string: MessageLinkTarget.url(channelID: target.channelID, messageID: target.messageID)) { _ = open?(url) }
@@ -176,7 +191,7 @@ public struct MessageLinkTarget: Equatable, Sendable {
 
     private func ask(_ target: MessageLinkTarget, now: Date) {
         let id = target.messageID
-        guard let resolve, !pending.contains(id), asked[id].map({ now.timeIntervalSince($0) >= Self.refresh }) ?? true else { return }
+        guard !paused, let resolve, !pending.contains(id), asked[id].map({ now.timeIntervalSince($0) >= Self.refresh }) ?? true else { return }
         pending.insert(id); asked[id] = now
         let attempt = generation
         tasks[id]?.cancel()
@@ -187,11 +202,11 @@ public struct MessageLinkTarget: Equatable, Sendable {
             } catch { answer = nil } // Asked again at the next refresh; the last answer stays.
             guard let self, self.generation == attempt else { return }
             self.pending.remove(id)
-            guard !Task.isCancelled else { self.tasks.removeValue(forKey: id); return }
+            guard !Task.isCancelled, !self.paused else { self.tasks.removeValue(forKey: id); return }
             if let answer, self.cards[id] != answer { self.cards[id] = answer; self.revision += 1 }
             // Shown cards keep following the original while they are on screen.
             try? await Task.sleep(for: .seconds(Self.refresh))
-            guard !Task.isCancelled, self.generation == attempt, let seen = self.shown[id], Date().timeIntervalSince(seen) < 10 * 60 else {
+            guard !Task.isCancelled, !self.paused, self.generation == attempt, let seen = self.shown[id], Date().timeIntervalSince(seen) < 10 * 60 else {
                 self.tasks.removeValue(forKey: id)
                 return
             }

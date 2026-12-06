@@ -676,28 +676,27 @@ pub(super) async fn vanity_link(
     Extension(principal): Extension<Principal>,
     Path(space): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = pool(&state)?.begin().await.map_err(database_error)?;
-    let space_id = require_space(
-        &mut tx,
+    let pool = pool(&state)?;
+    let space_id = permitted_space(
+        pool,
         &space,
         principal.user.id,
         permissions::VIEW_SETTINGS | permissions::MANAGE_INVITES,
     )
     .await?;
-    let code = live_vanity(&mut tx, space_id).await?;
-    tx.commit().await.map_err(database_error)?;
+    let code = live_vanity(pool, space_id).await?;
     Ok(Json(json!({ "code": code })))
 }
 
-async fn live_vanity(
-    tx: &mut Transaction<'_, Postgres>,
+async fn live_vanity<'a>(
+    executor: impl sqlx::Executor<'a, Database = Postgres>,
     space_id: i64,
 ) -> Result<Option<String>, ApiError> {
     sqlx::query_scalar(
         "SELECT code FROM public.space_invite_links WHERE space_id=$1 AND vanity AND revoked_at IS NULL",
     )
     .bind(space_id)
-    .fetch_optional(&mut **tx)
+    .fetch_optional(executor)
     .await
     .map_err(database_error)
 }
@@ -721,7 +720,17 @@ pub(super) async fn set_vanity_link(
     if RESERVED_VANITY.contains(&code.as_str()) {
         return Err(conflict("vanity link is taken"));
     }
-    let mut tx = pool(&state)?.begin().await.map_err(database_error)?;
+    let pool = pool(&state)?;
+    let space_id =
+        permitted_space(pool, &space, principal.user.id, permissions::MANAGE_INVITES).await?;
+    if live_vanity(pool, space_id).await?.as_deref() == Some(code.as_str()) {
+        return Ok(Json(json!({ "code": code })));
+    }
+    // Shares the owner's invitation budget, so names can't be probed or
+    // claimed in bulk. Run outside `tx` so taken-name conflicts do not roll
+    // back the counter.
+    invite_rate_limit(pool, principal.user.id).await?;
+    let mut tx = pool.begin().await.map_err(database_error)?;
     let space_id = require_space(
         &mut tx,
         &space,
@@ -729,12 +738,10 @@ pub(super) async fn set_vanity_link(
         permissions::MANAGE_INVITES,
     )
     .await?;
-    if live_vanity(&mut tx, space_id).await?.as_deref() == Some(code.as_str()) {
+    if live_vanity(&mut *tx, space_id).await?.as_deref() == Some(code.as_str()) {
+        tx.commit().await.map_err(database_error)?;
         return Ok(Json(json!({ "code": code })));
     }
-    // Shares the owner's invitation budget, so names can't be probed or
-    // claimed in bulk.
-    invite_rate_limit(&mut *tx, principal.user.id).await?;
     let holder: Option<(i64, bool)> =
         sqlx::query_as("SELECT space_id,vanity FROM public.space_invite_links WHERE code=$1")
             .bind(&code)

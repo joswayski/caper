@@ -226,6 +226,43 @@ impl Default for InputProcessing {
     }
 }
 
+#[derive(Clone, Copy)]
+struct ContourCoeffs {
+    strength: u8,
+    hp_alpha: f32,
+    low_alpha: f32,
+    presence_alpha: f32,
+    warmth: f32,
+    presence: f32,
+    makeup: f32,
+    comp_exp: f32,
+}
+
+impl ContourCoeffs {
+    fn for_strength(strength: u8) -> Self {
+        let amount = f32::from(strength) / 100.0;
+        let dt = 1.0 / RATE;
+        let hp_alpha = 1.0 / (1.0 + 2.0 * std::f32::consts::PI * 75.0 * amount * dt);
+        let low_alpha = 2.0 * std::f32::consts::PI * 180.0 * dt;
+        let presence_alpha = 2.0 * std::f32::consts::PI * 3_000.0 * dt;
+        let warmth = 10.0_f32.powf(2.0 * amount / 20.0) - 1.0;
+        let presence = 10.0_f32.powf(1.5 * amount / 20.0) - 1.0;
+        let makeup = 1.35_f32.powf(amount);
+        let ratio = 1.0 + 2.0 * amount;
+        let comp_exp = 1.0 - 1.0 / ratio;
+        Self {
+            strength,
+            hp_alpha,
+            low_alpha,
+            presence_alpha,
+            warmth,
+            presence,
+            makeup,
+            comp_exp,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct VoiceProcessor {
     prev: f32,
@@ -233,9 +270,21 @@ pub struct VoiceProcessor {
     low: f32,
     upper: f32,
     envelope: f32,
+    coeffs: Option<ContourCoeffs>,
 }
 
 impl VoiceProcessor {
+    fn coeffs_for(&mut self, strength: u8) -> ContourCoeffs {
+        if let Some(cached) = self.coeffs
+            && cached.strength == strength
+        {
+            return cached;
+        }
+        let fresh = ContourCoeffs::for_strength(strength);
+        self.coeffs = Some(fresh);
+        fresh
+    }
+
     pub fn process(&mut self, input: &[i16], settings: InputProcessing) -> Vec<i16> {
         let mut out = vec![0i16; input.len()];
         self.process_into(input, settings, &mut out);
@@ -256,30 +305,22 @@ impl VoiceProcessor {
             }
             return;
         }
-        let amount = f32::from(settings.strength) / 100.0;
-        let dt = 1.0 / RATE;
-        let hp_alpha = 1.0 / (1.0 + 2.0 * std::f32::consts::PI * 75.0 * amount * dt);
-        let low_alpha = 2.0 * std::f32::consts::PI * 180.0 * dt;
-        let presence_alpha = 2.0 * std::f32::consts::PI * 3_000.0 * dt;
-        let warmth = 10.0_f32.powf(2.0 * amount / 20.0) - 1.0;
-        let presence = 10.0_f32.powf(1.5 * amount / 20.0) - 1.0;
-        let makeup = 1.35_f32.powf(amount);
+        let c = self.coeffs_for(settings.strength);
         // Fixed compressor constants for 48 kHz voice: 10^(-24/20), 10^(-2/20),
         // and 8 ms / 180 ms envelope steps.
         const THRESHOLD: f32 = 0.063_095_73;
         const LIMIT: f32 = 0.794_328_2;
         const ATTACK: f32 = 0.002_600_780_3;
         const RELEASE: f32 = 0.000_115_734_05;
-        let ratio = 1.0 + 2.0 * amount;
-        let comp_exp = 1.0 - 1.0 / ratio;
         let gain_scale = gain / 32768.0;
-        for (dst, &sample) in out.iter_mut().zip(input) {
+        let mut comp_gain = 1.0_f32;
+        for (i, (dst, &sample)) in out.iter_mut().zip(input).enumerate() {
             let value = f32::from(sample) * gain_scale;
-            self.high = hp_alpha * (self.high + value - self.prev);
+            self.high = c.hp_alpha * (self.high + value - self.prev);
             self.prev = value;
-            self.low += low_alpha * (self.high - self.low);
-            self.upper += presence_alpha * (self.high - self.upper);
-            let shaped = self.high + self.low * warmth + (self.upper - self.low) * presence;
+            self.low += c.low_alpha * (self.high - self.low);
+            self.upper += c.presence_alpha * (self.high - self.upper);
+            let shaped = self.high + self.low * c.warmth + (self.upper - self.low) * c.presence;
             let level = shaped.abs();
             let step = if level > self.envelope {
                 ATTACK
@@ -287,11 +328,16 @@ impl VoiceProcessor {
                 RELEASE
             };
             self.envelope += step * (level - self.envelope);
-            let compressed = if self.envelope > THRESHOLD {
-                shaped * (THRESHOLD / self.envelope).powf(comp_exp)
+            // Update compressor gain reduction every 8 samples (0.17 ms vs 8 ms
+            // attack / 180 ms release), or immediately on threshold crossing.
+            if self.envelope > THRESHOLD {
+                if (i & 7) == 0 || comp_gain == 1.0 {
+                    comp_gain = (THRESHOLD / self.envelope).powf(c.comp_exp);
+                }
             } else {
-                shaped
-            } * makeup;
+                comp_gain = 1.0;
+            }
+            let compressed = shaped * comp_gain * c.makeup;
             *dst = (compressed.clamp(-LIMIT, LIMIT) * 32768.0) as i16;
         }
     }

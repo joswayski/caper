@@ -173,6 +173,9 @@ public enum NativePresentation {
     }
     #endif
 
+    private static let textCache = MessageTextCache()
+    private static let fontCache = MessageFontCache()
+
     /// Formatted message text: fonts, underline, strikethrough, inline code,
     /// syntax-highlighted fenced code blocks, person pills and links. Spoilers
     /// carry `spoilerAttribute` (hosts hide them with `concealSpoilers`);
@@ -180,9 +183,11 @@ public enum NativePresentation {
     /// `quoted` (a forwarded original) draws mentions as quieter pills that
     /// open no profile card.
     public static func messageText(_ text: String, size: CGFloat = 14, mentions: [MessageMention] = [], quoted: Bool = false) -> NSAttributedString {
+        let key = textCache.key(text: text, mentions: mentions, size: size, quoted: quoted)
+        if let cached = textCache.object(forKey: key) { return cached }
         let result = NSMutableAttributedString(string: "")
         let blocks = MessageFormatting.codeBlocks(text)
-        var spoilerGroup = -1, inSpoiler = false
+        var spoilerGroup = -1, inSpoiler = false, hasQuote = false
         let codeBlockStyle = NSMutableParagraphStyle()
         codeBlockStyle.firstLineHeadIndent = 10
         codeBlockStyle.headIndent = 10
@@ -196,13 +201,11 @@ public enum NativePresentation {
             switch block {
             case let .code(codeText, language, _):
                 inSpoiler = false
+                let labelFont = fontCache.codeBlockLabelFont(size: size)
+                let codeFont = fontCache.codeFont(size: size, bold: false)
                 #if os(macOS)
-                let labelFont = NSFont.monospacedSystemFont(ofSize: max(10, size - 3), weight: .medium)
-                let codeFont = NSFont.monospacedSystemFont(ofSize: max(12, size - 1), weight: .regular)
                 let mutedColor = CaperThemeStore.mutedColor
                 #else
-                let labelFont = UIFont.monospacedSystemFont(ofSize: max(10, size - 3), weight: .medium)
-                let codeFont = UIFont.monospacedSystemFont(ofSize: max(12, size - 1), weight: .regular)
                 let mutedColor = UIColor(CaperTheme.muted)
                 #endif
                 let headerAttrs: [NSAttributedString.Key: Any] = [
@@ -228,60 +231,65 @@ public enum NativePresentation {
                 // Keep mentions out of inline code spans while preserving UTF-16 offsets.
                 let mentionScan = parsed.map { $0.code ? String(repeating: " ", count: $0.text.utf16.count) : $0.text }.joined()
                 let segments = MentionAutocomplete.segments(in: mentionScan, mentions: mentions)
+                #if os(macOS)
+                let textColor = CaperThemeStore.textColor
+                let highlightColor = CaperThemeStore.accentColor.withAlphaComponent(quoted ? ReplyMentions.quietAlpha : 0.24)
+                #else
+                let textColor = UIColor(CaperTheme.text)
+                let highlightColor = UIColor(CaperTheme.terracotta).withAlphaComponent(quoted ? ReplyMentions.quietAlpha : 0.24)
+                #endif
+                var segIndex = 0
+                var segmentStart = 0
                 var runStart = 0
                 for run in parsed {
                     if run.spoiler && !inSpoiler { spoilerGroup += 1 }
                     inSpoiler = run.spoiler
-                    let runEnd = runStart + run.text.utf16.count
-                    var segmentStart = 0
-                    for segment in segments {
+                    let runLen = run.text.utf16.count
+                    let runEnd = runStart + runLen
+                    let runNS = run.text as NSString
+                    while segIndex < segments.count {
+                        let segEnd = segmentStart + segments[segIndex].text.utf16.count
+                        if segEnd > runStart { break }
+                        segmentStart = segEnd
+                        segIndex += 1
+                    }
+                    while segIndex < segments.count, segmentStart < runEnd {
+                        let segment = segments[segIndex]
                         let segmentEnd = segmentStart + segment.text.utf16.count
                         let start = max(runStart, segmentStart), end = min(runEnd, segmentEnd)
-                        defer { segmentStart = segmentEnd }
-                        guard start < end else { continue }
-                        let slice = (run.text as NSString).substring(with: NSRange(location: start - runStart, length: end - start))
-                        let weight = run.bold ? "Bold" : segment.highlighted && !quoted ? "Medium" : "Regular"
-                        #if os(macOS)
-                        let font: NSFont
-                        if run.code {
-                            font = NSFont.monospacedSystemFont(ofSize: max(12, size - 1), weight: run.bold ? .bold : .regular)
-                        } else {
-                            let base = NSFont(name: "Figtree-\(weight)", size: size) ?? NSFont.systemFont(ofSize: size)
-                            font = run.italic ? NSFontManager.shared.convert(base, toHaveTrait: .italicFontMask) : base
-                        }
-                        let color = CaperThemeStore.textColor
-                        let highlight = CaperThemeStore.accentColor.withAlphaComponent(quoted ? ReplyMentions.quietAlpha : 0.24)
-                        #else
-                        let font: UIFont
-                        if run.code {
-                            font = UIFont.monospacedSystemFont(ofSize: max(12, size - 1), weight: run.bold ? .bold : .regular)
-                        } else {
-                            let base = UIFont(name: "Figtree-\(weight)", size: size) ?? UIFont.systemFont(ofSize: size)
-                            let descriptor = run.italic ? base.fontDescriptor.withSymbolicTraits(.traitItalic) ?? base.fontDescriptor : base.fontDescriptor
-                            font = UIFont(descriptor: descriptor, size: size)
-                        }
-                        let color = UIColor(CaperTheme.text)
-                        let highlight = UIColor(CaperTheme.terracotta).withAlphaComponent(quoted ? ReplyMentions.quietAlpha : 0.24)
-                        #endif
-                        var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
-                        if run.italic && run.code { attributes[.obliqueness] = 0.2 }
-                        if run.underline { attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue }
-                        if run.strikethrough { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
-                        if run.spoiler { attributes[spoilerAttribute] = spoilerGroup }
-                        if run.quote { attributes[.quoteBar] = true }
-                        if run.code {
-                            attributes[.inlineCodeFill] = true
-                            result.append(NSAttributedString(string: slice, attributes: attributes))
-                        } else if segment.highlighted {
-                            attributes[.backgroundColor] = highlight
-                            if !quoted { attributes[mentionAttribute] = segment.user?.id ?? "" }
-                            result.append(NSAttributedString(string: slice, attributes: attributes))
-                        } else {
-                            for link in MessageLinks.segments(in: slice) {
-                                var linked = attributes
-                                if let href = link.href, let url = URL(string: href) { linked[.link] = url }
-                                result.append(NSAttributedString(string: link.text, attributes: linked))
+                        if start < end {
+                            let slice = (start == runStart && end == runEnd)
+                                ? run.text
+                                : runNS.substring(with: NSRange(location: start - runStart, length: end - start))
+                            let font = run.code
+                                ? fontCache.codeFont(size: size, bold: run.bold)
+                                : fontCache.proseFont(size: size, bold: run.bold, medium: !run.bold && segment.highlighted && !quoted, italic: run.italic)
+                            var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: textColor]
+                            if run.italic && run.code { attributes[.obliqueness] = 0.2 }
+                            if run.underline { attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue }
+                            if run.strikethrough { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+                            if run.spoiler { attributes[spoilerAttribute] = spoilerGroup }
+                            if run.quote { attributes[.quoteBar] = true; hasQuote = true }
+                            if run.code {
+                                attributes[.inlineCodeFill] = true
+                                result.append(NSAttributedString(string: slice, attributes: attributes))
+                            } else if segment.highlighted {
+                                attributes[.backgroundColor] = highlightColor
+                                if !quoted { attributes[mentionAttribute] = segment.user?.id ?? "" }
+                                result.append(NSAttributedString(string: slice, attributes: attributes))
+                            } else {
+                                for link in MessageLinks.segments(in: slice) {
+                                    var linked = attributes
+                                    if let href = link.href, let url = URL(string: href) { linked[.link] = url }
+                                    result.append(NSAttributedString(string: link.text, attributes: linked))
+                                }
                             }
+                        }
+                        if segmentEnd <= runEnd {
+                            segmentStart = segmentEnd
+                            segIndex += 1
+                        } else {
+                            break
                         }
                     }
                     runStart = runEnd
@@ -289,17 +297,21 @@ public enum NativePresentation {
             }
         }
         // Quoted lines start after the 3pt bar and a 12pt gap, as web's quote padding.
-        var quoted: [NSRange] = []
-        result.enumerateAttribute(.quoteBar, in: NSRange(location: 0, length: result.length)) { value, range, _ in
-            if value != nil { quoted.append(range) }
+        if hasQuote {
+            var quotedRanges: [NSRange] = []
+            result.enumerateAttribute(.quoteBar, in: NSRange(location: 0, length: result.length)) { value, range, _ in
+                if value != nil { quotedRanges.append(range) }
+            }
+            let quote = NSMutableParagraphStyle()
+            quote.firstLineHeadIndent = quoteIndent
+            quote.headIndent = quoteIndent
+            for range in quotedRanges {
+                result.addAttribute(.paragraphStyle, value: quote, range: (result.string as NSString).paragraphRange(for: range))
+            }
         }
-        let quote = NSMutableParagraphStyle()
-        quote.firstLineHeadIndent = quoteIndent
-        quote.headIndent = quoteIndent
-        for range in quoted {
-            result.addAttribute(.paragraphStyle, value: quote, range: (result.string as NSString).paragraphRange(for: range))
-        }
-        return result
+        let immutable = NSAttributedString(attributedString: result)
+        textCache.setObject(immutable, forKey: key)
+        return immutable
     }
 
     /// Hides each spoiler group of `messageText` not in `revealed`: its text
@@ -377,3 +389,148 @@ extension AppModel {
         return .space(members: detail?.members ?? [], excluding: viewerID)
     }
 }
+
+private final class MessageTextCacheKey: NSObject {
+    let text: String
+    let mentions: [MessageMention]
+    let sizeTenths: Int
+    let quoted: Bool
+    let themeRevision: Int
+    let isLight: Bool
+    private let cachedHash: Int
+
+    init(text: String, mentions: [MessageMention], sizeTenths: Int, quoted: Bool, themeRevision: Int, isLight: Bool) {
+        self.text = text
+        self.mentions = mentions
+        self.sizeTenths = sizeTenths
+        self.quoted = quoted
+        self.themeRevision = themeRevision
+        self.isLight = isLight
+        var hasher = Hasher()
+        hasher.combine(text)
+        hasher.combine(mentions)
+        hasher.combine(sizeTenths)
+        hasher.combine(quoted)
+        hasher.combine(themeRevision)
+        hasher.combine(isLight)
+        self.cachedHash = hasher.finalize()
+    }
+
+    override var hash: Int { cachedHash }
+
+    override func isEqual(_ object: Any?) -> Bool {
+        guard let other = object as? MessageTextCacheKey else { return false }
+        return cachedHash == other.cachedHash
+            && sizeTenths == other.sizeTenths
+            && quoted == other.quoted
+            && themeRevision == other.themeRevision
+            && isLight == other.isLight
+            && text == other.text
+            && mentions == other.mentions
+    }
+}
+
+private final class MessageTextCache: @unchecked Sendable {
+    private let cache = NSCache<MessageTextCacheKey, NSAttributedString>()
+    private let lock = NSLock()
+    private var themeRevision = 0
+    private var themeObserver: NSObjectProtocol?
+
+    init() {
+        cache.countLimit = 512
+        themeObserver = NotificationCenter.default.addObserver(
+            forName: CaperThemeStore.didChangeNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.lock.lock()
+            self.themeRevision &+= 1
+            self.lock.unlock()
+            self.cache.removeAllObjects()
+        }
+    }
+
+    deinit {
+        if let themeObserver { NotificationCenter.default.removeObserver(themeObserver) }
+    }
+
+    func key(text: String, mentions: [MessageMention], size: CGFloat, quoted: Bool) -> MessageTextCacheKey {
+        lock.lock()
+        let revision = themeRevision
+        lock.unlock()
+        return MessageTextCacheKey(
+            text: text,
+            mentions: mentions,
+            sizeTenths: Int((size * 10).rounded()),
+            quoted: quoted,
+            themeRevision: revision,
+            isLight: CaperThemeStore.isLightTheme
+        )
+    }
+
+    func object(forKey key: MessageTextCacheKey) -> NSAttributedString? {
+        cache.object(forKey: key)
+    }
+
+    func setObject(_ value: NSAttributedString, forKey key: MessageTextCacheKey) {
+        cache.setObject(value, forKey: key)
+    }
+}
+
+private final class MessageFontCache: @unchecked Sendable {
+    #if os(macOS)
+    typealias PlatformFont = NSFont
+    #else
+    typealias PlatformFont = UIFont
+    #endif
+
+    private struct Key: Hashable {
+        let sizeTenths: Int
+        let style: UInt8
+    }
+
+    private let lock = NSLock()
+    private var fonts: [Key: PlatformFont] = [:]
+
+    func proseFont(size: CGFloat, bold: Bool, medium: Bool, italic: Bool) -> PlatformFont {
+        let style: UInt8 = (bold ? 1 : medium ? 2 : 0) | (italic ? 4 : 0)
+        return cached(size: size, style: style) {
+            let weight = bold ? "Bold" : medium ? "Medium" : "Regular"
+            #if os(macOS)
+            let base = NSFont(name: "Figtree-\(weight)", size: size) ?? NSFont.systemFont(ofSize: size)
+            return italic ? NSFontManager.shared.convert(base, toHaveTrait: .italicFontMask) : base
+            #else
+            let base = UIFont(name: "Figtree-\(weight)", size: size) ?? UIFont.systemFont(ofSize: size)
+            if italic, let descriptor = base.fontDescriptor.withSymbolicTraits(.traitItalic) {
+                return UIFont(descriptor: descriptor, size: size)
+            }
+            return base
+            #endif
+        }
+    }
+
+    func codeFont(size: CGFloat, bold: Bool) -> PlatformFont {
+        let style: UInt8 = bold ? 16 : 17
+        return cached(size: size, style: style) {
+            PlatformFont.monospacedSystemFont(ofSize: max(12, size - 1), weight: bold ? .bold : .regular)
+        }
+    }
+
+    func codeBlockLabelFont(size: CGFloat) -> PlatformFont {
+        cached(size: size, style: 18) {
+            PlatformFont.monospacedSystemFont(ofSize: max(10, size - 3), weight: .medium)
+        }
+    }
+
+    private func cached(size: CGFloat, style: UInt8, make: () -> PlatformFont) -> PlatformFont {
+        let key = Key(sizeTenths: Int((size * 10).rounded()), style: style)
+        lock.lock(); defer { lock.unlock() }
+        if let existing = fonts[key] { return existing }
+        if fonts.count >= 64 { fonts.removeAll(keepingCapacity: true) }
+        let font = make()
+        fonts[key] = font
+        return font
+    }
+}
+

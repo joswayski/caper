@@ -35,6 +35,8 @@ static const unsigned kCaperIOSComparisonActive = 1u << 31;
 
 @implementation CaperIOSAudioDevice {
     id<RTCAudioDeviceDelegate> _delegate;
+    RTC_OBJC_TYPE(RTCAudioDeviceDeliverRecordedDataBlock) _deliverRecordedData;
+    RTC_OBJC_TYPE(RTCAudioDeviceGetPlayoutDataBlock) _getPlayoutData;
     AudioUnit _unit;
     _Atomic bool _recording, _playing, _publicationEnabled, _playoutEnabled;
     _Atomic unsigned _comparisonState, _comparisonFrames;
@@ -146,7 +148,11 @@ static const unsigned kCaperIOSComparisonActive = 1u << 31;
 }
 - (BOOL)isInitialized { return _delegate != nil; }
 - (BOOL)initializeWithDelegate:(id<RTCAudioDeviceDelegate>)delegate {
-    @synchronized (self) { _lifecycle++; _terminating = NO; _delegate = delegate; }
+    @synchronized (self) {
+        _lifecycle++; _terminating = NO; _delegate = delegate;
+        _deliverRecordedData = [delegate.deliverRecordedData copy];
+        _getPlayoutData = [delegate.getPlayoutData copy];
+    }
     return YES;
 }
 - (void)stopUnitIfIdle {
@@ -164,7 +170,10 @@ static const unsigned kCaperIOSComparisonActive = 1u << 31;
     free(_natural); free(_enhanced); _natural = NULL; _enhanced = NULL;
     atomic_store(&_recording, false); atomic_store(&_playing, false);
     _initializedInput = NO; _initializedOutput = NO;
-    @synchronized (self) { CaperDenoisePipelineDestroy(_denoiser); _denoiser = NULL; _denoiserRate = 0; _delegate = nil; }
+    @synchronized (self) {
+        CaperDenoisePipelineDestroy(_denoiser); _denoiser = NULL; _denoiserRate = 0;
+        _deliverRecordedData = nil; _getPlayoutData = nil; _delegate = nil;
+    }
     return YES;
 }
 - (void)dealloc { [self terminateDevice]; }
@@ -231,8 +240,9 @@ static OSStatus CaperIOSDeliver(CaperIOSAudioDevice *device, AudioUnitRenderActi
     }
     AudioBufferList capture = {.mNumberBuffers = 1,
         .mBuffers = {{.mNumberChannels = 1, .mDataByteSize = frames * sizeof(int16_t), .mData = device->_capture}}};
-    return device->_recording && device->_delegate
-        ? device->_delegate.deliverRecordedData(flags, time, 1, frames, &capture, NULL, NULL) : noErr;
+    __unsafe_unretained RTC_OBJC_TYPE(RTCAudioDeviceDeliverRecordedDataBlock) deliver = device->_deliverRecordedData;
+    return atomic_load(&device->_recording) && deliver
+        ? deliver(flags, time, 1, frames, &capture, NULL, NULL) : noErr;
 }
 
 static OSStatus CaperIOSInput(void *context, AudioUnitRenderActionFlags *flags,
@@ -249,12 +259,13 @@ static OSStatus CaperIOSInput(void *context, AudioUnitRenderActionFlags *flags,
 static OSStatus CaperIOSOutput(void *context, AudioUnitRenderActionFlags *flags,
                                const AudioTimeStamp *time, UInt32 bus, UInt32 frames, AudioBufferList *data) {
     CaperIOSAudioDevice *device = (__bridge CaperIOSAudioDevice *)context;
-    if (!device->_delegate || !device->_playing || !atomic_load(&device->_playoutEnabled)) {
+    __unsafe_unretained RTC_OBJC_TYPE(RTCAudioDeviceGetPlayoutDataBlock) getPlayout = device->_getPlayoutData;
+    if (!getPlayout || !atomic_load(&device->_playing) || !atomic_load(&device->_playoutEnabled)) {
         for (UInt32 i = 0; i < data->mNumberBuffers; ++i) memset(data->mBuffers[i].mData, 0, data->mBuffers[i].mDataByteSize);
         *flags |= kAudioUnitRenderAction_OutputIsSilence;
         return noErr;
     }
-    OSStatus result = device->_delegate.getPlayoutData(flags, time, bus, frames, data);
+    OSStatus result = getPlayout(flags, time, bus, frames, data);
     if (result != noErr || !atomic_load(&device->_playoutEnabled)) {
         for (UInt32 i = 0; i < data->mNumberBuffers; ++i) memset(data->mBuffers[i].mData, 0, data->mBuffers[i].mDataByteSize);
         *flags |= kAudioUnitRenderAction_OutputIsSilence;

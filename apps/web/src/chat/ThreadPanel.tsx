@@ -113,6 +113,10 @@ export default function ThreadPanel({
 }) {
   // Kept in the account's saved drafts, so switching conversations or reloading never drops a reply.
   const [drafts, setDrafts] = useState<Record<string, ThreadDraft>>(() => readThreadDrafts(accountId));
+  const persistedDrafts = useRef<{ accountId: string | undefined; drafts: Record<string, ThreadDraft> }>({
+    accountId,
+    drafts,
+  });
   const draftSaveRef = useRef<{ accountId?: string; drafts: Record<string, ThreadDraft>; dirty: boolean }>({
     accountId,
     drafts,
@@ -121,15 +125,15 @@ export default function ThreadPanel({
   const flushThreadDrafts = useCallback(() => {
     if (!draftSaveRef.current.dirty) return;
     draftSaveRef.current.dirty = false;
+    persistedDrafts.current = { accountId: draftSaveRef.current.accountId, drafts: draftSaveRef.current.drafts };
     saveThreadDrafts(draftSaveRef.current.accountId, draftSaveRef.current.drafts);
   }, []);
-  const draftSaveInitialized = useRef(false);
   useEffect(() => {
     if (draftSaveRef.current.dirty && draftSaveRef.current.accountId !== accountId) flushThreadDrafts();
     draftSaveRef.current.accountId = accountId;
     draftSaveRef.current.drafts = drafts;
-    if (!draftSaveInitialized.current) {
-      draftSaveInitialized.current = true;
+    if (persistedDrafts.current.accountId === accountId && persistedDrafts.current.drafts === drafts) {
+      draftSaveRef.current.dirty = false;
       return;
     }
     draftSaveRef.current.dirty = true;
@@ -353,9 +357,14 @@ export default function ThreadPanel({
   const update = (change: Partial<typeof draft>) => {
     if (rootId) {
       const next = { ...draft, ...change, ...(channelId ? { channelId } : {}) };
-      setDrafts((current) => ({ ...current, [rootId]: next }));
+      const synced = change.text !== undefined && !!channelId && !!accountId;
       // The text syncs to the account's other devices; "also send to channel" stays here.
-      if (change.text !== undefined && channelId) editThreadDraft(accountId, channelId, rootId, next);
+      if (synced) editThreadDraft(accountId, channelId, rootId, next);
+      setDrafts((current) => {
+        const updated = { ...current, [rootId]: next };
+        if (synced) persistedDrafts.current = { accountId, drafts: updated };
+        return updated;
+      });
     }
     setValidation(undefined);
   };
@@ -372,10 +381,12 @@ export default function ThreadPanel({
       setDrafts((current) => {
         if ((current[root]?.text ?? "") === applied.text) return current;
         if (root === openRoot.current) cursorToEnd.current = true;
-        return {
+        const updated = {
           ...current,
           [root]: { text: applied.text, broadcast: current[root]?.broadcast ?? false, channelId: applied.channelId },
         };
+        persistedDrafts.current = { accountId, drafts: updated };
+        return updated;
       });
     });
   }, [accountId]);

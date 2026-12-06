@@ -57,35 +57,42 @@ internal class MediaEventClient(
             findAndFail(ws, if (status in setOf(401, 403, 404)) ApiException(requireNotNull(status), "Voice access ended.") else null)
         }
     }
-    @Synchronized private fun findAndFail(ws: WebSocket, terminal: Throwable?) { streams().find { it.socket === ws }?.let { fail(it, terminal) } }
+    private fun findAndFail(ws: WebSocket, terminal: Throwable?) {
+        val stream = synchronized(this) { streams().find { it.socket === ws } } ?: return
+        fail(stream, terminal)
+    }
 
-    @Synchronized private fun receive(s: Stream, frame: JsonObject) {
-        if (s !== active && s !== candidate) return
-        when (frame["type"]?.jsonPrimitive?.content) {
-            "hello" -> {
-                require(!s.hello); s.hello = true; attempts = 0
-                s.socket.send(buildJsonObject { put("type", "subscribe"); put("id", subscriptionId); put("kind", "media"); put("token", mediaToken); channelId?.let { put("channelId", it) } }.toString())
-                s.heartbeat = scope.launch { while (true) { delay(heartbeatIntervalMs); val age = (monotonicMs() - startedAt).coerceAtLeast(0); s.socket.send("""{"type":"heartbeat","activityAgeMs":$age}""") } }
-                armWatchdog(s, receiveTimeoutMs)
-            }
-            "heartbeat" -> armWatchdog(s, receiveTimeoutMs)
-            "migrating" -> if (s === active) open(true) else fail(s, null)
-            "subscribed" -> if (frame["id"]?.jsonPrimitive?.content == subscriptionId) { s.subscribed = true; maybePromote(s) }
-            "event" -> if (frame["id"]?.jsonPrimitive?.content == subscriptionId) {
-                val event = frame["event"]?.jsonObject ?: return
-                if (event["type"]?.jsonPrimitive?.content == "snapshot") {
-                    val snapshot = json.decodeFromJsonElement(MediaSnapshot.serializer(), event)
-                    val revision = snapshot.revision ?: error("Missing media revision")
-                    require(revision >= 0); s.snapshotSeen = true; if (revision > s.revision) s.revision = revision
-                    if (revision > appliedRevision) { appliedRevision = revision; onSnapshot(snapshot) }
-                    maybePromote(s)
+    private fun receive(s: Stream, frame: JsonObject) {
+        val callbacks = ArrayList<() -> Unit>()
+        synchronized(this) {
+            if (s !== active && s !== candidate) return
+            when (frame["type"]?.jsonPrimitive?.content) {
+                "hello" -> {
+                    require(!s.hello); s.hello = true; attempts = 0
+                    s.socket.send(buildJsonObject { put("type", "subscribe"); put("id", subscriptionId); put("kind", "media"); put("token", mediaToken); channelId?.let { put("channelId", it) } }.toString())
+                    s.heartbeat = scope.launch { while (true) { delay(heartbeatIntervalMs); val age = (monotonicMs() - startedAt).coerceAtLeast(0); s.socket.send("""{"type":"heartbeat","activityAgeMs":$age}""") } }
+                    armWatchdog(s, receiveTimeoutMs)
+                }
+                "heartbeat" -> armWatchdog(s, receiveTimeoutMs)
+                "migrating" -> if (s === active) open(true) else failLocked(s, null, callbacks)
+                "subscribed" -> if (frame["id"]?.jsonPrimitive?.content == subscriptionId) { s.subscribed = true; maybePromote(s) }
+                "event" -> if (frame["id"]?.jsonPrimitive?.content == subscriptionId) {
+                    val event = frame["event"]?.jsonObject ?: return
+                    if (event["type"]?.jsonPrimitive?.content == "snapshot") {
+                        val snapshot = json.decodeFromJsonElement(MediaSnapshot.serializer(), event)
+                        val revision = snapshot.revision ?: error("Missing media revision")
+                        require(revision >= 0); s.snapshotSeen = true; if (revision > s.revision) s.revision = revision
+                        if (revision > appliedRevision) { appliedRevision = revision; callbacks.add { onSnapshot(snapshot) } }
+                        maybePromote(s)
+                    }
+                }
+                "error" -> if (frame["id"]?.jsonPrimitive?.content == subscriptionId) {
+                    val status = frame["status"]?.jsonPrimitive?.content?.toIntOrNull()
+                    failLocked(s, if (status in setOf(401, 403, 404)) ApiException(requireNotNull(status), "Voice access ended.") else null, callbacks)
                 }
             }
-            "error" -> if (frame["id"]?.jsonPrimitive?.content == subscriptionId) {
-                val status = frame["status"]?.jsonPrimitive?.content?.toIntOrNull()
-                fail(s, if (status in setOf(401, 403, 404)) ApiException(requireNotNull(status), "Voice access ended.") else null)
-            }
         }
+        callbacks.forEach { it() }
     }
     private fun maybePromote(s: Stream) {
         if (s !== candidate || !s.subscribed || !s.snapshotSeen || s.revision < appliedRevision) return
@@ -96,18 +103,28 @@ internal class MediaEventClient(
         s.heartbeat?.cancel(); s.watchdog?.cancel(); s.catchup?.cancel()
         if (!s.socket.close(1000, reason) || !graceful) s.socket.cancel()
     }
-    @Synchronized private fun fail(s: Stream, terminal: Throwable?) {
+    private fun fail(s: Stream, terminal: Throwable?) {
+        val callbacks = ArrayList<() -> Unit>()
+        synchronized(this) { failLocked(s, terminal, callbacks) }
+        callbacks.forEach { it() }
+    }
+    private fun failLocked(s: Stream, terminal: Throwable?, callbacks: MutableList<() -> Unit>) {
         if (s !== active && s !== candidate) return
         if (s === candidate) {
             candidate = null
             dispose(s, "candidate failed")
-            if (!closed) schedule(active != null)
+            if (!closed) scheduleLocked(active != null)
             return
         }
         active = null; dispose(s, "stream failed")
-        if (terminal != null) { candidate?.let { dispose(it, "access ended") }; candidate = null; closed = true; onTerminal(terminal) }
-        else if (candidate == null && !closed) schedule(false)
+        if (terminal != null) { candidate?.let { dispose(it, "access ended") }; candidate = null; closed = true; callbacks.add { onTerminal(terminal) } }
+        else if (candidate == null && !closed) scheduleLocked(false)
     }
-    private fun schedule(replacement: Boolean) { if (reconnect?.isActive == true) return; reconnect = scope.launch { delay((250L shl attempts.coerceAtMost(4)).coerceAtMost(3_000)); attempts++; synchronized(this@MediaEventClient) { reconnect = null }; open(replacement) } }
+    private fun scheduleLocked(replacement: Boolean) {
+        if (reconnect?.isActive == true) return
+        val wait = (250L shl attempts.coerceAtMost(4)).coerceAtMost(3_000)
+        attempts++
+        reconnect = scope.launch { delay(wait); synchronized(this@MediaEventClient) { reconnect = null }; open(replacement) }
+    }
     @Synchronized override fun close() { closed = true; reconnect?.cancel(); streams().forEach { dispose(it, "voice events closed") }; active = null; candidate = null; scope.cancel() }
 }

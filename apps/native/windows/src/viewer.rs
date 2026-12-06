@@ -280,7 +280,7 @@ impl Video {
                     [fit[0].min(MAX_VIDEO[0]), fit[1].min(MAX_VIDEO[1])],
                 );
                 if animated {
-                    player.toggle_mute();
+                    player.set_looping(true);
                 }
                 player.play();
                 VideoState::Ready(Box::new(player))
@@ -1028,7 +1028,8 @@ fn set_clipboard_image(hwnd: HWND, copied: &Copied) -> bool {
     }
 }
 
-/// Uploads one video frame (unmultiplied RGBA; video is opaque) to `frame`.
+/// Uploads one video frame (unmultiplied RGBA; video is opaque) to `frame`
+/// without cloning `rgba` or running per-pixel alpha division.
 fn show_frame(
     dc: &ID2D1DeviceContext,
     frame: &mut Option<ID2D1Bitmap1>,
@@ -1100,6 +1101,7 @@ impl App {
         {
             proxy.remove(&local);
         }
+        crate::files::clear_frame_scratch();
     }
 
     /// After the window, the file shown or what loaded changed.

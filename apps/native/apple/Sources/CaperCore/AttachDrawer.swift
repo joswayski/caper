@@ -712,22 +712,52 @@ enum AttachGalleryCache {
 
     private static let thumbnails: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
-        cache.totalCostLimit = 64 * 1024 * 1024
+        cache.totalCostLimit = 16 * 1024 * 1024
+        cache.countLimit = 80
         return cache
     }()
     private static let animations: NSCache<NSString, Frames> = {
         let cache = NSCache<NSString, Frames>()
-        cache.totalCostLimit = 96 * 1024 * 1024
+        cache.totalCostLimit = 24 * 1024 * 1024
+        cache.countLimit = 16
         return cache
+    }()
+    private static let lifecycleObservers: [NSObjectProtocol] = {
+        let center = NotificationCenter.default
+        let memory = center.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { clearCaches() }
+        }
+        let background = center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { clearCaches() }
+        }
+        return [memory, background]
     }()
     /// GIFs whose originals could not be decoded within the limits; they stay stills.
     private static var stills: Set<String> = []
+    private static var stillsOrder: [String] = []
+    private static let maxStills = 512
     private static var warmed: Date?
 
     /// Tiles are about 90-130pt wide; larger thumbnails only cost decode time and memory.
     private static let thumbnailPoints: CGFloat = 120
-    /// The newest items the composer prepares before the drawer opens: more than a tall drawer shows.
-    private static let warmCount = 60
+    /// The newest items the composer prepares before the drawer opens: enough to fill the initial viewport.
+    private static let warmCount = 24
+
+    private static func clearCaches() {
+        thumbnails.removeAllObjects()
+        animations.removeAllObjects()
+        warmed = nil
+    }
+
+    private static func markStill(_ key: String) {
+        guard stills.insert(key).inserted else { return }
+        stillsOrder.append(key)
+        if stillsOrder.count > maxStills {
+            let overflow = stillsOrder.count - maxStills
+            for old in stillsOrder.prefix(overflow) { stills.remove(old) }
+            stillsOrder.removeFirst(overflow)
+        }
+    }
 
     /// An edited item keeps its identifier, so it is cached by version too.
     static func key(_ asset: PHAsset) -> String {
@@ -746,13 +776,14 @@ enum AttachGalleryCache {
     /// Asks PhotoKit for a tile-sized thumbnail. `deliver` may run twice, a quick
     /// degraded image first; only the final one is cached.
     @discardableResult
-    static func requestThumbnail(_ asset: PHAsset, scale: CGFloat,
+    static func requestThumbnail(_ asset: PHAsset, scale: CGFloat, allowNetwork: Bool = true,
                                  deliver: @escaping @MainActor (UIImage) -> Void = { _ in }) -> PHImageRequestID {
+        _ = lifecycleObservers
         let key = key(asset)
         let options = PHImageRequestOptions()
         options.deliveryMode = .opportunistic
         options.resizeMode = .fast
-        options.isNetworkAccessAllowed = true
+        options.isNetworkAccessAllowed = allowNetwork
         let side = thumbnailPoints * scale
         return PHImageManager.default().requestImage(for: asset, targetSize: CGSize(width: side, height: side),
                                                      contentMode: .aspectFill, options: options) { result, info in
@@ -771,21 +802,22 @@ enum AttachGalleryCache {
     /// A GIF's frames, decoded once and then shared by every tile showing it.
     /// Cancelling stops the decode; a cancelled GIF is tried again next time.
     static func animation(for asset: PHAsset) async -> AttachmentOriginal? {
+        _ = lifecycleObservers
         let key = key(asset)
         if let cached = animations.object(forKey: key as NSString) { return cached.original }
         guard isGIF(asset), !stills.contains(key), let original = await originalData(asset), !Task.isCancelled else { return nil }
         guard original.data.count <= 16 * 1024 * 1024, let type = original.type, UTType(type)?.conforms(to: .gif) == true else {
-            stills.insert(key)
+            markStill(key)
             return nil
         }
         let data = original.data
         let worker = Task.detached(priority: .userInitiated) { () -> AttachmentOriginal? in
-            guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+            guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
             return try? AttachmentImageLoader.decodeAnimation(source, maxPixelSize: 240, maxFrames: 200, byteLimit: 2 * 1024 * 1024)
         }
         let result = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
         guard !Task.isCancelled else { return nil }
-        guard let result else { stills.insert(key); return nil }
+        guard let result else { markStill(key); return nil }
         let bytes = result.images.reduce(0) { $0 + $1.bytesPerRow * $1.height }
         animations.setObject(Frames(result), forKey: key as NSString, cost: bytes)
         return result
@@ -805,9 +837,10 @@ enum AttachGalleryCache {
     }
 
     /// Called while a composer is on screen: reads the library and prepares the
-    /// newest thumbnails and GIFs, so the drawer opens filled and already playing.
-    /// Never asks for access.
+    /// newest local thumbnails, so the drawer opens filled. GIF decoding waits
+    /// until the drawer opens and tiles appear. Never asks for access.
     static func warm() {
+        _ = lifecycleObservers
         let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
         guard status == .authorized || status == .limited else { return }
         if let warmed, Date().timeIntervalSince(warmed) < 30 { return }
@@ -816,8 +849,9 @@ enum AttachGalleryCache {
         Task { @MainActor in
             let assets = await AttachDrawerLibrary.fetch()
             let newest = (0..<min(assets.count, warmCount)).map { assets.object(at: $0) }
-            for asset in newest where thumbnail(key(asset)) == nil { requestThumbnail(asset, scale: scale) }
-            for asset in newest where isGIF(asset) { _ = await animation(for: asset) }
+            for asset in newest where thumbnail(key(asset)) == nil {
+                requestThumbnail(asset, scale: scale, allowNetwork: false)
+            }
         }
     }
 }

@@ -772,23 +772,24 @@ fn set_pictures(value: &mut Value, pictures: &std::collections::HashMap<String, 
 
 /// Cheap check before parsing a response: does it mention a picture at all?
 pub(crate) fn mentioned(bytes: &[u8]) -> bool {
-    if !bytes.windows(6).any(|window| window == b"Asset\"") {
-        return false;
+    const SUFFIX: &[u8] = b"Asset\"";
+    for (i, window) in bytes.windows(SUFFIX.len()).enumerate() {
+        if window == SUFFIX
+            && ((i >= 7 && &bytes[i - 7..i] == b"\"avatar")
+                || (i >= 5 && &bytes[i - 5..i] == b"\"icon")
+                || (i >= 6 && &bytes[i - 6..i] == b"\"emoji"))
+        {
+            return true;
+        }
     }
-    [
-        b"\"avatarAsset\"".as_slice(),
-        b"\"iconAsset\"".as_slice(),
-        b"\"emojiAsset\"".as_slice(),
-    ]
-    .iter()
-    .any(|needle| bytes.windows(needle.len()).any(|window| window == *needle))
+    false
 }
 
 /// Adds a signed `avatarUrl`/`iconUrl`/`emojiUrl` beside every
-/// `avatarAsset`/`iconAsset`/`emojiAsset`.
-pub(crate) fn sign(value: &mut Value, signer: &CdnSigner, now: i64) {
+/// `avatarAsset`/`iconAsset`/`emojiAsset`. Returns whether `value` changed.
+pub(crate) fn sign(value: &mut Value, signer: &CdnSigner, now: i64) -> bool {
     let mut cache = std::collections::HashMap::<String, String>::new();
-    sign_cached(value, signer, now, &mut cache);
+    sign_cached(value, signer, now, &mut cache)
 }
 
 fn sign_cached(
@@ -796,7 +797,8 @@ fn sign_cached(
     signer: &CdnSigner,
     now: i64,
     cache: &mut std::collections::HashMap<String, String>,
-) {
+) -> bool {
+    let mut changed = false;
     match value {
         Value::Object(object) => {
             for (asset, url) in [
@@ -814,27 +816,32 @@ fn sign_cached(
                             computed
                         };
                         object.insert(url.into(), Value::String(signed));
+                        changed = true;
                     }
                     _ => {
                         // SQL builds `null` for people without a picture.
                         if object.get(asset).is_some_and(Value::is_null) {
                             object.remove(asset);
+                            changed = true;
                         }
-                        object.remove(url);
+                        if object.remove(url).is_some() {
+                            changed = true;
+                        }
                     }
                 }
             }
             for child in object.values_mut() {
-                sign_cached(child, signer, now, cache);
+                changed |= sign_cached(child, signer, now, cache);
             }
         }
         Value::Array(items) => {
             for item in items {
-                sign_cached(item, signer, now, cache);
+                changed |= sign_cached(item, signer, now, cache);
             }
         }
         _ => {}
     }
+    changed
 }
 
 fn valid_id(id: &str) -> bool {

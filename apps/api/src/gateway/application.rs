@@ -33,8 +33,18 @@ const PRESENCE_GRACE: Duration = Duration::from_secs(30);
 #[cfg(test)]
 mod tests;
 
+#[derive(Clone)]
+pub(super) struct ChannelEvent {
+    ephemeral: bool,
+    is_embeds: bool,
+    seq: Option<i64>,
+    /// Pre-signed (attachments + pictures) JSON for the `event` field, shared
+    /// across all subscribers on this pod.
+    json: Arc<str>,
+}
+
 pub(super) struct ChannelFeed {
-    events: broadcast::Sender<Value>,
+    events: broadcast::Sender<ChannelEvent>,
     head: watch::Sender<i64>,
     registered: watch::Sender<bool>,
 }
@@ -49,7 +59,7 @@ struct NotificationFeed {
 
 /// Profile and space changes for one signed-in account's sockets on this pod.
 struct ProfileFeed {
-    events: broadcast::Sender<Value>,
+    events: broadcast::Sender<Arc<str>>,
 }
 
 #[derive(Default)]
@@ -195,15 +205,30 @@ impl Application {
 
     /// One published change to the local sockets of the accounts allowed to
     /// see it (`profiles::account_audience`, or a space's members).
-    pub(super) fn dispatch_profiles(&self, update: &Value) {
+    pub(super) fn dispatch_profiles(
+        &self,
+        update: &Value,
+        signer: Option<&crate::assets::CdnSigner>,
+    ) {
         let Some(audience) = update["audience"].as_array() else {
             return;
         };
-        let feeds = self.profiles.lock().unwrap();
-        for user in audience.iter().filter_map(Value::as_i64) {
-            if let Some(feed) = feeds.get(&user) {
-                let _ = feed.events.send(update["event"].clone());
-            }
+        let targets: Vec<Arc<ProfileFeed>> = {
+            let feeds = self.profiles.lock().unwrap();
+            audience
+                .iter()
+                .filter_map(Value::as_i64)
+                .filter_map(|user| feeds.get(&user).cloned())
+                .filter(|feed| feed.events.receiver_count() > 0)
+                .collect()
+        };
+        if targets.is_empty() {
+            return;
+        }
+        let signed = crate::pictures::sign_frame(update["event"].clone(), signer);
+        let json: Arc<str> = signed.to_string().into();
+        for feed in targets {
+            let _ = feed.events.send(json.clone());
         }
     }
 
@@ -225,12 +250,33 @@ impl Application {
         }
     }
 
-    pub(super) fn dispatch(&self, event: &Value) {
-        if let Some(id) = event["channelId"].as_str()
-            && let Some(feed) = self.channels.lock().unwrap().get(id)
-        {
-            let _ = feed.events.send(event.clone());
+    pub(super) fn dispatch(&self, mut event: Value, signer: Option<&crate::assets::CdnSigner>) {
+        let Some(feed) = event["channelId"]
+            .as_str()
+            .and_then(|id| self.channels.lock().unwrap().get(id).cloned())
+        else {
+            return;
+        };
+        if feed.events.receiver_count() == 0 {
+            return;
         }
+        let ephemeral = chat::ephemeral(&event);
+        let is_embeds = event["type"] == "message.embeds";
+        let seq = if ephemeral {
+            None
+        } else {
+            event["seq"].as_str().and_then(|s| s.parse::<i64>().ok())
+        };
+        if !ephemeral {
+            event = crate::assets::sign_attachments(event, signer);
+        }
+        event = crate::pictures::sign_frame(event, signer);
+        let _ = feed.events.send(ChannelEvent {
+            ephemeral,
+            is_embeds,
+            seq,
+            json: event.to_string().into(),
+        });
     }
 
     pub(super) fn start(self: &Arc<Self>, chat: Chat) {
@@ -353,6 +399,10 @@ struct Identity {
     hash: Option<Vec<u8>>,
     user: Option<i64>,
     external_id: Option<String>,
+    /// Connection-level auth status refreshed every 10s by `serve()`, so idle
+    /// subscriptions share one periodic session check instead of running their
+    /// own independent database polls.
+    auth: Option<watch::Receiver<bool>>,
 }
 
 /// An interval whose first tick waits one full period, avoiding immediate
@@ -372,6 +422,23 @@ impl Identity {
             }
         }
         Ok(())
+    }
+
+    /// Resolves once the owning connection's shared auth watch reports failure
+    /// or closes. Pending forever if no connection watch is attached.
+    async fn wait_revoked(auth: &mut Option<watch::Receiver<bool>>) {
+        let Some(rx) = auth.as_mut() else {
+            std::future::pending::<()>().await;
+            return;
+        };
+        loop {
+            if !*rx.borrow_and_update() {
+                return;
+            }
+            if rx.changed().await.is_err() {
+                return;
+            }
+        }
     }
 
     /// `check` then `channel_access`, in one round trip: chat subscribers run
@@ -438,6 +505,7 @@ pub(super) async fn upgrade(
         hash: Some(hash),
         user: Some(user),
         external_id: Some(external_id),
+        auth: None,
     };
     let slot = state
         .slots
@@ -507,8 +575,17 @@ enum Frame {
     },
 }
 
-async fn send(out: &mpsc::Sender<Value>, value: Value) -> Result<(), ()> {
-    tokio::time::timeout(SEND_TIMEOUT, out.send(value))
+enum OutFrame {
+    Json(Value),
+    PreSignedEvent { id: String, event_json: Arc<str> },
+}
+
+async fn send(out: &mpsc::Sender<OutFrame>, value: Value) -> Result<(), ()> {
+    send_frame(out, OutFrame::Json(value)).await
+}
+
+async fn send_frame(out: &mpsc::Sender<OutFrame>, frame: OutFrame) -> Result<(), ()> {
+    tokio::time::timeout(SEND_TIMEOUT, out.send(frame))
         .await
         .map_err(|_| ())?
         .map_err(|_| ())
@@ -522,26 +599,38 @@ fn can_accept_subscription(existing_count: usize, replaces_existing: bool, id: &
     !id.is_empty() && id.len() <= 64 && (replaces_existing || existing_count < MAX_SUBSCRIPTIONS)
 }
 
-async fn serve(socket: WebSocket, state: Gateway, identity: Identity) {
+async fn serve(socket: WebSocket, state: Gateway, mut identity: Identity) {
     let (mut sink, mut source) = socket.split();
-    let (out, mut queue) = mpsc::channel::<Value>(256);
+    let (out, mut queue) = mpsc::channel::<OutFrame>(256);
     // Custom pictures leave every frame with freshly signed URLs.
     let signer = state.chat.cdn.clone();
     let writer = tokio::spawn(async move {
-        while let Some(event) = queue.recv().await {
-            let event = crate::pictures::sign_frame(event, signer.as_deref());
+        while let Some(frame) = queue.recv().await {
+            let text = match frame {
+                OutFrame::Json(event) => {
+                    crate::pictures::sign_frame(event, signer.as_deref()).to_string()
+                }
+                OutFrame::PreSignedEvent { id, event_json } => {
+                    let id_json = serde_json::to_string(&id).expect("string serializes");
+                    let mut text = String::with_capacity(28 + id_json.len() + event_json.len());
+                    text.push_str(r#"{"type":"event","id":"#);
+                    text.push_str(&id_json);
+                    text.push_str(r#","event":"#);
+                    text.push_str(&event_json);
+                    text.push('}');
+                    text
+                }
+            };
             if !matches!(
-                tokio::time::timeout(
-                    SEND_TIMEOUT,
-                    sink.send(Message::Text(event.to_string().into()))
-                )
-                .await,
+                tokio::time::timeout(SEND_TIMEOUT, sink.send(Message::Text(text.into()))).await,
                 Ok(Ok(()))
             ) {
                 break;
             }
         }
     });
+    let (auth_tx, auth_rx) = watch::channel(true);
+    identity.auth = Some(auth_rx);
     let mut subscriptions: HashMap<String, tokio::task::JoinHandle<()>> = HashMap::new();
     let mut commands = tokio::task::JoinSet::new();
     // `{tag}:{uuid}`: notification delivery tells this sign-in session apart.
@@ -570,7 +659,10 @@ async fn serve(socket: WebSocket, state: Gateway, identity: Identity) {
             }
             _ = timer.tick() => {
                 budget = 60;
-                if last_heartbeat.elapsed() > Duration::from_secs(30) || identity.check(&state).await.is_err() { break; }
+                if last_heartbeat.elapsed() > Duration::from_secs(30) || identity.check(&state).await.is_err() {
+                    auth_tx.send_replace(false);
+                    break;
+                }
                 // A failed renewal is retried next tick inside the 40-second
                 // lease; only a refused session (too many) ends the socket.
                 if let (Some(user), Some(presence)) = (&identity.external_id, &state.application.presence)
@@ -657,6 +749,7 @@ async fn serve(socket: WebSocket, state: Gateway, identity: Identity) {
             }
         }
     }
+    auth_tx.send_replace(false);
     for (_, task) in subscriptions {
         task.abort();
     }
@@ -672,12 +765,27 @@ fn refused(renewal: Result<(), ApiError>) -> bool {
     renewal.is_err_and(|error| error.status == StatusCode::TOO_MANY_REQUESTS)
 }
 
-async fn event(out: &mpsc::Sender<Value>, id: &str, value: Value) -> Result<(), ApiError> {
+async fn event(out: &mpsc::Sender<OutFrame>, id: &str, value: Value) -> Result<(), ApiError> {
     send(out, json!({"type":"event","id":id,"event":value}))
         .await
         .map_err(|_| chat::unavailable())
 }
-async fn subscribed(out: &mpsc::Sender<Value>, id: &str) -> Result<(), ApiError> {
+async fn pre_signed_event(
+    out: &mpsc::Sender<OutFrame>,
+    id: &str,
+    event_json: Arc<str>,
+) -> Result<(), ApiError> {
+    send_frame(
+        out,
+        OutFrame::PreSignedEvent {
+            id: id.to_owned(),
+            event_json,
+        },
+    )
+    .await
+    .map_err(|_| chat::unavailable())
+}
+async fn subscribed(out: &mpsc::Sender<OutFrame>, id: &str) -> Result<(), ApiError> {
     send(out, json!({"type":"subscribed","id":id}))
         .await
         .map_err(|_| chat::unavailable())
@@ -689,7 +797,7 @@ async fn profile_subscription(
     state: &Gateway,
     identity: &Identity,
     sub: &Subscribe,
-    out: &mpsc::Sender<Value>,
+    out: &mpsc::Sender<OutFrame>,
 ) -> Result<(), ApiError> {
     if sub.channel_id.is_some()
         || sub.space_id.is_some()
@@ -703,16 +811,16 @@ async fn profile_subscription(
     let user = identity.user.ok_or_else(unauthorized)?;
     let feed = state.application.profiles(user);
     let mut events = feed.events.subscribe();
+    let mut auth = identity.auth.clone();
     subscribed(out, &sub.id).await?;
-    let mut check = delayed_interval(Duration::from_secs(10));
     loop {
         tokio::select! {
             received = events.recv() => match received {
-                Ok(update) => event(out, &sub.id, update).await?,
+                Ok(update) => pre_signed_event(out, &sub.id, update).await?,
                 Err(broadcast::error::RecvError::Lagged(_)) => {}
                 Err(broadcast::error::RecvError::Closed) => return Ok(()),
             },
-            _ = check.tick() => identity.check(state).await?,
+            () = Identity::wait_revoked(&mut auth) => return Err(unauthorized()),
         }
     }
 }
@@ -721,7 +829,7 @@ async fn notification_subscription(
     state: &Gateway,
     identity: &Identity,
     sub: &Subscribe,
-    out: &mpsc::Sender<Value>,
+    out: &mpsc::Sender<OutFrame>,
 ) -> Result<(), ApiError> {
     if sub.channel_id.is_some()
         || sub.space_id.is_some()
@@ -734,6 +842,7 @@ async fn notification_subscription(
     let user = identity.user.ok_or_else(unauthorized)?;
     let feed = state.application.notifications(user);
     let mut heads = feed.head.subscribe();
+    let mut auth = identity.auth.clone();
     // A shared poll may lag a reconnect's cursor. Take a current checkpoint
     // once on subscribe; ongoing recovery remains batched per account.
     let initial: i64 =
@@ -753,7 +862,6 @@ async fn notification_subscription(
         return Err(invalid());
     }
     let mut checkpoint = None;
-    let mut check = delayed_interval(Duration::from_secs(10));
     let mut checked = true;
     loop {
         if !std::mem::take(&mut checked) {
@@ -810,7 +918,14 @@ async fn notification_subscription(
             }
             checkpoint = Some(after);
         }
-        tokio::select! { _ = heads.changed() => {}, _ = check.tick() => {} }
+        tokio::select! {
+            res = heads.changed() => {
+                if res.is_err() {
+                    return Ok(());
+                }
+            }
+            () = Identity::wait_revoked(&mut auth) => return Err(unauthorized()),
+        }
     }
 }
 
@@ -842,7 +957,7 @@ async fn replay(
     identity: &Identity,
     sub: &Subscribe,
     access: crate::spaces::ChannelAccess,
-    out: &mpsc::Sender<Value>,
+    out: &mpsc::Sender<OutFrame>,
     after: &mut i64,
 ) -> Result<(), ApiError> {
     let channel = sub.channel_id.as_deref().ok_or_else(invalid)?;
@@ -909,7 +1024,7 @@ async fn chat_subscription(
     state: &Gateway,
     identity: &Identity,
     sub: &Subscribe,
-    out: &mpsc::Sender<Value>,
+    out: &mpsc::Sender<OutFrame>,
 ) -> Result<(), ApiError> {
     let channel = sub.channel_id.as_deref().ok_or_else(invalid)?;
     identity.check_channel(state, channel).await?;
@@ -917,6 +1032,7 @@ async fn chat_subscription(
     let mut events = feed.events.subscribe();
     let mut heads = feed.head.subscribe();
     let mut registered = feed.registered.subscribe();
+    let mut auth = identity.auth.clone();
     tokio::time::timeout(Duration::from_secs(5), registered.wait_for(|ready| *ready))
         .await
         .map_err(|_| chat::unavailable())?
@@ -934,20 +1050,22 @@ async fn chat_subscription(
                     // Durable events always recheck access. Typing and upload
                     // progress can arrive many times a second per subscriber,
                     // so they reuse a check from the last second.
-                    let ephemeral = chat::ephemeral(&payload);
-                    let access = if !ephemeral || checked.elapsed() >= EPHEMERAL_RECHECK {
+                    let access = if !payload.ephemeral || checked.elapsed() >= EPHEMERAL_RECHECK {
                         let access = identity.check_channel(state, channel).await?;
                         checked = tokio::time::Instant::now();
                         Some(access)
                     } else {
                         None
                     };
-                    if ephemeral {
-                        if sub.embeds || payload["type"] != "message.embeds" { event(out, &sub.id, payload).await?; }
-                    }
-                    else if let Some(seq) = payload["seq"].as_str().and_then(|s| s.parse::<i64>().ok()) {
-                        if seq == after + 1 { event(out, &sub.id, crate::assets::sign_attachments(payload, state.chat.cdn.as_deref())).await?; after = seq; }
-                        else if seq > after {
+                    if payload.ephemeral {
+                        if sub.embeds || !payload.is_embeds {
+                            pre_signed_event(out, &sub.id, payload.json).await?;
+                        }
+                    } else if let Some(seq) = payload.seq {
+                        if seq == after + 1 {
+                            pre_signed_event(out, &sub.id, payload.json).await?;
+                            after = seq;
+                        } else if seq > after {
                             let access = match access {
                                 Some(access) => access,
                                 None => identity.check_channel(state, channel).await?,
@@ -975,6 +1093,7 @@ async fn chat_subscription(
                 identity.check_channel(state, channel).await?;
                 checked = tokio::time::Instant::now();
             }
+            () = Identity::wait_revoked(&mut auth) => return Err(unauthorized()),
         }
     }
 }
@@ -993,6 +1112,7 @@ async fn room(
         .ok_or_else(chat::unavailable)?;
     room.media_channel = Some(channel.to_owned());
     room.media_session = identity.hash.clone();
+    // `check_media_access` verifies both the account session and channel access.
     room.check_media_access().await?;
     crate::ensure_enabled(&room)?;
     Ok(room)
@@ -1002,11 +1122,12 @@ async fn media_subscription(
     state: &Gateway,
     identity: &Identity,
     sub: &Subscribe,
-    out: &mpsc::Sender<Value>,
+    out: &mpsc::Sender<OutFrame>,
 ) -> Result<(), ApiError> {
     let room = room(state, identity, sub.channel_id.as_deref()).await?;
     let mut updates = room.room_updates();
     let mut repair = delayed_interval(Duration::from_secs(10));
+    let mut auth = identity.auth.clone();
     let mut revision = None;
     // `room()` just checked identity and media access. A join or renegotiation
     // is a burst of changes, so like typing they reuse an access check from the
@@ -1044,7 +1165,11 @@ async fn media_subscription(
             }
             revision = Some(next);
         }
-        tokio::select! { _ = updates.changed() => {}, _ = repair.tick() => checked = None }
+        tokio::select! {
+            _ = updates.changed() => {},
+            _ = repair.tick() => checked = None,
+            () = Identity::wait_revoked(&mut auth) => return Err(unauthorized()),
+        }
     }
 }
 
@@ -1052,7 +1177,7 @@ async fn presence_subscription(
     state: &Gateway,
     identity: &Identity,
     sub: &Subscribe,
-    out: &mpsc::Sender<Value>,
+    out: &mpsc::Sender<OutFrame>,
 ) -> Result<(), ApiError> {
     if (sub.all_members && !sub.user_ids.is_empty())
         || (!sub.all_members && (sub.user_ids.is_empty() || sub.user_ids.len() > 100))
@@ -1071,6 +1196,7 @@ async fn presence_subscription(
     let mut changes = futures_util::stream::select_all(Vec::new());
     let mut last = Value::Null;
     let mut timer = delayed_interval(Duration::from_secs(10));
+    let mut auth = identity.auth.clone();
     // Transient (503) failures retry every two seconds for `PRESENCE_GRACE`,
     // keeping the last snapshot on screen; denials end the subscription now.
     let mut failing: Option<tokio::time::Instant> = None;
@@ -1080,7 +1206,9 @@ async fn presence_subscription(
     loop {
         let step = async {
             if checked.is_none_or(|at| at.elapsed() >= EPHEMERAL_RECHECK) {
-                identity.check(state).await?;
+                if last.is_null() {
+                    identity.check(state).await?;
+                }
                 // Anchor authorization on the space, not the returned members: an empty
                 // roster must never let a removed requester keep a subscription alive.
                 // "All members" is the space's first member page, the one its
@@ -1180,6 +1308,7 @@ async fn presence_subscription(
             _ = changes.next(), if !changes.is_empty() && failing.is_none() => {},
             _ = timer.tick(), if failing.is_none() => {},
             _ = tokio::time::sleep(Duration::from_secs(2)), if failing.is_some() => {},
+            () = Identity::wait_revoked(&mut auth) => return Err(unauthorized()),
         }
     }
 }

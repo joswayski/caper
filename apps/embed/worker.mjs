@@ -162,7 +162,7 @@ async function handleUnfurl(request, env, ctx, origin) {
   if (!url) return respond(200, { embed: null });
   const embed = await cached(origin, "unfurl-v1", url.href, UNFURL_TTL, ctx, () => unfurl(url));
   return respond(200, {
-    embed: embed ? await signMedia(structuredClone(embed), origin, env.EMBED_MEDIA_SECRET) : null,
+    embed: embed ? await signMedia(embed, origin, env.EMBED_MEDIA_SECRET) : null,
   });
 }
 

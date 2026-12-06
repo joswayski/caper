@@ -665,13 +665,23 @@ public enum MediaViewerPolicy {
     /// The latest copy of each file in the set, matched by id: refreshed URLs
     /// or a removal. Files no longer loaded keep the copy the viewer opened with.
     public static func latest(_ items: [ChatAttachment], in messages: [ChatMessage]) -> [ChatAttachment] {
+        latest(items, in: messages, pinned: [])
+    }
+
+    public static func latest(_ items: [ChatAttachment], in messages: [ChatMessage], pinned: [ChatMessage]) -> [ChatAttachment] {
         let ids = Set(items.map(\.id))
         var current: [String: ChatAttachment] = [:]
-        for message in messages {
-            for attachment in message.content.attachments ?? [] where ids.contains(attachment.id) && current[attachment.id] == nil {
-                current[attachment.id] = attachment
+        current.reserveCapacity(ids.count)
+        func scan(_ list: [ChatMessage]) {
+            for message in list {
+                for attachment in message.content.attachments ?? [] where ids.contains(attachment.id) && current[attachment.id] == nil {
+                    current[attachment.id] = attachment
+                    if current.count == ids.count { return }
+                }
             }
         }
+        scan(messages)
+        if current.count < ids.count { scan(pinned) }
         return items.map { current[$0.id] ?? $0 }
     }
 

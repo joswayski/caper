@@ -279,6 +279,61 @@ test("legacy cached GIF bypass cancels the unread body", async () => {
   }
 });
 
+test("zero-length suffix ranges return 416 instead of an invalid content-range", async () => {
+  const response = await worker.fetch(
+    new Request(await signed("original/abc"), { headers: { range: "bytes=-0" } }),
+    env,
+  );
+  assert.equal(response.status, 416);
+  assert.equal(response.headers.get("content-range"), "bytes */10");
+  assert.equal(response.headers.get("cache-control"), "no-store");
+});
+
+test("edge cache serves HEAD without hitting R2 and cancels the cached body", async () => {
+  const prevCaches = globalThis.caches;
+  let headCalls = 0;
+  let cancelledHead = false;
+  const cachedResponses = new Map();
+  globalThis.caches = {
+    default: {
+      async match(req) {
+        return cachedResponses.get(req.url) ?? null;
+      },
+      async put() {},
+    },
+  };
+  try {
+    const countingEnv = {
+      ...env,
+      MEDIA: {
+        ...env.MEDIA,
+        async head(key) {
+          headCalls += 1;
+          return env.MEDIA.head(key);
+        },
+      },
+    };
+    cachedResponses.set(
+      "https://cdn.test/original/abc",
+      new Response(
+        new ReadableStream({
+          cancel() {
+            cancelledHead = true;
+          },
+        }),
+        { headers: { "content-type": "image/png", "content-length": "10", etag: '"original/abc"' } },
+      ),
+    );
+    const head = await worker.fetch(new Request(await signed("original/abc"), { method: "HEAD" }), countingEnv);
+    assert.equal(head.status, 200);
+    assert.equal(head.headers.get("content-length"), "10");
+    assert.equal(headCalls, 0);
+    assert.equal(cancelledHead, true);
+  } finally {
+    globalThis.caches = prevCaches;
+  }
+});
+
 test("signingKey evicts rejected importKey promises from its cache", async () => {
   const originalImportKey = crypto.subtle.importKey.bind(crypto.subtle);
   let calls = 0;

@@ -48,6 +48,8 @@ import chat.caper.android.data.validEmojiName
 import chat.caper.android.model.AppUiState
 import chat.caper.android.model.CustomEmoji
 import chat.caper.android.model.SpaceEmoji
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import chat.caper.android.model.SpaceEmojiList
 import chat.caper.android.model.pictureOf
 import chat.caper.android.ui.*
@@ -112,8 +114,10 @@ private enum class AddEmojiStage { Idle, Preparing, Saving }
  * one allows it, and save. A name clash keeps the upload, so another name sends only the name.
  */
 @Composable internal fun AddEmojiDialog(viewModel: CaperViewModel, initialSpaceId: String?, close: () -> Unit) {
-    val state by viewModel.state.collectAsState()
-    val allowed = state.emojiSpaces.orEmpty().filter { it.canCreate }
+    val emojiSpaces by remember(viewModel) {
+        viewModel.state.map { it.emojiSpaces }.distinctUntilChanged()
+    }.collectAsState(initial = viewModel.state.value.emojiSpaces)
+    val allowed = remember(emojiSpaces) { emojiSpaces.orEmpty().filter { it.canCreate } }
     val epoch = remember { viewModel.accountEpoch }
     val context = LocalContext.current
     var spaceId by remember { mutableStateOf(initialSpaceId) }

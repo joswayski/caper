@@ -330,6 +330,13 @@ public final class VoiceClient {
     private var macAudioCleanup: Task<Void, Never>?
     #endif
 
+    isolated deinit {
+        #if os(iOS)
+        removeAudioObservers()
+        audioCleanup?.cancel()
+        #endif
+    }
+
     public convenience init(api: APIClient) {
         self.init(api: api, requestMicrophonePermission: Self.microphonePermission)
     }

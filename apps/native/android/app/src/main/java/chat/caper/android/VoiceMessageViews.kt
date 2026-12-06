@@ -78,6 +78,7 @@ import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
@@ -165,10 +166,14 @@ import chat.caper.android.voice.startWithFallback
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 // --- Preference -----------------------------------------------------------------------------------
 
@@ -226,6 +231,7 @@ internal object VoicePlayback {
         private set
     private var player: ExoPlayer? = null
     private var source: String? = null
+    private var savedPositionMs: Long = 0L
     private var latestUrl: () -> String? = { null }
     private var failure: (Int?) -> Unit = {}
 
@@ -258,12 +264,29 @@ internal object VoicePlayback {
         current.playWhenReady = play
     }
 
+    /** Re-attaches fresh URL/failure callbacks when a playing player re-enters composition. */
+    fun attach(id: String, latest: () -> String?, onFailure: (Int?) -> Unit) {
+        if (status.id == id) {
+            latestUrl = latest
+            failure = onFailure
+        }
+    }
+
+    /** Clears captured composable callbacks when a player leaves composition. */
+    fun detach(id: String) {
+        if (status.id == id) {
+            latestUrl = { null }
+            failure = {}
+        }
+    }
+
     /**
      * Plays [id] from [positionMs] (its current spot when null). [latest] gives the newest signed
      * URL; [onFailure] asks for new signatures with the HTTP status, if any.
      */
     fun play(context: Context, id: String, latest: () -> String?, positionMs: Long? = null, onFailure: (Int?) -> Unit) {
         val url = latest() ?: return
+        val resume = if (status.id == id) (player?.currentPosition ?: savedPositionMs) else 0L
         val current = player(context)
         latestUrl = latest
         failure = onFailure
@@ -271,9 +294,10 @@ internal object VoicePlayback {
             positionMs?.let { current.seekTo(it) }
             current.play()
         } else {
-            val resume = if (status.id == id) current.currentPosition else 0L
+            val startAt = positionMs ?: resume
+            savedPositionMs = startAt
             status = Status(id, playing = true)
-            load(url, positionMs ?: resume, play = true)
+            load(url, startAt, play = true)
         }
         status = Status(id, playing = true)
     }
@@ -285,19 +309,37 @@ internal object VoicePlayback {
     /** Seeks [id] when it is the current message (keeping play or pause), or starts it there. */
     fun seek(context: Context, id: String, latest: () -> String?, positionMs: Long, onFailure: (Int?) -> Unit) {
         val current = player
-        if (current != null && status.id == id && source != null && !status.failed) current.seekTo(positionMs)
-        else play(context, id, latest, positionMs, onFailure)
+        if (current != null && status.id == id && source != null && !status.failed) {
+            savedPositionMs = positionMs
+            current.seekTo(positionMs)
+        } else if (status.id == id && !status.playing && !status.failed) {
+            savedPositionMs = positionMs
+            play(context, id, latest, positionMs, onFailure)
+        } else play(context, id, latest, positionMs, onFailure)
     }
 
-    fun position(id: String): Long? = player?.takeIf { status.id == id }?.currentPosition
+    fun position(id: String): Long? = if (status.id != id) null else player?.currentPosition ?: savedPositionMs
 
-    fun pause() { player?.pause() }
+    fun pause() {
+        player?.let { savedPositionMs = it.currentPosition.coerceAtLeast(0L); it.pause() }
+    }
+
+    /** Releases the underlying ExoPlayer when backgrounded while preserving the active ID and spot. */
+    fun releaseOnStop() {
+        val current = player ?: return
+        savedPositionMs = current.currentPosition.coerceAtLeast(0L)
+        current.run { pause(); stop(); clearMediaItems(); release() }
+        player = null
+        source = null
+        if (status.id != null) status = status.copy(playing = false)
+    }
 
     /** Back to idle: nothing selected, the next play starts from the beginning. */
     fun stop() {
         player?.run { pause(); stop(); clearMediaItems(); release() }
         player = null
         source = null
+        savedPositionMs = 0L
         latestUrl = { null }
         failure = {}
         status = Status()
@@ -308,21 +350,37 @@ internal object VoicePlayback {
 }
 
 /**
- * Where [id] is in its playback (ms), refreshed every display frame while it plays so progress
- * moves smoothly; 0 when it isn't the current voice message.
+ * Where [id] is in its playback (ms), returned as a [State] so callers can read `.value` inside
+ * draw/derived scopes without recomposing at 60–120 fps.
  */
-@Composable private fun playbackPosition(id: String): State<Long> {
+@Composable private fun playbackPosition(id: String, seeked: MutableState<Long?>? = null): State<Long> {
     val status = VoicePlayback.status
     val active = status.id == id
     val playing = active && status.playing
     val position = remember(id) { mutableLongStateOf(0L) }
     LaunchedEffect(id, active, playing) {
-        if (!active) { position.longValue = 0L; return@LaunchedEffect }
-        position.longValue = VoicePlayback.position(id) ?: 0L
-        while (playing && isActive) withFrameMillis { position.longValue = VoicePlayback.position(id) ?: position.longValue }
+        if (!active) {
+            position.longValue = 0L
+            seeked?.value = null
+            return@LaunchedEffect
+        }
+        val initial = VoicePlayback.position(id) ?: 0L
+        if (initial != position.longValue) {
+            position.longValue = initial
+            seeked?.value = null
+        }
+        while (playing && isActive) {
+            withFrameMillis {
+                val next = VoicePlayback.position(id) ?: position.longValue
+                if (next != position.longValue) {
+                    position.longValue = next
+                    seeked?.value = null
+                }
+            }
+        }
     }
-    // Leaving the app stops the sound; it isn't background media.
-    if (playing) LifecycleEventEffect(Lifecycle.Event.ON_STOP) { VoicePlayback.pause() }
+    // Leaving the app releases the player while keeping the playback position; it isn't background media.
+    if (active) LifecycleEventEffect(Lifecycle.Event.ON_STOP) { VoicePlayback.releaseOnStop() }
     return position
 }
 
@@ -386,6 +444,13 @@ private fun Modifier.waveform(levels: FloatArray?, progress: () -> Float, unplay
     }
 }
 
+@Composable private fun VoiceClockText(failed: Boolean, clock: State<String>) {
+    Text(
+        if (failed) "Can’t play" else clock.value,
+        color = if (failed) ErrorText else TextMuted, fontSize = 12.sp, style = TabularNumbers, maxLines = 1,
+    )
+}
+
 @Composable private fun VoicePlayer(attachment: ChatAttachment, enabled: Boolean, onLoadFailed: (ChatAttachment, Int?) -> Unit) {
     val context = LocalContext.current
     val latest by rememberUpdatedState(attachment)
@@ -394,33 +459,45 @@ private fun Modifier.waveform(levels: FloatArray?, progress: () -> Float, unplay
     val active = status.id == attachment.id
     val playing = active && status.playing
     val duration = attachment.durationMs ?: 0L
-    val position = playbackPosition(attachment.id)
-    var dragging by remember(attachment.id) { mutableStateOf<Float?>(null) }
-    // Pairs the seek target with the player position observed at seek time so we stop showing the
-    // optimistic target as soon as ExoPlayer advances without launching a coroutine every frame.
-    var seeked by remember(attachment.id) { mutableStateOf<Pair<Long, Long>?>(null) }
-    LaunchedEffect(attachment.id, active) { if (!active) seeked = null }
-    val failure: (Int?) -> Unit = { status -> reportFailure(latest, status) }
-    val urlOf = { latest.url }
-    fun shownPosition(): Long {
-        val pos = position.value
-        val pendingSeek = seeked
-        return if (active && pendingSeek != null && pos == pendingSeek.second) pendingSeek.first else pos
+    val dragging = remember(attachment.id) { mutableStateOf<Float?>(null) }
+    val seeked = remember(attachment.id) { mutableStateOf<Long?>(null) }
+    val positionState = playbackPosition(attachment.id, seeked)
+    val failure: (Int?) -> Unit = remember(attachment.id) { { code -> reportFailure(latest, code) } }
+    val urlOf: () -> String? = remember(attachment.id) { { latest.url } }
+    DisposableEffect(attachment.id, active) {
+        if (active) VoicePlayback.attach(attachment.id, urlOf, failure)
+        onDispose { VoicePlayback.detach(attachment.id) }
+    }
+    val progressOf: () -> Float = remember(attachment.id, active, duration) {
+        {
+            val drag = dragging.value
+            if (drag != null) drag
+            else if (active && duration > 0) {
+                val shown = seeked.value ?: positionState.value
+                (shown.toFloat() / duration).coerceIn(0f, 1f)
+            } else 0f
+        }
     }
     val seekTo: (Float) -> Unit = { fraction ->
         val target = seekPosition(fraction, duration)
-        seeked = target to position.value
+        seeked.value = target
         VoicePlayback.seek(context, attachment.id, urlOf, target, failure)
     }
-    val clock by remember(attachment.id, duration, active) {
+    val clock = remember(attachment.id, duration, active) {
         derivedStateOf {
-            val ms = dragging?.let { seekPosition(it, duration) } ?: shownPosition()
-            VoiceMessages.playerClock(duration, ms, active || dragging != null)
+            val drag = dragging.value
+            val shown = drag?.let { seekPosition(it, duration) } ?: (seeked.value?.takeIf { active } ?: positionState.value)
+            VoiceMessages.playerClock(duration, shown, active || drag != null)
         }
     }
-    val semanticsProgress by remember(attachment.id, duration, active) {
+    val semanticsProgress = remember(attachment.id, duration, active) {
         derivedStateOf {
-            dragging ?: if (active && duration > 0) (((shownPosition() / 1000L) * 1000L).toFloat() / duration).coerceIn(0f, 1f) else 0f
+            val drag = dragging.value
+            if (drag != null) drag
+            else if (active && duration > 0) {
+                val shown = seeked.value ?: positionState.value
+                (((shown / 1000L) * 1000L).toFloat() / duration).coerceIn(0f, 1f)
+            } else 0f
         }
     }
     Row(
@@ -434,31 +511,24 @@ private fun Modifier.waveform(levels: FloatArray?, progress: () -> Float, unplay
             Modifier.weight(1f).height(32.dp)
                 .semantics(mergeDescendants = true) {
                     contentDescription = "Voice message, ${VoiceMessages.clock(duration)}"
-                    progressBarRangeInfo = ProgressBarRangeInfo(semanticsProgress, 0f..1f)
+                    progressBarRangeInfo = ProgressBarRangeInfo(semanticsProgress.value, 0f..1f)
                     if (enabled && duration > 0) setProgress("Seek") { seekTo(it.coerceIn(0f, 1f)); true }
                 }
                 .then(if (enabled && duration > 0) Modifier
                     .pointerInput(attachment.id) { detectTapGestures { seekTo((it.x / size.width).coerceIn(0f, 1f)) } }
                     .pointerInput(attachment.id) {
                         detectHorizontalDragGestures(
-                            onDragStart = { dragging = (it.x / size.width).coerceIn(0f, 1f) },
-                            onDragEnd = { dragging?.let(seekTo); dragging = null },
-                            onDragCancel = { dragging = null },
+                            onDragStart = { dragging.value = (it.x / size.width).coerceIn(0f, 1f) },
+                            onDragEnd = { dragging.value?.let(seekTo); dragging.value = null },
+                            onDragCancel = { dragging.value = null },
                         ) { change, _ ->
                             change.consume()
-                            dragging = (change.position.x / size.width).coerceIn(0f, 1f)
+                            dragging.value = (change.position.x / size.width).coerceIn(0f, 1f)
                         }
                     } else Modifier)
-                .waveform(
-                    levels,
-                    { dragging ?: if (active && duration > 0) (shownPosition().toFloat() / duration).coerceIn(0f, 1f) else 0f },
-                    TextMuted.copy(alpha = 0.42f),
-                ),
+                .waveform(levels, progressOf, TextMuted.copy(alpha = 0.42f)),
         )
-        Text(
-            if (active && status.failed) "Can’t play" else clock,
-            color = if (active && status.failed) ErrorText else TextMuted, fontSize = 12.sp, style = TabularNumbers, maxLines = 1,
-        )
+        VoiceClockText(active && status.failed, clock)
     }
 }
 
@@ -519,9 +589,12 @@ private fun Modifier.waveform(levels: FloatArray?, progress: () -> Float, unplay
     val active = status.id == id
     val playing = active && status.playing
     val duration = draft.durationMs ?: 0L
-    val position = playbackPosition(id)
-    val clock by remember(id, duration, active) {
-        derivedStateOf { VoiceMessages.playerClock(duration, position.value, active) }
+    val positionState = playbackPosition(id)
+    val progressOf: () -> Float = remember(id, active, duration) {
+        { if (active && duration > 0) (positionState.value.toFloat() / duration).coerceIn(0f, 1f) else 0f }
+    }
+    val clock = remember(id, duration, active) {
+        derivedStateOf { VoiceMessages.playerClock(duration, positionState.value, active) }
     }
     val levels = remember(draft.waveform) { VoiceMessages.decodeWaveform(draft.waveform) }
     DisposableEffect(id) { onDispose { VoicePlayback.stop(id) } }
@@ -539,13 +612,7 @@ private fun Modifier.waveform(levels: FloatArray?, progress: () -> Float, unplay
             VoicePlayback.toggle(context, id, { draft.localUrl }) {}
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Spacer(
-                Modifier.fillMaxWidth().height(22.dp).waveform(
-                    levels,
-                    { if (active && duration > 0) (position.value.toFloat() / duration).coerceIn(0f, 1f) else 0f },
-                    TextMuted.copy(alpha = 0.42f),
-                ),
-            )
+            Spacer(Modifier.fillMaxWidth().height(22.dp).waveform(levels, progressOf, TextMuted.copy(alpha = 0.42f)))
             val detail = when {
                 draft.error != null -> draft.error
                 busy && draft.attachment == null -> "Uploading ${(draft.progress * 100).toInt()}%"
@@ -553,7 +620,7 @@ private fun Modifier.waveform(levels: FloatArray?, progress: () -> Float, unplay
             }
             detail?.let { Text(it, color = if (draft.error != null) ErrorText else TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
         }
-        Text(clock, color = TextMuted, fontSize = 12.sp, style = TabularNumbers)
+        VoiceClockText(failed = false, clock = clock)
         if (draft.error != null && retry != null) TextButton({ retry(draft.key) }, enabled = enabled, shape = MaterialTheme.shapes.small,
             contentPadding = PaddingValues(horizontal = 6.dp), colors = neutralTextButtonColors()) { Text("Retry", fontSize = 12.sp) }
         val interactions = remember { MutableInteractionSource() }
@@ -569,46 +636,93 @@ private fun Modifier.waveform(levels: FloatArray?, progress: () -> Float, unplay
 internal data class VoiceRecording(val file: File, val durationMs: Long, val waveform: String)
 
 /**
- * A recording to a cache file (AAC/MPEG-4, mono, 64 kbps) through the call's microphone
+ * One active recording to a cache file (AAC/MPEG-4, mono, 64 kbps) through the call's microphone
  * processing ([VoiceNoteCapture]: 48 kHz, denoiser and voice DSP at the saved strength), or, when
- * that can't start, plain MediaRecorder (44.1 kHz) as before. Each reading of the loudest sample
- * since the last (every [VoiceMessages.LIVE_SAMPLE_MS]; `getMaxAmplitude()` for MediaRecorder)
- * feeds the live meter. The uploaded waveform's per-slice RMS comes from the processed audio's
- * envelope (its loudest sample per 25 ms of audio), or from those readings on MediaRecorder.
- * Main thread only.
+ * that can't start, plain MediaRecorder (44.1 kHz). Created and finalized on [Dispatchers.IO];
+ * [sample] and [snapshotSamples] run on Main.
  */
-private class VoiceNoteRecorder(private val context: Context) {
-    private var processed: VoiceNoteCapture? = null
-    private var recorder: MediaRecorder? = null
-    private var file: File? = null
-    private var startedAt = 0L
+private class ActiveVoiceRecording(
+    private val processed: VoiceNoteCapture?,
+    private val recorder: MediaRecorder?,
+    private val file: File,
+    private val startedAt: Long,
+    private val plainLostFlag: () -> Boolean,
+) {
     private var samples = IntArray(512)
     private var count = 0
-    private var plainLost = false
+    @Volatile private var closed = false
 
-    val elapsedMs get() = if (recorder == null && processed == null) 0L else SystemClock.elapsedRealtime() - startedAt
+    val elapsedMs: Long get() = SystemClock.elapsedRealtime() - startedAt
     /** The microphone went away under the recording, which has stopped taking audio. */
-    val inputLost get() = processed?.inputLost == true || plainLost
-    /** The recording's audio reaches [start]'s `onPcm` (not on the MediaRecorder fallback). */
-    val streams get() = processed != null
+    val inputLost: Boolean get() = processed?.inputLost == true || plainLostFlag()
+    /** The recording's audio reaches `onPcm` (not on the MediaRecorder fallback). */
+    val streams: Boolean get() = processed != null
 
-    /** [onPcm]: the recorded audio as 16 kHz mono, on the capture's worker. */
-    fun start(onPcm: (ShortArray) -> Unit) {
-        // One recording at a time: anything left here is an abandoned one.
-        val directory = File(context.cacheDir, "voice-recordings").apply { mkdirs(); listFiles()?.forEach { it.delete() } }
-        val output = File(directory, "${UUID.randomUUID()}.m4a")
-        startWithFallback(
-            processed = { processed = VoiceNoteCapture.start(context, output, onPcm) },
-            plain = { recorder = plainRecorder(output) },
-        ) { Log.w("CaperVoice", "Voice message processing could not start; recording with MediaRecorder", it) }
-        file = output
-        startedAt = SystemClock.elapsedRealtime()
-        count = 0
-        plainLost = false
+    /** The input amplitude now (0..32767); it also joins the waveform. Main thread only. */
+    fun sample(): Int {
+        if (closed) return 0
+        val amplitude = processed?.takePeak() ?: runCatching { recorder?.maxAmplitude ?: 0 }.getOrDefault(0)
+        if (count == samples.size) samples = samples.copyOf(samples.size * 2)
+        samples[count++] = amplitude
+        return amplitude
     }
 
-    private fun plainRecorder(output: File): MediaRecorder {
-        val next = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(context) else @Suppress("DEPRECATION") MediaRecorder()
+    /** Copies the plain-recorder samples on Main before [finish] runs off-Main. */
+    fun snapshotSamples(): IntArray = samples.copyOf(count)
+
+    /** Stops, pushes the tail through, encodes the waveform and returns the finished file, or null (deleted). IO thread. */
+    fun finishBlocking(durationMs: Long, fallbackSamples: IntArray): VoiceRecording? {
+        if (closed) return null
+        closed = true
+        val capture = processed
+        val currentRecorder = recorder
+        val stopped = when {
+            capture != null -> capture.finish()
+            // stop() throws when no audio arrived yet (a very short recording).
+            currentRecorder != null -> runCatching { currentRecorder.stop() }.isSuccess.also { runCatching { currentRecorder.release() } }
+            else -> false
+        }
+        if (!stopped || file.length() == 0L) {
+            file.delete()
+            return null
+        }
+        val envelope = capture?.envelope() ?: fallbackSamples
+        return VoiceRecording(file, durationMs, VoiceMessages.encodeWaveform(VoiceMessages.waveform(envelope)))
+    }
+
+    /** Stops and deletes the recording without keeping anything. IO thread. */
+    fun cancelBlocking() {
+        if (closed) return
+        closed = true
+        processed?.cancel()
+        recorder?.let { current ->
+            runCatching { current.stop() }
+            runCatching { current.release() }
+        }
+        file.delete()
+    }
+}
+
+private class VoiceNoteRecorder(context: Context) {
+    private val appContext = context.applicationContext
+
+    /** Opens the microphone and encoder on [Dispatchers.IO]. [onPcm] runs on the capture's worker. */
+    suspend fun start(onPcm: (ShortArray) -> Unit): ActiveVoiceRecording = withContext(Dispatchers.IO) {
+        // One recording at a time: anything left here is an abandoned one.
+        val directory = File(appContext.cacheDir, "voice-recordings").apply { mkdirs(); listFiles()?.forEach { it.delete() } }
+        val output = File(directory, "${UUID.randomUUID()}.m4a")
+        var processed: VoiceNoteCapture? = null
+        var recorder: MediaRecorder? = null
+        val plainLost = java.util.concurrent.atomic.AtomicBoolean(false)
+        startWithFallback(
+            processed = { processed = VoiceNoteCapture.start(appContext, output, onPcm) },
+            plain = { recorder = plainRecorder(output) { plainLost.set(true) } },
+        ) { Log.w("CaperVoice", "Voice message processing could not start; recording with MediaRecorder", it) }
+        ActiveVoiceRecording(processed, recorder, output, SystemClock.elapsedRealtime()) { plainLost.get() }
+    }
+
+    private fun plainRecorder(output: File, onError: () -> Unit): MediaRecorder {
+        val next = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(appContext) else @Suppress("DEPRECATION") MediaRecorder()
         try {
             next.setAudioSource(MediaRecorder.AudioSource.MIC)
             next.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
@@ -617,7 +731,7 @@ private class VoiceNoteRecorder(private val context: Context) {
             next.setAudioSamplingRate(44_100)
             next.setAudioEncodingBitRate(64_000)
             next.setOutputFile(output.absolutePath)
-            next.setOnErrorListener { failed, _, _ -> if (recorder === failed) plainLost = true }
+            next.setOnErrorListener { failed, _, _ -> if (next === failed) onError() }
             next.prepare()
             next.start()
         } catch (error: Throwable) {
@@ -626,48 +740,6 @@ private class VoiceNoteRecorder(private val context: Context) {
             throw error
         }
         return next
-    }
-
-    /** The input amplitude now (0..32767); it also joins the waveform. */
-    fun sample(): Int {
-        val amplitude = processed?.takePeak() ?: runCatching { recorder?.maxAmplitude ?: 0 }.getOrDefault(0)
-        if (count == samples.size) samples = samples.copyOf(samples.size * 2)
-        samples[count++] = amplitude
-        return amplitude
-    }
-
-    /** Stops and keeps the file, or null (deleted) when it was under a second or nothing was written. */
-    fun finish(): VoiceRecording? {
-        val elapsed = elapsedMs
-        val duration = VoiceMessages.recordedDuration(elapsed)
-        // Under a second is discarded anyway: no need to push the processed tail through.
-        if (duration == null) { cancel(); return null }
-        val capture = processed
-        val current = recorder
-        val output = file
-        val stopped = when {
-            capture != null -> capture.finish()
-            // stop() throws when no audio arrived yet (a very short recording).
-            current != null -> runCatching { current.stop() }.isSuccess.also { current.release() }
-            else -> return null
-        }
-        processed = null; recorder = null; file = null
-        if (!stopped || output == null || output.length() == 0L) { output?.delete(); return null }
-        val envelope = capture?.envelope() ?: samples.copyOf(count)
-        return VoiceRecording(output, duration, VoiceMessages.encodeWaveform(VoiceMessages.waveform(envelope)))
-    }
-
-    fun cancel() {
-        processed?.cancel()
-        recorder?.let { current ->
-            runCatching { current.stop() }
-            current.release()
-        }
-        if (processed == null && recorder == null) return
-        processed = null
-        recorder = null
-        file?.delete()
-        file = null
     }
 }
 
@@ -682,7 +754,13 @@ private class VoiceNoteRecorder(private val context: Context) {
     /** A finished dictation: transcribing (no [error]) or failed. */
     data class Dictation(val recording: VoiceRecording, val error: String? = null)
     private val recorder = VoiceNoteRecorder(context)
+    /** Background cleanup scope that outlives composition disposal so onDispose never blocks Main. */
+    private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val live = LiveLevels()
+    private var activeRecording: ActiveVoiceRecording? = null
+    private var provisionalStartedAt = 0L
+    private var finishing by mutableStateOf(false)
+    private var disposed = false
     var recording by mutableStateOf(false)
         private set
     /** Started by a tap or locked: the bar offers Stop and discard; releasing does nothing. */
@@ -748,32 +826,42 @@ private class VoiceNoteRecorder(private val context: Context) {
 
     fun start(): Boolean {
         if (recording) return true
-        if (dictation != null) return false
+        if (dictation != null || finishing || disposed) return false
         VoicePlayback.stop()
-        return try {
-            recorder.start { pcm -> listening?.send(pcm) }
-            session++
-            recording = true
-            dictating = dictates
-            handsFree = false
-            holding = false
-            elapsedMs = 0L
-            lift = 0f
-            live.clear()
-            bars = emptyList()
-            notice = null
+        val id = ++session
+        provisionalStartedAt = SystemClock.elapsedRealtime()
+        recording = true
+        dictating = dictates
+        handsFree = false
+        holding = false
+        elapsedMs = 0L
+        lift = 0f
+        live.clear()
+        bars = emptyList()
+        notice = null
+        view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+        scope.launch {
+            val started = try {
+                withContext(NonCancellable) { recorder.start { pcm -> listening?.send(pcm) } }
+            } catch (_: Throwable) {
+                if (!disposed && recording && session == id) {
+                    reset()
+                    error("Couldn’t start recording. Check that no other app is using the microphone.")
+                }
+                return@launch
+            }
+            if (disposed || !recording || session != id) {
+                cleanupScope.launch { started.cancelBlocking() }
+                return@launch
+            }
+            activeRecording = started
             // The words appear as they are spoken; without the processed audio (MediaRecorder)
             // or a socket, Done sends the recording instead.
-            if (dictating && recorder.streams) {
-                val id = session
+            if (dictating && started.streams) {
                 listening = listen?.invoke { text -> scope.launch { if (session == id && dictating) words = text } }
             }
-            view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-            true
-        } catch (_: Throwable) {
-            error("Couldn’t start recording. Check that no other app is using the microphone.")
-            false
         }
+        return true
     }
 
     /** A tap (not a hold), or a hold slid up to the lock, keeps recording hands-free until Stop or discard. */
@@ -793,9 +881,12 @@ private class VoiceNoteRecorder(private val context: Context) {
     fun tick(): Long {
         if (!recording) return VoiceMessages.LIVE_SAMPLE_MS
         val now = SystemClock.elapsedRealtime()
-        if (live.sample(VoiceMessages.meterLevel(recorder.sample()), now)) bars = live.values
-        lastBarAt = live.lastBarAt ?: now
-        pending = live.pending
+        val active = activeRecording
+        if (active != null) {
+            if (live.sample(VoiceMessages.meterLevel(active.sample()), now)) bars = live.values
+            lastBarAt = live.lastBarAt ?: now
+            pending = live.pending
+        }
         // Still down after a tap's length: show what releasing and sliding do.
         val down = pressedAt
         // A hold is a voice message; without room for one it stays dictation.
@@ -804,14 +895,14 @@ private class VoiceNoteRecorder(private val context: Context) {
             holding = true
             if (dictating) { dictating = false; stopListening(); view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY) }
         }
-        elapsedMs = recorder.elapsedMs
+        elapsedMs = active?.elapsedMs ?: (now - provisionalStartedAt)
         if (elapsedMs >= VoiceMessages.MAX_DURATION_MS) stop()
-        else if (recorder.inputLost) {
+        else if (active?.inputLost == true) {
             // As at the limit (web's onLimit): what was captured is kept; say why it ended early.
             stop()
             error("The microphone disconnected, so the recording stopped.")
         }
-        return live.nextSampleIn(now)
+        return if (active != null) live.nextSampleIn(now) else VoiceMessages.LIVE_SAMPLE_MS
     }
 
     /**
@@ -820,18 +911,42 @@ private class VoiceNoteRecorder(private val context: Context) {
      */
     fun stop(asVoice: Boolean = false) {
         if (!recording) return
+        val active = activeRecording
+        activeRecording = null
+        val elapsed = active?.elapsedMs ?: (SystemClock.elapsedRealtime() - provisionalStartedAt)
+        val duration = VoiceMessages.recordedDuration(elapsed)
         val dictated = dictating && !asVoice && dictates
-        // Finishing pushes the recording's tail to live dictation before Done asks it for the words.
-        val finished = recorder.finish()
         val spoken = listening
         listening = null
+        val currentWords = words
+        val currentElapsed = elapsedMs
+        // Invalidate any still-starting session so it cancels off-Main once opened.
+        session++
+        if (duration == null || active == null) {
+            reset()
+            spoken?.close()
+            if (active != null) cleanupScope.launch { active.cancelBlocking() }
+            hint(VoiceMessages.TOO_SHORT)
+            return
+        }
+        val fallbackSamples = active.snapshotSamples()
         // Set before reset, so the bar never blinks out before the words land.
-        if (dictated && spoken != null && finished != null && words.isNotBlank()) settling = Settling(words, elapsedMs)
+        if (dictated && spoken != null && currentWords.isNotBlank()) settling = Settling(currentWords, currentElapsed)
+        finishing = true
         reset()
-        when {
-            finished == null -> { spoken?.close(); hint(VoiceMessages.TOO_SHORT) }
-            dictated -> transcribe(finished, spoken)
-            else -> { spoken?.close(); onRecorded(finished) }
+        scope.launch {
+            val finished = withContext(Dispatchers.IO + NonCancellable) { active.finishBlocking(duration, fallbackSamples) }
+            if (disposed || !isActive) {
+                spoken?.close()
+                if (finished != null) cleanupScope.launch { finished.file.delete() }
+                return@launch
+            }
+            finishing = false
+            when {
+                finished == null -> { spoken?.close(); settling = null; hint(VoiceMessages.TOO_SHORT) }
+                dictated -> transcribe(finished, spoken)
+                else -> { spoken?.close(); onRecorded(finished) }
+            }
         }
     }
 
@@ -855,8 +970,11 @@ private class VoiceNoteRecorder(private val context: Context) {
             catch (error: Exception) { error.message ?: VoiceMessages.dictationError(null) }
             if (dictation?.recording != recording) return@launch
             settling = null
-            if (failure == null) { recording.file.delete(); dictation = null }
-            else dictation = Dictation(recording, failure)
+            if (failure == null) {
+                val gone = recording.file
+                cleanupScope.launch { gone.delete() }
+                dictation = null
+            } else dictation = Dictation(recording, failure)
             if (!heard) {
                 nudges++
                 view.performHapticFeedback(if (Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.REJECT else HapticFeedbackConstants.LONG_PRESS)
@@ -870,7 +988,8 @@ private class VoiceNoteRecorder(private val context: Context) {
         val current = dictation ?: return
         transcription?.cancel()
         dictation = null
-        current.recording.file.delete()
+        val gone = current.recording.file
+        cleanupScope.launch { gone.delete() }
     }
 
     /** A failed dictation becomes a voice message after all. */
@@ -882,10 +1001,19 @@ private class VoiceNoteRecorder(private val context: Context) {
 
     fun discard(haptic: Boolean) {
         if (!recording) return
-        recorder.cancel()
+        session++
+        val active = activeRecording
+        activeRecording = null
         stopListening()
         reset()
+        if (active != null) cleanupScope.launch { active.cancelBlocking() }
         if (haptic) view.performHapticFeedback(if (Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.REJECT else HapticFeedbackConstants.LONG_PRESS)
+    }
+
+    fun dispose() {
+        disposed = true
+        discard(haptic = false)
+        dropDictation()
     }
 
     private fun reset() {
@@ -927,7 +1055,7 @@ private class VoiceNoteRecorder(private val context: Context) {
         if (state.notice != null && !state.noticeIsError) { delay(2_500); state.clearHint() }
     }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { state.discard(haptic = false) }
-    DisposableEffect(state) { onDispose { state.discard(haptic = false); state.dropDictation() } }
+    DisposableEffect(state) { onDispose { state.dispose() } }
     return state
 }
 
@@ -1129,9 +1257,9 @@ internal fun Modifier.voiceRecordingKeys(state: VoiceRecorderState): Modifier = 
                 Icon(painterResource(R.drawable.lucide_trash_2), if (state.dictating || settling != null) "Discard dictation" else "Discard voice message", Modifier.size(18.dp).iconMotion(IconMotion.Trash, interactions), tint = TextMuted)
             }
             // The live dot breathes while recording; steady without animations.
-            val breath: State<Float> = if (still || settling != null) remember { mutableFloatStateOf(1f) } else rememberInfiniteTransition(label = "dot")
+            val breath = if (still || settling != null) null else rememberInfiniteTransition(label = "dot")
                 .animateFloat(1f, 0.35f, infiniteRepeatable(tween(900, easing = EaseInOut), RepeatMode.Reverse), label = "breathe")
-            Box(Modifier.size(8.dp).graphicsLayer { alpha = breath.value }.background(TerracottaBright, CircleShape))
+            Box(Modifier.size(8.dp).graphicsLayer { alpha = breath?.value ?: 1f }.background(TerracottaBright, CircleShape))
             // Closing keeps the last time shown while the bar fades and folds away.
             val shownElapsed = remember { mutableLongStateOf(0L) }
             if (state.showsBar) shownElapsed.longValue = settling?.elapsedMs ?: state.elapsedMs
@@ -1208,14 +1336,13 @@ private val LiveWordsSize = 15.sp
 
 /** The hands-free Done or Stop: a chalk circle with obsidian ink, and a botanical ring that grows and fades from it every second. */
 @Composable private fun LiveStopButton(still: Boolean, done: Boolean = false, stop: () -> Unit) {
-    val pulse: State<Float> = if (still) remember { mutableFloatStateOf(1f) } else {
+    val pulse = if (still) null else {
         val transition = rememberInfiniteTransition(label = "live")
         transition.animateFloat(0f, 1f, infiniteRepeatable(tween(1_000, easing = { 1 - (1 - it) * (1 - it) * (1 - it) })), label = "ring")
     }
     FilledIconButton(
         stop, Modifier.size(40.dp).drawBehind {
-            if (still) return@drawBehind
-            val p = pulse.value
+            val p = pulse?.value ?: return@drawBehind
             val grow = 7.dp.toPx() * p
             drawCircle(
                 TerracottaBright.copy(alpha = 0.55f * (1 - p)), size.minDimension / 2 + grow,

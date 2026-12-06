@@ -155,8 +155,15 @@ public enum CaperDates {
                             locale: Locale = .current, calendar: Calendar = .current) -> String {
         switch format {
         case .auto:
-            return date.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: locale, calendar: calendar,
-                                                   timeZone: calendar.timeZone))
+            return formatters.string(date, key: "time|\(locale.identifier)|\(calendar.identifier)|\(calendar.timeZone.identifier)") {
+                let formatter = DateFormatter()
+                formatter.locale = locale
+                formatter.calendar = calendar
+                formatter.timeZone = calendar.timeZone
+                formatter.dateStyle = .none
+                formatter.timeStyle = .short
+                return formatter
+            }
         case .h12: return patterned(date, "h:mm a", locale: clockLocale(.h12, locale: locale), timeZone: calendar.timeZone)
         case .h24: return patterned(date, "HH:mm", locale: clockLocale(.h24, locale: locale), timeZone: calendar.timeZone)
         }
@@ -167,8 +174,15 @@ public enum CaperDates {
                                    locale: Locale = .current, calendar: Calendar = .current) -> String {
         switch format {
         case .auto:
-            return date.formatted(Date.FormatStyle(locale: locale, calendar: calendar, timeZone: calendar.timeZone)
-                .hour(.defaultDigits(amPM: .omitted)).minute())
+            return formatters.string(date, key: "compact|\(locale.identifier)|\(calendar.identifier)|\(calendar.timeZone.identifier)") {
+                let clock = CaperTimeFormat.automaticClock(locale: locale)
+                let formatter = DateFormatter()
+                formatter.locale = clockLocale(clock, locale: locale)
+                formatter.calendar = calendar
+                formatter.timeZone = calendar.timeZone
+                formatter.dateFormat = clock == .h12 ? "h:mm" : "HH:mm"
+                return formatter
+            }
         case .h12: return patterned(date, "h:mm", locale: clockLocale(.h12, locale: locale), timeZone: calendar.timeZone)
         case .h24: return patterned(date, "HH:mm", locale: clockLocale(.h24, locale: locale), timeZone: calendar.timeZone)
         }
@@ -223,8 +237,15 @@ public enum CaperDates {
     public static func numericDateTime(_ date: Date, format: CaperDateFormat = current, timeFormat: CaperTimeFormat = CaperDates.timeFormat,
                                        locale: Locale = .current, calendar: Calendar = .current) -> String {
         guard format != .auto || timeFormat != .auto else {
-            return date.formatted(Date.FormatStyle(locale: locale, calendar: calendar, timeZone: calendar.timeZone)
-                .year(.twoDigits).month(.defaultDigits).day().hour().minute())
+            return formatters.string(date, key: "shortDT|\(locale.identifier)|\(calendar.identifier)|\(calendar.timeZone.identifier)") {
+                let formatter = DateFormatter()
+                formatter.locale = locale
+                formatter.calendar = calendar
+                formatter.timeZone = calendar.timeZone
+                formatter.dateStyle = .short
+                formatter.timeStyle = .short
+                return formatter
+            }
         }
         return "\(numericDate(date, format: format, locale: locale, timeZone: calendar.timeZone)), \(time(date, format: timeFormat, locale: locale, calendar: calendar))"
     }
@@ -243,10 +264,26 @@ public enum CaperDates {
             case .abbreviated:
                 // As `formatted(date: .abbreviated, time:)`, the time included
                 // when it follows the system's clock.
-                let abbreviated = Date.FormatStyle(date: .abbreviated, time: time && timeFormat == .auto ? .shortened : .omitted,
-                                                   locale: locale, calendar: calendar, timeZone: timeZone)
-                if !time || timeFormat == .auto { return date.formatted(abbreviated) }
-                day = date.formatted(abbreviated)
+                if time && timeFormat == .auto {
+                    return formatters.string(date, key: "abbrT|\(locale.identifier)|\(calendar.identifier)|\(timeZone.identifier)") {
+                        let formatter = DateFormatter()
+                        formatter.locale = locale
+                        formatter.calendar = calendar
+                        formatter.timeZone = timeZone
+                        formatter.dateStyle = .medium
+                        formatter.timeStyle = .short
+                        return formatter
+                    }
+                }
+                day = formatters.string(date, key: "abbr|\(locale.identifier)|\(calendar.identifier)|\(timeZone.identifier)") {
+                    let formatter = DateFormatter()
+                    formatter.locale = locale
+                    formatter.calendar = calendar
+                    formatter.timeZone = timeZone
+                    formatter.dateStyle = .medium
+                    formatter.timeStyle = .none
+                    return formatter
+                }
             case .full, .long:
                 day = formatters.string(date, key: "\(style)|\(locale.identifier)|\(timeZone.identifier)") {
                     let formatter = DateFormatter()

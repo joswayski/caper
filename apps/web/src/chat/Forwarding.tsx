@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   FloatingFocusManager,
   FloatingOverlay,
@@ -141,7 +141,7 @@ export function OriginalMessage({ message, onView }: { message: ChatMessage; onV
       </header>
       {message.content.text && (
         <p>
-          <MessageText message={message} />
+          <MessageText text={message.content.text} mentions={message.content.mentions} />
         </p>
       )}
       <MessageGif content={message.content} />
@@ -163,7 +163,7 @@ export function OriginalMessage({ message, onView }: { message: ChatMessage; onV
   );
 }
 
-export function ForwardCard({
+export const ForwardCard = memo(function ForwardCard({
   message,
   onOpen,
   onView,
@@ -195,7 +195,7 @@ export function ForwardCard({
       )}
     </div>
   );
-}
+});
 
 export function ForwardPicker({
   message,

@@ -201,6 +201,37 @@ function coloredRolesFor(roles: readonly RoleLike[]) {
   return cached;
 }
 
+export interface ColoredRole {
+  id: string;
+  color: string;
+}
+
+/** Pre-filters and sorts non-everyone roles with valid colors highest-position first. */
+export function coloredRoles(roles: readonly RoleLike[] | undefined): ColoredRole[] {
+  if (!roles?.length) return [];
+  const colored: Array<{ id: string; color: string; position: number }> = [];
+  for (const role of roles) {
+    if (role.everyone) continue;
+    const css = roleColor(role.color);
+    if (css) colored.push({ id: role.id, color: css, position: role.position });
+  }
+  colored.sort((a, b) => b.position - a.position);
+  return colored;
+}
+
+/** The color of the member's highest colored role from a pre-sorted list, or undefined. */
+export function memberColorFromSorted(
+  roleIds: readonly string[] | undefined,
+  sorted: readonly ColoredRole[],
+): string | undefined {
+  if (!roleIds?.length || !sorted.length) return;
+  const held = new Set(roleIds);
+  for (const role of sorted) {
+    if (held.has(role.id)) return role.color;
+  }
+  return undefined;
+}
+
 /** Pre-indexed lookup for a space's colored roles, so per-member lookup is O(|member.roleIds|). */
 export function memberColorLookup(roles: readonly RoleLike[] | undefined) {
   if (!roles?.length) return () => undefined as string | undefined;

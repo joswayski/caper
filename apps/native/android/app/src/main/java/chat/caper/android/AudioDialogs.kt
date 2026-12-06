@@ -215,13 +215,15 @@ internal enum class AudioPanel { Test, Connection, Diagnostics }
                 if (input) {
                     var gain by remember { mutableIntStateOf(preferences.getInt("inputGain", 100)) }
                     VolumeRow("Input volume", gain)
-                    DefaultSlider(gain.toFloat(), { gain = it.toInt(); VoiceCallService.setInputGain(context, gain) },
-                        Modifier.semantics { contentDescription = "Input volume" }, valueRange = 0f..200f, defaultValue = 100f)
+                    DefaultSlider(gain.toFloat(), { gain = it.toInt(); VoiceCallService.setInputGain(context, gain, persist = false) },
+                        Modifier.semantics { contentDescription = "Input volume" }, valueRange = 0f..200f, defaultValue = 100f,
+                        onValueChangeFinished = { VoiceCallService.setInputGain(context, gain, persist = true) })
                 } else {
                     var volume by remember { mutableIntStateOf(preferences.getInt("outputVolume", 100)) }
                     VolumeRow("Output volume", volume)
-                    DefaultSlider(volume.toFloat(), { volume = it.toInt(); VoiceCallService.setOutputVolume(context, volume) },
-                        Modifier.semantics { contentDescription = "Output volume" }, valueRange = 0f..200f, defaultValue = 100f)
+                    DefaultSlider(volume.toFloat(), { volume = it.toInt(); VoiceCallService.setOutputVolume(context, volume, persist = false) },
+                        Modifier.semantics { contentDescription = "Output volume" }, valueRange = 0f..200f, defaultValue = 100f,
+                        onValueChangeFinished = { VoiceCallService.setOutputVolume(context, volume, persist = true) })
                 }
             }
         }
@@ -321,6 +323,40 @@ internal fun audioRouteIcon(type: Int, input: Boolean = false): Int = when (type
 private const val INPUT_METER_SEGMENTS = 40
 private const val MAX_RECORDING_SECONDS = 30
 
+private class AudioTestMeterState {
+    var elapsed by mutableFloatStateOf(0f)
+    val levels = mutableStateListOf<Float>().apply { repeat(INPUT_METER_SEGMENTS) { add(0f) } }
+
+    fun reset() {
+        elapsed = 0f
+        for (index in levels.indices) levels[index] = 0f
+    }
+
+    fun pushLevel(value: Float) {
+        levels.removeAt(0)
+        levels.add(value)
+    }
+}
+
+@Composable private fun AudioTestElapsedBadge(meter: AudioTestMeterState) {
+    Box(Modifier.size(7.dp).clip(CircleShape).background(TerracottaBright))
+    Spacer(Modifier.width(5.dp))
+    Text("%.1fs".format(meter.elapsed), color = TextMuted, fontSize = 11.sp, style = TabularNumbers)
+}
+
+@Composable private fun AudioTestLevelMeter(meter: AudioTestMeterState, testing: Boolean, modifier: Modifier = Modifier) {
+    Column(modifier) {
+        Text("Input level", color = TextMuted, fontSize = 10.sp)
+        Row(Modifier.fillMaxWidth().height(40.dp).semantics { contentDescription = if (testing) "Received microphone level" else "Microphone level inactive" },
+            horizontalArrangement = Arrangement.spacedBy(1.dp), verticalAlignment = Alignment.CenterVertically) {
+            meter.levels.forEach { level ->
+                Box(Modifier.weight(1f).height((3 + Math.round(level * 8) * 4).dp).clip(MaterialTheme.shapes.extraSmall)
+                    .background(if (testing) CaperGreen else Border))
+            }
+        }
+    }
+}
+
 /** Web's Audio test (Call.tsx audio dialog with MicPlayback and SpeakerTest). */
 @Composable internal fun AudioTestDialog(voice: VoiceState, close: () -> Unit) {
     val context = LocalContext.current
@@ -354,8 +390,7 @@ private const val MAX_RECORDING_SECONDS = 30
     var timeout by remember { mutableStateOf<Job?>(null) }
     var testError by remember { mutableStateOf<String?>(null) }
     var deviceError by remember { mutableStateOf(false) }
-    var elapsed by remember { mutableFloatStateOf(0f) }
-    val levels = remember { mutableStateListOf<Float>().apply { repeat(INPUT_METER_SEGMENTS) { add(0f) } } }
+    val meter = remember { AudioTestMeterState() }
     fun stopPlayback() {
         playback?.cancel()
         recording?.stopPlayback() // Silence the AudioTrack before publication resumes.
@@ -470,17 +505,17 @@ private const val MAX_RECORDING_SECONDS = 30
         }
     }
     LaunchedEffect(testing) {
-        if (!testing) { for (index in levels.indices) levels[index] = 0f; return@LaunchedEffect }
+        if (!testing) { meter.reset(); return@LaunchedEffect }
         val started = android.os.SystemClock.elapsedRealtime()
-        elapsed = 0f
+        meter.elapsed = 0f
         var lastLevel = 0L
         while (isActive) {
             val now = android.os.SystemClock.elapsedRealtime()
-            elapsed = ((now - started) / 1_000f).coerceAtMost(MAX_RECORDING_SECONDS.toFloat())
+            meter.elapsed = ((now - started) / 1_000f).coerceAtMost(MAX_RECORDING_SECONDS.toFloat())
             if (now - lastLevel >= 80) {
                 val rms = prejoin?.level() ?: binding?.let { VoiceCallService.micComparisonLevel(it) } ?: 0f
                 // Web scales the display independently from the recorded signal so speech is legible.
-                levels.removeAt(0); levels.add(kotlin.math.min(1f, kotlin.math.sqrt(rms) * 2.5f))
+                meter.pushLevel(kotlin.math.min(1f, kotlin.math.sqrt(rms) * 2.5f))
                 lastLevel = now
             }
             delay(40)
@@ -496,12 +531,14 @@ private const val MAX_RECORDING_SECONDS = 30
     CaperDialog("Audio test", close) {
         Text("Audio tests run locally — only you can hear them.", color = TextMuted, fontSize = 12.sp)
         VolumeRow("Microphone volume", inputGain)
-        DefaultSlider(inputGain.toFloat(), { inputGain = it.toInt(); VoiceCallService.setInputGain(context, inputGain); prejoin?.gain(inputGain) },
-            modifier = Modifier.semantics { contentDescription = "Test microphone volume" }, valueRange = 0f..200f, defaultValue = 100f)
+        DefaultSlider(inputGain.toFloat(), { inputGain = it.toInt(); VoiceCallService.setInputGain(context, inputGain, persist = false); prejoin?.gain(inputGain) },
+            modifier = Modifier.semantics { contentDescription = "Test microphone volume" }, valueRange = 0f..200f, defaultValue = 100f,
+            onValueChangeFinished = { VoiceCallService.setInputGain(context, inputGain, persist = true) })
         AudioDeviceSelector(true, voice)
         VolumeRow("Speaker volume", outputVolume)
-        DefaultSlider(outputVolume.toFloat(), { outputVolume = it.toInt(); stopPlayback(); VoiceCallService.setOutputVolume(context, outputVolume) },
-            modifier = Modifier.semantics { contentDescription = "Test speaker volume" }, valueRange = 0f..200f, defaultValue = 100f)
+        DefaultSlider(outputVolume.toFloat(), { outputVolume = it.toInt(); stopPlayback(); VoiceCallService.setOutputVolume(context, outputVolume, persist = false) },
+            modifier = Modifier.semantics { contentDescription = "Test speaker volume" }, valueRange = 0f..200f, defaultValue = 100f,
+            onValueChangeFinished = { VoiceCallService.setOutputVolume(context, outputVolume, persist = true) })
         AudioDeviceSelector(false, voice)
         OutlinedButton({ speakerError = false; speakerPlaying = !speakerPlaying }, shape = MaterialTheme.shapes.small, colors = neutralOutlinedButtonColors(),
             modifier = Modifier.semantics { stateDescription = if (speakerPlaying) "On" else "Off" }) {
@@ -511,19 +548,16 @@ private const val MAX_RECORDING_SECONDS = 30
         HorizontalDivider(color = Border)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(if (testing) "Recording…" else "Test your microphone", Modifier.weight(1f), fontWeight = FontWeight.Bold, fontSize = 14.sp)
-            if (testing) {
-                Box(Modifier.size(7.dp).clip(CircleShape).background(TerracottaBright))
-                Spacer(Modifier.width(5.dp))
-                Text("%.1fs".format(elapsed), color = TextMuted, fontSize = 11.sp, style = TabularNumbers)
-            }
+            if (testing) AudioTestElapsedBadge(meter)
         }
         Text("Record a short clip to compare natural and enhanced audio.", color = TextMuted, fontSize = 12.sp)
         Column {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("Voice enhancement", fontWeight = FontWeight.Bold, fontSize = 12.sp); Text("$strength%", color = TextMuted, fontSize = 11.sp, style = TabularNumbers)
             }
-            DefaultSlider(strength.toFloat(), { strength = it.toInt(); VoiceCallService.setProcessingStrength(context, strength); prejoin?.processingStrength(strength) },
-                modifier = Modifier.semantics { contentDescription = "Voice processing" }, enabled = !testing, valueRange = 0f..100f, defaultValue = 25f)
+            DefaultSlider(strength.toFloat(), { strength = it.toInt(); VoiceCallService.setProcessingStrength(context, strength, persist = false); prejoin?.processingStrength(strength) },
+                modifier = Modifier.semantics { contentDescription = "Voice processing" }, enabled = !testing, valueRange = 0f..100f, defaultValue = 25f,
+                onValueChangeFinished = { VoiceCallService.setProcessingStrength(context, strength, persist = true) })
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("Natural", color = TextMuted, fontSize = 10.sp); Text("Enhanced", color = TextMuted, fontSize = 10.sp)
             }
@@ -537,16 +571,7 @@ private const val MAX_RECORDING_SECONDS = 30
             } }, Modifier.widthIn(min = 160.dp), enabled = testing || !finishing, shape = MaterialTheme.shapes.small, colors = primaryButtonColors()) {
                 Text(if (testing) "Stop recording" else if (finishing) "Preparing…" else "Test microphone", maxLines = 1)
             }
-            Column(Modifier.weight(1f)) {
-                Text("Input level", color = TextMuted, fontSize = 10.sp)
-                Row(Modifier.fillMaxWidth().height(40.dp).semantics { contentDescription = if (testing) "Received microphone level" else "Microphone level inactive" },
-                    horizontalArrangement = Arrangement.spacedBy(1.dp), verticalAlignment = Alignment.CenterVertically) {
-                    levels.forEach { level ->
-                        Box(Modifier.weight(1f).height((3 + Math.round(level * 8) * 4).dp).clip(MaterialTheme.shapes.extraSmall)
-                            .background(if (testing) CaperGreen else Border))
-                    }
-                }
-            }
+            AudioTestLevelMeter(meter, testing, Modifier.weight(1f))
         }
         testError?.let { Text(it, color = ErrorText, fontSize = 11.sp) }
         if (deviceError) Text("Audio output unavailable. Choose another device.", color = ErrorText, fontSize = 11.sp)

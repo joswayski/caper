@@ -42,6 +42,8 @@ struct Animation {
 struct Player {
     animations: Vec<Animation>,
     timer: Option<glib::SourceId>,
+    watched_windows: Vec<glib::WeakRef<gtk::Window>>,
+    watched_toplevels: Vec<glib::WeakRef<gdk::Toplevel>>,
 }
 
 thread_local! {
@@ -109,17 +111,60 @@ impl Player {
         self.animations
             .retain(|animation| !animation.targets.is_empty());
     }
-}
 
-/// Whether `widget` is on screen: drawable, in a window that is not
-/// minimized.
-pub fn visible(widget: &gtk::Widget) -> bool {
-    widget.is_drawable()
-        && !widget
+    fn watch(&mut self, widget: &gtk::Widget) {
+        self.watched_windows.retain(|w| w.upgrade().is_some());
+        self.watched_toplevels.retain(|t| t.upgrade().is_some());
+        if let Some(window) = widget
+            .root()
+            .and_then(|root| root.downcast::<gtk::Window>().ok())
+            && !self
+                .watched_windows
+                .iter()
+                .any(|w| w.upgrade().is_some_and(|existing| existing == window))
+        {
+            self.watched_windows.push(window.downgrade());
+            window.connect_is_active_notify(|_| wake());
+        }
+        if let Some(toplevel) = widget
             .native()
             .and_then(|native| native.surface())
             .and_then(|surface| surface.downcast::<gdk::Toplevel>().ok())
-            .is_some_and(|toplevel| toplevel.state().contains(gdk::ToplevelState::MINIMIZED))
+            && !self
+                .watched_toplevels
+                .iter()
+                .any(|t| t.upgrade().is_some_and(|existing| existing == toplevel))
+        {
+            self.watched_toplevels.push(toplevel.downgrade());
+            toplevel.connect_state_notify(|_| wake());
+        }
+    }
+}
+
+fn wake() {
+    let active = PLAYER.with_borrow(|player| !player.animations.is_empty());
+    if active {
+        advance();
+    }
+}
+
+fn window_inactive_or_minimized(widget: &gtk::Widget) -> bool {
+    let inactive = widget
+        .root()
+        .and_then(|root| root.downcast::<gtk::Window>().ok())
+        .is_some_and(|window| !window.is_active());
+    let minimized = widget
+        .native()
+        .and_then(|native| native.surface())
+        .and_then(|surface| surface.downcast::<gdk::Toplevel>().ok())
+        .is_some_and(|toplevel| toplevel.state().contains(gdk::ToplevelState::MINIMIZED));
+    inactive || minimized
+}
+
+/// Whether `widget` is on screen: drawable, in an active window that is not
+/// minimized.
+pub fn visible(widget: &gtk::Widget) -> bool {
+    widget.is_drawable() && !window_inactive_or_minimized(widget)
 }
 
 /// Moves every visible picture whose frame changed, drops pictures that are
@@ -159,16 +204,37 @@ fn advance() {
 }
 
 /// Arms the timer for the soonest frame change among visible pictures.
+/// Parks completely (no timer) when every live target sits in an inactive or
+/// minimized window, waking on `is-active` or toplevel state changes.
 fn schedule() {
     let now = glib::monotonic_time();
     PLAYER.with_borrow_mut(|player| {
         if let Some(timer) = player.timer.take() {
             timer.remove();
         }
+        for animation in &mut player.animations {
+            animation
+                .targets
+                .retain(|target| target.widget.upgrade().is_some());
+        }
+        player
+            .animations
+            .retain(|animation| !animation.targets.is_empty());
         if player.animations.is_empty() {
             return;
         }
-        let wait = player
+        let mut live_widgets: Vec<gtk::Widget> = Vec::new();
+        for animation in &player.animations {
+            for target in &animation.targets {
+                if let Some(widget) = target.widget.upgrade() {
+                    live_widgets.push(widget);
+                }
+            }
+        }
+        for widget in &live_widgets {
+            player.watch(widget);
+        }
+        let next_visible = player
             .animations
             .iter()
             .filter(|animation| {
@@ -179,11 +245,23 @@ fn schedule() {
                     .any(|widget| visible(&widget))
             })
             .map(|animation| next_change(&animation.frames, now - animation.start))
-            .min()
-            .map_or(HIDDEN_CHECK, |micros| {
-                Duration::from_micros(micros.max(0) as u64)
-            })
-            .max(MIN_WAIT);
+            .min();
+        let wait = match next_visible {
+            Some(micros) => Duration::from_micros(micros.max(0) as u64).max(MIN_WAIT),
+            None => {
+                // Only poll if at least one widget is unmapped/hidden inside an
+                // active window (or not yet attached to a window). When every
+                // widget belongs to an inactive or minimized window, park until
+                // the window/toplevel signal wakes us.
+                let any_active_hidden = live_widgets
+                    .iter()
+                    .any(|widget| !window_inactive_or_minimized(widget));
+                if !any_active_hidden {
+                    return;
+                }
+                HIDDEN_CHECK
+            }
+        };
         player.timer = Some(glib::timeout_add_local_once(wait, || {
             PLAYER.with_borrow_mut(|player| player.timer = None);
             advance();

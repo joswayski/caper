@@ -57,6 +57,16 @@ import {
   sourceOffset,
 } from "./rich-text.ts";
 
+function sameMentionCandidates(a?: MentionCandidate[], b?: MentionCandidate[]) {
+  if (a === b) return true;
+  if (!a?.length && !b?.length) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i].id !== b[i].id || a[i].username !== b[i].username || a[i].displayName !== b[i].displayName) return false;
+  }
+  return true;
+}
+
 /** Source offsets let emoji/mention insertion keep using the stored draft format. */
 export interface ComposerInput extends HTMLDivElement {
   readonly value: string;
@@ -380,11 +390,18 @@ export default function MentionTextarea({
     view.current?.setProps({ editable: () => !disabled && !readOnly });
   }, [disabled, readOnly]);
 
+  const lastDecorations = useRef<{ people?: MentionCandidate[]; specialMentions: boolean }>({
+    people,
+    specialMentions,
+  });
   useLayoutEffect(() => {
     if (!mentionsInitialized.current) {
       mentionsInitialized.current = true;
       return;
     }
+    const prev = lastDecorations.current;
+    if (prev.specialMentions === specialMentions && sameMentionCandidates(prev.people, people)) return;
+    lastDecorations.current = { people, specialMentions };
     const editor = view.current;
     if (!editor || !editor.state.doc.textContent.includes("@")) return;
     editor.updateState(editor.state.apply(editor.state.tr.setMeta(decorationsKey, true)));

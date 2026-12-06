@@ -1,153 +1,147 @@
 //! 48 kHz DPDFNet streaming STFT/ISTFT, ported from the shipped web dsp.js.
 //! Inference runs off the audio callback; each capture owns fresh state/OLA.
 
+use std::sync::OnceLock;
+
 const N: usize = 960;
 pub const HOP: usize = 480;
 const BINS: usize = 481;
+/// Factorization of N = 960 = 5 * 3 * 2^6 (8 stages: ping-pong ends in `output`).
+const STAGES: [usize; 8] = [5, 3, 2, 2, 2, 2, 2, 2];
 
-struct Stage {
+struct StageTable {
+    l: usize,
     radix: usize,
-    m: usize,
-    q: usize,
-    /// `W_{r*m}^{j * a}` for `j in 0..m`, `a in 0..radix` (interleaved re, im).
+    /// For radix 2: `l` twiddle pairs `[cos, sin]`.
+    /// For general radix `r`: `l * r * r` pairs indexed by `((k * r + c) * r + p) * 2`.
     twiddles: Vec<f64>,
-    /// `W_r^{s * a}` for `s in 0..radix`, `a in 0..radix` (interleaved re, im).
-    radix_twiddles: Vec<f64>,
 }
 
-struct Plan {
-    n: usize,
-    stages: Vec<Stage>,
-    scratch: Vec<f64>,
-    output: Vec<f64>,
+struct FftTables {
+    forward: Vec<StageTable>,
+    inverse: Vec<StageTable>,
 }
 
-impl Plan {
-    fn new(n: usize, inverse: bool) -> Self {
-        let sign = if inverse { 1.0 } else { -1.0 };
-        let mut stages = Vec::new();
-        let mut remaining = n;
-        let mut m = 1;
-        while remaining > 1 {
-            let radix = [2, 3, 5]
-                .into_iter()
-                .find(|value| remaining.is_multiple_of(*value))
-                .unwrap_or(remaining);
-            let q = remaining / radix;
-            let rm = radix * m;
-            let mut twiddles = vec![0.0; m * radix * 2];
-            for j in 0..m {
-                for a in 0..radix {
-                    let angle = sign * std::f64::consts::TAU * (j * a) as f64 / rm as f64;
-                    let at = (j * radix + a) * 2;
-                    twiddles[at] = angle.cos();
-                    twiddles[at + 1] = angle.sin();
-                }
-            }
-            let mut radix_twiddles = vec![0.0; radix * radix * 2];
-            for s in 0..radix {
-                for a in 0..radix {
-                    let angle = sign * std::f64::consts::TAU * (s * a) as f64 / radix as f64;
-                    let at = (s * radix + a) * 2;
-                    radix_twiddles[at] = angle.cos();
-                    radix_twiddles[at + 1] = angle.sin();
-                }
-            }
-            stages.push(Stage {
-                radix,
-                m,
-                q,
-                twiddles,
-                radix_twiddles,
-            });
-            m = rm;
-            remaining = q;
-        }
-        Self {
-            n,
-            stages,
-            scratch: vec![0.0; n * 2],
-            output: vec![0.0; n * 2],
-        }
+impl FftTables {
+    fn get() -> &'static Self {
+        static TABLES: OnceLock<FftTables> = OnceLock::new();
+        TABLES.get_or_init(|| Self {
+            forward: build_stages(false),
+            inverse: build_stages(true),
+        })
     }
+}
 
-    fn execute(&mut self, input: &[f64], _offset: usize, _stride: usize) {
-        if self.n <= 1 || self.stages.is_empty() {
-            self.output[..self.n * 2].copy_from_slice(&input[..self.n * 2]);
-            return;
-        }
-        // Choose starting buffer so the final stage always writes into `self.output`.
-        let mut into_output = self.stages.len() % 2 == 1;
-        let first_src = if into_output {
-            &mut self.scratch
-        } else {
-            &mut self.output
-        };
-        first_src.copy_from_slice(&input[..self.n * 2]);
-        let mut vals = [(0.0_f64, 0.0_f64); 8];
-        for stage in &self.stages {
-            let (src, dst) = if into_output {
-                (&self.scratch[..], &mut self.output[..])
+fn build_stages(inverse: bool) -> Vec<StageTable> {
+    let sign = if inverse { 1.0 } else { -1.0 };
+    let mut l = 1usize;
+    STAGES
+        .iter()
+        .map(|&radix| {
+            let next_l = l * radix;
+            let twiddles = if radix == 2 {
+                let mut t = Vec::with_capacity(l * 2);
+                for k in 0..l {
+                    let angle = sign * std::f64::consts::TAU * k as f64 / next_l as f64;
+                    t.push(angle.cos());
+                    t.push(angle.sin());
+                }
+                t
             } else {
-                (&self.output[..], &mut self.scratch[..])
-            };
-            let r = stage.radix;
-            let m = stage.m;
-            let q = stage.q;
-            for k in 0..q {
-                for j in 0..m {
-                    // Load `a = 0` without multiplying by unity twiddle.
-                    let idx0 = (k * m + j) * 2;
-                    vals[0] = (src[idx0], src[idx0 + 1]);
-                    let tw_base = j * r;
-                    for (a, val) in vals.iter_mut().enumerate().take(r).skip(1) {
-                        let s_idx = ((a * q + k) * m + j) * 2;
-                        let (sr, si) = (src[s_idx], src[s_idx + 1]);
-                        let tw_idx = (tw_base + a) * 2;
-                        let (wr, wi) = (stage.twiddles[tw_idx], stage.twiddles[tw_idx + 1]);
-                        *val = (sr * wr - si * wi, sr * wi + si * wr);
-                    }
-                    let dst_base = k * r * m + j;
-                    if r == 2 {
-                        let d0 = dst_base * 2;
-                        let d1 = (dst_base + m) * 2;
-                        dst[d0] = vals[0].0 + vals[1].0;
-                        dst[d0 + 1] = vals[0].1 + vals[1].1;
-                        dst[d1] = vals[0].0 - vals[1].0;
-                        dst[d1 + 1] = vals[0].1 - vals[1].1;
-                    } else {
-                        for s in 0..r {
-                            let (mut re, mut im) = vals[0];
-                            let rt_base = s * r;
-                            for (a, &(vr, vi)) in vals.iter().enumerate().take(r).skip(1) {
-                                let rt_idx = (rt_base + a) * 2;
-                                let (cr, ci) = (
-                                    stage.radix_twiddles[rt_idx],
-                                    stage.radix_twiddles[rt_idx + 1],
-                                );
-                                re += vr * cr - vi * ci;
-                                im += vr * ci + vi * cr;
-                            }
-                            let d_idx = (dst_base + s * m) * 2;
-                            dst[d_idx] = re;
-                            dst[d_idx + 1] = im;
+                let mut t = Vec::with_capacity(l * radix * radix * 2);
+                for k in 0..l {
+                    for c in 0..radix {
+                        let out_k = k + c * l;
+                        for p in 0..radix {
+                            let angle =
+                                sign * std::f64::consts::TAU * (p * out_k) as f64 / next_l as f64;
+                            t.push(angle.cos());
+                            t.push(angle.sin());
                         }
                     }
                 }
+                t
+            };
+            let table = StageTable { l, radix, twiddles };
+            l = next_l;
+            table
+        })
+        .collect()
+}
+
+fn run_stage(stage: &StageTable, src: &[f64], dst: &mut [f64]) {
+    let l = stage.l;
+    let r = stage.radix;
+    let next_l = l * r;
+    let s_count = N / next_l;
+    if r == 2 {
+        for g in 0..s_count {
+            let src0 = g * l;
+            let src1 = (g + s_count) * l;
+            let dst0 = g * next_l;
+            let dst1 = dst0 + l;
+            for k in 0..l {
+                let a_idx = (src0 + k) * 2;
+                let b_idx = (src1 + k) * 2;
+                let (ar, ai) = (src[a_idx], src[a_idx + 1]);
+                let (br, bi) = (src[b_idx], src[b_idx + 1]);
+                let (wr, wi) = (stage.twiddles[k * 2], stage.twiddles[k * 2 + 1]);
+                let tr = br * wr - bi * wi;
+                let ti = br * wi + bi * wr;
+                let o0 = (dst0 + k) * 2;
+                let o1 = (dst1 + k) * 2;
+                dst[o0] = ar + tr;
+                dst[o0 + 1] = ai + ti;
+                dst[o1] = ar - tr;
+                dst[o1 + 1] = ai - ti;
             }
-            into_output = !into_output;
         }
+    } else {
+        for g in 0..s_count {
+            let dst_base = g * next_l;
+            for k in 0..l {
+                for c in 0..r {
+                    let (mut re, mut im) = (0.0, 0.0);
+                    let tw_base = (k * r + c) * r;
+                    for p in 0..r {
+                        let s_idx = ((g + p * s_count) * l + k) * 2;
+                        let (pr, pi) = (src[s_idx], src[s_idx + 1]);
+                        let tw_idx = (tw_base + p) * 2;
+                        let (cr, ci) = (stage.twiddles[tw_idx], stage.twiddles[tw_idx + 1]);
+                        re += pr * cr - pi * ci;
+                        im += pr * ci + pi * cr;
+                    }
+                    let o_idx = (dst_base + k + c * l) * 2;
+                    dst[o_idx] = re;
+                    dst[o_idx + 1] = im;
+                }
+            }
+        }
+    }
+}
+
+fn execute_fft(stages: &[StageTable], input: &[f64], scratch: &mut [f64], output: &mut [f64]) {
+    debug_assert_eq!(stages.len() % 2, 0);
+    run_stage(&stages[0], input, scratch);
+    let mut from_scratch = true;
+    for stage in &stages[1..] {
+        if from_scratch {
+            run_stage(stage, scratch, output);
+        } else {
+            run_stage(stage, output, scratch);
+        }
+        from_scratch = !from_scratch;
     }
 }
 
 pub struct DpdfnetStream {
-    forward: Plan,
-    inverse: Plan,
     window: [f32; N],
     analysis: [f32; N],
     ola: [f32; N],
     time: Vec<f64>,
     spectrum: Vec<f64>,
+    fft_scratch: Vec<f64>,
+    fft_output: Vec<f64>,
     spec_in: Vec<f32>,
     spec_out: Vec<f32>,
     state: Vec<f32>,
@@ -157,6 +151,7 @@ pub struct DpdfnetStream {
 
 impl DpdfnetStream {
     pub fn new(initial_state: Vec<f32>) -> Self {
+        let _ = FftTables::get();
         let window = std::array::from_fn(|i| {
             (std::f32::consts::FRAC_PI_2
                 * (std::f32::consts::PI * (i as f32 + 0.5) / N as f32)
@@ -166,13 +161,13 @@ impl DpdfnetStream {
         });
         let state_len = initial_state.len();
         Self {
-            forward: Plan::new(N, false),
-            inverse: Plan::new(N, true),
             window,
             analysis: [0.0; N],
             ola: [0.0; N],
             time: vec![0.0; N * 2],
             spectrum: vec![0.0; N * 2],
+            fft_scratch: vec![0.0; N * 2],
+            fft_output: vec![0.0; N * 2],
             spec_in: vec![0.0; BINS * 2],
             spec_out: vec![0.0; BINS * 2],
             state: initial_state,
@@ -189,18 +184,20 @@ impl DpdfnetStream {
         hop: &[f32; HOP],
         run: impl FnOnce(&[f32], &[f32], &mut [f32], &mut [f32]) -> Result<(), String>,
     ) -> Result<[f32; HOP], String> {
+        let tables = FftTables::get();
         self.analysis.copy_within(HOP.., 0);
         self.analysis[HOP..].copy_from_slice(hop);
         self.time.fill(0.0);
         for i in 0..N {
             self.time[i * 2] = f64::from(self.analysis[i] * self.window[i]);
         }
-        self.forward.execute(&self.time, 0, 1);
-        for (dst, src) in self
-            .spec_in
-            .iter_mut()
-            .zip(&self.forward.output[..BINS * 2])
-        {
+        execute_fft(
+            &tables.forward,
+            &self.time,
+            &mut self.fft_scratch,
+            &mut self.fft_output,
+        );
+        for (dst, src) in self.spec_in.iter_mut().zip(&self.fft_output[..BINS * 2]) {
             *dst = *src as f32;
         }
         run(
@@ -226,16 +223,21 @@ impl DpdfnetStream {
             self.spectrum[(N - i) * 2] = f64::from(self.spec_out[i * 2]);
             self.spectrum[(N - i) * 2 + 1] = -f64::from(self.spec_out[i * 2 + 1]);
         }
-        self.inverse.execute(&self.spectrum, 0, 1);
+        execute_fft(
+            &tables.inverse,
+            &self.spectrum,
+            &mut self.fft_scratch,
+            &mut self.fft_output,
+        );
         let mut output = [0.0; HOP];
         for (i, sample) in output.iter_mut().enumerate() {
-            *sample = self.ola[i] + (self.inverse.output[i * 2] / N as f64) as f32 * self.window[i];
+            *sample = self.ola[i] + (self.fft_output[i * 2] / N as f64) as f32 * self.window[i];
         }
         self.ola.copy_within(HOP.., 0);
         self.ola[HOP..].fill(0.0);
         for i in 0..HOP {
             self.ola[i] +=
-                (self.inverse.output[(i + HOP) * 2] / N as f64) as f32 * self.window[i + HOP];
+                (self.fft_output[(i + HOP) * 2] / N as f64) as f32 * self.window[i + HOP];
         }
         if !self.primed {
             self.primed = true;

@@ -245,15 +245,51 @@ pub(crate) async fn waiting_count(pool: &PgPool, user: i64) -> Result<i64, ApiEr
     {
         return Ok(0);
     }
-    sqlx::query_scalar(&format!(
+    sqlx::query_scalar(
         "SELECT count(*) FROM (
-            SELECT DISTINCT ON (report->'channel'->>'id', report->>'threadRootId') report
-            FROM ({REPORTS}) reports
-            ORDER BY report->'channel'->>'id', report->>'threadRootId', id DESC
-         ) threads WHERE NOT (report->>'answered')::boolean"
-    ))
-    .bind(None::<i64>)
-    .bind(false)
+            SELECT DISTINCT ON (r.channel_id, r.thread_root_id)
+                r.message_id, r.channel_id, r.thread_root_id,
+                m.channel_seq AS message_seq,
+                root.session_id AS root_session_id,
+                root.channel_seq AS root_seq,
+                root.channel_id AS root_channel_id,
+                COALESCE(lo.team_account OR hi.team_account, false) AS team_dm
+            FROM public.feedback_reports r
+            JOIN public.messages m ON m.id=r.message_id
+            JOIN public.messages root ON root.id=r.thread_root_id
+            JOIN public.channels c ON c.id=r.channel_id
+            JOIN public.users u ON u.id=r.reporter_id
+            LEFT JOIN public.spaces s ON s.id=c.space_id
+            LEFT JOIN public.direct_conversations d ON d.channel_id=c.id
+            LEFT JOIN public.users lo ON lo.id=d.low_user_id
+            LEFT JOIN public.users hi ON hi.id=d.high_user_id
+            WHERE (r.archived_at IS NULL OR EXISTS(
+                SELECT 1 FROM public.messages a JOIN public.chat_sessions cs ON cs.id=a.session_id
+                WHERE a.channel_id=r.channel_id AND a.thread_root_id=r.thread_root_id AND a.created_at>r.archived_at
+                  AND NOT EXISTS(SELECT 1 FROM public.feedback_team t WHERE t.user_id=cs.user_id AND t.deleted_at IS NULL)
+            ))
+              AND c.deleted_at IS NULL AND u.deleted_at IS NULL
+              AND (s.id IS NULL OR (s.deleted_at IS NULL AND NOT s.demo))
+              AND (d.channel_id IS NULL OR (lo.deleted_at IS NULL AND hi.deleted_at IS NULL))
+            ORDER BY r.channel_id, r.thread_root_id, r.id DESC
+         ) threads
+         WHERE NOT COALESCE((SELECT EXISTS(SELECT 1 FROM public.feedback_team t
+                 WHERE t.user_id=cs.user_id AND t.deleted_at IS NULL)
+             FROM (
+                 (SELECT a.session_id, a.channel_seq FROM public.messages a
+                  WHERE a.thread_root_id=threads.thread_root_id AND a.channel_id=threads.channel_id
+                  ORDER BY a.channel_seq DESC LIMIT 1)
+                 UNION ALL
+                 SELECT threads.root_session_id, threads.root_seq WHERE threads.root_channel_id=threads.channel_id
+                 UNION ALL
+                 (SELECT a.session_id, a.channel_seq FROM public.messages a
+                  WHERE threads.team_dm
+                    AND a.channel_id=threads.channel_id AND a.thread_root_id IS NULL
+                    AND a.channel_seq>threads.message_seq AND a.id>threads.message_id
+                  ORDER BY a.channel_seq DESC LIMIT 1)
+             ) a JOIN public.chat_sessions cs ON cs.id=a.session_id
+             ORDER BY a.channel_seq DESC LIMIT 1), false)",
+    )
     .fetch_one(pool)
     .await
     .map_err(|_| unavailable())

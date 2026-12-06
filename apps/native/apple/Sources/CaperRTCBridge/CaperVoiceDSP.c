@@ -16,6 +16,13 @@ void CaperProcessVoice(int16_t *samples, unsigned frames, double sampleRate, int
     const float low180 = 1.f - expf(-2.f * 3.14159265f * 180.f / rate);
     const float low1000 = 1.f - expf(-2.f * 3.14159265f * 1000.f / rate);
     const float low3000 = 1.f - expf(-2.f * 3.14159265f * 3000.f / rate);
+    const float compAttack = 1.f / (rate * 0.008f);
+    const float compRelease = 1.f / (rate * 0.18f);
+    const float invCompRatio = 1.f / (1.f + 2.f * amount);
+    const float limAttack = 1.f / (rate * 0.002f);
+    const float limRelease = 1.f / (rate * 0.08f);
+    const float threshold = 0.0630957f; // -24 dBFS
+    const float ceiling = 0.794328f; // -2 dBFS
     for (unsigned i = 0; i < frames; i++) {
         float sample = samples[i] / 32768.f * input;
         if (amount > 0) {
@@ -27,21 +34,16 @@ void CaperProcessVoice(int16_t *samples, unsigned frames, double sampleRate, int
             sample = filtered + warmth * state->low180 + presence * (state->low3000 - state->low1000);
 
             float magnitude = fabsf(sample);
-            float attack = 1.f / (rate * 0.008f), release = 1.f / (rate * 0.18f);
             state->compressorEnvelope += (magnitude - state->compressorEnvelope) *
-                (magnitude > state->compressorEnvelope ? attack : release);
-            const float threshold = 0.0630957f; // -24 dBFS
+                (magnitude > state->compressorEnvelope ? compAttack : compRelease);
             if (state->compressorEnvelope > threshold) {
-                float ratio = 1.f + 2.f * amount;
-                float desired = threshold + (state->compressorEnvelope - threshold) / ratio;
+                float desired = threshold + (state->compressorEnvelope - threshold) * invCompRatio;
                 sample *= desired / state->compressorEnvelope;
             }
             sample *= makeup;
             magnitude = fabsf(sample);
-            attack = 1.f / (rate * 0.002f); release = 1.f / (rate * 0.08f);
             state->limiterEnvelope += (magnitude - state->limiterEnvelope) *
-                (magnitude > state->limiterEnvelope ? attack : release);
-            const float ceiling = 0.794328f; // -2 dBFS
+                (magnitude > state->limiterEnvelope ? limAttack : limRelease);
             if (state->limiterEnvelope > ceiling) { sample *= ceiling / state->limiterEnvelope; }
         }
         samples[i] = (int16_t)lrintf(limit(sample, -1.f, 0.999969f) * 32767.f);

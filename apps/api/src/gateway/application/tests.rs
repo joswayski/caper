@@ -101,8 +101,12 @@ async fn local_fanout_does_not_wake_unrelated_channels() {
     let mut a = left.events.subscribe();
     let mut b = right.events.subscribe();
     let payload = json!({"type":"typing.updated","channelId":"right"});
-    app.dispatch(&payload);
-    assert_eq!(b.recv().await.unwrap(), payload);
+    app.dispatch(payload.clone(), None);
+    let received = b.recv().await.unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&received.json).unwrap(),
+        payload
+    );
     assert!(matches!(
         a.try_recv(),
         Err(broadcast::error::TryRecvError::Empty)
@@ -123,6 +127,7 @@ async fn retired_unscoped_media_cannot_subscribe_or_replay_commands() {
             user: hash.as_ref().map(|_| 1),
             external_id: None,
             hash,
+            auth: None,
         };
         let error = room(&gateway, &identity, None).await.err().unwrap();
         assert_eq!(error.status, StatusCode::NOT_FOUND);
@@ -1167,6 +1172,7 @@ async fn chat_replay_conceals_files_an_edit_replaced(pool: sqlx::PgPool) {
         hash: Some(hash),
         user: Some(user),
         external_id: Some(external),
+        auth: None,
     };
     let sub: Subscribe =
         serde_json::from_value(json!({"id":"chat","kind":"chat","channelId":channel,"after":"0"}))
@@ -1178,14 +1184,18 @@ async fn chat_replay_conceals_files_an_edit_replaced(pool: sqlx::PgPool) {
         .await
         .unwrap();
     assert_eq!(after, 2);
-    let created = frames.recv().await.unwrap()["event"].clone();
+    let frame_event = |frame: OutFrame| match frame {
+        OutFrame::Json(value) => value["event"].clone(),
+        OutFrame::PreSignedEvent { event_json, .. } => serde_json::from_str(&event_json).unwrap(),
+    };
+    let created = frame_event(frames.recv().await.unwrap());
     let concealed = json!({"id":"first-sent","kind":"image","contentType":"image/avif","name":"Replaced file","size":0,"unavailable":true});
     assert_eq!(created["message"]["content"]["attachments"][0], concealed);
     assert_eq!(
         created["message"]["forward"]["message"]["content"]["attachments"][0],
         concealed
     );
-    let edited = frames.recv().await.unwrap()["event"].clone();
+    let edited = frame_event(frames.recv().await.unwrap());
     assert!(
         edited["message"]["content"]["attachments"][0]["url"]
             .as_str()
@@ -1193,7 +1203,7 @@ async fn chat_replay_conceals_files_an_edit_replaced(pool: sqlx::PgPool) {
             .contains("/assets/render?")
     );
     assert_eq!(
-        frames.recv().await.unwrap()["event"],
+        frame_event(frames.recv().await.unwrap()),
         json!({"type":"ready","cursor":"2"})
     );
 }

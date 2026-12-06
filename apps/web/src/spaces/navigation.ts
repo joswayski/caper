@@ -209,9 +209,10 @@ export function createDirectNavigation() {
 export const CHANNEL_GONE = "This channel is no longer accessible.";
 
 export function createSpaceNavigation() {
-  const entries = new Map<string, { expires: number; result: Promise<PreparedSpace> }>();
+  const entries = new Map<string, { expires: number; controller: AbortController; result: Promise<PreparedSpace> }>();
   const visited = new Map<string, PreparedSpace>();
   const lastChannel = new Map<string, string>();
+  let activeHover: { key: string; controller: AbortController; settled: boolean } | undefined;
   const peek = (spaceId: string, channelId?: string) => {
     if (!channelId) {
       const last = lastChannel.get(spaceId);
@@ -234,9 +235,16 @@ export function createSpaceNavigation() {
     }
     if (visited.size > 20) visited.delete(visited.keys().next().value!);
   };
+  const dropEntry = (key: string) => {
+    const entry = entries.get(key);
+    if (!entry) return;
+    entry.controller.abort();
+    entries.delete(key);
+    if (activeHover?.controller === entry.controller) activeHover = undefined;
+  };
   const forget = (spaceId: string) => {
     for (const key of visited.keys()) if (key.startsWith(`${spaceId}:`)) visited.delete(key);
-    for (const key of entries.keys()) if (key.startsWith(`${spaceId}:`)) entries.delete(key);
+    for (const key of entries.keys()) if (key.startsWith(`${spaceId}:`)) dropEntry(key);
   };
   // A visit (not a hover prefetch) also starts the channel's unread snapshot,
   // beside its history when it is fetched fresh.
@@ -244,13 +252,22 @@ export function createSpaceNavigation() {
     const key = `${spaceId}:${channelId ?? ""}`;
     const cached = entries.get(key);
     if (cached && cached.expires > Date.now()) {
-      if (visit)
+      if (visit) {
+        if (activeHover?.key === key) activeHover = undefined;
         void cached.result.then(
           (view) => view.channelId && prefetchChannelUnread(view.channelId),
           () => undefined,
         );
+      }
       return cached.result;
     }
+    if (cached) dropEntry(key);
+    if (!visit && activeHover && !activeHover.settled && activeHover.key !== key) {
+      dropEntry(activeHover.key);
+    }
+    const controller = new AbortController();
+    const hover = !visit ? { key, controller, settled: false } : undefined;
+    if (hover) activeHover = hover;
     const result = (async () => {
       // The landing channel is usually known before the space detail returns
       // (the requested, last visited, or saved landing channel), so its first
@@ -265,11 +282,12 @@ export function createSpaceNavigation() {
         guess && known?.history?.channel.id !== guess
           ? {
               channelId: guess,
-              history: head?.history && head.channelId === guess ? head.history : loadChatHistory(guess),
+              history:
+                head?.history && head.channelId === guess ? head.history : loadChatHistory(guess, controller.signal),
             }
           : undefined;
       void early?.history.catch(() => undefined);
-      const detail = await (head?.detail ?? getSpace(spaceId));
+      const detail = await (head?.detail ?? getSpace(spaceId, controller.signal));
       const previous = peek(spaceId, channelId);
       const requestedChannel =
         channelId ?? previous?.channelId ?? (channelId === undefined ? lastChannel.get(spaceId) : undefined);
@@ -297,10 +315,11 @@ export function createSpaceNavigation() {
           channel && previous?.history?.channel.id === channel.id
             ? previous.history
             : channel
-              ? await (early?.channelId === channel.id ? early.history : loadChatHistory(channel.id))
+              ? await (early?.channelId === channel.id ? early.history : loadChatHistory(channel.id, controller.signal))
               : undefined;
       } catch (error) {
-        if (error instanceof ChatHistoryError && [401, 403, 404].includes(error.status)) throw error;
+        if (controller.signal.aborted || (error instanceof ChatHistoryError && [401, 403, 404].includes(error.status)))
+          throw error;
         // Messaging being unavailable must not hide space settings/navigation.
         historyError = error instanceof Error ? error.message : "Messages are unavailable.";
       }
@@ -309,18 +328,24 @@ export function createSpaceNavigation() {
       return { detail, channelId: channel?.id, history, historyError };
     })();
     entries.delete(key);
-    entries.set(key, { expires: Date.now() + 5_000, result });
-    if (entries.size > 4) entries.delete(entries.keys().next().value!);
-    void result.catch((error) => {
-      if (
-        (error instanceof SpacesApiError || error instanceof ChatHistoryError) &&
-        [401, 403, 404].includes(error.status)
-      ) {
-        forget(spaceId);
-        lastChannel.delete(spaceId);
-      }
-      if (entries.get(key)?.result === result) entries.delete(key);
-    });
+    entries.set(key, { expires: Date.now() + 5_000, controller, result });
+    if (entries.size > 4) dropEntry(entries.keys().next().value!);
+    void result.then(
+      () => {
+        if (hover) hover.settled = true;
+      },
+      (error) => {
+        if (hover) hover.settled = true;
+        if (
+          (error instanceof SpacesApiError || error instanceof ChatHistoryError) &&
+          [401, 403, 404].includes(error.status)
+        ) {
+          forget(spaceId);
+          lastChannel.delete(spaceId);
+        }
+        if (entries.get(key)?.result === result) entries.delete(key);
+      },
+    );
     return result;
   };
   return {
@@ -343,9 +368,11 @@ export function createSpaceNavigation() {
       return result;
     },
     clear() {
+      for (const entry of entries.values()) entry.controller.abort();
       entries.clear();
       visited.clear();
       lastChannel.clear();
+      activeHover = undefined;
     },
   };
 }

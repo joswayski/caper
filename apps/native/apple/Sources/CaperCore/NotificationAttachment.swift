@@ -22,31 +22,17 @@ enum NotificationAttachment {
         configuration.httpShouldSetCookies = false
         configuration.urlCredentialStorage = nil
         configuration.urlCache = nil
-        let session = URLSession(configuration: configuration, delegate: NoRedirects(), delegateQueue: nil)
+        let original = FileManager.default.temporaryDirectory.appendingPathComponent("caper-notification-source-\(UUID().uuidString).image")
+        guard FileManager.default.createFile(atPath: original.path, contents: nil) else { return nil }
+        defer { try? FileManager.default.removeItem(at: original) }
+        guard let outputHandle = try? FileHandle(forWritingTo: original) else { return nil }
+        let downloader = StreamDownloader(expectedSize: size, handle: outputHandle)
+        let session = URLSession(configuration: configuration, delegate: downloader, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         do {
-            let (stream, response) = try await session.bytes(from: url)
-            guard let http = response as? HTTPURLResponse, http.statusCode == 200,
-                  response.expectedContentLength <= Int64(size) else { return nil }
-            let original = FileManager.default.temporaryDirectory.appendingPathComponent("caper-notification-source-\(UUID().uuidString).image")
-            guard FileManager.default.createFile(atPath: original.path, contents: nil) else { return nil }
-            defer { try? FileManager.default.removeItem(at: original) }
-            let outputHandle = try FileHandle(forWritingTo: original)
-            defer { try? outputHandle.close() }
-            var chunk = Data(capacity: 65_536)
-            var total = 0
-            for try await byte in stream {
-                guard total < size else { return nil }
-                chunk.append(byte); total += 1
-                if chunk.count == 65_536 {
-                    try outputHandle.write(contentsOf: chunk)
-                    chunk.removeAll(keepingCapacity: true)
-                    try Task.checkCancellation()
-                }
-            }
-            try outputHandle.write(contentsOf: chunk)
+            let downloaded = await downloader.download(url: url, using: session)
             try Task.checkCancellation()
-            guard total == size,
+            guard downloaded,
                   let source = CGImageSourceCreateWithURL(original as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
                   let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                     kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -69,10 +55,96 @@ enum NotificationAttachment {
         } catch { return nil }
     }
 
-    private final class NoRedirects: NSObject, URLSessionTaskDelegate {
+    private final class StreamDownloader: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+        private let lock = NSLock()
+        private let expectedSize: Int
+        private let handle: FileHandle
+        private var total = 0
+        private var validResponse = false
+        private var failed = false
+        private var closed = false
+        private var finished = false
+        private var finishedOK = false
+        private var continuation: CheckedContinuation<Bool, Never>?
+
+        init(expectedSize: Int, handle: FileHandle) {
+            self.expectedSize = expectedSize
+            self.handle = handle
+        }
+
+        deinit {
+            if !closed { try? handle.close() }
+        }
+
+        func download(url: URL, using session: URLSession) async -> Bool {
+            let task = session.dataTask(with: url)
+            return await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    let immediate: Bool? = lock.withLock {
+                        if finished { return finishedOK }
+                        self.continuation = continuation
+                        return nil
+                    }
+                    if let immediate {
+                        continuation.resume(returning: immediate)
+                    } else {
+                        task.resume()
+                    }
+                }
+            } onCancel: {
+                task.cancel()
+            }
+        }
+
         func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                         newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
             completionHandler(nil)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+                  response.expectedContentLength <= Int64(expectedSize) else {
+                lock.withLock { failed = true }
+                completionHandler(.cancel)
+                return
+            }
+            lock.withLock { validResponse = true }
+            completionHandler(.allow)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+            let shouldCancel: Bool = lock.withLock {
+                guard !failed, !closed, validResponse, total + data.count <= expectedSize else {
+                    failed = true
+                    return true
+                }
+                do {
+                    try handle.write(contentsOf: data)
+                    total += data.count
+                    return false
+                } catch {
+                    failed = true
+                    return true
+                }
+            }
+            if shouldCancel { dataTask.cancel() }
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            let result: (CheckedContinuation<Bool, Never>?, Bool) = lock.withLock {
+                if !closed {
+                    closed = true
+                    try? handle.close()
+                }
+                let ok = error == nil && !failed && validResponse && total == expectedSize
+                finished = true
+                finishedOK = ok
+                let cont = continuation
+                continuation = nil
+                return (cont, ok)
+            }
+            result.0?.resume(returning: result.1)
         }
     }
 }

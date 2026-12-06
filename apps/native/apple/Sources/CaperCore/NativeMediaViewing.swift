@@ -47,7 +47,7 @@ import UIKit
     isolated deinit { stop() }
     var items: [ChatAttachment] {
         guard let chat = request.chat else { return request.items }
-        return MediaViewerPolicy.latest(request.items, in: chat.messages + chat.pinnedMessages)
+        return MediaViewerPolicy.latest(request.items, in: chat.messages, pinned: chat.pinnedMessages)
     }
     var available: Bool { item.map(MediaViewerPolicy.isViewable) ?? false }
     /// Loading: a video spins over its poster until it can play; an image
