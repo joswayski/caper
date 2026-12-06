@@ -1818,6 +1818,7 @@ internal class NavGlowHostState {
         activeRowKeyState: State<String?>,
         inDirectState: State<Boolean>,
         activeDirectAssetState: State<String?>,
+        coveredState: State<Boolean>,
         still: Boolean,
         drift: Boolean,
     ) {
@@ -1828,6 +1829,9 @@ internal class NavGlowHostState {
             val inDirect = inDirectState.value
             val selSpace = if (inDirect) null else selectedSpaceState.value
             val rowKey = activeRowKeyState.value
+            // The phone's conversation slides over Browse faster than a glide lands, so a covered
+            // glow lands at once and rests rather than being cut off mid-flight (Apple's `covered`).
+            val covered = coveredState.value
             val originX = rootBounds.left
             val originY = rootBounds.top
             val railW = railWidthDp(density)
@@ -1874,7 +1878,7 @@ internal class NavGlowHostState {
             prevRowTargetY = rowRect?.center?.y
 
             if (selectionChanged) {
-                if (!first && !still) {
+                if (!first && !still && !covered) {
                     sinceSelect = 0f
                     seed = Random.nextFloat()
                 }
@@ -1922,7 +1926,7 @@ internal class NavGlowHostState {
                 SpaceGlowColors[asset]
             }
 
-            if (first || still) {
+            if (first || still || covered) {
                 spSpring = SpaceGlow.Spring.at(targetSpY)
                 spX.snap(targetSpX)
                 spPres.snap(targetSpPres)
@@ -1933,9 +1937,10 @@ internal class NavGlowHostState {
                 rPres.snap(targetRowPres)
                 colA[0].snap(targetColors.first.r); colA[1].snap(targetColors.first.g); colA[2].snap(targetColors.first.b)
                 colB[0].snap(targetColors.second.r); colB[1].snap(targetColors.second.g); colB[2].snap(targetColors.second.b)
+                if (covered) sinceSelect = GLINT_DONE
                 active = true
                 publish()
-                if (still) {
+                if (still || covered) {
                     snapshotFlow {
                         listOf(
                             selectedSpaceState.value,
@@ -1944,11 +1949,12 @@ internal class NavGlowHostState {
                             spaceCentersInRoot[selSpace],
                             rowRectsInRoot[rowKey],
                             activeDirectAssetState.value,
+                            coveredState.value,
                         )
                     }.first {
                         val nextSp = if (inDirectState.value) null else selectedSpaceState.value
                         nextSp != selSpace || activeRowKeyState.value != rowKey ||
-                            inDirectState.value != inDirect ||
+                            inDirectState.value != inDirect || coveredState.value != covered ||
                             spaceCentersInRoot[selSpace] != (spTargetY?.times(density)?.plus(originY)) ||
                             rowRectsInRoot[rowKey] != rawRowRect
                     }
@@ -2041,6 +2047,8 @@ internal val LocalNavGlow = compositionLocalOf<NavGlowHostState?> { null }
     activeRowKey: String?,
     inDirect: Boolean,
     activeDirectAsset: String?,
+    /** The phone's conversation covers Browse, or is sliding over it. */
+    covered: Boolean = false,
 ): NavGlowHostState {
     val density = LocalDensity.current.density
     val still = reducedMotion()
@@ -2055,9 +2063,10 @@ internal val LocalNavGlow = compositionLocalOf<NavGlowHostState?> { null }
     val rowKeyState = rememberUpdatedState(activeRowKey)
     val directState = rememberUpdatedState(inDirect)
     val dmAssetState = rememberUpdatedState(activeDirectAsset)
+    val coveredState = rememberUpdatedState(covered)
     LaunchedEffect(lifecycle, still, hasShader, density) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            host.run(density, spacesState, spaceState, rowKeyState, directState, dmAssetState, still, drift = hasShader)
+            host.run(density, spacesState, spaceState, rowKeyState, directState, dmAssetState, coveredState, still, drift = hasShader)
         }
     }
     return host

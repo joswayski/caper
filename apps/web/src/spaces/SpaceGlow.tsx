@@ -611,15 +611,18 @@ const SpaceGlow = memo(function SpaceGlow({
   activeSpaceId,
   activeRowKey = "",
   inDirect = false,
+  navigationOpen = false,
 }: {
   spaces: Space[];
   activeSpaceId: string;
   activeRowKey?: string;
   inDirect?: boolean;
+  /** Phones: Browse shows, or is sliding in. */
+  navigationOpen?: boolean;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
-  const propsRef = useRef({ activeSpaceId, activeRowKey, inDirect });
-  propsRef.current = { activeSpaceId, activeRowKey, inDirect };
+  const propsRef = useRef({ activeSpaceId, activeRowKey, inDirect, navigationOpen });
+  propsRef.current = { activeSpaceId, activeRowKey, inDirect, navigationOpen };
   const kick = useRef<(prime?: boolean) => void>(() => {});
 
   useEffect(() => {
@@ -641,6 +644,7 @@ const SpaceGlow = memo(function SpaceGlow({
 
     const probe = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
     const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+    const narrow = matchMedia("(max-width: 760px)");
     const colorScheme = matchMedia("(prefers-color-scheme: dark)");
 
     // Unified physics state
@@ -810,7 +814,10 @@ const SpaceGlow = memo(function SpaceGlow({
       last = now;
       if (layoutDirty) readLayout();
 
-      const { activeSpaceId: curSpace, activeRowKey: curRow, inDirect: curDm } = propsRef.current;
+      const { activeSpaceId: curSpace, activeRowKey: curRow, inDirect: curDm, navigationOpen: open } = propsRef.current;
+      // Phones slide the conversation over Browse as it closes, faster than a glide lands, so a
+      // covered glow lands at once and rests instead of being cut off mid-flight (Apple's `covered`).
+      const covered = !open && narrow.matches;
 
       const hasAny = !!activeSpaceRect || (!!sideSetup && !!activeRowRect);
       if (!hasAny || !railW) {
@@ -836,7 +843,7 @@ const SpaceGlow = memo(function SpaceGlow({
       const firstFrame = prevSpaceId === undefined;
 
       if (selectionChanged) {
-        if (!firstFrame && !reduced.matches) {
+        if (!firstFrame && !reduced.matches && !covered) {
           since = 0;
           seed = Math.random();
         }
@@ -874,7 +881,8 @@ const SpaceGlow = memo(function SpaceGlow({
       const targetRowHH = targetRowPres > 0.5 && activeRowRect ? activeRowRect.hh : 14;
       const targetRowY = activeRowRect ? activeRowRect.cy : rowY ? rowY.y : targetSpY;
 
-      if (firstFrame || reduced.matches || !spaceY || !rowY) {
+      if (firstFrame || reduced.matches || covered || !spaceY || !rowY) {
+        if (covered) since = 99;
         spaceY = new Glide(targetSpY);
         spaceX.snap(targetSpX);
         spacePres.snap(targetSpPres);
@@ -1042,7 +1050,7 @@ const SpaceGlow = memo(function SpaceGlow({
         paintSlice(sideCanvas, sideSetup, railW, panelW, clampedMin, bandH, true);
       }
 
-      if (reduced.matches || !active()) return;
+      if (reduced.matches || covered || !active()) return;
       if (fast) {
         schedule();
       } else {
@@ -1149,7 +1157,7 @@ const SpaceGlow = memo(function SpaceGlow({
       if (url) sampleIcon(url, () => kick.current());
     }
     kick.current(true);
-  }, [spaces, activeSpaceId, activeRowKey, inDirect]);
+  }, [spaces, activeSpaceId, activeRowKey, inDirect, navigationOpen]);
 
   return <canvas ref={canvas} className="space-glow" aria-hidden="true" />;
 });

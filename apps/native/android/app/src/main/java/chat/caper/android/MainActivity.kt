@@ -884,6 +884,7 @@ private val LocalSettingsFocus = staticCompositionLocalOf<FocusRequester?> { nul
                         activeRowKey = navRowKey,
                         inDirect = inDirect,
                         activeDirectAsset = activeDirectAsset,
+                        covered = !navigationOpen,
                     )
                     CompositionLocalProvider(LocalBrowseDrawer provides drawer, LocalMembersDrawer provides members, LocalNavGlow provides navGlow) {
                         Box(Modifier.fillMaxSize().clipToBounds().background(Blackout).browseDrag(drawer) { latestSetNavigationOpen(it) }) {

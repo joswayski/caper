@@ -2729,6 +2729,7 @@ const SpaceRail = memo(function SpaceRail({
   activeSpaceId,
   activeRowKey,
   inDirect,
+  navigationOpen,
   busySpaceId,
   signedIn,
   canCreateSpace,
@@ -2751,6 +2752,7 @@ const SpaceRail = memo(function SpaceRail({
   activeSpaceId: string;
   activeRowKey?: string;
   inDirect?: boolean;
+  navigationOpen?: boolean;
   busySpaceId: string | undefined;
   signedIn: boolean;
   canCreateSpace: boolean;
@@ -2923,7 +2925,13 @@ const SpaceRail = memo(function SpaceRail({
         onReorder(ids);
       }}
     >
-      <SpaceGlow spaces={spaces} activeSpaceId={activeSpaceId} activeRowKey={activeRowKey} inDirect={inDirect} />
+      <SpaceGlow
+        spaces={spaces}
+        activeSpaceId={activeSpaceId}
+        activeRowKey={activeRowKey}
+        inDirect={inDirect}
+        navigationOpen={navigationOpen}
+      />
       {spaces.map((space, index) => {
         const muted = isMuted(overrideFor(notifications, { spaceId: space.id })?.mutedUntil);
         const unread = unreadSpaces.find((item) => item.id === space.id);
@@ -5545,6 +5553,7 @@ export default function Spaces({
       activeSpaceId={directView ? "" : railSpaceId}
       activeRowKey={activeRowKey}
       inDirect={!!directView}
+      navigationOpen={navigationOpen}
       busySpaceId={pending ? selected.spaceId : undefined}
       signedIn={!!account}
       canCreateSpace={canCreateSpace}
