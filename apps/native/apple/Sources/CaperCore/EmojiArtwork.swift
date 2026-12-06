@@ -113,9 +113,10 @@ enum EmojiArtwork {
     private final class EmojiImageCache: @unchecked Sendable {
         static let shared = EmojiImageCache()
         /// Each emoji is its own 128 px bitmap (64 KiB): a `cropping(to:)` image
-        /// would keep its whole decoded 2048 px sheet (16 MiB) alive. Only the
-        /// last sheet used stays decoded in an evictable cache for runs of emoji
-        /// from one sheet.
+        /// would keep its whole decoded 2048 px sheet (16 MiB) alive. Decoded
+        /// sheets stay only for a run of emoji from them: they are released
+        /// once no lookup has needed one for `sheetIdle` seconds, as `NSCache`
+        /// alone keeps them until the system is short of memory.
         private let cache: NSCache<NSString, CGImageBox> = {
             let cache = NSCache<NSString, CGImageBox>()
             cache.countLimit = 512
@@ -128,11 +129,31 @@ enum EmojiArtwork {
             return cache
         }()
         private let lock = NSLock()
+        private static let sheetIdle = 3.0
+        /// Under `lock`: when a lookup last needed a sheet, and whether their release is scheduled.
+        private var sheetUsedAt = DispatchTime.now()
+        private var sheetReleaseScheduled = false
+
+        /// Releases the decoded sheets once they have gone unused for
+        /// `sheetIdle` seconds. Call with `lock` held.
+        private func scheduleSheetRelease(after delay: Double) {
+            guard !sheetReleaseScheduled else { return }
+            sheetReleaseScheduled = true
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay) { [self] in
+                lock.lock(); defer { lock.unlock() }
+                sheetReleaseScheduled = false
+                let idle = Double(DispatchTime.now().uptimeNanoseconds - sheetUsedAt.uptimeNanoseconds) / 1_000_000_000
+                if idle >= EmojiImageCache.sheetIdle { sheetCache.removeAllObjects() }
+                else { scheduleSheetRelease(after: EmojiImageCache.sheetIdle - idle) }
+            }
+        }
 
         func image(for entry: EmojiCatalogEntry) -> CGImage? {
             if let cached = cache.object(forKey: entry.id as NSString)?.image { return cached }
             lock.lock(); defer { lock.unlock() }
             if let cached = cache.object(forKey: entry.id as NSString)?.image { return cached }
+            sheetUsedAt = .now()
+            scheduleSheetRelease(after: EmojiImageCache.sheetIdle)
             let key = NSNumber(value: entry.sheet)
             let sheet: SheetBox
             if let existing = sheetCache.object(forKey: key) {
