@@ -373,6 +373,17 @@ async fn landing_channel(
         .bind(space_id).bind(preferred).fetch_optional(&mut **tx).await.map_err(database_error)
 }
 
+/// Like [`landing_channel`], restricted to channels `user` can view once they belong to the space.
+async fn visible_landing_channel(
+    tx: &mut Transaction<'_, Postgres>,
+    space_id: i64,
+    preferred: Option<i64>,
+    user: i64,
+) -> Result<Option<i64>, ApiError> {
+    sqlx::query_scalar("SELECT id FROM public.channels WHERE space_id=$1 AND NOT private AND deleted_at IS NULL AND public.can_view_channel(id,$3) ORDER BY (id IS NOT DISTINCT FROM $2) DESC,(name='general') DESC,id LIMIT 1")
+        .bind(space_id).bind(preferred).bind(user).fetch_optional(&mut **tx).await.map_err(database_error)
+}
+
 async fn insert_link(
     tx: &mut Transaction<'_, Postgres>,
     space_id: i64,
@@ -576,7 +587,6 @@ pub(crate) async fn accept(
     let (link_id, landing, live) = live.ok_or_else(invalid_link)?;
     let member: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM public.space_members WHERE space_id=$1 AND user_id=$2 AND deleted_at IS NULL)")
         .bind(space_id).bind(user).fetch_one(&mut *tx).await.map_err(database_error)?;
-    let channel_id = landing_channel(&mut tx, space_id, landing).await?;
     if !member {
         if !live {
             return Err(invalid_link());
@@ -629,6 +639,7 @@ pub(crate) async fn accept(
         super::official::quiet(&mut tx, space_id, user).await?;
     }
     let announced = !member && crate::chat::announce_join(&mut tx, space_id, user).await?;
+    let channel_id = visible_landing_channel(&mut tx, space_id, landing, user).await?;
     if let Some(channel) = channel_id {
         sqlx::query("INSERT INTO public.channel_joins(channel_id,user_id) VALUES($1,$2) ON CONFLICT DO NOTHING")
             .bind(channel).bind(user).execute(&mut *tx).await.map_err(database_error)?;

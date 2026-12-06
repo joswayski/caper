@@ -767,6 +767,7 @@ public final class AppModel {
     private var voiceJoinGeneration = 0
     private var peopleRequest = 0
     private var navigationCacheEpoch = 0
+    private var spaceCacheEpoch: [String: Int] = [:]
     private var navigationTarget: (space: Space, channelID: String?)?
     private var openingDirectID: String?
     private var directHistoryTask: Task<PreparedNavigation, Error>?
@@ -2583,7 +2584,10 @@ public final class AppModel {
                 throw APIError(status: 404, message: "This channel is no longer accessible.")
             }
             let wanted = channelID ?? previous?.channelID
-            let channel = wanted.flatMap { id in detail.channels.first { $0.id == id } } ?? detail.channels.first
+            let matched = wanted.flatMap { id in detail.channels.first { $0.id == id } }
+            let channel = channelID == nil
+                ? (matched?.joined == true ? matched : detail.channels.first { $0.joined })
+                : matched
             if channelID != nil, channel?.id != channelID { throw APIError(status: 404, message: "This channel is no longer accessible.") }
             let history: ChatHistory?
             if let retained = previous?.history { history = retained }
@@ -2623,6 +2627,10 @@ public final class AppModel {
         let navigation = navigationGeneration
         let attempt = generation
         let cacheEpoch = navigationCacheEpoch
+        let spaceEpoch = spaceCacheEpoch[space.id, default: 0]
+        let cacheValid = {
+            self.navigationCacheEpoch == cacheEpoch && self.spaceCacheEpoch[space.id, default: 0] == spaceEpoch
+        }
         navigationTarget = (space, channelID)
         navigationError = nil
         openingSpaceID = space.id; openingChannelID = channelID
@@ -2644,8 +2652,8 @@ public final class AppModel {
             let prepared: PreparedNavigation?
             if contextHistory == nil, let entry = prefetches[key], entry.expires > Date(), entry.generation == generation {
                 removePrefetch(key)
-                prepared = try await entry.task.value
-                guard navigationGeneration == navigation, generation == attempt, navigationCacheEpoch == cacheEpoch else { return }
+                prepared = try? await entry.task.value
+                guard navigationGeneration == navigation, generation == attempt, cacheValid() else { return }
             } else {
                 removePrefetch(key)
                 prepared = nil
@@ -2658,7 +2666,7 @@ public final class AppModel {
             }
             let detail: SpaceDetail
             detail = try await self.fetchingProfiles(since: profileMark, { try await detailRequest.value }, people: { $0.profiles })
-            guard navigationGeneration == navigation, generation == attempt, navigationCacheEpoch == cacheEpoch else { return }
+            guard navigationGeneration == navigation, generation == attempt, cacheValid() else { return }
             guard detail.space.id == space.id else { throw APIError(status: 502, message: "The service returned another space.") }
             spaceVerified = true
             let restoredChannelID = channelID ?? prepared?.channelID ?? lastChannelBySpace[space.id]
@@ -2681,16 +2689,16 @@ public final class AppModel {
                 else if prepared?.channelID == channel.id { history = prepared?.history }
                 else if let historyGuess, historyGuess.channelID == channel.id { history = try await historyGuess.task.value }
                 else { history = try await api.history(channelID: channel.id) }
-                guard navigationGeneration == navigation, generation == attempt, navigationCacheEpoch == cacheEpoch else { return }
+                guard navigationGeneration == navigation, generation == attempt, cacheValid() else { return }
                 guard history?.space?.id == space.id, history?.channel?.id == channel.id else {
                     throw APIError(status: 502, message: "The service returned another conversation.")
                 }
             } else { history = nil }
-            guard navigationGeneration == navigation, generation == attempt, navigationCacheEpoch == cacheEpoch else { return }
+            guard navigationGeneration == navigation, generation == attempt, cacheValid() else { return }
             // Keep the current conversation, draft and selection until the target is ready.
             if selectedSpaceID != space.id {
                 await voicePresence.stop()
-                guard navigationGeneration == navigation, generation == attempt, navigationCacheEpoch == cacheEpoch else { return }
+                guard navigationGeneration == navigation, generation == attempt, cacheValid() else { return }
             }
             selectedSpaceID = space.id
             selectedDirectMessageID = nil
@@ -2716,7 +2724,7 @@ public final class AppModel {
                 else { await chat.preview(history: history) }
             }
             else { await chat.stop() }
-            guard navigationGeneration == navigation, generation == attempt, navigationCacheEpoch == cacheEpoch else {
+            guard navigationGeneration == navigation, generation == attempt, cacheValid() else {
                 if navigationGeneration == navigation {
                     selectedSpaceID = nil; selectedChannelID = nil; self.detail = nil
                     await chat.stop()
@@ -2730,11 +2738,11 @@ public final class AppModel {
                 await self.presence.watch(spaceID: detail.space.id, members: detail.memberOrder(channelID: selectedChannelID),
                                           memberCount: detail.membersPaged ? detail.memberCount : nil, after: detail.members.last?.username)
             }
-            guard navigationGeneration == navigation, generation == attempt, navigationCacheEpoch == cacheEpoch else { return }
+            guard navigationGeneration == navigation, generation == attempt, cacheValid() else { return }
             await voicePresence.watch(spaceID: detail.space.id, channels: detail.channels.filter(\.joined), demo: detail.space.demo == true)
-            guard navigationGeneration == navigation, generation == attempt, navigationCacheEpoch == cacheEpoch else { return }
+            guard navigationGeneration == navigation, generation == attempt, cacheValid() else { return }
         } catch {
-            guard navigationGeneration == navigation, generation == attempt, navigationCacheEpoch == cacheEpoch else { return }
+            guard navigationGeneration == navigation, generation == attempt, cacheValid() else { return }
             let missingSpace = (error as? APIError)?.status == 404 && !spaceVerified
             navigationError = missingSpace ? "This space is no longer available." : FriendlyError.message(for: error)
             if missingSpace {
@@ -2787,12 +2795,17 @@ public final class AppModel {
     }
     private func clearNavigationCache() {
         navigationCacheEpoch += 1
+        spaceCacheEpoch.removeAll()
         directHistoryTask?.cancel(); directHistoryTask = nil; openingDirectID = nil
         prefetches.values.forEach { $0.task.cancel() }
         prefetches.removeAll(); prefetchOrder.removeAll(); visited.removeAll(); visitedOrder.removeAll(); lastChannelBySpace.removeAll()
     }
     private func invalidateNavigation(spaceID: String? = nil, channelID: String? = nil) {
-        navigationCacheEpoch += 1
+        if let spaceID, channelID == nil {
+            spaceCacheEpoch[spaceID, default: 0] += 1
+        } else {
+            navigationCacheEpoch += 1
+        }
         if let channelID { voicePresence.revoke(channelID: channelID) }
         let keys = Set(prefetches.keys).union(visited.keys).filter { key in
             if let spaceID, !key.hasPrefix("\(spaceID):") { return false }

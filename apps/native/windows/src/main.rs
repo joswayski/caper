@@ -1459,6 +1459,20 @@ impl App {
                     self.open_dialog(overlay::Dialog::invitation(invitation));
                 }
                 live::Update::Invitations => self.invitations_changed(),
+                live::Update::Spaces(spaces) => {
+                    let (spaces, ids) = *spaces;
+                    let open = self.ids.spaces.get(self.c.space).cloned();
+                    self.c.spaces = spaces;
+                    self.ids.spaces = ids;
+                    self.c.space = open
+                        .and_then(|id| self.ids.spaces.iter().position(|s| *s == id))
+                        .unwrap_or(0);
+                    self.glow.reindex(self.glow_space());
+                    self.dirty.rail = true;
+                    self.events |= EV_SCREEN;
+                    self.need = true;
+                    self.update_hover();
+                }
                 live::Update::Official(answer) => self.official_answer(answer),
                 live::Update::InvitePeople(answer) => self.invite_people_answer(*answer),
                 live::Update::ChannelSettings(id) => self.open_channel_settings(&id),

@@ -143,6 +143,9 @@ pub enum Update {
     VerifyFailed(String, Option<u64>),
     /// Signed in: the account's spaces are loading.
     SignedIn,
+    /// The spaces rail changed (joined or removed on another device, renamed,
+    /// or reordered) without switching the open conversation.
+    Spaces(Box<(Vec<model::Space>, Vec<String>)>),
     Loaded(Box<(Conversation, Ids)>),
     /// An older page arrived: the whole history again, the new messages
     /// first and the shown ones after them, unchanged.
@@ -775,6 +778,7 @@ pub struct Live {
     membership_at: Option<Instant>,
     membership_request: u64,
     membership_pending: bool,
+    order_revision: u64,
     /// `space.permissions` asked for the open space again: the next
     /// membership answer replaces it whole.
     permissions_fresh: bool,
@@ -1110,6 +1114,7 @@ impl Live {
             membership_at: None,
             membership_request: 0,
             membership_pending: false,
+            order_revision: 0,
             permissions_fresh: false,
             roles_request: 0,
             invite_focus: None,
@@ -5581,6 +5586,7 @@ impl Live {
         spaces
             .spaces
             .sort_by_key(|s| ids.iter().position(|id| *id == s.id).unwrap_or(usize::MAX));
+        self.order_revision += 1;
         let spaces = spaces.spaces.iter().map(|s| s.id.clone()).collect();
         self.worker.send(Command::Admin {
             generation: self.account_epoch | ORDER_SPACES,
@@ -5990,7 +5996,7 @@ impl Live {
         self.worker.send(Command::RefreshMembership {
             epoch: self.account_epoch,
             request: self.membership_request,
-            revision: 0,
+            revision: self.order_revision,
             navigation: self.navigation,
             token,
             space: self.space.clone().filter(|_| self.direct.is_none()),
@@ -7084,20 +7090,93 @@ impl Live {
             } if generation == current && navigation == self.navigation => match result {
                 Ok(prepared) => {
                     self.pending_space = None;
+                    // A DM has no space of its own: the open space's
+                    // channels stay beside it, as in egui.
+                    let direct = prepared.detail.is_none();
+                    let detail = prepared.detail.or_else(|| self.detail.clone());
+                    let Some((history, session)) = prepared.conversation else {
+                        let Some(detail) = detail.filter(|_| !direct) else {
+                            out.push(Update::Failed("No joined channel in this space.".into()));
+                            return;
+                        };
+                        // A space with no joined channels still opens, so the
+                        // member can browse channels or accept an invitation.
+                        self.discard_voice_sends();
+                        self.release_parked();
+                        self.generation += 1;
+                        self.worker.send(Command::StopGateway);
+                        self.feedback_visit = None;
+                        self.reactions.clear();
+                        self.mutations = core::MessageMutations::default();
+                        self.pending_pins.clear();
+                        self.has_more = false;
+                        self.loading_older = false;
+                        self.older_error = None;
+                        self.thread = None;
+                        self.thread_request += 1;
+                        self.thread_only.clear();
+                        self.window = None;
+                        self.context_loading = false;
+                        self.reactors.clear();
+                        self.typing.clear();
+                        out.push(Update::Typing);
+                        self.chat_token = None;
+                        self.timeline = core::Timeline::default();
+                        self.rosters.clear();
+                        self.visit_channel = None;
+                        self.unread = None;
+                        self.unread_pending = false;
+                        self.prefetch = None;
+                        self.detail = Some(detail.clone());
+                        self.space = Some(detail.space.id.clone());
+                        self.channel = None;
+                        self.direct = None;
+                        self.direct_name.clear();
+                        let spaces = self.spaces.as_ref().map_or_else(
+                            || core::Spaces {
+                                spaces: Vec::new(),
+                                invitations: Vec::new(),
+                                limits: None,
+                            },
+                            Clone::clone,
+                        );
+                        let (conversation, ids) = conversation(
+                            &spaces,
+                            Some(&detail),
+                            None,
+                            &[],
+                            self.me.as_deref(),
+                            false,
+                            None,
+                            None,
+                            &self.extra_members(),
+                            &self.hidden_channels(Some(&detail)),
+                        );
+                        out.push(Update::Loaded(Box::new((conversation, ids))));
+                        if let Some((_, channel)) =
+                            self.invite_focus.take().filter(|(n, _)| *n == navigation)
+                        {
+                            match detail
+                                .channel_invitations
+                                .iter()
+                                .find(|i| i.channel.id == channel)
+                            {
+                                Some(i) => {
+                                    out.push(Update::Invitation(Invitation::Channel(i.clone())))
+                                }
+                                None => out.push(Update::Warning(
+                                    "This invitation is no longer available.".into(),
+                                )),
+                            }
+                        }
+                        return;
+                    };
                     // Events still in flight for the previous conversation
                     // (its gateway, sends) carry the old generation and drop.
                     self.discard_voice_sends();
                     self.release_parked();
                     self.generation += 1;
                     let current = self.generation;
-                    // A DM has no space of its own: the open space's
-                    // channels stay beside it, as in egui.
-                    let direct = prepared.detail.is_none();
-                    let detail = prepared.detail.or_else(|| self.detail.clone());
-                    let Some((history, session)) = prepared.conversation else {
-                        out.push(Update::Failed("No joined channel in this space.".into()));
-                        return;
-                    };
                     self.feedback_visit = self
                         .report_target
                         .take()
@@ -8177,58 +8256,107 @@ impl Live {
             Event::MembershipRefreshed {
                 epoch,
                 request,
+                revision,
                 navigation,
                 result,
-                ..
             } if epoch == self.account_epoch && request == self.membership_request => {
                 self.membership_pending = false;
                 let fresh_bits = std::mem::take(&mut self.permissions_fresh);
-                if let Ok((spaces, detail)) = result {
-                    // Listed spaces keep their bits when the list omits them.
-                    if let Some(list) = &mut self.spaces {
-                        for s in &mut list.spaces {
-                            if let Some(bits) = spaces
-                                .spaces
+                if let Ok((mut spaces, detail)) = result {
+                    // Reconcile the spaces rail (joined on another device,
+                    // removed, renamed, or reordered), keeping previous bits
+                    // when omitted and preserving a newer local drag order.
+                    let previous_spaces = self
+                        .spaces
+                        .as_ref()
+                        .map(|s| s.spaces.clone())
+                        .unwrap_or_default();
+                    for s in &mut spaces.spaces {
+                        if s.permissions.is_none()
+                            && let Some(bits) = previous_spaces
                                 .iter()
-                                .find(|f| f.id == s.id)
-                                .and_then(|f| f.permissions)
-                            {
-                                s.permissions = Some(bits);
-                            }
+                                .find(|p| p.id == s.id)
+                                .and_then(|p| p.permissions)
+                        {
+                            s.permissions = Some(bits);
                         }
                     }
-                    // `space.permissions`: the open space as it now reads.
-                    let detail = match detail {
-                        Some(mut fresh)
-                            if fresh_bits
-                                && navigation == self.navigation
-                                && self
-                                    .detail
-                                    .as_ref()
-                                    .is_some_and(|open| open.space.id == fresh.space.id) =>
-                        {
-                            if let Some(open) = &self.detail {
-                                fresh.keep_permissions(open);
-                            }
-                            self.detail = Some(fresh);
-                            out.push(Update::Categories(self.sidebar()));
-                            out.push(Update::Permissions);
-                            None
-                        }
-                        other => other,
-                    };
+                    if revision != self.order_revision {
+                        spaces.spaces.sort_by_key(|s| {
+                            previous_spaces
+                                .iter()
+                                .position(|p| p.id == s.id)
+                                .unwrap_or(usize::MAX)
+                        });
+                    }
+                    let available: HashSet<String> =
+                        spaces.spaces.iter().map(|s| s.id.clone()).collect();
+                    let spaces_changed = previous_spaces != spaces.spaces;
+                    self.spaces = Some(spaces.clone());
+                    if spaces_changed {
+                        let ui_spaces = spaces
+                            .spaces
+                            .iter()
+                            .map(|s| model::Space {
+                                name: s.name.clone(),
+                                icon: crate::avatars::Avatar::icon(s),
+                                official: s.official,
+                            })
+                            .collect();
+                        let ids = spaces.spaces.iter().map(|s| s.id.clone()).collect();
+                        out.push(Update::Spaces(Box::new((ui_spaces, ids))));
+                    }
                     let mut changed = spaces.invitations != self.invitations;
                     self.invitations = spaces.invitations;
                     if spaces.limits.is_some() {
                         changed |= spaces.limits != self.limits;
                         self.limits = spaces.limits;
                     }
-                    if let (Some(fresh), Some(open)) = (detail, &mut self.detail)
+                    if let Some(open) = self.space.clone().filter(|id| !available.contains(id)) {
+                        self.left(AdminResult::SpaceLeft(open), out);
+                        out.push(Update::Failed("This space is no longer available.".into()));
+                        if changed {
+                            out.push(Update::Invitations);
+                        }
+                        return;
+                    }
+                    // `space.permissions` or channel changes in the open space.
+                    if let Some(mut fresh) = detail
                         && navigation == self.navigation
-                        && fresh.space.id == open.space.id
+                        && self
+                            .detail
+                            .as_ref()
+                            .is_some_and(|open| open.space.id == fresh.space.id)
                     {
-                        changed |= fresh.channel_invitations != open.channel_invitations;
-                        open.channel_invitations = fresh.channel_invitations;
+                        if let Some(open) = &self.detail {
+                            fresh.keep_permissions(open);
+                        }
+                        let sidebar_changed = self.detail.as_ref().is_some_and(|open| {
+                            open.channels != fresh.channels || open.categories != fresh.categories
+                        });
+                        changed |= self.detail.as_ref().is_some_and(|open| {
+                            open.channel_invitations != fresh.channel_invitations
+                        });
+                        let first_joined = (self.channel.is_none() && self.direct.is_none())
+                            .then(|| {
+                                fresh
+                                    .channels
+                                    .iter()
+                                    .find(|c| c.joined)
+                                    .map(|c| c.id.clone())
+                            })
+                            .flatten();
+                        let space_id = fresh.space.id.clone();
+                        self.detail = Some(fresh);
+                        if fresh_bits || sidebar_changed {
+                            out.push(Update::Categories(self.sidebar()));
+                        }
+                        if fresh_bits {
+                            out.push(Update::Permissions);
+                        }
+                        if let Some(channel) = first_joined {
+                            self.navigate(Some(space_id), Some(channel));
+                        }
                     }
                     // Unchanged 15 s answers redraw nothing.
                     if changed {
@@ -9907,6 +10035,109 @@ mod tests {
             ["b00000000000001"],
             "pins made before opening the conversation are listed"
         );
+    }
+
+    #[test]
+    fn space_with_no_joined_channels_still_opens_and_membership_refresh_syncs_rail() {
+        let api = Api::new("http://127.0.0.1:9").unwrap();
+        let host = WinHost {
+            hwnd: 0,
+            requests: Arc::default(),
+        };
+        let voice = Voice::new(
+            api.base().clone(),
+            caper_client::voice::Repaint::new(|_| {}),
+        );
+        let mut live = Live::fresh(
+            Worker::new(api, host.clone()),
+            caper_client::media::Media::new(None, Arc::new(|| {})),
+            Arc::default(),
+            host,
+            1,
+            voice,
+            crate::settings::preferences::Preferences::load(None),
+        );
+        let alpha: core::Space = serde_json::from_value(serde_json::json!({
+            "id": "space0000001", "name": "Alpha", "ownerId": "owner0000001"
+        }))
+        .unwrap();
+        let beta: core::Space = serde_json::from_value(serde_json::json!({
+            "id": "space0000002", "name": "Beta", "ownerId": "owner0000002"
+        }))
+        .unwrap();
+        live.spaces = Some(core::Spaces {
+            spaces: vec![alpha.clone()],
+            invitations: vec![beta.clone()],
+            limits: None,
+        });
+        live.invitations = vec![beta.clone()];
+        live.membership_request = 1;
+        live.membership_pending = true;
+
+        // Accepting the invitation on mobile moves Beta from invitations to spaces.
+        let mut updates = Vec::new();
+        live.handle(
+            Event::MembershipRefreshed {
+                epoch: live.account_epoch,
+                request: 1,
+                revision: live.order_revision,
+                navigation: live.navigation,
+                result: Ok((
+                    core::Spaces {
+                        spaces: vec![alpha, beta.clone()],
+                        invitations: Vec::new(),
+                        limits: None,
+                    },
+                    None,
+                )),
+            },
+            &mut updates,
+        );
+        assert!(
+            updates.iter().any(|u| matches!(
+                u,
+                Update::Spaces(s) if s.1 == ["space0000001", "space0000002"]
+            )),
+            "new space accepted on another device must appear in the rail"
+        );
+        assert!(live.invitations.is_empty());
+
+        // Opening Beta when it has no joined channels still loads the space.
+        let detail: core::SpaceDetail = serde_json::from_value(serde_json::json!({
+            "space": { "id": "space0000002", "name": "Beta", "ownerId": "owner0000002" },
+            "channels": [
+                { "id": "chan00000001", "spaceId": "space0000002", "name": "lounge", "private": false, "joined": false }
+            ],
+            "members": []
+        }))
+        .unwrap();
+        updates.clear();
+        live.handle(
+            Event::NavigationPrepared {
+                generation: live.generation,
+                navigation: live.navigation,
+                result: Ok(caper_client::worker::PreparedNavigation {
+                    detail: Some(detail),
+                    conversation: None,
+                }),
+            },
+            &mut updates,
+        );
+        assert!(
+            !updates.iter().any(|u| matches!(u, Update::Failed(_))),
+            "opening a space without joined channels must not fail"
+        );
+        let loaded = updates
+            .iter()
+            .find_map(|u| match u {
+                Update::Loaded(loaded) => Some(loaded),
+                _ => None,
+            })
+            .expect("empty space emits Update::Loaded");
+        assert_eq!(live.detail_space_id(), Some("space0000002"));
+        assert!(!loaded.0.has_conversation());
+        assert_eq!(loaded.0.space, 1);
+        assert_eq!(loaded.0.empty_text().0, Some("No joined channels"));
     }
 
     #[test]

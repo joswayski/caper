@@ -1611,7 +1611,7 @@ async fn accept_invitation(
         .execute(&mut *tx)
         .await
         .map_err(database_error)?;
-    sqlx::query("INSERT INTO public.channel_joins(channel_id,user_id) SELECT id,$2 FROM public.channels WHERE space_id=$1 AND NOT private AND deleted_at IS NULL ORDER BY (name='general') DESC,id LIMIT 1")
+    sqlx::query("INSERT INTO public.channel_joins(channel_id,user_id) SELECT id,$2 FROM public.channels WHERE space_id=$1 AND NOT private AND deleted_at IS NULL AND public.can_view_channel(id,$2) ORDER BY (name='general') DESC,id LIMIT 1")
         .bind(id).bind(principal.user.id).execute(&mut *tx).await.map_err(database_error)?;
     sqlx::query("UPDATE public.space_invitations SET status='accepted',updated_at=now(),removed_at=NULL WHERE space_id=$1 AND user_id=$2")
         .bind(id).bind(principal.user.id).execute(&mut *tx).await.map_err(database_error)?;

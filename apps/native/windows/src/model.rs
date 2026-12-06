@@ -269,6 +269,13 @@ impl Conversation {
     /// (egui's), or your own DM's single line.
     pub fn empty_text(&self) -> (Option<&'static str>, String) {
         if !self.has_conversation() {
+            if !self.spaces.is_empty() {
+                return (
+                    Some("No joined channels"),
+                    "Browse channels to find a conversation, or accept a private channel invitation."
+                        .into(),
+                );
+            }
             return (
                 Some("Start a conversation"),
                 "Create a space for your people, or start a direct message.".into(),

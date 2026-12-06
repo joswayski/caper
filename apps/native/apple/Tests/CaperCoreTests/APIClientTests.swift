@@ -2639,6 +2639,54 @@ final class APIClientTests: XCTestCase {
     }
 
     @MainActor
+    func testUnrelatedSpaceInvalidationDoesNotAbortOpeningAnotherSpace() async {
+        let model = AppModel(api: client())
+        let first = Space(id: "space0000001", name: "First", ownerId: "owner0000001", demo: nil)
+        let second = Space(id: "space0000002", name: "Second", ownerId: "owner0000002", demo: nil)
+        model.spaces = [first, second]
+        let detailStarted = expectation(description: "second space detail started")
+        var delayedDetail: MockURLProtocol?
+        MockURLProtocol.deferred = { request, urlRequest in
+            guard urlRequest.url?.path == "/api/spaces/space0000002" else { return false }
+            delayedDetail = request
+            detailStarted.fulfill()
+            return true
+        }
+        MockURLProtocol.handler = { _ in (200, Data(#"{"spaces":[],"invitations":[]}"#.utf8)) }
+        let navigation = Task { await model.select(space: second) }
+        await fulfillment(of: [detailStarted], timeout: 2)
+
+        model.applySpacePermissions(first.id)
+        delayedDetail?.respond(status: 200, data: Data(#"{"space":{"id":"space0000002","name":"Second","ownerId":"owner0000002"},"channels":[],"members":[]}"#.utf8))
+        await navigation.value
+
+        XCTAssertEqual(model.selectedSpaceID, second.id)
+        XCTAssertEqual(model.detail?.space.id, second.id)
+        XCTAssertNil(model.openingSpaceID)
+    }
+
+    @MainActor
+    func testFailedHoverPrefetchDoesNotBlockSelectingSpace() async {
+        let model = AppModel(api: client())
+        let space = Space(id: "space0000001", name: "S", ownerId: "owner0000001", demo: nil)
+        var attempts = 0
+        MockURLProtocol.handler = { request in
+            if request.url!.path == "/api/spaces/space0000001" {
+                attempts += 1
+                if attempts == 1 { return (503, Data(#"{"error":"temporary"}"#.utf8)) }
+                return (200, Data(#"{"space":{"id":"space0000001","name":"S","ownerId":"owner0000001"},"channels":[],"members":[]}"#.utf8))
+            }
+            return (404, Data(#"{"error":"not found"}"#.utf8))
+        }
+        model.prefetch(space: space)
+        await model.select(space: space)
+
+        XCTAssertEqual(model.selectedSpaceID, space.id)
+        XCTAssertEqual(model.detail?.space.id, space.id)
+        XCTAssertNil(model.navigationError)
+    }
+
+    @MainActor
     func testNavigationReturnReusesRetainedCursorInsteadOfFirstPage() async throws {
         let model = AppModel(api: client())
         let first = Channel(id: "chan00000001", spaceId: "space0000001", name: "one", private: false)
