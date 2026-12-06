@@ -120,7 +120,7 @@ public final class VoicePresenceModel {
                           self.generation == attempt,
                           self.watching.contains(channelID),
                           self.subscriptions[channelID] == nil else { return }
-                    let id = await self.gateway.subscribeMedia(channelID: channelID) { [weak self] event in
+                    let id = await self.gateway.subscribeMedia(channelID: channelID, token: nil) { [weak self] event in
                         self?.receive(event, generation: attempt, channelID: channelID)
                     }
                     guard self.generation == attempt, self.watching.contains(channelID) else {

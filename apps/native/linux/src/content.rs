@@ -271,11 +271,7 @@ pub fn reply_shelf(
             if let Some(handler) = handler {
                 let handler = handler.clone();
                 btn.connect_clicked(move |_| {
-                    handler(Action::View {
-                        files: files.clone(),
-                        index,
-                        scope: None,
-                    });
+                    handler(Action::View(files.clone(), index, None));
                 });
             } else if let Some(win) = window {
                 let win = win.clone();
