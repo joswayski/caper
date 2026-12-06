@@ -114,7 +114,7 @@ private final class ProfileHoverView: NSView {
             identity.leadingAnchor.constraint(equalTo: picture.trailingAnchor, constant: 12),
             identity.centerYAnchor.constraint(equalTo: picture.centerYAnchor),
             identity.trailingAnchor.constraint(lessThanOrEqualTo: actions.leadingAnchor, constant: -8),
-            actions.topAnchor.constraint(equalTo: header.topAnchor),
+            actions.centerYAnchor.constraint(equalTo: picture.centerYAnchor),
             actions.trailingAnchor.constraint(equalTo: header.trailingAnchor),
             header.heightAnchor.constraint(greaterThanOrEqualTo: picture.heightAnchor),
         ])

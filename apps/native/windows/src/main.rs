@@ -490,6 +490,8 @@ pub struct App {
     group_hover: bool,
     /// The header's Call in a DM is under the pointer.
     call_hover: bool,
+    /// The wide DM header's peer name dropdown trigger is under the pointer.
+    dm_title_hover: bool,
     /// Self-updates, the version "Update available" offers, and whether
     /// it is hovered (`updates`).
     pub updates: caper_client::updates::Updates,
@@ -1033,6 +1035,7 @@ impl App {
                 pins_hover: false,
                 group_hover: false,
                 call_hover: false,
+                dm_title_hover: false,
                 updates: caper_client::updates::Updates::start(|| {}, false),
                 update_dock: None,
                 update_dock_hover: false,
@@ -2087,6 +2090,40 @@ impl App {
 
     pub fn on_members_toggle(&self, x: f32, y: f32) -> bool {
         self.members_toggle_rect()
+            .is_some_and(|(rx, ry, rw, rh)| x >= rx && x < rx + rw && y >= ry && y < ry + rh)
+    }
+
+    /// The wide 1:1 DM header's clickable peer name dropdown trigger (client DIPs).
+    pub fn dm_title_rect(&self) -> Option<(f32, f32, f32, f32)> {
+        if self.is_narrow()
+            || !self.c.is_live()
+            || !self.c.has_conversation()
+            || !self.dm_header_has_menu()
+        {
+            return None;
+        }
+        let lx = self.list_x();
+        let right_edge = self
+            .call_button_rect()
+            .or_else(|| self.group_button_rect())
+            .or_else(|| self.pins_button_rect())
+            .or_else(|| self.members_toggle_rect())
+            .map_or(lx + self.list_w() - 18.0, |(x, ..)| x - 12.0);
+        let max_w = (right_edge - (lx + 16.0)).max(40.0);
+        let name = self.c.title();
+        let text_w = self
+            .g
+            .layout(&gfx::wide(&name), &self.g.formats.header, 10_000.0)
+            .map_or(120.0, |l| {
+                gfx::metrics(&l).widthIncludingTrailingWhitespace.ceil()
+            });
+        // 8 DIPs left pad + text + 6 DIPs gap + 14 DIPs chevron + 8 DIPs right pad.
+        let w = (text_w + 36.0).min(max_w);
+        Some((lx + 16.0, (HEADER_H - 32.0) / 2.0, w, 32.0))
+    }
+
+    pub fn on_dm_title(&self, x: f32, y: f32) -> bool {
+        self.dm_title_rect()
             .is_some_and(|(rx, ry, rw, rh)| x >= rx && x < rx + rw && y >= ry && y < ry + rh)
     }
 
@@ -3242,6 +3279,12 @@ impl App {
             self.dirty.header = true;
             self.need = true;
         }
+        let dm_title = self.pointer.is_some_and(|(x, y)| self.on_dm_title(x, y));
+        if dm_title != self.dm_title_hover {
+            self.dm_title_hover = dm_title;
+            self.dirty.header = true;
+            self.need = true;
+        }
         let gear = self.pointer.is_some_and(|(x, y)| self.on_gear(x, y));
         if gear != self.gear_hover {
             self.gear_hover = gear;
@@ -3844,6 +3887,11 @@ impl App {
                     self.open_open_group_settings();
                 } else if self.on_call_button(x, y) {
                     self.call_button_activate();
+                } else if let Some((rx, ry, _, rh)) = self
+                    .dm_title_rect()
+                    .filter(|&(rx, ry, rw, rh)| x >= rx && x < rx + rw && y >= ry && y < ry + rh)
+                {
+                    self.toggle_dm_header_menu(rx, ry + rh + 4.0, false);
                 } else if self.on_update_dock(x, y) {
                     self.open_update_review();
                 } else if let Some(part) = self.bar_at(x, y) {
@@ -4089,6 +4137,7 @@ impl App {
                             || self.on_pins_button(x, y)
                             || self.on_group_button(x, y)
                             || self.on_call_button(x, y)
+                            || self.on_dm_title(x, y)
                             || self.on_update_dock(x, y)
                             || self.thread_link_at(x, y).is_some()
                             || self.foot_at(x, y)
@@ -6178,6 +6227,12 @@ impl App {
                     self.call_button_enabled(),
                 )
             });
+            let dm_title = self.dm_title_rect().map(|(x, y, w, h)| {
+                (
+                    rect(x - lx, y, x - lx + w, y + h),
+                    self.dm_header_menu_open() || self.dm_title_hover,
+                )
+            });
             let status_w = (lw
                 - 200.0
                 - if toggle.is_some() { 46.0 } else { 0.0 }
@@ -6192,19 +6247,54 @@ impl App {
                     dc.FillRectangle(&rect(0.0, HEADER_H - 1.0, lw, HEADER_H), &g.brushes.border);
                     return Ok(());
                 }
-                if hashed {
-                    let hash = g.layout(&gfx::wide("#"), &g.formats.header, 40.0)?;
-                    text::draw(dc, &hash, 24.0, 16.0, &g.brushes.muted);
+                if let Some((r, lit)) = dm_title {
+                    if lit {
+                        fill_round(dc, r, RADIUS, &g.brushes.hover);
+                    }
+                    let text_max = (r.right - r.left - 36.0).max(1.0);
+                    let l = g.layout(&gfx::wide(&name), &g.formats.header, text_max)?;
+                    l.SetWordWrapping(
+                        windows::Win32::Graphics::DirectWrite::DWRITE_WORD_WRAPPING_NO_WRAP,
+                    )?;
+                    let trim = windows::Win32::Graphics::DirectWrite::DWRITE_TRIMMING {
+                        granularity: windows::Win32::Graphics::DirectWrite::DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                        delimiter: 0,
+                        delimiterCount: 0,
+                    };
+                    l.SetTrimming(
+                        &trim,
+                        &g.dwrite.CreateEllipsisTrimmingSign(&g.formats.header)?,
+                    )?;
+                    emoji::apply(&l, &name, 16.0, 1.0)?;
+                    let m = gfx::metrics(&l);
+                    let ty = (HEADER_H - m.height) / 2.0;
+                    text::draw(dc, &l, r.left + 8.0, ty, &g.brushes.text);
+                    let cx = r.right - 22.0;
+                    let cy = (HEADER_H - 14.0) / 2.0;
+                    icons::draw(
+                        dc,
+                        icons::Icon::ChevronDown,
+                        rect(cx, cy, cx + 14.0, cy + 14.0),
+                        if lit { theme::text() } else { theme::text_muted() },
+                        1.0,
+                    );
+                } else {
+                    if hashed {
+                        let hash = g.layout(&gfx::wide("#"), &g.formats.header, 40.0)?;
+                        let hy = (HEADER_H - gfx::metrics(&hash).height) / 2.0;
+                        text::draw(dc, &hash, 24.0, hy, &g.brushes.muted);
+                    }
+                    let l = g.layout(&gfx::wide(&name), &g.formats.header, 10_000.0)?;
+                    emoji::apply(&l, &name, 16.0, 1.0)?;
+                    let ty = (HEADER_H - gfx::metrics(&l).height) / 2.0;
+                    text::draw(
+                        dc,
+                        &l,
+                        if hashed { 40.0 } else { 24.0 },
+                        ty,
+                        &g.brushes.text,
+                    );
                 }
-                let l = g.layout(&gfx::wide(&name), &g.formats.header, 10_000.0)?;
-                emoji::apply(&l, &name, 16.0, 1.0)?;
-                text::draw(
-                    dc,
-                    &l,
-                    if hashed { 40.0 } else { 24.0 },
-                    16.0,
-                    &g.brushes.text,
-                );
                 if let Some((status, error)) = status {
                     let l = g.layout(&gfx::wide(status), &g.formats.time, status_w)?;
                     let brush = if error {
@@ -6309,7 +6399,7 @@ impl App {
                                 fill_round(dc, *r, RADIUS, &g.brushes.hover);
                             }
                             let icon =
-                                rect(r.left + 6.0, r.top + 6.0, r.right - 6.0, r.bottom - 6.0);
+                                rect(r.left + 5.0, r.top + 5.0, r.right - 5.0, r.bottom - 5.0);
                             let color = if *hover && *enabled {
                                 theme::text()
                             } else {

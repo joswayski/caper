@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { flushSync } from "react-dom";
-import { ArrowRight, ChevronDown, MoreHorizontal, Pin, X } from "lucide-react";
+import { ArrowRight, ChevronDown, MoreHorizontal, Pin, UserPlus, X } from "lucide-react";
 import {
   FloatingFocusManager,
   FloatingOverlay,
@@ -123,8 +123,8 @@ import {
   stashStagedFiles,
   takeStagedFiles,
 } from "./drafts.ts";
-import { mentionCardPerson, type MentionCandidate } from "./mentions.ts";
-import MentionCard, { type MentionCardTarget } from "./MentionCard.tsx";
+import { mentionCardPerson, type MentionCandidate, type MentionCardPerson } from "./mentions.ts";
+import MentionCard, { DirectPeerHeaderMenu, type MentionCardTarget } from "./MentionCard.tsx";
 import { blockedAuthor, blockedRuns, type BlockedRun } from "./blocked.ts";
 import { typingIndicator } from "./typing.ts";
 import ReactionEmoji from "./ReactionEmoji.tsx";
@@ -412,7 +412,13 @@ export default function Chat({
   channelName?: string;
   direct?: boolean;
   directPeerId?: string;
-  directPeer?: AvatarPerson;
+  directPeer?: AvatarPerson & {
+    id?: string;
+    username?: string;
+    displayName?: string;
+    admin?: boolean;
+    team?: boolean;
+  };
   /** A group DM's members, for its header picture and empty state. */
   directGroup?: { members: (AvatarPerson & { id: string; displayName: string })[] };
   /** A DM with the Caper account, which the feedback team answers. */
@@ -2507,84 +2513,133 @@ export default function Chat({
           )}
           <header className="chat-heading">
             {headerLeading}
-            <h2 id="chat-heading" className={showTitle ? "chat-channel-title" : "sr-only"}>
-              {direct && directGroup ? (
+            {(() => {
+              const peerProfile: MentionCardPerson | undefined =
+                direct && !directGroup && !visitor && directPeerId && directPeerId !== viewerId
+                  ? {
+                      id: directPeerId,
+                      username: directPeer?.username,
+                      displayName: directPeer?.displayName ?? channelName,
+                      avatarId: directPeer?.avatarId,
+                      avatarAsset: directPeer?.avatarAsset,
+                      avatarUrl: directPeer?.avatarUrl,
+                      admin: directPeer?.admin,
+                      team: directPeer?.team ?? team,
+                      self: false,
+                    }
+                  : undefined;
+              const peerSpaces = peerProfile ? (profileSpaces?.(peerProfile.id) ?? []) : [];
+              const peerBlocked = peerProfile ? blockedIds.has(peerProfile.id) : false;
+              const peerCanInvite = !!peerProfile && !peerBlocked && !!peerProfile.username && peerSpaces.length > 0;
+              const peerCanBlock =
+                !!peerProfile && !!onBlockAuthor && (peerBlocked || (!peerProfile.admin && !peerProfile.team));
+              const peerAvatar = directPeer ? (
                 <span className="chat-peer-avatar">
-                  <GroupAvatar members={directGroup.members} accountId={viewerId} />
+                  <Avatar person={directPeer} name={channelName} />
                 </span>
-              ) : (
-                direct &&
-                directPeer && (
-                  <span className="chat-peer-avatar">
-                    <Avatar person={directPeer} name={channelName} />
-                  </span>
-                )
-              )}
-              <span className="chat-title-text">
-                {direct ? "" : "# "}
-                {channelName}
-                {visitor && !direct && <span className="chat-channel-space"> · {state.spaceName}</span>}
-              </span>
-            </h2>
-            {/* Phones: the name opens the channel's menu, as in Slack; Pins and Members move there. */}
-            {showTitle && state.phase === "ready" && (
-              <details
-                className="chat-title-menu"
-                onClick={(event) => {
-                  // Choosing an item closes the menu. Focus its visible summary first, so a
-                  // dialog opened from the item (Pins) returns focus there, not to the hidden item.
-                  if ((event.target as HTMLElement).closest(".chat-header-menu button")) {
-                    event.currentTarget.open = false;
-                    event.currentTarget.querySelector("summary")?.focus();
-                  }
-                }}
-                onKeyDown={(event) => {
-                  if (event.key === "Escape" && event.currentTarget.open) {
-                    event.preventDefault();
-                    event.currentTarget.open = false;
-                    event.currentTarget.querySelector("summary")?.focus();
-                  }
-                }}
-                onBlur={(event) => {
-                  // Safari can blur the summary without focusing a tapped menu button.
-                  // Keep the item mounted until its click; outside taps close the menu
-                  // through Spaces' pointer handler. A known focus destination still
-                  // closes it when keyboard navigation leaves the menu.
-                  if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget))
-                    event.currentTarget.open = false;
-                }}
-              >
-                <summary aria-label={`${direct ? "" : "#"}${channelName} options`}>
-                  <span className="chat-title-name">
-                    {direct && directGroup ? (
-                      <span className="chat-peer-avatar">
-                        <GroupAvatar members={directGroup.members} accountId={viewerId} />
-                      </span>
+              ) : undefined;
+              return (
+                <>
+                  <h2 id="chat-heading" className={showTitle ? "chat-channel-title" : "sr-only"}>
+                    {showTitle && peerProfile && (peerCanInvite || peerCanBlock) ? (
+                      <DirectPeerHeaderMenu
+                        person={peerProfile}
+                        title={channelName}
+                        avatar={peerAvatar}
+                        spaces={peerSpaces}
+                        onBlock={onBlockAuthor}
+                      />
                     ) : (
-                      direct &&
-                      directPeer && (
-                        <span className="chat-peer-avatar">
-                          <Avatar person={directPeer} name={channelName} />
+                      <>
+                        {direct && directGroup ? (
+                          <span className="chat-peer-avatar">
+                            <GroupAvatar members={directGroup.members} accountId={viewerId} />
+                          </span>
+                        ) : (
+                          direct && peerAvatar
+                        )}
+                        <span className="chat-title-text">
+                          {direct ? "" : "# "}
+                          {channelName}
+                          {visitor && !direct && <span className="chat-channel-space"> · {state.spaceName}</span>}
                         </span>
-                      )
+                      </>
                     )}
-                    <span className="chat-title-text">
-                      {direct ? "" : "# "}
-                      {channelName}
-                    </span>
-                    <ChevronDown size={16} aria-hidden="true" />
-                  </span>
-                  {headerSubtitle && <small className="chat-title-subtitle">{headerSubtitle}</small>}
-                </summary>
-                <div className="chat-header-menu">
-                  <button type="button" aria-haspopup="dialog" onClick={() => setShowPins(true)}>
-                    <Pin size={16} aria-hidden="true" />
-                    Pins
-                  </button>
-                  {headerMenu}
-                </div>
-              </details>
-            )}
+                  </h2>
+                  {/* Phones: the name opens the channel's menu, as in Slack; Pins and Members move there. */}
+                  {showTitle && state.phase === "ready" && (
+                    <details
+                      className="chat-title-menu"
+                      onClick={(event) => {
+                        // Choosing an item closes the menu. Focus its visible summary first, so a
+                        // dialog opened from the item (Pins) returns focus there, not to the hidden item.
+                        if ((event.target as HTMLElement).closest(".chat-header-menu button")) {
+                          event.currentTarget.open = false;
+                          event.currentTarget.querySelector("summary")?.focus();
+                        }
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === "Escape" && event.currentTarget.open) {
+                          event.preventDefault();
+                          event.currentTarget.open = false;
+                          event.currentTarget.querySelector("summary")?.focus();
+                        }
+                      }}
+                      onBlur={(event) => {
+                        // Safari can blur the summary without focusing a tapped menu button.
+                        // Keep the item mounted until its click; outside taps close the menu
+                        // through Spaces' pointer handler. A known focus destination still
+                        // closes it when keyboard navigation leaves the menu.
+                        if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget))
+                          event.currentTarget.open = false;
+                      }}
+                    >
+                      <summary aria-label={`${direct ? "" : "#"}${channelName} options`}>
+                        <span className="chat-title-name">
+                          {direct && directGroup ? (
+                            <span className="chat-peer-avatar">
+                              <GroupAvatar members={directGroup.members} accountId={viewerId} />
+                            </span>
+                          ) : (
+                            direct && peerAvatar
+                          )}
+                          <span className="chat-title-text">
+                            {direct ? "" : "# "}
+                            {channelName}
+                          </span>
+                          <ChevronDown size={16} aria-hidden="true" />
+                        </span>
+                        {headerSubtitle && <small className="chat-title-subtitle">{headerSubtitle}</small>}
+                      </summary>
+                      <div className="chat-header-menu">
+                        <button type="button" aria-haspopup="dialog" onClick={() => setShowPins(true)}>
+                          <Pin size={16} aria-hidden="true" />
+                          Pins
+                        </button>
+                        {peerProfile && peerCanInvite && (
+                          <button
+                            type="button"
+                            aria-haspopup="dialog"
+                            onClick={(event) => {
+                              setMentionCard({
+                                person: peerProfile,
+                                anchor: event.currentTarget,
+                                drawer: true,
+                                initialChoosingSpace: true,
+                              });
+                            }}
+                          >
+                            <UserPlus size={16} aria-hidden="true" />
+                            Invite to space
+                          </button>
+                        )}
+                        {headerMenu}
+                      </div>
+                    </details>
+                  )}
+                </>
+              );
+            })()}
             {pinsToggle}
             {headerActions}
 
@@ -2909,7 +2964,11 @@ export default function Chat({
               key={mentionCard.person.id}
               target={mentionCard}
               onClose={() => setMentionCard(undefined)}
-              onMessage={onMessagePerson}
+              onMessage={
+                direct && !directGroup && !visitor && directPeerId && mentionCard.person.id === directPeerId
+                  ? undefined
+                  : onMessagePerson
+              }
               spaces={profileSpaces?.(mentionCard.person.id)}
               onBlock={
                 onBlockAuthor &&

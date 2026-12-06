@@ -132,6 +132,18 @@ import CaperCore
     /// Under the status row while someone types, so messages pass behind its label.
     private let typingBackdrop = AppKitTypingBackdrop()
     private let header = NativeStyle.label("", size: 16, bold: true)
+    /// Clickable peer name dropdown in a 1:1 DM header (Invite to space / Block / Unblock).
+    private lazy var headerMenuButton: NativeButton = {
+        let button = NativeButton("") { [weak self] in self?.showDirectHeaderMenu() }
+        button.font = NativeStyle.font(16, bold: true)
+        button.image = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 11, weight: .semibold))
+        button.imagePosition = .imageTrailing
+        button.contentInset(8)
+        button.isHidden = true
+        button.setAccessibilityIdentifier("dm-header-menu")
+        return button
+    }()
     private let status = NativeStyle.label("", size: 12)
     /// Web's bouncing dots, leading the status row while someone types.
     private let typingDots = AppKitTypingDots()
@@ -251,7 +263,7 @@ import CaperCore
         if inThread { view.addSubview(stage) }
         else { [navigation, stage, members, threadDivider, membersResize, sidebarResize].forEach { view.addSubview($0) } }
         if inThread { view.setAccessibilityIdentifier("thread-pane") }
-        [timeline, emptyState, backdrop, typingBackdrop, jumpToLatest, header, browse, callButton, pinsButton, membersToggle, closeVisit, groupSettings, back, broadcast, typingDots, status, retry, editRejected, attachmentScroll, composerField, attach, composerScroll, emoji, gif, voiceComposer.button, voiceComposer.bar, send, counter, join, directBar, suggestions, formatToolbar].forEach { stage.addSubview($0) }
+        [timeline, emptyState, backdrop, typingBackdrop, jumpToLatest, header, headerMenuButton, browse, callButton, pinsButton, membersToggle, closeVisit, groupSettings, back, broadcast, typingDots, status, retry, editRejected, attachmentScroll, composerField, attach, composerScroll, emoji, gif, voiceComposer.button, voiceComposer.bar, send, counter, join, directBar, suggestions, formatToolbar].forEach { stage.addSubview($0) }
         stage.addSubview(schedule, positioned: .below, relativeTo: send)
         stage.addSubview(scheduledBar, positioned: .below, relativeTo: suggestions)
         stage.addSubview(scheduledList, positioned: .below, relativeTo: suggestions)
@@ -487,6 +499,13 @@ import CaperCore
                 : self.model.visit.map { FeedbackInbox.title(channelName: chat.channelName, spaceName: chat.spaceName, direct: $0.direct) }
                 ?? self.model.selectedDirectMessage?.title ?? "# \(chat.channelName)"
             self.header.setAccessibilityLabel(self.model.visit != nil && !self.inThread ? "Visiting \(self.header.stringValue)" : self.header.stringValue)
+            let hasDirectMenu = !self.inThread && !self.directHeaderMenuItems().isEmpty
+            self.header.isHidden = hasDirectMenu
+            self.headerMenuButton.isHidden = !hasDirectMenu
+            if hasDirectMenu {
+                self.headerMenuButton.title = self.header.stringValue
+                self.headerMenuButton.setAccessibilityLabel("\(self.header.stringValue) options")
+            }
             self.back.title = self.model.selectedDirectMessageID == nil ? "Back to channel" : "Back to conversation"
             self.back.setAccessibilityLabel(self.back.title)
             if !self.inThread, !self.voicePreviewChecked, self.model.detail != nil {
@@ -773,7 +792,10 @@ import CaperCore
         callButton.frame = NSRect(x: pinsButton.frame.minX - 8 - callWidth, y: 8, width: callWidth, height: 32)
         let headerLeft: CGFloat = browse.isHidden ? 20 : 52
         let headerRight: CGFloat = (inThread ? (compactBack ? 56 : 175) : trailingAction ? 100 : 60) + (callWidth > 0 ? callWidth + 8 : 0)
-        header.frame = NSRect(x: headerLeft, y: 14, width: max(0, center - headerLeft - headerRight), height: 26)
+        let headerAvailable = max(0, center - headerLeft - headerRight)
+        header.frame = NSRect(x: headerLeft, y: 14, width: headerAvailable, height: 26)
+        let menuWidth = min(headerAvailable + 16, ceil(headerMenuButton.fittingSize.width))
+        headerMenuButton.frame = NSRect(x: headerLeft - 8, y: 9, width: max(0, menuWidth), height: 32)
         membersToggle.setAccessibilityLabel(visible ? "Hide members" : "Show members")
         membersToggle.toolTip = visible ? "Hide members" : "Show members"
         membersToggle.contentTintColor = visible ? NativeStyle.accent : NativeStyle.muted
@@ -1505,6 +1527,51 @@ import CaperCore
 
     private func confirmBlock(_ target: BlockTarget) {
         dialogs.confirmBlock(target, in: presentationParent)
+    }
+
+    private func directHeaderMenuItems() -> [CaperMenuItem] {
+        guard model.visit == nil,
+              let conversation = model.selectedDirectMessage,
+              conversation.group == nil,
+              let peer = conversation.peer,
+              peer.id != model.account?.id else { return [] }
+        let blocked = conversation.blocked || model.blockedIDs.contains(peer.id)
+        var items: [CaperMenuItem] = []
+        if !blocked {
+            let open = model.detail.flatMap { detail in detail.members.contains { $0.id == peer.id } ? detail.space.id : nil }
+            let spaces = model.spaces.filter { model.can(Permission.createInvites, in: $0) && $0.demo != true && $0.id != open }
+            if !spaces.isEmpty {
+                items.append(.submenu("Invite to space", symbol: "person.badge.plus", spaces.map { space in
+                    .action(space.name) { [weak self] in
+                        guard let self else { return }
+                        Task {
+                            do { try await self.model.addSpaceMember(username: peer.username, spaceID: space.id) }
+                            catch { self.model.chat.error = NativePresentation.errorMessage(error) }
+                        }
+                    }
+                }))
+            }
+        }
+        if blocked {
+            items.append(.action("Unblock", symbol: "nosign", identifier: "dm-unblock") { [weak self] in
+                guard let self else { return }
+                Task {
+                    do { try await self.model.unblock(accountID: peer.id) }
+                    catch { self.model.chat.error = NativePresentation.errorMessage(error) }
+                }
+            })
+        } else if peer.canBlock {
+            items.append(.action("Block", symbol: "nosign", destructive: true, identifier: "dm-block") { [weak self] in
+                self?.confirmBlock(BlockTarget(peer: peer))
+            })
+        }
+        return items
+    }
+
+    private func showDirectHeaderMenu() {
+        let items = directHeaderMenuItems()
+        guard !items.isEmpty else { return }
+        CaperMenu.show(items, below: headerMenuButton)
     }
 
     func textView(_ view: NSTextView, shouldChangeTextIn affectedCharRange: NSRange, replacementString: String?) -> Bool {

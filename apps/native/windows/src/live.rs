@@ -2153,14 +2153,22 @@ impl Live {
         });
     }
 
-    /// The open two-person DM, unless it is your own (or a group).
-    fn open_direct_conversation(&self) -> Option<&core::DirectConversation> {
+    /// The open two-person DM, unless it is your own (or a group, or a feedback visit).
+    pub fn open_direct_conversation(&self) -> Option<&core::DirectConversation> {
+        if self.feedback_visit.is_some() {
+            return None;
+        }
         let id = self.direct.as_ref()?;
         self.directs.iter().find(|d| {
             &d.id == id
                 && d.peer_id()
                     .is_some_and(|p| Some(p) != self.account_id.as_deref())
         })
+    }
+
+    /// The other person in the open two-person DM.
+    pub fn open_direct_peer(&self) -> Option<&core::DirectPeer> {
+        self.open_direct_conversation()?.peer.as_ref()
     }
 
     /// Whether DM `id` is a group.

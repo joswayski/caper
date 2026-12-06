@@ -271,7 +271,8 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
         titleMenu.accessibilityIdentifier = "channel-title-menu"
         titleMenu.addSubview(titles)
         titleMenu.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] completion in
-            completion(self?.titleMenuItems() ?? [])
+            guard let self else { completion([]); return }
+            completion(self.narrow ? self.titleMenuItems() : self.peerMenuItems())
         }])
         connection.setContentHuggingPriority(.required, for: .horizontal)
         connection.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -402,7 +403,25 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
             leave.accessibilityIdentifier = "group-leave"
             items.append(UIMenu(options: .displayInline, children: [settings, leave]))
         } else if let conversation = peerConversation, let peer = conversation.peer {
-            if conversation.blocked || model.blockedIDs.contains(peer.id) {
+            let blocked = conversation.blocked || model.blockedIDs.contains(peer.id)
+            if !blocked {
+                let open = model.detail.flatMap { detail in detail.members.contains { $0.id == peer.id } ? detail.space.id : nil }
+                let spaces = model.spaces.filter { model.can(Permission.createInvites, in: $0) && $0.demo != true && $0.id != open }
+                if !spaces.isEmpty {
+                    let inviteActions = spaces.map { space in
+                        UIAction(title: space.name) { [weak self] _ in
+                            guard let self else { return }
+                            Task {
+                                do { try await self.model.addSpaceMember(username: peer.username, spaceID: space.id) }
+                                catch { self.model.chat.error = NativePresentation.errorMessage(error) }
+                            }
+                        }
+                    }
+                    let inviteMenu = UIMenu(title: "Invite to space", image: UIImage(systemName: "person.badge.plus"), children: inviteActions)
+                    items.append(inviteMenu)
+                }
+            }
+            if blocked {
                 let unblock = UIAction(title: "Unblock @\(peer.username)", image: UIImage(systemName: "nosign")) { [weak self] _ in
                     guard let model = self?.model else { return }
                     UIKitDirectBar.unblock(model: model, accountID: peer.id)
@@ -502,11 +521,13 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
         [titleAfterBack, titleAfterAvatar, titleWide, avatarNarrow, avatarWide].forEach { $0.isActive = false }
         (narrow ? avatarNarrow : avatarWide).isActive = true
         (peer ? titleAfterAvatar : narrow ? titleAfterBack : titleWide).isActive = true
+        let peerDropdown = !narrow && peerConversation != nil && !peerMenuItems().isEmpty
         back.isHidden = !narrow
-        chevron.isHidden = !narrow
-        titleMenu.isUserInteractionEnabled = narrow
+        chevron.isHidden = !narrow && !peerDropdown
+        titleMenu.isUserInteractionEnabled = narrow || peerDropdown
         header.accessibilityElements = narrow ? [back, heading, titleMenu, connection, headerCall]
-            : [heading, connection, headerCall, headerPins, headerMembers, headerOptions, headerClose]
+            : (peerDropdown ? [heading, titleMenu, connection, headerCall, headerPins, headerMembers, headerOptions, headerClose]
+               : [heading, connection, headerCall, headerPins, headerMembers, headerOptions, headerClose])
         voiceStrip.view.isHidden = !narrow
         timelineUnderStrip.isActive = false; timelineUnderHeader.isActive = false
         (narrow ? timelineUnderStrip : timelineUnderHeader).isActive = true

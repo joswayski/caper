@@ -638,7 +638,13 @@ interface CallProps {
     demo?: boolean;
     direct?: boolean;
     directPeerId?: string;
-    directPeer?: AvatarPerson;
+    directPeer?: AvatarPerson & {
+      id?: string;
+      username?: string;
+      displayName?: string;
+      admin?: boolean;
+      team?: boolean;
+    };
     /** A group DM's members, for its header picture. */
     directGroup?: { members: (AvatarPerson & { id: string; displayName: string })[] };
     /** A DM with the Caper account: messages go to the feedback team. */

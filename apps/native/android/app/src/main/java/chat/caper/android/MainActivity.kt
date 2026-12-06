@@ -2704,13 +2704,37 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
     val timelineFollow = rememberSaveable(channel.id, saver = TimelineFollow.Saver) { TimelineFollow() }
     val joined = channel.joined
     // A 1:1 DM (not your notes) offers Block / Unblock; a request does so in its own bar.
-    val direct = state.selectedDirect?.takeIf { channel.direct && it.peer != null && !it.isSelf(state.account?.id) && !it.incoming }
+    val direct = state.selectedDirect?.takeIf { channel.direct && visit == null && it.peer != null && !it.isSelf(state.account?.id) && !it.incoming }
     val directPeer = direct?.peer
+    val directBlocked = direct?.let { it.blocked || (directPeer != null && directPeer.id in state.blockedIds) } == true
+    val directAccountId = state.account?.id
+    val directCanInvite = directPeer != null && !directBlocked && directAccountId != null &&
+        state.spaces.any { space -> space.bits(directAccountId).holds(Permission.CREATE_INVITES) && !space.demo }
+    val directCanBlock = direct != null && directPeer != null && (directBlocked || directPeer.canBlock)
+    val directHasMenu = directCanInvite || directCanBlock
+    var widePeerMenuOpen by remember(channel.id) { mutableStateOf(false) }
+    var invitePeerCard by remember(channel.id) { mutableStateOf<MentionCard?>(null) }
     // A group DM offers Group settings and Leave group where a 1:1 DM offers Block.
     val group = state.selectedDirect?.takeIf { channel.direct && visit == null }?.group
     var confirmBlock by remember(channel.id) { mutableStateOf(false) }
     if (confirmBlock && directPeer != null) BlockConfirmDialog(BlockedAccount(directPeer.id, directPeer.username, directPeer.displayName, directPeer.avatarId, directPeer.avatarAsset, directPeer.avatarUrl, directPeer.admin, directPeer.team), viewModel, { confirmBlock = false })
-    fun toggleBlock() { if (direct == null || directPeer == null) return; if (direct.blocked) viewModel.unblock(directPeer.id) else confirmBlock = true }
+    invitePeerCard?.let { card ->
+        key(card.id) {
+            MentionCardSheet(
+                card,
+                { done, failed -> card.username?.let { viewModel.messageMentioned(card.id, it, done, failed) } },
+                state = state,
+                viewModel = viewModel,
+                initialChoosingSpace = true,
+            ) { invitePeerCard = null }
+        }
+    }
+    fun openPeerInvite() {
+        val peer = directPeer ?: return
+        invitePeerCard = MentionCard(peer.id, peer.username, peer.displayName, peer.avatarId, self = false,
+            avatarAsset = peer.avatarAsset, avatarUrl = peer.avatarUrl, admin = peer.admin, team = peer.team)
+    }
+    fun toggleBlock() { if (direct == null || directPeer == null) return; if (directBlocked) viewModel.unblock(directPeer.id) else confirmBlock = true }
     // Files dragged in from another app (split screen, freeform windows, desktop mode, ChromeOS).
     val canAttach = joined && state.uploadsEnabled && state.chatAuthorId != null && !state.messagesLoading && state.messagesError == null && state.sessionError == null &&
         state.channelAllows(Permission.ATTACH_FILES)
@@ -2779,6 +2803,31 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                             Icon(painterResource(R.drawable.lucide_chevron_down), null, Modifier.size(16.dp), tint = TextMuted)
                         }
                         if (subtitle.isNotEmpty()) Text(subtitle, color = TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    } else if (directHasMenu) Box(Modifier.weight(1f)) {
+                        Row(
+                            Modifier.heightIn(min = 36.dp).clip(MaterialTheme.shapes.small)
+                                .background(if (widePeerMenuOpen) Surface else Color.Transparent)
+                                .clickable(role = Role.Button) { widePeerMenuOpen = true }
+                                .semantics(mergeDescendants = true) { contentDescription = "${channel.name} options" }
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(title, Modifier.weight(1f, fill = false), color = Text, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Icon(painterResource(R.drawable.lucide_chevron_down), null, Modifier.size(16.dp), tint = TextMuted)
+                        }
+                        DropdownMenu(widePeerMenuOpen, { widePeerMenuOpen = false }, containerColor = SurfaceRaised, shape = PopoverShape, border = BorderStroke(1.dp, Border)) {
+                            if (directCanInvite) DropdownMenuItem(
+                                text = { Text("Invite to space", fontSize = 14.sp) },
+                                leadingIcon = { MenuItemIcon(R.drawable.lucide_user_plus) },
+                                onClick = { widePeerMenuOpen = false; openPeerInvite() },
+                            )
+                            if (directCanBlock) DropdownMenuItem(
+                                text = { Text(if (directBlocked) "Unblock" else "Block", fontSize = 14.sp, color = if (directBlocked) Text else ErrorText) },
+                                leadingIcon = { MenuItemIcon(R.drawable.lucide_ban, if (directBlocked) null else ErrorText) },
+                                onClick = { widePeerMenuOpen = false; toggleBlock() },
+                            )
+                        }
                     } else Text(title, Modifier.weight(1f), fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (callable != null && channelVoice) DirectCallButton(channel.name, activeHere,
                         voiceJoinAction(state, voice, pendingVoiceJoin, channel), othersInCall = voicePeople.isNotEmpty() && !activeHere) { joinVoice(channel) }
@@ -2829,9 +2878,14 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                             onClick = { channelMenuOpen = false; show(Overlay.LeaveGroup(channel.id)) },
                         )
                     }
-                    if (direct != null && directPeer != null && (direct.blocked || directPeer.canBlock)) DropdownMenuItem(
-                        text = { Text(if (direct.blocked) "Unblock" else "Block", fontSize = 14.sp, color = if (direct.blocked) Text else ErrorText) },
-                        leadingIcon = { MenuItemIcon(R.drawable.lucide_ban, if (direct.blocked) null else ErrorText) },
+                    if (directCanInvite) DropdownMenuItem(
+                        text = { Text("Invite to space", fontSize = 14.sp) },
+                        leadingIcon = { MenuItemIcon(R.drawable.lucide_user_plus) },
+                        onClick = { channelMenuOpen = false; openPeerInvite() },
+                    )
+                    if (directCanBlock) DropdownMenuItem(
+                        text = { Text(if (directBlocked) "Unblock" else "Block", fontSize = 14.sp, color = if (directBlocked) Text else ErrorText) },
+                        leadingIcon = { MenuItemIcon(R.drawable.lucide_ban, if (directBlocked) null else ErrorText) },
                         onClick = { channelMenuOpen = false; toggleBlock() },
                     )
                 }

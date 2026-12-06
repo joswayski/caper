@@ -1265,6 +1265,9 @@ pub struct Ui {
     /// A group DM's Group settings, in the header at every width.
     pub group_settings: gtk::Button,
     pub channel_title: gtk::Label,
+    /// Clickable peer name dropdown in a 1:1 DM header (Invite to space / Block).
+    pub channel_title_button: gtk::Button,
+    pub channel_title_menu_label: gtk::Label,
     pub status: gtk::Label,
     pub pins_button: gtk::Button,
     pub members_toggle: gtk::ToggleButton,
@@ -1847,6 +1850,18 @@ impl Ui {
         header.append(&channel_group.root);
         let channel_title = label("", &["channel-title"]);
         header.append(&channel_title);
+        let channel_title_button: gtk::Button =
+            crate::app::named("GtkButton", "Conversation options");
+        channel_title_button.add_css_class("flat");
+        channel_title_button.add_css_class("dm-title-button");
+        channel_title_button.set_valign(gtk::Align::Center);
+        let channel_title_menu_label = label("", &["channel-title"]);
+        let title_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        title_row.append(&channel_title_menu_label);
+        title_row.append(&images.icon_image(Icon::ChevronDown, "#b9bcbe", 14));
+        channel_title_button.set_child(Some(&title_row));
+        channel_title_button.set_visible(false);
+        header.append(&channel_title_button);
         let status = label("", &["muted", "status"]);
         status.set_hexpand(true);
         header.append(&status);
@@ -2322,6 +2337,8 @@ impl Ui {
             channel_group,
             group_settings,
             channel_title,
+            channel_title_button,
+            channel_title_menu_label,
             status,
             pins_button,
             members_toggle,

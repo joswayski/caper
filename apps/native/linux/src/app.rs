@@ -1432,6 +1432,9 @@ impl App {
         ui.pins_button
             .connect_clicked(move |button| app.open_pins(button.upcast_ref()));
         let app = self.clone();
+        ui.channel_title_button
+            .connect_clicked(move |button| app.open_dm_header_menu(button.upcast_ref()));
+        let app = self.clone();
         ui.new_direct
             .connect_clicked(move |_| app.open_start_direct());
         let app = self.clone();
@@ -7127,7 +7130,7 @@ impl App {
             .set_visible(person.is_some() && group.is_none());
         ui.channel_group.root.set_visible(group.is_some());
         ui.group_settings.set_visible(group.is_some());
-        ui.channel_title.set_label(&if let Some(visit) = visit {
+        let header_title = if let Some(visit) = visit {
             visit.title.clone()
         } else if state.channel_name.is_empty() {
             String::new()
@@ -7135,7 +7138,12 @@ impl App {
             state.channel_name.clone()
         } else {
             format!("# {}", state.channel_name)
-        });
+        };
+        let dm_menu = state.dm_header_has_menu();
+        ui.channel_title.set_label(&header_title);
+        ui.channel_title.set_visible(!dm_menu);
+        ui.channel_title_menu_label.set_label(&header_title);
+        ui.channel_title_button.set_visible(dm_menu);
         // As desktop: a live connection says nothing; only its absence shows.
         ui.status.set_label(if state.status == "Live" {
             ""

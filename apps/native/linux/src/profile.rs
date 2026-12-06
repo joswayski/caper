@@ -53,6 +53,8 @@ pub(super) struct Card {
     gif: Option<gtk::Button>,
     /// The identity row was built for this name and picture.
     built: std::cell::RefCell<Option<Profile>>,
+    /// Opened as a dropdown under the DM header name (profile actions only).
+    menu_only: bool,
 }
 
 impl App {
@@ -62,6 +64,36 @@ impl App {
         id: String,
         author: Option<Author>,
         anchor: &gtk::Widget,
+    ) {
+        self.open_profile_inner(id, author, anchor, false);
+    }
+
+    /// Opens the 1:1 DM header dropdown at `anchor` with Invite to space / Block / Unblock.
+    pub(super) fn open_dm_header_menu(self: &Rc<Self>, anchor: &gtk::Widget) {
+        let already = self
+            .profile
+            .try_borrow()
+            .is_ok_and(|card| card.as_ref().is_some_and(|card| card.menu_only));
+        if already {
+            self.close_profile();
+            return;
+        }
+        let peer_id = self
+            .state
+            .borrow()
+            .open_direct_peer()
+            .map(|peer| peer.id.clone());
+        if let Some(id) = peer_id {
+            self.open_profile_inner(id, None, anchor, true);
+        }
+    }
+
+    fn open_profile_inner(
+        self: &Rc<Self>,
+        id: String,
+        author: Option<Author>,
+        anchor: &gtk::Widget,
+        menu_only: bool,
     ) {
         if self
             .state
@@ -76,6 +108,11 @@ impl App {
         let Some(profile) = self.state.borrow().profile_of(&id, author.as_ref()) else {
             return;
         };
+        let in_direct = self
+            .state
+            .borrow()
+            .open_direct_peer()
+            .is_some_and(|peer| peer.id == id);
         self.state.borrow_mut().card = Some(CardState {
             person: id.clone(),
             author,
@@ -83,14 +120,14 @@ impl App {
         });
         let popover = gtk::Popover::new();
         popover.add_css_class("profile-card");
-        let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
-        root.set_size_request(288, -1);
+        let root = gtk::Box::new(gtk::Orientation::Vertical, if menu_only { 6 } else { 12 });
+        root.set_size_request(if menu_only { 216 } else { 288 }, -1);
         let top = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         let identity = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         identity.set_hexpand(true);
         top.append(&identity);
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 2);
-        actions.set_valign(gtk::Align::Start);
+        actions.set_valign(gtk::Align::Center);
         top.append(&actions);
         // More reveals its actions inside the card: a popover nested in
         // this one loses the pointer grab on GTK 4.8 once an item is clicked.
@@ -112,12 +149,16 @@ impl App {
             items.append(&item);
             item
         });
-        more.bind_property("active", &items, "visible")
-            .sync_create()
-            .build();
+        if !menu_only {
+            more.bind_property("active", &items, "visible")
+                .sync_create()
+                .build();
+        }
         let (app, toggle) = (self.clone(), more.clone());
         invite.connect_clicked(move |_| {
-            toggle.set_active(false);
+            if !menu_only {
+                toggle.set_active(false);
+            }
             if let Some(card) = app.state.borrow_mut().card.as_mut() {
                 card.choosing_space = !card.choosing_space;
             }
@@ -126,7 +167,9 @@ impl App {
         for button in [&block, &unblock] {
             let (app, toggle) = (self.clone(), more.clone());
             button.connect_clicked(move |_| {
-                toggle.set_active(false);
+                if !menu_only {
+                    toggle.set_active(false);
+                }
                 let app = app.clone();
                 glib::idle_add_local_once(move || app.profile_block());
             });
@@ -157,111 +200,114 @@ impl App {
         ] {
             actions.append(button);
         }
-        root.append(&top);
+        if !menu_only {
+            root.append(&top);
+        }
         root.append(&items);
         let details = gtk::Box::new(gtk::Orientation::Vertical, 8);
         root.append(&details);
-        // Built for anyone you could message; hidden while they're blocked.
-        let composer = (!profile.me && profile.username.is_some()).then(|| {
-            // The box, with the selection's formatting toolbar above its line.
-            let shell = gtk::Box::new(gtk::Orientation::Vertical, 8);
-            shell.add_css_class("composer");
-            shell.add_css_class("profile-composer");
-            let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            shell.append(&line);
-            // Named by its placeholder, as web's field.
-            let view: gtk::TextView = crate::app::named(
-                "GtkTextView",
-                &format!(
-                    "Message @{}",
-                    profile.username.as_deref().unwrap_or_default()
-                ),
-            );
-            view.set_wrap_mode(gtk::WrapMode::WordChar);
-            view.set_accepts_tab(false);
-            view.set_hexpand(true);
-            let rich = crate::composing::attach(&view, &shell);
-            let placeholder = label(
-                &format!(
-                    "Message @{}",
-                    profile.username.as_deref().unwrap_or_default()
-                ),
-                &["placeholder"],
-            );
-            placeholder.set_can_target(false);
-            placeholder.set_valign(gtk::Align::Start);
-            placeholder.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            let overlay = gtk::Overlay::new();
-            overlay.set_child(Some(
-                &gtk::ScrolledWindow::builder()
-                    .hscrollbar_policy(gtk::PolicyType::Never)
-                    .propagate_natural_height(true)
-                    .max_content_height(120)
-                    .child(&view)
-                    .hexpand(true)
-                    .build(),
-            ));
-            overlay.add_overlay(&placeholder);
-            overlay.set_hexpand(true);
-            line.append(&overlay);
-            let empty = placeholder.clone();
-            view.buffer()
-                .connect_changed(move |buffer| empty.set_visible(buffer.char_count() == 0));
-            // The channel composer's GIF button: a chosen GIF goes alone.
-            let gif: gtk::Button = crate::app::named("GtkButton", "Send a GIF");
-            gif.set_child(Some(&self.images.icon_image(Icon::Gif, "#b9bcbe", 18)));
-            gif.set_tooltip_text(Some("Send a GIF"));
-            gif.set_valign(gtk::Align::End);
-            gif.add_css_class("flat");
-            gif.add_css_class("composer-tool");
-            gif.set_visible(false);
-            let app = self.clone();
-            gif.connect_clicked(move |button| app.toggle_profile_gifs(button.upcast_ref()));
-            self.warm_gifs_on_hover(&gif);
-            line.append(&gif);
-            let send: gtk::Button = crate::app::named("GtkButton", "Send message");
-            send.set_tooltip_text(Some("Send message"));
-            send.set_child(Some(&self.images.icon_image(Icon::Send, "#b9bcbe", 18)));
-            send.set_valign(gtk::Align::End);
-            send.add_css_class("flat");
-            send.add_css_class("send");
-            // Hidden while there is nothing to send (render_profile); it
-            // fades in, and a click leaves the caret in the field.
-            send.set_visible(false);
-            send.set_focus_on_click(false);
-            crate::ui::arrive(&send);
-            line.append(&send);
-            let (shown, app) = (send.clone(), Rc::downgrade(self));
-            view.buffer().connect_changed(move |buffer| {
-                let retry = app.upgrade().is_some_and(|app| {
-                    app.state.try_borrow().is_ok_and(|state| {
-                        state
-                            .card
-                            .as_ref()
-                            .is_some_and(|card| card.retry_id.is_some())
-                    })
+        // Built for anyone you could message (except when already in a 1:1 DM with them); hidden while they're blocked.
+        let composer = (!menu_only && !in_direct && !profile.me && profile.username.is_some())
+            .then(|| {
+                // The box, with the selection's formatting toolbar above its line.
+                let shell = gtk::Box::new(gtk::Orientation::Vertical, 8);
+                shell.add_css_class("composer");
+                shell.add_css_class("profile-composer");
+                let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+                shell.append(&line);
+                // Named by its placeholder, as web's field.
+                let view: gtk::TextView = crate::app::named(
+                    "GtkTextView",
+                    &format!(
+                        "Message @{}",
+                        profile.username.as_deref().unwrap_or_default()
+                    ),
+                );
+                view.set_wrap_mode(gtk::WrapMode::WordChar);
+                view.set_accepts_tab(false);
+                view.set_hexpand(true);
+                let rich = crate::composing::attach(&view, &shell);
+                let placeholder = label(
+                    &format!(
+                        "Message @{}",
+                        profile.username.as_deref().unwrap_or_default()
+                    ),
+                    &["placeholder"],
+                );
+                placeholder.set_can_target(false);
+                placeholder.set_valign(gtk::Align::Start);
+                placeholder.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                let overlay = gtk::Overlay::new();
+                overlay.set_child(Some(
+                    &gtk::ScrolledWindow::builder()
+                        .hscrollbar_policy(gtk::PolicyType::Never)
+                        .propagate_natural_height(true)
+                        .max_content_height(120)
+                        .child(&view)
+                        .hexpand(true)
+                        .build(),
+                ));
+                overlay.add_overlay(&placeholder);
+                overlay.set_hexpand(true);
+                line.append(&overlay);
+                let empty = placeholder.clone();
+                view.buffer()
+                    .connect_changed(move |buffer| empty.set_visible(buffer.char_count() == 0));
+                // The channel composer's GIF button: a chosen GIF goes alone.
+                let gif: gtk::Button = crate::app::named("GtkButton", "Send a GIF");
+                gif.set_child(Some(&self.images.icon_image(Icon::Gif, "#b9bcbe", 18)));
+                gif.set_tooltip_text(Some("Send a GIF"));
+                gif.set_valign(gtk::Align::End);
+                gif.add_css_class("flat");
+                gif.add_css_class("composer-tool");
+                gif.set_visible(false);
+                let app = self.clone();
+                gif.connect_clicked(move |button| app.toggle_profile_gifs(button.upcast_ref()));
+                self.warm_gifs_on_hover(&gif);
+                line.append(&gif);
+                let send: gtk::Button = crate::app::named("GtkButton", "Send message");
+                send.set_tooltip_text(Some("Send message"));
+                send.set_child(Some(&self.images.icon_image(Icon::Send, "#b9bcbe", 18)));
+                send.set_valign(gtk::Align::End);
+                send.add_css_class("flat");
+                send.add_css_class("send");
+                // Hidden while there is nothing to send (render_profile); it
+                // fades in, and a click leaves the caret in the field.
+                send.set_visible(false);
+                send.set_focus_on_click(false);
+                crate::ui::arrive(&send);
+                line.append(&send);
+                let (shown, app) = (send.clone(), Rc::downgrade(self));
+                view.buffer().connect_changed(move |buffer| {
+                    let retry = app.upgrade().is_some_and(|app| {
+                        app.state.try_borrow().is_ok_and(|state| {
+                            state
+                                .card
+                                .as_ref()
+                                .is_some_and(|card| card.retry_id.is_some())
+                        })
+                    });
+                    shown.set_visible(crate::ui::has_text(buffer) || retry);
                 });
-                shown.set_visible(crate::ui::has_text(buffer) || retry);
+                root.append(&shell);
+                let keys = gtk::EventControllerKey::new();
+                keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+                let app = self.clone();
+                keys.connect_key_pressed(move |_, key, _, modifiers| {
+                    if matches!(key, gdk::Key::Return | gdk::Key::KP_Enter)
+                        && !modifiers.contains(gdk::ModifierType::SHIFT_MASK)
+                        && !rich.composing()
+                    {
+                        app.profile_send(false);
+                        return glib::Propagation::Stop;
+                    }
+                    glib::Propagation::Proceed
+                });
+                view.add_controller(keys);
+                let app = self.clone();
+                send.connect_clicked(move |_| app.profile_send(false));
+                (view, send, gif)
             });
-            root.append(&shell);
-            let keys = gtk::EventControllerKey::new();
-            keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-            let app = self.clone();
-            keys.connect_key_pressed(move |_, key, _, modifiers| {
-                if matches!(key, gdk::Key::Return | gdk::Key::KP_Enter)
-                    && !modifiers.contains(gdk::ModifierType::SHIFT_MASK)
-                    && !rich.composing()
-                {
-                    app.profile_send(false);
-                    return glib::Propagation::Stop;
-                }
-                glib::Propagation::Proceed
-            });
-            view.add_controller(keys);
-            let app = self.clone();
-            send.connect_clicked(move |_| app.profile_send(false));
-            (view, send, gif)
-        });
         let (composer, gif) = composer.map_or((None, None), |(view, send, gif)| {
             (Some((view, send)), Some(gif))
         });
@@ -302,10 +348,18 @@ impl App {
             composer: composer.clone(),
             gif,
             built: std::cell::RefCell::default(),
+            menu_only,
         });
         self.render_profile();
         popup(&popover, anchor);
-        if let Some((view, _)) = composer {
+        if let Some((view, _)) = composer
+            && self
+                .profile
+                .try_borrow()
+                .ok()
+                .and_then(|card| card.as_ref().map(|card| card.person.clone()))
+                .is_some_and(|person| !self.state.borrow().blocked(&person))
+        {
             view.grab_focus();
         }
     }
@@ -345,32 +399,36 @@ impl App {
         let protected =
             open.author.as_ref().is_some_and(|author| author.admin) || state.protected(&person);
         let spaces = state.invitable_spaces(&person);
-        let can_message = state.can_message(&person, &profile);
-        let can_invite = can_message && !spaces.is_empty();
-        let can_block =
-            !profile.me && state.account.is_some() && (blocked || !protected || can_invite);
+        let can_reach = state.can_reach(&person, &profile);
+        let can_message = state.can_message(&person, &profile) && !card.menu_only;
+        let can_invite = can_reach && !spaces.is_empty();
+        let can_block = !profile.me && state.account.is_some() && (blocked || !protected);
+        let can_more = can_invite || can_block;
         let busy = open.sending || open.inviting.is_some() || state.block_busy;
 
         let name = profile.title();
         while let Some(child) = card.details.first_child() {
             card.details.remove(&child);
         }
-        if card.built.borrow().as_ref() != Some(&profile) {
+        if !card.menu_only && card.built.borrow().as_ref() != Some(&profile) {
             *card.built.borrow_mut() = Some(profile.clone());
             while let Some(child) = card.identity.first_child() {
                 card.identity.remove(&child);
             }
             self.profile_identity(&card.identity, &profile, &name);
         }
-        card.more.set_visible(can_block);
+        card.more.set_visible(!card.menu_only && can_more);
         card.more.set_sensitive(!busy);
         card.invite.set_visible(can_invite);
-        card.block.set_visible(!blocked && !protected);
-        card.unblock.set_visible(blocked);
+        card.invite.set_sensitive(!busy);
+        card.block.set_visible(can_block && !blocked && !protected);
+        card.block.set_sensitive(!busy);
+        card.unblock.set_visible(can_block && blocked);
+        card.unblock.set_sensitive(!busy);
         card.open.set_visible(can_message);
         card.open.set_sensitive(!busy && state.token.is_some());
         card.close.set_sensitive(!busy);
-        if profile.me {
+        if profile.me && !card.menu_only {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
             let you = label("You", &["muted", "small"]);
             you.set_hexpand(true);
@@ -434,7 +492,11 @@ impl App {
             send.set_sensitive(!busy);
             send.set_visible(crate::ui::has_text(&view.buffer()) || open.retry_id.is_some());
             if let Some(line) = send.parent() {
-                line.set_visible(can_message);
+                if let Some(shell) = line.parent() {
+                    shell.set_visible(can_message);
+                } else {
+                    line.set_visible(can_message);
+                }
             }
         }
         if let Some(gif) = &card.gif {
@@ -856,8 +918,37 @@ impl super::State {
                 .any(|member| member.id == id && member.admin)
     }
 
-    fn can_message(&self, id: &str, profile: &Profile) -> bool {
+    /// The other person in the open 1:1 DM (not personal notes, a group DM, or a feedback visit).
+    pub(super) fn open_direct_peer(&self) -> Option<&caper_client::model::DirectPeer> {
+        if self.visiting().is_some() {
+            return None;
+        }
+        let id = self.direct.as_ref()?;
+        let me = self.account.as_ref().map(|account| account.id.as_str());
+        self.directs
+            .iter()
+            .find(|direct| &direct.id == id && !direct.is_group())
+            .and_then(|direct| direct.peer.as_ref())
+            .filter(|peer| Some(peer.id.as_str()) != me)
+    }
+
+    pub(super) fn dm_header_has_menu(&self) -> bool {
+        let Some(peer) = self.open_direct_peer() else {
+            return false;
+        };
+        let blocked = self.blocked(&peer.id);
+        let protected = self.protected(&peer.id);
+        let can_invite = !blocked && !self.invitable_spaces(&peer.id).is_empty();
+        let can_block = self.account.is_some() && (blocked || !protected);
+        can_invite || can_block
+    }
+
+    fn can_reach(&self, id: &str, profile: &Profile) -> bool {
         !profile.me && !self.blocked(id) && profile.username.is_some()
+    }
+
+    fn can_message(&self, id: &str, profile: &Profile) -> bool {
+        self.can_reach(id, profile) && self.open_direct_peer().is_none_or(|peer| peer.id != id)
     }
 
     /// Spaces where you can invite (Create invites) that `id` is not in

@@ -4007,7 +4007,7 @@ private struct ChatView: View {
             }
             if let conversation = peerConversation {
                 Divider()
-                blockMenuItem(conversation)
+                peerMenuItems(conversation)
             }
         } label: {
             VStack(alignment: .leading, spacing: 1) {
@@ -4060,6 +4060,39 @@ private struct ChatView: View {
             reactionMessage = message
         }
         .modifier(Entrance.message(arrivals.claim(message.clientMessageId)))
+    }
+    private func invitableSpaces(for peerID: String) -> [Space] {
+        let open = model.detail.flatMap { detail in detail.members.contains { $0.id == peerID } ? detail.space.id : nil }
+        return model.spaces.filter { model.can(Permission.createInvites, in: $0) && $0.demo != true && $0.id != open }
+    }
+    private func hasPeerMenuActions(_ conversation: DirectMessageConversation) -> Bool {
+        guard let peer = conversation.peer else { return false }
+        let blocked = conversation.blocked || model.blockedIDs.contains(peer.id)
+        let canInvite = !blocked && !invitableSpaces(for: peer.id).isEmpty
+        let canBlock = blocked || peer.canBlock
+        return canInvite || canBlock
+    }
+    @ViewBuilder private func peerMenuItems(_ conversation: DirectMessageConversation) -> some View {
+        if let peer = conversation.peer {
+            let blocked = conversation.blocked || model.blockedIDs.contains(peer.id)
+            let spaces = blocked ? [] : invitableSpaces(for: peer.id)
+            if !spaces.isEmpty {
+                Menu {
+                    ForEach(spaces) { space in
+                        Button(space.name) {
+                            Task {
+                                do { try await model.addSpaceMember(username: peer.username, spaceID: space.id) }
+                                catch { chat.error = FriendlyError.message(for: error) }
+                            }
+                        }
+                    }
+                } label: {
+                    Label { Text("Invite to space") } icon: { caperMenuIcon("user-plus") }
+                }
+                .accessibilityIdentifier("dm-invite-to-space")
+            }
+        }
+        blockMenuItem(conversation)
     }
     @ViewBuilder private func blockMenuItem(_ conversation: DirectMessageConversation) -> some View {
         if let peer = conversation.peer {
@@ -4157,7 +4190,7 @@ private struct ChatView: View {
                         .accessibilityLabel(membersVisible ? "Hide member list" : "Show member list")
                 }
                 if let conversation = peerConversation {
-                    Menu { blockMenuItem(conversation) } label: {
+                    Menu { peerMenuItems(conversation) } label: {
                         CaperIcon(name: "ellipsis", size: 20).frame(width: 44, height: 44).contentShape(Rectangle())
                     }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).foregroundStyle(CaperTheme.muted)
@@ -4277,8 +4310,24 @@ private struct ChatView: View {
                 }
                 if narrow {
                     // Phones: the name opens the conversation's menu, as in Slack; Pins,
-                    // Members and a 1:1 DM's Block move there.
+                    // Members and a 1:1 DM's Invite/Block move there.
                     titleMenu
+                } else if let conversation = peerConversation, hasPeerMenuActions(conversation) {
+                    Menu { peerMenuItems(conversation) } label: {
+                        HStack(spacing: 4) {
+                            Text(headerTitle).font(CaperTheme.font(14, weight: .medium)).foregroundStyle(CaperTheme.text).lineLimit(1)
+                            CaperIcon(name: "chevron-down", size: 14).foregroundStyle(CaperTheme.muted)
+                        }
+                        .padding(.horizontal, 6).padding(.vertical, 4)
+                        .contentShape(Rectangle())
+                    }
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .layoutPriority(1)
+                    .modifier(ControlHover())
+                    .accessibilityLabel("\(headerTitle) options")
+                    .accessibilityIdentifier("selected-channel-name")
+                    Spacer()
                 } else {
                     Text(headerTitle).font(CaperTheme.font(14, weight: .medium)).lineLimit(1)
                         .layoutPriority(1)
@@ -4306,7 +4355,7 @@ private struct ChatView: View {
                             .accessibilityLabel(membersVisible ? "Hide member list" : "Show member list")
                     }
                     if let conversation = peerConversation {
-                        Menu { blockMenuItem(conversation) } label: { CaperIcon(name: "ellipsis", size: 20) }
+                        Menu { peerMenuItems(conversation) } label: { CaperIcon(name: "ellipsis", size: 20) }
                             .menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 28, height: 28)
                             .contentShape(Rectangle()).modifier(ControlHover())
                             .help("Conversation options").accessibilityLabel("Conversation options")
@@ -6362,7 +6411,8 @@ struct MentionCardView: View {
 
     private var canMessage: Bool {
         if let activity { return model.canReplyToActivity(activity) }
-        return !person.isSelf && !blocked && person.username != nil
+        let inDirect = model.visit == nil && model.selectedDirectMessage?.group == nil && model.selectedDirectMessage?.peer?.id == person.id
+        return !person.isSelf && !blocked && person.username != nil && !inDirect
     }
     private var composerPlaceholder: String { activity?.replyLabel ?? "Message @\(person.username ?? person.title)" }
 

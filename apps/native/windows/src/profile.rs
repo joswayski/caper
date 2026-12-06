@@ -42,6 +42,7 @@ const FIELD_PAD_Y: f32 = 10.0;
 const SEND: f32 = 32.0;
 const FIELD_LINES: f32 = 5.0;
 const MENU_W: f32 = 176.0;
+const HEADER_MENU_W: f32 = 220.0;
 const MENU_ITEM: f32 = 32.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -117,6 +118,8 @@ pub struct ProfileCard {
     pub hover: Option<PPart>,
     /// The More menu is open.
     pub more: bool,
+    /// Opened as a dropdown under the DM header name (profile actions only).
+    pub menu_only: bool,
     pub field: Composer,
     pub key_focus: Option<PPart>,
     dragging: bool,
@@ -134,6 +137,7 @@ pub struct View {
     pub can_message: bool,
     pub can_block: bool,
     pub can_invite: bool,
+    pub can_more: bool,
     pub busy: bool,
     pub editable: bool,
     pub choosing: bool,
@@ -222,10 +226,12 @@ impl App {
         } else {
             live.invitable_spaces(&card.id)
         };
-        let can_message = !profile.me && !blocked && profile.username.is_some() && known;
-        let can_invite = can_message && !owned.is_empty();
-        let can_block =
-            !profile.me && known && live.me.is_some() && (blocked || !protected || can_invite);
+        let in_direct = live.open_direct_peer().is_some_and(|p| p.id == card.id);
+        let can_reach = !profile.me && !blocked && profile.username.is_some() && known;
+        let can_message = can_reach && !in_direct && !card.menu_only;
+        let can_invite = can_reach && !owned.is_empty();
+        let can_block = !profile.me && known && live.me.is_some() && (blocked || !protected);
+        let can_more = can_invite || can_block;
         let sending = state.is_some_and(|s| s.sending);
         let inviting = state.and_then(|s| s.inviting.clone());
         let busy = sending || inviting.is_some() || live.block_busy();
@@ -251,6 +257,7 @@ impl App {
             can_message,
             can_block,
             can_invite,
+            can_more,
             busy,
             editable,
             choosing: can_invite && state.is_some_and(|s| s.choosing_space),
@@ -345,6 +352,66 @@ impl App {
     pub fn profile_geometry(&self, v: &View) -> Option<Geometry> {
         let card = self.profile.as_ref()?;
         let g = &self.g;
+        if card.menu_only {
+            let menu_w = HEADER_MENU_W;
+            let inner = menu_w - 16.0;
+            let note_h = |text: &str, format| -> f32 {
+                layout(g, text, format, inner).map_or(NOTE_H, |l| height(&l))
+            };
+            let mut parts = Vec::new();
+            let mut y = 6.0;
+            if v.can_invite {
+                parts.push((PPart::Invite, (4.0, y, menu_w - 8.0, MENU_ITEM)));
+                y += MENU_ITEM;
+                if v.choosing {
+                    y += 4.0;
+                    for k in 0..v.spaces.len() {
+                        parts.push((PPart::Space(k), (8.0, y, menu_w - 16.0, SPACE_H)));
+                        y += SPACE_H + 6.0;
+                    }
+                }
+            }
+            if v.can_block {
+                parts.push((PPart::Block, (4.0, y, menu_w - 8.0, MENU_ITEM)));
+                y += MENU_ITEM;
+            }
+            let mut status_y = None;
+            if let Some(s) = &v.status {
+                y += 4.0;
+                status_y = Some(y);
+                y += note_h(s, &g.formats.direct_note) + 4.0;
+            }
+            let mut error_y = None;
+            if let Some(e) = &v.error {
+                y += 4.0;
+                let h = note_h(e, &g.formats.error);
+                error_y = Some((y, h));
+                y += h + 4.0;
+            }
+            let h = (y + 6.0).max(MENU_ITEM + 12.0);
+            let (ax, ay) = card.anchor;
+            let x = ax.min(self.w - menu_w - 8.0).max(8.0);
+            let top = ay.min(self.h - h - 8.0).max(8.0);
+            for (_, r) in &mut parts {
+                r.0 += x;
+                r.1 += top;
+            }
+            if let Some(sy) = &mut status_y {
+                *sy += top;
+            }
+            if let Some((ey, _)) = &mut error_y {
+                *ey += top;
+            }
+            return Some(Geometry {
+                card: (x, top, menu_w, h),
+                parts,
+                menu: None,
+                you: None,
+                status: status_y,
+                error: error_y,
+                divider: None,
+            });
+        }
         let inner = CARD_W - 2.0 * PAD;
         let note_h = |text: &str, format| -> f32 {
             layout(g, text, format, inner).map_or(NOTE_H, |l| height(&l))
@@ -354,17 +421,18 @@ impl App {
         if v.picture {
             parts.push((PPart::Picture, (PAD, y, AVATAR, AVATAR)));
         }
+        let icon_y = y + (AVATAR - ICON) / 2.0;
         let mut right = CARD_W - PAD;
         let mut icon = |part: PPart, parts: &mut Vec<(PPart, Rect)>| {
             right -= ICON;
-            parts.push((part, (right, y, ICON, ICON)));
+            parts.push((part, (right, icon_y, ICON, ICON)));
             right -= 2.0;
         };
         icon(PPart::Close, &mut parts);
         if v.can_message {
             icon(PPart::Open, &mut parts);
         }
-        if v.can_block {
+        if v.can_more {
             icon(PPart::More, &mut parts);
         }
         y += AVATAR + GAP;
@@ -455,7 +523,7 @@ impl App {
         if card.more
             && let Some(&(_, (mx, my, mw, mh))) = geo.parts.iter().find(|(p, _)| *p == PPart::More)
         {
-            let items = 1 + usize::from(v.can_invite);
+            let items = usize::from(v.can_invite) + usize::from(v.can_block);
             let menu = (
                 (mx + mw - MENU_W).max(4.0),
                 my + mh + 4.0,
@@ -468,8 +536,10 @@ impl App {
                     .push((PPart::Invite, (menu.0 + 4.0, iy, MENU_W - 8.0, MENU_ITEM)));
                 iy += MENU_ITEM;
             }
-            geo.parts
-                .push((PPart::Block, (menu.0 + 4.0, iy, MENU_W - 8.0, MENU_ITEM)));
+            if v.can_block {
+                geo.parts
+                    .push((PPart::Block, (menu.0 + 4.0, iy, MENU_W - 8.0, MENU_ITEM)));
+            }
             geo.menu = Some(menu);
         }
         Some(geo)
@@ -562,6 +632,7 @@ impl App {
             anchor: (x, y),
             hover: None,
             more: false,
+            menu_only: false,
             field,
             key_focus: None,
             dragging: false,
@@ -723,9 +794,114 @@ impl App {
             }
         }
         self.dirty.profile = true;
+        self.dirty.header = true;
         self.events |= EV_SCREEN;
         self.need = true;
         self.arm_arrivals();
+    }
+
+    /// Whether the open 1:1 DM peer has header dropdown actions (Invite to space / Block / Unblock).
+    pub fn dm_header_has_menu(&self) -> bool {
+        let Some(live) = self.live.as_ref() else {
+            return false;
+        };
+        let Some(peer) = live.open_direct_peer() else {
+            return false;
+        };
+        let blocked = live.blocked_person(&peer.id);
+        let protected = live.protected(&peer.id);
+        let can_invite = !blocked && !live.invitable_spaces(&peer.id).is_empty();
+        let can_block = live.me.is_some() && (blocked || !protected);
+        can_invite || can_block
+    }
+
+    /// Whether the DM header dropdown menu is currently open.
+    pub fn dm_header_menu_open(&self) -> bool {
+        self.profile.as_ref().is_some_and(|c| c.menu_only)
+    }
+
+    /// Whether the open 1:1 DM peer can be invited to at least one space.
+    pub fn dm_header_can_invite(&self) -> bool {
+        let Some(live) = self.live.as_ref() else {
+            return false;
+        };
+        let Some(peer) = live.open_direct_peer() else {
+            return false;
+        };
+        !live.blocked_person(&peer.id) && !live.invitable_spaces(&peer.id).is_empty()
+    }
+
+    /// Whether the open 1:1 DM peer can be blocked or unblocked (and whether they are blocked).
+    pub fn dm_header_block_state(&self) -> Option<bool> {
+        let live = self.live.as_ref()?;
+        let peer = live.open_direct_peer()?;
+        let blocked = live.blocked_person(&peer.id);
+        let protected = live.protected(&peer.id);
+        (live.me.is_some() && (blocked || !protected)).then_some(blocked)
+    }
+
+    /// Opens or toggles the DM header dropdown menu for the open 1:1 DM peer.
+    pub fn toggle_dm_header_menu(&mut self, x: f32, y: f32, choosing_space: bool) {
+        if self.dm_header_menu_open() && !choosing_space {
+            self.close_profile();
+            return;
+        }
+        let Some(peer) = self
+            .live
+            .as_ref()
+            .and_then(|l| l.open_direct_peer())
+            .cloned()
+        else {
+            return;
+        };
+        let entry = core::Mention {
+            kind: "user".into(),
+            id: Some(peer.id.clone()),
+            username: Some(peer.username.clone()),
+        };
+        self.open_profile(peer.id, entry, None, x, y);
+        if let Some(card) = &mut self.profile {
+            card.menu_only = true;
+        }
+        if choosing_space && let Some(c) = self.live.as_mut().and_then(|l| l.card.as_mut()) {
+            c.choosing_space = true;
+        }
+        self.set_profile_focus(false);
+        self.profile_changed();
+    }
+
+    /// Blocks (with confirmation) or unblocks the open 1:1 DM peer directly.
+    pub fn block_or_unblock_open_dm_peer(&mut self) {
+        let Some(peer) = self
+            .live
+            .as_ref()
+            .and_then(|l| l.open_direct_peer())
+            .cloned()
+        else {
+            return;
+        };
+        let blocked = self
+            .live
+            .as_ref()
+            .is_some_and(|l| l.blocked_person(&peer.id));
+        let account = core::BlockedAccount {
+            id: peer.id.clone(),
+            username: peer.username.clone(),
+            display_name: peer.display_name.clone(),
+            avatar_id: peer.avatar_id,
+            avatar_asset: peer.avatar_asset.clone(),
+            avatar_url: peer.avatar_url.clone(),
+        };
+        if blocked {
+            if let Some(live) = &mut self.live {
+                live.unblock_account(account);
+            }
+            if let Err(e) = self.drain_live() {
+                eprintln!("unblocking failed: {e:?}");
+            }
+        } else {
+            self.open_dialog(crate::overlay::Dialog::block(account, None));
+        }
     }
 
     /// The person a point in the history names (an author's avatar or
@@ -1033,12 +1209,14 @@ impl App {
                     }
                     None if on_card => {}
                     None => {
+                        let toggle = self.dm_header_menu_open() && self.on_dm_title(x, y);
                         // A click outside closes it and carries on (it may
-                        // open another person's card).
+                        // open another person's card), except clicking its own
+                        // DM header trigger toggles it closed.
                         if !v.busy {
                             self.close_profile();
                         }
-                        return if v.busy { done } else { None };
+                        return if v.busy || toggle { done } else { None };
                     }
                 }
                 done
@@ -1251,6 +1429,87 @@ impl App {
             let body = rect(cx + 0.5, cy + 0.5, cx + cw - 0.5, cy + ch - 0.5);
             fill_round(dc, body, RADIUS_POPOVER, &g.brushes.surface);
             stroke_round(dc, body, RADIUS_POPOVER, &g.brushes.border);
+            if card.menu_only {
+                let inner = cw - 16.0;
+                for &(part, (x, y, pw, ph), on) in &enabled {
+                    let hover = (card.hover == Some(part) || card.key_focus == Some(part)) && on;
+                    match part {
+                        PPart::Invite | PPart::Block => {
+                            if hover || (part == PPart::Invite && v.choosing) {
+                                fill_round(
+                                    dc,
+                                    rect(x, y, x + pw, y + ph),
+                                    RADIUS_ITEM,
+                                    &g.brushes.border,
+                                );
+                            }
+                            let color = if part == PPart::Block && !v.blocked {
+                                crate::theme::error()
+                            } else {
+                                crate::theme::text()
+                            };
+                            let alpha = if on { 1.0 } else { 0.5 };
+                            let cy_mid = y + ph / 2.0;
+                            icons::draw(
+                                dc,
+                                if part == PPart::Invite {
+                                    Icon::UserPlus
+                                } else {
+                                    Icon::Ban
+                                },
+                                rect(x + 8.0, cy_mid - 8.0, x + 24.0, cy_mid + 8.0),
+                                color,
+                                alpha,
+                            );
+                            let l = layout(g, &v.part_name(part), &g.formats.menu_item, pw - 40.0)?;
+                            let brush = g.solid(color)?;
+                            brush.SetOpacity(alpha);
+                            crate::text::draw(dc, &l, x + 32.0, cy_mid - height(&l) / 2.0, &brush);
+                        }
+                        PPart::Space(k) => {
+                            let label = v.spaces.get(k).map_or("", |s| s.1.as_str());
+                            let r = rect(x, y, x + pw, y + ph);
+                            let tint = if on {
+                                crate::theme::text()
+                            } else {
+                                crate::theme::text_muted()
+                            };
+                            let alpha = if on { 1.0 } else { 0.5 };
+                            fill_round(
+                                dc,
+                                r,
+                                RADIUS,
+                                if hover {
+                                    &g.brushes.border
+                                } else {
+                                    &g.brushes.raised
+                                },
+                            );
+                            stroke_round(dc, r, RADIUS, &g.brushes.border);
+                            let l = layout(g, label, &g.formats.button, pw - 24.0)?;
+                            let brush = g.solid(tint)?;
+                            brush.SetOpacity(alpha);
+                            crate::text::draw(
+                                dc,
+                                &l,
+                                x + 12.0,
+                                y + (ph - height(&l)) / 2.0,
+                                &brush,
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+                if let (Some(y), Some(s)) = (geo.status, &v.status) {
+                    let l = layout(g, s, &g.formats.direct_note, inner)?;
+                    crate::text::draw(dc, &l, cx + 8.0, y, &g.brushes.muted);
+                }
+                if let (Some((y, _)), Some(e)) = (geo.error, &v.error) {
+                    let l = layout(g, e, &g.formats.error, inner)?;
+                    crate::text::draw(dc, &l, cx + 8.0, y, &g.solid(crate::theme::error())?);
+                }
+                return Ok(());
+            }
             let r = AVATAR / 2.0;
             avatars::circle(
                 g,
@@ -1261,24 +1520,47 @@ impl App {
                 &face.initials,
             )?;
             // The name over the @username, beside the avatar and before
-            // the icon buttons.
-            let icons_w =
-                (ICON + 2.0) * (1 + usize::from(v.can_message) + usize::from(v.can_block)) as f32;
+            // the icon buttons, trimmed with an ellipsis so long names never
+            // collide with the action icons.
+            let icons_count = 1 + usize::from(v.can_message) + usize::from(v.can_more);
+            let icons_w = icons_count as f32 * ICON + icons_count.saturating_sub(1) as f32 * 2.0;
             let tx = cx + PAD + AVATAR + 12.0;
-            let tw = (cx + cw - PAD - icons_w - 4.0 - tx).max(1.0);
+            let tw = (cx + cw - PAD - icons_w - 8.0 - tx).max(1.0);
+            let trim = windows::Win32::Graphics::DirectWrite::DWRITE_TRIMMING {
+                granularity:
+                    windows::Win32::Graphics::DirectWrite::DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                delimiter: 0,
+                delimiterCount: 0,
+            };
             let name = layout(g, &title, &g.formats.name, tw)?;
             name.SetWordWrapping(
                 windows::Win32::Graphics::DirectWrite::DWRITE_WORD_WRAPPING_NO_WRAP,
             )?;
-            crate::text::draw(dc, &name, tx, cy + PAD + 6.0, &g.brushes.text);
-            if v.profile.display_name.is_some()
+            name.SetTrimming(
+                &trim,
+                &g.dwrite.CreateEllipsisTrimmingSign(&g.formats.name)?,
+            )?;
+            let handle = if v.profile.display_name.is_some()
                 && let Some(u) = v.username()
             {
                 let l = layout(g, &format!("@{u}"), &g.formats.direct_note, tw)?;
                 l.SetWordWrapping(
                     windows::Win32::Graphics::DirectWrite::DWRITE_WORD_WRAPPING_NO_WRAP,
                 )?;
-                crate::text::draw(dc, &l, tx, cy + PAD + 8.0 + height(&name), &g.brushes.muted);
+                l.SetTrimming(
+                    &trim,
+                    &g.dwrite
+                        .CreateEllipsisTrimmingSign(&g.formats.direct_note)?,
+                )?;
+                Some(l)
+            } else {
+                None
+            };
+            let text_h = height(&name) + handle.as_ref().map_or(0.0, |l| 2.0 + height(l));
+            let ty = cy + PAD + (AVATAR - text_h) / 2.0;
+            crate::text::draw(dc, &name, tx, ty, &g.brushes.text);
+            if let Some(l) = handle {
+                crate::text::draw(dc, &l, tx, ty + height(&name) + 2.0, &g.brushes.muted);
             }
             let inner = CARD_W - 2.0 * PAD;
             if let Some(y) = geo.you {

@@ -1,5 +1,5 @@
 import { type ReactNode, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Ban, Ellipsis, MessageCircle, UserPlus, X } from "lucide-react";
+import { Ban, ChevronDown, Ellipsis, MessageCircle, UserPlus, X } from "lucide-react";
 import {
   autoUpdate,
   flip,
@@ -40,6 +40,8 @@ export interface MentionCardTarget {
   focusOnOpen?: boolean;
   /** Opened by hovering a pinned-by marker; dismisses when pointer leaves both anchor and card. */
   hoverOpened?: boolean;
+  /** Open directly into the space-invite picker (e.g. from the narrow DM header menu). */
+  initialChoosingSpace?: boolean;
 }
 
 const redundantInvitation: Record<string, string | undefined> = {
@@ -77,7 +79,7 @@ function MentionCardPanel({ target, onClose, onMessage, onBlock, spaces = [], ex
   const blocked = useBlockedIds().has(person.id);
   const [pending, setPending] = useState<string>();
   const [error, setError] = useState<string>();
-  const [choosingSpace, setChoosingSpace] = useState(false);
+  const [choosingSpace, setChoosingSpace] = useState(!!target.initialChoosingSpace);
   /** Space ID -> "Invited" or "Member", so a sent or redundant invitation can't be retried. */
   const [invited, setInvited] = useState<ReadonlyMap<string, string>>(() => new Map());
   const [status, setStatus] = useState<string>();
@@ -148,7 +150,8 @@ function MentionCardPanel({ target, onClose, onMessage, onBlock, spaces = [], ex
     setPinned(nextPinned);
     anchorHovered.current = !!target.hoverOpened;
     cardHovered.current = false;
-  }, [target.anchor, target.person.id, target.hoverOpened]);
+    setChoosingSpace(!!target.initialChoosingSpace);
+  }, [target.anchor, target.person.id, target.hoverOpened, target.initialChoosingSpace]);
   useEffect(() => {
     if (!hoverActive) {
       cancelHoverClose();
@@ -487,6 +490,7 @@ function ProfileMenu({
               {onAction && (
                 <button
                   type="button"
+                  className={label.startsWith("Unblock") ? undefined : "chat-profile-menu-danger"}
                   disabled={disabled}
                   {...getItemProps({
                     onClick: () => {
@@ -504,5 +508,184 @@ function ProfileMenu({
         </FloatingPortal>
       )}
     </FloatingNode>
+  );
+}
+
+/** Dropdown on the 1:1 DM header name with the same profile actions (Invite to space, Block/Unblock). */
+export function DirectPeerHeaderMenu({
+  person,
+  title,
+  avatar,
+  spaces = [],
+  onBlock,
+}: {
+  person: MentionCardPerson;
+  title: string;
+  avatar?: ReactNode;
+  spaces?: Space[];
+  onBlock?: (author: ChatAuthor) => void;
+}) {
+  const blocked = useBlockedIds().has(person.id);
+  const [open, setOpen] = useState(false);
+  const [choosingSpace, setChoosingSpace] = useState(false);
+  const [pending, setPending] = useState<string>();
+  const [status, setStatus] = useState<string>();
+  const [error, setError] = useState<string>();
+  const [invited, setInvited] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const canInvite = !person.self && !blocked && !!person.username && spaces.length > 0;
+  const canBlock = !person.self && !!onBlock && (blocked || (!person.admin && !person.team));
+  const { refs, floatingStyles, context } = useFloating({
+    open,
+    onOpenChange: (next) => {
+      if (!next && pending) return;
+      setOpen(next);
+      if (!next) {
+        setChoosingSpace(false);
+        setStatus(undefined);
+        setError(undefined);
+      }
+    },
+    placement: "bottom-start",
+    strategy: "fixed",
+    middleware: [offset(6), flip(), shift({ padding: 12 })],
+    whileElementsMounted: autoUpdate,
+  });
+  const { getReferenceProps, getFloatingProps } = useInteractions([
+    useClick(context),
+    useDismiss(context, { outsidePress: !pending }),
+    useRole(context, { role: "menu" }),
+  ]);
+
+  if (!canInvite && !canBlock) return null;
+
+  const invite = async (space: Space) => {
+    if (!person.username || blocked || pending || invited.has(space.id)) return;
+    setPending(space.id);
+    setError(undefined);
+    setStatus(undefined);
+    try {
+      await addSpaceMember(space.id, person.username);
+      setInvited((current) => new Map(current).set(space.id, "Invited"));
+      setStatus(`Invitation sent to ${space.name}.`);
+    } catch (reason) {
+      const already = reason instanceof Error ? redundantInvitation[reason.message] : undefined;
+      if (already) setInvited((current) => new Map(current).set(space.id, already));
+      setError(friendlyError(reason));
+    } finally {
+      setPending(undefined);
+    }
+  };
+
+  const unblockPerson = async () => {
+    if (pending) return;
+    setPending("unblock");
+    setError(undefined);
+    try {
+      await unblock(person.id);
+      setStatus("Unblocked.");
+    } catch (reason) {
+      setError(friendlyError(reason));
+    } finally {
+      setPending(undefined);
+    }
+  };
+
+  return (
+    <>
+      <button
+        ref={refs.setReference}
+        type="button"
+        className="chat-dm-title-trigger"
+        aria-expanded={open}
+        aria-haspopup="menu"
+        aria-label={`${title} options`}
+        {...getReferenceProps()}
+      >
+        {avatar}
+        <span className="chat-title-text">{title}</span>
+        <ChevronDown size={15} aria-hidden="true" />
+      </button>
+      {open && (
+        <FloatingPortal>
+          <FloatingFocusManager context={context}>
+            <div
+              ref={refs.setFloating}
+              style={floatingStyles}
+              className="chat-profile-menu chat-dm-header-menu"
+              {...getFloatingProps()}
+            >
+              {canInvite && (
+                <button
+                  type="button"
+                  disabled={!!pending}
+                  aria-expanded={choosingSpace}
+                  onClick={() => setChoosingSpace((current) => !current)}
+                >
+                  <UserPlus size={16} aria-hidden="true" />
+                  Invite to space
+                </button>
+              )}
+              {canInvite && choosingSpace && (
+                <ul className="chat-profile-spaces chat-dm-header-spaces" aria-label="Spaces you can invite to">
+                  {spaces.map((space) => (
+                    <li key={space.id}>
+                      <button
+                        type="button"
+                        className="chat-mention-card-action"
+                        disabled={!!pending || invited.has(space.id)}
+                        onClick={() => void invite(space)}
+                      >
+                        <span>{space.name}</span>
+                        {pending === space.id ? (
+                          <small>Sending…</small>
+                        ) : (
+                          invited.has(space.id) && <small>{invited.get(space.id)}</small>
+                        )}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {canBlock && (
+                <button
+                  type="button"
+                  className={blocked ? undefined : "chat-profile-menu-danger"}
+                  disabled={!!pending}
+                  onClick={() => {
+                    if (blocked) {
+                      void unblockPerson();
+                    } else {
+                      setOpen(false);
+                      onBlock?.({
+                        id: person.id,
+                        name: person.displayName ?? person.username ?? title,
+                        avatarId: person.avatarId,
+                        avatarAsset: person.avatarAsset,
+                        avatarUrl: person.avatarUrl,
+                        isGuest: false,
+                        admin: person.admin,
+                      });
+                    }
+                  }}
+                >
+                  <Ban size={16} aria-hidden="true" />
+                  {pending === "unblock" ? "Unblocking…" : blocked ? "Unblock" : "Block"}
+                </button>
+              )}
+              {status && (
+                <p className="chat-profile-status chat-dm-header-note" role="status">
+                  {status}
+                </p>
+              )}
+              {error && (
+                <p className="chat-action-error chat-dm-header-note" role="alert">
+                  {error}
+                </p>
+              )}
+            </div>
+          </FloatingFocusManager>
+        </FloatingPortal>
+      )}
+    </>
   );
 }

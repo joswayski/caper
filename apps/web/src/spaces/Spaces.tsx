@@ -4520,6 +4520,11 @@ export default function Spaces({
         Leave group
       </button>
     </>
+  ) : currentPair && currentPair.peer.id !== account?.id && directBlocked ? (
+    <button type="button" onClick={() => void unblock(currentPair.peer.id)}>
+      <Ban aria-hidden="true" />
+      Unblock @{currentPair.peer.username}
+    </button>
   ) : currentPair &&
     currentPair.peer.id !== account?.id &&
     !directBlocked &&

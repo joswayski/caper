@@ -41,6 +41,9 @@ pub enum Part {
     /// A group DM's name menu: Group settings and Leave group, as web's.
     GroupSettings,
     LeaveGroup,
+    /// A 1:1 DM's name menu: Invite to space and Block / Unblock.
+    InviteToSpace,
+    BlockPeer,
 }
 
 pub fn contains((x, y, w, h): Rect, px: f32, py: f32) -> bool {
@@ -171,6 +174,12 @@ impl App {
                     if self.live.as_ref().and_then(|l| l.open_group()).is_some() {
                         parts.extend([GroupSettings, LeaveGroup]);
                     }
+                    if self.dm_header_can_invite() {
+                        parts.push(InviteToSpace);
+                    }
+                    if self.dm_header_block_state().is_some() {
+                        parts.push(BlockPeer);
+                    }
                 }
             }
         }
@@ -189,9 +198,19 @@ impl App {
             Browse => (8.0, 5.0, 44.0, 44.0),
             CloseBrowse => (self.w - 52.0, 5.0, 44.0, 44.0),
             Heading => (60.0, 5.0, (self.w - 68.0).max(0.0), 44.0),
-            Pins => (8.0, HEADER_H + 8.0, self.w - 16.0, 44.0),
-            Members | GroupSettings => (8.0, HEADER_H + 52.0, self.w - 16.0, 44.0),
-            LeaveGroup => (8.0, HEADER_H + 96.0, self.w - 16.0, 44.0),
+            Pins | Members | GroupSettings | LeaveGroup | InviteToSpace | BlockPeer => {
+                let row = self
+                    .narrow_parts()
+                    .into_iter()
+                    .filter(|q| {
+                        matches!(
+                            q,
+                            Pins | Members | GroupSettings | LeaveGroup | InviteToSpace | BlockPeer
+                        )
+                    })
+                    .position(|q| q == p)?;
+                (8.0, HEADER_H + 8.0 + 44.0 * row as f32, self.w - 16.0, 44.0)
+            }
             CloseMembers => (
                 self.members_x() + self.member_width() - 40.0,
                 self.members_y() + 5.0,
@@ -231,6 +250,11 @@ impl App {
             StripLeave => "End call".into(),
             GroupSettings => "Group settings".into(),
             LeaveGroup => "Leave group".into(),
+            InviteToSpace => "Invite to space".into(),
+            BlockPeer => match self.dm_header_block_state() {
+                Some(true) => "Unblock".into(),
+                _ => "Block".into(),
+            },
         }
     }
 
@@ -318,6 +342,14 @@ impl App {
                     self.open_group_settings(&id, p == LeaveGroup);
                 }
             }
+            InviteToSpace => {
+                self.narrow.menu = false;
+                self.toggle_dm_header_menu(8.0, HEADER_H + 4.0, true);
+            }
+            BlockPeer => {
+                self.narrow.menu = false;
+                self.block_or_unblock_open_dm_peer();
+            }
         }
         self.dirty.narrow = true;
         self.events |= EV_SCREEN;
@@ -370,6 +402,8 @@ impl App {
                             | Part::Members
                             | Part::GroupSettings
                             | Part::LeaveGroup
+                            | Part::InviteToSpace
+                            | Part::BlockPeer
                     )
             })
             .find(|p| self.narrow_rect(*p).is_some_and(|r| contains(r, x, y)));
@@ -438,6 +472,8 @@ impl App {
                                         | Part::Members
                                         | Part::GroupSettings
                                         | Part::LeaveGroup
+                                        | Part::InviteToSpace
+                                        | Part::BlockPeer
                                 )
                         })
                         .collect();
@@ -1025,7 +1061,12 @@ impl App {
                     .filter(|p| {
                         matches!(
                             p,
-                            Part::Pins | Part::Members | Part::GroupSettings | Part::LeaveGroup
+                            Part::Pins
+                                | Part::Members
+                                | Part::GroupSettings
+                                | Part::LeaveGroup
+                                | Part::InviteToSpace
+                                | Part::BlockPeer
                         )
                     })
                     .count();
@@ -1056,6 +1097,20 @@ impl App {
                     Some("Group settings"),
                 )?;
                 self.narrow_button(dc, Part::LeaveGroup, Icon::LogOut, Some("Leave group"))?;
+                self.narrow_button(
+                    dc,
+                    Part::InviteToSpace,
+                    Icon::UserPlus,
+                    Some("Invite to space"),
+                )?;
+                if let Some(blocked) = self.dm_header_block_state() {
+                    self.narrow_button(
+                        dc,
+                        Part::BlockPeer,
+                        Icon::Ban,
+                        Some(if blocked { "Unblock" } else { "Block" }),
+                    )?;
+                }
             }
             Ok(())
         })

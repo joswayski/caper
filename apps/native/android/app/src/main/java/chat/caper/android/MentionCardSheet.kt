@@ -52,11 +52,12 @@ import kotlinx.coroutines.launch
     state: AppUiState? = null,
     viewModel: CaperViewModel? = null,
     onMessageSent: (() -> Unit)? = null,
+    initialChoosingSpace: Boolean = false,
     onDismiss: () -> Unit,
 ) {
     var pending by remember(card) { mutableStateOf<String?>(null) }
     var error by remember(card) { mutableStateOf<String?>(null) }
-    var choosingSpace by remember(card.id) { mutableStateOf(false) }
+    var choosingSpace by remember(card.id) { mutableStateOf(initialChoosingSpace) }
     /** Space ID -> "Invited" or "Member", so a sent or redundant invitation can't be retried. */
     var invited by remember(card.id) { mutableStateOf(emptyMap<String, String>()) }
     var status by remember(card.id) { mutableStateOf<String?>(null) }
@@ -88,7 +89,11 @@ import kotlinx.coroutines.launch
         val peer = it.peer ?: return@firstOrNull false
         if (card.id != null) peer.id == card.id else peer.username.equals(card.username, ignoreCase = true)
     }
-    val canMessage = !card.self && !blocked && card.username != null
+    val openDirect = state?.selectedDirect?.takeIf { state.visit == null && it.group == null }
+    val inDirectConversation = openDirect?.peer?.let { peer ->
+        if (card.id != null) peer.id == card.id else peer.username.equals(card.username, ignoreCase = true)
+    } == true
+    val canMessage = !card.self && !blocked && card.username != null && !inDirectConversation
     // Name, username and picture follow live profile changes while the card is open.
     val shown = state?.let { refreshedCard(card, it) } ?: card
     val picture = pictureOf(shown.avatarAsset, shown.avatarUrl)

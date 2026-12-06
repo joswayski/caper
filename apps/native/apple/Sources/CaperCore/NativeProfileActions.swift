@@ -19,7 +19,11 @@ import Observation
         draft = model.profileMessageDraft(person: person)
     }
     var blocked: Bool { model.blockedIDs.contains(person.id) }
-    var canMessage: Bool { !person.isSelf && !blocked && person.username != nil }
+    /// Already viewing a 1:1 DM with this exact person: no need to offer messaging them from their card.
+    var inDirectConversation: Bool {
+        model.visit == nil && model.selectedDirectMessage?.group == nil && model.selectedDirectMessage?.peer?.id == person.id
+    }
+    var canMessage: Bool { !person.isSelf && !blocked && person.username != nil && !inDirectConversation }
     var busy: Bool { pending != nil || draft.preventsImplicitDismissal }
     var ownedSpaces: [Space] {
         let open = model.detail.flatMap { detail in detail.members.contains { $0.id == person.id } ? detail.space.id : nil }

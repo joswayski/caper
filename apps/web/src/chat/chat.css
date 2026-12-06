@@ -2149,9 +2149,11 @@ button.chat-mention-card-avatar {
 }
 .chat-profile-header-actions {
   display: flex;
-  align-self: flex-start;
+  align-items: center;
+  align-self: center;
+  flex-shrink: 0;
   gap: 2px;
-  margin: -4px -6px 0 auto;
+  margin: 0 -6px 0 auto;
 }
 .chat-profile-header-actions button,
 .chat-composer-tool {
@@ -2403,6 +2405,61 @@ button.chat-mention-card-avatar {
   .chat-profile-menu button:hover {
     background: var(--surface-raised);
   }
+}
+.chat-profile-menu button.chat-profile-menu-danger {
+  color: var(--error);
+}
+.chat-profile-menu button.chat-profile-menu-danger svg {
+  color: var(--error);
+}
+.chat-dm-title-trigger {
+  min-width: 0;
+  max-width: 100%;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  margin-left: -8px;
+  padding: 2px 8px;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  cursor: pointer;
+  transition: background-color var(--motion-fast) var(--ease-out);
+}
+.chat-dm-title-trigger > svg {
+  flex: none;
+  color: var(--text-muted);
+}
+.chat-dm-title-trigger[aria-expanded="true"] {
+  background: var(--surface-hover);
+}
+.chat-dm-title-trigger:focus-visible {
+  outline: 2px solid var(--terracotta);
+  outline-offset: 2px;
+}
+@media (hover: hover) {
+  .chat-dm-title-trigger:hover {
+    background: var(--surface-hover);
+  }
+  .chat-dm-title-trigger:hover > svg {
+    color: var(--text);
+  }
+}
+.chat-dm-header-menu {
+  width: min(240px, calc(100vw - 24px));
+  display: grid;
+  gap: 2px;
+}
+.chat-dm-header-spaces {
+  padding: 4px 4px 6px;
+}
+.chat-dm-header-note {
+  margin: 0;
+  padding: 4px 10px 6px;
 }
 .chat-profile-menu button:focus-visible {
   outline: 2px solid var(--terracotta);
