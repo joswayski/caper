@@ -4209,7 +4209,7 @@ impl App {
         &mut self,
         msg: u32,
         wp: WPARAM,
-        _lp: LPARAM,
+        lp: LPARAM,
         x: f32,
         y: f32,
         ctrl: bool,

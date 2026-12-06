@@ -16,7 +16,7 @@ use windows::core::*;
 /// (x, y, width, height) in client DIPs.
 pub type Rect = (f32, f32, f32, f32);
 
-fn contains((x, y, w, h): Rect, px: f32, py: f32) -> bool {
+pub(crate) fn contains((x, y, w, h): Rect, px: f32, py: f32) -> bool {
     px >= x && px < x + w && py >= y && py < y + h
 }
 
