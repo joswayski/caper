@@ -611,17 +611,15 @@ const SpaceGlow = memo(function SpaceGlow({
   activeSpaceId,
   activeRowKey = "",
   inDirect = false,
-  spacePending = false,
 }: {
   spaces: Space[];
   activeSpaceId: string;
   activeRowKey?: string;
   inDirect?: boolean;
-  spacePending?: boolean;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
-  const propsRef = useRef({ activeSpaceId, activeRowKey, inDirect, spacePending });
-  propsRef.current = { activeSpaceId, activeRowKey, inDirect, spacePending };
+  const propsRef = useRef({ activeSpaceId, activeRowKey, inDirect });
+  propsRef.current = { activeSpaceId, activeRowKey, inDirect };
   const kick = useRef<(prime?: boolean) => void>(() => {});
 
   useEffect(() => {
@@ -674,8 +672,6 @@ const SpaceGlow = memo(function SpaceGlow({
     let primed = false;
     let frame = 0;
     let idleTimer: ReturnType<typeof setTimeout> | undefined;
-    let bloomTimer: ReturnType<typeof setTimeout> | undefined;
-    let retractingUntil = 0;
     let last = 0;
     let sidebarColor: Rgb = [13 / 255, 14 / 255, 17 / 255];
     let pillFillColor: Rgb = [21 / 255, 23 / 255, 30 / 255];
@@ -814,12 +810,7 @@ const SpaceGlow = memo(function SpaceGlow({
       last = now;
       if (layoutDirty) readLayout();
 
-      const {
-        activeSpaceId: curSpace,
-        activeRowKey: curRow,
-        inDirect: curDm,
-        spacePending: curPending,
-      } = propsRef.current;
+      const { activeSpaceId: curSpace, activeRowKey: curRow, inDirect: curDm } = propsRef.current;
 
       const hasAny = !!activeSpaceRect || (!!sideSetup && !!activeRowRect);
       if (!hasAny || !railW) {
@@ -841,7 +832,6 @@ const SpaceGlow = memo(function SpaceGlow({
         lastHidden = false;
       }
 
-      const spaceChanged = prevSpaceId !== undefined && curSpace !== prevSpaceId && !curDm && !prevInDirect;
       const selectionChanged = curSpace !== prevSpaceId || curRow !== prevRowKey || curDm !== prevInDirect;
       const firstFrame = prevSpaceId === undefined;
 
@@ -849,17 +839,6 @@ const SpaceGlow = memo(function SpaceGlow({
         if (!firstFrame && !reduced.matches) {
           since = 0;
           seed = Math.random();
-        }
-        // Switching spaces: retract old channel pill into the seam briefly, then bloom into the new space's channel!
-        if (spaceChanged && !reduced.matches) {
-          retractingUntil = now + 75;
-          if (bloomTimer !== undefined) clearTimeout(bloomTimer);
-          bloomTimer = setTimeout(() => {
-            bloomTimer = undefined;
-            kick.current();
-          }, 80);
-        } else if (!curPending) {
-          retractingUntil = 0;
         }
         // Returning from a DM into a space: sprout space lobe from the DM pill's left edge.
         if (prevInDirect && !curDm && spacePres.value < 0.08 && rowY && !reduced.matches) {
@@ -871,7 +850,6 @@ const SpaceGlow = memo(function SpaceGlow({
         prevInDirect = curDm;
       }
 
-      const retracting = !curDm && (curPending || now < retractingUntil);
       const stepDt = fast ? Math.max(dt, primed || selectionChanged ? 1 / 120 : 0) : selectionChanged ? 1 / 120 : 0;
       primed = false;
 
@@ -888,12 +866,13 @@ const SpaceGlow = memo(function SpaceGlow({
       const targetSpY =
         targetSpPres > 0.5 && activeSpaceRect ? activeSpaceRect.cy : activeRowRect ? activeRowRect.cy : 34;
 
-      // Target row pill (Channel or DM)
-      const targetRowPres = sideSetup && activeRowRect && !retracting ? 1 : 0;
+      // Target row pill (Channel or DM). Hold the existing row y if the row disappears
+      // so the pill never flies toward the space tile.
+      const targetRowPres = sideSetup && activeRowRect ? 1 : 0;
       const targetRowX = targetRowPres > 0.5 && activeRowRect ? activeRowRect.cx : railW + 8;
       const targetRowHW = targetRowPres > 0.5 && activeRowRect ? activeRowRect.hw : 10;
       const targetRowHH = targetRowPres > 0.5 && activeRowRect ? activeRowRect.hh : 14;
-      const targetRowY = activeRowRect ? activeRowRect.cy : targetSpY;
+      const targetRowY = activeRowRect ? activeRowRect.cy : rowY ? rowY.y : targetSpY;
 
       if (firstFrame || reduced.matches || !spaceY || !rowY) {
         spaceY = new Glide(targetSpY);
@@ -942,7 +921,7 @@ const SpaceGlow = memo(function SpaceGlow({
         since += stepDt;
       }
 
-      fast = moving || retracting || since < 1.2;
+      fast = moving || since < 1.2;
 
       if (themeDirty) {
         const cs = getComputedStyle(rail);
@@ -1142,7 +1121,6 @@ const SpaceGlow = memo(function SpaceGlow({
     schedule();
     return () => {
       cancelScheduled();
-      if (bloomTimer !== undefined) clearTimeout(bloomTimer);
       themeObserver.disconnect();
       resize.disconnect();
       rail.removeEventListener("scroll", onRailScroll);
@@ -1171,7 +1149,7 @@ const SpaceGlow = memo(function SpaceGlow({
       if (url) sampleIcon(url, () => kick.current());
     }
     kick.current(true);
-  }, [spaces, activeSpaceId, activeRowKey, inDirect, spacePending]);
+  }, [spaces, activeSpaceId, activeRowKey, inDirect]);
 
   return <canvas ref={canvas} className="space-glow" aria-hidden="true" />;
 });

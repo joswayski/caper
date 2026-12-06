@@ -18,9 +18,6 @@ use std::time::{Duration, Instant};
 
 /// About 15 fps between faster frames.
 const DRIFT: Duration = Duration::from_millis(66);
-/// Brief retract beat (75 ms) when switching between spaces so the old channel
-/// pill tucks into the seam before the new space's channel blooms out.
-const RETRACT_MS: u64 = 75;
 
 /// How often the glow wants frames.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -41,8 +38,6 @@ pub struct NavTarget<'a> {
     pub row: Option<(&'a str, RowRect)>,
     /// True while viewing a DM (the rail lobe drains into the DM pill).
     pub in_direct: bool,
-    /// True while a newly clicked space's channel list is still loading.
-    pub space_pending: bool,
     /// Target two-hue glow palette (active space icon or active DM avatar).
     pub colors: [Rgb; 2],
     /// All space tile centres and colours for passing-tile colour blends.
@@ -68,7 +63,6 @@ struct Motion {
     space: Option<usize>,
     row_key: Option<String>,
     in_direct: bool,
-    retract_until: Option<Instant>,
     /// When the selection last moved, for the rim's glint.
     selected_at: Option<Instant>,
     /// Per-hop seed drawn at each selection change (drives glint & spring jitter).
@@ -96,7 +90,6 @@ impl Default for Motion {
             space: None,
             row_key: None,
             in_direct: false,
-            retract_until: None,
             selected_at: None,
             seed: 0.4,
             last: None,
@@ -128,7 +121,6 @@ impl Motion {
             self.space = None;
             self.row_key = None;
             self.in_direct = false;
-            self.retract_until = None;
             self.selected_at = None;
             self.last = None;
             self.moving = false;
@@ -138,8 +130,6 @@ impl Motion {
         let first = self.space_y.is_none() && self.row_y.is_none();
         let cur_space = target.space.map(|(i, _)| i);
         let cur_row = target.row.map(|(k, _)| k);
-        let space_changed =
-            !first && cur_space != self.space && !target.in_direct && !self.in_direct;
         let selection_changed = cur_space != self.space
             || cur_row != self.row_key.as_deref()
             || target.in_direct != self.in_direct;
@@ -151,11 +141,6 @@ impl Motion {
                 self.seed = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0.4, |d| d.subsec_nanos() as f32 / 1e9);
-            }
-            if space_changed && animate {
-                self.retract_until = Some(instant + Duration::from_millis(RETRACT_MS));
-            } else if !target.space_pending {
-                self.retract_until = None;
             }
             if self.in_direct
                 && !target.in_direct
@@ -170,12 +155,6 @@ impl Motion {
             self.space = cur_space;
             self.row_key = cur_row.map(str::to_owned);
             self.in_direct = target.in_direct;
-        }
-
-        let retracting = !target.in_direct
-            && (target.space_pending || self.retract_until.is_some_and(|until| instant < until));
-        if !retracting {
-            self.retract_until = None;
         }
 
         let row_rect = target
@@ -201,20 +180,19 @@ impl Motion {
             26.0
         };
 
-        let target_row_pres = if row_rect.is_some() && !retracting {
-            1.0
-        } else {
-            0.0
-        };
+        let target_row_pres = if row_rect.is_some() { 1.0 } else { 0.0 };
         let (target_row_x, target_row_y, target_row_hw, target_row_hh) =
             if let Some((cx, cy, hw, hh)) = row_rect {
-                if target_row_pres > 0.5 {
-                    (cx, cy, hw, hh)
-                } else {
-                    (rail_w + 8.0, cy, 10.0, hh)
-                }
+                (cx, cy, hw, hh)
             } else {
-                (rail_w + 8.0, target_sp_y, 10.0, 14.0)
+                // Hold the current row y if no row is active so the pill never
+                // flies across the sidebar toward the space tile.
+                (
+                    rail_w + 8.0,
+                    self.row_y.map_or(target_sp_y, |s| s.y),
+                    10.0,
+                    14.0,
+                )
             };
 
         if first || !animate {
@@ -299,7 +277,7 @@ impl Motion {
             moving |= b.step(c1, dt, 11.0, 0.90);
         }
 
-        self.moving = moving || retracting;
+        self.moving = moving;
         if !self.moving {
             self.last = None;
         }
@@ -357,7 +335,6 @@ pub struct NavState {
     pub selected: Option<(usize, String)>,
     pub active_row: Option<(String, gtk::ListBoxRow)>,
     pub in_direct: bool,
-    pub space_pending: bool,
     pub active_dm_colors: Option<[Rgb; 2]>,
     pub dm_rows: Vec<gtk::ListBoxRow>,
     pub dm_colors: Vec<[Rgb; 2]>,
@@ -372,7 +349,6 @@ struct State {
     active_row: Option<gtk::ListBoxRow>,
     active_row_key: Option<String>,
     in_direct: bool,
-    space_pending: bool,
     active_dm_colors: Option<[Rgb; 2]>,
     dm_rows: Vec<gtk::ListBoxRow>,
     dm_colors: Vec<[Rgb; 2]>,
@@ -545,7 +521,6 @@ impl RailGlow {
                 && state.active_row.as_ref() == row_widget
                 && state.active_row_key.as_deref() == row_key
                 && state.in_direct == nav.in_direct
-                && state.space_pending == nav.space_pending
                 && state.active_dm_colors == nav.active_dm_colors
                 && state.dm_rows == nav.dm_rows
                 && state.dm_colors == nav.dm_colors
@@ -564,7 +539,6 @@ impl RailGlow {
             state.active_row_key = nav.active_row.as_ref().map(|(k, _)| k.clone());
             state.active_row = nav.active_row.map(|(_, w)| w);
             state.in_direct = nav.in_direct;
-            state.space_pending = nav.space_pending;
             state.active_dm_colors = nav.active_dm_colors;
             state.dm_rows = nav.dm_rows;
             state.dm_colors = nav.dm_colors;
@@ -749,6 +723,9 @@ impl RailGlow {
                     bounds.width(),
                     bounds.height(),
                 ))
+            } else if row.is_mapped() {
+                // Newly built row has not been allocated yet: wait one frame.
+                return None;
             } else {
                 None
             }
@@ -793,7 +770,6 @@ impl RailGlow {
             space: space_target,
             row: row_target,
             in_direct: state.in_direct,
-            space_pending: state.space_pending,
             colors: target_colors,
             space_tiles: &tiles,
             space_colors: &state.colors,
@@ -963,13 +939,11 @@ mod tests {
         space: Option<(usize, f32)>,
         row: Option<(&'a str, RowRect)>,
         in_direct: bool,
-        space_pending: bool,
     ) -> NavTarget<'a> {
         NavTarget {
             space,
             row,
             in_direct,
-            space_pending,
             colors: space_glow::DEFAULT_COLORS,
             space_tiles: &[26.0, 74.0, 122.0],
             space_colors: &[
@@ -989,30 +963,24 @@ mod tests {
             Some((0, 26.0)),
             Some(("ch:1", (74.0, 80.0, 196.0, 32.0))),
             false,
-            false,
         );
         assert!(m.follow(&t0, 64.0, true, 0));
         assert_eq!(m.pace(true), Pace::Slow);
         assert_eq!(m.space_pres.value, 1.0);
         assert_eq!(m.row_pres.value, 1.0);
 
-        // Switching spaces starts moving and enters retract beat.
+        // Switching spaces starts moving without retracting the channel pill.
         let t1 = target(
             Some((2, 122.0)),
             Some(("ch:9", (74.0, 140.0, 196.0, 32.0))),
             false,
-            false,
         );
         assert!(m.follow(&t1, 64.0, true, 16_000));
         assert_eq!(m.pace(true), Pace::Fast);
+        assert_eq!(m.row_pres.value, 1.0);
 
         // Switching to a DM drains the rail lobe while keeping the row pill active.
-        let t_dm = target(
-            None,
-            Some(("dm:alice", (74.0, 340.0, 196.0, 34.0))),
-            true,
-            false,
-        );
+        let t_dm = target(None, Some(("dm:alice", (74.0, 340.0, 196.0, 34.0))), true);
         assert!(m.follow(&t_dm, 64.0, true, 32_000));
         assert_eq!(m.pace(true), Pace::Fast);
 
@@ -1020,7 +988,6 @@ mod tests {
         let t2 = target(
             Some((1, 74.0)),
             Some(("ch:2", (74.0, 100.0, 196.0, 32.0))),
-            false,
             false,
         );
         assert!(m.follow(&t2, 64.0, false, 48_000));
@@ -1033,8 +1000,36 @@ mod tests {
         assert_eq!(m.row_y, Some(Spring::at(96.0)));
 
         // Clearing everything hides it.
-        let empty = target(None, None, false, false);
+        let empty = target(None, None, false);
         assert!(m.follow(&empty, 64.0, true, 64_000));
         assert_eq!(m.pace(true), Pace::Still);
+    }
+
+    #[test]
+    fn switching_spaces_keeps_channel_pill_and_never_drops_toward_space_tile() {
+        let mut m = Motion::default();
+        let t0 = target(
+            Some((0, 26.0)),
+            Some(("ch:1", (74.0, 80.0, 196.0, 32.0))),
+            false,
+        );
+        assert!(m.follow(&t0, 64.0, true, 0));
+        assert_eq!(m.row_pres.value, 1.0);
+
+        // Switching to a space near the bottom keeps the channel pill present without retracting.
+        let t1 = target(
+            Some((2, 480.0)),
+            Some(("ch:1", (74.0, 80.0, 196.0, 32.0))),
+            false,
+        );
+        assert!(m.follow(&t1, 64.0, true, 16_000));
+        assert_eq!(m.row_pres.value, 1.0);
+        assert_eq!(m.row_y.unwrap().y, 96.0);
+
+        // Even if no row is active, the pill holds its vertical position instead of flying
+        // down toward the space tile at y = 480.
+        let no_row = target(Some((2, 480.0)), None, false);
+        assert!(m.follow(&no_row, 64.0, true, 32_000));
+        assert_eq!(m.row_y.unwrap().y, 96.0);
     }
 }

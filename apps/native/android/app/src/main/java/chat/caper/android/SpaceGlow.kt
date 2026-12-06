@@ -243,7 +243,8 @@ internal object SpaceGlow {
         private var upperVelocity = 0f
         private var lowerVelocity = 0f
         private var from = start
-        private var to = start
+        var to = start
+            private set
         private var startVelocity = 0f
         private var elapsed = 0f
         private var duration = 0f
@@ -360,7 +361,8 @@ internal object SpaceGlow {
         var value = start
             private set
         private var velocity = 0f
-        private var to = start
+        var to = start
+            private set
 
         fun snap(v: Float) {
             value = v
@@ -1737,7 +1739,6 @@ internal class NavGlowHostState {
     private var prevDirect = false
     private var prevSpaceTargetY: Float? = null
     private var prevRowTargetY: Float? = null
-    private var retractUntilNanos = 0L
 
     fun stageOriginY(): Float = rootBounds.top
     fun stageHeight(density: Float): Float = (rootBounds.height / density).coerceAtLeast(1f)
@@ -1816,7 +1817,6 @@ internal class NavGlowHostState {
         selectedSpaceState: State<String?>,
         activeRowKeyState: State<String?>,
         inDirectState: State<Boolean>,
-        spacePendingState: State<Boolean>,
         activeDirectAssetState: State<String?>,
         still: Boolean,
         drift: Boolean,
@@ -1826,7 +1826,6 @@ internal class NavGlowHostState {
         while (true) {
             spaces = spacesState.value
             val inDirect = inDirectState.value
-            val spacePending = spacePendingState.value
             val selSpace = if (inDirect) null else selectedSpaceState.value
             val rowKey = activeRowKeyState.value
             val originX = rootBounds.left
@@ -1848,7 +1847,6 @@ internal class NavGlowHostState {
                 active = false
                 prevSpaceId = null; prevRowKey = null; prevDirect = false
                 prevSpaceTargetY = null; prevRowTargetY = null
-                retractUntilNanos = 0L
                 snapshotFlow {
                     Triple(selectedSpaceState.value, activeRowKeyState.value, spaceCentersInRoot.size + rowRectsInRoot.size)
                 }.first {
@@ -1860,9 +1858,7 @@ internal class NavGlowHostState {
             }
 
             val first = !active
-            val spaceChanged = !first && selSpace != prevSpaceId && !inDirect && !prevDirect
             val selectionChanged = selSpace != prevSpaceId || rowKey != prevRowKey || inDirect != prevDirect
-            val nowFrame = last
 
             // 1:1 scroll lock when the same item moves smoothly without a selection change.
             if (!first && !selectionChanged) {
@@ -1882,7 +1878,6 @@ internal class NavGlowHostState {
                     sinceSelect = 0f
                     seed = Random.nextFloat()
                 }
-                retractUntilNanos = if (spaceChanged && !still) nowFrame + 75_000_000L else if (!spacePending) 0L else retractUntilNanos
                 if (prevDirect && !inDirect && spPres.value < 0.08f && !still) {
                     spSpring = SpaceGlow.Spring.at(rSpring.y)
                     spX.snap(rX.value - rHW.value + 12f)
@@ -1892,17 +1887,33 @@ internal class NavGlowHostState {
                 prevDirect = inDirect
             }
 
-            val retracting = !inDirect && (spacePending || nowFrame < retractUntilNanos)
-            if (!retracting) retractUntilNanos = 0L
-
             val targetSpPres = if (!inDirect && spTargetY != null) 1f else 0f
             val targetSpX = if (targetSpPres > 0.5f) railW * 0.5f else (rowRect?.let { it.left + 14f } ?: (railW * 0.5f))
             val targetSpY = spTargetY ?: rowRect?.center?.y ?: 37f
-            val targetRowPres = if (rowRect != null && !retracting) 1f else 0f
-            val targetRowX = if (rowRect != null && targetRowPres > 0.5f) rowRect.center.x else railW + 8f
-            val targetRowY = rowRect?.center?.y ?: targetSpY
-            val targetRowHW = if (rowRect != null && targetRowPres > 0.5f) rowRect.width * 0.5f else 10f
-            val targetRowHH = rowRect?.let { it.height * 0.5f } ?: 24f
+            // Hold the existing row target while a newly selected row awaits its first
+            // layout measurement, and never fly vertically toward the space tile when absent.
+            val awaitingRowMeasure = !first && rowKey != null && rowRect == null
+            val targetRowPres = when {
+                rowRect != null -> 1f
+                awaitingRowMeasure -> if (rPres.value > 0.5f) 1f else 0f
+                else -> 0f
+            }
+            val targetRowX = when {
+                rowRect != null -> rowRect.center.x
+                awaitingRowMeasure -> rX.to
+                else -> railW + 8f
+            }
+            val targetRowY = rowRect?.center?.y ?: if (first) targetSpY else rSpring.y
+            val targetRowHW = when {
+                rowRect != null -> rowRect.width * 0.5f
+                awaitingRowMeasure -> rHW.to
+                else -> 10f
+            }
+            val targetRowHH = when {
+                rowRect != null -> rowRect.height * 0.5f
+                awaitingRowMeasure -> rHH.to
+                else -> 24f
+            }
 
             val targetColors = if (inDirect) {
                 SpaceGlowColors[activeDirectAssetState.value]
@@ -1930,7 +1941,6 @@ internal class NavGlowHostState {
                             selectedSpaceState.value,
                             activeRowKeyState.value,
                             inDirectState.value,
-                            spacePendingState.value,
                             spaceCentersInRoot[selSpace],
                             rowRectsInRoot[rowKey],
                             activeDirectAssetState.value,
@@ -1938,7 +1948,7 @@ internal class NavGlowHostState {
                     }.first {
                         val nextSp = if (inDirectState.value) null else selectedSpaceState.value
                         nextSp != selSpace || activeRowKeyState.value != rowKey ||
-                            inDirectState.value != inDirect || spacePendingState.value != spacePending ||
+                            inDirectState.value != inDirect ||
                             spaceCentersInRoot[selSpace] != (spTargetY?.times(density)?.plus(originY)) ||
                             rowRectsInRoot[rowKey] != rawRowRect
                     }
@@ -2000,7 +2010,7 @@ internal class NavGlowHostState {
             publish()
 
             val glinting = sinceSelect < GLINT_DONE
-            if (!moving && !retracting && !glinting) {
+            if (!moving && !glinting) {
                 if (!drift) {
                     snapshotFlow {
                         Triple(selectedSpaceState.value, activeRowKeyState.value, inDirectState.value)
@@ -2030,7 +2040,6 @@ internal val LocalNavGlow = compositionLocalOf<NavGlowHostState?> { null }
     selectedSpaceId: String?,
     activeRowKey: String?,
     inDirect: Boolean,
-    spacePending: Boolean,
     activeDirectAsset: String?,
 ): NavGlowHostState {
     val density = LocalDensity.current.density
@@ -2045,11 +2054,10 @@ internal val LocalNavGlow = compositionLocalOf<NavGlowHostState?> { null }
     val spaceState = rememberUpdatedState(selectedSpaceId)
     val rowKeyState = rememberUpdatedState(activeRowKey)
     val directState = rememberUpdatedState(inDirect)
-    val pendingState = rememberUpdatedState(spacePending)
     val dmAssetState = rememberUpdatedState(activeDirectAsset)
     LaunchedEffect(lifecycle, still, hasShader, density) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            host.run(density, spacesState, spaceState, rowKeyState, directState, pendingState, dmAssetState, still, drift = hasShader)
+            host.run(density, spacesState, spaceState, rowKeyState, directState, dmAssetState, still, drift = hasShader)
         }
     }
     return host

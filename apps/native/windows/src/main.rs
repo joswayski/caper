@@ -1879,10 +1879,6 @@ impl App {
             .map(|space| avatars::glow_colors(&space.icon))
             .collect();
         let in_direct = self.c.direct.is_some();
-        let space_pending = self
-            .live
-            .as_ref()
-            .is_some_and(|l| self.c.is_live() && l.pending_space().is_some());
         let space_target = (!in_direct).then(|| self.glow_space()).flatten().map(|i| {
             let cy = space_tiles.get(i).copied().unwrap_or(27.0);
             (i, cy)
@@ -1912,8 +1908,7 @@ impl App {
             let sp_cols = space_target
                 .and_then(|(i, _)| space_colors.get(i).copied())
                 .unwrap_or(caper_client::space_glow::DEFAULT_COLORS);
-            let ch_row = (!space_pending
-                && self.c.channel < self.c.channels.len()
+            let ch_row = (self.c.channel < self.c.channels.len()
                 && self.channel_shown(self.c.channel))
             .then(|| {
                 let r = self.channel_rect(self.c.channel);
@@ -1927,7 +1922,6 @@ impl App {
             space: space_target,
             row: row_target,
             in_direct,
-            space_pending,
             colors,
             space_tiles,
             space_colors,
@@ -2760,7 +2754,7 @@ impl App {
 
     pub fn select_space(&mut self, i: usize) {
         if let Some(live) = &mut self.live {
-            // Its first joined channel opens once the worker has read it.
+            // Reopens its last visited joined channel (or first joined) once read.
             if let Some(id) = self.ids.spaces.get(i).cloned() {
                 if i == self.c.space && self.c.direct.is_none() {
                     if live.cancel_pending_space() {

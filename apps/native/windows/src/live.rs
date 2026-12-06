@@ -571,6 +571,8 @@ pub struct Live {
     detail: Option<core::SpaceDetail>,
     /// The space currently being opened, so the rail glow starts moving at once.
     pending_space: Option<String>,
+    /// Last joined channel opened in each space, restored when switching back.
+    last_channel: HashMap<String, String>,
     /// A large space's member list past its first page, the members last
     /// watched by id, the search the list shows, and who the first page's
     /// presence says is online (`caper_client::member_pages`).
@@ -999,6 +1001,7 @@ impl Live {
             author: None,
             detail: None,
             pending_space: None,
+            last_channel: HashMap::new(),
             member_pages: None,
             member_watch: None,
             member_query: String::new(),
@@ -3317,14 +3320,26 @@ impl Live {
         Sent::Sent
     }
 
-    /// Opens a space (its first joined channel unless `channel` is given)
-    /// or a channel. The open conversation stays until the new one loads.
+    /// Opens a space (its last visited joined channel, or first joined, unless
+    /// `channel` is given) or a channel. The open conversation stays until the
+    /// new one loads.
     pub fn navigate(&mut self, space: Option<String>, channel: Option<String>) {
         if let Some(typing) = self.typing.stop() {
             self.send_typing(typing);
         }
         self.navigation += 1;
-        self.pending_space = space.clone();
+        self.pending_space = if space.is_some() && (self.space != space || self.direct.is_some()) {
+            space.clone()
+        } else {
+            None
+        };
+        let preferred = if channel.is_none() {
+            space
+                .as_deref()
+                .and_then(|id| self.last_channel.get(id).cloned())
+        } else {
+            None
+        };
         self.join_error = None;
         self.marked = None;
         let visiting = self.report_target.as_ref().is_some_and(|(n, t)| {
@@ -3346,7 +3361,7 @@ impl Live {
             name: self.name.clone(),
             cached: None,
             visit: visiting,
-            preferred: None,
+            preferred,
         });
     }
 
@@ -6103,6 +6118,7 @@ impl Live {
         match result {
             AdminResult::SpaceLeft(id) => {
                 self.voice.revoke_space(&id);
+                self.last_channel.remove(&id);
                 if let Some(s) = &mut self.spaces {
                     s.spaces.retain(|s| s.id != id);
                 }
@@ -6159,6 +6175,7 @@ impl Live {
             }
             AdminResult::ChannelLeft(channel) => {
                 self.voice.revoke_channel(&channel);
+                self.last_channel.retain(|_, ch| ch != &channel);
                 // The space reloads without it; another channel opens
                 // only when it was the open one.
                 let open = self.channel.clone().filter(|c| *c != channel);
@@ -7131,6 +7148,16 @@ impl Live {
                     let channel = history.channel.id.clone();
                     self.channel = Some(channel.clone());
                     self.space = detail.as_ref().map(|d| d.space.id.clone());
+                    if !direct
+                        && let Some(d) = &detail
+                        && d.channels
+                            .iter()
+                            .find(|c| c.id == channel)
+                            .is_none_or(|c| c.joined)
+                    {
+                        self.last_channel
+                            .insert(d.space.id.clone(), channel.clone());
+                    }
                     self.direct = direct.then(|| channel.clone());
                     self.direct_name.clone_from(&history.channel.name);
                     let messages: Vec<core::Message> = timeline.messages().cloned().collect();

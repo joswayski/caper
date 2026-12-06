@@ -9,7 +9,7 @@
 //! animations off.
 pub use caper_client::space_glow::SPILL;
 use caper_client::space_glow::{self, Follow, NavFrame, Rgb, Spring};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::core::Result;
 
@@ -17,9 +17,6 @@ use windows::core::Result;
 pub const TIMER_GLOW: usize = 57;
 /// About 15 fps between faster frames.
 pub const DRIFT_MS: u32 = 66;
-/// Brief retract beat (75 ms) when switching between spaces so the old channel
-/// pill tucks into the seam before the new space's channel blooms out.
-const RETRACT_MS: u64 = 75;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Pace {
@@ -39,8 +36,6 @@ pub struct NavTarget {
     pub row: Option<(usize, RowRect)>,
     /// True while viewing a DM (the rail lobe drains into the DM pill).
     pub in_direct: bool,
-    /// True while a newly clicked space's channel list is still loading.
-    pub space_pending: bool,
     /// Target two-hue glow palette (active space icon or active DM avatar).
     pub colors: [Rgb; 2],
     /// All space tile centres and colours for passing-tile colour blends.
@@ -65,7 +60,6 @@ pub struct Glow {
     prev_space: Option<usize>,
     prev_row: Option<usize>,
     prev_direct: bool,
-    retract_until: Option<Instant>,
     selected_at: Option<Instant>,
     seed: f32,
     last: Option<Instant>,
@@ -90,7 +84,6 @@ impl Default for Glow {
             prev_space: None,
             prev_row: None,
             prev_direct: false,
-            retract_until: None,
             selected_at: None,
             seed: 0.4,
             last: None,
@@ -146,7 +139,6 @@ impl Glow {
             self.prev_space = None;
             self.prev_row = None;
             self.prev_direct = false;
-            self.retract_until = None;
             self.selected_at = None;
             self.last = None;
             self.moving = false;
@@ -157,8 +149,6 @@ impl Glow {
         let first = self.space_y.is_none() && self.row_y.is_none();
         let cur_space = target.space.map(|(i, _)| i);
         let cur_row = target.row.map(|(k, _)| k);
-        let space_changed =
-            !first && cur_space != self.prev_space && !target.in_direct && !self.prev_direct;
         let selection_changed = cur_space != self.prev_space
             || cur_row != self.prev_row
             || target.in_direct != self.prev_direct;
@@ -169,11 +159,6 @@ impl Glow {
                 self.seed = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0.4, |d| d.subsec_nanos() as f32 / 1e9);
-            }
-            if space_changed && animate {
-                self.retract_until = Some(now + Duration::from_millis(RETRACT_MS));
-            } else if !target.space_pending {
-                self.retract_until = None;
             }
             if self.prev_direct
                 && !target.in_direct
@@ -188,12 +173,6 @@ impl Glow {
             self.prev_space = cur_space;
             self.prev_row = cur_row;
             self.prev_direct = target.in_direct;
-        }
-
-        let retracting = !target.in_direct
-            && (target.space_pending || self.retract_until.is_some_and(|until| now < until));
-        if !retracting {
-            self.retract_until = None;
         }
 
         let row_rect = target
@@ -219,20 +198,19 @@ impl Glow {
             27.0
         };
 
-        let target_row_pres = if row_rect.is_some() && !retracting {
-            1.0
-        } else {
-            0.0
-        };
+        let target_row_pres = if row_rect.is_some() { 1.0 } else { 0.0 };
         let (target_row_x, target_row_y, target_row_hw, target_row_hh) =
             if let Some((cx, cy, hw, hh)) = row_rect {
-                if target_row_pres > 0.5 {
-                    (cx, cy, hw, hh)
-                } else {
-                    (rail_w + 8.0, cy, 10.0, hh)
-                }
+                (cx, cy, hw, hh)
             } else {
-                (rail_w + 8.0, target_sp_y, 10.0, 14.0)
+                // Hold the current row y if no row is active so the pill never
+                // flies across the sidebar toward the space tile.
+                (
+                    rail_w + 8.0,
+                    self.row_y.map_or(target_sp_y, |s| s.y),
+                    10.0,
+                    14.0,
+                )
             };
 
         if first || !animate {
@@ -314,7 +292,7 @@ impl Glow {
             moving |= b.step(c1, dt, 11.0, 0.90);
         }
 
-        self.moving = moving || retracting;
+        self.moving = moving;
         if !self.moving {
             self.last = None;
         }
@@ -581,7 +559,6 @@ mod tests {
             space,
             row,
             in_direct,
-            space_pending: false,
             colors: space_glow::DEFAULT_COLORS,
             space_tiles: vec![27.0, 77.0, 127.0],
             space_colors: vec![space_glow::DEFAULT_COLORS; 3],
@@ -608,5 +585,30 @@ mod tests {
         assert_eq!(g.pace(false), Pace::Still);
         assert!(!g.rail_active());
         assert!(g.sidebar_active());
+    }
+
+    #[test]
+    fn switching_spaces_keeps_channel_pill_and_never_drops_toward_space_tile() {
+        let mut g = Glow::default();
+        let t0 = sample_target(Some((0, 27.0)), Some((0, (72.0, 80.0, 196.0, 32.0))), false);
+        assert_eq!(g.follow_nav(&t0, 60.0, true), (true, true));
+        assert_eq!(g.row_pres.value, 1.0);
+
+        // Switching to a space near the bottom keeps the channel pill present without retracting.
+        let t1 = sample_target(
+            Some((2, 480.0)),
+            Some((0, (72.0, 80.0, 196.0, 32.0))),
+            false,
+        );
+        let (rd, sd) = g.follow_nav(&t1, 60.0, true);
+        assert!(rd && sd);
+        assert_eq!(g.row_pres.value, 1.0);
+        assert_eq!(g.row_y.unwrap().y, 96.0);
+
+        // Even if no row is active (e.g. collapsed category), the row pill holds its y
+        // instead of flying down toward the space tile at y = 480.
+        let no_row = sample_target(Some((2, 480.0)), None, false);
+        g.follow_nav(&no_row, 60.0, true);
+        assert_eq!(g.row_y.unwrap().y, 96.0);
     }
 }

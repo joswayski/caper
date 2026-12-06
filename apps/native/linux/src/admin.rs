@@ -1519,6 +1519,7 @@ impl App {
             }
             AdminResult::ChannelDeleted(id) => {
                 self.voice.borrow_mut().revoke_channel(&id);
+                state.last_channel.retain(|_, ch| ch != &id);
                 if let Some(detail) = &mut state.detail {
                     detail.channels.retain(|channel| channel.id != id);
                 }
@@ -1595,6 +1596,7 @@ impl App {
             }
             AdminResult::ChannelLeft(channel) => {
                 self.voice.borrow_mut().revoke_channel(&channel);
+                state.last_channel.retain(|_, ch| ch != &channel);
                 admin.confirm = None;
                 if let Some(mut detail) = state.detail.clone() {
                     // Administrators (the owner too) keep seeing private
@@ -1657,6 +1659,7 @@ impl App {
         self.voice.borrow_mut().revoke_space(id);
         state.spaces.retain(|space| space.id != id);
         state.unread.remove(id);
+        state.last_channel.remove(id);
         if state.space.as_deref() != Some(id) {
             return;
         }

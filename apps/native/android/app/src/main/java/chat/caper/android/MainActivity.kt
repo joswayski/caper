@@ -883,7 +883,6 @@ private val LocalSettingsFocus = staticCompositionLocalOf<FocusRequester?> { nul
                         selectedSpaceId = navSpaceId,
                         activeRowKey = navRowKey,
                         inDirect = inDirect,
-                        spacePending = !inDirect && state.openingSpaceId != null,
                         activeDirectAsset = activeDirectAsset,
                     )
                     CompositionLocalProvider(LocalBrowseDrawer provides drawer, LocalMembersDrawer provides members, LocalNavGlow provides navGlow) {
@@ -953,7 +952,6 @@ private val LocalSettingsFocus = staticCompositionLocalOf<FocusRequester?> { nul
                         selectedSpaceId = navSpaceId,
                         activeRowKey = navRowKey,
                         inDirect = inDirect,
-                        spacePending = !inDirect && state.openingSpaceId != null,
                         activeDirectAsset = activeDirectAsset,
                     )
                     CompositionLocalProvider(LocalNavGlow provides navGlow) {

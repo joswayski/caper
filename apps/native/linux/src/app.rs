@@ -282,6 +282,8 @@ struct State {
     space: Option<String>,
     /// Target space while `PrepareNavigation` loads, keeping the current view steady.
     pending_space: Option<String>,
+    /// Last joined channel opened in each space, restored when switching back.
+    last_channel: HashMap<String, String>,
     detail: Option<SpaceDetail>,
     channel: Option<String>,
     /// The open DM, when `channel` is one.
@@ -2189,6 +2191,13 @@ impl App {
                 .visit_request
                 .as_ref()
                 .is_some_and(|request| channel.as_ref() == Some(&request.target.channel));
+        let preferred = if channel.is_none() {
+            space
+                .as_deref()
+                .and_then(|id| state.last_channel.get(id).cloned())
+        } else {
+            None
+        };
         self.worker.send(Command::PrepareNavigation {
             generation: state.generation,
             navigation: state.navigation,
@@ -2198,7 +2207,7 @@ impl App {
             name: state.name(),
             cached: None,
             visit,
-            preferred: None,
+            preferred,
         });
     }
 
@@ -2234,7 +2243,6 @@ impl App {
             })
             .collect();
         let in_direct = state.direct.is_some();
-        let space_pending = state.pending_space.is_some();
         let me = state.account.as_ref().map(|account| account.id.as_str());
         let dm_avatar_colors = |id: &str| -> [caper_client::space_glow::Rgb; 2] {
             if let Some(direct) = state.directs.iter().find(|d| d.id == id) {
@@ -2275,13 +2283,11 @@ impl App {
                 .direct
                 .as_deref()
                 .and_then(|id| Some((format!("dm:{id}"), self.ui.directs.selected_row()?)))
-        } else if !space_pending {
+        } else {
             state
                 .channel
                 .as_deref()
                 .and_then(|id| Some((format!("ch:{id}"), self.ui.channels.selected_row()?)))
-        } else {
-            None
         };
         let selected = if in_direct {
             None
@@ -2304,7 +2310,6 @@ impl App {
             selected,
             active_row,
             in_direct,
-            space_pending,
             active_dm_colors,
             dm_rows,
             dm_colors,
@@ -6299,6 +6304,18 @@ impl App {
                             }
                         }
                         state.channel = Some(history.channel.id.clone());
+                        if state.direct.is_none()
+                            && let Some(detail) = &state.detail
+                            && detail
+                                .channels
+                                .iter()
+                                .find(|entry| entry.id == history.channel.id)
+                                .is_none_or(|entry| entry.joined)
+                        {
+                            state
+                                .last_channel
+                                .insert(detail.space.id.clone(), history.channel.id.clone());
+                        }
                         if state.direct.is_none() || state.channel_name.is_empty() {
                             state.channel_name = history.channel.name.clone();
                         }

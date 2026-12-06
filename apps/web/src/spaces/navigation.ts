@@ -211,7 +211,15 @@ export const CHANNEL_GONE = "This channel is no longer accessible.";
 export function createSpaceNavigation() {
   const entries = new Map<string, { expires: number; result: Promise<PreparedSpace> }>();
   const visited = new Map<string, PreparedSpace>();
+  const lastChannel = new Map<string, string>();
   const peek = (spaceId: string, channelId?: string) => {
+    if (!channelId) {
+      const last = lastChannel.get(spaceId);
+      if (last !== undefined) {
+        const exact = visited.get(`${spaceId}:${last}`);
+        if (exact) return exact;
+      }
+    }
     const match = [...visited.values()]
       .reverse()
       .find((view) => view.detail.space.id === spaceId && (!channelId || view.channelId === channelId));
@@ -221,6 +229,9 @@ export function createSpaceNavigation() {
     const key = `${view.detail.space.id}:${view.channelId ?? ""}`;
     visited.delete(key);
     visited.set(key, view);
+    if (view.channelId && view.detail.channels.find((channel) => channel.id === view.channelId)?.joined !== false) {
+      lastChannel.set(view.detail.space.id, view.channelId);
+    }
     if (visited.size > 20) visited.delete(visited.keys().next().value!);
   };
   const forget = (spaceId: string) => {
@@ -246,7 +257,8 @@ export function createSpaceNavigation() {
       // page is requested beside the detail. It is used only when the detail
       // confirms that channel; otherwise it is dropped.
       const known = peek(spaceId, channelId);
-      const guess = channelId ?? known?.channelId ?? preferredChannelId;
+      const remembered = channelId === undefined ? lastChannel.get(spaceId) : undefined;
+      const guess = channelId ?? known?.channelId ?? remembered ?? preferredChannelId;
       const head = speculated?.spaceId === spaceId && speculated.expires > Date.now() ? speculated : undefined;
       if (head) speculated = undefined;
       const early =
@@ -259,9 +271,11 @@ export function createSpaceNavigation() {
       void early?.history.catch(() => undefined);
       const detail = await (head?.detail ?? getSpace(spaceId));
       const previous = peek(spaceId, channelId);
-      const requestedChannel = channelId ?? previous?.channelId;
+      const requestedChannel =
+        channelId ?? previous?.channelId ?? (channelId === undefined ? lastChannel.get(spaceId) : undefined);
       if (requestedChannel !== undefined && !detail.channels.some((channel) => channel.id === requestedChannel)) {
         forget(spaceId);
+        lastChannel.delete(spaceId);
         // A link to a channel that is gone must not open another conversation
         // as if it were that one. A remembered channel nobody asked for just
         // falls through to the space's landing channel.
@@ -301,8 +315,10 @@ export function createSpaceNavigation() {
       if (
         (error instanceof SpacesApiError || error instanceof ChatHistoryError) &&
         [401, 403, 404].includes(error.status)
-      )
+      ) {
         forget(spaceId);
+        lastChannel.delete(spaceId);
+      }
       if (entries.get(key)?.result === result) entries.delete(key);
     });
     return result;
@@ -313,8 +329,11 @@ export function createSpaceNavigation() {
     remember,
     forget,
     rememberHistory(history: GeneralChatHistory) {
-      const view = peek(history.space.id, history.channel.id);
-      if (view) remember({ ...view, history, historyError: undefined });
+      const key = `${history.space.id}:${history.channel.id}`;
+      const view = visited.get(key);
+      // Update in place so an unmounting channel's cleanup snapshot never
+      // overwrites the newly opened channel as the space's last-visited one.
+      if (view) visited.set(key, { ...view, history, historyError: undefined });
     },
     take(spaceId: string, channelId?: string, preferredChannelId?: string) {
       const result = prepare(spaceId, channelId, preferredChannelId, true);
@@ -326,6 +345,7 @@ export function createSpaceNavigation() {
     clear() {
       entries.clear();
       visited.clear();
+      lastChannel.clear();
     },
   };
 }

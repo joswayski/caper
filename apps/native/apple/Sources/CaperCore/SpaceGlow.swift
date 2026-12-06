@@ -1824,7 +1824,6 @@ public typealias SpaceGlowColor = UIColor
         selectedSpace: String?,
         activeRow: SpaceGlowRow?,
         inDirect: Bool,
-        spacePending: Bool,
         activeDirectPicture: CaperPicture?,
         directItems: [SpaceGlowDirectItem] = [],
         railTopOffset: CGFloat = 0,
@@ -1877,8 +1876,6 @@ public typealias SpaceGlowColor = UIColor
                 s.navSelectedSpace = nil
                 s.navSelectedRowKey = nil
                 s.navInDirect = false
-                s.navSpacePending = false
-                s.navRetractUntil = 0
                 s.navSpacePres.snap(0)
                 s.navRowPres.snap(0)
                 s.stale = true
@@ -1891,7 +1888,6 @@ public typealias SpaceGlowColor = UIColor
             let prevDirect = s.navInDirect
             let nextSpace = inDirect ? nil : selectedSpace
             let nextRowKey = activeRow?.key
-            let spaceChanged = !first && nextSpace != prevSpace && !inDirect && !prevDirect
             let selectionChanged = nextSpace != prevSpace || nextRowKey != prevRowKey || inDirect != prevDirect
 
             // 1:1 scroll lock when the same item moves smoothly without a selection change.
@@ -1914,11 +1910,6 @@ public typealias SpaceGlowColor = UIColor
                     s.seed = Float.random(in: 0..<1)
                     s.lastTick = now
                 }
-                if spaceChanged && !reduceMotion {
-                    s.navRetractUntil = now + 0.075
-                } else if !spacePending {
-                    s.navRetractUntil = 0
-                }
                 if prevDirect && !inDirect && s.navSpacePres.value < 0.08 && !reduceMotion {
                     s.navSpaceSpring = .at(s.navRowSpring.y)
                     s.navSpaceX.snap(s.navRowX.value - s.navRowHW.value + 12)
@@ -1932,13 +1923,12 @@ public typealias SpaceGlowColor = UIColor
             s.navSpaceTargetY = spaceTargetY
             s.navRowRect = rowRect
             s.navRowRadius = Float(activeRow?.radius ?? 10)
-            s.navSpacePending = spacePending
 
             if first || reduceMotion {
                 let spPres: Float = (!inDirect && spaceTargetY != nil) ? 1 : 0
-                let rowPres: Float = (rowRect != nil && !spacePending) ? 1 : 0
+                let rowPres: Float = rowRect != nil ? 1 : 0
                 let rCX = rowRect.map { $0.x + $0.z * 0.5 } ?? (railW + 8)
-                let rCY = rowRect.map { $0.y + $0.w * 0.5 } ?? (spaceTargetY ?? 26)
+                let rCY = rowRect.map { $0.y + $0.w * 0.5 } ?? (first ? (spaceTargetY ?? 26) : s.navRowSpring.y)
                 let rHW = rowRect.map { $0.z * 0.5 } ?? 10
                 let rHH = rowRect.map { $0.w * 0.5 } ?? 14
                 let spY = spaceTargetY ?? rCY
@@ -2232,8 +2222,6 @@ private struct SpaceGlowState {
     var navSelectedSpace: String?
     var navSelectedRowKey: String?
     var navInDirect = false
-    var navSpacePending = false
-    var navRetractUntil: CFTimeInterval = 0
     var navSpaceTargetY: Float?
     var navRowRect: SIMD4<Float>?
     var navRowRadius: Float = 10
@@ -2281,7 +2269,7 @@ private struct SpaceGlowState {
 
     func isFast(now: CFTimeInterval) -> Bool {
         if navMode {
-            return navMoving || now < navRetractUntil || now - selectedAt < 1.15
+            return navMoving || now - selectedAt < 1.15
         }
         return (targetY.map { spring != .at($0) } ?? false) || now - selectedAt < 1.1
     }
@@ -2289,9 +2277,9 @@ private struct SpaceGlowState {
     mutating func snapNavToTarget() {
         let railW = geometry.x
         let spPres: Float = (!navInDirect && navSpaceTargetY != nil) ? 1 : 0
-        let rowPres: Float = (navRowRect != nil && !navSpacePending) ? 1 : 0
+        let rowPres: Float = navRowRect != nil ? 1 : 0
         let rCX = navRowRect.map { $0.x + $0.z * 0.5 } ?? (railW + 8)
-        let rCY = navRowRect.map { $0.y + $0.w * 0.5 } ?? (navSpaceTargetY ?? 26)
+        let rCY = navRowRect.map { $0.y + $0.w * 0.5 } ?? navRowSpring.y
         let rHW = navRowRect.map { $0.z * 0.5 } ?? 10
         let rHH = navRowRect.map { $0.w * 0.5 } ?? 14
         let spY = navSpaceTargetY ?? rCY
@@ -2305,29 +2293,24 @@ private struct SpaceGlowState {
         navRowPres.snap(rowPres)
         navColA.0.snap(navTargetColors[0].x); navColA.1.snap(navTargetColors[0].y); navColA.2.snap(navTargetColors[0].z)
         navColB.0.snap(navTargetColors[1].x); navColB.1.snap(navTargetColors[1].y); navColB.2.snap(navTargetColors[1].z)
-        navRetractUntil = 0
         navMoving = false
     }
 
-    mutating func stepNav(dt: Float, now: CFTimeInterval) {
+    mutating func stepNav(dt: Float) {
         let railW = geometry.x
-        let retracting = !navInDirect && (navSpacePending || now < navRetractUntil)
-        if !retracting { navRetractUntil = 0 }
 
         let rowRect = navRowRect.map { ($0.x + $0.z * 0.5, $0.y + $0.w * 0.5, $0.z * 0.5, $0.w * 0.5) }
         let targetSpPres: Float = (!navInDirect && navSpaceTargetY != nil) ? 1 : 0
         let targetSpX: Float = targetSpPres > 0.5 ? railW * 0.5 : (rowRect.map { $0.0 - $0.2 + 14 } ?? railW * 0.5)
         let targetSpY: Float = navSpaceTargetY ?? rowRect?.1 ?? 26
-        let targetRowPres: Float = (rowRect != nil && !retracting) ? 1 : 0
+        let targetRowPres: Float = rowRect != nil ? 1 : 0
         let (targetRowX, targetRowY, targetRowHW, targetRowHH): (Float, Float, Float, Float)
         if let (cx, cy, hw, hh) = rowRect {
-            if targetRowPres > 0.5 {
-                (targetRowX, targetRowY, targetRowHW, targetRowHH) = (cx, cy, hw, hh)
-            } else {
-                (targetRowX, targetRowY, targetRowHW, targetRowHH) = (railW + 8, cy, 10, hh)
-            }
+            (targetRowX, targetRowY, targetRowHW, targetRowHH) = (cx, cy, hw, hh)
         } else {
-            (targetRowX, targetRowY, targetRowHW, targetRowHH) = (railW + 8, targetSpY, 10, 14)
+            // Hold the current row y if no row is active so the pill never
+            // flies across the sidebar toward the space tile.
+            (targetRowX, targetRowY, targetRowHW, targetRowHH) = (railW + 8, navRowSpring.y, 10, 14)
         }
 
         if targetRowPres > 0.5 && navRowPres.value < 0.08 && !navInDirect, let (_, cy, _, hh) = rowRect {
@@ -2362,7 +2345,7 @@ private struct SpaceGlowState {
         moving = navColB.0.step(cols[1].x, dt, omega: 11, zeta: 0.90) || moving
         moving = navColB.1.step(cols[1].y, dt, omega: 11, zeta: 0.90) || moving
         moving = navColB.2.step(cols[1].z, dt, omega: 11, zeta: 0.90) || moving
-        navMoving = moving || retracting
+        navMoving = moving
     }
 }
 
@@ -2448,7 +2431,7 @@ private final class SpaceGlowDriver: @unchecked Sendable {
                 s.lastTick = now
                 s.time = (s.time + dt).truncatingRemainder(dividingBy: 3600)
                 if s.navMode {
-                    s.stepNav(dt: dt, now: now)
+                    s.stepNav(dt: dt)
                 } else if let targetY = s.targetY {
                     s.spring.step(targetY, dt, seed: s.seed)
                 }

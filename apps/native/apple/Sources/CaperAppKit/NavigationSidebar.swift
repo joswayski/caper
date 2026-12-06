@@ -467,7 +467,6 @@ import CaperCore
         }
         let inDirect = selectedOverride == nil && model.selectedDirectMessageID != nil
         let selectedSpace = inDirect ? nil : (selectedOverride ?? model.openingSpaceID ?? model.selectedSpaceID)
-        let spacePending = !inDirect && (selectedOverride != nil || model.openingSpaceID != nil)
 
         var activeRow: SpaceGlowRow?
         var activeDirectPicture: CaperPicture?
@@ -508,7 +507,7 @@ import CaperCore
                 directItems.append(SpaceGlowDirectItem(center: rect.midY, picture: pic))
             }
             directItems.sort { $0.center < $1.center }
-        } else if !spacePending, let chID = model.selectedChannelID {
+        } else if let chID = model.selectedChannelID {
             let rowView: NSView? = browsing ? browseRows[chID] : (channelCards[chID]?.heading ?? channelCards[chID])
             if let rowView {
                 let rect = rowView.convert(rowView.bounds, to: sidebar)
@@ -529,7 +528,6 @@ import CaperCore
             selectedSpace: selectedSpace,
             activeRow: activeRow,
             inDirect: inDirect,
-            spacePending: spacePending,
             activeDirectPicture: activeDirectPicture,
             directItems: directItems,
             railTopOffset: railTopOffset,

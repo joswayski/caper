@@ -488,7 +488,6 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         }
         let inDirect = live && model.selectedDirectMessageID != nil
         let selectedSpace = inDirect ? nil : (live ? (model.openingSpaceID ?? glowSelected) : glowSelected)
-        let spacePending = live && !inDirect && model.openingSpaceID != nil
 
         var activeRow: SpaceGlowRow?
         var activeDirectPicture: CaperPicture?
@@ -522,7 +521,7 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
                 }
             }
             directItems.sort { $0.center < $1.center }
-        } else if !spacePending, let chID = selectedChannelID {
+        } else if let chID = selectedChannelID {
             let targetItem: Item = browsingChannels ? .browseResult(chID) : .channel(chID)
             if let path = dataSource.indexPath(for: targetItem),
                let attrs = channels.layoutAttributesForItem(at: path) {
@@ -545,7 +544,6 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
             selectedSpace: selectedSpace,
             activeRow: activeRow,
             inDirect: inDirect,
-            spacePending: spacePending,
             activeDirectPicture: activeDirectPicture,
             directItems: directItems,
             railTopOffset: railTopOffset,

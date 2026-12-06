@@ -444,6 +444,36 @@ test("returning restores each channel snapshot, rechecks access, and forgets rev
   assert.equal(navigation.peek("space1234567"), undefined, "cleanup must not resurrect revoked snapshots");
 });
 
+test("switching spaces and back restores the last selected channel even after old channel cleanup", async () => {
+  const spaceB = {
+    space: { id: "space9999999", name: "Beta" },
+    channels: [{ id: "beta00000001", spaceId: "space9999999", name: "general", private: false, joined: true }],
+    members: [],
+  };
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input: string | URL | Request) => {
+    const path = String(input);
+    if (path === "/api/spaces/space1234567") return Response.json(spaceDetail);
+    if (path === "/api/spaces/space9999999") return Response.json(spaceB);
+    if (path === "/api/spaces/unread") return Response.json({ spaces: [] });
+    if (path.includes("beta00000001")) {
+      return Response.json({
+        ...history("beta00000001"),
+        space: { id: "space9999999", name: "Beta" },
+      });
+    }
+    return Response.json(history(path.includes("other") ? "other1234567" : "first1234567"));
+  });
+  const navigation = createSpaceNavigation();
+  // Start on channel 1, switch to channel 2; channel 1's unmount cleanup fires after channel 2 is remembered.
+  navigation.remember(await navigation.take("space1234567", "first1234567"));
+  navigation.remember(await navigation.take("space1234567", "other1234567"));
+  navigation.rememberHistory({ ...history("first1234567"), cursor: "21" });
+  // Switch to another space and back to space 1 without an explicit channel ID.
+  navigation.remember(await navigation.take("space9999999"));
+  assert.equal(navigation.peek("space1234567")?.channelId, "other1234567");
+  assert.equal((await navigation.take("space1234567")).channelId, "other1234567");
+});
+
 test("a feedback refresh keeps older pages already loaded with Show more", () => {
   const report = (id: string) => ({ id }) as FeedbackReport;
   const ids = (page: { reports: FeedbackReport[] }) => page.reports.map((item) => item.id);
