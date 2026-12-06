@@ -69,13 +69,20 @@ describe("stats formatting", () => {
   });
 
   it("builds screen sharing sub-lines", () => {
-    expect(screenParts({ screenShares: 3, screenWatchMinutes: 95, longestScreenShareMinutes: 40 })).toEqual([
+    expect(
+      screenParts({ screenShares: 3, screenShareMinutes: 70, screenWatchMinutes: 95, longestScreenShareMinutes: 40 }),
+    ).toEqual([
       [3, "screen shares"],
+      [23, "minute average share"],
       [95, "minutes watched"],
       [40, "minute longest share"],
     ]);
-    // One share: the longest is that share, so it is left out.
-    expect(screenParts({ screenShares: 1, screenWatchMinutes: 1, longestScreenShareMinutes: 12 })).toEqual([
+    // Short shares keep a tenth of a minute.
+    expect(screenParts({ screenShares: 4, screenShareMinutes: 13 })[1]).toEqual([3.3, "minute average share"]);
+    // One share: average and longest are that share, so they are left out.
+    expect(
+      screenParts({ screenShares: 1, screenShareMinutes: 12, screenWatchMinutes: 1, longestScreenShareMinutes: 12 }),
+    ).toEqual([
       [1, "screen share"],
       [1, "minute watched"],
     ]);

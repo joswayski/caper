@@ -341,9 +341,9 @@ export function squishParts(mine?: AccountSquishes | null): [number, string][] {
   return mine && mine.squishes > 0 ? [[mine.squishes, "by you"]] : [];
 }
 
-/** Whole minutes, or tenths while calls are still short. */
-function averageCall(minutes: number, calls: number) {
-  const average = minutes / calls;
+/** Whole minutes, or tenths while calls and shares are still short. */
+function averageMinutes(minutes: number, count: number) {
+  const average = minutes / count;
   return average < 10 ? Math.round(average * 10) / 10 : Math.round(average);
 }
 
@@ -353,7 +353,7 @@ export function voiceParts(
 ): [number, string][] {
   const parts: [number, string][] = [[stats.voiceCalls, plural(stats.voiceCalls, "call")]];
   if (stats.voiceCallMinutes !== undefined && stats.voiceCalls > 0) {
-    parts.push([averageCall(stats.voiceCallMinutes, stats.voiceCalls), "minute average call"]);
+    parts.push([averageMinutes(stats.voiceCallMinutes, stats.voiceCalls), "minute average call"]);
   }
   if (stats.voiceCalls > 1 && stats.longestVoiceCallMinutes !== undefined) {
     parts.push([stats.longestVoiceCallMinutes, "minute longest call"]);
@@ -361,12 +361,18 @@ export function voiceParts(
   return parts;
 }
 
-/** Sub-lines under Minutes of screen sharing: shares, minutes watched, and the longest share (once there are several). */
+/**
+ * Sub-lines under Minutes of screen sharing: shares, the average share, minutes watched, and the
+ * longest share. Average and longest wait for several shares; with one they repeat the total.
+ */
 export function screenParts(
-  stats: Pick<Stats, "screenShares" | "screenWatchMinutes" | "longestScreenShareMinutes">,
+  stats: Pick<Stats, "screenShares" | "screenShareMinutes" | "screenWatchMinutes" | "longestScreenShareMinutes">,
 ): [number, string][] {
   const shares = stats.screenShares ?? 0;
   const parts: [number, string][] = [[shares, plural(shares, "screen share")]];
+  if (shares > 1 && stats.screenShareMinutes !== undefined) {
+    parts.push([averageMinutes(stats.screenShareMinutes, shares), "minute average share"]);
+  }
   const watched = stats.screenWatchMinutes ?? 0;
   parts.push([watched, `${plural(watched, "minute")} watched`]);
   if (shares > 1 && stats.longestScreenShareMinutes !== undefined) {
