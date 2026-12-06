@@ -97,8 +97,9 @@ async fn avatar_migration_backfills_existing_profiles(pool: PgPool) {
         .await
         .unwrap();
     // Profile saves also return the custom picture column added much later
-    // (with the assets table it references, which this schema predates).
-    sqlx::raw_sql("ALTER TABLE users ADD COLUMN avatar_asset text")
+    // (with the assets table it references, which this schema predates) and
+    // the country column added after it.
+    sqlx::raw_sql("ALTER TABLE users ADD COLUMN avatar_asset text, ADD COLUMN country text")
         .execute(&pool)
         .await
         .unwrap();
