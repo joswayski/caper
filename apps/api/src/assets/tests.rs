@@ -1966,7 +1966,7 @@ async fn exercise_media_privacy(
         before + stored
     );
     sqlx::query(
-        "UPDATE public.assets SET created_at=now()-interval '20 minutes' WHERE external_id=ANY($1)",
+        "UPDATE public.assets SET created_at=now()-interval '31 minutes' WHERE external_id=ANY($1)",
     )
     .bind(&ids)
     .execute(&assets.pool)

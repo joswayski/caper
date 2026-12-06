@@ -3959,6 +3959,14 @@ async fn join_messages_allow_reactions_replies_and_threads_but_not_edits(pool: P
     let mut tx = pool.begin().await.unwrap();
     assert!(announce_join(&mut tx, space, users[1]).await.unwrap());
     tx.commit().await.unwrap();
+    // Reacting, replying and editing all need the member to have joined the channel.
+    sqlx::query(
+        "INSERT INTO public.channel_joins(channel_id,user_id) SELECT $1,id FROM public.users",
+    )
+    .bind(channel_id)
+    .execute(&pool)
+    .await
+    .unwrap();
 
     let join_id: String = sqlx::query_scalar(
         "SELECT external_id FROM public.messages WHERE channel_id=$1 AND payload->'content'->>'event'='joined'",
