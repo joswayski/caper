@@ -664,6 +664,9 @@ final class APIClientTests: XCTestCase {
         first.threadDraft = "a reply"
         await first.open(channelID: "chan00000002", displayName: "Me")
         first.draft = "open when quit"
+        // Quitting resigns active first, which flushes saves still waiting out
+        // their keystroke throttle (`applicationActivityChanged(active: false)`).
+        first.flushDraftSaves()
 
         let relaunched = launch("alice")
         await relaunched.open(channelID: "chan00000002", displayName: "Me")
