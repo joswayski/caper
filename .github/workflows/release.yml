@@ -296,12 +296,14 @@ jobs:
           [[ -z "${CAPER_SIGNING_KEYCHAIN:-}" ]] || security delete-keychain "$CAPER_SIGNING_KEYCHAIN" || true
           rm -f "$RUNNER_TEMP/notary.p8" "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP/apple.json" "$RUNNER_TEMP/caper-macos.provisionprofile"
 
-  # Cross-build Intel on the same local ARM64 VM and test under Rosetta.
-  # This is not physical Intel/macOS 15 acceptance. publish still does not
-  # wait for Intel; publish-intel adds it only after this build succeeds.
+  # Cross-build Intel on the same local ARM64 VM and test under Rosetta after
+  # Apple Silicon finishes, so Intel never grabs the single josemac-ui runner
+  # ahead of Apple Silicon or runs when Apple Silicon failed. This is not
+  # physical Intel/macOS 15 acceptance. publish still does not wait for Intel;
+  # publish-intel adds it only after this build succeeds.
   macos-intel:
     name: macOS / ${{ matrix.label }}
-    needs: resolve
+    needs: [resolve, macos]
     strategy:
       matrix:
         include:

@@ -2,8 +2,13 @@ name: Self-hosted Windows and Linux fallback
 
 # If a Windows/Linux job has waited more than an hour and no runner with its
 # label is working through jobs, cancel its run and re-run it on GitHub-hosted
-# Windows/Linux runners (see mac-route.yml). Never cancel a run with unfinished
-# local Mac work: macOS jobs must wait for the owner's Mac, without fallback.
+# Windows/Linux runners (see mac-route.yml). Never fall back to cloud Macs or
+# cancel the latest run waiting on local Mac jobs. Do cancel an older run that
+# a newer non-completed run of the same workflow on the same branch already
+# supersedes if its local Mac jobs have not started yet (no josemac job running
+# or succeeded, and no publish job running) or if a required release gate
+# (Desktop / Desktop checks / Apple Silicon) has already failed, so an obsolete
+# or doomed run cannot hold a concurrency group behind an offline or busy Mac.
 # Jobs only waiting their
 # turn behind a busy runner keep waiting: that hardware is the point, but only
 # for MAX_BUSY_WAIT_MINUTES, so a machine kept busy by back-to-back releases
@@ -52,13 +57,28 @@ jobs:
           echo "Labels with a busy self-hosted runner:${WORKING}"
           for status in queued in_progress; do
             gh api "repos/$REPO/actions/runs?status=$status&per_page=100" \
-              --jq '.workflow_runs[] | select(.run_attempt == 1) | "\(.id) \(.workflow_id) \(.head_branch)"'
-          done | sort -u | while read -r run workflow branch; do
+              --jq '.workflow_runs[] | "\(.id) \(.workflow_id) \(.head_branch) \(.run_attempt)"'
+          done | sort -u | while read -r run workflow branch attempt; do
+            attempt="${attempt:-1}"
             jobs="$(gh api "repos/$REPO/actions/runs/$run/jobs?per_page=100")"
             if jq -e '.jobs | any(.status != "completed" and any(.labels[]; startswith("josemac")))' <<<"$jobs" >/dev/null; then
+              newer="$(gh api "repos/$REPO/actions/workflows/$workflow/runs?branch=$branch&per_page=20" \
+                --jq "[.workflow_runs[] | select(.id > $run and .status != \"completed\").id] | max // empty")"
+              if [[ -n "$newer" ]]; then
+                mac_running="$(jq '[.jobs[] | select(.status == "in_progress" and any(.labels[]; startswith("josemac")))] | length' <<<"$jobs")"
+                mac_succeeded="$(jq '[.jobs[] | select(.status == "completed" and .conclusion == "success" and any(.labels[]; startswith("josemac")))] | length' <<<"$jobs")"
+                publish_running="$(jq '[.jobs[] | select(.status == "in_progress" and ((.name | startswith("Publish")) or (.name | startswith("Add Intel"))))] | length' <<<"$jobs")"
+                gate_failed="$(jq '[.jobs[] | select(.status == "completed" and .conclusion == "failure" and ((.name | startswith("Desktop")) or .name == "macOS / Apple-Silicon"))] | length' <<<"$jobs")"
+                if (( publish_running == 0 )) && (( (mac_running == 0 && mac_succeeded == 0) || gate_failed > 0 )); then
+                  echo "Run $run has unfinished local Mac work but is superseded by run $newer (mac_running=$mac_running, mac_succeeded=$mac_succeeded, gate_failed=$gate_failed); cancelling."
+                  gh api -X POST "repos/$REPO/actions/runs/$run/cancel" >/dev/null || continue
+                  continue
+                fi
+              fi
               echo "Run $run has unfinished local Mac work; leaving it queued or running."
               continue
             fi
+            (( attempt == 1 )) || continue
             stuck="$(jq '
               [.jobs[] | select(.status == "queued")
                        | select(any(.labels[]; startswith("josewin") or startswith("joselinux")))

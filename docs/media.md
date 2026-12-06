@@ -4711,7 +4711,9 @@ the owner's existing Mac VMs: `josemac-ui` (`ci-mac-1-caper`) for macOS and
 unavailable; there is no cloud Mac fallback, including on retries. Intel builds
 cross-compile the app and updater for x86_64 and test under Rosetta on the ARM64
 VM; this is not physical Intel or macOS 15 acceptance. The fallback watchdog
-does not cancel runs with unfinished local Mac jobs.
+never falls back to cloud Macs or cancels the latest run waiting on local Mac
+jobs; it only cancels an older run superseded by a newer pending run when its
+Mac jobs have not started yet or a required release gate has already failed.
 
 The existing VM admission hook permits pushes and manual runs on `main`, not
 schedules. Apple development suites therefore run only on manual `main` runs;

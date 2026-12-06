@@ -1069,7 +1069,8 @@ enum PendingAction { case retry, edit, dismiss }
     }
 
     /// Resets every piece of row state before returning to the timeline reuse pool.
-    func prepareForReuse() {
+    override func prepareForReuse() {
+        super.prepareForReuse()
         cancelArrivalMotion()
         alphaValue = 1
         layer?.setAffineTransform(.identity)
