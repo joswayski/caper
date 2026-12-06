@@ -961,7 +961,7 @@ test("terminal reconnect failure stops mic monitoring before an explicit join", 
   await client.setMonitoring(true);
 
   const reconnectable = client as unknown as { reconnects: number; rejoin(): Promise<void> };
-  reconnectable.reconnects = 3;
+  reconnectable.reconnects = 8;
   await reconnectable.rejoin();
   assert.equal(states.at(-1)?.phase, "failed");
   assert.equal(states.at(-1)?.monitoring, false);

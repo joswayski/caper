@@ -2,7 +2,6 @@ import {
   Fragment,
   lazy,
   memo,
-  Suspense,
   useCallback,
   useEffect,
   useId,
@@ -16,6 +15,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { LazyBoundary } from "../components/LazyBoundary";
 import {
   ArrowLeft,
   Ban,
@@ -239,9 +239,9 @@ function AddEmojiDialogGate() {
   const request = useAddEmojiRequest();
   if (!request) return null;
   return (
-    <Suspense fallback={null}>
+    <LazyBoundary>
       <LazyAddEmojiDialogHost />
-    </Suspense>
+    </LazyBoundary>
   );
 }
 
@@ -658,9 +658,9 @@ function CreateSpaceForm({
     <Dialog title="Create a space" dismissOnBackdrop={!pending} onClose={onCancel}>
       {form}
       {onJoined && (
-        <Suspense fallback={null}>
+        <LazyBoundary>
           <JoinInviteLinkForm disabled={pending} onJoined={onJoined} />
-        </Suspense>
+        </LazyBoundary>
       )}
     </Dialog>
   ) : (
@@ -1415,21 +1415,21 @@ function ManageSpaceDialog({
       )}
       {!inviteOnly && manageSpace && (
         <div className="space-icon-section">
-          <Suspense fallback={null}>
+          <LazyBoundary>
             <SpaceIconSettings
               space={detail.space}
               onChanged={(space) => onChanged({ ...detail, space: withSpaceIcon(detail.space, space), members })}
             />
-          </Suspense>
+          </LazyBoundary>
         </div>
       )}
       {!inviteOnly && (
-        <Suspense fallback={null}>
+        <LazyBoundary>
           <SpaceEmojiSettings spaceId={detail.space.id} selfId={getRememberedAccount()?.id} />
-        </Suspense>
+        </LazyBoundary>
       )}
       {(inviteOnly ? createInvites : seesInvites) && (
-        <Suspense fallback={null}>
+        <LazyBoundary>
           <InviteLinkManager
             key={`${detail.space.id}-${inviteChannelId ?? "default"}`}
             spaceId={detail.space.id}
@@ -1437,18 +1437,18 @@ function ManageSpaceDialog({
             prepareDefault={inviteOnly}
             channelId={inviteChannelId}
           />
-        </Suspense>
+        </LazyBoundary>
       )}
       {!inviteOnly && (manageInvites || viewSettings) && (
-        <Suspense fallback={null}>
+        <LazyBoundary>
           <VanityLinkSettings spaceId={detail.space.id} />
-        </Suspense>
+        </LazyBoundary>
       )}
       {!inviteOnly && manageSpace && (
         <JoinMessageSettings detail={detail} onChanged={(joinChannelId) => onChanged({ ...detail, joinChannelId })} />
       )}
       {!inviteOnly && !!roles.length && (
-        <Suspense fallback={null}>
+        <LazyBoundary>
           <RolesSection
             spaceId={detail.space.id}
             roles={roles}
@@ -1457,7 +1457,7 @@ function ManageSpaceDialog({
             authority={authority}
             onChanged={(next) => onChanged({ ...detail, roles: next, members })}
           />
-        </Suspense>
+        </LazyBoundary>
       )}
       <MemberManager
         inviteOnly={inviteOnly}
@@ -1473,7 +1473,7 @@ function ManageSpaceDialog({
         renderRoles={
           assignable.length
             ? (member) => (
-                <Suspense fallback={null}>
+                <LazyBoundary>
                   <MemberRoles
                     spaceId={detail.space.id}
                     member={member}
@@ -1485,7 +1485,7 @@ function ManageSpaceDialog({
                       onChanged({ ...detail, members: next });
                     }}
                   />
-                </Suspense>
+                </LazyBoundary>
               )
             : undefined
         }
@@ -1519,9 +1519,9 @@ function ManageSpaceDialog({
         }
       />
       {!inviteOnly && has(bits, "VIEW_AUDIT_LOG") && (
-        <Suspense fallback={null}>
+        <LazyBoundary>
           <AuditLog spaceId={detail.space.id} />
-        </Suspense>
+        </LazyBoundary>
       )}
       {!inviteOnly && owner && (
         <section className="danger-zone">
@@ -1697,7 +1697,7 @@ function ManageChannelDialog({
         />
       )}
       {viewPermissions && !!detail.roles?.length && (
-        <Suspense fallback={null}>
+        <LazyBoundary>
           <ChannelPermissions
             spaceId={detail.space.id}
             channelId={channel.id}
@@ -1706,7 +1706,7 @@ function ManageChannelDialog({
             canEdit={manageRoles}
             bits={bits}
           />
-        </Suspense>
+        </LazyBoundary>
       )}
       {manageChannels && (
         <section className="danger-zone">
@@ -4795,7 +4795,7 @@ export default function Spaces({
       dismissOnBackdrop
       onClose={() => setFeedbackOpen(false)}
     >
-      <Suspense fallback={null}>
+      <LazyBoundary>
         <FeedbackInbox
           alwaysOpen
           waiting={feedbackWaiting}
@@ -4815,7 +4815,7 @@ export default function Spaces({
           onMore={() => feedback?.archived === feedbackArchived && void refreshFeedback(feedback.cursor ?? undefined)}
           onRetry={() => void refreshFeedback()}
         />
-      </Suspense>
+      </LazyBoundary>
     </Dialog>
   );
   const sidebarActions = useRef({
@@ -5104,7 +5104,7 @@ export default function Spaces({
     </button>
   );
   const inboxPanel = inboxOpen && account && (
-    <Suspense fallback={null}>
+    <LazyBoundary>
       <NotificationsInbox
         key={account.id}
         accountId={account.id}
@@ -5113,7 +5113,7 @@ export default function Spaces({
         onOpen={openInboxItem}
         onCount={setBadgeCount}
       />
-    </Suspense>
+    </LazyBoundary>
   );
 
   shortcutKeys.current = () => undefined;

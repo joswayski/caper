@@ -548,38 +548,49 @@ impl MediaApi {
                     .map_err(|_| MediaError::local("invalid media capability"))?,
             );
         }
-        let response = self
-            .client
-            .post(
-                self.root
-                    .join(operation)
-                    .map_err(|_| MediaError::local("invalid media operation"))?,
-            )
-            .headers(headers)
-            .json(&body)
-            .send()
-            .await
-            .map_err(|_| MediaError::local("media request failed or timed out"))?;
-        if !response.status().is_success() {
+        let url = self
+            .root
+            .join(operation)
+            .map_err(|_| MediaError::local("invalid media operation"))?;
+        let mut attempt = 0u32;
+        loop {
+            let response = self
+                .client
+                .post(url.clone())
+                .headers(headers.clone())
+                .json(&body)
+                .send()
+                .await
+                .map_err(|_| MediaError::local("media request failed or timed out"))?;
+            if response.status().is_success() {
+                return Ok(response);
+            }
             let status = response.status();
             let error_id = response
                 .headers()
                 .get("x-caper-error-id")
                 .and_then(|value| value.to_str().ok())
                 .map(str::to_owned);
-            let body = response.json::<Value>().await.unwrap_or(Value::Null);
+            let error_body = response.json::<Value>().await.unwrap_or(Value::Null);
+            let code = error_body["code"].as_str().map(str::to_owned);
+            // Explicit admission rejection before any provider mutation: safe
+            // to retry across a rolling API deploy with bounded backoff.
+            if status.as_u16() == 503 && code.as_deref() == Some("api_draining") && attempt < 3 {
+                tokio::time::sleep(Duration::from_millis(250 << attempt)).await;
+                attempt += 1;
+                continue;
+            }
             return Err(MediaError {
                 operation: Some(operation.into()),
                 status: Some(status.as_u16()),
-                code: body["code"].as_str().map(str::to_owned),
+                code,
                 error_id,
-                detail: body["error"]
+                detail: error_body["error"]
                     .as_str()
                     .map(str::to_owned)
                     .unwrap_or_else(|| format!("media service returned {status}")),
             });
         }
-        Ok(response)
     }
 
     async fn post_empty(
@@ -2684,13 +2695,15 @@ impl NativeSession {
                 Err(error) => {
                     retire(&transceivers);
                     self.local_control.clear_own_screen();
-                    // Refused before reaching the provider: the offer was never
-                    // answered, so roll it back. A provider failure ended this
-                    // participant on the server, as a failed publication does.
-                    if error
+                    // Refused before reaching the provider (limit, permission,
+                    // or explicit draining): the offer was never answered, so
+                    // roll it back without poisoning the peer connection.
+                    let refused_before_provider = error
                         .status
                         .is_some_and(|status| status < 500 && status != 408)
-                    {
+                        || (error.status == Some(503)
+                            && error.code.as_deref() == Some("api_draining"));
+                    if refused_before_provider {
                         if let Ok(rollback) = SessionDescription::parse("", SdpType::Rollback) {
                             let _ = self.peer.set_local_description(rollback).await;
                         }
@@ -2744,10 +2757,21 @@ impl NativeSession {
 
     /// Answers "Still sharing?": the share runs another check period.
     pub async fn confirm_share(&mut self) -> Result<(), VoiceError> {
-        self.api
-            .post_empty("share-confirm", &self.token, json!({}))
-            .await
-            .map_err(VoiceError::Media)
+        let mut attempt = 0u32;
+        loop {
+            match self
+                .api
+                .post_empty("share-confirm", &self.token, json!({}))
+                .await
+            {
+                Ok(()) => return Ok(()),
+                Err(error) if error.retryable() && attempt < 4 => {
+                    tokio::time::sleep(Duration::from_secs(1 << attempt)).await;
+                    attempt += 1;
+                }
+                Err(error) => return Err(VoiceError::Media(error)),
+            }
+        }
     }
 
     async fn subscribe(&mut self, track_id: &str) -> Result<(), VoiceError> {

@@ -1,5 +1,6 @@
-import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Search, X } from "lucide-react";
+import { LazyBoundary } from "../components/LazyBoundary";
 import PresenceDot from "../components/PresenceDot";
 import Avatar from "../components/Avatar";
 import { watchPresence } from "../gateway/client";
@@ -455,7 +456,7 @@ const MemberPresence = memo(function MemberPresence({
     const member = all.find((item) => item.id === personId);
     if (demo || !member || !roles || !roleAuthority || !assignableRoles(roleAuthority, roles).length) return;
     return (
-      <Suspense fallback={null}>
+      <LazyBoundary resetKey={member.id}>
         <MemberRoles
           key={member.id}
           spaceId={spaceId}
@@ -464,7 +465,7 @@ const MemberPresence = memo(function MemberPresence({
           authority={roleAuthority}
           onChanged={(roleIds) => onMemberRoles?.(member.id, roleIds)}
         />
-      </Suspense>
+      </LazyBoundary>
     );
   };
 

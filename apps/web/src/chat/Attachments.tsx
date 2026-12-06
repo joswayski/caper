@@ -1,7 +1,6 @@
 import {
   lazy,
   memo,
-  Suspense,
   useCallback,
   useContext,
   useEffect,
@@ -25,6 +24,7 @@ import {
   useRole,
 } from "@floating-ui/react";
 import { Check, EyeOff, FileText, FileWarning, Link, Maximize2, Pencil, Play, RotateCw, X } from "lucide-react";
+import { LazyBoundary } from "../components/LazyBoundary.tsx";
 import GifImage from "./GifImage.tsx";
 import MediaViewer, { type ViewAttachment, type ViewerEditing } from "./MediaViewer.tsx";
 import { MediaPreviewContext } from "./MediaPreviewContext.ts";
@@ -1132,7 +1132,7 @@ export function DraftAttachments({
         />
       )}
       {edited?.editable && editedSource && editing && onRemove && (
-        <Suspense fallback={null}>
+        <LazyBoundary resetKey={edited.key}>
           <AttachmentEditor
             key={edited.key}
             file={editedSource}
@@ -1152,7 +1152,7 @@ export function DraftAttachments({
               editing.save(edited.key, edit, preview);
             }}
           />
-        </Suspense>
+        </LazyBoundary>
       )}
     </>
   );

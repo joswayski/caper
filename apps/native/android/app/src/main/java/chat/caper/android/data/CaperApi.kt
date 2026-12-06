@@ -956,15 +956,28 @@ class CaperApi(
                 ?: if (method in setOf("POST", "PUT", "PATCH")) "{}".toRequestBody("application/json".toMediaType()) else null
             method(method, requestBody)
         }.build()
-        return client.newCall(request).awaitDecoded { response ->
-            val text = response.body.string()
-            if (!response.isSuccessful) {
-                val detail = runCatching { json.decodeFromString<ErrorBody>(text) }.getOrNull()
-                throw ApiException(response.code, detail?.error ?: "Request failed (${response.code}).", detail?.code, detail?.attemptsRemaining)
+        for (attempt in 0..3) {
+            try {
+                return client.newCall(request).awaitDecoded { response ->
+                    val text = response.body.string()
+                    if (!response.isSuccessful) {
+                        val detail = runCatching { json.decodeFromString<ErrorBody>(text) }.getOrNull()
+                        throw ApiException(response.code, detail?.error ?: "Request failed (${response.code}).", detail?.code, detail?.attemptsRemaining)
+                    }
+                    if (T::class == Unit::class || response.code == 204 || text.isBlank()) Unit as T
+                    else json.decodeFromString(text)
+                }
+            } catch (error: ApiException) {
+                // Explicit admission rejection before any server mutation: safe
+                // to retry across a rolling API deploy with bounded backoff.
+                if (error.status == 503 && error.code == "api_draining" && attempt < 3) {
+                    kotlinx.coroutines.delay(250L shl attempt)
+                    continue
+                }
+                throw error
             }
-            if (T::class == Unit::class || response.code == 204 || text.isBlank()) Unit as T
-            else json.decodeFromString(text)
         }
+        throw ApiException(503, "API is draining", "api_draining")
     }
 
     fun json() = json

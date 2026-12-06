@@ -519,6 +519,12 @@ impl AppState {
         }
     }
 
+    pub(crate) fn media_store_ready(&self) -> bool {
+        self.store
+            .as_ref()
+            .is_none_or(|store| store.subscribed.load(Ordering::Acquire))
+    }
+
     pub async fn enable_shared_media(
         &mut self,
         environment: &RuntimeEnvironment,

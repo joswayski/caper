@@ -285,8 +285,8 @@ impl App {
             } if generation == calls.generation => {
                 calls.rosters.remove(&channel);
                 calls.starts.remove(&channel);
-                calls.unavailable.insert(channel.clone());
                 if revoked {
+                    calls.unavailable.insert(channel.clone());
                     self.voice.borrow_mut().revoke_channel(&channel);
                 }
             }

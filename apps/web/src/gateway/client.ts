@@ -71,6 +71,7 @@ interface StreamSubscription {
 interface Stream {
   socket: SocketLike;
   hello: boolean;
+  draining: boolean;
   serverOffsetMs: number;
   closed: boolean;
   subscriptions: Map<string, StreamSubscription>;
@@ -100,6 +101,7 @@ interface PendingCommand {
   deadline: number;
   retries: number;
   retryTimer?: ReturnType<typeof setTimeout>;
+  sentOn?: Stream;
   signal?: AbortSignal;
   abort?: () => void;
 }
@@ -303,7 +305,8 @@ export class AppGateway {
       this.commands.set(id, pending);
       this.cancelIdleClose();
       this.ensureConnected();
-      if (this.active?.hello) this.sendCommand(this.active, pending);
+      const target = this.commandStream();
+      if (target) this.sendCommand(target, pending);
     });
   }
 
@@ -408,7 +411,14 @@ export class AppGateway {
       this.scheduleReconnect(replacement);
       return;
     }
-    const stream: Stream = { socket, hello: false, serverOffsetMs: 0, closed: false, subscriptions: new Map() };
+    const stream: Stream = {
+      socket,
+      hello: false,
+      draining: false,
+      serverOffsetMs: 0,
+      closed: false,
+      subscriptions: new Map(),
+    };
     if (replacement) this.candidate = stream;
     else this.active = stream;
     stream.openTimer = setTimeout(() => this.failed(stream), OPEN_TIMEOUT_MS);
@@ -442,8 +452,10 @@ export class AppGateway {
       stream.heartbeatTimer = setInterval(() => this.sendHeartbeat(stream), HEARTBEAT_INTERVAL_MS);
       this.sendHeartbeat(stream);
       for (const subscription of this.subscriptions.values()) this.sendSubscription(stream, subscription);
-      if (stream === this.active) this.sendPendingCommands(stream);
       this.maybePromote(stream);
+      if (stream === this.active || (stream === this.candidate && this.active?.draining)) {
+        this.sendPendingCommands(stream);
+      }
       return;
     }
     if (!stream.hello) throw new Error("Gateway frame received before hello.");
@@ -455,6 +467,7 @@ export class AppGateway {
       return;
     }
     if (frame.type === "migrating") {
+      stream.draining = true;
       if (stream === this.active && !this.candidate) this.open(true);
       else if (stream === this.candidate) this.failed(stream);
       return;
@@ -501,7 +514,10 @@ export class AppGateway {
       }
       if (stream !== this.active) return;
       subscription.callbacks.status?.(false);
-      if (frame.status === 503 && subscription.retries < MAX_SUBSCRIPTION_RETRIES) {
+      if (
+        (frame.status === 502 || frame.status === 503 || frame.status === 504) &&
+        subscription.retries < MAX_SUBSCRIPTION_RETRIES
+      ) {
         this.retrySubscription(subscription);
         return;
       }
@@ -514,19 +530,26 @@ export class AppGateway {
       if (frame.status >= 200 && frame.status < 300) this.finishCommand(frame.id, frame.body);
       else {
         const detail = errorBody(frame.body, `Call service returned ${frame.status}.`);
-        if (
-          pending.frame.method !== "typing" &&
-          ((frame.status === 409 && detail.code === "command_pending") ||
-            (frame.status === 503 && detail.code === "gateway_draining"))
-        ) {
-          if (detail.code === "gateway_draining" && !this.candidate) this.open(true);
-          this.retryCommand(frame.id, detail.code === "command_pending" ? 100 : 250);
+        const isPending = frame.status === 409 && detail.code === "command_pending";
+        const isGatewayDraining = frame.status === 503 && detail.code === "gateway_draining";
+        const isApiDraining = frame.status === 503 && detail.code === "api_draining" && pending.retries < 3;
+        if (pending.frame.method !== "typing" && (isPending || isGatewayDraining || isApiDraining)) {
+          pending.sentOn = undefined;
+          if (isGatewayDraining) {
+            stream.draining = true;
+            if (stream === this.candidate) this.failed(stream);
+            else if (!this.candidate) this.open(true);
+          }
+          this.retryCommand(frame.id, isPending ? 100 : 250);
         } else {
           this.finishCommand(frame.id, undefined, new GatewayError(frame.status, detail.message, detail.code));
         }
       }
       return;
     }
+    // Ignore unrecognized forward-compatible frame types added by a newer
+    // gateway during a rolling deploy rather than killing an active call's socket.
+    if (typeof frame.type === "string") return;
     throw new Error("Invalid gateway frame.");
   }
 
@@ -716,8 +739,12 @@ export class AppGateway {
     this.close(stream, "gateway disconnected");
     if (candidate) {
       this.candidate = undefined;
-      if (this.active && !this.active.closed) this.scheduleReconnect(true);
-      else this.scheduleReconnect(false);
+      if (this.active && !this.active.closed) {
+        if (this.active.hello && !this.active.draining) {
+          for (const id of this.commands.keys()) this.retryCommand(id, 250);
+        }
+        this.scheduleReconnect(true);
+      } else this.scheduleReconnect(false);
       return;
     }
     if (!active) return;
@@ -751,6 +778,12 @@ export class AppGateway {
     this.scheduleIdleClose();
   }
 
+  private commandStream(): Stream | undefined {
+    if (this.candidate?.hello && !this.candidate.draining) return this.candidate;
+    if (this.active?.hello && !this.active.draining) return this.active;
+    return undefined;
+  }
+
   private retryCommand(id: string, baseDelay: number) {
     const pending = this.commands.get(id);
     if (!pending || pending.retryTimer) return;
@@ -758,8 +791,8 @@ export class AppGateway {
     if (Date.now() + delay >= pending.deadline) return;
     pending.retryTimer = setTimeout(() => {
       pending.retryTimer = undefined;
-      if (!this.candidate && this.active?.hello && Date.now() < pending.deadline)
-        this.sendCommand(this.active, pending);
+      const target = this.commandStream();
+      if (target && Date.now() < pending.deadline) this.sendCommand(target, pending);
     }, delay);
   }
 
@@ -768,11 +801,16 @@ export class AppGateway {
     for (const [id, command] of this.commands) {
       if (command.frame.method === "typing") {
         this.finishCommand(id, undefined, new GatewayError(503, "Typing update discarded during reconnect."));
-      } else if (now < command.deadline) this.sendCommand(stream, command);
+      } else if (now < command.deadline && command.sentOn !== stream) {
+        clearTimeout(command.retryTimer);
+        command.retryTimer = undefined;
+        this.sendCommand(stream, command);
+      }
     }
   }
 
   private sendCommand(stream: Stream, command: PendingCommand) {
+    command.sentOn = stream;
     command.frame.issuedAt ??= Math.round(Date.now() + stream.serverOffsetMs);
     this.send(stream, command.frame);
   }

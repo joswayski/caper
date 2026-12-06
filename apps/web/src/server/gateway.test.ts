@@ -1256,3 +1256,51 @@ test("a replacement socket refusing profiles is still promoted for everything el
   assert.equal(f.sockets[0].closed, true, "promoted");
   assert.equal(f.sockets[1].closed, false);
 });
+
+test("commands route to ready candidate while active is migrating and retry api_draining", async (t) => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const f = setup(t);
+  const sub = f.gateway.subscribe({ kind: "media", channelId: "general", token: "tok" }, { event: () => undefined });
+  t.onTestFinished(() => sub.unsubscribe());
+  f.hello(0);
+  const subId = f.subscribe(0).id;
+  f.sockets[0].frame({ type: "event", id: subId, event: { type: "snapshot", revision: 1, participants: [] } });
+  f.sockets[0].frame({ type: "subscribed", id: subId });
+  await sub.ready;
+
+  // Active begins migrating; candidate opens and finishes hello while subscription is still catching up.
+  f.sockets[0].frame({ type: "migrating" });
+  assert.equal(f.sockets.length, 2);
+  f.hello(1);
+  assert.equal(f.sockets[0].closed, false, "candidate is not promoted before subscription catches up");
+
+  // A new command must go straight to the ready candidate instead of the draining active socket.
+  const pending = f.gateway.command({ method: "media.snapshot", channelId: "general", token: "tok" });
+  assert.equal(f.sockets[0].sent.filter((frame) => frame.type === "command").length, 0);
+  const first = f.sockets[1].sent.find((frame) => frame.type === "command")!;
+  assert.equal(first.method, "media.snapshot");
+
+  // Explicit api_draining retries cleanly on the candidate without dropping the call.
+  f.sockets[1].frame({
+    type: "result",
+    id: first.id,
+    status: 503,
+    body: { code: "api_draining", error: "API is draining" },
+  });
+  vi.advanceTimersByTime(250);
+  const retries = f.sockets[1].sent.filter((frame) => frame.type === "command");
+  assert.equal(retries.length, 2);
+  assert.deepEqual(retries[1], first);
+  f.sockets[1].frame({ type: "result", id: first.id, status: 200, body: { participants: [] } });
+  assert.deepEqual(await pending, { participants: [] });
+});
+
+test("unknown future gateway frames are ignored without disconnecting active calls", (t) => {
+  const f = setup(t);
+  const sub = f.gateway.subscribe({ kind: "media", channelId: "general", token: "tok" }, { event: () => undefined });
+  void sub.ready.catch(() => undefined);
+  t.onTestFinished(() => sub.unsubscribe());
+  f.hello(0);
+  f.sockets[0].frame({ type: "future_rollout_notice", detail: 1 });
+  assert.equal(f.sockets[0].closed, false);
+});

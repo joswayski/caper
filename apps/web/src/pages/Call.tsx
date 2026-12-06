@@ -2,7 +2,6 @@ import { primaryModifier } from "../spaces/shortcuts";
 import {
   Fragment,
   lazy,
-  Suspense,
   useCallback,
   useEffect,
   useId,
@@ -42,6 +41,7 @@ import type { ProfileFormHandle } from "../account/ProfileForm";
 import { hostProfileEditor } from "../account/profile-editor";
 import { DoNotDisturbBadge, DoNotDisturbMenu, useDoNotDisturb } from "../account/DoNotDisturb";
 import WhatsNew from "../updates/WhatsNew";
+import { LazyBoundary } from "../components/LazyBoundary";
 
 // The profile and Settings dialogs' editors (pictures, crop editor, GIF
 // shrinking, themes, privacy) load when they first open, not with every conversation.
@@ -1351,9 +1351,12 @@ export default function Call({
       credentials: "same-origin",
       signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]),
     })
-      .then(async (response) => (response.ok ? (response.json() as Promise<{ enabled: boolean }>) : { enabled: false }))
+      .then(async (response) => {
+        if (!response.ok) return undefined;
+        return (await response.json()) as { enabled: boolean };
+      })
       .then((result) => {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || !result) return;
         setAvailability((previous) =>
           previous[mediaRoot] === result.enabled ? previous : { ...previous, [mediaRoot]: result.enabled },
         );
@@ -1363,10 +1366,8 @@ export default function Call({
           );
       })
       .catch(() => {
-        if (!controller.signal.aborted)
-          setAvailability((previous) =>
-            previous[mediaRoot] === false ? previous : { ...previous, [mediaRoot]: false },
-          );
+        // Leave availability unchanged on transient network/deploy errors so
+        // an existing known-enabled account is not locked out of voice.
       });
     return () => controller.abort();
   }, [mediaRoot, voiceJoined, demo, account?.id]);
@@ -3127,7 +3128,7 @@ export default function Call({
         {/* The body scrolls beneath a fixed heading, so a classic scrollbar's
             gutter never cuts the heading's divider short. */}
         <div className="audio-dialog-body">
-          <Suspense fallback={null}>
+          <LazyBoundary resetKey={profileOpen}>
             {profileOpen && account && (
               <ProfileForm
                 ref={profileForm}
@@ -3140,7 +3141,7 @@ export default function Call({
                 }}
               />
             )}
-          </Suspense>
+          </LazyBoundary>
         </div>
       </dialog>
       <dialog
@@ -3167,7 +3168,7 @@ export default function Call({
           </button>
         </div>
         <div className="audio-dialog-body">
-          <Suspense fallback={null}>
+          <LazyBoundary resetKey={settingsOpen}>
             {settingsOpen && (
               <SettingsSections
                 account={account ?? undefined}
@@ -3217,7 +3218,7 @@ export default function Call({
                 }
               />
             )}
-          </Suspense>
+          </LazyBoundary>
         </div>
       </dialog>
       {!embedded && (

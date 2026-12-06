@@ -1,5 +1,6 @@
 import { ChevronLeft, ChevronRight, Images, ImageUp, Pencil, RefreshCw, Trash2 } from "lucide-react";
-import { lazy, Suspense, useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { lazy, useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { LazyBoundary } from "../components/LazyBoundary";
 import { PictureSourceSheet, touchLayout } from "../chat/AttachmentPicker";
 import type { AttachmentEdit } from "../chat/edit";
 import { pngIsAnimated, webpInfo } from "../chat/prepare";
@@ -430,7 +431,7 @@ function PictureEditor({
         </div>
       ) : (
         draft && (
-          <Suspense fallback={null}>
+          <LazyBoundary resetKey={draft.file}>
             <AttachmentEditor
               file={draft.file}
               kind="image"
@@ -442,7 +443,7 @@ function PictureEditor({
               onCancel={cancelEdit}
               onSave={(edit) => void upload(draft.file, edit)}
             />
-          </Suspense>
+          </LazyBoundary>
         )
       )}
       {error ? (

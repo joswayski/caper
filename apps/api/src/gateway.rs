@@ -42,9 +42,18 @@ pub struct Gateway {
     chat: Chat,
     application: Arc<application::Application>,
     drain: watch::Sender<bool>,
+    inflight: Arc<watch::Sender<usize>>,
     slots: Arc<Semaphore>,
     broker_ready: Arc<AtomicBool>,
     database_ready: Arc<AtomicBool>,
+}
+
+pub(crate) struct InflightGuard(Arc<watch::Sender<usize>>);
+
+impl Drop for InflightGuard {
+    fn drop(&mut self) {
+        self.0.send_modify(|count| *count = count.saturating_sub(1));
+    }
 }
 
 impl Gateway {
@@ -70,10 +79,12 @@ impl Gateway {
     }
     pub(crate) fn new(chat: Chat) -> Self {
         let (drain, _) = watch::channel(false);
+        let (inflight, _) = watch::channel(0);
         Self {
             chat,
             application: Arc::new(application::Application::default()),
             drain,
+            inflight: Arc::new(inflight),
             slots: Arc::new(Semaphore::new(128)),
             broker_ready: Arc::new(AtomicBool::new(false)),
             database_ready: Arc::new(AtomicBool::new(false)),
@@ -81,6 +92,18 @@ impl Gateway {
     }
     pub fn begin_shutdown(&self) {
         self.drain.send_replace(true);
+    }
+    pub(crate) fn track_inflight(&self) -> InflightGuard {
+        self.inflight.send_modify(|count| *count += 1);
+        InflightGuard(self.inflight.clone())
+    }
+    /// Waits for upgraded WebSockets and detached in-flight commands to finish
+    /// draining, bounded by the handoff and command timeouts so shutdown always
+    /// fits inside Kubernetes' termination grace period.
+    pub async fn wait_drained(&self) {
+        let limit = COMMAND_TIMEOUT.max(HANDOFF_WINDOW) + Duration::from_secs(1);
+        let mut inflight = self.inflight.subscribe();
+        let _ = tokio::time::timeout(limit, inflight.wait_for(|count| *count == 0)).await;
     }
 
     pub fn start(&self) {
@@ -191,6 +214,7 @@ async fn ready(State(state): State<Gateway>) -> StatusCode {
     if *state.drain.borrow()
         || !state.broker_ready.load(Ordering::Acquire)
         || !state.database_ready.load(Ordering::Acquire)
+        || !state.application.media_ready()
     {
         StatusCode::SERVICE_UNAVAILABLE
     } else {

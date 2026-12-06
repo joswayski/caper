@@ -15,6 +15,10 @@ public struct APIError: LocalizedError, Equatable {
         code != "ice_restart_retry" && code != "track_gone" && [401, 403, 404].contains(status)
     }
 
+    var isApiDraining: Bool {
+        status == 503 && code == "api_draining"
+    }
+
     var retryableVoiceControl: Bool {
         if code == "ice_restart_invalid" { return false }
         if code == "ice_restart_retry" { return true }
@@ -1271,24 +1275,33 @@ public actor APIClient {
         request.setValue(Self.clientLabel, forHTTPHeaderField: "x-caper-client")
         if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "authorization") }
         extraHeaders.forEach { request.setValue($1, forHTTPHeaderField: $0) }
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
-        guard (200..<300).contains(http.statusCode) else {
-            // Only 401 means the chat capability itself is invalid; a 403 is a
-            // refusal (such as a block) that a new session would not change.
-            if http.statusCode == 401, let chatToken = extraHeaders["x-caper-chat-token"],
-               cachedChatSession?.session.token == chatToken {
-                cachedChatSession = nil
+        for attempt in 0...3 {
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+            guard (200..<300).contains(http.statusCode) else {
+                // Only 401 means the chat capability itself is invalid; a 403 is a
+                // refusal (such as a block) that a new session would not change.
+                if http.statusCode == 401, let chatToken = extraHeaders["x-caper-chat-token"],
+                   cachedChatSession?.session.token == chatToken {
+                    cachedChatSession = nil
+                }
+                let detail = try? decoder.decode(ErrorBody.self, from: data)
+                // Explicit admission rejection before any server mutation: safe
+                // to retry across a rolling API deploy with bounded backoff.
+                if http.statusCode == 503, detail?.code == "api_draining", attempt < 3 {
+                    try await Task.sleep(for: .milliseconds(250 * (1 << attempt)))
+                    continue
+                }
+                // DM privacy and block refusals use the client's own wording.
+                throw APIError(status: http.statusCode,
+                               message: DirectMessageErrors.message(code: detail?.code) ?? detail?.error ?? "That request did not work.",
+                               code: detail?.code, attemptsRemaining: detail?.attemptsRemaining)
             }
-            let detail = try? decoder.decode(ErrorBody.self, from: data)
-            // DM privacy and block refusals use the client's own wording.
-            throw APIError(status: http.statusCode,
-                           message: DirectMessageErrors.message(code: detail?.code) ?? detail?.error ?? "That request did not work.",
-                           code: detail?.code, attemptsRemaining: detail?.attemptsRemaining)
+            if T.self == Empty.self { return Empty() as! T }
+            do { return try decoder.decode(T.self, from: data) }
+            catch { throw APIError(status: 502, message: "Caper returned an invalid response.") }
         }
-        if T.self == Empty.self { return Empty() as! T }
-        do { return try decoder.decode(T.self, from: data) }
-        catch { throw APIError(status: 502, message: "Caper returned an invalid response.") }
+        throw APIError(status: 503, message: "API is draining", code: "api_draining")
     }
 }
 

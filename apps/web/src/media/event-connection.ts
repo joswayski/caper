@@ -58,8 +58,11 @@ export class EventConnection {
           const changed = this.connected !== online;
           this.connected = online;
           if (changed) this.live?.(online);
-          if (online) this.wasConnected = true;
-          if (changed && this.wasConnected) this.changed();
+          if (online) {
+            const reconnected = this.wasConnected;
+            this.wasConnected = true;
+            if (changed && reconnected) this.changed();
+          }
         },
         error: (error) => {
           if (!this.stopped) this.lost(error, false);

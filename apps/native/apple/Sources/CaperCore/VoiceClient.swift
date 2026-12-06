@@ -300,8 +300,12 @@ public final class VoiceClient {
     private var lastSnapshot: VoiceSnapshot?
     private var share: ShareSession?
     private var pollTask: Task<Void, Never>?
+    private var pollRetryTask: Task<Void, Never>?
+    private var controlFailedSince: ContinuousClock.Instant?
+    private var stateRetryTask: Task<Void, Never>?
     private var turnTask: Task<Void, Never>?
     private var reconnectTask: Task<Void, Never>?
+    private var reconnectingAttempt = false
     private var disconnectGraceTask: Task<Void, Never>?
     private var resubscribeTask: Task<Void, Never>?
     private var pullRetryTask: Task<Void, Never>?
@@ -542,6 +546,8 @@ public final class VoiceClient {
             joinTiming = VoiceJoinTiming(joinedMs: elapsed(started, clock.now), sessionMs: elapsed(sessionStarted, signaled),
                                          transportMs: elapsed(signaled, transportConnected), rosterMs: elapsed(transportConnected, rostered))
             phase = .connected
+            reconnectingAttempt = false
+            controlFailedSince = nil
             #if os(macOS) || os(iOS)
             audioDevice.publicationEnabled = !muted
             #endif
@@ -550,6 +556,12 @@ public final class VoiceClient {
             if let turn = joined.turn { scheduleTurnRenewal(turn, generation: attempt, peer: peer) }
         } catch {
             guard generation == attempt else { return }
+            let wasReconnecting = reconnectingAttempt
+            reconnectingAttempt = false
+            if wasReconnecting, !((error as? APIError)?.endsVoiceAccess == true), reconnectAttempts < 8 {
+                scheduleReconnect(generation: attempt)
+                return
+            }
             await teardown(sendLeave: true)
             guard generation == attempt else { return }
             phase = .failed; self.error = error.localizedDescription
@@ -751,17 +763,42 @@ public final class VoiceClient {
         }
     }
 
+    private static func isTransientControl(_ error: Error) -> Bool {
+        if let apiError = error as? APIError { return apiError.retryableVoiceControl }
+        return error is URLError
+    }
+
     private func refreshRoster(expectedGeneration attempt: Int, expectedPeer peer: RTCPeerConnection) async {
         guard (phase == .connected || phase == .joining), let token, self.peer === peer, generation == attempt else { return }
+        let started = ContinuousClock.now
         do {
             let snapshot: VoiceSnapshot = try await api.media(channelID: channelID, operation: "snapshot", token: token, body: EmptyBody())
             guard generation == attempt, self.peer === peer, (phase == .connected || phase == .joining) else { return }
+            controlFailedSince = nil
+            pollRetryTask?.cancel(); pollRetryTask = nil
             try await apply(snapshot: snapshot, generation: attempt, peer: peer, token: token)
         } catch {
             guard generation == attempt else { return }
             if let apiError = error as? APIError, apiError.endsVoiceAccess {
                 detachLocal(); phase = .failed; self.error = "Voice access ended. Rejoin to recover."
-            } else { scheduleReconnect(generation: attempt) }
+            } else if phase == .connected, Self.isTransientControl(error) {
+                let firstFailure = controlFailedSince ?? started
+                controlFailedSince = firstFailure
+                if firstFailure.duration(to: .now) >= .seconds(30) {
+                    scheduleReconnect(generation: attempt)
+                } else {
+                    pollRetryTask?.cancel()
+                    pollRetryTask = Task { [weak self, weak peer] in
+                        try? await Task.sleep(for: .seconds(3))
+                        guard !Task.isCancelled, let self, let peer,
+                              self.generation == attempt, self.peer === peer, self.phase == .connected else { return }
+                        self.pollRetryTask = nil
+                        await self.refreshRoster(expectedGeneration: attempt, expectedPeer: peer)
+                    }
+                }
+            } else {
+                scheduleReconnect(generation: attempt)
+            }
         }
     }
 
@@ -826,6 +863,9 @@ public final class VoiceClient {
                 catch let failure as APIError where failure.status == 404 {
                     // Web closeMid: the server already dropped subscriptions to a
                     // participant who left, so this is done, not lost voice access.
+                } catch where Self.isTransientControl(error) {
+                    // Departed audio is already stopped locally; transient close
+                    // errors during a deploy must not drop an active call.
                 }
                 guard generation == attempt, self.peer === peer else { return }
             }
@@ -841,9 +881,9 @@ public final class VoiceClient {
                     try checkCurrentAttempt(attempt, peer: peer)
                     unavailable = true
                     continue
-                } catch let failure as APIError where failure.status == 409 {
-                    // Another negotiation (an ICE restart for TURN renewal) is
-                    // pending on the server; pull this track on the next retry.
+                } catch let failure as APIError where failure.status == 409 || failure.isApiDraining {
+                    // Another negotiation or explicit pre-mutation API drain;
+                    // pull this track on the next retry without dropping the call.
                     try checkCurrentAttempt(attempt, peer: peer)
                     unavailable = true
                     continue
@@ -980,9 +1020,9 @@ public final class VoiceClient {
             do {
                 response = try await api.media(channelID: callChannelID, operation: "share", token: token,
                                                body: ShareBody(mid: transceiver.mid, sessionDescription: SDP(type: "offer", sdp: local.sdp)))
-            } catch let failure as APIError where failure.status < 500 && failure.status != 408 {
-                // Refused before reaching the provider (limit, permission): the
-                // offer was never answered, so roll it back; the microphone stays.
+            } catch let failure as APIError where (failure.status < 500 && failure.status != 408) || failure.isApiDraining {
+                // Refused before reaching the provider (limit, permission, draining):
+                // the offer was never answered, so roll it back; the microphone stays.
                 try? await peer.setLocalDescription(RTCSessionDescription(type: .rollback, sdp: ""))
                 transceiver.stopInternal()
                 session.transceiver = nil
@@ -999,7 +1039,7 @@ public final class VoiceClient {
         } catch {
             if share === session { endScreenShare(); screenShareNotice = nil }
             guard generation == attempt, self.peer === peer else { return }
-            if let failure = error as? APIError, failure.status < 500, failure.status != 408 {
+            if let failure = error as? APIError, (failure.status < 500 && failure.status != 408) || failure.isApiDraining {
                 self.error = Self.shareRefusal(failure)
             } else if !(error is CancellationError) {
                 // A provider failure ended this participant on the server, as
@@ -1035,17 +1075,27 @@ public final class VoiceClient {
     /// Answers "Still sharing?": the share runs another check period.
     public func confirmScreenShare() async {
         guard let session = share, session.publishedAt != nil, let token else { return }
-        do {
-            try await api.media(channelID: channelID, operation: "share-confirm", token: token, body: EmptyBody())
-            guard share === session else { return }
-            scheduleShareCheck(session)
-        } catch let failure as APIError where failure.status == 403 || failure.status == 404 {
-            // The share already ended, or you lost the Stream permission.
-            guard share === session else { return }
-            await stopScreenShare(notice: "Your screen share ended.")
-        } catch {
-            guard share === session else { return }
-            self.error = "Your answer didn’t reach Caper. Try again."
+        for attempt in 0...4 {
+            do {
+                try await api.media(channelID: channelID, operation: "share-confirm", token: token, body: EmptyBody())
+                guard share === session else { return }
+                scheduleShareCheck(session)
+                return
+            } catch let failure as APIError where failure.status == 403 || failure.status == 404 {
+                // The share already ended, or you lost the Stream permission.
+                guard share === session else { return }
+                await stopScreenShare(notice: "Your screen share ended.")
+                return
+            } catch {
+                guard share === session else { return }
+                if attempt < 4, Self.isTransientControl(error) {
+                    try? await Task.sleep(for: .seconds(1 << attempt))
+                    guard share === session else { return }
+                    continue
+                }
+                self.error = "Your answer didn’t reach Caper. Try again."
+                return
+            }
         }
     }
 
@@ -1163,6 +1213,7 @@ public final class VoiceClient {
         do {
             try await api.media(channelID: expectedChannelID, operation: "state", token: token, body: body)
             guard generation == attempt, peer === expectedPeer else { return }
+            stateRetryTask?.cancel(); stateRetryTask = nil
         }
         catch let failure as APIError where failure.endsVoiceAccess {
             guard generation == attempt, peer === expectedPeer else { return }
@@ -1170,7 +1221,18 @@ public final class VoiceClient {
             detachLocal(); phase = .failed; error = "Voice access ended. Rejoin to recover."
         } catch {
             guard generation == attempt, peer === expectedPeer else { return }
-            self.error = "Voice state did not sync: \(error.localizedDescription)"
+            if Self.isTransientControl(error) {
+                stateRetryTask?.cancel()
+                stateRetryTask = Task { [weak self, weak expectedPeer] in
+                    try? await Task.sleep(for: .seconds(1))
+                    guard !Task.isCancelled, let self, let expectedPeer,
+                          self.generation == attempt, self.peer === expectedPeer, self.phase == .connected else { return }
+                    self.stateRetryTask = nil
+                    await self.syncState()
+                }
+            } else {
+                self.error = "Voice state did not sync: \(error.localizedDescription)"
+            }
         }
     }
 
@@ -1209,6 +1271,8 @@ public final class VoiceClient {
         #endif
         diagnostics = nil; previousStatistics = nil; joinTiming = nil; joinChecks = nil
         pollTask?.cancel(); pollTask = nil
+        pollRetryTask?.cancel(); pollRetryTask = nil; controlFailedSince = nil
+        stateRetryTask?.cancel(); stateRetryTask = nil
         turnTask?.cancel(); turnTask = nil
         reconnectTask?.cancel(); reconnectTask = nil
         disconnectGraceTask?.cancel(); disconnectGraceTask = nil
@@ -1255,7 +1319,7 @@ public final class VoiceClient {
         guard generation == attempt, (phase == .connected || phase == .joining) else { return }
         guard reconnectTask == nil else { return }
         reconnectAttempts += 1
-        guard reconnectAttempts <= 3 else {
+        guard reconnectAttempts <= 8 else {
             generation += 1; detachLocal(); phase = .failed; error = "Connection lost. Please join again."
             return
         }
@@ -1272,6 +1336,7 @@ public final class VoiceClient {
             self.reconnectTask = nil
             self.rejoining = true; self.phase = .idle; self.rejoining = false
             guard let oldContext else { return }
+            self.reconnectingAttempt = true
             await self.joinCall(channelID: oldChannelID, context: oldContext, name: oldName)
         }
     }

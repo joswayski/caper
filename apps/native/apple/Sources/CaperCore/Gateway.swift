@@ -345,7 +345,7 @@ public actor Gateway {
             await subscription.handler(["type": "subscription.error", "status": frame["status"] as? Int ?? 0,
                                         "error": frame["error"] as? String ?? "Live updates failed."])
             await state(.connected, frame["error"] as? String)
-        default: throw URLError(.cannotParseResponse)
+        default: break
         }
     }
 
@@ -407,7 +407,9 @@ public actor Gateway {
         if (200..<300).contains(status) { finishCommand(id: id, value: body); return }
         let code = body["code"] as? String
         if pending.frame["method"] as? String != "typing",
-           (status == 409 && code == "command_pending") || (status == 503 && code == "gateway_draining") {
+           (status == 409 && code == "command_pending")
+            || (status == 503 && code == "gateway_draining")
+            || (status == 503 && code == "api_draining" && pending.retries < 3) {
             if code == "gateway_draining", candidate == nil { open(replacement: true) }
             guard pending.retryTask == nil else { return }
             let base = code == "command_pending" ? 100 : 250

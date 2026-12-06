@@ -329,7 +329,14 @@ class VoiceCallService : Service() {
                         if (engine === current && attempts.isCurrent(attempt)) runCatching {
                             current.applySnapshot(snapshot) { value -> scope.launch { participants(current, attempt, value) } }
                             schedulePullRetry(current, attempt)
-                        }.onFailure { if (it !is CancellationException) failCall(current, it) }
+                        }.onFailure { error ->
+                            if (error is CancellationException) return@onFailure
+                            if (error is ApiException && error.status == 503 && error.code == "api_draining") {
+                                schedulePullRetry(current, attempt)
+                            } else {
+                                failCall(current, error)
+                            }
+                        }
                     } },
                     onTerminal = { error -> scope.launch { failCall(current, error) } },
                 ).also { it.start() }
@@ -378,18 +385,16 @@ class VoiceCallService : Service() {
                         var wait = current.turnRefreshAfterMs() ?: return@launch
                         while (isActive) {
                             delay(wait.coerceAtLeast(1_000))
-                            // A dropped request or 5xx retries; the current TURN credentials are still valid.
+                            // A dropped request, timeout, or 5xx retries; the current TURN credentials stay valid for hours.
                             wait = try { current.refreshTurn() ?: return@launch }
-                            catch (error: Throwable) {
+                            catch (error: TimeoutCancellationException) {
+                                5_000
+                            } catch (error: Throwable) {
                                 if (error is CancellationException || !transientVoiceControlError(error)) throw error
                                 5_000
                             }
                         }
                     } catch (error: Throwable) {
-                        if (error is TimeoutCancellationException) {
-                            failCall(current, IOException("TURN renewal timed out.", error))
-                            return@launch
-                        }
                         if (error is CancellationException) throw error
                         failCall(current, error)
                     }
@@ -418,7 +423,15 @@ class VoiceCallService : Service() {
         val started = System.currentTimeMillis()
         while (engine === current && attempts.isCurrent(attempt)) {
             try {
-                current.heartbeat { value -> scope.launch { participants(current, attempt, value) } }
+                // Bound each attempt to 10s so one wedged socket during a pod
+                // restart cannot consume the whole 30s recovery budget at once.
+                try {
+                    withTimeout(10_000) {
+                        current.heartbeat { value -> scope.launch { participants(current, attempt, value) } }
+                    }
+                } catch (timeout: TimeoutCancellationException) {
+                    throw IOException("Voice heartbeat timed out.", timeout)
+                }
                 schedulePullRetry(current, attempt)
                 commitCallResult(current, attempt) { it.copy(error = null) }
                 return

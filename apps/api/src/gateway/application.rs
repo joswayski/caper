@@ -108,6 +108,10 @@ impl Application {
         })
     }
 
+    pub(super) fn media_ready(&self) -> bool {
+        self.state.as_ref().is_none_or(AppState::media_store_ready)
+    }
+
     async fn connect(chat: &Chat) -> Result<redis::aio::MultiplexedConnection, redis::RedisError> {
         chat.broker
             .get_multiplexed_async_connection_with_config(
@@ -512,6 +516,7 @@ pub(super) async fn upgrade(
         .clone()
         .try_acquire_owned()
         .map_err(|_| chat::unavailable())?;
+    let inflight = state.track_inflight();
     Ok(ws
         .read_buffer_size(4096)
         .write_buffer_size(0)
@@ -520,6 +525,7 @@ pub(super) async fn upgrade(
         .max_message_size(128 * 1024)
         .on_upgrade(move |socket| async move {
             let _slot = slot;
+            let _inflight = inflight;
             serve(socket, state, identity).await;
         })
         .into_response())
@@ -734,7 +740,9 @@ async fn serve(socket: WebSocket, state: Gateway, mut identity: Identity) {
                     Frame::Command(command) => {
                         if commands.len() >= 8 { break; }
                         let state = state.clone(); let identity = identity.clone(); let out = out.clone();
+                        let inflight = state.track_inflight();
                         commands.spawn(async move {
+                            let _inflight = inflight;
                             let id = command.id;
                             let result = tokio::time::timeout(COMMAND_TIMEOUT, execute(&state, &identity, &command))
                                 .await.unwrap_or_else(|_| Err(chat::unavailable()));

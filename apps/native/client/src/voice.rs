@@ -942,8 +942,9 @@ impl Voice {
                     );
                     break;
                 }
-                // A roster the gateway already pushed needn't hold up the join.
-                if Instant::now() >= next_snapshot && (ready || !roster_ready) {
+                // Keep renewing the call lease even while waiting for the
+                // gateway socket to finish reconnecting during a rollout.
+                if Instant::now() >= next_snapshot {
                     match runtime.block_on(session.snapshot()) {
                         Ok(snapshot) => {
                             roster_ready = true;
@@ -2003,11 +2004,13 @@ impl Voice {
                     self.outputs = outputs;
                 }
                 Report::Roster(g, snapshot) if g == self.state.generation => {
+                    self.error = None;
                     self.roster(snapshot);
                 }
                 Report::Gateway(g, media_gateway::Event::Snapshot { snapshot, .. })
                     if g == self.state.generation =>
                 {
+                    self.error = None;
                     self.roster(snapshot);
                 }
                 Report::Gateway(g, media_gateway::Event::AccessDenied { detail, .. })

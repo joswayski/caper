@@ -33,7 +33,7 @@ interface PreparedPublication {
 
 const CONNECT_TIMEOUT_MS = 12_000;
 const SHARE_ROSTER_GRACE_MS = 5_000;
-const MAX_REJOINS = 3;
+const MAX_REJOINS = 8;
 const FETCH_TIMEOUT_MS = 25_000;
 const SNAPSHOT_TIMEOUT_MS = 5_000;
 const CONTROL_RECOVERY_MS = 30_000;
@@ -140,6 +140,34 @@ function transientControlError(error: unknown) {
   return error instanceof CallApiError
     ? error.status === 408 || error.status === 429 || error.status >= 500
     : error instanceof TypeError || (error instanceof DOMException && error.name === "AbortError");
+}
+
+/** Explicit admission rejection before any Cloudflare mutation occurred. */
+function preMutationDraining(error: unknown) {
+  return (
+    error instanceof CallApiError &&
+    error.status === 503 &&
+    (error.code === "api_draining" || error.code === "gateway_draining")
+  );
+}
+
+/** Pre-mutation refusal that leaves the peer connection and server session intact. */
+function shareRefusedBeforeProvider(error: unknown) {
+  return (error instanceof CallApiError && error.status < 500 && error.status !== 408) || preMutationDraining(error);
+}
+
+function sleepAbortable(ms: number, signal: AbortSignal) {
+  let timer: number | undefined;
+  let abort!: () => void;
+  return new Promise<void>((resolve, reject) => {
+    abort = () => reject(signal.reason);
+    timer = window.setTimeout(resolve, ms);
+    signal.addEventListener("abort", abort, { once: true });
+    if (signal.aborted) abort();
+  }).finally(() => {
+    window.clearTimeout(timer);
+    signal.removeEventListener("abort", abort);
+  });
 }
 
 const MEDIA_OPERATIONS = new Set([
@@ -477,17 +505,7 @@ export class PublicCallClient {
           // Only this admission rejection guarantees the operation never started.
           // Never replay an ambiguous provider mutation after a generic 5xx/timeout.
           if (response.status === 503 && detail.code === "api_draining" && attempt < 3) {
-            let retryTimer: number | undefined;
-            let abort!: () => void;
-            await new Promise<void>((resolve, reject) => {
-              abort = () => reject(signal.reason);
-              retryTimer = window.setTimeout(resolve, 250 * 2 ** attempt);
-              signal.addEventListener("abort", abort, { once: true });
-              if (signal.aborted) abort();
-            }).finally(() => {
-              window.clearTimeout(retryTimer);
-              signal.removeEventListener("abort", abort);
-            });
+            await sleepAbortable(250 * 2 ** attempt, signal);
             continue;
           }
           throw new CallApiError(
@@ -955,9 +973,9 @@ export class PublicCallClient {
           token,
         );
       } catch (error) {
-        // Refused before reaching the provider (limit, permission): the offer
-        // was never answered, so roll it back and drop its transceivers.
-        if (error instanceof CallApiError && error.status < 500 && error.status !== 408) {
+        // Refused before reaching the provider (limit, permission, draining):
+        // the offer was never answered, so roll it back and drop its transceivers.
+        if (shareRefusedBeforeProvider(error)) {
           await pc.setLocalDescription({ type: "rollback" }).catch(() => undefined);
           for (const transceiver of share.transceivers) transceiver.stop();
           share.transceivers = [];
@@ -978,10 +996,7 @@ export class PublicCallClient {
         this.emit();
         // A provider failure ended this participant on the server, as after
         // a failed microphone publication.
-        if (
-          !(error instanceof CallApiError && error.status < 500 && error.status !== 408) &&
-          this.phase === "connected"
-        ) {
+        if (!shareRefusedBeforeProvider(error) && this.phase === "connected") {
           this.pc?.close();
           this.scheduleReconnect(reconnectReason("screen share", error));
         }
@@ -1009,7 +1024,24 @@ export class PublicCallClient {
   async confirmScreenShare() {
     const share = this.screenShare;
     if (!share?.published) return;
-    await this.api("share-confirm", {}, this.token);
+    const generation = this.generation;
+    const signal = this.captureController.signal;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await this.api("share-confirm", {}, this.token);
+        break;
+      } catch (error) {
+        if (
+          attempt >= 4 ||
+          !transientControlError(error) ||
+          signal.aborted ||
+          generation !== this.generation ||
+          this.screenShare !== share
+        )
+          throw error;
+        await sleepAbortable(1_000 * 2 ** attempt, signal);
+      }
+    }
     if (this.screenShare !== share) return;
     this.scheduleShareCheck();
     this.emit();
@@ -1728,12 +1760,29 @@ export class PublicCallClient {
       await pc.setRemoteDescription(withOpusDtx(offer));
       await pc.setLocalDescription(await pc.createAnswer());
       if (generation !== this.generation) throw new Error("Call session changed.");
-      await this.api(
-        "negotiate",
-        { sessionDescription: await localDescription(pc, this.captureController.signal) },
-        this.token,
-      );
+      await this.negotiateAnswer(pc, this.token, generation);
     }, generation);
+  }
+
+  /**
+   * Sends the local SDP answer for a pending pull, retrying explicit
+   * pre-mutation draining rejections with the same answer rather than dropping
+   * the call. Generic 5xx/timeouts stay ambiguous and trigger recovery.
+   */
+  private async negotiateAnswer(pc: RTCPeerConnection, token: string | undefined, generation: number) {
+    const signal = this.captureController.signal;
+    const sessionDescription = await localDescription(pc, signal);
+    for (let attempt = 0; ; attempt++) {
+      if (generation !== this.generation || !this.owns(pc)) return;
+      try {
+        await this.api("negotiate", { sessionDescription }, token);
+        return;
+      } catch (error) {
+        if (!preMutationDraining(error) || attempt >= 3 || signal.aborted || generation !== this.generation)
+          throw error;
+        await sleepAbortable(250 * 2 ** attempt, signal);
+      }
+    }
   }
 
   /**
@@ -1792,9 +1841,13 @@ export class PublicCallClient {
       try {
         response = await this.api<SessionDescriptionResponse>("subscribe", { trackId }, token);
       } catch (error) {
-        // Ordinary departure between roster delivery and subscription. The API
-        // authenticated us and rejected before touching the provider/SDP.
-        if (error instanceof CallApiError && error.status === 404 && error.code === "track_gone") return false;
+        // Ordinary departure or explicit pre-mutation draining leaves the call
+        // healthy; retryUnavailable will pull the track on backoff.
+        if (
+          (error instanceof CallApiError && error.status === 404 && error.code === "track_gone") ||
+          preMutationDraining(error)
+        )
+          return false;
         throw error;
       }
       if (generation !== this.generation || !this.owns(pc)) return true;
@@ -1804,11 +1857,7 @@ export class PublicCallClient {
       if (response.sessionDescription) {
         await pc.setRemoteDescription(withOpusDtx(response.sessionDescription));
         await pc.setLocalDescription(await pc.createAnswer());
-        await this.api(
-          "negotiate",
-          { sessionDescription: await localDescription(pc, this.captureController.signal) },
-          token,
-        );
+        await this.negotiateAnswer(pc, token, generation);
       } else if (response.requiresImmediateRenegotiation) {
         throw new Error("The media service requested negotiation without an offer.");
       }
@@ -1828,7 +1877,11 @@ export class PublicCallClient {
       try {
         response = await this.api<BatchSubscribeResponse>("subscribe", { trackIds: wanted }, token);
       } catch (error) {
-        if (error instanceof CallApiError && error.status === 404 && error.code === "track_gone") return false;
+        if (
+          (error instanceof CallApiError && error.status === 404 && error.code === "track_gone") ||
+          preMutationDraining(error)
+        )
+          return false;
         // An API without batches rejects the field during deserialization, before any mutation.
         if (error instanceof CallApiError && error.status === 422) {
           this.batchUnsupported = true;
@@ -1842,11 +1895,7 @@ export class PublicCallClient {
       if (response.sessionDescription) {
         await pc.setRemoteDescription(withOpusDtx(response.sessionDescription));
         await pc.setLocalDescription(await pc.createAnswer());
-        await this.api(
-          "negotiate",
-          { sessionDescription: await localDescription(pc, this.captureController.signal) },
-          token,
-        );
+        await this.negotiateAnswer(pc, token, generation);
       } else if (response.requiresImmediateRenegotiation) {
         throw new Error("The media service requested negotiation without an offer.");
       }

@@ -122,7 +122,8 @@ internal class MediaEventClient(
     }
     private fun scheduleLocked(replacement: Boolean) {
         if (reconnect?.isActive == true) return
-        val wait = (250L shl attempts.coerceAtMost(4)).coerceAtMost(3_000)
+        val base = (250L shl attempts.coerceAtMost(4)).coerceAtMost(3_000)
+        val wait = (base * (0.75 + kotlin.random.Random.nextDouble() * 0.5)).toLong()
         attempts++
         reconnect = scope.launch { delay(wait); synchronized(this@MediaEventClient) { reconnect = null }; open(replacement) }
     }

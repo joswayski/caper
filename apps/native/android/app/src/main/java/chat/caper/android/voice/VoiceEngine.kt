@@ -362,9 +362,9 @@ class VoiceEngine(
         } catch (error: ApiException) {
             // A newcomer's track is listed at publication but pullable only once its media flows.
             if (departedTrack(error)) return false
-            // Another negotiation (an ICE restart for TURN renewal) is pending on
-            // the server; pull this track on the next retry instead of ending the call.
-            if (error.status == 409) return false
+            // Another negotiation (an ICE restart for TURN renewal) or explicit
+            // pre-mutation API drain; pull this track on the next retry.
+            if (error.status == 409 || (error.status == 503 && error.code == "api_draining")) return false
             throw error
         }
         val mid = subscriptionMid(response)
@@ -478,8 +478,19 @@ class VoiceEngine(
 
     /** Answers "Still sharing?": the share runs another check period. */
     suspend fun confirmScreenShare() {
-        if (share?.published != true) return
-        media<Unit>("share-confirm", mediaToken = mediaToken ?: return)
+        val current = share ?: return
+        if (!current.published) return
+        val token = mediaToken ?: return
+        for (attempt in 0..4) {
+            try {
+                media<Unit>("share-confirm", mediaToken = token)
+                return
+            } catch (error: Throwable) {
+                if (error is CancellationException) throw error
+                if (attempt >= 4 || !transientVoiceControlError(error) || share !== current) throw error
+                delay(1_000L shl attempt)
+            }
+        }
     }
 
     /** Starts pulling [participantId]'s share (video, and sound when it has some). */
@@ -971,8 +982,9 @@ private class LocalShare(val capturer: ScreenCapturerAndroid, val helper: Surfac
 /** Sharing is unavailable here; nothing was sent. */
 class ScreenShareRefused(message: String) : IllegalStateException(message)
 
-/** The server refused the share before it reached the provider (limit, off, already sharing, no Stream). */
-internal fun shareRefused(error: ApiException) = error.status in 400..499 && error.status != 408
+/** The server refused the share before it reached the provider (limit, off, already sharing, no Stream, or draining). */
+internal fun shareRefused(error: ApiException) =
+    (error.status in 400..499 && error.status != 408) || (error.status == 503 && error.code == "api_draining")
 
 /** One EGL context for screen video: encoders, decoders and every viewer share it. */
 object ScreenVideo {

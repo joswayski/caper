@@ -109,7 +109,27 @@ public final class VoicePresenceModel {
     func receive(_ event: [String: Any], generation attempt: Int, channelID: String) {
         guard generation == attempt, watching.contains(channelID) else { return }
         if event["type"] as? String == "subscription.error" {
-            revoke(channelID: channelID)
+            let status = event["status"] as? Int ?? 0
+            if [401, 403, 404].contains(status) {
+                revoke(channelID: channelID)
+            } else {
+                subscriptions.removeValue(forKey: channelID)
+                Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(2))
+                    guard !Task.isCancelled, let self,
+                          self.generation == attempt,
+                          self.watching.contains(channelID),
+                          self.subscriptions[channelID] == nil else { return }
+                    let id = await self.gateway.subscribeMedia(channelID: channelID) { [weak self] event in
+                        self?.receive(event, generation: attempt, channelID: channelID)
+                    }
+                    guard self.generation == attempt, self.watching.contains(channelID) else {
+                        await self.gateway.unsubscribe(id)
+                        return
+                    }
+                    self.subscriptions[channelID] = id
+                }
+            }
             return
         }
         guard event["type"] as? String == "snapshot",

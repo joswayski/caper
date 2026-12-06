@@ -5,6 +5,9 @@ use std::{future::IntoFuture, sync::Arc, time::Duration};
 
 // Leave 20 seconds for provider cleanup and a margin inside Kubernetes' 60s grace.
 const HTTP_DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
+// Gateway waits up to 36s for WebSocket handoff/detached commands first; keep
+// its HTTP drain bounded so 5s preStop + 36s + 10s + 3s telemetry < 65s grace.
+const GATEWAY_HTTP_DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 
 mod telemetry;
 
@@ -109,18 +112,19 @@ async fn run_gateway(environment: &RuntimeEnvironment) -> Result<(), String> {
         event_name = "chat_gateway_listening",
         "chat gateway listening"
     );
-    serve_with_drain(listener, caper_api::gateway::router(state.clone()), async {
-        shutdown_signal().await;
-        state.begin_shutdown();
-        // Upgraded WebSockets outlive Axum's HTTP serve future. Keep the runtime
-        // alive through both handoff and accepted commands (including commands
-        // detached from a lost socket). Readiness and new commands fail now.
-        tokio::time::sleep(
-            caper_api::gateway::COMMAND_TIMEOUT.max(caper_api::gateway::HANDOFF_WINDOW)
-                + Duration::from_secs(1),
-        )
-        .await;
-    })
+    serve_with_drain_timeout(
+        listener,
+        caper_api::gateway::router(state.clone()),
+        async {
+            shutdown_signal().await;
+            state.begin_shutdown();
+            // Upgraded WebSockets outlive Axum's HTTP serve future. Keep the runtime
+            // alive until all sockets and detached commands finish (bounded by
+            // handoff/command timeouts). Readiness and new commands fail now.
+            state.wait_drained().await;
+        },
+        GATEWAY_HTTP_DRAIN_TIMEOUT,
+    )
     .await
     .map_err(|_| "chat gateway drain failed".to_owned())
 }
@@ -129,6 +133,15 @@ async fn serve_with_drain(
     listener: tokio::net::TcpListener,
     router: axum::Router,
     shutdown: impl std::future::Future<Output = ()>,
+) -> std::io::Result<()> {
+    serve_with_drain_timeout(listener, router, shutdown, HTTP_DRAIN_TIMEOUT).await
+}
+
+async fn serve_with_drain_timeout(
+    listener: tokio::net::TcpListener,
+    router: axum::Router,
+    shutdown: impl std::future::Future<Output = ()>,
+    drain_timeout: Duration,
 ) -> std::io::Result<()> {
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let server = axum::serve(listener, router)
@@ -143,7 +156,7 @@ async fn serve_with_drain(
     }
     let _ = stop.send(());
     tracing::info!("draining media API requests");
-    match tokio::time::timeout(HTTP_DRAIN_TIMEOUT, server).await {
+    match tokio::time::timeout(drain_timeout, server).await {
         Ok(result) => result,
         Err(_) => {
             // Axum's connection tasks can outlive the serve future. Do not run

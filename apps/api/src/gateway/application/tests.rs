@@ -114,6 +114,36 @@ async fn local_fanout_does_not_wake_unrelated_channels() {
 }
 
 #[tokio::test]
+async fn wait_drained_returns_once_inflight_sockets_and_commands_finish() {
+    let gateway = Gateway::new(Chat::new(
+        PgPoolOptions::new()
+            .connect_lazy("postgres://localhost:1/unused")
+            .unwrap(),
+        redis::Client::open("redis://localhost:1").unwrap(),
+    ));
+    tokio::time::timeout(Duration::from_millis(100), gateway.wait_drained())
+        .await
+        .expect("idle gateway must drain immediately");
+    let guard = gateway.track_inflight();
+    let waiter = tokio::spawn({
+        let gateway = gateway.clone();
+        async move {
+            gateway.wait_drained().await;
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert!(
+        !waiter.is_finished(),
+        "drain must wait while a socket or detached command is still active"
+    );
+    drop(guard);
+    tokio::time::timeout(Duration::from_millis(200), waiter)
+        .await
+        .expect("drain must complete as soon as inflight work finishes")
+        .unwrap();
+}
+
+#[tokio::test]
 async fn retired_unscoped_media_cannot_subscribe_or_replay_commands() {
     let gateway = Gateway::new(Chat::new(
         PgPoolOptions::new()
