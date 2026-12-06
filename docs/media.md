@@ -1338,10 +1338,11 @@ offer), the API posts "joined the space." in the space's join channel
 /api/spaces/{space}` returns `joinChannelId`). A person announces at most one
 join per channel a day, so leaving and rejoining can't flood it. Join messages
 never notify, never count as unread or toward the app badge, never appear in
-the notifications inbox, and can't be edited. Clients show them as one quiet
-line, and collapse consecutive joins within ten minutes of each other on the
-same day into "Ana, Ben and 3 others joined the space."; each name opens that
-person's profile. Older clients show the plain text.
+the notifications inbox, and can't be edited. Clients show each join on its own
+quiet line—without collapsing consecutive joins or grouping with surrounding
+messages—where the newcomer's name opens their profile and members can react,
+reply, start a thread, pin, forward, or delete just like an ordinary message.
+Older clients show the plain text.
 
 ### Invitation consent and abuse limits
 

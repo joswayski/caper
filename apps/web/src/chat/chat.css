@@ -6264,44 +6264,46 @@ a.chat-draft-preview {
 .chat-blocked-hidden {
   height: 1px;
 }
-/* "Ana and Ben joined the space.": one quiet line on the message grid, its
-   icon centered under the avatars, the newcomers' pictures stacked where
-   message text starts, the names opening their profile cards. */
-.chat-join {
+/* "Ana joined the space.": one quiet line on the normal message grid, its icon
+   centered under the avatars, the newcomer's picture where message text starts,
+   and their name opening their profile card — with normal hover tools,
+   reactions, replies, pins and threads underneath. */
+.chat-message-join {
+  padding-block: 6px;
+}
+.chat-join-icon {
   display: grid;
-  grid-template-columns: 34px auto minmax(0, max-content) auto;
-  justify-content: start;
+  place-items: center;
+  width: 34px;
+  height: 22px;
+  color: var(--accent-bright);
+}
+.chat-join-line {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  column-gap: 10px;
-  min-height: 36px;
-  padding: 6px 18px;
+  gap: 10px;
+  min-height: 22px;
+  padding-right: calc(108px + var(--quick-reaction-width, 0px));
   color: var(--text-muted);
   font-size: 0.86rem;
 }
-.chat-join > svg {
-  justify-self: center;
-  color: var(--accent-bright);
+.chat-message:where(.chat-thread-panel *) .chat-join-line {
+  padding-right: calc(82px + var(--quick-reaction-width, 0px));
 }
-.chat-join-faces {
-  display: flex;
-  align-items: center;
-}
-.chat-join-faces > span {
+.chat-join-face {
+  flex: 0 0 auto;
   width: 22px;
   height: 22px;
   overflow: hidden;
   border-radius: var(--radius-avatar);
-  box-shadow: 0 0 0 2px var(--surface-conversation);
 }
-.chat-join-faces > span + span {
-  margin-left: -6px;
-}
-.chat-join > p {
+.chat-join-line > p {
   margin: 0;
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.chat-join > time {
+.chat-join-line > time {
   flex: 0 0 auto;
   color: var(--text-muted);
   font-size: 0.72rem;
@@ -6330,8 +6332,8 @@ a.chat-draft-preview {
   .chat-blocked-run {
     padding-inline: 23px 14px;
   }
-  .chat-join {
-    padding-inline: 14px;
+  .chat-join-line {
+    padding-right: 36px;
   }
 }
 .chat-message-actions .message-action-danger {

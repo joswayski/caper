@@ -54,7 +54,7 @@ import {
   useDateFormat,
   useTimeFormat,
 } from "./dates.ts";
-import { channelNewMessagesId, groupsWithPrevious, joinRuns } from "./grouping.ts";
+import { channelNewMessagesId, groupsWithPrevious, isJoin } from "./grouping.ts";
 import { replyReference, ReplyContext, ReplyDraft } from "./Replies.tsx";
 import MessageRow, {
   AuthorAvatar,
@@ -755,7 +755,8 @@ export default function Chat({
     (attachmentId: string, anchor: HTMLElement, onHideSpoiler?: ViewerTarget["onHideSpoiler"]) =>
       setViewerTarget({ messageId, attachmentId, anchor, forwarded, onHideSpoiler });
   const openEdit = (messageId: string) => {
-    if (findMessage(messageId)?.forward) return;
+    const target = findMessage(messageId);
+    if (!target || target.forward || isJoin(target)) return;
     setActionTarget(undefined);
     setHistoryTarget(undefined);
     setEditTarget(messageId);
@@ -1785,7 +1786,6 @@ export default function Chat({
   const typing = typingIndicator(state.typingAuthors.filter((author) => !blockedIds.has(author.id)));
   const ownId = state.author?.id;
   const channelRuns = useMemo(() => blockedRuns(messages, blockedIds, ownId), [messages, blockedIds, ownId]);
-  const channelJoins = useMemo(() => joinRuns(channelMessages), [channelMessages]);
   const threadRootId = state.thread?.rootId;
   const threadRuns = useMemo(() => {
     if (!threadRootId || !blockedIds.size) return new Map<string, BlockedRun>();
@@ -2117,7 +2117,7 @@ export default function Chat({
    * offers it only then.
    */
   const markUnreadAction = (message: ChatMessage, inThread: boolean) => {
-    if (!signedIn || !channelId || visitor) return undefined;
+    if (!signedIn || !channelId || visitor || isJoin(message)) return undefined;
     const rootId = inThread ? state.thread?.rootId : undefined;
     if (inThread) {
       const mine = (author?: { id: string }) => !!author && author.id === state.author?.id;
@@ -2324,7 +2324,6 @@ export default function Chat({
           runFirst={run?.first}
           runCount={run?.count}
           runShown={!!run && revealedRuns.has(run.first)}
-          joinRun={inThread || pending ? undefined : channelJoins.get(message.clientMessageId)}
           grouped={joinsPrevious(inThread ? previousInThread : messages[index - 1], message, inThread)}
           // The row above a follow-up gives up its bottom padding so the run reads as one block.
           continued={joinsPrevious(message, inThread ? nextInThread : messages[index + 1], inThread)}
@@ -2371,7 +2370,6 @@ export default function Chat({
       hydrated,
       dividerFormatter,
       revealedRuns,
-      channelJoins,
       joinsPrevious,
       threadNewMessagesId,
       newMessagesId,
@@ -2947,6 +2945,7 @@ export default function Chat({
               }}
               canEdit={
                 !actionMessage.forward &&
+                !isJoin(actionMessage) &&
                 !readOnly &&
                 !state.author?.isGuest &&
                 state.author?.id === actionMessage.author.id

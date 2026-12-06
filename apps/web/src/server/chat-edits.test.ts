@@ -291,8 +291,9 @@ test("Up edits the viewer's newest editable message in the composer's own conver
     message("peer", "3", { author: peer }),
     message("forwarded", "4", { forward: { message: null, seq: "4" } }),
     message("deleted", "5", { deletedAt: "2026-10-06T14:00:00Z" }),
-    message("peer-thread", "6", { author: peer }),
-    message("peer-reply", "7", { author: peer, threadRootId: "peer-thread" }),
+    message("joined", "6", { content: { version: 1, type: "text", text: "joined the space.", event: "joined" } }),
+    message("peer-thread", "7", { author: peer }),
+    message("peer-reply", "8", { author: peer, threadRootId: "peer-thread" }),
   ];
   assert.equal(lastEditableMessage(messages, "me")?.id, "first");
   assert.equal(lastEditableMessage(messages, "me", "first")?.id, "hidden-reply");

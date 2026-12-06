@@ -115,12 +115,7 @@ pub struct JoinRow {
 const JOIN_SIZE: f32 = 13.5;
 const JOIN_PAD: f32 = 5.0;
 const JOIN_ICON: f32 = 16.0;
-/// As web: at most five 22 DIP pictures, each 6 over the one before, in a
-/// 2 DIP ring of the conversation's colour, 10 before the text.
-const JOIN_FACES: usize = 5;
 const JOIN_FACE: f32 = 22.0;
-const JOIN_OVERLAP: f32 = 6.0;
-const JOIN_RING: f32 = 2.0;
 
 impl Row {
     /// The text screen readers read in the row's name: `plain`, with each
@@ -952,10 +947,10 @@ fn build(g: &Gfx, c: &Conversation, i: usize, width: f32) -> Result<Row> {
     if m.deleted {
         unsafe { text.SetDrawingEffect(&g.brushes.muted, text_range(0, plain16.len()))? };
     }
-    // A join line is quiet: smaller muted text, its names (the bold runs)
-    // in the text colour, then the time.
+    // A join line is quiet: smaller muted text, the newcomer's name (the bold
+    // run) in the text colour, then the time.
     let join = match &m.join {
-        Some(crate::model::Join::Line(people)) => {
+        Some(j) => {
             let names: Vec<(u32, u32)> = spans
                 .iter()
                 .filter(|(_, _, k)| matches!(k, SpanKind::Bold))
@@ -970,31 +965,23 @@ fn build(g: &Gfx, c: &Conversation, i: usize, width: f32) -> Result<Row> {
                 }
             }
             let time = g.layout(&gfx::wide(&m.time), &g.formats.time, 10_000.0)?;
-            let mut faces = Vec::new();
-            for &(_, _, member) in people.iter().take(JOIN_FACES) {
-                let initials = c.members.get(member).map_or("", |p| p.initials.as_str());
-                let l = g.layout(&gfx::wide(initials), &g.formats.quote_initials, JOIN_FACE)?;
-                unsafe {
-                    l.SetFontSize(9.0, text_range(0, initials.encode_utf16().count()))?;
-                    l.SetMaxHeight(JOIN_FACE)?;
-                }
-                faces.push((member, l));
+            let initials = c.members.get(j.member).map_or("", |p| p.initials.as_str());
+            let l = g.layout(&gfx::wide(initials), &g.formats.quote_initials, JOIN_FACE)?;
+            unsafe {
+                l.SetFontSize(9.0, text_range(0, initials.encode_utf16().count()))?;
+                l.SetMaxHeight(JOIN_FACE)?;
             }
-            let lead = match faces.len() {
-                0 => 0.0,
-                n => JOIN_FACE + (n - 1) as f32 * (JOIN_FACE - JOIN_OVERLAP) + 10.0,
-            };
             Some(JoinRow {
                 names,
                 time_w: gfx::metrics(&time).widthIncludingTrailingWhitespace,
                 time,
                 time_x: 0.0,
                 time_y: 0.0,
-                faces,
-                lead,
+                faces: vec![(j.member, l)],
+                lead: JOIN_FACE + 10.0,
             })
         }
-        _ => None,
+        None => None,
     };
     // A call record: a muted sentence with the caller's name in the name
     // colour, then its time in the header's small time size.
@@ -1216,10 +1203,6 @@ fn build(g: &Gfx, c: &Conversation, i: usize, width: f32) -> Result<Row> {
         join,
     };
     place(&mut row, m);
-    // A run's later joins show on its line: their rows take no room.
-    if matches!(m.join, Some(crate::model::Join::Hidden)) {
-        row.height = 0.0;
-    }
     Ok(row)
 }
 
@@ -1898,9 +1881,6 @@ pub fn draw_row(
     files: Option<&mut crate::files::Ctx>,
 ) -> Result<()> {
     let m = &c.messages[i];
-    if matches!(m.join, Some(crate::model::Join::Hidden)) {
-        return Ok(());
-    }
     let bitmap = if m.picture.is_some() {
         rows.picture(g, c, i)
     } else {
@@ -2233,26 +2213,13 @@ fn draw_content(
                 crate::theme::terracotta_bright(),
                 1.0,
             );
-            let ring = g.solid(crate::theme::surface_conversation())?;
             let radius = JOIN_FACE * 0.3;
-            for (k, (member, initials)) in j.faces.iter().enumerate() {
-                let fx = BODY_X + k as f32 * (JOIN_FACE - JOIN_OVERLAP);
+            for (member, initials) in &j.faces {
                 let a = rect(
-                    fx,
+                    BODY_X,
                     cy - JOIN_FACE / 2.0,
-                    fx + JOIN_FACE,
+                    BODY_X + JOIN_FACE,
                     cy + JOIN_FACE / 2.0,
-                );
-                fill_round(
-                    dc,
-                    rect(
-                        a.left - JOIN_RING,
-                        a.top - JOIN_RING,
-                        a.right + JOIN_RING,
-                        a.bottom + JOIN_RING,
-                    ),
-                    radius + JOIN_RING,
-                    &ring,
                 );
                 let Some(person) = c.members.get(*member) else {
                     continue;
@@ -2442,12 +2409,14 @@ impl crate::App {
 
     /// The person's name, as the line shows it.
     pub fn joiner_name(&self, i: usize, k: usize) -> String {
-        match self.c.messages.get(i).and_then(|m| m.join.as_ref()) {
-            Some(crate::model::Join::Line(people)) => people
-                .get(k)
-                .map_or_else(String::new, |(_, name, _)| name.clone()),
-            _ => String::new(),
+        if k != 0 {
+            return String::new();
         }
+        self.c
+            .messages
+            .get(i)
+            .and_then(|m| m.join.as_ref())
+            .map_or_else(String::new, |j| j.name.clone())
     }
 
     /// Name `k` on row `i`'s join line in client DIPs (its first line).

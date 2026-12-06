@@ -1513,8 +1513,15 @@ impl App {
                         new.unread = old.unread;
                         new.revealed = old.revealed.clone();
                         new.forward_revealed.clone_from(&old.forward_revealed);
-                        if let Some(join) = &old.join {
-                            live::set_join(&mut new, join.clone());
+                        if caper_client::joins::is_join(&m) && !m.is_deleted() {
+                            live::set_join(
+                                &mut new,
+                                model::Join {
+                                    id: m.id.clone(),
+                                    name: m.author.name.clone(),
+                                    member: old.author,
+                                },
+                            );
                         }
                         if new == *old {
                             continue;
@@ -1546,22 +1553,14 @@ impl App {
                     let mut new = live::message(&m, author, grouped, me.as_deref());
                     new.reaction_error = error;
                     new.date = date;
-                    // A join continuing a run adds its name to the run's
-                    // line and hides; another starts its own line.
-                    let row = self.c.messages.len();
-                    let head = self.ids.join_head(&m, row);
-                    if let Some(head) = head.filter(|&h| h < row) {
-                        live::join_add(&mut self.c.messages[head], &m, author);
-                        live::set_join(&mut new, model::Join::Hidden);
-                        if self.rows.replace(&self.g, &self.c, head)? {
-                            self.drawn = None;
-                        } else {
-                            self.redraw.push(head);
-                        }
-                    } else if caper_client::joins::is_join(&m) {
+                    if caper_client::joins::is_join(&m) && !m.is_deleted() {
                         live::set_join(
                             &mut new,
-                            model::Join::Line(vec![(m.id.clone(), m.author.name.clone(), author)]),
+                            model::Join {
+                                id: m.id.clone(),
+                                name: m.author.name.clone(),
+                                member: author,
+                            },
                         );
                     }
                     self.c.messages.push(new);

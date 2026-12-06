@@ -3893,3 +3893,121 @@ async fn channel_bits_gate_message_writes(pool: PgPool) {
         .await
         .unwrap();
 }
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires disposable loopback DATABASE_URL"]
+async fn join_messages_allow_reactions_replies_and_threads_but_not_edits(pool: PgPool) {
+    let mut users = Vec::new();
+    for name in ["join-owner", "join-newcomer"] {
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO public.users(external_id,username,display_name,avatar_id) VALUES($1,$1,$1,7) RETURNING id",
+        )
+        .bind(name)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let hash = Sha256::digest(name.as_bytes()).to_vec();
+        sqlx::query(
+            "INSERT INTO public.account_sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval '1 day')",
+        )
+        .bind(&hash)
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO public.chat_sessions(external_id,token_hash,name,user_id,account_session_hash) VALUES($1,$2,$1,$3,$2)",
+        )
+        .bind(name)
+        .bind(hash)
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        users.push(id);
+    }
+    let space: i64 = sqlx::query_scalar(
+        "INSERT INTO public.spaces(external_id,name,owner_id) VALUES('join-space','Join Space',$1) RETURNING id",
+    )
+    .bind(users[0])
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    for user in &users {
+        sqlx::query("INSERT INTO public.space_members(space_id,user_id) VALUES($1,$2)")
+            .bind(space)
+            .bind(user)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let channel = "join-general";
+    let channel_id: i64 = sqlx::query_scalar(
+        "INSERT INTO public.channels(external_id,space_id,name) VALUES($1,$2,'general') RETURNING id",
+    )
+    .bind(channel)
+    .bind(space)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE public.spaces SET join_channel_id=$1 WHERE id=$2")
+        .bind(channel_id)
+        .bind(space)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    assert!(announce_join(&mut tx, space, users[1]).await.unwrap());
+    tx.commit().await.unwrap();
+
+    let join_id: String = sqlx::query_scalar(
+        "SELECT external_id FROM public.messages WHERE channel_id=$1 AND payload->'content'->>'event'='joined'",
+    )
+    .bind(channel_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    // Another member can react, reply inline, and start a thread on the join message.
+    let reaction = persist_reaction(&pool, channel, &join_id, "join-owner", "👋", true)
+        .await
+        .unwrap();
+    assert_eq!(reaction["reactions"][0]["emoji"], "👋");
+
+    let inline_reply = send_message(
+        &pool,
+        channel,
+        "join-owner",
+        Uuid::new_v4(),
+        "Welcome!",
+        &[],
+        None,
+        false,
+        Some(&join_id),
+    )
+    .await
+    .unwrap();
+    assert_eq!(inline_reply["replyTo"]["id"], join_id);
+    assert_eq!(inline_reply["replyTo"]["text"], JOINED_TEXT);
+
+    let thread_reply = send_message(
+        &pool,
+        channel,
+        "join-owner",
+        Uuid::new_v4(),
+        "Glad you're here",
+        &[],
+        Some(&join_id),
+        false,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(thread_reply["threadRootId"], join_id);
+
+    // Join messages still cannot be edited by their author.
+    let err = editing::persist_edit(&pool, channel, &join_id, "join-newcomer", "hi", 1)
+        .await
+        .unwrap_err();
+    assert_eq!(err.status, StatusCode::CONFLICT);
+}

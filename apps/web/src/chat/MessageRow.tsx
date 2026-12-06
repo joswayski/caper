@@ -43,14 +43,13 @@ import type { ViewAttachment } from "./MediaViewer.tsx";
 import Avatar from "../components/Avatar";
 import AdminBadge from "./AdminBadge.tsx";
 import { blockedLabel } from "./blocked.ts";
+import { isJoin } from "./grouping.ts";
 import { feedbackAliases, mentionSegments, mentionsAccount, reportsFeedback, type MentionedUser } from "./mentions.ts";
 
 export type FreshUrls = Record<string, { url?: string; previewUrl?: string }>;
 
 const TOUCH_LAYOUT = "(max-width: 760px), (pointer: coarse)";
 const HOVER_POINTER = "(hover: hover) and (pointer: fine)";
-/** A join line stacks at most this many of its people's pictures. */
-const JOIN_FACES = 5;
 export const isTouchLayout = () => window.matchMedia(TOUCH_LAYOUT).matches;
 
 // chat.css hides a row's action buttons until hover or focus for a mouse, and
@@ -335,8 +334,6 @@ export interface MessageRowProps {
   divider?: string;
   /** The blocked run this message belongs to, by its first message. */
   runFirst?: string;
-  /** The run of "joined the space" messages this one belongs to; its first message shows it. */
-  joinRun?: { first: string; people: ChatMessage[] };
   runCount?: number;
   runShown: boolean;
   grouped: boolean;
@@ -392,7 +389,6 @@ function MessageRowView({
   runFirst,
   runCount = 0,
   runShown,
-  joinRun,
   grouped,
   continued,
   newMessages,
@@ -525,64 +521,9 @@ function MessageRowView({
       </div>
     );
   }
-  if (joinRun) {
-    // Every join stays one list item, so history paging is unchanged.
-    if (joinRun.first !== message.clientMessageId) return <div className="chat-blocked-hidden" />;
-    const people = joinRun.people;
-    const shown = people.length > 3 ? people.slice(0, 2) : people;
-    const others = people.length - shown.length;
-    const joiner = (person: ChatMessage) => (
-      <button
-        key={person.clientMessageId}
-        type="button"
-        className="chat-join-name"
-        onClick={(event) => actions.openAuthor(person.author, event.currentTarget)}
-      >
-        {person.author.name}
-      </button>
-    );
-    return (
-      <div data-motion-key={message.clientMessageId}>
-        {divider && (
-          <div className="chat-date-divider">
-            <time dateTime={message.createdAt}>{divider}</time>
-          </div>
-        )}
-        {newMessages && (
-          <div className="chat-date-divider chat-new-messages" role="separator" aria-label="New messages">
-            <span>New messages</span>
-          </div>
-        )}
-        <article
-          ref={row}
-          className={`chat-join${arriving ? " chat-message-arrive" : ""}${jumpAt !== undefined ? " chat-message-jump-target" : ""}`}
-          data-message-key={message.clientMessageId}
-          data-message-id={"id" in message ? message.id : undefined}
-        >
-          <UserPlus size={16} aria-hidden="true" />
-          <span className="chat-join-faces" aria-hidden="true">
-            {people.slice(0, JOIN_FACES).map((person) => (
-              <span key={person.clientMessageId}>
-                <Avatar person={person.author} name={person.author.name} />
-              </span>
-            ))}
-          </span>
-          <p>
-            {shown.map((person, index) => (
-              <Fragment key={person.clientMessageId}>
-                {index > 0 && (index === shown.length - 1 && !others ? " and " : ", ")}
-                {joiner(person)}
-              </Fragment>
-            ))}
-            {others > 0 && ` and ${others} others`} joined the space.
-          </p>
-          {hydrated && <time dateTime={message.createdAt}>{timeFormatter.format(new Date(message.createdAt))}</time>}
-        </article>
-      </div>
-    );
-  }
+  const join = "content" in message && !deleted && isJoin(message);
   const emojiOpen = actionMode === "emoji";
-  const groupStart = !grouped && !divider && !newMessages && run?.first !== message.clientMessageId;
+  const groupStart = !join && !grouped && !divider && !newMessages && run?.first !== message.clientMessageId;
   const call = "content" in message && !deleted ? callOf(message) : undefined;
   if (call && "content" in message) {
     // A call record is a system line: no avatar, actions or reactions.
@@ -653,7 +594,7 @@ function MessageRowView({
         )}
         <article
           ref={row}
-          className={`chat-message${grouped ? " chat-message-grouped" : ""}${continued ? " chat-message-continued" : ""}${pending ? " chat-message-pending" : ""}${!pending && message.pin ? ` chat-message-pinned${message.pin.author.id === viewerId ? " chat-message-pinned-own" : ""}` : ""}${arriving ? " chat-message-arrive" : ""}${jumpAt !== undefined ? " chat-message-jump-target" : ""}${!pending && !message.pin && mentionsAccount(message, ownId) ? " chat-message-mentioned" : ""}${threadActive ? " chat-message-thread-active" : ""}`}
+          className={`chat-message${join ? " chat-message-join" : ""}${grouped ? " chat-message-grouped" : ""}${continued ? " chat-message-continued" : ""}${pending ? " chat-message-pending" : ""}${!pending && message.pin ? ` chat-message-pinned${message.pin.author.id === viewerId ? " chat-message-pinned-own" : ""}` : ""}${arriving ? " chat-message-arrive" : ""}${jumpAt !== undefined ? " chat-message-jump-target" : ""}${!pending && !message.pin && mentionsAccount(message, ownId) ? " chat-message-mentioned" : ""}${threadActive ? " chat-message-thread-active" : ""}`}
           data-message-key={message.clientMessageId}
           data-message-id={"id" in message ? message.id : undefined}
           data-reply-to-me={
@@ -724,7 +665,11 @@ function MessageRowView({
               onOpen={() => actions.openReply(message.replyTo!)}
             />
           )}
-          {grouped ? (
+          {join ? (
+            <div className="chat-join-icon" aria-hidden="true">
+              <UserPlus size={16} />
+            </div>
+          ) : grouped ? (
             // The run's avatar is above; show the time here on hover instead.
             <div className="chat-grouped-time" aria-hidden="true">
               <span data-tip={fullTime || undefined}>{compactTime(message.createdAt, timeFormatter)}</span>
@@ -733,64 +678,85 @@ function MessageRowView({
             <AuthorAvatar author={author} name={name} actions={actions} />
           )}
           <div>
-            <header className={grouped ? "sr-only" : undefined}>
-              {grouped ? (
-                <strong>{author?.name ?? name}</strong>
-              ) : (
-                <AuthorName author={author} name={name} actions={actions} />
-              )}
-              {author?.admin && <AdminBadge />}
-              {author?.isGuest && <span>Guest</span>}
-              {headerTime}
-              {!grouped && edited}
-            </header>
-            {!inThread && message.threadRootId && (
-              <button
-                type="button"
-                className="chat-thread-context"
-                onMouseEnter={() => actions.prefetchThread(message.threadRootId!)}
-                onFocus={() => actions.prefetchThread(message.threadRootId!)}
-                // Touch has no hover: start reading the thread as the finger lands.
-                onPointerDown={() => actions.prefetchThread(message.threadRootId!)}
-                onClick={() => actions.openThread(message.threadRootId!)}
-              >
-                Replied to a thread · View thread
-              </button>
-            )}
-            {deleted && <p className="chat-message-deleted">This message was deleted.</p>}
-            {(!("content" in message) || message.content.text) && (
-              <p>
-                {"content" in message ? (
-                  <MessageText message={message} mentionNames={mentionNames} actions={actions} />
-                ) : (
-                  message.text
-                )}
-                {/* Compact rows have no header, so the marker follows the text. */}
-                {grouped && edited && <> {edited}</>}
-              </p>
-            )}
-            {!deleted && <MessageGif content={"content" in message ? message.content : message} />}
-            <MessageAttachments
-              attachments={resolvedAttachments}
-              progress={attachmentProgress}
-              localPreviews={localPreviews}
-              onExpired={pending ? undefined : actions.refreshUrls}
-              onView={messageId ? onViewAttachment : undefined}
-            />
-            <MessageEmbeds embeds={"content" in message ? embedsOf(message) : (message.embeds ?? [])} />
-            {"content" in message && !deleted && !pending && <MessageLinkCards text={message.content.text} />}
-            {"content" in message && reportsFeedback(message) && (
-              <p className="chat-feedback-note">Caper team has been notified 🫡</p>
-            )}
-            {"content" in message && (
+            {join && "content" in message ? (
+              <div className="chat-join-line">
+                <span className="chat-join-face" aria-hidden="true">
+                  <Avatar person={message.author} name={message.author.name} />
+                </span>
+                <p>
+                  <button
+                    type="button"
+                    className="chat-join-name"
+                    onClick={(event) => actions.openAuthor(message.author, event.currentTarget)}
+                  >
+                    {message.author.name}
+                  </button>{" "}
+                  joined the space.
+                </p>
+                {headerTime}
+              </div>
+            ) : (
               <>
-                {!deleted && (
+                <header className={grouped ? "sr-only" : undefined}>
+                  {grouped ? (
+                    <strong>{author?.name ?? name}</strong>
+                  ) : (
+                    <AuthorName author={author} name={name} actions={actions} />
+                  )}
+                  {author?.admin && <AdminBadge />}
+                  {author?.isGuest && <span>Guest</span>}
+                  {headerTime}
+                  {!grouped && edited}
+                </header>
+                {!inThread && message.threadRootId && (
+                  <button
+                    type="button"
+                    className="chat-thread-context"
+                    onMouseEnter={() => actions.prefetchThread(message.threadRootId!)}
+                    onFocus={() => actions.prefetchThread(message.threadRootId!)}
+                    // Touch has no hover: start reading the thread as the finger lands.
+                    onPointerDown={() => actions.prefetchThread(message.threadRootId!)}
+                    onClick={() => actions.openThread(message.threadRootId!)}
+                  >
+                    Replied to a thread · View thread
+                  </button>
+                )}
+                {deleted && <p className="chat-message-deleted">This message was deleted.</p>}
+                {(!("content" in message) || message.content.text) && (
+                  <p>
+                    {"content" in message ? (
+                      <MessageText message={message} mentionNames={mentionNames} actions={actions} />
+                    ) : (
+                      message.text
+                    )}
+                    {/* Compact rows have no header, so the marker follows the text. */}
+                    {grouped && edited && <> {edited}</>}
+                  </p>
+                )}
+                {!deleted && <MessageGif content={"content" in message ? message.content : message} />}
+                <MessageAttachments
+                  attachments={resolvedAttachments}
+                  progress={attachmentProgress}
+                  localPreviews={localPreviews}
+                  onExpired={pending ? undefined : actions.refreshUrls}
+                  onView={messageId ? onViewAttachment : undefined}
+                />
+                <MessageEmbeds embeds={"content" in message ? embedsOf(message) : (message.embeds ?? [])} />
+                {"content" in message && !deleted && !pending && <MessageLinkCards text={message.content.text} />}
+                {"content" in message && reportsFeedback(message) && (
+                  <p className="chat-feedback-note">Caper team has been notified 🫡</p>
+                )}
+                {"content" in message && !deleted && (
                   <ForwardCard
                     message={message}
                     onOpen={(anchor) => actions.openConversation(message, anchor)}
                     onView={onViewForwardAttachment}
                   />
                 )}
+              </>
+            )}
+            {"content" in message && (
+              <>
                 <MessageTools
                   ref={toolsRef}
                   message={message}

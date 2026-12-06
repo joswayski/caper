@@ -2071,26 +2071,21 @@ popover.pins > contents {
   padding: 6px 22px;
 }
 
-/* "Ana and Ben joined the space.": one quiet line, its icon under the
-   avatars, its people's pictures stacked where message text starts and the
-   names (profile links) in the text colour, as web. */
+/* "Ana joined the space.": one quiet line inside the normal message row, its
+   icon under the avatars, the newcomer's picture where message text starts and
+   the name (profile link) in the text colour, as web. */
 .message.join.flush:not(.grouped) {
   padding-top: 0;
 }
 
+.message.join > overlay > .body {
+  padding-top: 6px;
+  padding-bottom: 6px;
+}
+
 .join-line {
-  min-height: 24px;
-  padding: 6px 0;
-}
-
-/* 22px pictures, each 6px over the one before in a 2px conversation-
-   coloured ring. */
-.join-faces > .join-face:not(:first-child) {
-  margin-left: -6px;
-}
-
-.join-face .avatar {
-  box-shadow: 0 0 0 2px @caper_surface_conversation;
+  min-height: 22px;
+  padding: 0;
 }
 
 .join-text {

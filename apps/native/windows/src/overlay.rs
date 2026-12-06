@@ -2196,8 +2196,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 impl App {
     /// Opens row `i`'s actions menu under its toolbar.
     pub fn open_menu(&mut self, i: usize) {
-        // A join line has no actions menu.
-        let Some(row) = self.c.messages.get(i).filter(|m| m.join.is_none()) else {
+        let Some(row) = self.c.messages.get(i) else {
             return;
         };
         let Some((id, items)) = self.message_items(&row.id, row.pinned_by.is_some(), false) else {

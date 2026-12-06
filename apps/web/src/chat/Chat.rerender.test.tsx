@@ -556,3 +556,60 @@ test("a removed file added back within the grace period keeps its upload; later 
     vi.useRealTimers();
   }
 });
+
+test("join notifications render individually and allow reactions, replies and threads without Edit or Mark unread", async () => {
+  const joinHistory = {
+    space: { id: "space", name: "Fixture space" },
+    channel: { id: "channel", name: "general" },
+    hasMore: false,
+    messages: [
+      {
+        id: "join-1",
+        channelId: "channel",
+        seq: "1",
+        clientMessageId: "client-join-1",
+        author: { id: "viewer", name: "Viewer", isGuest: false },
+        content: { version: 1, type: "text", text: "joined the space.", event: "joined" },
+        createdAt: new Date(Date.UTC(2026, 9, 10, 12, 0)).toISOString(),
+        reactions: [{ emoji: "👋", authorIds: ["other"] }],
+        thread: { replyCount: 2, participants: [{ id: "other", name: "Other", isGuest: false }], seq: "3" },
+      },
+      {
+        id: "join-2",
+        channelId: "channel",
+        seq: "2",
+        clientMessageId: "client-join-2",
+        author: { id: "other", name: "Other", isGuest: false },
+        content: { version: 1, type: "text", text: "joined the space.", event: "joined" },
+        createdAt: new Date(Date.UTC(2026, 9, 10, 12, 1)).toISOString(),
+      },
+    ],
+  } as GeneralChatHistory;
+  await render(
+    <Chat name="Viewer" signedIn identityReady accountId="viewer" channelId="channel" initialHistory={joinHistory} />,
+  );
+  await act(async () =>
+    fixture.clients.at(-1)!.emit({ phase: "ready", author: { id: "viewer", name: "Viewer", isGuest: false } }),
+  );
+  const rows = container.querySelectorAll<HTMLElement>(".chat-message.chat-message-join");
+  expect(rows).toHaveLength(2);
+  expect(rows[0].textContent).toContain("Viewer joined the space.");
+  expect(rows[1].textContent).toContain("Other joined the space.");
+  // Reactions and thread summary render inside the join row.
+  expect(rows[0].querySelector(".chat-reactions")?.textContent).toContain("1");
+  expect(rows[0].querySelector(".chat-thread-summary")?.textContent).toContain("2 replies");
+
+  // Replying to a join notification quotes it in the composer draft.
+  await act(async () => rows[1].querySelector<HTMLButtonElement>(".chat-reply-message")!.click());
+  expect(container.querySelector(".chat-reply-draft")?.textContent).toContain("joined the space.");
+
+  // Own join notification opens actions without Edit message or Mark unread.
+  await act(async () => rows[0].querySelector<HTMLButtonElement>(".chat-message-actions-trigger")!.click());
+  const labels = [...document.querySelectorAll<HTMLButtonElement>(".chat-message-actions button")].map((button) =>
+    button.textContent?.trim(),
+  );
+  expect(labels).toContain("Reply");
+  expect(labels).toContain("Reply in thread");
+  expect(labels).not.toContain("Edit message");
+  expect(labels).not.toContain("Mark unread");
+});

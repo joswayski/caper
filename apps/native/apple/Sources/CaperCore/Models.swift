@@ -1093,7 +1093,7 @@ enum LastEditableMessage {
         guard let viewerID else { return nil }
         return messages.last { message in
             let here = threadRootID.map { message.id == $0 || message.threadRootId == $0 } ?? message.isChannelMessage
-            return here && message.author.id == viewerID && !message.isDeleted && message.forward == nil && message.call == nil
+            return here && message.author.id == viewerID && !message.isDeleted && message.forward == nil && message.call == nil && !message.isJoin
         }
     }
 }

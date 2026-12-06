@@ -118,20 +118,19 @@ pub struct Message {
     /// A DM call's record: one compact line (phone, sentence, time) with no
     /// avatar, header or actions; `spans` hold its sentence and time.
     pub call: Option<caper_client::calls::CallLine>,
-    /// A "joined the space" announcement in the channel
-    /// (`caper_client::joins`): drawn as one quiet line, never a message.
+    /// A "joined the space" announcement (`caper_client::joins`): drawn as one
+    /// quiet line with normal message interactions (reactions, replies,
+    /// threads, pins and actions, except editing).
     pub join: Option<Join>,
 }
 
-/// A join announcement's row: the line heading its run, naming each person
-/// (their announcement's id, their name and their index in
-/// `Conversation::members`, whose picture the line stacks) in `spans`; or a
-/// later member of a run, kept as an empty row so `Ids::rows` and paging
-/// stay one row per message.
+/// A join announcement's row: the newcomer's announcement id, display name and
+/// index in `Conversation::members` (whose picture the line draws).
 #[derive(Clone, PartialEq)]
-pub enum Join {
-    Line(Vec<(String, String, usize)>),
-    Hidden,
+pub struct Join {
+    pub id: String,
+    pub name: String,
+    pub member: usize,
 }
 
 /// A message link's card.

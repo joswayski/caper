@@ -535,6 +535,7 @@ impl State {
         let channel = self.channel.clone()?;
         if self.token.is_none()
             || message.is_deleted()
+            || caper_client::joins::is_join(message)
             || message.channel_id != channel
             || self.visiting().is_some()
             || self.open_request().is_some()
@@ -4484,6 +4485,9 @@ impl App {
             let Some(message) = state.message(id).cloned() else {
                 return;
             };
+            if message.forward.is_some() || caper_client::joins::is_join(&message) {
+                return;
+            }
             let text = message.content.text.clone();
             state.compose = Some(Compose::Edit {
                 original: Box::new(message),
@@ -4852,15 +4856,19 @@ impl App {
                 state.can_here(permissions::MANAGE_MESSAGES),
             )
         };
-        let (mine, pinned, forwardable, joined, in_thread, reacted, edited) = {
+        let (mine, editable, pinned, forwardable, joined, in_thread, reacted, edited) = {
             let state = self.state.borrow();
             let Some(message) = state.message(id) else {
                 return;
             };
+            let mine = state.session.as_ref().is_some_and(|session| {
+                !session.author.is_guest && session.author.id == message.author.id
+            });
             (
-                state.session.as_ref().is_some_and(|session| {
-                    !session.author.is_guest && session.author.id == message.author.id
-                }),
+                mine,
+                mine && !message.is_deleted()
+                    && message.forward.is_none()
+                    && !caper_client::joins::is_join(message),
                 message.pin.is_some(),
                 forward::forwardable(message),
                 state.session.is_some() && !message.is_deleted(),
@@ -4907,7 +4915,7 @@ impl App {
         if reacted {
             actions.append_item(&item("View reactions", "row.reactions", Icon::Users));
         }
-        if mine {
+        if editable {
             actions.append_item(&item("Edit message", "row.edit", Icon::Pencil));
         }
         if edited {

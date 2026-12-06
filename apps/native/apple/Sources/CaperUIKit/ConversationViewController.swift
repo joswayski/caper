@@ -16,8 +16,6 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
         case newMessages
         /// "Load newer messages", after the last row of a detached window.
         case newer
-        /// "Ana and Ben joined the space.", keyed by the run's first message.
-        case join(String)
 
         var rowID: String? { if case let .row(id) = self { return id } else { return nil } }
         var isRow: Bool { rowID != nil }
@@ -106,7 +104,6 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
     private var rows: [String: MessageRowState] = [:]
     private var days: [String: String] = [:]
     private var blockedRuns: [String: BlockedRunState] = [:]
-    private var joinRuns: [String: JoinRunState] = [:]
     /// Blocked messages the reader chose to show, in memory only.
     private var revealedBlocked: Set<String> = []
     private var edge: TimelineEdge?
@@ -598,7 +595,6 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
         collection.register(MessageCell.self, forCellWithReuseIdentifier: MessageCell.reuse)
         collection.register(DayDividerCell.self, forCellWithReuseIdentifier: DayDividerCell.reuse)
         collection.register(BlockedRunCell.self, forCellWithReuseIdentifier: BlockedRunCell.reuse)
-        collection.register(JoinRunCell.self, forCellWithReuseIdentifier: JoinRunCell.reuse)
         collection.register(TimelineEdgeCell.self, forCellWithReuseIdentifier: TimelineEdgeCell.reuse)
         collection.register(TimelineNewerCell.self, forCellWithReuseIdentifier: TimelineNewerCell.reuse)
         dataSource = UICollectionViewDiffableDataSource(collectionView: collection) { [weak self] collection, indexPath, item in
@@ -631,12 +627,6 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
                         self.revealedBlocked = run.toggling(self.revealedBlocked)
                         self.render()
                     }
-                }
-                return cell
-            case let .join(key):
-                let cell = collection.dequeueReusableCell(withReuseIdentifier: JoinRunCell.reuse, for: indexPath) as! JoinRunCell
-                if let run = self.joinRuns[key] {
-                    cell.configure(run) { [weak self] messageID in self?.rowHost.openAuthor(messageID) }
                 }
                 return cell
             case let .row(id):
@@ -1017,7 +1007,7 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
         // A detached window pages toward the live end from after its last row.
         newerLoading = live && model.chat.loadingNewer
         if live && model.chat.hasNewer { built.items.append(.newer) }
-        let items = built.items, nextRows = built.rows, nextDays = built.days, nextRuns = built.runs, nextJoins = built.joins
+        let items = built.items, nextRows = built.rows, nextDays = built.days, nextRuns = built.runs
 
         let switched = key != shownKey
         // Uploads and GIFs are optional server configuration; recheck per conversation.
@@ -1056,7 +1046,6 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
             case let .row(id): return rows[id] != nextRows[id]
             case let .day(day): return days[day] != nextDays[day]
             case let .blocked(run): return blockedRuns[run] != nextRuns[run]
-            case let .join(key): return joinRuns[key] != nextJoins[key]
             case .edge, .newer: return true
             case .newMessages: return false
             }
@@ -1067,7 +1056,6 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
         rows = nextRows
         days = nextDays
         blockedRuns = nextRuns
-        joinRuns = nextJoins
         shownKey = key
         self.live = live
         arriving.formUnion(appended)
@@ -1460,7 +1448,6 @@ enum TimelineRows {
         var rows: [String: MessageRowState] = [:]
         var days: [String: String] = [:]
         var runs: [String: BlockedRunState] = [:]
-        var joins: [String: JoinRunState] = [:]
     }
 
     @MainActor static func build(_ messages: [ChatMessage], pending: PendingMessage?, author: ChatAuthor?, viewerID: String?,
@@ -1480,8 +1467,6 @@ enum TimelineRows {
             let ids = entry.messages.map(\.id)
             if entry.revealed { shown.formUnion(ids) } else { hidden.formUnion(ids) }
         }
-        // "Joined the space" lines: channels only, never a blocked author's.
-        let joins = inThread ? [:] : JoinRuns.runs(messages, hidden: hidden.union(shown))
         // A thread passes its shown root: the first reply gets a divider only on another day.
         var dayReference = above
         let context = chat.map { RowContext($0) }
@@ -1500,17 +1485,6 @@ enum TimelineRows {
                 previous = nil
             }
             if hidden.contains(message.id) { continue }
-            // A run of joins is one line at its first message; the rest fold into it.
-            // Nothing groups across it.
-            if let run = joins[message.id] {
-                if run.first == message.id {
-                    let state = JoinRunState(run: run)
-                    built.joins[state.key] = state
-                    built.items.append(.join(state.key))
-                }
-                previous = nil
-                continue
-            }
             // As SwiftUI: the line breaks grouping on both sides.
             if message.id == newMessagesID {
                 built.items.append(.newMessages)

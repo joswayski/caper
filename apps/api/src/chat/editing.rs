@@ -117,7 +117,7 @@ pub(super) async fn locked_channel_permissions(
 
 /// A text-only edit, as clients sent before files could be edited.
 #[cfg(test)]
-async fn persist_edit(
+pub(super) async fn persist_edit(
     pool: &PgPool,
     channel: &str,
     message: &str,

@@ -801,13 +801,11 @@ impl App {
         match who {
             list::Who::Author => Some(author(m.author)),
             list::Who::Quote => m.reply_to.map(|r| author(r.author)),
-            // The `k`th person on a join line, from their own announcement.
-            list::Who::Join(k) => {
+            // The newcomer on a join line, from their announcement.
+            list::Who::Join(_) => {
                 let i = *self.ids.rows.get(id)?;
-                let Some(crate::model::Join::Line(people)) = &self.c.messages.get(i)?.join else {
-                    return None;
-                };
-                let joined = self.live.as_ref()?.message(&people.get(k)?.0)?;
+                let join = self.c.messages.get(i)?.join.as_ref()?;
+                let joined = self.live.as_ref()?.message(&join.id)?;
                 Some(author(joined.author))
             }
             list::Who::Mention(s, e) => {

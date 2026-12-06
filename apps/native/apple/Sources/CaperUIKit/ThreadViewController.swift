@@ -141,9 +141,6 @@ final class ThreadViewController: UIViewController, UICollectionViewDelegate {
             case .newMessages:
                 // Channels only; threads have no unread line.
                 return collection.dequeueReusableCell(withReuseIdentifier: DayDividerCell.reuse, for: path)
-            case .join:
-                // Channels only; threads have no join lines.
-                return collection.dequeueReusableCell(withReuseIdentifier: DayDividerCell.reuse, for: path)
             case .newer:
                 let cell = collection.dequeueReusableCell(withReuseIdentifier: TimelineNewerCell.reuse, for: path) as! TimelineNewerCell
                 let chat = self.chat
@@ -423,8 +420,6 @@ final class ThreadViewController: UIViewController, UICollectionViewDelegate {
             case let .row(id): return rows[id] != nextRows[id]
             case let .day(key): return days[key] != nextDays[key]
             case let .blocked(key): return runs[key] != built.runs[key]
-            // Threads have no join lines.
-            case .join: return false
             case .edge, .newer: return true
             case .newMessages: return false
             }

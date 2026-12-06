@@ -2175,7 +2175,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     fun markUnreadAction(message: ChatMessage, inThread: Boolean): (() -> Unit)? {
         val current = mutable.value
         val channel = current.selectedChannel ?: return null
-        if (current.account == null || current.visit != null || current.feedbackShown || message.deletedAt != null) return null
+        if (current.account == null || current.visit != null || current.feedbackShown || message.deletedAt != null || isJoin(message)) return null
         val own = current.chatAuthorId ?: current.account.id
         val root = if (inThread) current.thread?.rootId ?: return null else null
         if (root != null && current.messages.none { (it.id == root || it.threadRootId == root) && it.author.id == own }) return null
@@ -4714,7 +4714,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    fun canEdit(message: ChatMessage): Boolean = message.forward == null && message.deletedAt == null && message.call == null && mutable.value.canParticipate &&
+    fun canEdit(message: ChatMessage): Boolean = message.forward == null && message.deletedAt == null && message.call == null && !isJoin(message) && mutable.value.canParticipate &&
         mutable.value.selectedChannel?.id == message.channelId &&
         chatAuthor?.let { !it.isGuest && it.id == message.author.id } == true
 

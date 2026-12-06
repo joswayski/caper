@@ -351,9 +351,6 @@ pub struct Ids {
     pub rows: HashMap<String, usize>,
     /// The newest row's local day, for the next date divider.
     last_date: Option<String>,
-    /// The join run the newest row continues: its line's row and its
-    /// latest join's time (`caper_client::joins`).
-    join_run: Option<(usize, String)>,
 }
 
 /// A timestamp's local day (its key) and divider label, as the egui client
@@ -478,71 +475,30 @@ impl Ids {
         });
         Some((author, grouped, date))
     }
-
-    /// For channel message `m`, just placed at row `row`: the row of the
-    /// join line it joins (it then shows there and hides here), or `None`
-    /// when it starts a line or isn't a join. Any other message ends the
-    /// run.
-    pub fn join_head(&mut self, m: &core::Message, row: usize) -> Option<usize> {
-        if !caper_client::joins::is_join(m) {
-            self.join_run = None;
-            return None;
-        }
-        match &mut self.join_run {
-            Some((head, last)) if caper_client::joins::continues(last, &m.created_at) => {
-                last.clone_from(&m.created_at);
-                Some(*head)
-            }
-            _ => {
-                self.join_run = Some((row, m.created_at.clone()));
-                None
-            }
-        }
-    }
 }
 
-/// Shows `row` as `join`: a run's line, its names emphasised (web's
-/// "Ana, Ben and 3 others joined the space."), or a hidden member. Either
-/// way it has no header, reactions or other parts.
+/// Shows `row` as `join`: "Ana joined the space." with their name emphasised,
+/// keeping reactions, thread replies and pins so it behaves like a normal
+/// message.
 pub fn set_join(row: &mut model::Message, join: model::Join) {
-    use caper_client::joins::{Piece, pieces};
-    row.spans = match &join {
-        model::Join::Line(people) => pieces(people.len())
-            .into_iter()
-            .map(|piece| match piece {
-                Piece::Name(k) => Span::Rich {
-                    text: people[k].1.clone(),
-                    style: crate::formatting::BOLD,
-                    mention: false,
-                    href: None,
-                },
-                Piece::Text(text) => Span::Text(text),
-            })
-            .collect(),
-        model::Join::Hidden => Vec::new(),
-    };
+    row.spans = vec![
+        Span::Rich {
+            text: join.name.clone(),
+            style: crate::formatting::BOLD,
+            mention: false,
+            href: None,
+        },
+        Span::Text(caper_client::joins::SUFFIX.into()),
+    ];
     row.grouped = true;
     row.edited_inline = false;
-    row.reactions.clear();
     row.reply = None;
-    row.thread_replies = None;
     row.thread_context = false;
-    row.pinned_by = None;
     row.attachments.clear();
     row.embeds.clear();
     row.forward = None;
     row.links.clear();
     row.join = Some(join);
-}
-
-/// Adds join announcement `m`, by member `author`, to the run whose line is
-/// `line`: its name and picture join the line.
-pub fn join_add(line: &mut model::Message, m: &core::Message, author: usize) {
-    if let Some(model::Join::Line(people)) = &line.join {
-        let mut people = people.clone();
-        people.push((m.id.clone(), m.author.name.clone(), author));
-        set_join(line, model::Join::Line(people));
-    }
 }
 
 /// The open profile card's requests, as egui's `MentionCard` keeps them:
@@ -3990,7 +3946,11 @@ impl Live {
     /// and in a thread only to people who started or replied in it (only
     /// they have thread unread state).
     pub fn can_mark_unread(&self, m: &core::Message, in_thread: bool) -> bool {
-        if self.token.is_none() || m.is_deleted() || self.feedback_visit.is_some() {
+        if self.token.is_none()
+            || m.is_deleted()
+            || caper_client::joins::is_join(m)
+            || self.feedback_visit.is_some()
+        {
             return false;
         }
         if !in_thread {
@@ -4113,9 +4073,9 @@ impl Live {
                 && self.can_here(permissions::MANAGE_MESSAGES))
     }
 
-    /// Only its author edits `m`, unless it is a forward.
+    /// Only its author edits `m`, unless it is a forward or join announcement.
     pub fn can_edit(&self, m: &core::Message) -> bool {
-        m.forward.is_none() && self.own_message(m)
+        m.forward.is_none() && !caper_client::joins::is_join(m) && self.own_message(m)
     }
 
     /// Up in an empty composer: the message Edit message would open for the
@@ -8740,20 +8700,16 @@ pub fn conversation(
         if thread {
             row.thread_replies = None;
             row.thread_context = false;
-        } else if caper_client::joins::is_join(m) {
-            // A run of joins shows as one line at its first.
-            match ids.join_head(m, out.len()) {
-                Some(head) => {
-                    join_add(&mut out[head], m, author);
-                    set_join(&mut row, model::Join::Hidden);
-                }
-                None => set_join(
-                    &mut row,
-                    model::Join::Line(vec![(m.id.clone(), m.author.name.clone(), author)]),
-                ),
-            }
-        } else {
-            ids.join_head(m, out.len());
+        }
+        if caper_client::joins::is_join(m) && !m.is_deleted() {
+            set_join(
+                &mut row,
+                model::Join {
+                    id: m.id.clone(),
+                    name: m.author.name.clone(),
+                    member: author,
+                },
+            );
         }
         out.push(row);
     }

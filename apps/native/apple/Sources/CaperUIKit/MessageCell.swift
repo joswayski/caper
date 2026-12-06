@@ -96,6 +96,8 @@ struct MessageRowState: Equatable {
     var timeFormat = CaperDates.timeFormat
     /// A DM call record's line: a compact system row, no avatar or actions.
     var call: CallRecord.Line?
+    /// A "joined the space" announcement: quiet single line with normal message actions, reactions, pins and threads.
+    var join = false
 
     @MainActor
     init(message: ChatMessage, grouped: Bool, continued: Bool, viewerID: String?, focused: Bool = false, inPins: Bool = false,
@@ -118,13 +120,17 @@ struct MessageRowState: Equatable {
         mentions = message.content.mentions
         self.grouped = grouped
         self.continued = continued
-        mentionsViewer = NativePresentation.mentionsViewer(message, viewerID: viewerID)
-        edited = message.forward == nil && !message.isDeleted && (message.revision ?? 1) > 1
+        let call = message.isDeleted ? nil : CallRecord.line(message, viewerID: viewerID)
+        let join = !message.isDeleted && message.isJoin && call == nil
+        self.call = call
+        self.join = join
+        mentionsViewer = !join && NativePresentation.mentionsViewer(message, viewerID: viewerID)
+        edited = !join && message.forward == nil && !message.isDeleted && (message.revision ?? 1) > 1
         revision = message.revision ?? 1
         deleted = message.isDeleted
-        extras = UIKitNativeMessageExtras.shows(message) ? message : nil
+        extras = !join && UIKitNativeMessageExtras.shows(message) ? message : nil
         // Answers for its message links: passive read here; visible cells ask for updates.
-        linkCards = MainActor.assumeIsolated { MessageLinkCards.shared.cachedCards(for: message).map { $0.card } }
+        linkCards = join ? [] : MainActor.assumeIsolated { MessageLinkCards.shared.cachedCards(for: message).map { $0.card } }
         pendingContent = nil
         pending = false
         pendingError = nil
@@ -135,8 +141,6 @@ struct MessageRowState: Equatable {
         }
         jumpAt = focused && !inPins ? context?.focusedAt : nil
         self.inPins = inPins
-        let call = message.isDeleted ? nil : CallRecord.line(message, viewerID: viewerID)
-        self.call = call
         if !message.isDeleted, call == nil {
             reactions = (message.reactions ?? []).map { reaction in
                 .init(emoji: reaction.emoji, count: reaction.authorIds.count, own: viewerID.map(reaction.authorIds.contains) ?? false,
@@ -144,7 +148,7 @@ struct MessageRowState: Equatable {
             }
         }
         self.inThread = inThread
-        replyTo = message.isDeleted ? nil : message.replyTo
+        replyTo = message.isDeleted || join ? nil : message.replyTo
         if !inThread && !inPins && call == nil {
             if message.threadRootId == nil, let summary = message.thread, summary.replyCount > 0 {
                 thread = ThreadLink(rootID: message.id, replyCount: summary.replyCount,
@@ -328,8 +332,14 @@ struct RowHost {
 
 /// One message: avatar or grouped gutter, header, text and its notes. The
 /// timeline's cells and the Pins cards host it.
-final class MessageRowView: UIView, UIGestureRecognizerDelegate {
+final class MessageRowView: UIView, UIGestureRecognizerDelegate, UITextViewDelegate {
+    private static let joinScheme = "caper-join"
     private let avatar = AvatarView(side: 34)
+    private let joinIcon = UIImageView(image: UIImage(systemName: "person.badge.plus",
+                                                      withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)))
+    private let joinLine = UIStackView()
+    private let joinFace = AvatarView(side: 22)
+    private let joinText = UITextView()
     private let gutter = UIView()
     private let name = UIKitStyle.label(size: 13, weight: .bold)
     private let time = UIKitStyle.label(size: 10, color: UIKitStyle.muted)
@@ -439,7 +449,29 @@ final class MessageRowView: UIView, UIGestureRecognizerDelegate {
         errorText.setContentHuggingPriority(.required, for: .horizontal)
         for button in [errorRetry, errorEdit, errorDismiss] { button.setContentHuggingPriority(.required, for: .horizontal) }
         errors.isHidden = true
-        [header, body, extras, chips, errors, threadLink, note].forEach(column.addArrangedSubview)
+        joinIcon.tintColor = UIKitStyle.terracottaBright
+        joinIcon.contentMode = .center
+        joinIcon.isAccessibilityElement = false
+        joinIcon.isHidden = true
+        joinIcon.translatesAutoresizingMaskIntoConstraints = false
+        joinFace.isUserInteractionEnabled = false
+        joinFace.isAccessibilityElement = false
+        joinFace.accessibilityElementsHidden = true
+        joinText.isEditable = false
+        joinText.isScrollEnabled = false
+        joinText.backgroundColor = .clear
+        joinText.textContainerInset = .zero
+        joinText.textContainer.lineFragmentPadding = 0
+        joinText.textDragInteraction?.isEnabled = false
+        joinText.adjustsFontForContentSizeCategory = true
+        joinText.linkTextAttributes = [.foregroundColor: UIKitStyle.text]
+        joinText.delegate = self
+        joinLine.axis = .horizontal
+        joinLine.alignment = .center
+        joinLine.spacing = 10
+        joinLine.isHidden = true
+        [joinFace, joinText].forEach(joinLine.addArrangedSubview)
+        [joinLine, header, body, extras, chips, errors, threadLink, note].forEach(column.addArrangedSubview)
         // Holding a row opens its actions, as on SwiftUI's iPhone layout.
         let hold = HoldRecognizer(target: self, action: #selector(held(_:)))
         hold.minimumPressDuration = 0.5
@@ -487,6 +519,7 @@ final class MessageRowView: UIView, UIGestureRecognizerDelegate {
 
         gutter.translatesAutoresizingMaskIntoConstraints = false
         gutter.addSubview(avatar)
+        gutter.addSubview(joinIcon)
         // The header names the author; the picture adds nothing for VoiceOver.
         gutter.accessibilityElementsHidden = true
         self.addSubview(gutter)
@@ -542,6 +575,10 @@ final class MessageRowView: UIView, UIGestureRecognizerDelegate {
             avatarWidth,
             avatar.topAnchor.constraint(equalTo: gutter.topAnchor),
             avatar.leadingAnchor.constraint(equalTo: gutter.leadingAnchor),
+            joinIcon.centerXAnchor.constraint(equalTo: gutter.centerXAnchor),
+            joinIcon.centerYAnchor.constraint(equalTo: gutter.topAnchor, constant: 11),
+            joinIcon.widthAnchor.constraint(equalToConstant: 20),
+            joinIcon.heightAnchor.constraint(equalToConstant: 20),
             gutter.heightAnchor.constraint(greaterThanOrEqualToConstant: 1),
             column.leadingAnchor.constraint(equalTo: gutter.trailingAnchor, constant: 10),
             column.trailingAnchor.constraint(equalTo: self.trailingAnchor, constant: -18),
@@ -563,11 +600,11 @@ final class MessageRowView: UIView, UIGestureRecognizerDelegate {
         if state?.id != row.id || state?.text != row.text { revealedSpoilers = [] }
         if state?.id != row.id || row.pending { hover.isHidden = true }
         state = row
-        authorTaps.forEach { $0.isEnabled = row.authorProfile && !row.pending && row.call == nil }
+        authorTaps.forEach { $0.isEnabled = row.authorProfile && !row.pending && row.call == nil && !row.join }
         // Inter-group spacing stays outside the highlight/tint layers so every
         // row has symmetric vertical padding when hovered, pressed or tinted.
-        tintTop.constant = (row.grouped || row.inPins) ? 0 : 12
-        let verticalPadding: CGFloat = row.grouped ? 3 : 4
+        tintTop.constant = (row.grouped || row.inPins || row.join) ? 0 : 12
+        let verticalPadding: CGFloat = row.join ? 6 : row.grouped ? 3 : 4
         top.constant = verticalPadding
         badgeTop.constant = verticalPadding
         bottom.constant = -verticalPadding
@@ -592,9 +629,11 @@ final class MessageRowView: UIView, UIGestureRecognizerDelegate {
             pinBadge.accessibilityHint = "Opens their profile"
             pinBadge.accessibilityIdentifier = "pinned-by-\(row.messageID)"
         }
-        // A call record has no header or avatar: its glyph and line stand in.
-        header.isHidden = row.grouped || row.call != nil
-        avatar.isHidden = row.grouped || row.call != nil
+        // A call record or join announcement has no author/time header or 34pt avatar.
+        header.isHidden = row.grouped || row.call != nil || row.join
+        avatar.isHidden = row.grouped || row.call != nil || row.join
+        joinIcon.isHidden = !row.join
+        joinLine.isHidden = !row.join
         if !avatar.isHidden { avatar.show(name: row.authorName, avatarID: row.avatarID, picture: row.picture) }
         name.text = row.authorName
         let timeText = row.inPins ? Self.fullDate(row.createdAt, format: row.dateFormat, timeFormat: row.timeFormat)
@@ -654,18 +693,43 @@ final class MessageRowView: UIView, UIGestureRecognizerDelegate {
         errors.isHidden = errorText.text == nil
         errorRetry.isEnabled = row.canInteract || row.pending
 
-        if let call = row.call {
+        if row.join {
+            joinFace.show(name: row.authorName, avatarID: row.avatarID, picture: row.picture)
+            let line = NSMutableAttributedString()
+            var nameAttributes: [NSAttributedString.Key: Any] = [
+                .font: UIKitStyle.font(13, .bold), .foregroundColor: UIKitStyle.text,
+            ]
+            if row.authorProfile {
+                nameAttributes[.link] = URL(string: "\(Self.joinScheme):0")!
+            }
+            line.append(NSAttributedString(string: row.authorName, attributes: nameAttributes))
+            line.append(NSAttributedString(string: JoinRuns.suffix, attributes: [.font: UIKitStyle.font(13), .foregroundColor: UIKitStyle.muted]))
+            line.append(NSAttributedString(string: "  " + timeText, attributes: [.font: UIKitStyle.font(10), .foregroundColor: UIKitStyle.muted]))
+            joinText.attributedText = line
+            joinText.accessibilityLabel = "\(JoinRuns.sentence(row.authorName)), \(timeText)"
+            joinText.accessibilityIdentifier = "join-line-\(row.messageID)"
+            body.isHidden = true
+            body.attributedText = nil
+            note.isHidden = true
+            note.text = nil
+        } else if let call = row.call {
+            joinFace.cancel()
+            joinText.attributedText = nil
             body.isHidden = false
             body.attributedText = Self.callText(call, time: timeText)
             note.isHidden = true
             note.text = nil
         } else if row.deleted {
+            joinFace.cancel()
+            joinText.attributedText = nil
             body.isHidden = true
             // A reused cell's old text would otherwise lend this row its links' actions.
             body.attributedText = nil
             note.isHidden = false
             note.text = "This message was deleted."
         } else {
+            joinFace.cancel()
+            joinText.attributedText = nil
             body.isHidden = row.text.isEmpty
             body.attributedText = row.text.isEmpty ? nil : Self.render(row, revealed: revealedSpoilers)
             note.isHidden = true
@@ -677,7 +741,7 @@ final class MessageRowView: UIView, UIGestureRecognizerDelegate {
         describeBody(row, timeText: timeText)
         // A grouped row without text has no header or body to name it; its
         // gutter reads "Author, time", like SwiftUI's.
-        let gutterSpeaks = row.grouped && body.isHidden
+        let gutterSpeaks = row.grouped && !row.join && body.isHidden
         gutter.isAccessibilityElement = gutterSpeaks
         gutter.accessibilityElementsHidden = !gutterSpeaks
         gutter.accessibilityLabel = gutterSpeaks ? "\(row.authorName), \(timeText)" : nil
@@ -697,7 +761,7 @@ final class MessageRowView: UIView, UIGestureRecognizerDelegate {
         // text (files, voice, GIFs, deleted) keep them too.
         // A call record offers none.
         let rowActions = row.call == nil ? actions(for: row) : []
-        [header, body, note, gutter].forEach { $0.accessibilityCustomActions = rowActions }
+        [header, body, joinText, note, gutter].forEach { $0.accessibilityCustomActions = rowActions }
     }
 
     /// Shows the spoiler groups, in place: the same glyphs, so the row keeps its height.
@@ -737,8 +801,16 @@ final class MessageRowView: UIView, UIGestureRecognizerDelegate {
     /// still selects words, and the sheet offers Copy text.
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
-        other is UILongPressGestureRecognizer && other.view?.isDescendant(of: body) == true
+        other is UILongPressGestureRecognizer
+            && (other.view?.isDescendant(of: body) == true || other.view?.isDescendant(of: joinText) == true)
     }
+
+    func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction) -> UIAction? {
+        guard textView === joinText, case let .link(url) = textItem.content, url.scheme == Self.joinScheme else { return nil }
+        return UIAction { [weak self] _ in self?.openAuthor() }
+    }
+
+    func textView(_ textView: UITextView, menuConfigurationFor textItem: UITextItem, defaultMenu: UIMenu) -> UITextItem.MenuConfiguration? { nil }
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard gestureRecognizer.view === self else { return super.gestureRecognizerShouldBegin(gestureRecognizer) }
@@ -1003,6 +1075,7 @@ final class MessageRowView: UIView, UIGestureRecognizerDelegate {
         self.layer.removeAllAnimations()
         self.transform = .identity
         avatar.cancel()
+        joinFace.cancel()
         nativeExtras?.clear()
         jumpFade?.cancel()
         jumpFade = nil
@@ -1364,147 +1437,6 @@ final class BlockedRunCell: UICollectionViewCell {
         contentView.backgroundColor = run.revealed ? UIKitStyle.surface : .clear
         accessibilityIdentifier = run.key
     }
-}
-
-/// What a "joined the space" line shows (`JoinRuns`); Equatable so an unchanged run isn't reconfigured.
-struct JoinRunState: Equatable {
-    let key: String
-    let run: JoinRuns.Run
-    /// The reader's date and time formats the line's time is in, so another
-    /// choice reconfigures it.
-    let dateFormat: CaperDateFormat
-    let timeFormat: CaperTimeFormat
-
-    @MainActor init(run: JoinRuns.Run) {
-        key = "join-\(run.first)"; self.run = run
-        // Read from the store, so the observed render runs again when it changes.
-        dateFormat = CaperDateFormatStore.shared.format
-        timeFormat = CaperDateFormatStore.shared.timeFormat
-    }
-}
-
-/// (Person-plus icon) (their stacked pictures) "Ana, Ben and 3 others joined
-/// the space." and the time: one quiet line under the avatar column. Each
-/// name opens that person's profile card; there are no actions, reactions or
-/// replies. The pictures are decorative.
-final class JoinRunCell: UICollectionViewCell, UITextViewDelegate {
-    static let reuse = "join-run"
-    private static let scheme = "caper-join"
-    /// At most this many pictures stack (web's JOIN_FACES).
-    private static let maxFaces = 5
-    private let icon = UIImageView(image: UIImage(systemName: "person.badge.plus",
-                                                  withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)))
-    private let faces = UIStackView()
-    private let text = UITextView()
-    /// The first text line's centre, below the text's top; icon and pictures share it.
-    private var lineCenter: NSLayoutConstraint!
-    private var people: [ChatMessage] = []
-    private var open: ((String) -> Void)?
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        icon.tintColor = UIKitStyle.terracottaBright
-        icon.contentMode = .center
-        icon.isAccessibilityElement = false
-        icon.translatesAutoresizingMaskIntoConstraints = false
-        // Each picture overlaps the one before by 6 points, drawn over it.
-        faces.axis = .horizontal; faces.alignment = .center; faces.spacing = -6
-        faces.isUserInteractionEnabled = false
-        faces.isAccessibilityElement = false; faces.accessibilityElementsHidden = true
-        faces.translatesAutoresizingMaskIntoConstraints = false
-        faces.setContentHuggingPriority(.required, for: .horizontal)
-        faces.setContentCompressionResistancePriority(.required, for: .horizontal)
-        text.isEditable = false; text.isScrollEnabled = false; text.backgroundColor = .clear
-        text.textContainerInset = .zero; text.textContainer.lineFragmentPadding = 0
-        text.adjustsFontForContentSizeCategory = true
-        text.linkTextAttributes = [.foregroundColor: UIKitStyle.text]
-        text.delegate = self
-        text.translatesAutoresizingMaskIntoConstraints = false
-        contentView.addSubview(icon); contentView.addSubview(faces); contentView.addSubview(text)
-        lineCenter = icon.centerYAnchor.constraint(equalTo: text.topAnchor, constant: 10)
-        NSLayoutConstraint.activate([
-            // Centred under the 34-point avatar column (18 from the edge).
-            icon.centerXAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 35),
-            icon.widthAnchor.constraint(equalToConstant: 20), icon.heightAnchor.constraint(equalToConstant: 20),
-            lineCenter,
-            // The pictures start where message text does; the sentence 10 after them.
-            faces.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 62),
-            faces.centerYAnchor.constraint(equalTo: icon.centerYAnchor),
-            faces.heightAnchor.constraint(equalToConstant: 22),
-            text.leadingAnchor.constraint(equalTo: faces.trailingAnchor, constant: 10),
-            text.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -18),
-            text.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 8),
-            text.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -8).withPriority(.init(999)),
-            contentView.heightAnchor.constraint(greaterThanOrEqualToConstant: 36),
-        ])
-    }
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    override func prepareForReuse() {
-        super.prepareForReuse()
-        open = nil
-        people = []
-        for view in faces.arrangedSubviews { (view as? AvatarView)?.cancel() }
-    }
-
-    func configure(_ state: JoinRunState, open: @escaping (_ messageID: String) -> Void) {
-        self.open = open
-        people = state.run.people
-        let shown = Array(state.run.people.prefix(Self.maxFaces))
-        while faces.arrangedSubviews.count > shown.count {
-            let extra = faces.arrangedSubviews.last!
-            (extra as? AvatarView)?.cancel()
-            extra.removeFromSuperview()
-        }
-        let borderColor = UIKitStyle.conversation.resolvedColor(with: traitCollection).cgColor
-        for (index, person) in shown.enumerated() {
-            let face: AvatarView
-            if index < faces.arrangedSubviews.count, let existing = faces.arrangedSubviews[index] as? AvatarView {
-                face = existing
-            } else {
-                face = AvatarView(side: 22)
-                face.layer.borderWidth = 2
-                faces.addArrangedSubview(face)
-            }
-            face.layer.borderColor = borderColor
-            face.show(name: person.author.name, avatarID: person.author.avatarId, picture: person.author.avatarPicture)
-        }
-        lineCenter.constant = ceil(UIKitStyle.font(13, .bold).lineHeight) / 2
-        let line = NSMutableAttributedString()
-        var person = 0
-        for part in JoinRuns.parts(state.run.people) {
-            if part.author != nil {
-                line.append(NSAttributedString(string: part.text, attributes: [
-                    .font: UIKitStyle.font(13, .bold), .foregroundColor: UIKitStyle.text,
-                    .link: URL(string: "\(Self.scheme):\(person)")!,
-                ]))
-                person += 1
-            } else {
-                line.append(NSAttributedString(string: part.text, attributes: [.font: UIKitStyle.font(13), .foregroundColor: UIKitStyle.muted]))
-            }
-        }
-        line.append(NSAttributedString(string: "  " + NativePresentation.time(state.run.people[0].createdAt, format: state.dateFormat, timeFormat: state.timeFormat),
-                                       attributes: [.font: UIKitStyle.font(10), .foregroundColor: UIKitStyle.muted]))
-        text.attributedText = line
-        text.accessibilityLabel = JoinRuns.sentence(state.run.people)
-        text.accessibilityCustomActions = JoinRuns.parts(state.run.people).compactMap { $0.author }.enumerated().map { index, author in
-            UIAccessibilityCustomAction(name: "Open profile for \(author.name)") { [weak self] _ in self?.openPerson(index) ?? false }
-        }
-        accessibilityIdentifier = state.key
-    }
-
-    @discardableResult private func openPerson(_ index: Int) -> Bool {
-        guard people.indices.contains(index) else { return false }
-        open?(people[index].id); return true
-    }
-
-    func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction) -> UIAction? {
-        guard case let .link(url) = textItem.content, url.scheme == Self.scheme,
-              let index = URLComponents(url: url, resolvingAgainstBaseURL: false).flatMap({ Int($0.path) }) else { return nil }
-        return UIAction { [weak self] _ in _ = self?.openPerson(index) }
-    }
-
-    func textView(_ textView: UITextView, menuConfigurationFor textItem: UITextItem, defaultMenu: UIMenu) -> UITextItem.MenuConfiguration? { nil }
 }
 
 final class DayDividerCell: UICollectionViewCell {

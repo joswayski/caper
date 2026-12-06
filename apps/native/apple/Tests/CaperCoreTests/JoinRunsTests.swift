@@ -18,65 +18,19 @@ final class JoinRunsTests: XCTestCase {
                     createdAt: createdAt, clientMessageId: "c-\(id)")
     }
 
-    func testConsecutiveJoinsWithinTenMinutesCollapseAtTheFirst() {
-        let messages = [
-            message("j1", person(0), at: "2026-10-07T10:00:00Z"),
-            message("j2", person(1), at: "2026-10-07T10:09:59Z"),
-            message("j3", person(2), at: "2026-10-07T10:19:59.000Z"),
-        ]
-        let runs = JoinRuns.runs(messages, calendar: utc)
-        XCTAssertEqual(runs.count, 3)
-        XCTAssertEqual(Set(runs.values.map(\.first)), ["j1"], "each join is within ten minutes of the previous one")
-        XCTAssertEqual(runs["j3"]?.people.map(\.id), ["j1", "j2", "j3"])
-    }
-
-    func testGapsNonJoinsDaysAndHiddenMessagesEndARun() {
-        let messages = [
-            message("j1", person(0), at: "2026-10-07T10:00:00Z"),
-            message("j2", person(1), at: "2026-10-07T10:10:01Z"),
-            message("m1", person(2), at: "2026-10-07T10:11:00Z", join: false),
-            message("j3", person(3), at: "2026-10-07T10:12:00Z"),
-            message("j4", person(4), at: "2026-10-07T23:59:00Z"),
-            message("j5", person(0), at: "2026-10-08T00:01:00Z"),
-            message("j6", person(1), at: "2026-10-08T00:02:00Z"),
-            message("j7", person(2), at: "2026-10-08T00:03:00Z"),
-        ]
-        let runs = JoinRuns.runs(messages, hidden: ["j6"], calendar: utc)
-        XCTAssertEqual(runs["j1"]?.people.map(\.id), ["j1"], "more than ten minutes apart")
-        XCTAssertEqual(runs["j2"]?.people.map(\.id), ["j2"])
-        XCTAssertNil(runs["m1"], "an ordinary message is never in a run")
-        XCTAssertEqual(runs["j3"]?.people.map(\.id), ["j3"], "a message between joins ends the run")
-        XCTAssertEqual(runs["j4"]?.people.map(\.id), ["j4"])
-        XCTAssertEqual(runs["j5"]?.first, "j5", "a new day starts a new run")
-        XCTAssertNil(runs["j6"], "a blocked author's join stays in its blocked run")
-        XCTAssertEqual(runs["j7"]?.people.map(\.id), ["j7"], "a hidden join ends the run too")
-    }
-
-    func testThreadRepliesAndDeletedJoinsAreNotLines() {
-        var reply = message("j2", person(1), at: "2026-10-07T10:01:00Z")
-        reply.threadRootId = "root00000000001"
-        var deleted = message("j3", person(2), at: "2026-10-07T10:02:00Z")
-        deleted.deletedAt = "2026-10-07T10:03:00Z"
-        let runs = JoinRuns.runs([message("j1", person(0), at: "2026-10-07T10:00:00Z"), reply, deleted], calendar: utc)
-        XCTAssertEqual(runs.keys.sorted(), ["j1"])
-    }
-
-    func testSentenceNamesUpToThreeThenCountsOthers() {
-        let people = (0..<5).map { message("j\($0)", person($0), at: "2026-10-07T10:00:0\($0)Z") }
-        XCTAssertEqual(JoinRuns.sentence(Array(people.prefix(1))), "Ana joined the space.")
-        XCTAssertEqual(JoinRuns.sentence(Array(people.prefix(2))), "Ana and Ben joined the space.")
-        XCTAssertEqual(JoinRuns.sentence(Array(people.prefix(3))), "Ana, Ben and Cara joined the space.")
-        XCTAssertEqual(JoinRuns.sentence(people), "Ana, Ben and 3 others joined the space.")
-        XCTAssertEqual(JoinRuns.parts(people).compactMap { $0.author?.id }, [person(0).id, person(1).id], "only shown names open a profile")
+    func testSentenceWordsTheLine() {
+        XCTAssertEqual(JoinRuns.sentence("Ana"), "Ana joined the space.")
     }
 
     func testJoinsNeverGroupOrTakeTheNewMessagesLine() {
         let ana = person(0)
         let join = message("j1", ana, at: "2026-10-07T10:00:00Z")
+        let join2 = message("j2", ana, at: "2026-10-07T10:00:30Z")
         let after = message("m1", ana, at: "2026-10-07T10:01:00Z", join: false)
         let before = message("m0", ana, at: "2026-10-07T09:59:00Z", join: false)
         XCTAssertFalse(MessageGrouping.isGrouped(after, after: join, inThread: false, calendar: utc))
         XCTAssertFalse(MessageGrouping.isGrouped(join, after: before, inThread: false, calendar: utc))
+        XCTAssertFalse(MessageGrouping.isGrouped(join2, after: join, inThread: false, calendar: utc))
         let layout = MessageGrouping.layout([before, join, after].map(TimelineEntry.message), inThread: false, calendar: utc)
         XCTAssertTrue(layout.grouped.isEmpty)
         func row(_ seq: String, join: Bool) -> ChatMessage {
@@ -86,6 +40,14 @@ final class JoinRunsTests: XCTestCase {
         }
         XCTAssertEqual(ChannelUnreadDivider.messageID(messages: [row("10", join: false), row("11", join: true), row("12", join: false)],
                                                       readSeq: "10", lastSeq: "12", hasMore: false, viewerID: "viewer000001", blocked: []), "12")
+    }
+
+    func testJoinsAreNeverEditableByUpArrow() {
+        let ana = person(0)
+        let join = message("j1", ana, at: "2026-10-07T10:00:00Z")
+        XCTAssertNil(LastEditableMessage.find(in: [join], viewerID: ana.id, threadRootID: nil))
+        let first = message("m0", ana, at: "2026-10-07T09:59:00Z", join: false)
+        XCTAssertEqual(LastEditableMessage.find(in: [first, join], viewerID: ana.id, threadRootID: nil)?.id, "m0")
     }
 
     func testDecodesOfficialJoinChannelAndJoinEvent() throws {

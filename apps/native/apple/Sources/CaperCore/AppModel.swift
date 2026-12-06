@@ -440,7 +440,7 @@ public final class AppModel {
     /// read state). A request stays unread anyway, and a feedback visit has
     /// no read position.
     public func canMarkUnread(_ message: ChatMessage) -> Bool {
-        guard let account, !message.isDeleted, !message.id.isEmpty, visit == nil,
+        guard let account, !message.isDeleted, !message.isJoin, !message.id.isEmpty, visit == nil,
               message.channelId == chat.channelID,
               selectedDirectMessage?.status != .incoming else { return false }
         if let root = message.threadRootId {
@@ -5158,7 +5158,7 @@ public final class ChatModel {
     }
 
     func canEdit(_ message: ChatMessage) -> Bool {
-        message.forward == nil && canDeleteOwn(message)
+        message.forward == nil && !message.isJoin && canDeleteOwn(message)
     }
 
     /// Up in an empty composer opens this for editing: your newest message

@@ -1,3 +1,4 @@
+import { isJoin } from "./grouping.ts";
 import { isChannelMessage, sequence, type ChatMessage } from "./types.ts";
 
 /** Up in an empty composer edits the viewer's newest message in that composer's
@@ -9,7 +10,8 @@ export function lastEditableMessage(messages: ChatMessage[], authorId: string | 
     const here = threadRootId
       ? message.id === threadRootId || message.threadRootId === threadRootId
       : isChannelMessage(message);
-    if (here && message.author.id === authorId && !message.deletedAt && !message.forward) return message;
+    if (here && message.author.id === authorId && !message.deletedAt && !message.forward && !isJoin(message))
+      return message;
   }
   return undefined;
 }

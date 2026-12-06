@@ -759,14 +759,7 @@ fn exists(a: &App, id: Id) -> bool {
         return false;
     }
     match id {
-        // A run's later joins show on its line, not as rows of their own.
-        Id::Row(i) => {
-            a.visible_rows().contains(&i)
-                && !matches!(
-                    a.c.messages.get(i).and_then(|m| m.join.as_ref()),
-                    Some(crate::model::Join::Hidden)
-                )
-        }
+        Id::Row(i) => a.visible_rows().contains(&i),
         Id::Control(i, action) => {
             a.visible_rows().contains(&i) && a.row_controls(i).iter().any(|(c, _)| *c == action)
         }

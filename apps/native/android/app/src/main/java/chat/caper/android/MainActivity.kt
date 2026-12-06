@@ -216,9 +216,7 @@ import chat.caper.android.data.directUnread
 import chat.caper.android.data.collapsesFor
 import chat.caper.android.data.groupBlocked
 import chat.caper.android.data.groupsWithPrevious
-import chat.caper.android.data.JoinRun
 import chat.caper.android.data.isJoin
-import chat.caper.android.data.joinRuns
 import chat.caper.android.data.currentMemberPages
 import chat.caper.android.data.shownMembers
 import chat.caper.android.data.CallRecordTone
@@ -3430,8 +3428,6 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
     val selfId = state.chatAuthorId ?: state.account?.id
     val blocked = rowState.blockedIds
     val rows = remember(messages, blocked, selfId, revealedRuns) { timelineRows(groupBlocked(messages, blocked, selfId, revealedRuns)) }
-    // "Joined the space" lines in the channel timeline: each run shows once, at its first join.
-    val joins = remember(messages, blocked, selfId, inThread) { if (inThread) emptyMap() else joinRuns(messages) { collapsesFor(it, blocked, selfId) } }
     // Mark unread this visit puts the divider at that message, in the channel, DM or thread it was used in.
     val marked = state.markedUnread?.takeIf { it.channelId == state.selectedChannel?.id && it.rootId == (if (inThread) state.thread?.rootId else null) }
     val newMessagesId = marked?.messageId ?: if (!inThread && state.visit == null && !state.feedbackShown && state.selectedDirectId == null && state.selectedChannel?.direct == false)
@@ -3659,10 +3655,6 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                     BlockedRunRow(row.run.messages.size, row.run.revealed) {
                         revealedRuns = if (row.run.revealed) revealedRuns - row.run.key else revealedRuns + row.run.key
                     }
-                } else if (!inThread && isJoin(message)) {
-                    // The run's later joins stay empty rows, so keys, paging and jumps are unchanged.
-                    val run = joins[message.id] ?: JoinRun(message.id, listOf(message))
-                    if (run.first == message.id) JoinRunRow(run, Modifier.arrival(arrivals, message.clientMessageId)) { mentionTarget = authorCard(it, latest) }
                 } else Column(Modifier.arrival(arrivals, message.clientMessageId).then(run {
                     // Selections and your pins are terracotta; other people's pins are faded gold.
                     val threadRoot = !inThread && threadRootId == message.id
@@ -4048,51 +4040,37 @@ internal fun pageBoundary(before: List<String>, now: List<String>): String? =
     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically, content = content,
 )
 
-/** How many newcomers' faces a [JoinRunRow] stacks (web's JOIN_FACES). */
-private const val JOIN_FACES = 5
-
 /**
- * Web's `.chat-join`: one quiet line in the message gutter, a user-plus icon under the avatars, the first
- * [JOIN_FACES] newcomers' faces stacked where message text starts, then the names (each opens that person's
- * profile card), "joined the space." and the time, all on one centre line. No actions, reactions or replies.
+ * Web's `.chat-message-join`: one quiet line in the message gutter, a user-plus icon under the avatars,
+ * the newcomer's 22dp picture where message text starts, then their clickable name, "joined the space."
+ * and the time — inside [ReactionMessageRow] so actions, reactions, replies, pins and threads work like
+ * normal messages.
  */
-@Composable private fun JoinRunRow(run: JoinRun, modifier: Modifier = Modifier, openAuthor: (ChatAuthor) -> Unit) {
+@Composable private fun JoinMessageRow(message: ChatMessage, openAuthor: ((ChatAuthor) -> Unit)?) {
     val hour24 = rememberHour24()
-    val createdAt = run.people.first().createdAt
     val name = SpanStyle(color = Text, fontWeight = FontWeight.SemiBold)
     val styles = TextLinkStyles(name, hoveredStyle = name.copy(textDecoration = TextDecoration.Underline),
         focusedStyle = name.copy(textDecoration = TextDecoration.Underline))
     val line = buildAnnotatedString {
-        run.shown.forEachIndexed { index, person ->
-            if (index > 0) append(if (index == run.shown.lastIndex && run.others == 0) " and " else ", ")
-            // A guest has no profile card: their name stays plain.
-            if (person.author.isGuest) withStyle(name) { append(person.author.name) }
-            else withLink(LinkAnnotation.Clickable("join:${person.id}", styles) { openAuthor(person.author) }) { append(person.author.name) }
-        }
-        if (run.others > 0) append(" and ${run.others} others")
+        // A guest has no profile card: their name stays plain.
+        if (message.author.isGuest || openAuthor == null) withStyle(name) { append(message.author.name) }
+        else withLink(LinkAnnotation.Clickable("join:${message.id}", styles) { openAuthor(message.author) }) { append(message.author.name) }
         append(" joined the space.")
     }
-    Row(modifier.fillMaxWidth().heightIn(min = 36.dp).padding(horizontal = 18.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 36.dp).padding(horizontal = 18.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.width(34.dp), contentAlignment = Alignment.Center) {
             Icon(painterResource(R.drawable.lucide_user_plus), null, Modifier.size(16.dp), tint = TerracottaBright)
         }
         Spacer(Modifier.width(10.dp))
-        // The newcomers' faces in run order, each over the one before; decorative, the names stay the links.
-        val faces = run.people.take(JOIN_FACES)
-        val step = 22.dp - 6.dp
-        Box(Modifier.size(width = step * (faces.size - 1) + 22.dp, height = 22.dp).clearAndSetSemantics {}) {
-            faces.forEachIndexed { index, person ->
-                key(person.id) {
-                    Avatar(person.author.name, 22.dp, Modifier.offset(x = step * index), avatarId = person.author.avatarId,
-                        avatarAsset = person.author.avatarAsset, avatarUrl = person.author.avatarUrl,
-                        outline = BorderStroke(2.dp, SurfaceConversation))
-                }
-            }
+        // The newcomer's face: decorative, the name stays the link.
+        Box(Modifier.clearAndSetSemantics {}) {
+            Avatar(message.author.name, 22.dp, avatarId = message.author.avatarId,
+                avatarAsset = message.author.avatarAsset, avatarUrl = message.author.avatarUrl)
         }
         Spacer(Modifier.width(10.dp))
         Text(line, Modifier.weight(1f, fill = false), color = TextMuted, fontSize = 13.sp, lineHeight = 18.sp)
         Spacer(Modifier.width(8.dp))
-        Text(timeLabel(createdAt, hour24), color = TextMuted, fontSize = 10.sp, maxLines = 1, softWrap = false)
+        Text(timeLabel(message.createdAt, hour24), color = TextMuted, fontSize = 10.sp, maxLines = 1, softWrap = false)
     }
 }
 
@@ -4191,12 +4169,13 @@ private const val JOIN_FACES = 5
     val hoverWash = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
     // A deleted message keeps its header and place, without its content, quote, forward, pin or reactions.
     val deleted = message.deletedAt != null
+    val join = !deleted && isJoin(message)
     // Pin ownership takes precedence over the mention wash; inline mention pills remain visible.
     val mentioned = message.pin == null && mentionsMe(message.content.mentions, message.author.id, state.account?.id ?: state.chatAuthorId)
     val replyWash = !deleted && message.replyTo != null && message.pin == null && state.threadRootId != message.id
     val replyToMe = replyWash && own != null && message.author.id != own && message.replyTo?.author?.id == own
     val replyWashColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.03f)
-    val groupGap = if (grouped || inPins) 0.dp else 12.dp
+    val groupGap = if (grouped || inPins || join) 0.dp else 12.dp
     Column(Modifier.padding(top = groupGap).drawBehind {
         // The reply tint gives way to a jump's highlight (web's jump target wins); a mention's stays.
         val reply = 1f - (jumpGlow?.strength ?: 0f)
@@ -4226,17 +4205,21 @@ private const val JOIN_FACES = 5
             // A deleted original has nothing to show, so its quote does not open it.
             ReplyContext(reference, state, message.clientMessageId, openReference?.takeIf { !reference.deleted }?.let { open -> { open(reference) } })
         }
-        // A grouped row stays a full-width long-press target, but drops the 48dp minimum so a run reads as one block.
-        Box(Modifier.heightIn(min = if (grouped) 0.dp else 48.dp).combinedClickable(
+        // A grouped or join row stays a full-width long-press target, but drops the 48dp minimum so it stays compact.
+        Box(Modifier.heightIn(min = if (grouped || join) 0.dp else 48.dp).combinedClickable(
             interactionSource = interaction,
             indication = null,
             onClick = { openMessage?.invoke() },
             onLongClick = { openActions(message) },
             onLongClickLabel = "Message actions for ${message.author.name}",
         )) {
-            // Captures the directory, not the whole row state, so other row-state changes keep the same label lambda.
-            val directory = state.directory
-            MessageRow(message, state, onAttachmentFailed, openMention, { mentionCard(it.id, it.username.orEmpty(), directory).title }, openAuthor, grouped) { if (message.forward == null) openHistory(message) }
+            if (join) {
+                JoinMessageRow(message, openAuthor)
+            } else {
+                // Captures the directory, not the whole row state, so other row-state changes keep the same label lambda.
+                val directory = state.directory
+                MessageRow(message, state, onAttachmentFailed, openMention, { mentionCard(it.id, it.username.orEmpty(), directory).title }, openAuthor, grouped) { if (message.forward == null) openHistory(message) }
+            }
         }
         // A team mention (`@feedback`, `@admin`, …): the server told the Caper team, who can read and reply here.
         if (!deleted && notifiesCaperTeam(message.content)) Text(CAPER_TEAM_NOTIFIED, Modifier.padding(start = 62.dp, end = 18.dp, bottom = 2.dp), color = TextMuted, fontSize = 11.sp)
