@@ -109,6 +109,9 @@ class HighlightsTests(unittest.TestCase):
         self.environment = patch.dict(
             os.environ,
             {
+                "ANTHROPIC_API_KEY": "",
+                "CLAUDE_MODEL": "",
+                "CLAUDE_EFFORT": "",
                 "GEMINI_API_KEY": "fake-api-key",
                 "GEMINI_MODEL": "",
                 "GEMINI_THINKING_LEVEL": "",
@@ -607,6 +610,77 @@ class HighlightsTests(unittest.TestCase):
                 "nvidia/nemotron-3.5-super-vl:free",
             ],
         )
+
+    def test_claude_writes_the_notes_and_gemini_steps_in_when_it_cannot(self):
+        self.seed()
+        newest = self.commit("Improve channel controls")
+        claude = []
+        replies = []
+
+        def route(request, timeout):
+            if not request.full_url.startswith("https://api.anthropic.com/"):
+                return self.provider(request, timeout)
+            body = json.loads(request.data)
+            claude.append(body)
+            self.assertEqual(request.full_url, "https://api.anthropic.com/v1/messages")
+            self.assertEqual(request.get_header("X-api-key"), "fake-anthropic-key")
+            self.assertEqual(body["system"], notes.SYSTEM)
+            self.assertEqual(body["output_config"]["format"], {"type": "json_schema", "schema": notes.OUTPUT_SCHEMA})
+            reply = replies.pop(0)
+            if isinstance(reply, Exception):
+                raise reply
+            return io.BytesIO(encoded(reply))
+
+        answer = json.dumps({"highlights": [highlight([newest], title="Written by Claude")]})
+        thinking = {"type": "thinking", "thinking": "secret reasoning", "signature": "opaque"}
+        replies.append({"stop_reason": "end_turn", "content": [thinking, {"type": "text", "text": answer}]})
+        with (
+            patch.dict(os.environ, {"ANTHROPIC_API_KEY": "fake-anthropic-key"}),
+            patch.object(notes.urllib.request, "urlopen", side_effect=route),
+        ):
+            feeds = self.generate(newest)
+        self.assertEqual(feeds["web"]["releases"][-1]["highlights"][0]["title"], "Written by Claude")
+        self.assertEqual((claude[0]["model"], claude[0]["output_config"]["effort"]), ("claude-opus-5-5", "medium"))
+        self.assertEqual(self.requests, [])
+
+        # A truncated answer, or an exhausted balance, hands the same request to Gemini.
+        out_of_credits = {"type": "error", "error": {"type": "billing_error", "message": "credit balance too low"}}
+        for failure in (
+            {"stop_reason": "max_tokens", "content": [{"type": "text", "text": answer[:20]}]},
+            urllib.error.HTTPError(
+                "https://api.anthropic.com/", 400, "billing", {}, io.BytesIO(encoded(out_of_credits))
+            ),
+        ):
+            with (
+                self.subTest(failure=str(failure)[:40]),
+                patch.dict(
+                    os.environ,
+                    {
+                        "ANTHROPIC_API_KEY": "fake-anthropic-key",
+                        "CLAUDE_MODEL": "claude-sonnet-5-5",
+                        "CLAUDE_EFFORT": "high",
+                    },
+                ),
+                patch.object(notes.urllib.request, "urlopen", side_effect=route),
+            ):
+                self.github = FakeGitHub()
+                self.seed()
+                self.requests.clear()
+                replies.append(failure)
+                self.response = {"highlights": [highlight([newest], title="Written by Gemini")]}
+                feeds = self.generate(newest)
+                self.assertEqual(feeds["web"]["releases"][-1]["highlights"][0]["title"], "Written by Gemini")
+                self.assertEqual(len(self.requests), 1)
+                self.assertEqual(
+                    (claude[-1]["model"], claude[-1]["output_config"]["effort"]), ("claude-sonnet-5-5", "high")
+                )
+
+        with patch.dict(
+            os.environ, {"ANTHROPIC_API_KEY": "fake-anthropic-key", "GEMINI_API_KEY": "", "CLAUDE_EFFORT": "adaptive"}
+        ):
+            self.github = FakeGitHub()
+            self.seed()
+            self.assert_cli_failure(newest, "CLAUDE_EFFORT")
 
     def test_openrouter_model_override_accepts_free_lists_and_rejects_invalid_ids(self):
         self.seed()

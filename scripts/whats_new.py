@@ -32,6 +32,9 @@ except ImportError:
 MAX_SNAPSHOT_BYTES = 64 * 1024
 MAX_INPUT_CHARS = 400_000
 MAX_RESPONSE_BYTES = 128 * 1024
+DEFAULT_CLAUDE_MODEL = "claude-opus-5-5"
+DEFAULT_CLAUDE_EFFORT = "medium"
+CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 DEFAULT_MODEL = "gemini-4-hydrogen"
 DEFAULT_FALLBACK_MODELS = (
     "particle-ai/particle-1:free",
@@ -437,7 +440,8 @@ def post(name, url, body, headers):
             status = error.code
             try:
                 detail = json.loads(error.read(4096))["error"]
-                kind, reason = detail.get("status"), detail.get("message", "")
+                # Gemini names the error in "status"; Anthropic in a lowercase "type".
+                kind, reason = detail.get("status") or str(detail.get("type") or "").upper(), detail.get("message", "")
             except (OSError, http.client.HTTPException, ValueError, TypeError, KeyError, AttributeError):
                 kind, reason = None, ""
             finally:
@@ -459,6 +463,41 @@ def post(name, url, body, headers):
     if len(raw) > MAX_RESPONSE_BYTES:
         raise GenerationError(f"{name} response exceeds the size limit")
     return parse_json(raw)
+
+
+def ask_claude(prompt):
+    model = os.environ.get("CLAUDE_MODEL") or DEFAULT_CLAUDE_MODEL
+    if not re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,63}", model):
+        raise GenerationError("CLAUDE_MODEL must be a Claude model ID")
+    effort = os.environ.get("CLAUDE_EFFORT") or DEFAULT_CLAUDE_EFFORT
+    if effort not in CLAUDE_EFFORTS:
+        raise GenerationError(f"CLAUDE_EFFORT must be one of {', '.join(CLAUDE_EFFORTS)}")
+    # Adaptive thinking is always on and shares max_tokens with the answer.
+    body = {
+        "model": model,
+        "max_tokens": 32768,
+        "system": SYSTEM,
+        "messages": [{"role": "user", "content": prompt}],
+        "output_config": {"effort": effort, "format": {"type": "json_schema", "schema": OUTPUT_SCHEMA}},
+    }
+    response = post(
+        "Claude",
+        "https://api.anthropic.com/v1/messages",
+        body,
+        {"x-api-key": os.environ["ANTHROPIC_API_KEY"], "anthropic-version": "2026-10-21"},
+    )
+    if not isinstance(response, dict) or response.get("stop_reason") != "end_turn":
+        raise GenerationError("Claude refused, errored, or did not finish the response")
+    content = response.get("content")
+    if not isinstance(content, list):
+        raise GenerationError("Claude refused, errored, or did not finish the response")
+    if not all(isinstance(block, dict) for block in content):
+        raise GenerationError("Claude returned unexpected content")
+    # Thinking blocks carry no notes; the answer is the text.
+    texts = [block.get("text") for block in content if block.get("type") == "text"]
+    if not texts or not all(isinstance(text, str) for text in texts):
+        raise GenerationError("Claude returned no structured text")
+    return parse_json("".join(texts))
 
 
 def ask_gemini(prompt):
@@ -556,14 +595,19 @@ def ask_openrouter(prompt, model):
 
 
 def ask(prompt, ranges, commits, platforms):
-    """Gemini's validated answer, else the OpenRouter fallbacks when OPENROUTER_API_KEY is set."""
-    try:
-        result = ask_gemini(prompt)
-        return result, validate_highlights(result, ranges, commits, platforms)
-    except GenerationError as error:
-        if not os.environ.get("OPENROUTER_API_KEY"):
-            raise
-        print(f"whats-new: {error}; asking the fallback model", file=sys.stderr)
+    """Claude's validated answer when ANTHROPIC_API_KEY is set, else Gemini's, else
+    the OpenRouter fallbacks when OPENROUTER_API_KEY is set."""
+    primaries = [ask_claude] if os.environ.get("ANTHROPIC_API_KEY") else []
+    if os.environ.get("GEMINI_API_KEY") or not primaries:
+        primaries.append(ask_gemini)
+    for index, primary in enumerate(primaries):
+        try:
+            result = primary(prompt)
+            return result, validate_highlights(result, ranges, commits, platforms)
+        except GenerationError as error:
+            if index == len(primaries) - 1 and not os.environ.get("OPENROUTER_API_KEY"):
+                raise
+            print(f"whats-new: {error}; asking the fallback model", file=sys.stderr)
     models = openrouter_models()
     for index, model in enumerate(models):
         try:

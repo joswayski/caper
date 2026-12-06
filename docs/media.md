@@ -2401,7 +2401,7 @@ Spending limits live on the OpenRouter key itself.
 | --- | --- | --- |
 | `OPENROUTER_API_KEY` | API | Enables transcripts. Without it voice messages still work, with no transcript. |
 | `AI_BASE_URL` | API | OpenAI-compatible gateway, default `https://openrouter.ai/api/v1`. HTTPS only (loopback HTTP for tests). |
-| `AI_TRANSCRIBE_MODELS` | API | Comma-separated models in fallback order, default `microsoft/mai-transcribe-2,elevenlabs/scribe-v2`. |
+| `AI_TRANSCRIBE_MODELS` | API | Comma-separated models in fallback order, default `microsoft/mai-transcribe-2.5,elevenlabs/scribe-v2`. |
 
 All three are read from `production/apps/caper` like other API settings;
 changing them needs only an API restart.
@@ -5781,11 +5781,12 @@ manifest (`--answer` reuses the draft only if its evidence hash is unchanged). A
 generation failure never holds back a release.
 
 `scripts/whats_new.py` reads the previous per-platform revision, first-parent
-commit messages, relevant runtime diffs and recent highlights, and makes one Gemini
-API `generateContent` request selecting at most five highlights. Output must cite commits in
+commit messages, relevant runtime diffs and recent highlights, and makes one Claude
+Messages API request (Gemini `generateContent` when no Anthropic key is set)
+selecting at most five highlights. Output must cite commits in
 range, have client/shared runtime evidence and pass schema/text/claim checks; an
-empty list is valid. When Gemini fails (for example, its credits run out) or its
-answer fails those checks, the same request goes to an OpenRouter fallback model
+empty list is valid. When Claude fails (for example, its credits run out) or its
+answer fails those checks, the same request goes to Gemini, then to an OpenRouter fallback model
 with the same schema and checks. Only repository evidence is sent, never user data. One request
 sends at most 400,000 characters; over that, server-only diffs drop and client diffs
 shorten (`diffTruncated`), keeping every commit's subject, body and paths.
@@ -5841,6 +5842,9 @@ flight.
 
 ### Configuration and repair
 
+- `ANTHROPIC_API_KEY` is a Caper Actions secret
+  (`gh secret set ANTHROPIC_API_KEY --repo joswayski/caper`): an Anthropic Console
+  API key, which writes the notes with Claude. Without it Gemini writes them.
 - `GEMINI_API_KEY` is a Caper Actions secret
   (`gh secret set GEMINI_API_KEY --repo joswayski/caper`): a Gemini API key from
   Google AI Studio whose project uses the paid tier, so prompts are not used for training.
@@ -5848,16 +5852,18 @@ flight.
   affecting deploys.
 - `OPENROUTER_API_KEY` is an optional Caper Actions secret
   (`gh secret set OPENROUTER_API_KEY --repo joswayski/caper`). With it set, an
-  OpenRouter model writes the notes whenever Gemini cannot; without it, a Gemini
-  failure leaves that release without new notes.
+  OpenRouter model writes the notes whenever Claude and Gemini cannot; without it,
+  their failure leaves that release without new notes.
 - Ship's dispatch identity is stored in infrastructure with
   `./scripts/store-ship-dispatch-secrets.sh --profile production` (from the
   infrastructure checkout).
-- The generator defaults to `gemini-4-hydrogen` at the `medium` thinking level,
-  with free OpenRouter models (`particle-ai/particle-1:free`,
+- The generator defaults to `claude-opus-5-5` at `medium` effort, then
+  `gemini-4-hydrogen` at the `medium` thinking level, with free OpenRouter models (`particle-ai/particle-1:free`,
   `nvidia/nemotron-3.5-super-vl:free`, `baidu/ernie-5.5-flash-preview:free`,
   `openrouter/free`) tried in order as the OpenRouter fallback. Optional Actions
-  variables `CAPER_RELEASE_NOTES_MODEL` (a Gemini model ID),
+  variables `CAPER_RELEASE_NOTES_CLAUDE_MODEL` (a Claude model ID),
+  `CAPER_RELEASE_NOTES_CLAUDE_EFFORT` (`low`, `medium`, `high`, `xhigh` or `max`),
+  `CAPER_RELEASE_NOTES_MODEL` (a Gemini model ID),
   `CAPER_RELEASE_NOTES_THINKING_LEVEL` (`low`, `medium`, `high` or `xhigh`) and
   `CAPER_RELEASE_NOTES_FALLBACK_MODEL` (one or a comma-separated list of
   OpenRouter model IDs whose providers support structured outputs) override

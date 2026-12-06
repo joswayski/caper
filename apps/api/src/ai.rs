@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 const DEFAULT_BASE_URL: &str = "https://openrouter.ai/api/v1";
 /// Tried in order: a later model only runs when an earlier one fails.
-const DEFAULT_TRANSCRIBE_MODELS: &str = "microsoft/mai-transcribe-2,elevenlabs/scribe-v2";
+const DEFAULT_TRANSCRIBE_MODELS: &str = "microsoft/mai-transcribe-2.5,elevenlabs/scribe-v2";
 const TIMEOUT: Duration = Duration::from_secs(180);
 /// Bounds what is kept from a provider body that is not JSON.
 const MAX_ERROR_TEXT: usize = 2_000;
@@ -267,7 +267,7 @@ mod tests {
         let ai = Ai::new("http://127.0.0.1:1".into(), "k".into(), Vec::new());
         assert_eq!(
             ai.transcribe_models,
-            vec!["microsoft/mai-transcribe-2", "elevenlabs/scribe-v2"]
+            vec!["microsoft/mai-transcribe-2.5", "elevenlabs/scribe-v2"]
         );
     }
 
