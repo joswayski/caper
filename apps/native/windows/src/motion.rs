@@ -37,8 +37,8 @@ impl Kind {
     }
 }
 
-/// Solves cubic-bezier(x1, 0, x2, 1) for time `t` in [0, 1].
-fn cubic_bezier(t: f64, x1: f64, x2: f64) -> f64 {
+/// Solves cubic-bezier(x1, y1, x2, y2) for time `t` in [0, 1].
+fn cubic_bezier(t: f64, x1: f64, y1: f64, x2: f64, y2: f64) -> f64 {
     let t = t.clamp(0.0, 1.0);
     if t == 0.0 || t == 1.0 {
         return t;
@@ -54,22 +54,22 @@ fn cubic_bezier(t: f64, x1: f64, x2: f64) -> f64 {
         }
     }
     let u = (lo + hi) / 2.0;
-    3.0 * (1.0 - u) * u * u + u * u * u
+    3.0 * (1.0 - u).powi(2) * u * y1 + 3.0 * (1.0 - u) * u * u * y2 + u * u * u
 }
 
 /// `--ease-out`, cubic-bezier(0.16, 1, 0.3, 1), including its time axis.
 pub fn ease(t: f64) -> f64 {
-    cubic_bezier(t, 0.16, 0.3)
+    cubic_bezier(t, 0.16, 1.0, 0.3, 1.0)
 }
 
 /// `--ease-spring`, cubic-bezier(0.22, 1, 0.36, 1).
 pub fn ease_spring(t: f64) -> f64 {
-    cubic_bezier(t, 0.22, 0.36)
+    cubic_bezier(t, 0.22, 1.0, 0.36, 1.0)
 }
 
 /// `--ease-in-out`, cubic-bezier(0.45, 0, 0.2, 1).
 pub fn ease_in_out(t: f64) -> f64 {
-    cubic_bezier(t, 0.45, 0.2)
+    cubic_bezier(t, 0.45, 0.0, 0.2, 1.0)
 }
 
 fn animation_with(
