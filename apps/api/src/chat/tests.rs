@@ -3956,6 +3956,14 @@ async fn join_messages_allow_reactions_replies_and_threads_but_not_edits(pool: P
         .execute(&pool)
         .await
         .unwrap();
+    for user in &users {
+        sqlx::query("INSERT INTO public.channel_joins(channel_id,user_id) VALUES($1,$2)")
+            .bind(channel_id)
+            .bind(user)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
     let mut tx = pool.begin().await.unwrap();
     assert!(announce_join(&mut tx, space, users[1]).await.unwrap());
     tx.commit().await.unwrap();
