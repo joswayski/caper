@@ -780,9 +780,7 @@ impl Dialog {
                         _ => None,
                     };
                     if let Some((icon, pad)) = icon {
-                        let color = if !enabled {
-                            crate::theme::text_muted()
-                        } else if p == Part::Close && self.hover != Some(p) {
+                        let color = if !enabled || (p == Part::Close && self.hover != Some(p)) {
                             crate::theme::text_muted()
                         } else {
                             crate::theme::text()
