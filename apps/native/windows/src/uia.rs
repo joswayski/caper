@@ -1669,6 +1669,7 @@ fn runtime_id(id: Id) -> [i32; 3] {
             TPart::Format(crate::composer::Style::Spoiler) => (22, 13),
             TPart::Reply => (22, 14),
             TPart::CancelReply => (22, 15),
+            TPart::ReplyItem(idx) => (94, idx),
             TPart::Jump => (22, 16),
             TPart::JumpLabel => (22, 17),
             TPart::Format(crate::composer::Style::Code) => (22, 18),
@@ -3887,6 +3888,7 @@ pub fn tip_at(a: &App, x: f32, y: f32) -> Option<(String, (f32, f32, f32, f32))>
             | TPart::Emoji
             | TPart::RemovePreview
             | TPart::CancelReply
+            | TPart::ReplyItem(_)
             | TPart::Send,
         )
         | Id::ProfilePart(

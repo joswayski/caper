@@ -711,13 +711,17 @@ async fn threads_isolate_replies_and_broadcast_once_with_transactional_summaries
     sqlx::query("UPDATE public.messages SET payload=jsonb_set(payload,'{content,attachments}',$2) WHERE external_id=$1")
         .bind(long_source["id"].as_str().unwrap()).bind(&files).execute(&pool).await.unwrap();
     let signer = assets::CdnSigner::new("https://cdn.test".into(), vec![1; 32]);
-    // Quoted mentions come from the source too, so they highlight in the quote.
+    // Quoted mentions, GIFs, embeds and join events come from the source too.
     let mentions = json!([{"type":"user","id":"alice-id","username":"alice"}]);
-    sqlx::query("UPDATE public.messages SET payload=jsonb_set(payload,'{content,mentions}',$2) WHERE external_id=$1")
-        .bind(long_source["id"].as_str().unwrap()).bind(&mentions).execute(&pool).await.unwrap();
+    let gif = json!({"provider":"klipy","id":"dog-gif","kind":"gif","title":"Happy dog","url":"https://media.klipy.com/dog.mp4","previewUrl":"https://media.klipy.com/dog.webp","width":200,"height":150});
+    let embeds = json!([{"version":1,"url":"https://example.com/post","site":{"name":"Example","domain":"example.com"},"blocks":[{"type":"title","text":"Example post"}]}]);
+    sqlx::query("UPDATE public.messages SET payload=jsonb_set(jsonb_set(jsonb_set(payload,'{content,mentions}',$2),'{content,gif}',$3),'{content,embeds}',$4) WHERE external_id=$1")
+        .bind(long_source["id"].as_str().unwrap()).bind(&mentions).bind(&gif).bind(&embeds).execute(&pool).await.unwrap();
     let mut delivered = [quoted.clone()];
     deliver(&pool, Some(&signer), &mut delivered).await.unwrap();
     assert_eq!(delivered[0]["replyTo"]["mentions"], mentions);
+    assert_eq!(delivered[0]["replyTo"]["gif"], gif);
+    assert_eq!(delivered[0]["replyTo"]["embeds"], embeds);
     assert!(delivered[0]["content"].get("mentions").is_none());
     assert_eq!(delivered[0]["replyTo"]["attachments"][0]["spoiler"], true);
     assert!(
@@ -729,6 +733,13 @@ async fn threads_isolate_replies_and_broadcast_once_with_transactional_summaries
     let mut replay = [event];
     assets::reply_attachments(&pool, &mut replay).await.unwrap();
     assert_eq!(replay[0]["message"]["replyTo"]["attachments"], files);
+    assert_eq!(replay[0]["message"]["replyTo"]["gif"], gif);
+    assert_eq!(replay[0]["message"]["replyTo"]["embeds"], embeds);
+    // Suppressed embeds are never projected onto quotes.
+    sqlx::query("UPDATE public.messages SET payload=jsonb_set(payload,'{content,suppressEmbeds}','true') WHERE external_id=$1")
+        .bind(long_source["id"].as_str().unwrap()).execute(&pool).await.unwrap();
+    assets::reply_attachments(&pool, &mut replay).await.unwrap();
+    assert!(replay[0]["message"]["replyTo"].get("embeds").is_none());
     // Replaced files disappear on the next delivery; deleted sources expose none.
     sqlx::query("UPDATE public.messages SET payload=jsonb_set(payload,'{content,attachments}','[]') WHERE external_id=$1")
         .bind(long_source["id"].as_str().unwrap()).execute(&pool).await.unwrap();
@@ -742,6 +753,8 @@ async fn threads_isolate_replies_and_broadcast_once_with_transactional_summaries
     assets::reply_attachments(&pool, &mut replay).await.unwrap();
     assert!(replay[0]["message"]["replyTo"].get("attachments").is_none());
     assert!(replay[0]["message"]["replyTo"].get("mentions").is_none());
+    assert!(replay[0]["message"]["replyTo"].get("gif").is_none());
+    assert!(replay[0]["message"]["replyTo"].get("embeds").is_none());
 }
 
 #[tokio::test]

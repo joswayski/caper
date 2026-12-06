@@ -4818,8 +4818,8 @@ private class PickerChoice(val key: String, val entry: EmojiEntry?, val custom: 
                     if (!hidden) Text(quoted, color = TextMuted, fontSize = 12.sp, lineHeight = 18.sp, fontStyle = if (reference.deleted) FontStyle.Italic else null,
                         maxLines = if (expanded) Int.MAX_VALUE else 3, overflow = TextOverflow.Ellipsis,
                         onTextLayout = { if (!expanded) clipped = it.hasVisualOverflow })
-                    if (!hidden && !reference.deleted && reference.attachments.isNotEmpty()) ReplyAttachmentPreviews(reference.attachments)
                 }
+                ReplyMediaShelf(reference, hidden)
                 if (canExpand) {
                     TextButton({ expanded = !expanded }, Modifier.heightIn(min = 48.dp),
                         contentPadding = PaddingValues(0.dp), colors = neutralTextButtonColors()) {
@@ -4846,9 +4846,6 @@ private fun DrawScope.replySocket(position: Offset, angle: Float) {
     }
 }
 
-/** Web's 3% white over the conversation surface, opaque. */
-private val ReplyDraftFill = Color(0xFF20282A)
-
 /**
  * The backdrop of a composer floating over the end of its conversation (web's .chat-composer::before): solid
  * conversation colour from [sink] below its top edge, about the field's midline, easing out over the 32dp above
@@ -4869,26 +4866,57 @@ private fun Modifier.composerBackdrop(sink: Dp) = pointerInput(Unit) {}.drawBehi
 
 @Composable private fun ReplyDraft(reference: MessageReply, state: AppUiState, onCancel: () -> Unit) {
     val hidden = reference.author.id in state.blockedIds && reference.author.id != (state.chatAuthorId ?: state.account?.id)
-    // A bordered card (web's .chat-reply-draft) so a reply in progress stands apart from the timeline;
-    // the clipped shape bends the terracotta accent along the rounded left edge.
-    val shape = CardShape
-    Row(Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }.clip(shape).background(ReplyDraftFill).border(1.dp, Border, shape).drawBehind {
-        drawRect(Terracotta, size = Size(2.dp.toPx(), size.height))
-    }.padding(start = 10.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        // The text column carries the vertical padding, so the 40dp cancel target centres on it without stretching the bar.
-        Column(Modifier.weight(1f).padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text("Replying to ${if (hidden) "blocked message" else reference.author.name}", color = TextMuted, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (!hidden) {
+    val isJoin = !hidden && reference.isJoin
+    val innerShape = RoundedCornerShape(12.dp)
+    // Recessed concentric quote card (12dp radius inside 20dp composer shell, 8dp inset; no side stripe).
+    Box(
+        Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }
+            .clip(ComposerShape).background(SurfaceComposer).border(1.dp, Border, ComposerShape).padding(8.dp),
+    ) {
+        Column(
+            Modifier.fillMaxWidth().clip(innerShape).background(SurfaceConversation).border(1.dp, Border, innerShape)
+                .padding(start = 10.dp, end = 4.dp, top = if (isJoin) 5.dp else 7.dp, bottom = if (isJoin) 5.dp else 8.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(painterResource(R.drawable.lucide_reply_bold), null, Modifier.size(14.dp), tint = TerracottaBright)
+                if (!hidden) {
+                    Avatar(reference.author.name, 16.dp, avatarId = reference.author.avatarId, avatarAsset = reference.author.avatarAsset, avatarUrl = reference.author.avatarUrl)
+                }
+                if (isJoin) {
+                    val tail = reference.text.ifEmpty { "joined the space." }
+                    Text(
+                        buildAnnotatedString {
+                            withStyle(SpanStyle(color = Text, fontWeight = FontWeight.Bold)) { append(reference.author.name) }
+                            append(" ")
+                            append(tail)
+                        },
+                        Modifier.weight(1f), color = TextMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                } else {
+                    Text(
+                        buildAnnotatedString {
+                            append("Replying to ")
+                            withStyle(SpanStyle(color = Text, fontWeight = FontWeight.Bold)) {
+                                append(if (hidden) "blocked message" else reference.author.name)
+                            }
+                        },
+                        Modifier.weight(1f), color = TextMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                val interactions = remember { MutableInteractionSource() }
+                IconButton(onCancel, Modifier.size(36.dp), interactionSource = interactions) {
+                    Icon(painterResource(R.drawable.lucide_x), "Cancel reply", Modifier.size(16.dp).iconMotion(IconMotion.Close, interactions), tint = TextMuted)
+                }
+            }
+            if (!hidden && !isJoin) {
                 val excerpt = reference.fullText ?: reference.text
-                val shown = remember(excerpt, reference.mentions) {
+                val shown = remember(excerpt, reference.mentions, reference.attachments, reference.hasAttachments) {
                     if (excerpt.isEmpty()) quotedText(VoiceMessages.excerptLabel(reference.attachments, reference.hasAttachments), emptyList()) else quotedText(excerpt, reference.mentions)
                 }
                 Text(shown, color = TextMuted, fontSize = 12.sp, lineHeight = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
-        }
-        val interactions = remember { MutableInteractionSource() }
-        IconButton(onCancel, Modifier.size(40.dp), interactionSource = interactions) {
-            Icon(painterResource(R.drawable.lucide_x), "Cancel reply", Modifier.size(18.dp).iconMotion(IconMotion.Close, interactions), tint = TextMuted)
+            ReplyMediaShelf(reference, hidden)
         }
     }
 }

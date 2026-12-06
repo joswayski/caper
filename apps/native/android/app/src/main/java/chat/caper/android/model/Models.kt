@@ -650,12 +650,17 @@ object MentionListSerializer : JsonTransformingSerializer<List<MessageMention>>(
     val messageId: String,
     val call: MessageCall,
 )
-/** [mentions]: the quoted message's resolved `content.mentions`; absent on deleted quotes and older servers. */
+/** [mentions], [gif], [embeds], [event]: projected from the quoted message at delivery; absent on deleted quotes and older servers. */
 @Serializable data class MessageReply(
     val id: String, val author: ChatAuthor, val text: String, val hasAttachments: Boolean, val threadRootId: String? = null, val fullText: String? = null,
     val deleted: Boolean = false, val attachments: List<ChatAttachment> = emptyList(),
     @Serializable(with = MentionListSerializer::class) val mentions: List<MessageMention> = emptyList(),
-)
+    @Serializable(with = TolerantGifSerializer::class) val gif: KlipyGif? = null,
+    @Serializable(with = TolerantEmbedsSerializer::class) val embeds: List<ChatEmbed> = emptyList(),
+    val event: String? = null,
+) {
+    val isJoin: Boolean get() = !deleted && (event == "joined" || text == "joined the space.")
+}
 @Serializable data class ThreadSummary(val replyCount: Int, val participants: List<ChatAuthor>, val seq: String)
 @Serializable data class UnreadThread(val rootId: String, val seq: String)
 @Serializable data class UnreadThreads(val threads: List<UnreadThread>)

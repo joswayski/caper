@@ -167,7 +167,31 @@ pub enum Who {
 }
 
 /// The egui client's reply panel: the quoted author's avatar and name,
-/// "View original", and at most three lines of the quoted text.
+pub enum QuoteShelfKind {
+    Visual(caper_client::model::Attachment),
+    Gif(caper_client::klipy::Gif),
+    Chip {
+        spoiler: bool,
+        voice: bool,
+        label: IDWriteTextLayout,
+    },
+    Embed {
+        thumb_url: Option<String>,
+        site: IDWriteTextLayout,
+        title: IDWriteTextLayout,
+    },
+}
+
+pub struct QuoteShelfItem {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub kind: QuoteShelfKind,
+}
+
+/// "View original", and at most three lines of the quoted text, plus all
+/// attachments, GIFs and link embeds laid out below.
 pub struct Quote {
     pub initials: IDWriteTextLayout,
     pub color: u32,
@@ -178,6 +202,8 @@ pub struct Quote {
     pub text: IDWriteTextLayout,
     /// Its resolved mentions (UTF-16), highlighted quietly.
     pub mentions: Vec<(u32, u32)>,
+    pub shelf_y: f32,
+    pub shelf: Vec<QuoteShelfItem>,
     pub height: f32,
 }
 
@@ -1077,6 +1103,103 @@ fn build(g: &Gfx, c: &Conversation, i: usize, width: f32) -> Result<Row> {
                 &g.formats.quote_meta,
                 10_000.0,
             )?;
+            let mut shelf = Vec::new();
+            if !r.deleted {
+                for a in &r.attachments {
+                    if matches!(
+                        a.kind,
+                        caper_client::model::AttachmentKind::Image
+                            | caper_client::model::AttachmentKind::Video
+                    ) {
+                        shelf.push(QuoteShelfItem {
+                            x: 0.0,
+                            y: 0.0,
+                            w: 44.0,
+                            h: 44.0,
+                            kind: QuoteShelfKind::Visual(a.clone()),
+                        });
+                    }
+                }
+                if let Some(gif) = &r.gif {
+                    shelf.push(QuoteShelfItem {
+                        x: 0.0,
+                        y: 0.0,
+                        w: 44.0,
+                        h: 44.0,
+                        kind: QuoteShelfKind::Gif(gif.clone()),
+                    });
+                }
+                for a in &r.attachments {
+                    if !matches!(
+                        a.kind,
+                        caper_client::model::AttachmentKind::Image
+                            | caper_client::model::AttachmentKind::Video
+                    ) {
+                        let voice = crate::playback::is_voice(a);
+                        let label_text = if a.spoiler {
+                            if voice {
+                                "Spoiler voice message".to_owned()
+                            } else {
+                                "Spoiler attachment".to_owned()
+                            }
+                        } else if voice {
+                            if let Some(ms) = a.duration_ms {
+                                let s = (ms + 500) / 1000;
+                                format!("Voice message · {}:{:02}", s / 60, s % 60)
+                            } else {
+                                "Voice message".to_owned()
+                            }
+                        } else if a.size > 0 {
+                            format!(
+                                "{} · {}",
+                                a.name,
+                                caper_client::uploads::format_bytes(a.size)
+                            )
+                        } else {
+                            a.name.clone()
+                        };
+                        let label = g.layout(&gfx::wide(&label_text), &g.formats.quote, 220.0)?;
+                        let w = (gfx::metrics(&label).widthIncludingTrailingWhitespace + 26.0)
+                            .min(240.0);
+                        shelf.push(QuoteShelfItem {
+                            x: 0.0,
+                            y: 0.0,
+                            w,
+                            h: 24.0,
+                            kind: QuoteShelfKind::Chip {
+                                spoiler: a.spoiler,
+                                voice,
+                                label,
+                            },
+                        });
+                    }
+                }
+                for embed in &r.embeds {
+                    let thumb_url = crate::preview::image(embed).map(str::to_owned);
+                    let site_text = if embed.site.name == embed.site.domain {
+                        embed.site.name.clone()
+                    } else {
+                        format!("{} · {}", embed.site.name, embed.site.domain)
+                    };
+                    let site = g.layout(&gfx::wide(&site_text), &g.formats.quote_meta, 300.0)?;
+                    let title = g.layout(
+                        &gfx::wide(caper_client::embeds::heading(embed)),
+                        &g.formats.quote_name,
+                        300.0,
+                    )?;
+                    shelf.push(QuoteShelfItem {
+                        x: 0.0,
+                        y: 0.0,
+                        w: 320.0,
+                        h: 40.0,
+                        kind: QuoteShelfKind::Embed {
+                            thumb_url,
+                            site,
+                            title,
+                        },
+                    });
+                }
+            }
             Some(Quote {
                 initials,
                 color: r.author.color,
@@ -1090,6 +1213,8 @@ fn build(g: &Gfx, c: &Conversation, i: usize, width: f32) -> Result<Row> {
                 } else {
                     gfx::mention_ranges(body, &r.mentions)
                 },
+                shelf_y: 0.0,
+                shelf,
                 height: 0.0,
             })
         }
@@ -1307,7 +1432,40 @@ fn place(row: &mut Row, m: &crate::model::Message) {
             }
             shown
         };
-        q.height = QUOTE_PAD_Y + QUOTE_HEADING + 1.0 + shown + QUOTE_PAD_Y;
+        let mut qh = QUOTE_PAD_Y + QUOTE_HEADING + 1.0 + shown;
+        q.shelf_y = qh + 6.0;
+        if !q.shelf.is_empty() {
+            let mut sx = 0.0f32;
+            let mut sy = 0.0f32;
+            let mut row_h = 0.0f32;
+            let mut last_group = 0u8;
+            for item in &mut q.shelf {
+                let group = match item.kind {
+                    QuoteShelfKind::Visual(_) | QuoteShelfKind::Gif(_) => 1,
+                    QuoteShelfKind::Chip { .. } => 2,
+                    QuoteShelfKind::Embed { .. } => 3,
+                };
+                if group == 3 {
+                    item.w = w.min(360.0);
+                } else {
+                    item.w = item.w.min(w);
+                }
+                if last_group != 0
+                    && (group != last_group || group == 3 || (sx > 0.0 && sx + item.w > w + 0.5))
+                {
+                    sy += row_h + 6.0;
+                    sx = 0.0;
+                    row_h = 0.0;
+                }
+                item.x = sx;
+                item.y = sy;
+                sx += item.w + 6.0;
+                row_h = row_h.max(item.h);
+                last_group = group;
+            }
+            qh = q.shelf_y + sy + row_h;
+        }
+        q.height = qh + QUOTE_PAD_Y;
         y = row.lead + QUOTE_TOP - top + q.height + 2.0;
     }
     if row.pin.is_some() {
@@ -1992,6 +2150,155 @@ fn draw_content(
             crate::text::draw(dc, &q.view, p.right - QUOTE_PAD_X - q.view_w, hy + 2.0, ink);
             gfx::fill_quiet_mentions(g, dc, &q.text, &q.mentions, x, hy + QUOTE_HEADING + 1.0);
             crate::text::draw(dc, &q.text, x, hy + QUOTE_HEADING + 1.0, ink);
+            if !q.shelf.is_empty() {
+                let sy0 = p.top + q.shelf_y;
+                for item in &q.shelf {
+                    let r = rect(
+                        x + item.x,
+                        sy0 + item.y,
+                        x + item.x + item.w,
+                        sy0 + item.y + item.h,
+                    );
+                    match &item.kind {
+                        QuoteShelfKind::Visual(a) => {
+                            fill_round(dc, r, RADIUS_ITEM, &g.brushes.raised);
+                            let concealed = a.spoiler
+                                || a.unavailable
+                                || a.status != caper_client::model::AttachmentStatus::Ready;
+                            let mut drawn = false;
+                            if !concealed && let Some(ctx) = files.as_deref_mut() {
+                                let resolved = ctx.media.resolve(a);
+                                if matches!(
+                                    ctx.media.image(
+                                        &resolved.id,
+                                        caper_client::attachments::inline_source(&resolved),
+                                    ),
+                                    caper_client::media::ImageState::Ready(_)
+                                ) && let Some(bmp) = ctx.media.texture(&resolved.id)
+                                {
+                                    crate::files::cover(dc, bmp, r, RADIUS_ITEM)?;
+                                    drawn = true;
+                                }
+                            }
+                            if !drawn {
+                                let ic = if a.spoiler {
+                                    crate::icons::Icon::EyeOff
+                                } else if matches!(
+                                    a.kind,
+                                    caper_client::model::AttachmentKind::Video
+                                ) {
+                                    crate::icons::Icon::Play
+                                } else {
+                                    crate::icons::Icon::FileText
+                                };
+                                crate::icons::draw(
+                                    dc,
+                                    ic,
+                                    rect(
+                                        r.left + 14.0,
+                                        r.top + 14.0,
+                                        r.right - 14.0,
+                                        r.bottom - 14.0,
+                                    ),
+                                    crate::theme::text_muted(),
+                                    1.0,
+                                );
+                            }
+                            stroke_round(dc, r, RADIUS_ITEM, &g.brushes.border);
+                        }
+                        QuoteShelfKind::Gif(gif) => {
+                            fill_round(dc, r, RADIUS_ITEM, &g.brushes.raised);
+                            let src = gif
+                                .still
+                                .as_deref()
+                                .or(gif.webp.as_deref())
+                                .or(gif.gif.as_deref());
+                            let mut drawn = false;
+                            if let (Some(url), Some(ctx)) = (src, files.as_deref_mut()) {
+                                let k = caper_client::klipy::media_key(url);
+                                if matches!(
+                                    ctx.media.image(&k, Some(url)),
+                                    caper_client::media::ImageState::Ready(_)
+                                ) && let Some(bmp) = ctx.media.texture(&k)
+                                {
+                                    crate::files::cover(dc, bmp, r, RADIUS_ITEM)?;
+                                    drawn = true;
+                                }
+                            }
+                            if !drawn {
+                                crate::icons::draw(
+                                    dc,
+                                    crate::icons::Icon::Gif,
+                                    rect(
+                                        r.left + 13.0,
+                                        r.top + 13.0,
+                                        r.right - 13.0,
+                                        r.bottom - 13.0,
+                                    ),
+                                    crate::theme::text_muted(),
+                                    1.0,
+                                );
+                            }
+                            stroke_round(dc, r, RADIUS_ITEM, &g.brushes.border);
+                        }
+                        QuoteShelfKind::Chip {
+                            spoiler,
+                            voice,
+                            label,
+                        } => {
+                            fill_round(dc, r, RADIUS_ITEM, &g.brushes.raised);
+                            stroke_round(dc, r, RADIUS_ITEM, &g.brushes.border);
+                            let ic = if *spoiler {
+                                crate::icons::Icon::EyeOff
+                            } else if *voice {
+                                crate::icons::Icon::Mic
+                            } else {
+                                crate::icons::Icon::FileText
+                            };
+                            crate::icons::draw(
+                                dc,
+                                ic,
+                                rect(r.left + 6.0, r.top + 6.0, r.left + 18.0, r.top + 18.0),
+                                crate::theme::text_muted(),
+                                1.0,
+                            );
+                            crate::text::draw(
+                                dc,
+                                label,
+                                r.left + 22.0,
+                                r.top + 4.0,
+                                &g.brushes.muted,
+                            );
+                        }
+                        QuoteShelfKind::Embed {
+                            thumb_url,
+                            site,
+                            title,
+                        } => {
+                            fill_round(dc, r, RADIUS_ITEM, &g.brushes.raised);
+                            stroke_round(dc, r, RADIUS_ITEM, &g.brushes.border);
+                            let mut ex = r.left + 6.0;
+                            if let Some(url) = thumb_url {
+                                let tr = rect(ex, r.top + 4.0, ex + 32.0, r.top + 36.0);
+                                fill_round(dc, tr, RADIUS_SMALL + 2.0, &g.brushes.surface);
+                                if let Some(ctx) = files.as_deref_mut() {
+                                    let k = caper_client::embeds::key(url);
+                                    if matches!(
+                                        ctx.media.image(&k, Some(url)),
+                                        caper_client::media::ImageState::Ready(_)
+                                    ) && let Some(bmp) = ctx.media.texture(&k)
+                                    {
+                                        crate::files::cover(dc, bmp, tr, RADIUS_SMALL + 2.0)?;
+                                    }
+                                }
+                                ex = tr.right + 8.0;
+                            }
+                            crate::text::draw(dc, site, ex, r.top + 5.0, &g.brushes.muted);
+                            crate::text::draw(dc, title, ex, r.top + 19.0, &g.brushes.text);
+                        }
+                    }
+                }
+            }
         }
         if let Some(l) = &row.pin {
             // egui's muted pin icon, drawn: a head and its needle.

@@ -83,6 +83,9 @@ pub struct Quote {
     pub deleted: bool,
     /// The quoted message's resolved mentions, highlighted quietly.
     pub mentions: Vec<caper_client::model::Mention>,
+    pub attachments: Vec<caper_client::model::Attachment>,
+    pub gif: Option<caper_client::klipy::Gif>,
+    pub embeds: Vec<caper_client::model::Embed>,
 }
 
 /// One message row, compared whole: an unchanged row keeps its item and
@@ -1183,6 +1186,9 @@ fn message_row(message: &Message, blocked: bool, markup: &mut Markup, viewer: &V
                     text: None,
                     deleted: reply.deleted,
                     mentions: Vec::new(),
+                    attachments: Vec::new(),
+                    gif: None,
+                    embeds: Vec::new(),
                 };
             }
             let text = reply.full_text.as_deref().unwrap_or(&reply.text);
@@ -1199,6 +1205,21 @@ fn message_row(message: &Message, blocked: bool, markup: &mut Markup, viewer: &V
                 text: (!reply.deleted).then_some(text),
                 deleted: reply.deleted,
                 mentions: reply.mentions.clone(),
+                attachments: if reply.deleted {
+                    Vec::new()
+                } else {
+                    reply.attachments.clone()
+                },
+                gif: if reply.deleted {
+                    None
+                } else {
+                    reply.gif.clone()
+                },
+                embeds: if reply.deleted {
+                    Vec::new()
+                } else {
+                    reply.embeds.clone()
+                },
             }
         }),
         reactions: if deleted {
@@ -1464,6 +1485,7 @@ struct Widgets {
     quote_author: gtk::Label,
     quote_view: gtk::Label,
     quote_text: gtk::Label,
+    quote_shelf: gtk::Box,
     quote_more: gtk::Button,
     avatar: AvatarView,
     /// A grouped row's time in the avatar's column ("9:42"), shown on
@@ -1737,6 +1759,9 @@ fn build_widgets() -> Widgets {
         .css_classes(["quote-text"])
         .build();
     reply.append(&quote_text);
+    let quote_shelf = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    quote_shelf.set_visible(false);
+    reply.append(&quote_shelf);
     // A terracotta rule with "New messages" at its end.
     let unread = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     unread.add_css_class("new-messages");
@@ -2004,6 +2029,7 @@ fn build_widgets() -> Widgets {
         quote_author,
         quote_view,
         quote_text,
+        quote_shelf,
         quote_more,
         avatar,
         gutter_time,
@@ -2435,7 +2461,7 @@ fn align_join(widgets: &Widgets) {
 /// The quote card, as desktop: a deleted original names its author and says
 /// so; a blocked author's quote says only "Blocked message". Show more
 /// appears once the text runs past three lines.
-fn fill_quote(widgets: &Widgets, images: &Rc<Images>, row: &Row) {
+fn fill_quote(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handler) {
     widgets.connector.queue_draw();
     // A recycled row never saw the pointer leave its previous message.
     widgets.reply.remove_css_class("lit");
@@ -2482,6 +2508,25 @@ fn fill_quote(widgets: &Widgets, images: &Rc<Images>, row: &Row) {
         widgets.quote_text.add_css_class("deleted");
     } else {
         widgets.quote_text.remove_css_class("deleted");
+    }
+    while let Some(child) = widgets.quote_shelf.first_child() {
+        widgets.quote_shelf.remove(&child);
+    }
+    if !quote.deleted
+        && quote.avatar.is_some()
+        && let Some(shelf) = crate::content::reply_shelf(
+            images,
+            &quote.attachments,
+            quote.gif.as_ref(),
+            &quote.embeds,
+            None,
+            Some(handler),
+        )
+    {
+        widgets.quote_shelf.append(&shelf);
+        widgets.quote_shelf.set_visible(true);
+    } else {
+        widgets.quote_shelf.set_visible(false);
     }
     let expanded = row.reply_expanded;
     // Underlined as desktop draws it; GTK 4.8 ignores CSS decoration here.
@@ -2644,7 +2689,7 @@ fn fill(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handler) {
     widgets
         .day
         .set_label(row.day.as_deref().unwrap_or_default());
-    fill_quote(widgets, images, row);
+    fill_quote(widgets, images, row, handler);
     widgets.footer.set_visible(row.footer.is_some());
     widgets
         .footer

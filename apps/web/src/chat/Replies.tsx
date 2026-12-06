@@ -1,9 +1,14 @@
-import { EyeOff, File, Mic, Paperclip, X } from "lucide-react";
+import { ExternalLink, EyeOff, FileText, FileWarning, Mic, Paperclip, Play, X } from "lucide-react";
 import { Reply } from "../../../../shared/message-icons.ts";
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import socketArtwork from "../../../../shared/reply-socket.svg";
 import Avatar from "../components/Avatar";
-import { gifOf } from "./klipy.ts";
+import { embedsFrom, type ChatEmbed, type EmbedBlock } from "./embeds.ts";
+import GifImage from "./GifImage.tsx";
+import { gifOf, type ChatGif } from "./klipy.ts";
+import MediaViewer from "./MediaViewer.tsx";
+import { mentionSegments } from "./mentions.ts";
+import { createRope, ropeAngle, ropeFeel, ropePath, settleRope, stepRope, type Point } from "./rope.ts";
 import {
   attachmentsOf,
   isChatAttachment,
@@ -11,9 +16,15 @@ import {
   type ChatMessage,
   type ChatReplyReference,
 } from "./types.ts";
-import { attachmentLabel, attachmentsExcerpt, isVoiceAttachment } from "./voice.ts";
-import { mentionSegments } from "./mentions.ts";
-import { createRope, ropeAngle, ropeFeel, ropePath, settleRope, stepRope, type Point } from "./rope.ts";
+import { formatBytes } from "./uploads.ts";
+import { attachmentLabel, attachmentsExcerpt, formatVoiceDuration, isVoiceAttachment } from "./voice.ts";
+import { VoicePlayer } from "./VoiceMessage.tsx";
+
+const EMBED_LINK = { target: "_blank", rel: "noopener noreferrer nofollow ugc" } as const;
+
+export function isJoinReference(reference: ChatReplyReference): boolean {
+  return !reference.deleted && (reference.event === "joined" || reference.text === "joined the space.");
+}
 
 export function replyReference(message: ChatMessage): ChatReplyReference {
   const gif = gifOf(message.content);
@@ -30,6 +41,9 @@ export function replyReference(message: ChatMessage): ChatReplyReference {
     attachments: attachmentsOf(message),
     ...(message.threadRootId ? { threadRootId: message.threadRootId } : {}),
     ...(message.content.mentions ? { mentions: message.content.mentions } : {}),
+    ...(gif ? { gif } : {}),
+    ...(!message.content.suppressEmbeds && message.content.embeds?.length ? { embeds: message.content.embeds } : {}),
+    ...(message.content.event ? { event: message.content.event } : {}),
   };
 }
 
@@ -46,9 +60,44 @@ function QuotedText({ text, mentions }: { text: string; mentions: ChatReplyRefer
   );
 }
 
-function ReplyThumbnail({ file }: { file: ChatAttachment }) {
+function gifAsAttachment(gif: ChatGif): ChatAttachment {
+  const image = gif.webp || gif.gif || gif.still || "";
+  const useVideo = !!gif.mp4 && !gif.webp;
+  return {
+    id: `klipy:${gif.slug}`,
+    kind: useVideo ? "video" : "image",
+    contentType: useVideo ? "video/mp4" : gif.webp ? "image/webp" : "image/gif",
+    name: gif.title || (gif.kind === "sticker" ? "Sticker" : "GIF"),
+    size: 0,
+    width: gif.width,
+    height: gif.height,
+    url: useVideo ? gif.mp4 : image,
+    previewUrl: gif.still,
+    animated: true,
+  };
+}
+
+function embedSummary(embed: ChatEmbed) {
+  const find = <T extends EmbedBlock["type"]>(type: T) =>
+    embed.blocks.find((block): block is Extract<EmbedBlock, { type: T }> => block.type === type);
+  const images = embed.blocks.filter((block) => block.type === "images");
+  const author = find("author");
+  const media = find("player") ?? find("video");
+  const image = (images.find((block) => block.thumbnail) ?? images[0])?.items[0]?.url ?? media?.poster ?? author?.icon;
+  const title = find("title")?.text ?? author?.name ?? embed.site.name;
+  return { image, title, site: embed.site.name, domain: embed.site.domain, url: embed.url };
+}
+
+function ReplyVisualTile({
+  file,
+  onInspect,
+}: {
+  file: ChatAttachment;
+  onInspect?: (attachmentId: string, anchor: HTMLElement) => void;
+}) {
   const [failed, setFailed] = useState(false);
-  const concealed = file.spoiler || file.unavailable || (file.status && file.status !== "ready");
+  const ready = !file.unavailable && (!file.status || file.status === "ready");
+  const concealed = file.spoiler || !ready;
   const source =
     !concealed && (file.kind === "image" || file.kind === "video")
       ? file.previewUrl ||
@@ -59,18 +108,265 @@ function ReplyThumbnail({ file }: { file: ChatAttachment }) {
     : file.unavailable
       ? "Unavailable attachment"
       : attachmentLabel(file);
-  return (
-    <span className="chat-reply-thumbnail" title={label}>
+  const canOpen = !!onInspect && ready && !!file.url;
+  const content = (
+    <>
       {source && !failed ? (
         <img src={source} alt={label} loading="lazy" onError={() => setFailed(true)} />
       ) : file.spoiler ? (
-        <EyeOff size={18} aria-label={label} />
-      ) : isVoiceAttachment(file) ? (
-        <Mic size={18} aria-label={label} />
+        <span className="chat-reply-thumb-fallback">
+          <EyeOff size={15} aria-hidden="true" />
+          <span>Spoiler</span>
+        </span>
+      ) : file.unavailable ? (
+        <FileWarning size={16} aria-hidden="true" />
+      ) : file.kind === "video" ? (
+        <Play size={16} fill="currentColor" aria-hidden="true" />
       ) : (
-        <File size={18} aria-label={label} />
+        <FileText size={16} aria-hidden="true" />
       )}
+      {!concealed && file.kind === "video" && source && !failed && (
+        <span className="chat-reply-thumb-play" aria-hidden="true">
+          <Play size={10} fill="currentColor" />
+        </span>
+      )}
+      {!concealed && file.animated && (
+        <span className="chat-reply-thumb-badge" aria-hidden="true">
+          GIF
+        </span>
+      )}
+    </>
+  );
+  if (canOpen) {
+    return (
+      <button
+        type="button"
+        className="chat-reply-thumb"
+        title={`View ${label}`}
+        aria-label={`View ${label}`}
+        aria-haspopup="dialog"
+        onClick={(event) => {
+          event.stopPropagation();
+          onInspect(file.id, event.currentTarget);
+        }}
+      >
+        {content}
+      </button>
+    );
+  }
+  return (
+    <span className="chat-reply-thumb chat-reply-thumb-static" title={label} aria-label={label}>
+      {content}
     </span>
+  );
+}
+
+function ReplyGifTile({
+  gif,
+  onInspect,
+}: {
+  gif: ChatGif;
+  onInspect: (attachmentId: string, anchor: HTMLElement) => void;
+}) {
+  const [failed, setFailed] = useState(false);
+  const label = gif.title || (gif.kind === "sticker" ? "Sticker" : "GIF");
+  const preview = gif.still || gif.webp || gif.gif;
+  return (
+    <button
+      type="button"
+      className="chat-reply-thumb"
+      title={`View ${label}`}
+      aria-label={`View ${label}`}
+      aria-haspopup="dialog"
+      onClick={(event) => {
+        event.stopPropagation();
+        onInspect(`klipy:${gif.slug}`, event.currentTarget);
+      }}
+    >
+      {preview && !failed ? (
+        gif.still ? (
+          <img src={gif.still} alt={label} loading="lazy" referrerPolicy="origin" onError={() => setFailed(true)} />
+        ) : (
+          <GifImage
+            src={preview}
+            alt={label}
+            referrerPolicy="origin"
+            decoding="async"
+            onError={() => setFailed(true)}
+          />
+        )
+      ) : (
+        <span className="chat-reply-thumb-fallback">{gif.kind === "sticker" ? "Sticker" : "GIF"}</span>
+      )}
+      <span className="chat-reply-thumb-badge" aria-hidden="true">
+        {gif.kind === "sticker" ? "Sticker" : "GIF"}
+      </span>
+    </button>
+  );
+}
+
+/**
+ * Clickable bottom attachment, voice, GIF and embed shelf shared by the
+ * composer's reply draft and sent reply quotes. Shows every item without +N
+ * truncation so the reader can inspect photos, listen to voice notes, or open
+ * files and link previews directly without losing their place or draft.
+ */
+function ReplyMediaShelf({ reference, hidden }: { reference: ChatReplyReference; hidden: boolean }) {
+  const [viewer, setViewer] = useState<{ attachmentId: string; anchor: HTMLElement }>();
+  const closeViewer = useCallback(() => setViewer(undefined), []);
+  const files = useMemo(
+    () => (hidden || reference.deleted ? [] : (reference.attachments ?? []).filter(isChatAttachment)),
+    [hidden, reference.attachments, reference.deleted],
+  );
+  const gif = useMemo(
+    () => (hidden || reference.deleted ? undefined : gifOf({ gif: reference.gif })),
+    [hidden, reference.deleted, reference.gif],
+  );
+  const embeds = useMemo(
+    () => (hidden || reference.deleted ? [] : embedsFrom(reference.embeds)),
+    [hidden, reference.deleted, reference.embeds],
+  );
+  const visualFiles = useMemo(() => files.filter((file) => file.kind === "image" || file.kind === "video"), [files]);
+  const voiceFiles = useMemo(() => files.filter((file) => isVoiceAttachment(file)), [files]);
+  const otherFiles = useMemo(
+    () => files.filter((file) => file.kind !== "image" && file.kind !== "video" && !isVoiceAttachment(file)),
+    [files],
+  );
+  const viewerAttachments = useMemo(() => {
+    const items = visualFiles.filter(
+      (file) => !file.unavailable && (!file.status || file.status === "ready") && !!file.url,
+    );
+    if (gif) items.push(gifAsAttachment(gif));
+    return items;
+  }, [gif, visualFiles]);
+  const inspect = useCallback((attachmentId: string, anchor: HTMLElement) => {
+    setViewer({ attachmentId, anchor });
+  }, []);
+
+  if (!visualFiles.length && !gif && !voiceFiles.length && !otherFiles.length && !embeds.length) return null;
+
+  return (
+    <div className="chat-reply-shelf" onClick={(event) => event.stopPropagation()}>
+      {(visualFiles.length > 0 || !!gif) && (
+        <div className="chat-reply-media-grid" role="group" aria-label="Original message media">
+          {visualFiles.map((file) => (
+            <ReplyVisualTile key={file.id} file={file} onInspect={inspect} />
+          ))}
+          {gif && <ReplyGifTile gif={gif} onInspect={inspect} />}
+        </div>
+      )}
+      {(voiceFiles.length > 0 || otherFiles.length > 0) && (
+        <div className="chat-reply-chips" role="group" aria-label="Original message attachments">
+          {voiceFiles.map((file) => {
+            const playable =
+              !file.spoiler && !file.unavailable && (!file.status || file.status === "ready") && !!file.url;
+            if (playable) {
+              return (
+                <div key={file.id} className="chat-reply-voice-chip">
+                  <VoicePlayer attachment={file} compact />
+                </div>
+              );
+            }
+            const label = file.spoiler
+              ? "Spoiler voice message"
+              : file.unavailable
+                ? "Unavailable voice message"
+                : file.durationMs
+                  ? `Voice message · ${formatVoiceDuration(file.durationMs)}`
+                  : "Voice message";
+            return (
+              <span key={file.id} className="chat-reply-file-chip chat-reply-file-chip-static" title={label}>
+                {file.spoiler ? <EyeOff size={13} aria-hidden="true" /> : <Mic size={13} aria-hidden="true" />}
+                <span className="chat-reply-file-name">{label}</span>
+              </span>
+            );
+          })}
+          {otherFiles.map((file) => {
+            const name = file.spoiler
+              ? "Spoiler attachment"
+              : file.unavailable
+                ? "Unavailable attachment"
+                : attachmentLabel(file);
+            const openable =
+              !!file.url && !file.unavailable && !file.spoiler && (!file.status || file.status === "ready");
+            const body = (
+              <>
+                {file.spoiler ? (
+                  <EyeOff size={13} aria-hidden="true" />
+                ) : file.unavailable ? (
+                  <FileWarning size={13} aria-hidden="true" />
+                ) : (
+                  <FileText size={13} aria-hidden="true" />
+                )}
+                <span className="chat-reply-file-name">{name}</span>
+                {!file.spoiler && !file.unavailable && file.size > 0 && (
+                  <span className="chat-reply-file-size">{formatBytes(file.size)}</span>
+                )}
+              </>
+            );
+            return openable ? (
+              <a
+                key={file.id}
+                className="chat-reply-file-chip"
+                href={file.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={name}
+              >
+                {body}
+              </a>
+            ) : (
+              <span key={file.id} className="chat-reply-file-chip chat-reply-file-chip-static" title={name}>
+                {body}
+              </span>
+            );
+          })}
+        </div>
+      )}
+      {embeds.length > 0 && (
+        <div className="chat-reply-embeds" role="group" aria-label="Original message link previews">
+          {embeds.map((embed) => {
+            const summary = embedSummary(embed);
+            return (
+              <a
+                key={embed.url}
+                className="chat-reply-embed-chip"
+                href={summary.url}
+                {...EMBED_LINK}
+                title={`${summary.site}: ${summary.title}`}
+              >
+                {summary.image && (
+                  <img
+                    className="chat-reply-embed-thumb"
+                    src={summary.image}
+                    alt=""
+                    loading="lazy"
+                    referrerPolicy="no-referrer"
+                  />
+                )}
+                <span className="chat-reply-embed-text">
+                  <span className="chat-reply-embed-site">
+                    <strong>{summary.site}</strong>
+                    {summary.site !== summary.domain && <span> · {summary.domain}</span>}
+                  </span>
+                  <span className="chat-reply-embed-title">{summary.title}</span>
+                </span>
+                <ExternalLink size={12} className="chat-reply-embed-ext" aria-hidden="true" />
+              </a>
+            );
+          })}
+        </div>
+      )}
+      {viewer && viewerAttachments.length > 0 && (
+        <MediaViewer
+          attachments={viewerAttachments}
+          attachmentId={viewer.attachmentId}
+          anchor={viewer.anchor}
+          author={reference.author.name}
+          onClose={closeViewer}
+        />
+      )}
+    </div>
   );
 }
 
@@ -104,7 +400,6 @@ export function ReplyContext({
   const text =
     (reference.fullText ?? reference.text) ||
     (reference.hasAttachments ? attachmentsExcerpt(reference.attachments) : "Message");
-  const files = hidden || reference.deleted ? [] : (reference.attachments ?? []).filter(isChatAttachment);
   const canExpand = !reference.deleted && clipped;
   const Source = reference.deleted ? "div" : "button";
   useLayoutEffect(() => {
@@ -339,15 +634,8 @@ export function ReplyContext({
               )}
             </span>
           )}
-          {!!files.length && (
-            <span className="chat-reply-attachments" aria-label="Original message attachments">
-              {files.slice(0, 3).map((file) => (
-                <ReplyThumbnail key={file.id} file={file} />
-              ))}
-              {files.length > 3 && <span className="chat-reply-thumbnail">+{files.length - 3}</span>}
-            </span>
-          )}
         </Source>
+        <ReplyMediaShelf reference={reference} hidden={hidden} />
         {!hidden && canExpand && (
           <button
             type="button"
@@ -373,28 +661,54 @@ export function ReplyDraft({
   hidden: boolean;
   onCancel: () => void;
 }) {
+  const join = !hidden && isJoinReference(reference);
+  const rawText = reference.fullText ?? reference.text;
+  const fallback = reference.hasAttachments ? attachmentsExcerpt(reference.attachments) : "Message";
+  const hasRichShelf =
+    !hidden &&
+    !reference.deleted &&
+    ((reference.attachments ?? []).some(isChatAttachment) ||
+      !!gifOf({ gif: reference.gif }) ||
+      embedsFrom(reference.embeds).length > 0);
+  // Show typed text, voice transcript/status fallback, or a plain fallback when there is no media shelf.
+  const showExcerpt = !hidden && !join && (!!rawText || !hasRichShelf || !!fallback);
   return (
-    <div className="chat-reply-draft" role="status">
-      <Reply size={14} aria-hidden="true" />
-      <div className="chat-reply-draft-content">
-        <span className="chat-reply-draft-heading">
-          Replying to <strong>{hidden ? "blocked message" : reference.author.name}</strong>
-        </span>
+    <div className="chat-reply-draft" role="status" data-join={join || undefined}>
+      <div className="chat-reply-draft-head">
+        <Reply size={14} strokeWidth={2.5} className="chat-reply-arrow" aria-hidden="true" />
         {!hidden && (
-          <span className="chat-reply-draft-excerpt">
-            {(reference.fullText ?? reference.text) ? (
-              <QuotedText text={reference.fullText ?? reference.text} mentions={reference.mentions} />
-            ) : reference.hasAttachments ? (
-              attachmentsExcerpt(reference.attachments)
-            ) : (
-              "Message"
-            )}
+          <span className="chat-reply-avatar">
+            <Avatar person={reference.author} name={reference.author.name} />
           </span>
         )}
+        <span className="chat-reply-draft-heading">
+          {join ? (
+            <>
+              <strong>{reference.author.name}</strong>{" "}
+              <span className="chat-reply-draft-inline-text">{rawText || "joined the space."}</span>
+            </>
+          ) : (
+            <>
+              Replying to <strong>{hidden ? "blocked message" : reference.author.name}</strong>
+            </>
+          )}
+        </span>
+        <button
+          type="button"
+          className="chat-reply-draft-cancel"
+          aria-label="Cancel reply"
+          title="Cancel reply"
+          onClick={onCancel}
+        >
+          <X size={15} />
+        </button>
       </div>
-      <button type="button" aria-label="Cancel reply" title="Cancel reply" onClick={onCancel}>
-        <X size={16} />
-      </button>
+      {showExcerpt && (
+        <span className="chat-reply-draft-excerpt">
+          {rawText ? <QuotedText text={rawText} mentions={reference.mentions} /> : fallback}
+        </span>
+      )}
+      <ReplyMediaShelf reference={reference} hidden={hidden} />
     </div>
   );
 }

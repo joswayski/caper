@@ -223,9 +223,10 @@ import AppKit
         loads.forEach { $0.cancel() }; loads = []; thumbnails.arrangedSubviews.forEach { $0.removeFromSuperview() }
         guard !blocked, reference.deleted != true else { return }
         let attachments = reference.attachments ?? []
-        for file in attachments.prefix(3) {
+        // Show every attachment and GIF without +N collapsing.
+        for file in attachments {
             let image = NSImageView(); image.imageScaling = .scaleProportionallyUpOrDown; image.wantsLayer = true
-            image.layer?.cornerRadius = CaperTheme.Radius.small; image.layer?.masksToBounds = true; image.layer?.backgroundColor = AppKitKit.raised.cgColor
+            image.layer?.cornerRadius = CaperTheme.Radius.item; image.layer?.masksToBounds = true; image.layer?.backgroundColor = AppKitKit.raised.cgColor
             image.image = NSImage(systemSymbolName: file.spoiler ? "eye.slash" : file.voice ? "mic" : "paperclip", accessibilityDescription: nil)
             NSLayoutConstraint.activate([image.widthAnchor.constraint(equalToConstant: 44), image.heightAnchor.constraint(equalToConstant: 44)])
             image.setAccessibilityElement(false); thumbnails.addArrangedSubview(image)
@@ -237,7 +238,23 @@ import AppKit
                 })
             }
         }
-        if attachments.count > 3 { thumbnails.addArrangedSubview(AppKitKit.label("+\(attachments.count - 3)", size: 12, color: AppKitKit.muted)) }
+        if let gif = reference.gif {
+            let image = NSImageView(); image.imageScaling = .scaleProportionallyUpOrDown; image.wantsLayer = true
+            image.layer?.cornerRadius = CaperTheme.Radius.item; image.layer?.masksToBounds = true; image.layer?.backgroundColor = AppKitKit.raised.cgColor
+            image.image = NSImage(systemSymbolName: "photo", accessibilityDescription: nil)
+            NSLayoutConstraint.activate([image.widthAnchor.constraint(equalToConstant: 44), image.heightAnchor.constraint(equalToConstant: 44)])
+            image.setAccessibilityElement(false); thumbnails.addArrangedSubview(image)
+            if let urlString = gif.still ?? gif.webp ?? gif.gif, let url = URL(string: urlString) {
+                loads.append(Task { [weak image] in
+                    let value = try? await AttachmentImageLoader.shared.load(key: "gif:\(url.absoluteString)", url: url, maxPixelSize: 132)
+                    guard !Task.isCancelled, let value else { return }; image?.image = NSImage(cgImage: value, size: NSSize(width: 44, height: 44))
+                })
+            }
+        }
+        for embed in reference.embeds ?? [] {
+            let badge = AppKitKit.label("\(embed.site.name) · \(embed.heading)", size: 11, color: AppKitKit.muted, wraps: false)
+            thumbnails.addArrangedSubview(badge)
+        }
     }
     private func metrics(_ width: CGFloat) -> (text: CGFloat, expand: Bool, height: CGFloat) {
         let full = blocked ? 0 : NativePresentation.textHeight(NSAttributedString(string: excerpt.stringValue, attributes: [.font: AppKitKit.font(12)]), width: max(1, width - 64))
@@ -334,8 +351,9 @@ import UIKit
         loads.forEach { $0.cancel() }; loads = []; thumbnails.arrangedSubviews.forEach { $0.removeFromSuperview() }
         guard !blocked, reference.deleted != true else { return }
         let attachments = reference.attachments ?? []
-        for file in attachments.prefix(3) {
-            let image = UIImageView(); image.contentMode = .scaleAspectFill; image.clipsToBounds = true; image.layer.cornerRadius = CaperTheme.Radius.small; image.backgroundColor = UIColor(CaperTheme.raised)
+        // Show every attachment and GIF without +N collapsing.
+        for file in attachments {
+            let image = UIImageView(); image.contentMode = .scaleAspectFill; image.clipsToBounds = true; image.layer.cornerRadius = CaperTheme.Radius.item; image.backgroundColor = UIColor(CaperTheme.raised)
             image.image = UIImage(systemName: file.spoiler ? "eye.slash" : file.voice ? "mic" : "paperclip"); image.tintColor = UIColor(CaperTheme.muted)
             NSLayoutConstraint.activate([image.widthAnchor.constraint(equalToConstant: 44), image.heightAnchor.constraint(equalToConstant: 44)]); thumbnails.addArrangedSubview(image)
             if !file.spoiler && !file.unavailable && file.status == .ready && (file.kind == .image || file.kind == .video),
@@ -346,7 +364,20 @@ import UIKit
                 })
             }
         }
-        if attachments.count > 3 { thumbnails.addArrangedSubview(UIKitMessageDialog.label("+\(attachments.count - 3)", size: 12)) }
+        if let gif = reference.gif {
+            let image = UIImageView(); image.contentMode = .scaleAspectFill; image.clipsToBounds = true; image.layer.cornerRadius = CaperTheme.Radius.item; image.backgroundColor = UIColor(CaperTheme.raised)
+            image.image = UIImage(systemName: "photo"); image.tintColor = UIColor(CaperTheme.muted)
+            NSLayoutConstraint.activate([image.widthAnchor.constraint(equalToConstant: 44), image.heightAnchor.constraint(equalToConstant: 44)]); thumbnails.addArrangedSubview(image)
+            if let urlString = gif.still ?? gif.webp ?? gif.gif, let url = URL(string: urlString) {
+                loads.append(Task { [weak image] in
+                    let value = try? await AttachmentImageLoader.shared.load(key: "gif:\(url.absoluteString)", url: url, maxPixelSize: 132)
+                    guard !Task.isCancelled, let value else { return }; image?.image = UIImage(cgImage: value)
+                })
+            }
+        }
+        for embed in reference.embeds ?? [] {
+            thumbnails.addArrangedSubview(UIKitMessageDialog.label("\(embed.site.name) · \(embed.heading)", size: 11))
+        }
     }
     private func metrics(_ width: CGFloat) -> (text: CGFloat, expand: Bool, height: CGFloat) {
         let full = blocked ? 0 : NativePresentation.textHeight(NSAttributedString(string: excerpt.text ?? "", attributes: [.font: excerpt.font!]), width: max(1, width - 20))

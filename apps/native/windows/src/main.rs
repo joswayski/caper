@@ -4164,6 +4164,7 @@ impl App {
                             || self.reply_cancel_rect().is_some_and(|(l, t, w, h)| {
                                 x >= l && x < l + w && y >= t && y < t + h
                             })
+                            || self.reply_item_at(x, y).is_some()
                     })
                     || self.empty_squishy.pressed;
                 // Text takes the I-beam: the message box, and message text

@@ -95,6 +95,7 @@ pub enum Part {
     Older,
     Reply,
     CancelReply,
+    ReplyItem(usize),
     Broadcast,
     Field,
     Format(composer::Style),
@@ -446,7 +447,7 @@ impl Pane {
         h: f32,
         vh: f32,
         narrow: bool,
-        media: Option<&mut crate::files::Ctx>,
+        mut media: Option<&mut crate::files::Ctx>,
     ) -> Result<()> {
         let w = self.width;
         unsafe {
@@ -494,7 +495,7 @@ impl Pane {
         } else {
             f64::INFINITY
         };
-        let result = self.draw_history(g, dc, h - HEADER_H, line, media);
+        let result = self.draw_history(g, dc, h - HEADER_H, line, media.as_deref_mut());
         if let Some((i, key)) = &self.bar
             && let Some((x, y, _, _)) = self.bar_rect(*i, key.tools.len())
         {
@@ -509,7 +510,18 @@ impl Pane {
         let reply_rect = self.reply_rect(h);
         if let (Some(r), Some((x, y, w, _))) = (&mut self.reply, reply_rect) {
             r.cancel_hover = self.hover == Some(Part::CancelReply);
-            r.draw(g, dc, x, y, w)?;
+            r.hover_item = match self.hover {
+                Some(Part::ReplyItem(idx)) => Some(idx),
+                _ => None,
+            };
+            let playing_voice = media.as_deref().and_then(|ctx| {
+                ctx.voice
+                    .as_ref()
+                    .filter(|v| v.playing)
+                    .map(|v| v.id.clone())
+            });
+            let cache = media.map(|ctx| &mut *ctx.media);
+            r.draw(g, dc, x, y, w, cache, playing_voice.as_deref())?;
         }
         // "Also send to #channel" in its own row above the box.
         let check_y = h - 16.0 - self.box_h - 8.0 - CHECK_H;
@@ -803,7 +815,7 @@ impl App {
             t.reply = Some(ReplyBar::new(
                 &self.g,
                 reply.target.clone(),
-                width - 2.0 * PAD,
+                (width - 2.0 * PAD).max(80.0),
             )?);
         }
         self.thread_box_changed();
@@ -1128,6 +1140,10 @@ impl App {
                     (x0 + x, y, w, h)
                 })
             }
+            Part::ReplyItem(idx) => {
+                let (x, y, w, h) = t.reply_rect(self.h)?;
+                t.reply.as_ref()?.item_rect((x0 + x, y, w, h), idx)
+            }
             Part::Broadcast => {
                 let y = self.h - 16.0 - t.box_h - 8.0 - CHECK_H;
                 Some((x0 + PAD, y, CHECK + 7.0 + t.check_w, CHECK_H))
@@ -1251,8 +1267,9 @@ impl App {
         if self.thread_jump_rect().is_some() {
             out.extend([Part::JumpLabel, Part::Jump]);
         }
-        if t.reply.is_some() {
+        if let Some(reply) = &t.reply {
             out.extend([Part::Reply, Part::CancelReply]);
+            out.extend((0..reply.item_count()).map(Part::ReplyItem));
         }
         out.extend([Part::Broadcast, Part::Field]);
         if self.thread_format_bar_rect().is_some() {
@@ -1435,6 +1452,7 @@ impl App {
                 format!("Replying to {}: {}", r.target.author.name, r.target.text)
             }),
             Part::CancelReply => "Cancel reply".into(),
+            Part::ReplyItem(_) => "Quoted attachment".into(),
             Part::JumpLabel => t.jump.text(),
             Part::Jump => t.jump.name(),
             Part::Field => "Reply to thread".into(),
@@ -2136,6 +2154,16 @@ impl App {
             }
             Part::Close => self.dismiss_thread(),
             Part::CancelReply => self.cancel_thread_reply(),
+            Part::ReplyItem(idx) => {
+                if let Some(action) = self
+                    .thread
+                    .as_ref()
+                    .and_then(|t| t.reply.as_ref())
+                    .and_then(|r| r.action_for(idx))
+                {
+                    self.activate_reply_action(action);
+                }
+            }
             Part::Older => {
                 let Some(t) = &self.thread else { return };
                 if t.loading {
@@ -2333,9 +2361,12 @@ impl App {
                         self.thread_composer_changed();
                     }
                     // Neither moves the keyboard out of the box.
-                    Some(part @ (Part::Format(_) | Part::RemovePreview | Part::CancelReply)) => {
-                        self.thread_activate(part)
-                    }
+                    Some(
+                        part @ (Part::Format(_)
+                        | Part::RemovePreview
+                        | Part::CancelReply
+                        | Part::ReplyItem(_)),
+                    ) => self.thread_activate(part),
                     // Send hides once the box is empty: keep typing in the box.
                     Some(Part::Send) => {
                         self.send_thread_reply();

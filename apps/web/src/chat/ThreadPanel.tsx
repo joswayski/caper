@@ -929,13 +929,6 @@ export default function ThreadPanel({
           </p>
         ) : (
           <>
-            {replyTo && (
-              <ReplyDraft
-                reference={replyTo}
-                hidden={blockedIds.has(replyTo.author.id) && replyTo.author.id !== state.author?.id}
-                onCancel={() => onReplyChange(undefined)}
-              />
-            )}
             {state.sessionError && (
               <p className="chat-inline-error" role="alert">
                 {state.sessionError}{" "}
@@ -982,146 +975,155 @@ export default function ThreadPanel({
             )}
             {voice.notice}
             {attachments?.sendWaiting && <UploadWaitNotice />}
-            {attachments && (
-              <DraftAttachments
-                drafts={attachments.drafts}
-                onRemove={attachments.onRemove}
-                onRetry={attachments.onRetry}
-                onToggleSpoiler={sending ? undefined : attachments.onToggleSpoiler}
-                editing={attachments.editing}
-              />
-            )}
-            {voice.bar}
-            <form
-              className="chat-thread-send-row"
-              data-attach={!!attachments || undefined}
-              data-voice={!!attachments?.voice || undefined}
-              data-send={sendable || undefined}
-              onSubmit={(event) => {
-                event.preventDefault();
-                // Send leaves once the draft clears: keep a keyboard user's focus in the draft.
-                if (document.activeElement instanceof HTMLButtonElement) composer.current?.focus();
-                void submit();
-              }}
-            >
-              <label className="chat-thread-broadcast">
-                <input
-                  type="checkbox"
-                  checked={pending?.broadcast ?? draft.broadcast}
-                  disabled={!!pending}
-                  onChange={(event) => update({ broadcast: event.target.checked })}
+            <div className="chat-composer-shell chat-thread-composer-shell" data-reply={replyTo ? "true" : undefined}>
+              {replyTo && (
+                <ReplyDraft
+                  reference={replyTo}
+                  hidden={blockedIds.has(replyTo.author.id) && replyTo.author.id !== state.author?.id}
+                  onCancel={() => onReplyChange(undefined)}
                 />
-                <span>
-                  Also send to <strong>{direct ? channelName : `#${channelName}`}</strong>
-                </span>
-              </label>
+              )}
               {attachments && (
-                <AttachmentPicker
-                  title={
-                    !canAttach
-                      ? (attachments.disabledReason ?? "Checking file uploads…")
-                      : attachments.drafts.length >= MAX_ATTACHMENTS
-                        ? `You can attach up to ${MAX_ATTACHMENTS} files.`
-                        : "Attach files"
-                  }
-                  disabled={!canAttach}
-                  count={attachments.drafts.length}
-                  onAdd={attachments.onAdd}
+                <DraftAttachments
+                  drafts={attachments.drafts}
+                  onRemove={attachments.onRemove}
+                  onRetry={attachments.onRetry}
+                  onToggleSpoiler={sending ? undefined : attachments.onToggleSpoiler}
+                  editing={attachments.editing}
                 />
               )}
-              <label className="sr-only" htmlFor="chat-thread-reply">
-                Reply to thread
-              </label>
-              {suggestions.popup}
-              <MentionTextarea
-                ref={composer}
-                id="chat-thread-reply"
-                people={mentionPeople}
-                specialMentions={specialMentions}
-                rows={1}
-                value={draft.text}
-                placeholder="Reply to thread…"
-                enterKeyHint="send"
-                aria-describedby="chat-thread-composer-hint"
-                {...suggestions.textarea}
-                // Typing can start while history loads; submit still waits for it.
-                disabled={state.phase !== "ready"}
-                onValueChange={(value, input) => {
-                  // Echo of a value set from outside (another thread or device): not an edit.
-                  if (value === draft.text) return;
-                  update({ text: value });
-                  queued.cancel();
-                  suggestions.change(input);
+              {voice.bar}
+              <form
+                className="chat-thread-send-row"
+                data-attach={!!attachments || undefined}
+                data-voice={!!attachments?.voice || undefined}
+                data-send={sendable || undefined}
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  // Send leaves once the draft clears: keep a keyboard user's focus in the draft.
+                  if (document.activeElement instanceof HTMLButtonElement) composer.current?.focus();
+                  void submit();
                 }}
-                onBlur={suggestions.blur}
-                onPaste={(event) => {
-                  if (event.clipboardData.files.length && canAttach) {
-                    event.preventDefault();
-                    attachments.onAdd([...event.clipboardData.files]);
-                  }
-                }}
-                onKeyDown={(event) => {
-                  if (suggestions.keyDown(event)) return;
-                  if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-                    event.preventDefault();
-                    if (sending) queued.queue();
-                    else void submit();
-                  }
-                  if (editLastKey(event, draft.text, !!attachments?.drafts.length) && onEditLast?.())
-                    event.preventDefault();
-                }}
-              />
-              <span id="chat-thread-composer-hint" className="sr-only">
-                Type : to find emoji or @ to mention someone. Up and Down choose; Enter or Tab inserts; Escape closes
-                suggestions. Enter to send. Shift+Enter for a new line. Up in an empty reply edits your last one.
-              </span>
-              <div className="chat-thread-tools">
-                <EmojiButton
-                  disabled={state.phase !== "ready" || state.thread.loading}
-                  onSelect={chooseEmoji}
-                  returnFocus={composer}
-                  gifDisabled={!client || readOnly || !!state.pendingSend || state.sendRejected}
-                  onSendGif={
-                    onSendGif &&
-                    ((gif, query) => {
-                      setValidation(undefined);
-                      onSendGif(gif, query, draft.broadcast).catch((error: unknown) =>
-                        setValidation(error instanceof Error ? error.message : "GIF could not be sent."),
-                      );
-                    })
-                  }
+              >
+                <label className="chat-thread-broadcast">
+                  <input
+                    type="checkbox"
+                    checked={pending?.broadcast ?? draft.broadcast}
+                    disabled={!!pending}
+                    onChange={(event) => update({ broadcast: event.target.checked })}
+                  />
+                  <span>
+                    Also send to <strong>{direct ? channelName : `#${channelName}`}</strong>
+                  </span>
+                </label>
+                {attachments && (
+                  <AttachmentPicker
+                    title={
+                      !canAttach
+                        ? (attachments.disabledReason ?? "Checking file uploads…")
+                        : attachments.drafts.length >= MAX_ATTACHMENTS
+                          ? `You can attach up to ${MAX_ATTACHMENTS} files.`
+                          : "Attach files"
+                    }
+                    disabled={!canAttach}
+                    count={attachments.drafts.length}
+                    onAdd={attachments.onAdd}
+                  />
+                )}
+                <label className="sr-only" htmlFor="chat-thread-reply">
+                  Reply to thread
+                </label>
+                {suggestions.popup}
+                <MentionTextarea
+                  ref={composer}
+                  id="chat-thread-reply"
+                  people={mentionPeople}
+                  specialMentions={specialMentions}
+                  rows={1}
+                  value={draft.text}
+                  placeholder="Reply to thread…"
+                  enterKeyHint="send"
+                  aria-describedby="chat-thread-composer-hint"
+                  {...suggestions.textarea}
+                  // Typing can start while history loads; submit still waits for it.
+                  disabled={state.phase !== "ready"}
+                  onValueChange={(value, input) => {
+                    // Echo of a value set from outside (another thread or device): not an edit.
+                    if (value === draft.text) return;
+                    update({ text: value });
+                    queued.cancel();
+                    suggestions.change(input);
+                  }}
+                  onBlur={suggestions.blur}
+                  onPaste={(event) => {
+                    if (event.clipboardData.files.length && canAttach) {
+                      event.preventDefault();
+                      attachments.onAdd([...event.clipboardData.files]);
+                    }
+                  }}
+                  onKeyDown={(event) => {
+                    if (suggestions.keyDown(event)) return;
+                    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                      event.preventDefault();
+                      if (sending) queued.queue();
+                      else void submit();
+                    }
+                    if (editLastKey(event, draft.text, !!attachments?.drafts.length) && onEditLast?.())
+                      event.preventDefault();
+                  }}
                 />
-                {voice.button}
-              </div>
-              {sendable && (
-                <button
-                  type="submit"
-                  disabled={
-                    sending ||
-                    blocked ||
-                    state.sendRejected ||
-                    state.phase !== "ready" ||
-                    state.thread.loading ||
-                    attachments?.sendWaiting
-                  }
-                  aria-label="Send reply"
-                  // Keep the keyboard open: tapping send must not blur the draft.
-                  onMouseDown={(event) => event.preventDefault()}
-                >
-                  <Send size={18} />
-                </button>
-              )}
-              {count >= COUNTER_START && (
-                <small className="chat-counter" style={{ color: counterColor(count) }}>
-                  {count.toLocaleString()} / 4,000
-                </small>
-              )}
-              {preview.embed && (
-                <div className="chat-composer-preview">
-                  <DraftEmbed embed={preview.embed} onRemove={preview.remove} />
+                <span id="chat-thread-composer-hint" className="sr-only">
+                  Type : to find emoji or @ to mention someone. Up and Down choose; Enter or Tab inserts; Escape closes
+                  suggestions. Enter to send. Shift+Enter for a new line. Up in an empty reply edits your last one.
+                </span>
+                <div className="chat-thread-tools">
+                  <EmojiButton
+                    disabled={state.phase !== "ready" || state.thread.loading}
+                    onSelect={chooseEmoji}
+                    returnFocus={composer}
+                    gifDisabled={!client || readOnly || !!state.pendingSend || state.sendRejected}
+                    onSendGif={
+                      onSendGif &&
+                      ((gif, query) => {
+                        setValidation(undefined);
+                        onSendGif(gif, query, draft.broadcast).catch((error: unknown) =>
+                          setValidation(error instanceof Error ? error.message : "GIF could not be sent."),
+                        );
+                      })
+                    }
+                  />
+                  {voice.button}
                 </div>
-              )}
-            </form>
+                {sendable && (
+                  <button
+                    type="submit"
+                    disabled={
+                      sending ||
+                      blocked ||
+                      state.sendRejected ||
+                      state.phase !== "ready" ||
+                      state.thread.loading ||
+                      attachments?.sendWaiting
+                    }
+                    aria-label="Send reply"
+                    // Keep the keyboard open: tapping send must not blur the draft.
+                    onMouseDown={(event) => event.preventDefault()}
+                  >
+                    <Send size={18} />
+                  </button>
+                )}
+                {count >= COUNTER_START && (
+                  <small className="chat-counter" style={{ color: counterColor(count) }}>
+                    {count.toLocaleString()} / 4,000
+                  </small>
+                )}
+                {preview.embed && (
+                  <div className="chat-composer-preview">
+                    <DraftEmbed embed={preview.embed} onRemove={preview.remove} />
+                  </div>
+                )}
+              </form>
+            </div>
           </>
         )}
       </div>

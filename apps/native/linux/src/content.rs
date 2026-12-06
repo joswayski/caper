@@ -145,6 +145,277 @@ pub fn view(images: &Rc<Images>, content: &Content, handler: &Handler) -> Option
     Some(root)
 }
 
+/// A clickable bottom shelf of every attachment, GIF, voice message and link
+/// embed carried by a quoted message (both the composer reply card and sent
+/// reply quotes). No +N truncation: every item is visible and interactive.
+pub fn reply_shelf(
+    images: &Rc<Images>,
+    attachments: &[Attachment],
+    gif: Option<&caper_client::klipy::Gif>,
+    embeds: &[Embed],
+    window: Option<&gtk::ApplicationWindow>,
+    handler: Option<&Handler>,
+) -> Option<gtk::Box> {
+    let visuals: Vec<&Attachment> = attachments.iter().filter(|a| media(a)).collect();
+    let non_visuals: Vec<&Attachment> = attachments.iter().filter(|a| !media(a)).collect();
+    if visuals.is_empty() && gif.is_none() && non_visuals.is_empty() && embeds.is_empty() {
+        return None;
+    }
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    root.add_css_class("reply-shelf");
+
+    let mut viewer_files: Vec<Attachment> = visuals
+        .iter()
+        .filter(|a| tile_notice(a).is_none() && a.url.is_some())
+        .map(|a| (*a).clone())
+        .collect();
+    if let Some(gif) = gif {
+        viewer_files.push(caper_client::klipy::viewer_file(gif));
+    }
+
+    if !visuals.is_empty() || gif.is_some() {
+        let grid = gtk::FlowBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .column_spacing(6)
+            .row_spacing(6)
+            .max_children_per_line(10)
+            .homogeneous(false)
+            .build();
+        for a in &visuals {
+            let ready = tile_notice(a).is_none() && a.url.is_some();
+            let concealed = a.spoiler || !ready;
+            let btn = button(&format!("View {}", a.name), &["reply-thumb"]);
+            let overlay = gtk::Overlay::new();
+            overlay.set_size_request(52, 52);
+            if !concealed && let Some(url) = inline_source(a) {
+                let shown = picture((52, 52));
+                images.media.bind(&shown, &a.id, url);
+                overlay.set_child(Some(&shown));
+                if a.kind == AttachmentKind::Video {
+                    let badge = images.icon_image(Icon::Play, "#ffffff", 16);
+                    centered(&badge);
+                    overlay.add_overlay(&badge);
+                }
+            } else {
+                let icon = if a.spoiler {
+                    Icon::EyeOff
+                } else if a.kind == AttachmentKind::Video {
+                    Icon::Play
+                } else {
+                    Icon::FileText
+                };
+                let glyph = images.icon_image(icon, "#8f919c", 16);
+                centered(&glyph);
+                overlay.set_child(Some(&glyph));
+            }
+            if !concealed && a.animated {
+                let tag = gtk::Label::new(Some("GIF"));
+                tag.add_css_class("reply-thumb-badge");
+                tag.set_halign(gtk::Align::Start);
+                tag.set_valign(gtk::Align::End);
+                overlay.add_overlay(&tag);
+            }
+            btn.set_child(Some(&overlay));
+            if ready && let Some(index) = viewer_files.iter().position(|f| f.id == a.id) {
+                let files = viewer_files.clone();
+                if let Some(handler) = handler {
+                    let handler = handler.clone();
+                    btn.connect_clicked(move |_| {
+                        handler(Action::View(files.clone(), index, None));
+                    });
+                } else if let Some(win) = window {
+                    let win = win.clone();
+                    let imgs = images.clone();
+                    btn.connect_clicked(move |_| {
+                        crate::viewer::open(&win, &imgs, files.clone(), index, None);
+                    });
+                }
+            } else {
+                btn.set_sensitive(false);
+            }
+            grid.insert(&btn, -1);
+        }
+        if let Some(gif) = gif {
+            let label_text = if gif.kind == caper_client::klipy::Kind::Sticker {
+                "Sticker"
+            } else {
+                "GIF"
+            };
+            let btn = button(&format!("View {label_text}"), &["reply-thumb"]);
+            let overlay = gtk::Overlay::new();
+            overlay.set_size_request(52, 52);
+            if let Some(url) = gif
+                .still
+                .as_deref()
+                .or(gif.webp.as_deref())
+                .or(gif.gif.as_deref())
+            {
+                let shown = picture((52, 52));
+                images
+                    .media
+                    .bind(&shown, &caper_client::klipy::media_key(url), url);
+                overlay.set_child(Some(&shown));
+            } else {
+                let glyph = images.icon_image(Icon::Gif, "#8f919c", 18);
+                centered(&glyph);
+                overlay.set_child(Some(&glyph));
+            }
+            let tag = gtk::Label::new(Some(label_text));
+            tag.add_css_class("reply-thumb-badge");
+            tag.set_halign(gtk::Align::Start);
+            tag.set_valign(gtk::Align::End);
+            overlay.add_overlay(&tag);
+            btn.set_child(Some(&overlay));
+            let index = viewer_files.len().saturating_sub(1);
+            let files = viewer_files.clone();
+            if let Some(handler) = handler {
+                let handler = handler.clone();
+                btn.connect_clicked(move |_| {
+                    handler(Action::View {
+                        files: files.clone(),
+                        index,
+                        scope: None,
+                    });
+                });
+            } else if let Some(win) = window {
+                let win = win.clone();
+                let imgs = images.clone();
+                btn.connect_clicked(move |_| {
+                    crate::viewer::open(&win, &imgs, files.clone(), index, None);
+                });
+            }
+            grid.insert(&btn, -1);
+        }
+        root.append(&grid);
+    }
+
+    if !non_visuals.is_empty() {
+        let chips = gtk::FlowBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .column_spacing(6)
+            .row_spacing(6)
+            .max_children_per_line(6)
+            .homogeneous(false)
+            .build();
+        for a in non_visuals {
+            if !a.spoiler && voice_playable(a) {
+                chips.insert(&crate::playback::card(images, a), -1);
+            } else {
+                let text = if a.spoiler {
+                    if a.voice {
+                        "Spoiler voice message".to_owned()
+                    } else {
+                        "Spoiler attachment".to_owned()
+                    }
+                } else if a.unavailable {
+                    "Unavailable attachment".to_owned()
+                } else if a.size > 0 {
+                    format!(
+                        "{} · {}",
+                        a.name,
+                        caper_client::uploads::format_bytes(a.size)
+                    )
+                } else {
+                    a.name.clone()
+                };
+                let chip = button(&text, &["reply-file-chip"]);
+                let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                let icon = if a.spoiler {
+                    Icon::EyeOff
+                } else if a.voice {
+                    Icon::Mic
+                } else {
+                    Icon::FileText
+                };
+                row.append(&images.icon_image(icon, "#8f919c", 13));
+                let name = label(&text, &[]);
+                name.set_ellipsize(pango::EllipsizeMode::End);
+                name.set_max_width_chars(28);
+                row.append(&name);
+                chip.set_child(Some(&row));
+                let openable = !a.spoiler && tile_notice(a).is_none() && a.url.is_some();
+                if openable {
+                    let attachment = a.clone();
+                    if let Some(handler) = handler {
+                        let handler = handler.clone();
+                        chip.connect_clicked(move |_| handler(Action::Open(attachment.clone())));
+                    } else {
+                        let imgs = images.clone();
+                        chip.connect_clicked(move |_| imgs.media.open(&attachment));
+                    }
+                } else {
+                    chip.set_sensitive(false);
+                }
+                chips.insert(&chip, -1);
+            }
+        }
+        root.append(&chips);
+    }
+
+    for embed in embeds {
+        let title_text = caper_client::embeds::heading(embed);
+        let site_text = if embed.site.name == embed.site.domain {
+            embed.site.name.clone()
+        } else {
+            format!("{} · {}", embed.site.name, embed.site.domain)
+        };
+        let chip = button(
+            &format!("{}: {title_text}", embed.site.name),
+            &["reply-embed-chip"],
+        );
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let thumb = embed
+            .blocks
+            .iter()
+            .find_map(|b| match b {
+                EmbedBlock::Images {
+                    items,
+                    thumbnail: true,
+                } => items.first().map(|i| i.url.clone()),
+                _ => None,
+            })
+            .or_else(|| {
+                embed.blocks.iter().find_map(|b| match b {
+                    EmbedBlock::Images { items, .. } => items.first().map(|i| i.url.clone()),
+                    EmbedBlock::Player { poster, .. } | EmbedBlock::Video { poster, .. } => {
+                        poster.clone()
+                    }
+                    EmbedBlock::Author { icon, .. } => icon.clone(),
+                    _ => None,
+                })
+            });
+        if let Some(url) = thumb {
+            let shown = picture((34, 34));
+            shown.add_css_class("reply-embed-thumb");
+            images
+                .media
+                .bind(&shown, &caper_client::embeds::key(&url), &url);
+            row.append(&shown);
+        }
+        let col = gtk::Box::new(gtk::Orientation::Vertical, 1);
+        col.set_hexpand(true);
+        let site = label(&site_text, &["muted"]);
+        site.set_ellipsize(pango::EllipsizeMode::End);
+        let title = label(title_text, &[]);
+        title.set_ellipsize(pango::EllipsizeMode::End);
+        col.append(&site);
+        col.append(&title);
+        row.append(&col);
+        row.append(&images.icon_image(Icon::ExternalLink, "#8f919c", 12));
+        chip.set_child(Some(&row));
+        let url = embed.url.clone();
+        if let Some(handler) = handler {
+            let handler = handler.clone();
+            chip.connect_clicked(move |_| handler(Action::OpenUrl(url.clone())));
+        } else {
+            chip.connect_clicked(move |_| crate::media::open_uri(&url));
+        }
+        root.append(&chip);
+    }
+
+    Some(root)
+}
+
 /// A ready voice message plays in place; a failed, processing or expired
 /// one keeps its file card and notice.
 fn voice_playable(attachment: &Attachment) -> bool {

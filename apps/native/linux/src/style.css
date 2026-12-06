@@ -1088,23 +1088,86 @@ popover.emoji-picker .mine {
   padding: 0;
 }
 
-/* "Replying to …" as a card: 3% white over the conversation, with a
-   terracotta accent along its rounded left edge. */
+/* Recessed concentric "Replying to …" card inside a composer-toned shell
+   (20px outer radius - 8px inset = 12px inner radius). No left accent stripe. */
 .compose-bar {
-  margin: 0 20px;
-  padding: 4px 4px 4px 12px;
+  margin: 0 20px 6px;
+  padding: 8px;
   border: 1px solid @caper_border;
-  border-left: 2px solid @caper_terracotta;
-  border-radius: 8px;
-  background: #20282a;
+  border-radius: 20px;
+  background: @caper_surface_composer;
 }
 
-/* Its cancel: a 28px square target around the 14px icon, centred on the
-   text column and flush with the bar's trailing padding. */
-.compose-bar > button.compose-cancel {
-  min-width: 28px;
-  min-height: 28px;
+.compose-card {
+  padding: 7px 6px 8px 10px;
+  border: 1px solid @caper_border;
+  border-radius: 12px;
+  background: @caper_surface_conversation;
+}
+
+/* Its cancel: a 24px square target aligned with the heading row. */
+.compose-card button.compose-cancel {
+  min-width: 24px;
+  min-height: 24px;
   padding: 0;
+  border-radius: 8px;
+}
+
+.reply-shelf {
+  margin-top: 6px;
+}
+
+.reply-thumb {
+  min-width: 52px;
+  min-height: 52px;
+  padding: 0;
+  border: 1px solid @caper_border;
+  border-radius: 8px;
+  background: @caper_surface_raised;
+}
+
+.reply-thumb:hover {
+  border-color: @caper_accent_bright;
+}
+
+.reply-thumb-badge {
+  margin: 3px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: alpha(#090a0c, 0.76);
+  color: #ffffff;
+  font-size: 9px;
+  font-weight: 700;
+}
+
+.reply-file-chip {
+  padding: 4px 9px;
+  border: 1px solid @caper_border;
+  border-radius: 8px;
+  background: @caper_surface_raised;
+  color: @caper_text;
+  font-size: 12px;
+}
+
+.reply-file-chip:hover {
+  background: alpha(@caper_text, 0.08);
+}
+
+.reply-embed-chip {
+  padding: 5px 9px 5px 6px;
+  border: 1px solid @caper_border;
+  border-radius: 8px;
+  background: @caper_surface_raised;
+  color: @caper_text;
+}
+
+.reply-embed-chip:hover {
+  background: alpha(@caper_text, 0.08);
+}
+
+.reply-embed-thumb {
+  border-radius: 6px;
+  background: @caper_surface;
 }
 
 /* The typing row and composer float over the end of the history, which

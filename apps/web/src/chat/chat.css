@@ -727,8 +727,7 @@
   gap: 10px;
   padding: 4px 18px;
 }
-.chat-reply-context,
-.chat-reply-draft {
+.chat-reply-context {
   display: flex;
   align-items: center;
   gap: 7px;
@@ -736,8 +735,6 @@
   color: var(--text-muted);
   font-size: 0.75rem;
   line-height: 1.4;
-}
-.chat-reply-context {
   position: relative;
   grid-column: 1 / -1;
   width: 100%;
@@ -781,26 +778,214 @@ button.chat-reply-source {
   width: 100%;
   min-height: 18px;
 }
-.chat-reply-attachments {
+.chat-reply-shelf {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+  min-width: 0;
+}
+.chat-reply-media-grid {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  margin-top: 5px;
 }
-.chat-reply-thumbnail {
+.chat-reply-thumb {
+  position: relative;
   display: grid;
   place-items: center;
-  width: 44px;
-  height: 44px;
+  width: 52px;
+  height: 52px;
+  padding: 0;
   overflow: hidden;
+  flex-shrink: 0;
   border: 1px solid var(--border);
-  border-radius: var(--radius-small);
+  border-radius: var(--radius-item);
   background: var(--surface-raised);
+  color: var(--text-muted);
+  font: inherit;
+  cursor: pointer;
 }
-.chat-reply-thumbnail img {
+.chat-reply-thumb-static {
+  cursor: default;
+}
+.chat-reply-thumb img {
+  display: block;
   width: 100%;
   height: 100%;
   object-fit: cover;
+}
+.chat-reply-thumb-fallback {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  font-size: 0.6rem;
+  font-weight: 600;
+  line-height: 1.1;
+}
+.chat-reply-thumb-play {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+.chat-reply-thumb-play > svg {
+  width: 20px;
+  height: 20px;
+  padding: 5px 4px 5px 6px;
+  border-radius: 999px;
+  background: rgb(9 10 12 / 74%);
+  color: #fff;
+}
+.chat-reply-thumb-badge {
+  position: absolute;
+  bottom: 3px;
+  left: 3px;
+  padding: 1px 4px;
+  border-radius: var(--radius-small);
+  background: rgb(9 10 12 / 76%);
+  color: #fff;
+  font-size: 0.56rem;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: 0.02em;
+  pointer-events: none;
+}
+.chat-reply-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.chat-reply-voice-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 3px 8px 3px 5px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-item);
+  background: var(--surface-raised);
+}
+.chat-reply-voice-chip .chat-voice-player {
+  min-width: 140px;
+  max-width: 240px;
+}
+.chat-reply-file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 260px;
+  padding: 5px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-item);
+  background: var(--surface-raised);
+  color: var(--text);
+  font-size: 0.72rem;
+  line-height: 1.3;
+  text-decoration: none;
+}
+.chat-reply-file-chip > svg {
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+.chat-reply-file-chip-static {
+  color: var(--text-muted);
+}
+.chat-reply-file-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.chat-reply-file-size {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  font-size: 0.68rem;
+}
+.chat-reply-embeds {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.chat-reply-embed-chip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 420px;
+  padding: 5px 9px 5px 5px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-item);
+  background: var(--surface-raised);
+  color: var(--text);
+  text-decoration: none;
+}
+.chat-reply-embed-thumb {
+  display: block;
+  flex-shrink: 0;
+  width: 36px;
+  height: 36px;
+  border-radius: calc(var(--radius-item) - 2px);
+  object-fit: cover;
+  background: var(--surface);
+}
+.chat-reply-embed-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1;
+}
+.chat-reply-embed-site {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-size: 0.68rem;
+  line-height: 1.3;
+}
+.chat-reply-embed-site strong {
+  color: var(--text);
+  font-weight: 600;
+}
+.chat-reply-embed-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  font-size: 0.74rem;
+  font-weight: 500;
+  line-height: 1.3;
+}
+.chat-reply-embed-ext {
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+@media (hover: hover) {
+  button.chat-reply-thumb:hover {
+    border-color: var(--accent-bright);
+    transform: translateY(-1px);
+  }
+  a.chat-reply-file-chip:hover,
+  a.chat-reply-embed-chip:hover {
+    border-color: color-mix(in srgb, var(--text) 18%, transparent);
+    background: color-mix(in srgb, var(--surface-raised) 92%, var(--text) 8%);
+  }
+}
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  button.chat-reply-thumb,
+  a.chat-reply-file-chip,
+  a.chat-reply-embed-chip {
+    transition:
+      transform var(--motion-fast) var(--ease-out),
+      border-color var(--motion-fast) var(--ease-out),
+      background-color var(--motion-fast) var(--ease-out);
+  }
 }
 .chat-reply-connector {
   position: absolute;
@@ -825,9 +1010,12 @@ button.chat-reply-source {
   top: var(--reply-actions-top);
 }
 .chat-reply-context > svg,
-.chat-reply-draft > svg,
+.chat-reply-arrow,
 .chat-reply-avatar {
   flex-shrink: 0;
+}
+.chat-reply-arrow {
+  color: var(--accent-bright);
 }
 /* A rounded square like every avatar: a custom picture inherits this shape. */
 .chat-reply-avatar {
@@ -946,32 +1134,76 @@ button.chat-reply-source {
 }
 .chat-reply-source:focus-visible,
 .chat-reply-expand:focus-visible,
-.chat-reply-draft button:focus-visible {
+.chat-reply-thumb:focus-visible,
+.chat-reply-file-chip:focus-visible,
+.chat-reply-embed-chip:focus-visible,
+.chat-reply-draft-cancel:focus-visible {
   outline: 2px solid var(--terracotta);
   outline-offset: 2px;
 }
-/* A bordered card so the message being replied to reads as part of the composer. */
-.chat-reply-draft {
-  align-items: flex-start;
-  padding: 8px;
-  margin-bottom: 6px;
-  border: 1px solid var(--border);
-  border-left: 2px solid var(--terracotta);
-  border-radius: var(--radius-card);
-  background: rgb(255 255 255 / 3%);
+/* Unified composer capsule: transparent wrapper until a reply is active, then
+   docks the recessed quote card inside the top of the 20px composer shell. */
+.chat-composer-shell {
+  display: contents;
 }
-.chat-reply-draft > svg {
-  margin-top: 2px;
-}
-.chat-reply-draft-content {
+.chat-composer-shell[data-reply="true"] {
   display: flex;
-  flex: 1;
   flex-direction: column;
-  gap: 3px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-composer);
+  background: var(--surface-composer);
+}
+.chat-composer-shell[data-reply="true"] > .chat-draft-attachments {
+  margin: 8px 8px 0;
+}
+.chat-composer-shell[data-reply="true"] > form .chat-rich-input {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+  background-image: none;
+  box-shadow: none;
+}
+.chat-thread-composer-shell[data-reply="true"] .chat-thread-broadcast {
+  padding: 2px 12px 0;
+  min-height: 32px;
+}
+/* Recessed concentric quote card tucked inside the top of the composer shell
+   (20px outer radius - 8px inset = 12px inner radius). No left accent stripe. */
+.chat-reply-draft {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
   min-width: 0;
+  margin: 8px 8px 0;
+  padding: 7px 6px 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius-composer) - 8px);
+  background: var(--surface-conversation);
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  line-height: 1.4;
+}
+.chat-reply-draft[data-join="true"] {
+  padding-top: 5px;
+  padding-bottom: 5px;
+}
+.chat-reply-draft-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.chat-reply-draft-heading {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .chat-reply-draft-heading strong {
   color: var(--text);
+}
+.chat-reply-draft-inline-text {
+  color: var(--text-muted);
 }
 .chat-reply-draft-excerpt {
   display: -webkit-box;
@@ -982,13 +1214,14 @@ button.chat-reply-source {
   white-space: pre-wrap;
   line-height: 18px;
 }
-.chat-reply-draft button {
+.chat-reply-draft-cancel {
   display: grid;
   place-items: center;
   flex-shrink: 0;
   margin-left: auto;
-  width: 28px;
-  height: 28px;
+  width: 24px;
+  height: 24px;
+  padding: 0;
   border: 0;
   border-radius: var(--radius-item);
   background: transparent;
@@ -1001,13 +1234,13 @@ button.chat-reply-source {
   .chat-reply-expand {
     min-height: 44px;
   }
-  .chat-reply-draft button {
-    width: 44px;
-    height: 44px;
+  .chat-reply-draft-cancel {
+    width: 36px;
+    height: 36px;
   }
 }
 @media (hover: hover) {
-  .chat-reply-draft button:hover {
+  .chat-reply-draft-cancel:hover {
     color: var(--text);
     background: var(--surface-hover);
   }

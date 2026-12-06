@@ -7238,21 +7238,57 @@ impl App {
         ui.composer.placeholder.set_label(&prompt);
         match &state.compose {
             Some(Compose::Reply { quote, .. }) => {
-                ui.compose_label.set_markup(&format!(
-                    "Replying to <b>{}</b>",
-                    glib::markup_escape_text(&quote.author.name)
-                ));
-                ui.compose_excerpt.set_markup(&reply_excerpt(quote));
-                ui.compose_excerpt.set_visible(true);
+                ui.compose_arrow.set_visible(true);
+                if quote.is_join() {
+                    let tail = if quote.text.is_empty() {
+                        "joined the space."
+                    } else {
+                        quote.text.as_str()
+                    };
+                    ui.compose_label.set_markup(&format!(
+                        "<b>{}</b> {}",
+                        glib::markup_escape_text(&quote.author.name),
+                        glib::markup_escape_text(tail),
+                    ));
+                    ui.compose_excerpt.set_visible(false);
+                } else {
+                    ui.compose_label.set_markup(&format!(
+                        "Replying to <b>{}</b>",
+                        glib::markup_escape_text(&quote.author.name)
+                    ));
+                    ui.compose_excerpt.set_markup(&reply_excerpt(quote));
+                    ui.compose_excerpt.set_visible(true);
+                }
+                while let Some(child) = ui.compose_shelf.first_child() {
+                    ui.compose_shelf.remove(&child);
+                }
+                if let Some(shelf) = crate::content::reply_shelf(
+                    &self.images,
+                    &quote.attachments,
+                    quote.gif.as_ref(),
+                    &quote.embeds,
+                    Some(&ui.window),
+                    None,
+                ) {
+                    ui.compose_shelf.append(&shelf);
+                    ui.compose_shelf.set_visible(true);
+                } else {
+                    ui.compose_shelf.set_visible(false);
+                }
                 ui.compose_bar.set_visible(true);
             }
             Some(Compose::Edit { .. }) => {
+                ui.compose_arrow.set_visible(false);
                 ui.compose_label
                     .set_label("Editing message · Enter to save, Escape to cancel");
                 ui.compose_excerpt.set_visible(false);
+                ui.compose_shelf.set_visible(false);
                 ui.compose_bar.set_visible(true);
             }
-            None => ui.compose_bar.set_visible(false),
+            None => {
+                ui.compose_shelf.set_visible(false);
+                ui.compose_bar.set_visible(false);
+            }
         }
         ui.compose_reload.set_visible(
             state.edit_failed
@@ -7286,15 +7322,49 @@ impl App {
             .and_then(|thread| thread.reply.as_ref())
         {
             Some(quote) => {
-                ui.thread_reply_label.set_markup(&format!(
-                    "Replying to <b>{}</b>",
-                    glib::markup_escape_text(&quote.author.name)
-                ));
-                ui.thread_reply_excerpt.set_markup(&reply_excerpt(quote));
-                ui.thread_reply_excerpt.set_visible(true);
+                ui.thread_reply_arrow.set_visible(true);
+                if quote.is_join() {
+                    let tail = if quote.text.is_empty() {
+                        "joined the space."
+                    } else {
+                        quote.text.as_str()
+                    };
+                    ui.thread_reply_label.set_markup(&format!(
+                        "<b>{}</b> {}",
+                        glib::markup_escape_text(&quote.author.name),
+                        glib::markup_escape_text(tail),
+                    ));
+                    ui.thread_reply_excerpt.set_visible(false);
+                } else {
+                    ui.thread_reply_label.set_markup(&format!(
+                        "Replying to <b>{}</b>",
+                        glib::markup_escape_text(&quote.author.name)
+                    ));
+                    ui.thread_reply_excerpt.set_markup(&reply_excerpt(quote));
+                    ui.thread_reply_excerpt.set_visible(true);
+                }
+                while let Some(child) = ui.thread_reply_shelf.first_child() {
+                    ui.thread_reply_shelf.remove(&child);
+                }
+                if let Some(shelf) = crate::content::reply_shelf(
+                    &self.images,
+                    &quote.attachments,
+                    quote.gif.as_ref(),
+                    &quote.embeds,
+                    Some(&ui.window),
+                    None,
+                ) {
+                    ui.thread_reply_shelf.append(&shelf);
+                    ui.thread_reply_shelf.set_visible(true);
+                } else {
+                    ui.thread_reply_shelf.set_visible(false);
+                }
                 ui.thread_reply_bar.set_visible(true);
             }
-            None => ui.thread_reply_bar.set_visible(false),
+            None => {
+                ui.thread_reply_shelf.set_visible(false);
+                ui.thread_reply_bar.set_visible(false);
+            }
         }
         let send_error = state.send_error.as_deref().unwrap_or_default();
         let in_thread = state

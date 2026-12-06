@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
+  type ReactNode,
   type Ref,
 } from "react";
 import { Send } from "lucide-react";
@@ -93,6 +94,8 @@ interface ComposerProps {
   /** Up in an empty composer: opens the viewer's newest message to edit, if any. */
   onEditLast?: () => boolean;
   attachments?: ComposerAttachments;
+  /** Recessed quote card docked inside the top of the composer shell while replying. */
+  replyDraft?: ReactNode;
 }
 
 /**
@@ -197,6 +200,7 @@ export default function Composer({
   onDraftPresence,
   onEditLast,
   attachments,
+  replyDraft,
   linkPreviews = false,
 }: ComposerProps) {
   const [draft, setDraft] = useState(() => (draftKey ? readDraft(draftKey) : ""));
@@ -407,146 +411,149 @@ export default function Composer({
       )}
       {voice.notice}
       {attachments?.sendWaiting && <UploadWaitNotice />}
-      {attachments && (
-        <DraftAttachments
-          drafts={attachments.drafts}
-          onRemove={attachments.onRemove}
-          onRetry={attachments.onRetry}
-          onToggleSpoiler={sending ? undefined : attachments.onToggleSpoiler}
-          editing={attachments.editing}
-        />
-      )}
-      {/* Above the draft, which stays editable while recording. */}
-      {voice.bar}
-      <form
-        data-attach={!!attachments || undefined}
-        data-voice={!!attachments?.voice || undefined}
-        data-send={sendable || undefined}
-        data-schedule={schedulable || undefined}
-        onSubmit={(event) => {
-          event.preventDefault();
-          // Send leaves once the draft clears: keep a keyboard user's focus in the draft.
-          if (document.activeElement instanceof HTMLButtonElement) composerRef.current?.focus();
-          void submit();
-        }}
-      >
+      <div className="chat-composer-shell" data-reply={replyDraft ? "true" : undefined}>
+        {replyDraft}
         {attachments && (
-          <AttachmentPicker
-            title={
-              !canAttach
-                ? (attachments.disabledReason ?? "Checking file uploads…")
-                : attachments.drafts.length >= MAX_ATTACHMENTS
-                  ? `You can attach up to ${MAX_ATTACHMENTS} files.`
-                  : "Attach files"
-            }
-            disabled={!canAttach || disabled}
-            count={attachments.drafts.length}
-            onAdd={attachments.onAdd}
+          <DraftAttachments
+            drafts={attachments.drafts}
+            onRemove={attachments.onRemove}
+            onRetry={attachments.onRetry}
+            onToggleSpoiler={sending ? undefined : attachments.onToggleSpoiler}
+            editing={attachments.editing}
           />
         )}
-        <label className="sr-only" htmlFor="chat-message">
-          Message {channelName}
-        </label>
-        {suggestions.popup}
-        <MentionTextarea
-          ref={composerRef}
-          id="chat-message"
-          people={people}
-          specialMentions={!direct}
-          rows={1}
-          value={draft}
-          disabled={disabled}
-          enterKeyHint="send"
-          aria-describedby="chat-composer-hint"
-          {...suggestions.textarea}
-          placeholder={`Message ${direct ? "" : "#"}${channelName}`}
-          onValueChange={(value, input) => {
-            // Echo of a value set from outside (a restore or a draft from another
-            // device): not an edit, so no save and no typing indicator.
-            if (value === draft) return;
-            edit(value);
-            queued.cancel();
-            suggestions.change(input);
-            setValidationError(undefined);
-            onTyping(!!value.trim());
+        {/* Above the draft, which stays editable while recording. */}
+        {voice.bar}
+        <form
+          data-attach={!!attachments || undefined}
+          data-voice={!!attachments?.voice || undefined}
+          data-send={sendable || undefined}
+          data-schedule={schedulable || undefined}
+          onSubmit={(event) => {
+            event.preventDefault();
+            // Send leaves once the draft clears: keep a keyboard user's focus in the draft.
+            if (document.activeElement instanceof HTMLButtonElement) composerRef.current?.focus();
+            void submit();
           }}
-          onBlur={() => {
-            suggestions.blur();
-            onTyping(false);
-          }}
-          onPaste={(event) => {
-            if (event.clipboardData.files.length && canAttach && !disabled) {
-              event.preventDefault();
-              attachments.onAdd([...event.clipboardData.files]);
-            }
-          }}
-          onKeyDown={(event) => {
-            if (suggestions.keyDown(event)) return;
-            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-              event.preventDefault();
-              if (sending) queued.queue();
-              else void submit();
-            }
-            if (editLastKey(event, draft, !!attachments?.drafts.length) && onEditLast?.()) event.preventDefault();
-          }}
-        />
-        <div className="chat-composer-tools">
-          <EmojiButton
-            disabled={disabled}
-            onSelect={chooseEmoji}
-            returnFocus={composerRef}
-            gifDisabled={!identityReady || sending || !!pendingSend}
-            onSendGif={
-              onSendGif &&
-              ((gif, query) => {
-                setValidationError(undefined);
-                void Promise.resolve(onSendGif(gif, query)).catch((error: unknown) =>
-                  setValidationError(error instanceof Error ? error.message : "GIF could not be sent."),
-                );
-              })
-            }
-          />
-          {voice.button}
-          {schedulable && (
-            <ScheduleButton
-              channelId={channelId}
-              disabled={disabled || attachments?.sendWaiting}
-              onSchedule={schedule}
-              returnFocus={composerRef}
+        >
+          {attachments && (
+            <AttachmentPicker
+              title={
+                !canAttach
+                  ? (attachments.disabledReason ?? "Checking file uploads…")
+                  : attachments.drafts.length >= MAX_ATTACHMENTS
+                    ? `You can attach up to ${MAX_ATTACHMENTS} files.`
+                    : "Attach files"
+              }
+              disabled={!canAttach || disabled}
+              count={attachments.drafts.length}
+              onAdd={attachments.onAdd}
             />
           )}
-          {/* Touch layouts get a send button once there is something to send, as
+          <label className="sr-only" htmlFor="chat-message">
+            Message {channelName}
+          </label>
+          {suggestions.popup}
+          <MentionTextarea
+            ref={composerRef}
+            id="chat-message"
+            people={people}
+            specialMentions={!direct}
+            rows={1}
+            value={draft}
+            disabled={disabled}
+            enterKeyHint="send"
+            aria-describedby="chat-composer-hint"
+            {...suggestions.textarea}
+            placeholder={`Message ${direct ? "" : "#"}${channelName}`}
+            onValueChange={(value, input) => {
+              // Echo of a value set from outside (a restore or a draft from another
+              // device): not an edit, so no save and no typing indicator.
+              if (value === draft) return;
+              edit(value);
+              queued.cancel();
+              suggestions.change(input);
+              setValidationError(undefined);
+              onTyping(!!value.trim());
+            }}
+            onBlur={() => {
+              suggestions.blur();
+              onTyping(false);
+            }}
+            onPaste={(event) => {
+              if (event.clipboardData.files.length && canAttach && !disabled) {
+                event.preventDefault();
+                attachments.onAdd([...event.clipboardData.files]);
+              }
+            }}
+            onKeyDown={(event) => {
+              if (suggestions.keyDown(event)) return;
+              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                if (sending) queued.queue();
+                else void submit();
+              }
+              if (editLastKey(event, draft, !!attachments?.drafts.length) && onEditLast?.()) event.preventDefault();
+            }}
+          />
+          <div className="chat-composer-tools">
+            <EmojiButton
+              disabled={disabled}
+              onSelect={chooseEmoji}
+              returnFocus={composerRef}
+              gifDisabled={!identityReady || sending || !!pendingSend}
+              onSendGif={
+                onSendGif &&
+                ((gif, query) => {
+                  setValidationError(undefined);
+                  void Promise.resolve(onSendGif(gif, query)).catch((error: unknown) =>
+                    setValidationError(error instanceof Error ? error.message : "GIF could not be sent."),
+                  );
+                })
+              }
+            />
+            {voice.button}
+            {schedulable && (
+              <ScheduleButton
+                channelId={channelId}
+                disabled={disabled || attachments?.sendWaiting}
+                onSchedule={schedule}
+                returnFocus={composerRef}
+              />
+            )}
+            {/* Touch layouts get a send button once there is something to send, as
               in the native apps; a keyboard's Enter still sends everywhere. */}
-          {sendable && (
-            <button
-              type="submit"
-              className="chat-composer-send chat-composer-send-touch"
-              aria-label="Send message"
-              title="Send"
-              disabled={disabled || !identityReady || sending || sendRejected || attachments?.sendWaiting}
-              // Keep the keyboard open: tapping send must not blur the textarea.
-              onMouseDown={(event) => event.preventDefault()}
-            >
-              <Send size={16} aria-hidden="true" />
-            </button>
-          )}
-        </div>
-        {/* Inside the input's frame, under the draft, so it reads as part of the message. */}
-        {preview.embed && (
-          <div className="chat-composer-preview">
-            <DraftEmbed embed={preview.embed} onRemove={preview.remove} />
+            {sendable && (
+              <button
+                type="submit"
+                className="chat-composer-send chat-composer-send-touch"
+                aria-label="Send message"
+                title="Send"
+                disabled={disabled || !identityReady || sending || sendRejected || attachments?.sendWaiting}
+                // Keep the keyboard open: tapping send must not blur the textarea.
+                onMouseDown={(event) => event.preventDefault()}
+              >
+                <Send size={16} aria-hidden="true" />
+              </button>
+            )}
           </div>
-        )}
-        <span id="chat-composer-hint" className="sr-only">
-          Type : to find emoji or @ to mention someone. Up and Down choose; Enter or Tab inserts; Escape closes
-          suggestions. Enter to send. Shift+Enter for a new line. Up in an empty message edits your last one.
-        </span>
-        {characterCount >= COUNTER_START && (
-          <small className="chat-counter" style={{ color: counterColor(characterCount) }}>
-            {characterCount.toLocaleString()} / 4,000
-          </small>
-        )}
-      </form>
+          {/* Inside the input's frame, under the draft, so it reads as part of the message. */}
+          {preview.embed && (
+            <div className="chat-composer-preview">
+              <DraftEmbed embed={preview.embed} onRemove={preview.remove} />
+            </div>
+          )}
+          <span id="chat-composer-hint" className="sr-only">
+            Type : to find emoji or @ to mention someone. Up and Down choose; Enter or Tab inserts; Escape closes
+            suggestions. Enter to send. Shift+Enter for a new line. Up in an empty message edits your last one.
+          </span>
+          {characterCount >= COUNTER_START && (
+            <small className="chat-counter" style={{ color: counterColor(characterCount) }}>
+              {characterCount.toLocaleString()} / 4,000
+            </small>
+          )}
+        </form>
+      </div>
     </>
   );
 }

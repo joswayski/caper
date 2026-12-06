@@ -24,15 +24,27 @@ public enum ComposerBackdrop {
     public static let typingFade: CGFloat = 12
 }
 
-/// The draft's heading name and excerpt; nil when there is no reply target.
-/// A blocked author's message shows no name or excerpt.
-@MainActor private func replyDraftText(_ chat: ChatModel, inThread: Bool) -> (name: String, excerpt: String, mentions: [MessageMention])? {
+/// The draft's heading name, excerpt and reference; nil when there is no reply target.
+/// A blocked author's message shows no name, excerpt or attachments.
+@MainActor private func replyDraftState(_ chat: ChatModel, inThread: Bool) -> (reference: MessageReply, hidden: Bool, name: String, excerpt: String, mentions: [MessageMention])? {
     guard let root = inThread ? chat.threadRootID : "channel", let reply = chat.replyTargets[root] else { return nil }
     let hidden = chat.blockedAuthorIDs.contains(reply.author.id) && reply.author.id != chat.viewerID
     let text = reply.fullText ?? reply.text
-    return (hidden ? "blocked message" : reply.author.name, hidden ? "" : text.isEmpty
-        ? VoiceMessage.excerptFallback(hasAttachments: reply.hasAttachments, hasVoice: reply.hasVoice, attachments: reply.attachments ?? []) : text,
-        reply.mentions)
+    let excerpt = hidden ? "" : text.isEmpty
+        ? VoiceMessage.excerptFallback(hasAttachments: reply.hasAttachments, hasVoice: reply.hasVoice, attachments: reply.attachments ?? []) : text
+    return (reply, hidden, hidden ? "blocked message" : reply.author.name, excerpt, hidden ? [] : reply.mentions)
+}
+
+private func replyShelfVisuals(_ reference: MessageReply, hidden: Bool) -> (files: [ChatAttachment], gif: ChatGif?, viewerItems: [ChatAttachment]) {
+    guard !hidden, reference.deleted != true else { return ([], nil, []) }
+    let files = (reference.attachments ?? []).filter { $0.kind == .image || $0.kind == .video }
+    var items = files.filter { !$0.unavailable && $0.status == .ready && $0.url != nil }
+    if let gif = reference.gif, let adapted = gif.mediaViewerAttachment { items.append(adapted) }
+    return (files, reference.gif, items)
+}
+
+private func replyFileBytes(_ size: Int) -> String {
+    ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file)
 }
 
 #if os(macOS)
@@ -48,10 +60,15 @@ import AppKit
     private let observation = AppKitObservation()
     private let notice = AppKitKit.label("", size: 11, color: AppKitKit.error)
     private let waiting = AppKitKit.label("Uploading… Your message sends when every file is ready.", size: 11, color: AppKitKit.muted)
+    private let replyArrow = NSImageView()
+    private let replyAvatar = AppKitAvatar()
     private let replyTitle = AppKitKit.label("", size: 12, wraps: false)
     private let replyText = AppKitKit.label("", size: 12, color: AppKitKit.muted)
+    private let replyShelf = NSStackView()
+    private let replyCard = NSStackView()
     private let reply = NSStackView()
-    private let replyAccent = CALayer()
+    private var shelfLoads: [Task<Void, Never>] = []
+    private var lastShelfKey: String?
     private var cancel: AppKitKitButton!
     private let files: AppKitStagedFiles
     private let voice: AppKitVoiceControls
@@ -60,31 +77,40 @@ import AppKit
         files = AppKitStagedFiles { NativeStagedFile.chat(chat, inThread: inThread, preview: preview) }
         voice = AppKitVoiceControls(session: NativeVoiceSession { .chat(chat, inThread: inThread) }, kind: .notice)
         super.init(frame: .zero); orientation = .vertical; alignment = .leading; spacing = 8
-        // Up to two lines of the quoted message, ending in an ellipsis rather
-        // than being cut off by the bar's edge.
+        replyArrow.image = NSImage(systemSymbolName: "arrowshape.turn.up.left", accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 12, weight: .bold))
+        replyArrow.contentTintColor = AppKitKit.terracottaBright
+        NSLayoutConstraint.activate([
+            replyArrow.widthAnchor.constraint(equalToConstant: 14), replyArrow.heightAnchor.constraint(equalToConstant: 14),
+            replyAvatar.widthAnchor.constraint(equalToConstant: 16), replyAvatar.heightAnchor.constraint(equalToConstant: 16),
+        ])
         replyText.maximumNumberOfLines = 2; replyText.lineBreakMode = .byWordWrapping
         replyText.cell?.truncatesLastVisibleLine = true
-        let words = AppKitKit.stack([replyTitle, replyText], spacing: 2)
         cancel = AppKitKitButton("", kind: .plain) {
             if let root = inThread ? chat.threadRootID : "channel" { chat.replyTargets[root] = nil }
         }
         cancel.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)?
             .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 12, weight: .semibold))
         cancel.imagePosition = .imageOnly; cancel.contentTintColor = AppKitKit.muted; cancel.setAccessibilityLabel("Cancel reply"); cancel.toolTip = "Cancel reply"
-        NSLayoutConstraint.activate([cancel.widthAnchor.constraint(equalToConstant: 28), cancel.heightAnchor.constraint(equalToConstant: 28)])
-        // The × is centred against the text and sits as far from the bar's
-        // trailing edge as the text does from its leading edge.
-        reply.orientation = .horizontal; reply.alignment = .centerY; reply.spacing = 8; reply.distribution = .fill
-        reply.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 6)
-        reply.wantsLayer = true; reply.layer?.backgroundColor = NSColor(CaperTheme.replyDraft).cgColor
-        reply.layer?.borderColor = AppKitKit.border.cgColor; reply.layer?.borderWidth = 1; reply.layer?.cornerRadius = CaperTheme.Radius.control
-        reply.layer?.masksToBounds = true
-        // Web's border-left accent, following the card's rounded edge.
-        replyAccent.backgroundColor = CaperThemeStore.accentColor.cgColor; reply.layer?.addSublayer(replyAccent)
-        reply.addArrangedSubview(words); reply.addArrangedSubview(cancel)
-        // The text takes the bar's slack so × sits at the trailing edge.
-        words.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        NSLayoutConstraint.activate([cancel.widthAnchor.constraint(equalToConstant: 24), cancel.heightAnchor.constraint(equalToConstant: 24)])
+        let head = NSStackView(views: [replyArrow, replyAvatar, replyTitle, cancel])
+        head.orientation = .horizontal; head.alignment = .centerY; head.spacing = 6
+        replyTitle.setContentHuggingPriority(.defaultLow, for: .horizontal)
         cancel.setContentHuggingPriority(.required, for: .horizontal)
+        replyShelf.orientation = .vertical; replyShelf.alignment = .leading; replyShelf.spacing = 6
+        // Recessed concentric quote card (12pt radius inside 20pt composer shell, 8pt inset; no side stripe).
+        replyCard.orientation = .vertical; replyCard.alignment = .leading; replyCard.spacing = 3
+        replyCard.edgeInsets = NSEdgeInsets(top: 7, left: 10, bottom: 8, right: 6)
+        replyCard.wantsLayer = true; replyCard.layer?.backgroundColor = CaperThemeStore.conversationColor.cgColor
+        replyCard.layer?.borderColor = AppKitKit.border.cgColor; replyCard.layer?.borderWidth = 1
+        replyCard.layer?.cornerRadius = CaperTheme.Radius.composer - 8; replyCard.layer?.masksToBounds = true
+        for view in [head, replyText, replyShelf] as [NSView] { replyCard.addArrangedSubview(view); AppKitKit.fillWidth(view, of: replyCard) }
+        reply.orientation = .vertical; reply.alignment = .leading; reply.spacing = 0
+        reply.edgeInsets = NSEdgeInsets(top: 8, left: 8, bottom: 8, right: 8)
+        reply.wantsLayer = true; reply.layer?.backgroundColor = AppKitKit.composer.cgColor
+        reply.layer?.borderColor = AppKitKit.border.cgColor; reply.layer?.borderWidth = 1
+        reply.layer?.cornerRadius = CaperTheme.Radius.composer; reply.layer?.masksToBounds = true
+        reply.addArrangedSubview(replyCard); AppKitKit.fillWidth(replyCard, of: reply)
         if onlyReply { addArrangedSubview(reply); AppKitKit.fillWidth(reply, of: self) }
         else {
             for view in [notice, voice, waiting, files] as [NSView] { addArrangedSubview(view); AppKitKit.fillWidth(view, of: self) }
@@ -94,34 +120,153 @@ import AppKit
         render()
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    isolated deinit { shelfLoads.forEach { $0.cancel() } }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window != nil { observation.start(reading: { [weak self] in self?.render() }, apply: { _ in }) }
-        else { observation.stop() }
+        else { observation.stop(); shelfLoads.forEach { $0.cancel() } }
     }
     /// A wrapping label measures at its preferred width, so it gets the bar's
     /// text width before the surface asks for the fitting height.
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
-        let width = max(1, newSize.width - reply.edgeInsets.left - reply.edgeInsets.right - reply.spacing - 28)
+        let width = max(1, newSize.width - 32)
         if onlyReply, replyText.preferredMaxLayoutWidth != width { replyText.preferredMaxLayoutWidth = width; invalidateIntrinsicContentSize() }
     }
-    override func layout() {
-        super.layout()
-        CATransaction.begin(); CATransaction.setDisableActions(true)
-        replyAccent.frame = CGRect(x: 0, y: 0, width: 2, height: reply.bounds.height)
-        CATransaction.commit()
+    private func openMedia(_ request: MediaViewerRequest) {
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 820, height: 620),
+                            styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        panel.title = request.items.indices.contains(request.start) ? request.items[request.start].name : "Media"
+        let viewer = AppKitMediaViewer(request: request) { [weak panel] in panel?.close() }
+        panel.contentViewController = viewer
+        panel.center()
+        panel.makeKeyAndOrderFront(nil)
+    }
+    private func rebuildShelf(_ reference: MessageReply, hidden: Bool) {
+        shelfLoads.forEach { $0.cancel() }; shelfLoads = []
+        replyShelf.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        let (visuals, gif, viewerItems) = replyShelfVisuals(reference, hidden: hidden)
+        let nonVisuals = hidden || reference.deleted == true ? [] : (reference.attachments ?? []).filter { $0.kind != .image && $0.kind != .video }
+        let embeds = hidden || reference.deleted == true ? [] : (reference.embeds ?? [])
+        if !visuals.isEmpty || gif != nil {
+            let strip = NSStackView(); strip.orientation = .horizontal; strip.alignment = .centerY; strip.spacing = 6
+            for file in visuals {
+                let tile = AppKitKitButton("", kind: .plain) { [weak self] in
+                    guard let self, let index = viewerItems.firstIndex(where: { $0.id == file.id }) else { return }
+                    self.openMedia(MediaViewerRequest(items: viewerItems, start: index, chat: self.chat, hideSpoiler: { _ in }))
+                }
+                tile.wantsLayer = true; tile.layer?.cornerRadius = CaperTheme.Radius.item; tile.layer?.masksToBounds = true
+                tile.layer?.backgroundColor = AppKitKit.raised.cgColor; tile.layer?.borderColor = AppKitKit.border.cgColor; tile.layer?.borderWidth = 1
+                tile.imagePosition = .imageOnly; tile.imageScaling = .scaleProportionallyUpOrDown
+                tile.image = NSImage(systemSymbolName: file.spoiler ? "eye.slash" : file.kind == .video ? "play.fill" : "doc", accessibilityDescription: nil)
+                tile.isEnabled = !file.unavailable && file.status == .ready && file.url != nil
+                tile.setAccessibilityLabel("View \(file.spoiler ? "spoiler attachment" : file.name)")
+                NSLayoutConstraint.activate([tile.widthAnchor.constraint(equalToConstant: 52), tile.heightAnchor.constraint(equalToConstant: 52)])
+                strip.addArrangedSubview(tile)
+                if !file.spoiler && !file.unavailable && file.status == .ready,
+                   file.previewUrl != nil || (file.kind == .image && !file.animated && file.contentType != "image/gif") {
+                    shelfLoads.append(Task { [weak tile, chat] in
+                        let value = await loadAttachmentImage(file, preview: true, chat: chat, maxPixelSize: 156).image
+                        guard !Task.isCancelled, let value else { return }
+                        tile?.image = NSImage(cgImage: value, size: NSSize(width: 52, height: 52))
+                    })
+                }
+            }
+            if let gif {
+                let tile = AppKitKitButton("", kind: .plain) { [weak self] in
+                    guard let self, !viewerItems.isEmpty else { return }
+                    self.openMedia(MediaViewerRequest(items: viewerItems, start: viewerItems.count - 1, chat: nil, hideSpoiler: { _ in }))
+                }
+                tile.wantsLayer = true; tile.layer?.cornerRadius = CaperTheme.Radius.item; tile.layer?.masksToBounds = true
+                tile.layer?.backgroundColor = AppKitKit.raised.cgColor; tile.layer?.borderColor = AppKitKit.border.cgColor; tile.layer?.borderWidth = 1
+                tile.imagePosition = .imageOnly; tile.imageScaling = .scaleProportionallyUpOrDown
+                tile.image = NSImage(systemSymbolName: "photo", accessibilityDescription: nil)
+                tile.setAccessibilityLabel("View \(gif.kind.label)")
+                NSLayoutConstraint.activate([tile.widthAnchor.constraint(equalToConstant: 52), tile.heightAnchor.constraint(equalToConstant: 52)])
+                strip.addArrangedSubview(tile)
+                if let urlString = gif.still ?? gif.webp ?? gif.gif, let url = URL(string: urlString) {
+                    shelfLoads.append(Task { [weak tile] in
+                        let value = try? await AttachmentImageLoader.shared.load(key: "gif:\(url.absoluteString)", url: url, maxPixelSize: 156)
+                        guard !Task.isCancelled, let value else { return }
+                        tile?.image = NSImage(cgImage: value, size: NSSize(width: 52, height: 52))
+                    })
+                }
+            }
+            replyShelf.addArrangedSubview(strip)
+        }
+        if !nonVisuals.isEmpty {
+            let row = NSStackView(); row.orientation = .horizontal; row.alignment = .centerY; row.spacing = 6
+            for file in nonVisuals {
+                let playableVoice = file.voice && !file.spoiler && !file.unavailable && file.status == .ready && file.url != nil
+                let title: String
+                if file.spoiler { title = file.voice ? "Spoiler voice message" : "Spoiler attachment" }
+                else if file.voice { title = file.durationMs.map { "Voice · \(VoiceDuration.format(ms: $0))" } ?? "Voice message" }
+                else { title = file.size > 0 ? "\(file.name) · \(replyFileBytes(file.size))" : file.name }
+                let chip = AppKitKitButton(title, kind: .plain) { [chat] in
+                    if playableVoice { VoiceMessagePlayer.shared.toggle(file, chat: chat) }
+                    else if !file.spoiler, !file.unavailable, let s = file.url, let url = URL(string: s) { NSWorkspace.shared.open(url) }
+                }
+                chip.image = NSImage(systemSymbolName: file.spoiler ? "eye.slash" : playableVoice ? "play.fill" : "doc.text", accessibilityDescription: nil)
+                chip.imagePosition = .imageLeading
+                chip.wantsLayer = true; chip.layer?.cornerRadius = CaperTheme.Radius.item; chip.layer?.backgroundColor = AppKitKit.raised.cgColor
+                chip.layer?.borderColor = AppKitKit.border.cgColor; chip.layer?.borderWidth = 1
+                chip.isEnabled = playableVoice || (!file.spoiler && !file.unavailable && file.url != nil)
+                row.addArrangedSubview(chip)
+            }
+            replyShelf.addArrangedSubview(row)
+        }
+        for embed in embeds {
+            let label = "\(embed.site.name) · \(embed.heading)"
+            let chip = AppKitKitButton(label, kind: .plain) {
+                if let url = LinkEmbeds.openableURL(embed.url) { NSWorkspace.shared.open(url) }
+            }
+            chip.image = NSImage(systemSymbolName: "arrow.up.right.square", accessibilityDescription: nil)
+            chip.imagePosition = .imageTrailing
+            chip.wantsLayer = true; chip.layer?.cornerRadius = CaperTheme.Radius.item; chip.layer?.backgroundColor = AppKitKit.raised.cgColor
+            chip.layer?.borderColor = AppKitKit.border.cgColor; chip.layer?.borderWidth = 1
+            replyShelf.addArrangedSubview(chip)
+        }
+        replyShelf.isHidden = replyShelf.arrangedSubviews.isEmpty
     }
     private func render() {
         if onlyReply {
-            let text = replyDraftText(chat, inThread: inThread)
-            let heading = NSMutableAttributedString(string: "Replying to ", attributes: [.font: AppKitKit.font(12), .foregroundColor: AppKitKit.muted])
-            heading.append(NSAttributedString(string: text?.name ?? "", attributes: [.font: AppKitKit.font(12, weight: .bold), .foregroundColor: AppKitKit.text]))
-            replyTitle.attributedStringValue = heading
-            replyText.attributedStringValue = ReplyMentions.excerpt(text?.excerpt ?? "", mentions: text?.mentions ?? [], font: AppKitKit.font(12), color: AppKitKit.muted)
-            replyText.lineBreakMode = .byWordWrapping; replyText.cell?.truncatesLastVisibleLine = true
-            replyAccent.backgroundColor = CaperThemeStore.accentColor.cgColor; cancel.contentTintColor = AppKitKit.muted
-            replyText.isHidden = replyText.stringValue.isEmpty; reply.isHidden = text == nil
+            let state = replyDraftState(chat, inThread: inThread)
+            replyArrow.contentTintColor = AppKitKit.terracottaBright
+            replyCard.layer?.backgroundColor = CaperThemeStore.conversationColor.cgColor
+            reply.layer?.backgroundColor = AppKitKit.composer.cgColor
+            cancel.contentTintColor = AppKitKit.muted
+            if let state {
+                let join = !state.hidden && state.reference.isJoin
+                replyAvatar.isHidden = state.hidden
+                if !state.hidden {
+                    replyAvatar.update(name: state.reference.author.name, avatarId: state.reference.author.avatarId, picture: state.reference.author.avatarPicture)
+                }
+                let heading = NSMutableAttributedString()
+                if join {
+                    heading.append(NSAttributedString(string: state.name, attributes: [.font: AppKitKit.font(12, weight: .bold), .foregroundColor: AppKitKit.text]))
+                    let tail = state.reference.text.isEmpty ? "joined the space." : state.reference.text
+                    heading.append(NSAttributedString(string: " \(tail)", attributes: [.font: AppKitKit.font(12), .foregroundColor: AppKitKit.muted]))
+                    replyText.stringValue = ""
+                    replyText.isHidden = true
+                } else {
+                    heading.append(NSAttributedString(string: "Replying to ", attributes: [.font: AppKitKit.font(12), .foregroundColor: AppKitKit.muted]))
+                    heading.append(NSAttributedString(string: state.name, attributes: [.font: AppKitKit.font(12, weight: .bold), .foregroundColor: AppKitKit.text]))
+                    replyText.attributedStringValue = ReplyMentions.excerpt(state.excerpt, mentions: state.mentions, font: AppKitKit.font(12), color: AppKitKit.muted)
+                    replyText.lineBreakMode = .byWordWrapping; replyText.cell?.truncatesLastVisibleLine = true
+                    replyText.isHidden = state.excerpt.isEmpty
+                }
+                replyTitle.attributedStringValue = heading
+                let key = "\(state.reference.id):\(state.hidden):\(state.reference.attachments?.count ?? 0):\(state.reference.gif?.slug ?? ""):\(state.reference.embeds?.count ?? 0)"
+                if key != lastShelfKey {
+                    lastShelfKey = key
+                    rebuildShelf(state.reference, hidden: state.hidden)
+                }
+                reply.isHidden = false
+            } else {
+                lastShelfKey = nil
+                replyShelf.isHidden = true
+                reply.isHidden = true
+            }
         } else {
             notice.stringValue = (inThread ? chat.threadAttachmentNotice : chat.attachmentNotice) ?? ""
             notice.isHidden = notice.stringValue.isEmpty; waiting.isHidden = !chat.uploadWaiting(inThread: inThread)
@@ -207,14 +352,21 @@ import UIKit
     private let inThread: Bool
     private let notice = UIKitMessageDialog.label("", error: true)
     private let waiting = UIKitMessageDialog.label("Uploading… Your message sends when every file is ready.")
+    private let present: UIKitHosting.Present
+    private let replyArrow = UIImageView()
+    private let replyAvatar = UIKitAvatar(side: 16)
     private let replyTitle = UIKitMessageDialog.label("", bold: true)
     private let replyText = UIKitMessageDialog.label("")
+    private let replyShelf = UIStackView()
+    private let replyCard = UIStackView()
     private let reply = UIStackView()
+    private var shelfLoads: [Task<Void, Never>] = []
+    private var lastShelfKey: String?
     private let files: UIKitStagedFiles
     private let voice: UIKitVoiceControls
     private var active = false, generation = 0
     public init(chat: ChatModel, inThread: Bool = false, present: @escaping UIKitHosting.Present) {
-        self.chat = chat; self.inThread = inThread
+        self.chat = chat; self.inThread = inThread; self.present = present
         files = UIKitStagedFiles {
             NativeStagedFile.chat(chat, inThread: inThread) { file in
                 let holder = NativeComposerControllerBox()
@@ -227,31 +379,177 @@ import UIKit
         }
         voice = UIKitVoiceControls(session: NativeVoiceSession { .chat(chat, inThread: inThread) }, kind: .notice)
         super.init(frame: .zero); axis = .vertical; spacing = 8
+        replyArrow.image = UIImage(systemName: "arrowshape.turn.up.left", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .bold))
+        replyArrow.tintColor = UIColor(CaperTheme.terracottaBright)
+        replyArrow.widthAnchor.constraint(equalToConstant: 14).isActive = true
+        replyArrow.heightAnchor.constraint(equalToConstant: 14).isActive = true
         replyTitle.numberOfLines = 1; replyText.numberOfLines = 2
-        let words = UIStackView(arrangedSubviews: [replyTitle, replyText]); words.axis = .vertical; words.spacing = 3
         let cancel = UIKitMessageDialog.button("×") { if let root = inThread ? chat.threadRootID : "channel" { chat.replyTargets[root] = nil } }
         cancel.accessibilityLabel = "Cancel reply"
-        cancel.widthAnchor.constraint(equalToConstant: 44).isActive = true
-        reply.axis = .horizontal; reply.alignment = .center; reply.spacing = 7
-        reply.layoutMargins = UIEdgeInsets(top: 8, left: 10, bottom: 8, right: 0); reply.isLayoutMarginsRelativeArrangement = true
-        reply.backgroundColor = UIColor(CaperTheme.replyDraft); reply.layer.cornerRadius = CaperTheme.Radius.control
+        cancel.widthAnchor.constraint(equalToConstant: 36).isActive = true
+        let head = UIStackView(arrangedSubviews: [replyArrow, replyAvatar, replyTitle, cancel])
+        head.axis = .horizontal; head.alignment = .center; head.spacing = 6
+        replyShelf.axis = .vertical; replyShelf.spacing = 6
+        replyCard.axis = .vertical; replyCard.spacing = 3
+        replyCard.layoutMargins = UIEdgeInsets(top: 7, left: 10, bottom: 8, right: 4); replyCard.isLayoutMarginsRelativeArrangement = true
+        replyCard.backgroundColor = UIColor(CaperTheme.conversation); replyCard.layer.cornerRadius = CaperTheme.Radius.composer - 8
+        replyCard.layer.borderColor = UIColor(CaperTheme.border).cgColor; replyCard.layer.borderWidth = 1
+        [head, replyText, replyShelf].forEach(replyCard.addArrangedSubview)
+        reply.axis = .vertical; reply.layoutMargins = UIEdgeInsets(top: 8, left: 8, bottom: 8, right: 8); reply.isLayoutMarginsRelativeArrangement = true
+        reply.backgroundColor = UIColor(CaperTheme.composer); reply.layer.cornerRadius = CaperTheme.Radius.composer
         reply.layer.borderColor = UIColor(CaperTheme.border).cgColor; reply.layer.borderWidth = 1
-        reply.addArrangedSubview(words); reply.addArrangedSubview(cancel)
+        reply.addArrangedSubview(replyCard)
         [reply, notice, voice, waiting, files].forEach(addArrangedSubview)
         waiting.accessibilityIdentifier = inThread ? "thread-upload-wait" : "composer-upload-wait"
         files.heightChanged = { [weak self] in self?.invalidateIntrinsicContentSize() }; render()
     }
     required init(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    public override func didMoveToWindow() { super.didMoveToWindow(); active = window != nil; generation += 1; if active { observe(generation) } }
+    isolated deinit { shelfLoads.forEach { $0.cancel() } }
+    public override func didMoveToWindow() { super.didMoveToWindow(); active = window != nil; generation += 1; if active { observe(generation) } else { shelfLoads.forEach { $0.cancel() } } }
     private func observe(_ token: Int) { guard active, token == generation else { return }; withObservationTracking { render() } onChange: { [weak self] in Task { @MainActor in self?.observe(token) } } }
+    private func rebuildShelf(_ reference: MessageReply, hidden: Bool) {
+        shelfLoads.forEach { $0.cancel() }; shelfLoads = []
+        replyShelf.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        let (visuals, gif, viewerItems) = replyShelfVisuals(reference, hidden: hidden)
+        let nonVisuals = hidden || reference.deleted == true ? [] : (reference.attachments ?? []).filter { $0.kind != .image && $0.kind != .video }
+        let embeds = hidden || reference.deleted == true ? [] : (reference.embeds ?? [])
+        if !visuals.isEmpty || gif != nil {
+            let scroller = UIScrollView(); scroller.showsHorizontalScrollIndicator = false
+            let strip = UIStackView(); strip.axis = .horizontal; strip.spacing = 6; strip.translatesAutoresizingMaskIntoConstraints = false
+            scroller.addSubview(strip)
+            NSLayoutConstraint.activate([
+                strip.topAnchor.constraint(equalTo: scroller.topAnchor), strip.bottomAnchor.constraint(equalTo: scroller.bottomAnchor),
+                strip.leadingAnchor.constraint(equalTo: scroller.leadingAnchor), strip.trailingAnchor.constraint(equalTo: scroller.trailingAnchor),
+                scroller.heightAnchor.constraint(equalToConstant: 52),
+            ])
+            for file in visuals {
+                let button = UIButton(type: .custom)
+                button.clipsToBounds = true; button.layer.cornerRadius = CaperTheme.Radius.item
+                button.layer.borderColor = UIColor(CaperTheme.border).cgColor; button.layer.borderWidth = 1
+                button.backgroundColor = UIColor(CaperTheme.raised); button.tintColor = UIColor(CaperTheme.muted)
+                button.imageView?.contentMode = .scaleAspectFill
+                button.setImage(UIImage(systemName: file.spoiler ? "eye.slash" : file.kind == .video ? "play.fill" : "doc"), for: .normal)
+                button.accessibilityLabel = "View \(file.spoiler ? "spoiler attachment" : file.name)"
+                NSLayoutConstraint.activate([button.widthAnchor.constraint(equalToConstant: 52), button.heightAnchor.constraint(equalToConstant: 52)])
+                let canOpen = !file.unavailable && file.status == .ready && file.url != nil
+                button.isEnabled = canOpen
+                if canOpen, let index = viewerItems.firstIndex(where: { $0.id == file.id }) {
+                    button.addAction(UIAction { [weak self] _ in
+                        guard let self else { return }
+                        let holder = NativeComposerControllerBox()
+                        let viewer = UIKitMediaViewer(request: MediaViewerRequest(items: viewerItems, start: index, chat: self.chat, hideSpoiler: { _ in })) {
+                            holder.value?.dismiss(animated: true)
+                        }
+                        holder.value = viewer; self.present(viewer)
+                    }, for: .touchUpInside)
+                }
+                strip.addArrangedSubview(button)
+                if !file.spoiler && !file.unavailable && file.status == .ready,
+                   file.previewUrl != nil || (file.kind == .image && !file.animated && file.contentType != "image/gif") {
+                    shelfLoads.append(Task { [weak button, chat] in
+                        let value = await loadAttachmentImage(file, preview: true, chat: chat, maxPixelSize: 156).image
+                        guard !Task.isCancelled, let value else { return }
+                        button?.setImage(UIImage(cgImage: value), for: .normal)
+                    })
+                }
+            }
+            if let gif {
+                let button = UIButton(type: .custom)
+                button.clipsToBounds = true; button.layer.cornerRadius = CaperTheme.Radius.item
+                button.layer.borderColor = UIColor(CaperTheme.border).cgColor; button.layer.borderWidth = 1
+                button.backgroundColor = UIColor(CaperTheme.raised); button.tintColor = UIColor(CaperTheme.muted)
+                button.imageView?.contentMode = .scaleAspectFill
+                button.setImage(UIImage(systemName: "photo"), for: .normal)
+                button.accessibilityLabel = "View \(gif.kind.label)"
+                NSLayoutConstraint.activate([button.widthAnchor.constraint(equalToConstant: 52), button.heightAnchor.constraint(equalToConstant: 52)])
+                if !viewerItems.isEmpty {
+                    button.addAction(UIAction { [weak self] _ in
+                        guard let self else { return }
+                        let holder = NativeComposerControllerBox()
+                        let viewer = UIKitMediaViewer(request: MediaViewerRequest(items: viewerItems, start: viewerItems.count - 1, chat: nil, hideSpoiler: { _ in })) {
+                            holder.value?.dismiss(animated: true)
+                        }
+                        holder.value = viewer; self.present(viewer)
+                    }, for: .touchUpInside)
+                }
+                strip.addArrangedSubview(button)
+                if let urlString = gif.still ?? gif.webp ?? gif.gif, let url = URL(string: urlString) {
+                    shelfLoads.append(Task { [weak button] in
+                        let value = try? await AttachmentImageLoader.shared.load(key: "gif:\(url.absoluteString)", url: url, maxPixelSize: 156)
+                        guard !Task.isCancelled, let value else { return }
+                        button?.setImage(UIImage(cgImage: value), for: .normal)
+                    })
+                }
+            }
+            replyShelf.addArrangedSubview(scroller)
+        }
+        for file in nonVisuals {
+            let playableVoice = file.voice && !file.spoiler && !file.unavailable && file.status == .ready && file.url != nil
+            let title = file.spoiler ? (file.voice ? "Spoiler voice message" : "Spoiler attachment")
+                : file.voice ? (file.durationMs.map { "Voice · \(VoiceDuration.format(ms: $0))" } ?? "Voice message")
+                : (file.size > 0 ? "\(file.name) · \(replyFileBytes(file.size))" : file.name)
+            var config = UIButton.Configuration.plain()
+            config.title = title; config.image = UIImage(systemName: file.spoiler ? "eye.slash" : playableVoice ? "play.fill" : "doc.text")
+            config.imagePadding = 6; config.contentInsets = NSDirectionalEdgeInsets(top: 5, leading: 8, bottom: 5, trailing: 8)
+            let chip = UIButton(configuration: config)
+            chip.contentHorizontalAlignment = .leading; chip.tintColor = UIColor(CaperTheme.text)
+            chip.backgroundColor = UIColor(CaperTheme.raised); chip.layer.cornerRadius = CaperTheme.Radius.item
+            chip.layer.borderColor = UIColor(CaperTheme.border).cgColor; chip.layer.borderWidth = 1
+            chip.isEnabled = playableVoice || (!file.spoiler && !file.unavailable && file.url != nil)
+            chip.addAction(UIAction { [chat] _ in
+                if playableVoice { VoiceMessagePlayer.shared.toggle(file, chat: chat) }
+                else if !file.spoiler, !file.unavailable, let s = file.url, let url = URL(string: s) { UIApplication.shared.open(url) }
+            }, for: .touchUpInside)
+            replyShelf.addArrangedSubview(chip)
+        }
+        for embed in embeds {
+            var config = UIButton.Configuration.plain()
+            config.title = "\(embed.site.name) · \(embed.heading)"; config.image = UIImage(systemName: "arrow.up.right.square")
+            config.imagePadding = 6; config.contentInsets = NSDirectionalEdgeInsets(top: 5, leading: 8, bottom: 5, trailing: 8)
+            let chip = UIButton(configuration: config)
+            chip.contentHorizontalAlignment = .leading; chip.tintColor = UIColor(CaperTheme.text)
+            chip.backgroundColor = UIColor(CaperTheme.raised); chip.layer.cornerRadius = CaperTheme.Radius.item
+            chip.layer.borderColor = UIColor(CaperTheme.border).cgColor; chip.layer.borderWidth = 1
+            chip.addAction(UIAction { _ in
+                if let url = LinkEmbeds.openableURL(embed.url) { UIApplication.shared.open(url) }
+            }, for: .touchUpInside)
+            replyShelf.addArrangedSubview(chip)
+        }
+        replyShelf.isHidden = replyShelf.arrangedSubviews.isEmpty
+    }
     private func render() {
-        let text = replyDraftText(chat, inThread: inThread)
-        let heading = NSMutableAttributedString(string: "Replying to ", attributes: [.font: replyText.font!, .foregroundColor: UIColor(CaperTheme.muted)])
-        heading.append(NSAttributedString(string: text?.name ?? "", attributes: [.font: replyTitle.font!, .foregroundColor: UIColor(CaperTheme.text)]))
-        replyTitle.attributedText = heading
-        replyText.attributedText = ReplyMentions.excerpt(text?.excerpt ?? "", mentions: text?.mentions ?? [], font: replyText.font, color: UIColor(CaperTheme.muted))
-        replyText.lineBreakMode = .byTruncatingTail
-        replyText.isHidden = text?.excerpt.isEmpty != false; reply.isHidden = text == nil
+        let state = replyDraftState(chat, inThread: inThread)
+        if let state {
+            let join = !state.hidden && state.reference.isJoin
+            replyAvatar.isHidden = state.hidden
+            if !state.hidden {
+                replyAvatar.show(name: state.reference.author.name, avatarID: state.reference.author.avatarId, picture: state.reference.author.avatarPicture)
+            }
+            let heading = NSMutableAttributedString()
+            if join {
+                heading.append(NSAttributedString(string: state.name, attributes: [.font: replyTitle.font!, .foregroundColor: UIColor(CaperTheme.text)]))
+                let tail = state.reference.text.isEmpty ? "joined the space." : state.reference.text
+                heading.append(NSAttributedString(string: " \(tail)", attributes: [.font: replyText.font!, .foregroundColor: UIColor(CaperTheme.muted)]))
+                replyText.isHidden = true
+            } else {
+                heading.append(NSAttributedString(string: "Replying to ", attributes: [.font: replyText.font!, .foregroundColor: UIColor(CaperTheme.muted)]))
+                heading.append(NSAttributedString(string: state.name, attributes: [.font: replyTitle.font!, .foregroundColor: UIColor(CaperTheme.text)]))
+                replyText.attributedText = ReplyMentions.excerpt(state.excerpt, mentions: state.mentions, font: replyText.font, color: UIColor(CaperTheme.muted))
+                replyText.lineBreakMode = .byTruncatingTail
+                replyText.isHidden = state.excerpt.isEmpty
+            }
+            replyTitle.attributedText = heading
+            let key = "\(state.reference.id):\(state.hidden):\(state.reference.attachments?.count ?? 0):\(state.reference.gif?.slug ?? ""):\(state.reference.embeds?.count ?? 0)"
+            if key != lastShelfKey {
+                lastShelfKey = key
+                rebuildShelf(state.reference, hidden: state.hidden)
+            }
+            reply.isHidden = false
+        } else {
+            lastShelfKey = nil
+            replyShelf.isHidden = true
+            reply.isHidden = true
+        }
         notice.text = inThread ? chat.threadAttachmentNotice : chat.attachmentNotice; notice.isHidden = notice.text == nil
         waiting.isHidden = !chat.uploadWaiting(inThread: inThread); files.isHidden = chat.attachmentFiles(inThread: inThread).isEmpty
         voice.render(); files.render(); invalidateIntrinsicContentSize()

@@ -154,6 +154,12 @@ export interface ChatReplyReference {
   deleted?: boolean;
   /** The source's resolved mentions, highlighted in the quote; they never notify. */
   mentions?: ChatMention[];
+  /** The source's KLIPY GIF or sticker; read through `gifOf`. */
+  gif?: unknown;
+  /** The source's link preview cards; read through `embedsOf`. */
+  embeds?: unknown[];
+  /** The source's `content.event` (e.g. `"joined"`). */
+  event?: string;
 }
 
 export interface ChatMessage {

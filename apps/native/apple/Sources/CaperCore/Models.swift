@@ -1034,8 +1034,14 @@ public struct MessageReply: Codable, Equatable, Sendable {
     public var deleted: Bool? = nil
     /// The source's resolved mentions, highlighted in the quote; they never notify.
     public var mentions: [MessageMention] = []
+    /// The source's KLIPY GIF or sticker, projected at delivery.
+    public var gif: ChatGif? = nil
+    /// The source's link preview cards, projected at delivery.
+    public var embeds: [ChatEmbed]? = nil
+    /// The source's `content.event` (e.g. `"joined"`), projected at delivery.
+    public var event: String? = nil
     private enum CodingKeys: String, CodingKey {
-        case id, author, text, fullText, hasAttachments, threadRootId, attachments, deleted, mentions
+        case id, author, text, fullText, hasAttachments, threadRootId, attachments, deleted, mentions, gif, embeds, event
     }
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -1049,6 +1055,9 @@ public struct MessageReply: Codable, Equatable, Sendable {
         attachments = deleted == true ? nil : values.decodeLossyAttachments(forKey: .attachments)
         let entries = deleted == true ? nil : try? values.decodeIfPresent([LenientMessageMention].self, forKey: .mentions)
         mentions = entries?.compactMap { $0.value } ?? []
+        gif = deleted == true ? nil : (try? values.decodeIfPresent(ChatGif.self, forKey: .gif)) ?? nil
+        embeds = deleted == true ? nil : values.decodeLossyEmbeds(forKey: .embeds)
+        event = deleted == true ? nil : (try? values.decodeIfPresent(String.self, forKey: .event)) ?? nil
     }
     public init(message: ChatMessage) {
         id = message.id; author = message.author; threadRootId = message.threadRootId
@@ -1061,7 +1070,12 @@ public struct MessageReply: Codable, Equatable, Sendable {
         attachments = message.isDeleted ? nil : message.content.attachments
         deleted = message.isDeleted ? true : nil
         mentions = message.isDeleted ? [] : message.content.mentions
+        gif = message.isDeleted ? nil : message.content.gif
+        embeds = message.isDeleted || message.content.suppressEmbeds == true ? nil : message.content.embeds
+        event = message.isDeleted ? nil : message.content.event
     }
+
+    public var isJoin: Bool { deleted != true && (event == "joined" || text == "joined the space.") }
 
     /// The quoted message carries a voice note: excerpts read "Voice message".
     public var hasVoice: Bool { deleted != true && (attachments ?? []).contains(where: \.voice) }

@@ -2372,9 +2372,31 @@ pub struct MessageReply {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub mentions: Vec<Mention>,
+    /// The quoted message's KLIPY GIF or sticker, projected at delivery.
+    #[serde(
+        default,
+        deserialize_with = "crate::klipy::tolerant",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub gif: Option<crate::klipy::Gif>,
+    /// The quoted message's link preview cards, projected at delivery.
+    #[serde(
+        default,
+        deserialize_with = "tolerant_embeds",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub embeds: Vec<Embed>,
+    /// The quoted message's `content.event` (e.g. `"joined"`), projected at delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<String>,
 }
 
 impl MessageReply {
+    pub fn is_join(&self) -> bool {
+        !self.deleted
+            && (self.event.as_deref() == Some("joined") || self.text == "joined the space.")
+    }
+
     pub fn from_message(message: &Message) -> Self {
         Self {
             id: message.id.clone(),
@@ -2407,6 +2429,21 @@ impl MessageReply {
                 Vec::new()
             } else {
                 message.content.mentions.clone()
+            },
+            gif: if message.is_deleted() {
+                None
+            } else {
+                message.content.gif.clone()
+            },
+            embeds: if message.is_deleted() || message.content.suppress_embeds {
+                Vec::new()
+            } else {
+                message.content.embeds.clone()
+            },
+            event: if message.is_deleted() {
+                None
+            } else {
+                message.content.event.clone()
             },
         }
     }
@@ -2671,6 +2708,9 @@ impl Message {
             reply.has_attachments = false;
             reply.attachments.clear();
             reply.mentions.clear();
+            reply.gif = None;
+            reply.embeds.clear();
+            reply.event = None;
         }
         if self.id == incoming.id
             && self.channel_id == incoming.channel_id

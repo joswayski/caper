@@ -2195,11 +2195,18 @@ pub(crate) async fn reply_attachments<'e>(
             })
             .map(|(_, _, content)| content);
         if let Some(reference) = message.get_mut("replyTo").and_then(Value::as_object_mut) {
-            for key in ["attachments", "mentions"] {
+            for key in ["attachments", "mentions", "gif", "event"] {
                 reference.remove(key);
                 if let Some(value) = source.and_then(|content| content.get(key)) {
                     reference.insert(key.into(), value.clone());
                 }
+            }
+            reference.remove("embeds");
+            if let Some(content) = source
+                && content["suppressEmbeds"] != true
+                && let Some(embeds) = content.get("embeds")
+            {
+                reference.insert("embeds".into(), embeds.clone());
             }
         }
     }

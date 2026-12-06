@@ -665,105 +665,745 @@ impl Picker {
 // The reply above the composer.
 
 pub const REPLY_GAP: f32 = 6.0;
-/// The panel's Cancel: a square target, flush with its trailing padding.
-const REPLY_CANCEL: f32 = 28.0;
-const REPLY_PAD: f32 = 8.0;
+/// Outer composer-shell padding around the recessed quote card (20 - 8 = 12px concentric).
+const REPLY_SHELL_PAD: f32 = 8.0;
+const REPLY_CARD_RADIUS: f32 = RADIUS_COMPOSER - REPLY_SHELL_PAD;
+const REPLY_CARD_PAD_X: f32 = 10.0;
+const REPLY_CARD_PAD_Y: f32 = 7.0;
+const REPLY_CANCEL: f32 = 24.0;
+const REPLY_AVATAR: f32 = 16.0;
+const REPLY_ARROW: f32 = 14.0;
+const REPLY_HEAD_H: f32 = 20.0;
+const REPLY_THUMB: f32 = 48.0;
+const REPLY_GAP_ITEM: f32 = 6.0;
+const REPLY_CHIP_H: f32 = 26.0;
+const REPLY_EMBED_H: f32 = 44.0;
 
-/// The "Replying to" panel's layouts at its current width.
+fn format_voice_ms(ms: u64) -> String {
+    let secs = (ms + 500) / 1000;
+    format!("{}:{:02}", secs / 60, secs % 60)
+}
+
+#[derive(Clone)]
+pub enum ReplyAction {
+    Viewer {
+        items: Vec<core::Attachment>,
+        index: usize,
+    },
+    Voice(core::Attachment),
+    File(core::Attachment),
+    Url(String),
+}
+
+enum ReplyItemKind {
+    Visual(core::Attachment),
+    Gif(caper_client::klipy::Gif),
+    Voice {
+        attachment: core::Attachment,
+        label: IDWriteTextLayout,
+    },
+    File {
+        attachment: core::Attachment,
+        label: IDWriteTextLayout,
+    },
+    Embed {
+        url: String,
+        thumb_url: Option<String>,
+        site: IDWriteTextLayout,
+        title: IDWriteTextLayout,
+    },
+}
+
+struct ReplyItem {
+    rect: Rect,
+    clickable: bool,
+    kind: ReplyItemKind,
+}
+
+/// The recessed "Replying to" card above the composer: no side stripe, thicker
+/// green reply arrow, author avatar, inline join notices, and all attachments,
+/// voice messages, files, GIFs and link embeds laid out clickably along the bottom.
 pub struct ReplyBar {
     pub target: core::MessageReply,
+    person: crate::model::Person,
+    initials: IDWriteTextLayout,
+    prefix: Option<IDWriteTextLayout>,
+    prefix_w: f32,
     name: IDWriteTextLayout,
+    name_w: f32,
+    inline_tail: Option<IDWriteTextLayout>,
     text: Option<IDWriteTextLayout>,
+    text_y: f32,
     /// The excerpt's resolved mentions (UTF-16), highlighted quietly.
     mentions: Vec<(u32, u32)>,
+    items: Vec<ReplyItem>,
     pub height: f32,
     pub cancel_hover: bool,
+    pub hover_item: Option<usize>,
 }
 
 impl ReplyBar {
     pub fn new(g: &Gfx, target: core::MessageReply, width: f32) -> Result<Self> {
-        let inner = (width - 18.0 - REPLY_CANCEL - REPLY_PAD).max(40.0);
-        let name = g.layout(
-            &gfx::wide(&format!("Replying to {}", target.author.name)),
-            &g.formats.quote_name,
-            inner,
+        use crate::avatars::Face;
+        let person = crate::live::person(
+            &target.author.id,
+            &target.author.name,
+            target.author.avatar(),
+        );
+        let initials = g.layout(
+            &gfx::wide(&person.initials),
+            &g.formats.quote_initials,
+            REPLY_AVATAR,
         )?;
-        // One line, ending in an ellipsis before Cancel.
-        unsafe {
-            name.SetTrimming(
-                &DWRITE_TRIMMING {
-                    granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-                    ..Default::default()
-                },
-                &g.dwrite.CreateEllipsisTrimmingSign(&g.formats.quote_name)?,
+        let card_x = REPLY_SHELL_PAD;
+        let card_w = (width - 2.0 * REPLY_SHELL_PAD).max(80.0);
+        let content_x = card_x + REPLY_CARD_PAD_X;
+        let content_w = (card_w - 2.0 * REPLY_CARD_PAD_X).max(40.0);
+        let is_join = target.is_join();
+        let pad_y = if is_join { 5.0 } else { REPLY_CARD_PAD_Y };
+        let head_left = REPLY_ARROW + 6.0 + REPLY_AVATAR + 6.0;
+        let head_avail = (content_w - head_left - REPLY_CANCEL - 6.0).max(32.0);
+
+        let trim = |layout: &IDWriteTextLayout, fmt: &IDWriteTextFormat| -> Result<()> {
+            unsafe {
+                layout.SetTrimming(
+                    &DWRITE_TRIMMING {
+                        granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                        ..Default::default()
+                    },
+                    &g.dwrite.CreateEllipsisTrimmingSign(fmt)?,
+                )?;
+            }
+            Ok(())
+        };
+
+        let (prefix, prefix_w, name, name_w, inline_tail) = if is_join {
+            let name = g.layout(
+                &gfx::wide(&target.author.name),
+                &g.formats.quote_name,
+                head_avail,
             )?;
-        }
-        let shown = target.full_text.as_deref().unwrap_or(&target.text);
-        let mentions = gfx::mention_ranges(shown, &target.mentions);
-        let shown = if shown.is_empty() {
-            if target.has_attachments {
-                core::attachments_label(&target.attachments).to_owned()
+            trim(&name, &g.formats.quote_name)?;
+            let nw = gfx::metrics(&name)
+                .widthIncludingTrailingWhitespace
+                .min(head_avail);
+            let tail_avail = (head_avail - nw - 5.0).max(0.0);
+            let tail_text = if target.text.is_empty() {
+                "joined the space."
             } else {
-                "Message".to_owned()
-            }
+                &target.text
+            };
+            let tail = if tail_avail > 16.0 {
+                let l = g.layout(&gfx::wide(tail_text), &g.formats.quote, tail_avail)?;
+                trim(&l, &g.formats.quote)?;
+                Some(l)
+            } else {
+                None
+            };
+            (None, 0.0, name, nw, tail)
         } else {
-            shown.to_owned()
+            let pfx = g.layout(&gfx::wide("Replying to "), &g.formats.quote, head_avail)?;
+            let pw = gfx::metrics(&pfx).widthIncludingTrailingWhitespace;
+            let name_avail = (head_avail - pw).max(24.0);
+            let name = g.layout(
+                &gfx::wide(&target.author.name),
+                &g.formats.quote_name,
+                name_avail,
+            )?;
+            trim(&name, &g.formats.quote_name)?;
+            let nw = gfx::metrics(&name)
+                .widthIncludingTrailingWhitespace
+                .min(name_avail);
+            (Some(pfx), pw, name, nw, None)
         };
-        let text = g.layout(&gfx::wide(&shown), &g.formats.quote, inner)?;
-        crate::emoji::apply(&text, &shown, 12.0, 1.0)?;
-        // At most two lines, then an ellipsis.
-        let mut lines = [DWRITE_LINE_METRICS::default(); 3];
-        let mut count = 0;
-        let text_h = unsafe {
-            let _ = text.GetLineMetrics(Some(&mut lines), &mut count);
-            let h: f32 = lines[..(count as usize).min(2)]
+
+        let mut cursor_y = REPLY_SHELL_PAD + pad_y + REPLY_HEAD_H;
+        let raw_text = target.full_text.as_deref().unwrap_or(&target.text);
+        let has_shelf = !target.deleted
+            && (!target.attachments.is_empty()
+                || target.gif.is_some()
+                || !target.embeds.is_empty());
+        let mentions = if is_join {
+            Vec::new()
+        } else {
+            gfx::mention_ranges(raw_text, &target.mentions)
+        };
+        let shown = if is_join {
+            String::new()
+        } else if !raw_text.is_empty() {
+            raw_text.to_owned()
+        } else if target.has_attachments {
+            core::attachments_label(&target.attachments).to_owned()
+        } else if !has_shelf {
+            "Message".to_owned()
+        } else {
+            String::new()
+        };
+
+        let text_y = cursor_y + 3.0;
+        let text = if !shown.is_empty() {
+            let t = g.layout(&gfx::wide(&shown), &g.formats.quote, content_w)?;
+            crate::emoji::apply(&t, &shown, 12.0, 1.0)?;
+            let mut lines = [DWRITE_LINE_METRICS::default(); 3];
+            let mut count = 0;
+            let text_h = unsafe {
+                let _ = t.GetLineMetrics(Some(&mut lines), &mut count);
+                let h: f32 = lines[..(count as usize).min(2)]
+                    .iter()
+                    .map(|l| l.height)
+                    .sum();
+                if count > 2 {
+                    t.SetMaxHeight(h)?;
+                }
+                h
+            };
+            cursor_y = text_y + text_h;
+            Some(t)
+        } else {
+            None
+        };
+
+        // Lay out all attachments, GIFs, voice notes, files and embeds along the bottom (no +N).
+        let mut items = Vec::new();
+        if !target.deleted {
+            let visuals: Vec<&core::Attachment> = target
+                .attachments
                 .iter()
-                .map(|l| l.height)
-                .sum();
-            if count > 2 {
-                text.SetMaxHeight(h)?;
+                .filter(|a| {
+                    matches!(
+                        a.kind,
+                        core::AttachmentKind::Image | core::AttachmentKind::Video
+                    )
+                })
+                .collect();
+            if !visuals.is_empty() || target.gif.is_some() {
+                cursor_y += REPLY_GAP_ITEM;
+                let mut ix = content_x;
+                let mut iy = cursor_y;
+                let max_x = content_x + content_w;
+                for &a in &visuals {
+                    if ix + REPLY_THUMB > max_x + 0.5 && ix > content_x {
+                        ix = content_x;
+                        iy += REPLY_THUMB + REPLY_GAP_ITEM;
+                    }
+                    let ready = !a.unavailable
+                        && a.status == core::AttachmentStatus::Ready
+                        && a.url.is_some();
+                    items.push(ReplyItem {
+                        rect: (ix, iy, REPLY_THUMB, REPLY_THUMB),
+                        clickable: ready,
+                        kind: ReplyItemKind::Visual(a.clone()),
+                    });
+                    ix += REPLY_THUMB + REPLY_GAP_ITEM;
+                }
+                if let Some(gif) = &target.gif {
+                    if ix + REPLY_THUMB > max_x + 0.5 && ix > content_x {
+                        ix = content_x;
+                        iy += REPLY_THUMB + REPLY_GAP_ITEM;
+                    }
+                    items.push(ReplyItem {
+                        rect: (ix, iy, REPLY_THUMB, REPLY_THUMB),
+                        clickable: true,
+                        kind: ReplyItemKind::Gif(gif.clone()),
+                    });
+                }
+                cursor_y = iy + REPLY_THUMB;
             }
-            h
-        };
-        let column = gfx::metrics(&name).height + 3.0 + text_h;
+
+            let voices: Vec<&core::Attachment> = target
+                .attachments
+                .iter()
+                .filter(|a| crate::playback::is_voice(a))
+                .collect();
+            let others: Vec<&core::Attachment> = target
+                .attachments
+                .iter()
+                .filter(|a| {
+                    !matches!(
+                        a.kind,
+                        core::AttachmentKind::Image | core::AttachmentKind::Video
+                    ) && !crate::playback::is_voice(a)
+                })
+                .collect();
+            if !voices.is_empty() || !others.is_empty() {
+                cursor_y += REPLY_GAP_ITEM;
+                let mut ix = content_x;
+                let mut iy = cursor_y;
+                let max_x = content_x + content_w;
+                let max_chip = content_w.min(240.0);
+                for &a in &voices {
+                    let text_label = if a.spoiler {
+                        "Spoiler voice message".to_owned()
+                    } else if a.unavailable {
+                        "Unavailable voice message".to_owned()
+                    } else if let Some(ms) = a.duration_ms {
+                        format!("Voice message · {}", format_voice_ms(ms))
+                    } else {
+                        "Voice message".to_owned()
+                    };
+                    let l = g.layout(
+                        &gfx::wide(&text_label),
+                        &g.formats.quote,
+                        (max_chip - 34.0).max(40.0),
+                    )?;
+                    trim(&l, &g.formats.quote)?;
+                    let w =
+                        (gfx::metrics(&l).widthIncludingTrailingWhitespace + 34.0).min(max_chip);
+                    if ix + w > max_x + 0.5 && ix > content_x {
+                        ix = content_x;
+                        iy += REPLY_CHIP_H + REPLY_GAP_ITEM;
+                    }
+                    let playable = !a.spoiler
+                        && !a.unavailable
+                        && a.status == core::AttachmentStatus::Ready
+                        && a.url.is_some();
+                    items.push(ReplyItem {
+                        rect: (ix, iy, w, REPLY_CHIP_H),
+                        clickable: playable,
+                        kind: ReplyItemKind::Voice {
+                            attachment: a.clone(),
+                            label: l,
+                        },
+                    });
+                    ix += w + REPLY_GAP_ITEM;
+                }
+                for &a in &others {
+                    let text_label = if a.spoiler {
+                        "Spoiler attachment".to_owned()
+                    } else if a.unavailable {
+                        "Unavailable attachment".to_owned()
+                    } else if a.size > 0 {
+                        format!(
+                            "{} · {}",
+                            a.name,
+                            caper_client::uploads::format_bytes(a.size)
+                        )
+                    } else {
+                        a.name.clone()
+                    };
+                    let l = g.layout(
+                        &gfx::wide(&text_label),
+                        &g.formats.quote,
+                        (max_chip - 30.0).max(40.0),
+                    )?;
+                    trim(&l, &g.formats.quote)?;
+                    let w =
+                        (gfx::metrics(&l).widthIncludingTrailingWhitespace + 30.0).min(max_chip);
+                    if ix + w > max_x + 0.5 && ix > content_x {
+                        ix = content_x;
+                        iy += REPLY_CHIP_H + REPLY_GAP_ITEM;
+                    }
+                    let openable = !a.spoiler
+                        && !a.unavailable
+                        && a.status == core::AttachmentStatus::Ready
+                        && a.url.is_some();
+                    items.push(ReplyItem {
+                        rect: (ix, iy, w, REPLY_CHIP_H),
+                        clickable: openable,
+                        kind: ReplyItemKind::File {
+                            attachment: a.clone(),
+                            label: l,
+                        },
+                    });
+                    ix += w + REPLY_GAP_ITEM;
+                }
+                cursor_y = iy + REPLY_CHIP_H;
+            }
+
+            if !target.embeds.is_empty() {
+                cursor_y += REPLY_GAP_ITEM;
+                let ew = content_w.min(400.0);
+                for embed in &target.embeds {
+                    let thumb_url = crate::preview::image(embed).map(str::to_owned);
+                    let site_text = if embed.site.name == embed.site.domain {
+                        embed.site.name.clone()
+                    } else {
+                        format!("{} · {}", embed.site.name, embed.site.domain)
+                    };
+                    let title_text = caper_client::embeds::heading(embed);
+                    let text_w =
+                        (ew - if thumb_url.is_some() { 52.0 } else { 18.0 } - 22.0).max(40.0);
+                    let site = g.layout(&gfx::wide(&site_text), &g.formats.quote_meta, text_w)?;
+                    trim(&site, &g.formats.quote_meta)?;
+                    let title = g.layout(&gfx::wide(title_text), &g.formats.quote_name, text_w)?;
+                    trim(&title, &g.formats.quote_name)?;
+                    items.push(ReplyItem {
+                        rect: (content_x, cursor_y, ew, REPLY_EMBED_H),
+                        clickable: true,
+                        kind: ReplyItemKind::Embed {
+                            url: embed.url.clone(),
+                            thumb_url,
+                            site,
+                            title,
+                        },
+                    });
+                    cursor_y += REPLY_EMBED_H + 5.0;
+                }
+                cursor_y -= 5.0;
+            }
+        }
+
+        let height = cursor_y + pad_y + REPLY_SHELL_PAD;
         Ok(Self {
             target,
+            person,
+            initials,
+            prefix,
+            prefix_w,
             name,
-            text: Some(text),
+            name_w,
+            inline_tail,
+            text,
+            text_y,
             mentions,
-            height: column.max(REPLY_CANCEL) + 2.0 * REPLY_PAD,
+            items,
+            height,
             cancel_hover: false,
+            hover_item: None,
         })
     }
 
-    pub fn draw(&self, g: &Gfx, dc: &ID2D1DeviceContext, x: f32, y: f32, w: f32) -> Result<()> {
-        // A card: 1px border, card corners, 3% white over the conversation,
-        // and a 2px terracotta accent along its rounded left edge.
+    pub fn draw(
+        &self,
+        g: &Gfx,
+        dc: &ID2D1DeviceContext,
+        x: f32,
+        y: f32,
+        w: f32,
+        mut media: Option<&mut caper_client::media::Media<crate::files::D2d>>,
+        playing_voice: Option<&str>,
+    ) -> Result<()> {
         let h = self.height;
-        fill_round(
-            dc,
-            rect(x, y, x + w, y + h),
-            RADIUS_CARD,
-            &g.brushes.terracotta,
+        // Outer composer-shell frame matching the composer pill below.
+        let shell = rect(x, y, x + w, y + h);
+        fill_round(dc, shell, RADIUS_COMPOSER, &g.brushes.composer);
+        stroke_round(dc, shell, RADIUS_COMPOSER, &g.brushes.border);
+        // Inner recessed concentric quote card (no left accent stripe).
+        let card = rect(
+            x + REPLY_SHELL_PAD,
+            y + REPLY_SHELL_PAD,
+            x + w - REPLY_SHELL_PAD,
+            y + h - REPLY_SHELL_PAD,
         );
         fill_round(
             dc,
-            rect(x + 2.0, y, x + w, y + h),
-            RADIUS_CARD,
-            &g.brushes.border,
+            card,
+            REPLY_CARD_RADIUS,
+            &g.solid(crate::theme::surface_conversation())?,
         );
-        fill_round(
+        stroke_round(dc, card, REPLY_CARD_RADIUS, &g.brushes.border);
+
+        let is_join = self.target.is_join();
+        let pad_y = if is_join { 5.0 } else { REPLY_CARD_PAD_Y };
+        let hx = card.left + REPLY_CARD_PAD_X;
+        let hy = card.top + pad_y;
+        // Slightly thicker botanical-green reply arrow.
+        let ay = hy + (REPLY_HEAD_H - REPLY_ARROW) / 2.0;
+        icons::draw(
             dc,
-            rect(x + 3.0, y + 1.0, x + w - 1.0, y + h - 1.0),
-            RADIUS_CARD - 1.0,
-            &g.solid(crate::theme::surface_raised())?,
+            Icon::ReplyBold,
+            rect(hx, ay, hx + REPLY_ARROW, ay + REPLY_ARROW),
+            crate::theme::terracotta_bright(),
+            1.0,
         );
-        crate::text::draw(dc, &self.name, x + 10.0, y + 8.0, &g.brushes.muted);
-        if let Some(t) = &self.text {
-            let y = y + 8.0 + gfx::metrics(&self.name).height + 3.0;
-            gfx::fill_quiet_mentions(g, dc, t, &self.mentions, x + 10.0, y);
-            crate::text::draw(dc, t, x + 10.0, y, &g.brushes.muted);
+        let av_x = hx + REPLY_ARROW + 6.0;
+        let av_y = hy + (REPLY_HEAD_H - REPLY_AVATAR) / 2.0;
+        let av_r = rect(av_x, av_y, av_x + REPLY_AVATAR, av_y + REPLY_AVATAR);
+        if !crate::avatars::draw(dc, &self.person.avatar, av_r, REPLY_AVATAR * 0.32) {
+            fill_round(dc, av_r, REPLY_AVATAR * 0.32, &g.solid(self.person.color)?);
+            crate::text::draw(
+                dc,
+                &self.initials,
+                av_r.left,
+                av_r.top + 2.0,
+                &g.brushes.text,
+            );
         }
+        let mut tx = av_r.right + 6.0;
+        let ty = hy + 2.0;
+        if let Some(pfx) = &self.prefix {
+            crate::text::draw(dc, pfx, tx, ty, &g.brushes.muted);
+            tx += self.prefix_w;
+        }
+        crate::text::draw(dc, &self.name, tx, ty, &g.brushes.text);
+        if let Some(tail) = &self.inline_tail {
+            crate::text::draw(dc, tail, tx + self.name_w + 5.0, ty, &g.brushes.muted);
+        }
+
+        if let Some(t) = &self.text {
+            let ey = y + self.text_y;
+            gfx::fill_quiet_mentions(g, dc, t, &self.mentions, hx, ey);
+            crate::text::draw(dc, t, hx, ey, &g.brushes.muted);
+        }
+
+        // Bottom clickable shelf: all visual tiles, voice chips, file chips, embed cards.
+        for (idx, item) in self.items.iter().enumerate() {
+            let (ix, iy, iw, ih) = item.rect;
+            let r = rect(x + ix, y + iy, x + ix + iw, y + iy + ih);
+            let lit = self.hover_item == Some(idx) && item.clickable;
+            match &item.kind {
+                ReplyItemKind::Visual(a) => {
+                    fill_round(dc, r, RADIUS_ITEM, &g.brushes.raised);
+                    let concealed =
+                        a.spoiler || a.unavailable || a.status != core::AttachmentStatus::Ready;
+                    let mut drawn = false;
+                    if !concealed && let Some(m) = media.as_deref_mut() {
+                        let resolved = m.resolve(a);
+                        if matches!(
+                            m.image(
+                                &resolved.id,
+                                caper_client::attachments::inline_source(&resolved)
+                            ),
+                            caper_client::media::ImageState::Ready(_)
+                        ) && let Some(bmp) = m.texture(&resolved.id)
+                        {
+                            crate::files::cover(dc, bmp, r, RADIUS_ITEM)?;
+                            drawn = true;
+                        }
+                    }
+                    if !drawn {
+                        let ic = if a.spoiler {
+                            Icon::EyeOff
+                        } else if matches!(a.kind, core::AttachmentKind::Video) {
+                            Icon::Play
+                        } else {
+                            Icon::FileText
+                        };
+                        let s = 16.0;
+                        icons::draw(
+                            dc,
+                            ic,
+                            rect(
+                                r.left + (iw - s) / 2.0,
+                                r.top + (ih - s) / 2.0,
+                                r.left + (iw + s) / 2.0,
+                                r.top + (ih + s) / 2.0,
+                            ),
+                            crate::theme::text_muted(),
+                            1.0,
+                        );
+                    } else if matches!(a.kind, core::AttachmentKind::Video) {
+                        let cx = (r.left + r.right) / 2.0;
+                        let cy = (r.top + r.bottom) / 2.0;
+                        fill_round(
+                            dc,
+                            rect(cx - 10.0, cy - 10.0, cx + 10.0, cy + 10.0),
+                            10.0,
+                            &crate::files::alpha(dc, 0x090A0C, 0.74)?,
+                        );
+                        icons::draw(
+                            dc,
+                            Icon::Play,
+                            rect(cx - 5.0, cy - 5.0, cx + 5.0, cy + 5.0),
+                            0xFFFFFF,
+                            1.0,
+                        );
+                    }
+                    stroke_round(
+                        dc,
+                        r,
+                        RADIUS_ITEM,
+                        if lit {
+                            &g.brushes.terracotta
+                        } else {
+                            &g.brushes.border
+                        },
+                    );
+                }
+                ReplyItemKind::Gif(gif) => {
+                    fill_round(dc, r, RADIUS_ITEM, &g.brushes.raised);
+                    let src = gif
+                        .still
+                        .as_deref()
+                        .or(gif.webp.as_deref())
+                        .or(gif.gif.as_deref());
+                    let mut drawn = false;
+                    if let (Some(url), Some(m)) = (src, media.as_deref_mut()) {
+                        let k = caper_client::klipy::media_key(url);
+                        if matches!(
+                            m.image(&k, Some(url)),
+                            caper_client::media::ImageState::Ready(_)
+                        ) && let Some(bmp) = m.texture(&k)
+                        {
+                            crate::files::cover(dc, bmp, r, RADIUS_ITEM)?;
+                            drawn = true;
+                        }
+                    }
+                    if !drawn {
+                        icons::draw(
+                            dc,
+                            Icon::Gif,
+                            rect(r.left + 14.0, r.top + 14.0, r.right - 14.0, r.bottom - 14.0),
+                            crate::theme::text_muted(),
+                            1.0,
+                        );
+                    }
+                    stroke_round(
+                        dc,
+                        r,
+                        RADIUS_ITEM,
+                        if lit {
+                            &g.brushes.terracotta
+                        } else {
+                            &g.brushes.border
+                        },
+                    );
+                }
+                ReplyItemKind::Voice { attachment, label } => {
+                    fill_round(
+                        dc,
+                        r,
+                        RADIUS_ITEM,
+                        if lit {
+                            &g.brushes.hover
+                        } else {
+                            &g.brushes.raised
+                        },
+                    );
+                    stroke_round(
+                        dc,
+                        r,
+                        RADIUS_ITEM,
+                        if lit {
+                            &g.brushes.terracotta
+                        } else {
+                            &g.brushes.border
+                        },
+                    );
+                    let playing = playing_voice == Some(attachment.id.as_str());
+                    let ic = if attachment.spoiler {
+                        Icon::EyeOff
+                    } else if playing {
+                        Icon::Pause
+                    } else if item.clickable {
+                        Icon::Play
+                    } else {
+                        Icon::Mic
+                    };
+                    let icon_col = if item.clickable {
+                        crate::theme::terracotta_bright()
+                    } else {
+                        crate::theme::text_muted()
+                    };
+                    icons::draw(
+                        dc,
+                        ic,
+                        rect(r.left + 8.0, r.top + 7.0, r.left + 20.0, r.top + 19.0),
+                        icon_col,
+                        1.0,
+                    );
+                    crate::text::draw(
+                        dc,
+                        label,
+                        r.left + 25.0,
+                        r.top + 5.0,
+                        if item.clickable {
+                            &g.brushes.text
+                        } else {
+                            &g.brushes.muted
+                        },
+                    );
+                }
+                ReplyItemKind::File { attachment, label } => {
+                    fill_round(
+                        dc,
+                        r,
+                        RADIUS_ITEM,
+                        if lit {
+                            &g.brushes.hover
+                        } else {
+                            &g.brushes.raised
+                        },
+                    );
+                    stroke_round(
+                        dc,
+                        r,
+                        RADIUS_ITEM,
+                        if lit {
+                            &g.brushes.quote_edge
+                        } else {
+                            &g.brushes.border
+                        },
+                    );
+                    let ic = if attachment.spoiler {
+                        Icon::EyeOff
+                    } else {
+                        Icon::FileText
+                    };
+                    icons::draw(
+                        dc,
+                        ic,
+                        rect(r.left + 8.0, r.top + 6.5, r.left + 21.0, r.top + 19.5),
+                        crate::theme::text_muted(),
+                        1.0,
+                    );
+                    crate::text::draw(
+                        dc,
+                        label,
+                        r.left + 25.0,
+                        r.top + 5.0,
+                        if item.clickable {
+                            &g.brushes.text
+                        } else {
+                            &g.brushes.muted
+                        },
+                    );
+                }
+                ReplyItemKind::Embed {
+                    thumb_url,
+                    site,
+                    title,
+                    ..
+                } => {
+                    fill_round(
+                        dc,
+                        r,
+                        RADIUS_ITEM,
+                        if lit {
+                            &g.brushes.hover
+                        } else {
+                            &g.brushes.raised
+                        },
+                    );
+                    stroke_round(
+                        dc,
+                        r,
+                        RADIUS_ITEM,
+                        if lit {
+                            &g.brushes.quote_edge
+                        } else {
+                            &g.brushes.border
+                        },
+                    );
+                    let mut ex = r.left + 6.0;
+                    if let Some(url) = thumb_url {
+                        let tr = rect(ex, r.top + 5.0, ex + 34.0, r.top + 39.0);
+                        fill_round(dc, tr, RADIUS_SMALL + 2.0, &g.brushes.surface);
+                        if let Some(m) = media.as_deref_mut() {
+                            let k = caper_client::embeds::key(url);
+                            if matches!(
+                                m.image(&k, Some(url)),
+                                caper_client::media::ImageState::Ready(_)
+                            ) && let Some(bmp) = m.texture(&k)
+                            {
+                                crate::files::cover(dc, bmp, tr, RADIUS_SMALL + 2.0)?;
+                            }
+                        }
+                        ex = tr.right + 8.0;
+                    }
+                    crate::text::draw(dc, site, ex, r.top + 6.0, &g.brushes.muted);
+                    crate::text::draw(dc, title, ex, r.top + 21.0, &g.brushes.text);
+                    icons::draw(
+                        dc,
+                        Icon::ExternalLink,
+                        rect(r.right - 18.0, r.top + 16.0, r.right - 6.0, r.top + 28.0),
+                        crate::theme::text_muted(),
+                        1.0,
+                    );
+                }
+            }
+        }
+
         let (cx, cy, s, _) = Self::cancel_rect((x, y, w, h));
         if self.cancel_hover {
             fill_round(
@@ -773,7 +1413,7 @@ impl ReplyBar {
                 &g.brushes.hover,
             );
         }
-        let icon = (s - 16.0) / 2.0;
+        let icon = (s - 14.0) / 2.0;
         icons::draw(
             dc,
             Icon::Close,
@@ -788,15 +1428,96 @@ impl ReplyBar {
         Ok(())
     }
 
-    /// Cancel's square inside the panel at `bar`: centred on its height,
-    /// flush with its trailing padding.
-    pub fn cancel_rect((x, y, w, h): Rect) -> Rect {
+    pub fn cancel_rect((x, y, w, _h): Rect) -> Rect {
         (
-            x + w - REPLY_PAD - REPLY_CANCEL,
-            y + (h - REPLY_CANCEL) / 2.0,
+            x + w - REPLY_SHELL_PAD - REPLY_CARD_PAD_X + 4.0 - REPLY_CANCEL,
+            y + REPLY_SHELL_PAD + 4.0,
             REPLY_CANCEL,
             REPLY_CANCEL,
         )
+    }
+
+    pub fn item_count(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn item_rect(&self, (x, y, _, _): Rect, idx: usize) -> Option<Rect> {
+        let item = self.items.get(idx)?;
+        if !item.clickable {
+            return None;
+        }
+        Some((x + item.rect.0, y + item.rect.1, item.rect.2, item.rect.3))
+    }
+
+    pub fn hit_item(&self, (x, y, _, _): Rect, px: f32, py: f32) -> Option<usize> {
+        self.items.iter().enumerate().find_map(|(idx, item)| {
+            (item.clickable
+                && contains(
+                    (x + item.rect.0, y + item.rect.1, item.rect.2, item.rect.3),
+                    px,
+                    py,
+                ))
+            .then_some(idx)
+        })
+    }
+
+    pub fn action_for(&self, idx: usize) -> Option<ReplyAction> {
+        let item = self.items.get(idx)?;
+        if !item.clickable {
+            return None;
+        }
+        match &item.kind {
+            ReplyItemKind::Visual(a) => {
+                let mut gallery: Vec<core::Attachment> = self
+                    .target
+                    .attachments
+                    .iter()
+                    .filter(|f| {
+                        matches!(
+                            f.kind,
+                            core::AttachmentKind::Image | core::AttachmentKind::Video
+                        ) && !f.unavailable
+                            && f.status == core::AttachmentStatus::Ready
+                            && f.url.is_some()
+                    })
+                    .cloned()
+                    .collect();
+                if let Some(gif) = &self.target.gif {
+                    gallery.push(caper_client::klipy::viewer_file(gif));
+                }
+                let index = gallery.iter().position(|f| f.id == a.id).unwrap_or(0);
+                Some(ReplyAction::Viewer {
+                    items: gallery,
+                    index,
+                })
+            }
+            ReplyItemKind::Gif(gif) => {
+                let mut gallery: Vec<core::Attachment> = self
+                    .target
+                    .attachments
+                    .iter()
+                    .filter(|f| {
+                        matches!(
+                            f.kind,
+                            core::AttachmentKind::Image | core::AttachmentKind::Video
+                        ) && !f.unavailable
+                            && f.status == core::AttachmentStatus::Ready
+                            && f.url.is_some()
+                    })
+                    .cloned()
+                    .collect();
+                let gf = caper_client::klipy::viewer_file(gif);
+                let index = gallery.len();
+                gallery.push(gf);
+                Some(ReplyAction::Viewer {
+                    items: gallery,
+                    index,
+                })
+            }
+            ReplyItemKind::Voice { attachment, .. } => Some(ReplyAction::Voice(attachment.clone())),
+            ReplyItemKind::File { attachment, .. } => Some(ReplyAction::File(attachment.clone())),
+            ReplyItemKind::Embed { url, .. } => Some(ReplyAction::Url(url.clone())),
+        }
     }
 }
 
@@ -1409,7 +2130,11 @@ impl App {
             return;
         };
         let (_, _, bw, _) = self.box_rect();
-        match ReplyBar::new(&self.g, core::MessageReply::from_message(&m), bw) {
+        match ReplyBar::new(
+            &self.g,
+            core::MessageReply::from_message(&m),
+            (bw - 8.0).max(80.0),
+        ) {
             Ok(bar) => self.reply = Some(bar),
             Err(e) => eprintln!("reply layout failed: {e:?}"),
         }
@@ -1436,36 +2161,77 @@ impl App {
         self.reply.as_ref().map_or(0.0, |r| r.height + REPLY_GAP)
     }
 
-    /// The reply panel's rectangle (client DIPs).
+    /// The reply panel's rectangle (client DIPs), flush with the composer pill's 4px inset.
     pub fn reply_rect(&self) -> Option<Rect> {
         let r = self.reply.as_ref()?;
         let (bx, by, bw, _) = self.box_rect();
-        Some((bx, by - REPLY_GAP - r.height, bw, r.height))
+        Some((
+            bx + 4.0,
+            by + 4.0 - REPLY_GAP - r.height,
+            (bw - 8.0).max(80.0),
+            r.height,
+        ))
     }
 
     pub fn reply_cancel_rect(&self) -> Option<Rect> {
         Some(ReplyBar::cancel_rect(self.reply_rect()?))
     }
 
-    /// Clicks on the reply panel: its Cancel. True when it took the click.
+    pub fn reply_item_at(&self, x: f32, y: f32) -> Option<usize> {
+        let bar = self.reply_rect()?;
+        self.reply.as_ref()?.hit_item(bar, x, y)
+    }
+
+    pub fn activate_reply_action(&mut self, action: ReplyAction) {
+        match action {
+            ReplyAction::Viewer { items, index } => self.open_viewer(items, index),
+            ReplyAction::Voice(a) => {
+                self.play_attachment(&a, None);
+                self.dirty.reply = true;
+                self.need = true;
+            }
+            ReplyAction::File(a) => {
+                if let Some(live) = &mut self.live {
+                    let resolved = live.media.resolve(&a);
+                    let unix = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_secs() as i64);
+                    if let Some(url) = live.media.open(&resolved, unix) {
+                        crate::open_link(&url);
+                    }
+                }
+                let _ = self.drain_live();
+            }
+            ReplyAction::Url(url) => crate::open_link(&url),
+        }
+    }
+
+    /// Clicks on the reply panel: its Cancel or any attachment/voice/file/embed item.
     pub fn reply_click(&mut self, x: f32, y: f32) -> bool {
         if self.reply_cancel_rect().is_some_and(|r| contains(r, x, y)) {
             self.cancel_reply();
+            return true;
+        }
+        if let Some(idx) = self.reply_item_at(x, y)
+            && let Some(action) = self.reply.as_ref().and_then(|r| r.action_for(idx))
+        {
+            self.activate_reply_action(action);
             return true;
         }
         self.reply_rect().is_some_and(|r| contains(r, x, y))
     }
 
     pub fn track_reply_hover(&mut self) {
-        let hover = self
-            .pointer
-            .filter(|&(x, y)| !self.covered(x, y))
+        let pointer = self.pointer.filter(|&(x, y)| !self.covered(x, y));
+        let cancel_hover = pointer
             .zip(self.reply_cancel_rect())
             .is_some_and(|((x, y), r)| contains(r, x, y));
+        let hover_item = pointer.and_then(|(x, y)| self.reply_item_at(x, y));
         if let Some(r) = &mut self.reply
-            && r.cancel_hover != hover
+            && (r.cancel_hover != cancel_hover || r.hover_item != hover_item)
         {
-            r.cancel_hover = hover;
+            r.cancel_hover = cancel_hover;
+            r.hover_item = hover_item;
             self.dirty.reply = true;
             self.need = true;
         }
@@ -1475,7 +2241,7 @@ impl App {
     pub fn relayout_reply(&mut self) {
         let (_, _, bw, _) = self.box_rect();
         if let Some(r) = self.reply.take() {
-            match ReplyBar::new(&self.g, r.target, bw) {
+            match ReplyBar::new(&self.g, r.target, (bw - 8.0).max(80.0)) {
                 Ok(bar) => self.reply = Some(bar),
                 Err(e) => eprintln!("reply layout failed: {e:?}"),
             }
@@ -1528,13 +2294,16 @@ impl App {
             }
         }
         if std::mem::take(&mut self.dirty.reply) {
-            match (&self.reply, self.reply_rect()) {
+            let reply_rect = self.reply_rect();
+            let playing_voice = self.playback.view().filter(|v| v.playing).map(|v| v.id);
+            match (&self.reply, reply_rect) {
                 (Some(r), Some((x, y, w, h))) => {
+                    let media = self.live.as_mut().map(|live| &mut live.media);
                     self.reply_p.ensure(g, px(w), px(h))?;
                     self.reply_p.offset((x * s).round(), (y * s).round())?;
                     self.reply_p.draw(s, |dc| {
                         unsafe { dc.Clear(Some(&D2D1_COLOR_F::default())) };
-                        r.draw(g, dc, 0.0, 0.0, w)
+                        r.draw(g, dc, 0.0, 0.0, w, media, playing_voice.as_deref())
                     })?;
                 }
                 _ => self.reply_p.offset(-10_000.0, 0.0)?,

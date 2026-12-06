@@ -9158,6 +9158,17 @@ pub fn message(
             },
             deleted: r.deleted,
             mentions: r.mentions.clone(),
+            attachments: if r.deleted {
+                Vec::new()
+            } else {
+                r.attachments.clone()
+            },
+            gif: if r.deleted { None } else { r.gif.clone() },
+            embeds: if r.deleted {
+                Vec::new()
+            } else {
+                r.embeds.clone()
+            },
         }),
         thread_replies: m
             .thread

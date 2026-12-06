@@ -341,6 +341,10 @@ export class ChatTimeline {
           fullText: undefined,
           hasAttachments: false,
           attachments: undefined,
+          mentions: undefined,
+          gif: undefined,
+          embeds: undefined,
+          event: undefined,
           deleted: true,
         },
       };

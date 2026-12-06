@@ -60,7 +60,7 @@ test("voice replies use ready transcripts, retain text precedence, and conceal p
   expect(long).toContain("A long transcript. ".repeat(20).trim());
 });
 
-test("reply previews stay bounded and never load concealed media or video originals", () => {
+test("reply previews show all attachments without +N truncation and never load concealed media or video originals", () => {
   const photo: ChatAttachment = {
     id: "photo",
     kind: "image",
@@ -96,12 +96,14 @@ test("reply previews stay bounded and never load concealed media or video origin
       previewUrl: "https://cdn.test/secret-preview",
     },
     { ...photo, id: "video", kind: "video", previewUrl: undefined, url: "https://cdn.test/video" },
-    { ...photo, id: "overflow" },
+    { ...photo, id: "fourth", name: "Dog.png", previewUrl: "https://cdn.test/dog-preview" },
   ]);
   expect(markup).toContain('src="https://cdn.test/preview"');
+  expect(markup).toContain('src="https://cdn.test/dog-preview"');
   expect(markup).not.toContain("https://cdn.test/secret");
   expect(markup).not.toContain("https://cdn.test/video");
-  expect(markup).toContain("+1");
+  expect(markup).not.toContain("+1");
+  expect(markup).toContain('aria-label="View Dog.png"');
   for (const file of [
     { ...photo, unavailable: true },
     { ...photo, status: "processing" as const },
@@ -110,6 +112,86 @@ test("reply previews stay bounded and never load concealed media or video origin
     expect(render([file])).not.toContain("https://cdn.test/");
   expect(render([photo], true)).not.toContain("https://cdn.test/");
   expect(render([photo], false, true)).not.toContain("https://cdn.test/");
+});
+
+test("reply draft renders join notices inline and exposes clickable files, GIFs, voice and embeds", () => {
+  const joinHtml = renderToStaticMarkup(
+    <ReplyDraft
+      reference={{
+        id: "join1",
+        author: { id: "u1", name: "oyku", isGuest: false },
+        text: "joined the space.",
+        hasAttachments: false,
+        event: "joined",
+      }}
+      hidden={false}
+      onCancel={() => {}}
+    />,
+  );
+  expect(joinHtml).toContain('data-join="true"');
+  expect(joinHtml).toContain("oyku");
+  expect(joinHtml).toContain("joined the space.");
+  expect(joinHtml).not.toContain("chat-reply-draft-excerpt");
+
+  const richHtml = renderToStaticMarkup(
+    <ReplyDraft
+      reference={{
+        id: "rich1",
+        author: { id: "u2", name: "alex", isGuest: false },
+        text: "Check these out",
+        hasAttachments: true,
+        attachments: [
+          {
+            id: "doc1",
+            kind: "file",
+            contentType: "application/pdf",
+            name: "roadmap.pdf",
+            size: 2048,
+            url: "https://cdn.test/roadmap.pdf",
+          },
+          {
+            id: "voice1",
+            kind: "audio",
+            voice: true,
+            contentType: "audio/mp4",
+            name: "Voice message.m4a",
+            size: 1024,
+            durationMs: 12000,
+            url: "https://cdn.test/voice.m4a",
+          },
+        ],
+        gif: {
+          provider: "klipy",
+          kind: "gif",
+          slug: "happy-dog",
+          title: "Happy dog",
+          width: 200,
+          height: 150,
+          still: "https://media.klipy.com/dog.webp",
+          gif: "https://media.klipy.com/dog.gif",
+        },
+        embeds: [
+          {
+            version: 1,
+            url: "https://github.com/joswayski/caper",
+            site: { name: "GitHub", domain: "github.com" },
+            blocks: [
+              { type: "title", text: "Caper repository" },
+              { type: "images", thumbnail: true, items: [{ url: "https://github.com/thumb.png" }] },
+            ],
+          },
+        ],
+      }}
+      hidden={false}
+      onCancel={() => {}}
+    />,
+  );
+  expect(richHtml).toContain("roadmap.pdf");
+  expect(richHtml).toContain('href="https://cdn.test/roadmap.pdf"');
+  expect(richHtml).toContain("chat-reply-voice-chip");
+  expect(richHtml).toContain('src="https://media.klipy.com/dog.webp"');
+  expect(richHtml).toContain("Caper repository");
+  expect(richHtml).toContain('href="https://github.com/joswayski/caper"');
 });
 
 const attachButton = (enabled: boolean, drafts: DraftAttachment[] = []) =>

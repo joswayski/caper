@@ -7810,33 +7810,134 @@ struct NativeReplyDraft: View {
     let reference: MessageReply
     @Bindable var chat: ChatModel
     let root: String
+    @Environment(\.mediaViewer) private var mediaViewer
+    @Environment(\.openURL) private var openURL
     private var hidden: Bool { chat.blockedAuthorIDs.contains(reference.author.id) && reference.author.id != chat.viewerID }
+    private var isJoin: Bool { !hidden && reference.isJoin }
+    private var visuals: [ChatAttachment] { hidden || reference.deleted == true ? [] : (reference.attachments ?? []).filter { $0.kind == .image || $0.kind == .video } }
+    private var nonVisuals: [ChatAttachment] { hidden || reference.deleted == true ? [] : (reference.attachments ?? []).filter { $0.kind != .image && $0.kind != .video } }
+    private var embeds: [ChatEmbed] { hidden || reference.deleted == true ? [] : (reference.embeds ?? []) }
+    private var viewerItems: [ChatAttachment] {
+        var items = visuals.filter { !$0.unavailable && $0.status == .ready && $0.url != nil }
+        if !hidden, reference.deleted != true, let gif = reference.gif, let adapted = gif.mediaViewerAttachment { items.append(adapted) }
+        return items
+    }
     var body: some View {
-        HStack(alignment: .center, spacing: 8) {
-            VStack(alignment: .leading, spacing: 2) {
-                (Text("Replying to ") + Text(hidden ? "blocked message" : reference.author.name).fontWeight(.bold).foregroundColor(CaperTheme.text))
-                    .lineLimit(1).truncationMode(.tail)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .center, spacing: 6) {
+                Image(systemName: "arrowshape.turn.up.left")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(CaperTheme.terracottaBright)
                 if !hidden {
-                    let text = reference.fullText ?? reference.text
-                    ReplyMentions.text(text.isEmpty ? VoiceMessage.excerptFallback(hasAttachments: reference.hasAttachments, hasVoice: reference.hasVoice, attachments: reference.attachments ?? []) : text,
-                                       mentions: reference.mentions)
+                    Avatar(name: reference.author.name, size: 16, avatarID: reference.author.avatarId, picture: reference.author.avatarPicture)
+                }
+                if isJoin {
+                    (Text(reference.author.name).fontWeight(.bold).foregroundColor(CaperTheme.text)
+                     + Text(" \(reference.text.isEmpty ? "joined the space." : reference.text)"))
+                        .lineLimit(1).truncationMode(.tail)
+                } else {
+                    (Text("Replying to ") + Text(hidden ? "blocked message" : reference.author.name).fontWeight(.bold).foregroundColor(CaperTheme.text))
+                        .lineLimit(1).truncationMode(.tail)
+                }
+                Spacer(minLength: 4)
+                CardIconButton(icon: "x", label: "Cancel reply") { chat.replyTargets[root] = nil }
+            }
+            if !hidden && !isJoin {
+                let text = reference.fullText ?? reference.text
+                let fallback = VoiceMessage.excerptFallback(hasAttachments: reference.hasAttachments, hasVoice: reference.hasVoice, attachments: reference.attachments ?? [])
+                let shown = text.isEmpty ? fallback : text
+                if !shown.isEmpty {
+                    ReplyMentions.text(shown, mentions: reference.mentions)
                         .lineLimit(2).truncationMode(.tail).fixedSize(horizontal: false, vertical: true)
                 }
-            }.frame(maxWidth: .infinity, alignment: .leading)
-            CardIconButton(icon: "x", label: "Cancel reply") { chat.replyTargets[root] = nil }
-        }.padding(.leading, 12).padding(.trailing, 4).padding(.vertical, 8)
-            // A bordered card (web's .chat-reply-draft), so the draft reads as part
-            // of the composer rather than the timeline; the accent follows its rounded edge.
-            // Only the card is clipped, so the Cancel button's focus ring isn't;
-            // the accent covers the border's left edge, as web's border-left.
-            .background {
-                ZStack(alignment: .leading) {
-                    CaperTheme.replyDraft
-                    RoundedRectangle(cornerRadius: CaperTheme.Radius.control).strokeBorder(CaperTheme.border, lineWidth: 1)
-                    Rectangle().fill(CaperTheme.terracotta).frame(width: 2)
-                }.clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.control))
             }
-            .font(CaperTheme.font(12)).foregroundStyle(CaperTheme.muted)
+            if !visuals.isEmpty || (!hidden && reference.deleted != true && reference.gif != nil) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(visuals, id: \.id) { file in
+                            Button {
+                                if let index = viewerItems.firstIndex(where: { $0.id == file.id }) {
+                                    mediaViewer?(MediaViewerRequest(items: viewerItems, start: index, chat: chat, hideSpoiler: { _ in }))
+                                }
+                            } label: {
+                                ZStack {
+                                    CaperTheme.raised
+                                    Image(systemName: file.spoiler ? "eye.slash" : file.kind == .video ? "play.fill" : "photo")
+                                        .foregroundStyle(CaperTheme.muted)
+                                }
+                                .frame(width: 52, height: 52)
+                                .clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.item))
+                                .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.item).strokeBorder(CaperTheme.border, lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(file.unavailable || file.status != .ready || file.url == nil)
+                            .accessibilityLabel("View \(file.spoiler ? "spoiler attachment" : file.name)")
+                        }
+                        if !hidden, reference.deleted != true, let gif = reference.gif {
+                            Button {
+                                if !viewerItems.isEmpty {
+                                    mediaViewer?(MediaViewerRequest(items: viewerItems, start: viewerItems.count - 1, chat: nil, hideSpoiler: { _ in }))
+                                }
+                            } label: {
+                                ZStack {
+                                    CaperTheme.raised
+                                    Text(gif.kind.label).font(CaperTheme.font(10, weight: .bold)).foregroundStyle(CaperTheme.text)
+                                }
+                                .frame(width: 52, height: 52)
+                                .clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.item))
+                                .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.item).strokeBorder(CaperTheme.border, lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("View \(gif.kind.label)")
+                        }
+                    }
+                }
+            }
+            ForEach(nonVisuals, id: \.id) { file in
+                let playableVoice = file.voice && !file.spoiler && !file.unavailable && file.status == .ready && file.url != nil
+                Button {
+                    if playableVoice { VoiceMessagePlayer.shared.toggle(file, chat: chat) }
+                    else if !file.spoiler, !file.unavailable, let s = file.url, let url = URL(string: s) { openURL(url) }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: file.spoiler ? "eye.slash" : playableVoice ? "play.fill" : "doc.text")
+                            .foregroundStyle(playableVoice ? CaperTheme.terracottaBright : CaperTheme.muted)
+                        Text(file.spoiler ? (file.voice ? "Spoiler voice message" : "Spoiler attachment")
+                             : file.voice ? (file.durationMs.map { "Voice · \(VoiceDuration.format(ms: $0))" } ?? "Voice message")
+                             : file.name)
+                            .lineLimit(1).truncationMode(.tail).foregroundStyle(CaperTheme.text)
+                    }
+                    .padding(.horizontal, 8).padding(.vertical, 5)
+                    .background(CaperTheme.raised, in: RoundedRectangle(cornerRadius: CaperTheme.Radius.item))
+                    .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.item).strokeBorder(CaperTheme.border, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .disabled(!playableVoice && (file.spoiler || file.unavailable || file.url == nil))
+            }
+            ForEach(embeds, id: \.url) { embed in
+                Button {
+                    if let url = LinkEmbeds.openableURL(embed.url) { openURL(url) }
+                } label: {
+                    HStack(spacing: 6) {
+                        Text("\(embed.site.name) · \(embed.heading)").lineLimit(1).truncationMode(.tail).foregroundStyle(CaperTheme.text)
+                        Spacer(minLength: 4)
+                        Image(systemName: "arrow.up.right.square").foregroundStyle(CaperTheme.muted)
+                    }
+                    .padding(.horizontal, 8).padding(.vertical, 5)
+                    .background(CaperTheme.raised, in: RoundedRectangle(cornerRadius: CaperTheme.Radius.item))
+                    .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.item).strokeBorder(CaperTheme.border, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.leading, 10).padding(.trailing, 6).padding(.vertical, isJoin ? 5 : 8)
+        // Recessed concentric quote card (12pt radius inside 20pt composer shell; no side stripe).
+        .background(CaperTheme.conversation, in: RoundedRectangle(cornerRadius: CaperTheme.Radius.composer - 8))
+        .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.composer - 8).strokeBorder(CaperTheme.border, lineWidth: 1))
+        .padding(8)
+        .background(CaperTheme.composer, in: RoundedRectangle(cornerRadius: CaperTheme.Radius.composer))
+        .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.composer).strokeBorder(CaperTheme.border, lineWidth: 1))
+        .font(CaperTheme.font(12)).foregroundStyle(CaperTheme.muted)
     }
 }
 

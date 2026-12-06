@@ -3168,13 +3168,6 @@ export default function Chat({
           ) : (
             <div className="chat-composer" ref={setComposerFrame}>
               {composerBanner}
-              {replyTargets.channel && (
-                <ReplyDraft
-                  reference={replyTargets.channel}
-                  hidden={blockedIds.has(replyTargets.channel.author.id) && replyTargets.channel.author.id !== viewerId}
-                  onCancel={() => setReplyTarget("channel", undefined)}
-                />
-              )}
               {state.pendingSend?.threadRootId &&
                 state.sendError &&
                 state.thread?.rootId !== state.pendingSend.threadRootId && (
@@ -3198,6 +3191,17 @@ export default function Chat({
                 ref={composerRef}
                 channelName={channelName}
                 draftKey={draftKey}
+                replyDraft={
+                  replyTargets.channel ? (
+                    <ReplyDraft
+                      reference={replyTargets.channel}
+                      hidden={
+                        blockedIds.has(replyTargets.channel.author.id) && replyTargets.channel.author.id !== viewerId
+                      }
+                      onCancel={() => setReplyTarget("channel", undefined)}
+                    />
+                  ) : undefined
+                }
                 direct={direct}
                 disabled={state.phase !== "ready"}
                 identityReady={identityReady}

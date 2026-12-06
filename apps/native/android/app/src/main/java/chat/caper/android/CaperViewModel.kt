@@ -3467,7 +3467,8 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         val text = message.content.text.ifEmpty { if (message.forward != null) "Forwarded message" else message.content.gif?.let { if (it.sticker) "Sticker" else "GIF" } ?: "" }
         val excerpt = text.substring(0, text.offsetByCodePoints(0, minOf(200, text.codePointCount(0, text.length))))
         val reference = MessageReply(message.id, message.author, excerpt, message.content.attachments.isNotEmpty(), message.threadRootId,
-            fullText = text.takeIf { it.codePointCount(0, it.length) > 200 }, attachments = message.content.attachments, mentions = message.content.mentions)
+            fullText = text.takeIf { it.codePointCount(0, it.length) > 200 }, attachments = message.content.attachments, mentions = message.content.mentions,
+            gif = message.content.gif, embeds = if (message.content.suppressEmbeds) emptyList() else message.content.embeds, event = message.content.event)
         mutable.value = state.copy(replyTargets = state.replyTargets + (key to reference))
         if (!inThread && root != null) openThread(root)
         if (root == null && mutable.value.thread != null) closeThread()

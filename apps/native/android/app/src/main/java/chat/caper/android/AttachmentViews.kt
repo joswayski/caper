@@ -82,6 +82,9 @@ import chat.caper.android.data.VoiceMessages
 import chat.caper.android.data.isVoiceMessage
 import chat.caper.android.model.AttachmentState
 import chat.caper.android.model.ChatAttachment
+import chat.caper.android.model.ChatEmbed
+import chat.caper.android.model.EmbedBlock
+import chat.caper.android.model.MessageReply
 import chat.caper.android.model.DraftAttachmentUi
 import chat.caper.android.ui.*
 import coil3.ImageLoader
@@ -423,26 +426,189 @@ internal object InlineLoopingVideoSlots {
     )
 }
 
-/** Quote previews never reveal spoilers or start media playback; the quote owns the tap. */
+/** Quote previews never load spoilers, unavailable files, or raw video streams as thumbnails. */
 internal fun replyAttachmentPreviewUrl(attachment: ChatAttachment): String? = when {
     attachment.spoiler || attachment.unavailable || attachment.state != AttachmentState.READY -> null
     attachment.kind !in setOf("image", "video") -> null
     else -> attachment.previewUrl ?: attachment.url.takeIf { attachment.kind == "image" && !attachment.animated && attachment.contentType != "image/gif" }
 }
 
-@Composable internal fun ReplyAttachmentPreviews(attachments: List<ChatAttachment>) {
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-        attachments.take(3).forEach { attachment ->
-            val source = replyAttachmentPreviewUrl(attachment)
-            var failed by remember(attachment.id, source) { mutableStateOf(false) }
-            Box(Modifier.size(44.dp).clip(ItemShape).background(Surface)
-                .border(1.dp, Border, ItemShape), contentAlignment = Alignment.Center) {
-                if (source != null && !failed) AttachmentImage(attachment, source, "reply", Modifier.fillMaxSize(), ContentScale.Crop, { _, _ -> failed = true })
-                else if (attachment.isVoiceMessage) Icon(painterResource(R.drawable.lucide_mic), VoiceMessages.LABEL, Modifier.size(18.dp), tint = TextMuted)
-                else Icon(painterResource(R.drawable.lucide_file_text), if (attachment.spoiler) "Spoiler attachment" else "Attachment", Modifier.size(18.dp), tint = TextMuted)
+private fun replyEmbedThumb(embed: ChatEmbed): String? {
+    val images = embed.blocks.filterIsInstance<EmbedBlock.Images>()
+    val firstImage = (images.firstOrNull { it.thumbnail } ?: images.firstOrNull())?.items?.firstOrNull()?.url
+    if (firstImage != null) return firstImage
+    val playerPoster = embed.blocks.filterIsInstance<EmbedBlock.Player>().firstOrNull()?.poster
+    if (playerPoster != null) return playerPoster
+    val videoPoster = embed.blocks.filterIsInstance<EmbedBlock.Video>().firstOrNull()?.poster
+    if (videoPoster != null) return videoPoster
+    return embed.blocks.filterIsInstance<EmbedBlock.Author>().firstOrNull()?.icon
+}
+
+private fun replyEmbedHeading(embed: ChatEmbed): String =
+    embed.blocks.filterIsInstance<EmbedBlock.Title>().firstOrNull()?.text
+        ?: embed.blocks.filterIsInstance<EmbedBlock.Author>().firstOrNull()?.name
+        ?: embed.site.name
+
+private fun formatReplyVoiceMs(ms: Long): String {
+    val secs = (ms + 500L) / 1000L
+    return "${secs / 60L}:${(secs % 60L).toString().padStart(2, '0')}"
+}
+
+/**
+ * Clickable bottom shelf for all attachments, GIFs, voice messages and link embeds on a
+ * quoted message (shared by the composer reply card and sent reply quotes). Shows every
+ * item without +N truncation so users can inspect photos, re-listen to voice notes, or
+ * open files and link previews directly without losing their reply draft.
+ */
+@kotlin.OptIn(ExperimentalLayoutApi::class)
+@Composable internal fun ReplyMediaShelf(reference: MessageReply, hidden: Boolean) {
+    if (hidden || reference.deleted) return
+    val visuals = remember(reference.attachments) { reference.attachments.filter { it.kind == "image" || it.kind == "video" } }
+    val nonVisuals = remember(reference.attachments) { reference.attachments.filter { it.kind != "image" && it.kind != "video" } }
+    val gif = reference.gif
+    val embeds = reference.embeds
+    if (visuals.isEmpty() && gif == null && nonVisuals.isEmpty() && embeds.isEmpty()) return
+
+    val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
+    val host = LocalMediaViewerHost.current
+    val open: (String) -> Unit = { url -> runCatching { uriHandler.openUri(url) } }
+    var viewer by remember(reference.id) { mutableStateOf<ViewerPages?>(null) }
+    val preferWebp = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+    val viewerAttachments = remember(visuals, gif) {
+        buildList {
+            addAll(visuals.filter { !it.unavailable && it.state == AttachmentState.READY && it.url != null })
+            gif?.mediaViewerAttachment(preferWebp)?.let(::add)
+        }
+    }
+    val openViewerAt: (String) -> Unit = { clickedId ->
+        val revealedIds = viewerAttachments.filter { it.id == clickedId }.mapTo(mutableSetOf()) { it.id }
+        val pages = viewerPages(viewerAttachments, clickedId, revealedIds)
+        if (pages != null) {
+            if (host != null) host.open = OpenViewer(pages, reference.author.name, {}, null)
+            else viewer = pages
+        }
+    }
+    val activeVoice = VoicePlayback.status
+
+    Column(Modifier.fillMaxWidth().padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (visuals.isNotEmpty() || gif != null) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                visuals.forEach { attachment ->
+                    val source = replyAttachmentPreviewUrl(attachment)
+                    var failed by remember(attachment.id, source) { mutableStateOf(false) }
+                    val canOpen = !attachment.unavailable && attachment.state == AttachmentState.READY && attachment.url != null
+                    Box(
+                        Modifier.size(52.dp).clip(ItemShape).background(SurfaceRaised)
+                            .border(1.dp, Border, ItemShape)
+                            .then(if (canOpen) Modifier.clickable(role = Role.Button, onClickLabel = "View ${if (attachment.spoiler) "spoiler attachment" else attachment.name}") { openViewerAt(attachment.id) } else Modifier),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (source != null && !failed) {
+                            AttachmentImage(attachment, source, "reply", Modifier.fillMaxSize(), ContentScale.Crop, { _, _ -> failed = true })
+                            if (attachment.kind == "video") {
+                                Box(Modifier.size(20.dp).clip(CircleShape).background(Color(0xBD090A0C)), contentAlignment = Alignment.Center) {
+                                    Icon(painterResource(R.drawable.lucide_play), null, Modifier.size(10.dp), tint = Color.White)
+                                }
+                            }
+                        } else if (attachment.spoiler) {
+                            Icon(painterResource(R.drawable.lucide_eye_off), "Spoiler attachment", Modifier.size(16.dp), tint = TextMuted)
+                        } else if (attachment.kind == "video") {
+                            Icon(painterResource(R.drawable.lucide_play), attachment.name, Modifier.size(16.dp), tint = TextMuted)
+                        } else {
+                            Icon(painterResource(R.drawable.lucide_file_text), attachment.name, Modifier.size(16.dp), tint = TextMuted)
+                        }
+                    }
+                }
+                if (gif != null) {
+                    val gifAttachment = remember(gif) { gif.mediaViewerAttachment(preferWebp) }
+                    val thumb = gif.still ?: gif.webp ?: gif.gif
+                    Box(
+                        Modifier.size(52.dp).clip(ItemShape).background(SurfaceRaised)
+                            .border(1.dp, Border, ItemShape)
+                            .then(if (gifAttachment != null) Modifier.clickable(role = Role.Button, onClickLabel = "View ${gif.label}") { openViewerAt(gifAttachment.id) } else Modifier),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (thumb != null) {
+                            AsyncImage(model = thumb, contentDescription = gif.label, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                        }
+                        Text(
+                            if (gif.sticker) "Sticker" else "GIF",
+                            Modifier.align(Alignment.BottomStart).padding(3.dp).clip(SmallShape).background(Color(0xC2090A0C)).padding(horizontal = 4.dp, vertical = 1.dp),
+                            color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold, lineHeight = 11.sp,
+                        )
+                    }
+                }
             }
         }
-        if (attachments.size > 3) Text("+${attachments.size - 3}", color = TextMuted, fontSize = 12.sp)
+        if (nonVisuals.isNotEmpty()) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                nonVisuals.forEach { attachment ->
+                    val playableVoice = attachment.isVoiceMessage && !attachment.spoiler && !attachment.unavailable && attachment.state == AttachmentState.READY && attachment.url != null
+                    val openableFile = !attachment.isVoiceMessage && !attachment.spoiler && !attachment.unavailable && attachment.state == AttachmentState.READY && attachment.url != null
+                    val playing = playableVoice && activeVoice.id == attachment.id && activeVoice.playing
+                    val label = when {
+                        attachment.spoiler && attachment.isVoiceMessage -> "Spoiler voice message"
+                        attachment.spoiler -> "Spoiler attachment"
+                        attachment.unavailable -> "Unavailable attachment"
+                        attachment.isVoiceMessage -> attachment.durationMs?.let { "Voice · ${formatReplyVoiceMs(it)}" } ?: VoiceMessages.LABEL
+                        attachment.size > 0 -> "${attachment.name} · ${AttachmentPolicy.formatBytes(attachment.size)}"
+                        else -> attachment.name
+                    }
+                    Row(
+                        Modifier.clip(ItemShape).background(SurfaceRaised).border(1.dp, Border, ItemShape)
+                            .then(
+                                when {
+                                    playableVoice -> Modifier.clickable(role = Role.Button, onClickLabel = if (playing) "Pause voice message" else "Play voice message") {
+                                        VoicePlayback.toggle(context, attachment.id, { attachment.url }) {}
+                                    }
+                                    openableFile -> Modifier.clickable(role = Role.Button, onClickLabel = "Open ${attachment.name}") {
+                                        attachment.url?.let(open)
+                                    }
+                                    else -> Modifier
+                                },
+                            )
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val icon = when {
+                            attachment.spoiler -> R.drawable.lucide_eye_off
+                            playableVoice && playing -> R.drawable.media_pause
+                            playableVoice -> R.drawable.media_play
+                            attachment.isVoiceMessage -> R.drawable.lucide_mic
+                            else -> R.drawable.lucide_file_text
+                        }
+                        Icon(painterResource(icon), null, Modifier.size(13.dp), tint = if (playableVoice) TerracottaBright else TextMuted)
+                        Text(label, color = if (playableVoice || openableFile) Text else TextMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+        embeds.forEach { embed ->
+            val thumb = remember(embed) { replyEmbedThumb(embed) }
+            val heading = remember(embed) { replyEmbedHeading(embed) }
+            val siteText = if (embed.site.name == embed.site.domain) embed.site.name else "${embed.site.name} · ${embed.site.domain}"
+            Row(
+                Modifier.fillMaxWidth().clip(ItemShape).background(SurfaceRaised).border(1.dp, Border, ItemShape)
+                    .clickable(role = Role.Button, onClickLabel = "Open ${embed.site.name}: $heading") { open(embed.url) }
+                    .padding(horizontal = 7.dp, vertical = 5.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (thumb != null) {
+                    AsyncImage(model = thumb, contentDescription = null, modifier = Modifier.size(34.dp).clip(RoundedCornerShape(6.dp)).background(Surface), contentScale = ContentScale.Crop)
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Text(siteText, color = TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(heading, color = Text, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Icon(painterResource(R.drawable.lucide_external_link), null, Modifier.size(12.dp), tint = TextMuted)
+            }
+        }
+    }
+    viewer?.let { pages ->
+        MediaViewer(pages, viewerAttachments, reference.author.name, close = { viewer = null }, open = open, onLoadFailed = { _, _ -> }, hideSpoiler = {})
     }
 }
 

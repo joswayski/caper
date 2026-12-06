@@ -127,13 +127,17 @@ export function embedOf(value: unknown): ChatEmbed | null {
   return blocks.length ? { version: 1, url: embed.url, site: embed.site, blocks } : null;
 }
 
+/** Valid link cards from any untrusted array, skipping malformed ones. */
+export function embedsFrom(embeds: unknown): ChatEmbed[] {
+  if (!Array.isArray(embeds)) return [];
+  return embeds.map(embedOf).filter((embed): embed is ChatEmbed => embed !== null);
+}
+
 /** Cards safe to draw. Malformed ones are skipped rather than rejecting the
  * message, like attachments. */
 export function embedsOf(message: Pick<ChatMessage, "content" | "deletedAt">): ChatEmbed[] {
   if (message.deletedAt) return [];
-  const embeds = (message.content as { embeds?: unknown }).embeds;
-  if (!Array.isArray(embeds)) return [];
-  return embeds.map(embedOf).filter((embed): embed is ChatEmbed => embed !== null);
+  return embedsFrom((message.content as { embeds?: unknown }).embeds);
 }
 
 export function isChatEmbedsEvent(value: unknown): value is ChatEmbedsEvent {

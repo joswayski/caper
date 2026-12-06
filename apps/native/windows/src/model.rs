@@ -71,6 +71,9 @@ pub struct Reply {
     pub deleted: bool,
     /// The quoted message's resolved mentions, highlighted quietly.
     pub mentions: Vec<caper_client::model::Mention>,
+    pub attachments: Vec<caper_client::model::Attachment>,
+    pub gif: Option<caper_client::klipy::Gif>,
+    pub embeds: Vec<caper_client::model::Embed>,
 }
 
 #[derive(PartialEq)]

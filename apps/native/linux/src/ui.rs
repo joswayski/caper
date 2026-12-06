@@ -1298,9 +1298,12 @@ pub struct Ui {
     pub empty_note: gtk::Label,
     pub empty_action: gtk::Button,
     pub compose_bar: gtk::Box,
+    pub compose_arrow: gtk::Image,
     pub compose_label: gtk::Label,
     /// A reply's quoted text, under its "Replying to" heading.
     pub compose_excerpt: gtk::Label,
+    /// Clickable bottom shelf for all attachments, GIFs, voice and embeds on the quoted message.
+    pub compose_shelf: gtk::Box,
     pub compose_cancel: gtk::Button,
     /// After an edit failed (another device changed the message): its
     /// latest text replaces the draft, as desktop's editor.
@@ -1352,8 +1355,10 @@ pub struct Ui {
     /// The thread's own "Replying to" bar: a reply inside a thread quotes
     /// one of its messages, so it never borrows the channel composer's.
     pub thread_reply_bar: gtk::Box,
+    pub thread_reply_arrow: gtk::Image,
     pub thread_reply_label: gtk::Label,
     pub thread_reply_excerpt: gtk::Label,
+    pub thread_reply_shelf: gtk::Box,
     pub thread_reply_cancel: gtk::Button,
 }
 
@@ -2024,8 +2029,12 @@ impl Ui {
             .build();
         scheduled_scroller.add_css_class("scheduled-list");
         backdrop.append(&scheduled_scroller);
-        let compose_bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let compose_bar = gtk::Box::new(gtk::Orientation::Vertical, 0);
         compose_bar.add_css_class("compose-bar");
+        let compose_card = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        compose_card.add_css_class("compose-card");
+        let compose_head = gtk::Box::new(gtk::Orientation::Horizontal, 7);
+        let compose_arrow = images.icon_image(Icon::ReplyBold, "#77a659", 14);
         let (compose_column, compose_label, compose_excerpt) = compose_text();
         let compose_cancel: gtk::Button = crate::app::named("GtkButton", "Cancel");
         compose_cancel.set_tooltip_text(Some("Cancel"));
@@ -2036,9 +2045,19 @@ impl Ui {
         let compose_reload = gtk::Button::with_label("Discard draft and load latest");
         compose_reload.add_css_class("flat");
         compose_reload.set_visible(false);
-        compose_bar.append(&compose_column);
-        compose_bar.append(&compose_reload);
-        compose_bar.append(&compose_cancel);
+        compose_column.remove(&compose_label);
+        compose_column.remove(&compose_excerpt);
+        compose_label.set_hexpand(true);
+        compose_head.append(&compose_arrow);
+        compose_head.append(&compose_label);
+        compose_head.append(&compose_reload);
+        compose_head.append(&compose_cancel);
+        let compose_shelf = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        compose_shelf.set_visible(false);
+        compose_card.append(&compose_head);
+        compose_card.append(&compose_excerpt);
+        compose_card.append(&compose_shelf);
+        compose_bar.append(&compose_card);
         backdrop.append(&compose_bar);
         let request = RequestBar::new();
         backdrop.append(&request.waiting);
@@ -2174,8 +2193,12 @@ impl Ui {
         let thread_error = label("", &["error", "composer-error"]);
         thread_error.set_wrap(true);
         thread_backdrop.append(&thread_error);
-        let thread_reply_bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let thread_reply_bar = gtk::Box::new(gtk::Orientation::Vertical, 0);
         thread_reply_bar.add_css_class("compose-bar");
+        let thread_reply_card = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        thread_reply_card.add_css_class("compose-card");
+        let thread_reply_head = gtk::Box::new(gtk::Orientation::Horizontal, 7);
+        let thread_reply_arrow = images.icon_image(Icon::ReplyBold, "#77a659", 14);
         let (thread_reply_column, thread_reply_label, thread_reply_excerpt) = compose_text();
         let thread_reply_cancel: gtk::Button = crate::app::named("GtkButton", "Cancel reply");
         thread_reply_cancel.set_tooltip_text(Some("Cancel reply"));
@@ -2183,8 +2206,18 @@ impl Ui {
         thread_reply_cancel.add_css_class("flat");
         thread_reply_cancel.add_css_class("compose-cancel");
         thread_reply_cancel.set_valign(gtk::Align::Center);
-        thread_reply_bar.append(&thread_reply_column);
-        thread_reply_bar.append(&thread_reply_cancel);
+        thread_reply_column.remove(&thread_reply_label);
+        thread_reply_column.remove(&thread_reply_excerpt);
+        thread_reply_label.set_hexpand(true);
+        thread_reply_head.append(&thread_reply_arrow);
+        thread_reply_head.append(&thread_reply_label);
+        thread_reply_head.append(&thread_reply_cancel);
+        let thread_reply_shelf = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        thread_reply_shelf.set_visible(false);
+        thread_reply_card.append(&thread_reply_head);
+        thread_reply_card.append(&thread_reply_excerpt);
+        thread_reply_card.append(&thread_reply_shelf);
+        thread_reply_bar.append(&thread_reply_card);
         thread_reply_bar.set_visible(false);
         thread_backdrop.append(&thread_reply_bar);
         let thread_composer = Composer::new(images, true);
@@ -2363,8 +2396,10 @@ impl Ui {
             empty_note,
             empty_action,
             compose_bar,
+            compose_arrow,
             compose_label,
             compose_excerpt,
+            compose_shelf,
             compose_cancel,
             compose_reload,
             composer,
@@ -2396,8 +2431,10 @@ impl Ui {
             thread_composer,
             thread_error,
             thread_reply_bar,
+            thread_reply_arrow,
             thread_reply_label,
             thread_reply_excerpt,
+            thread_reply_shelf,
             thread_reply_cancel,
         }
     }
