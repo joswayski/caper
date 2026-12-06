@@ -134,6 +134,7 @@ pub fn mark_unlocked() {
 }
 
 pub fn open_window(parent: &gtk::Window, on_report: Rc<dyn Fn(u32, u32)>) {
+    caper_client::voice::warm_squishy_sounds();
     let mut initial = load();
     // Pay the time away before the save below stamps a fresh `saved_at`.
     let offline = initial.apply_offline(now_ms());

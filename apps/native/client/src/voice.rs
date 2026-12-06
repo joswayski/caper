@@ -273,19 +273,51 @@ pub fn play_squishy_sound(sound: crate::squishy::SquishySound, poke_index: u32) 
         return;
     }
 
-    let wav = crate::squishy::synthesize_wav(sound, poke_index);
-    std::thread::spawn(move || {
-        let Ok(stream) = rodio::OutputStreamBuilder::open_default_stream() else {
-            return;
-        };
-        let Ok(source) = rodio::Decoder::new(std::io::Cursor::new(wav)) else {
-            return;
-        };
-        let sink = rodio::Sink::connect_new(stream.mixer());
-        sink.set_volume(0.85);
-        sink.append(source);
-        sink.sleep_until_end();
+    squishy_player(Some(crate::squishy::synthesize_wav(sound, poke_index)));
+}
+
+/// Opens the Squishy Caper output ahead of the first squish (as the clicker
+/// opens), so a cold audio device does not swallow it.
+pub fn warm_squishy_sounds() {
+    squishy_player(None);
+}
+
+/// Hands a sound (or `None`, just to open the output) to the one thread that
+/// plays every Squishy Caper sound. It keeps a single output stream open until
+/// the sounds stop for a while: a fresh stream per 75 ms blip lost most of it
+/// to device start-up and stopped before the tail played (silent on Windows).
+fn squishy_player(wav: Option<Vec<u8>>) {
+    use std::sync::OnceLock;
+    use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+    use std::time::Duration;
+
+    const IDLE_CLOSE: Duration = Duration::from_secs(30);
+    static PLAYER: OnceLock<Sender<Option<Vec<u8>>>> = OnceLock::new();
+    let player = PLAYER.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<Option<Vec<u8>>>();
+        std::thread::spawn(move || {
+            while let Ok(mut next) = rx.recv() {
+                let Ok(mut stream) = rodio::OutputStreamBuilder::open_default_stream() else {
+                    continue;
+                };
+                stream.log_on_drop(false);
+                loop {
+                    if let Some(source) =
+                        next.and_then(|wav| rodio::Decoder::new(std::io::Cursor::new(wav)).ok())
+                    {
+                        stream.mixer().add(rodio::Source::amplify(source, 0.85));
+                    }
+                    next = match rx.recv_timeout(IDLE_CLOSE) {
+                        Ok(more) => more,
+                        Err(RecvTimeoutError::Timeout) => break,
+                        Err(RecvTimeoutError::Disconnected) => return,
+                    };
+                }
+            }
+        });
+        tx
     });
+    let _ = player.send(wav);
 }
 
 /// What the chimes compare between updates.

@@ -412,8 +412,6 @@ impl SPart {
                 | Self::PauseOff
                 | Self::Logout
                 | Self::ClickerGolden
-                | Self::ClickerUpgrade(_)
-                | Self::ClickerGenerator(_)
                 | Self::ClickerReset
                 | Self::ClickerResetCancel
         )
@@ -442,6 +440,13 @@ enum Style {
     Person(u32),
     /// An inbox row's title: who it is from.
     Title,
+    /// Caper Clicker's centred lines: the big caper count, a muted note
+    /// (rates, the tip) and a green line (banners, a squish's earnings).
+    Hero,
+    Center,
+    Pop,
+    /// A Caper Clicker badge card, unlocked or not: "name\ndescription".
+    Badge(bool),
 }
 
 struct Item {
@@ -1687,6 +1692,12 @@ impl Settings {
             }
         }
         match item.part {
+            SPart::Text(_) if matches!(item.style, Style::Badge(_)) => {
+                self.draw_badge(g, dc, item, r)?;
+            }
+            SPart::ClickerGenerator(_) | SPart::ClickerUpgrade(_) | SPart::ClickerBuyMode(_) => {
+                self.draw_store_part(g, dc, item, r, enabled, hover)?;
+            }
             SPart::Text(_) => {
                 let (format, brush) = style(g, item.style);
                 let mut tx = x;
@@ -1713,6 +1724,9 @@ impl Settings {
                             &g.dwrite.CreateEllipsisTrimmingSign(format)?,
                         )?;
                     }
+                }
+                if matches!(item.style, Style::Hero | Style::Center | Style::Pop) {
+                    unsafe { l.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)? };
                 }
                 crate::emoji::apply(&l, &item.text, 13.0, 1.0)?;
                 let m = gfx::metrics(&l);
@@ -1777,7 +1791,7 @@ impl Settings {
                     hover,
                 )?;
             }
-            SPart::Filter(_) | SPart::ClickerBuyMode(_) => {
+            SPart::Filter(_) => {
                 let r = rect(x, y, x + w, y + h);
                 if on {
                     fill_round(dc, r, RADIUS_ITEM, &g.brushes.selected);
@@ -2282,6 +2296,10 @@ fn style(g: &Gfx, s: Style) -> (&IDWriteTextFormat, &ID2D1SolidColorBrush) {
         Style::Detail | Style::Status(false) => (&g.formats.direct_note, &g.brushes.muted),
         Style::Error | Style::Status(true) => (&g.formats.error, &g.brushes.error),
         Style::Code => (&g.formats.mono, &g.brushes.text),
+        Style::Hero => (&g.formats.title, &g.brushes.text),
+        Style::Center => (&g.formats.direct_note, &g.brushes.muted),
+        Style::Pop => (&g.formats.toast_button, &g.brushes.terracotta_bright),
+        Style::Badge(_) => (&g.formats.quote_name, &g.brushes.text),
     }
 }
 
