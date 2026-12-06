@@ -1550,17 +1550,6 @@ impl Builder<'_> {
             face: None,
         });
     }
-
-    fn place(&mut self, text: &str, style: Style, rect: Rect) {
-        self.items.push(Item {
-            part: SPart::Text(self.texts),
-            rect,
-            text: text.into(),
-            style,
-            face: None,
-        });
-        self.texts += 1;
-    }
 }
 
 impl Settings {
