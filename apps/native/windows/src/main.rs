@@ -3511,7 +3511,7 @@ impl App {
             return r;
         }
         if self.signin.is_some()
-            && let Some(r) = self.signin_input(msg, wp, lp, x, y, ctrl, shift)
+            && let Some(r) = self.signin_input(msg, wp, x, y, ctrl, shift)
         {
             return r;
         }
@@ -4209,7 +4209,6 @@ impl App {
         &mut self,
         msg: u32,
         wp: WPARAM,
-        lp: LPARAM,
         x: f32,
         y: f32,
         ctrl: bool,
@@ -4335,7 +4334,7 @@ impl App {
                     }
                 });
                 if forward {
-                    self.signin_input(WM_LBUTTONDOWN, wp, lp, x, y, ctrl, shift)
+                    self.signin_input(WM_LBUTTONDOWN, wp, x, y, ctrl, shift)
                 } else {
                     done
                 }
