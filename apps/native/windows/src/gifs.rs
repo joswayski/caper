@@ -1052,7 +1052,7 @@ impl App {
                     self.dirty.gifs = true;
                     self.need = true;
                 }
-                None
+                if contains(p.rect(), x, y) { done } else { None }
             }
             WM_LBUTTONDOWN => {
                 if !contains(p.rect(), x, y) {
@@ -1098,7 +1098,13 @@ impl App {
                 self.gifs_changed(false);
                 done
             }
-            WM_LBUTTONDBLCLK if contains(p.rect(), x, y) => done,
+            WM_LBUTTONDBLCLK => {
+                if p.hit(x, y) == Some(GPart::Search) {
+                    done
+                } else {
+                    self.gifs_input(WM_LBUTTONDOWN, wp, x, y, ctrl, shift)
+                }
+            }
             WM_SETCURSOR => {
                 let (px, py) = self.pointer.filter(|(x, y)| contains(p.rect(), *x, *y))?;
                 let cursor = match p.hit(px, py) {

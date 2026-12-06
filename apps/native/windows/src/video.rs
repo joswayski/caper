@@ -810,6 +810,8 @@ impl App {
             || self.share_picker.is_some()
             || self.attachment_editor.is_some()
             || self.menu.is_some()
+            || self.dm_menu.is_some()
+            || self.account_menu.is_some()
             || self.picker.is_some()
             || self.gifs.is_some()
         {
@@ -824,7 +826,7 @@ impl App {
         }
         if matches!(
             msg,
-            WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MOUSEWHEEL | WM_KILLFOCUS
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_MOUSEWHEEL | WM_KILLFOCUS
         ) {
             self.playback.video_focus = None;
             if focused.is_some() {
@@ -832,7 +834,7 @@ impl App {
                 self.events |= EV_FOCUS;
             }
         }
-        if msg == WM_LBUTTONDOWN {
+        if matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK) {
             let mut hit = self.all_video_controls().into_iter().find(|c| {
                 c.part != Part::Time && self.video_rect(*c).is_some_and(|r| contains(r, x, y))
             });

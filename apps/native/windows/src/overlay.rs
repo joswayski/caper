@@ -3154,6 +3154,7 @@ impl App {
         }
         let done = Some(Some(LRESULT(0)));
         let menu = self.menu.as_mut()?;
+        let inside = contains(menu.rect(), x, y);
         match msg {
             WM_MOUSEMOVE => {
                 self.pointer = Some((x, y));
@@ -3165,18 +3166,32 @@ impl App {
                     self.dirty.overlay = true;
                     self.need = true;
                 }
-                None
+                if inside { done } else { None }
             }
-            WM_LBUTTONDOWN => {
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
                 match menu.hit(x, y) {
                     Some(k) if menu.items[k].enabled() => self.menu_activate(k),
                     Some(_) => {}
                     None if contains(menu.close_rect(), x, y) => self.close_menu(),
-                    None if contains(menu.rect(), x, y) => {}
+                    None if inside => {}
                     // A click outside closes it, as egui's popups do.
                     None => self.close_menu(),
                 }
                 done
+            }
+            WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_RBUTTONDBLCLK | WM_MBUTTONDOWN
+            | WM_MBUTTONUP | WM_MBUTTONDBLCLK
+                if inside =>
+            {
+                done
+            }
+            WM_SETCURSOR if inside => {
+                let hand = menu.hit(x, y).is_some_and(|k| menu.items[k].enabled())
+                    || contains(menu.close_rect(), x, y);
+                unsafe {
+                    SetCursor(LoadCursorW(None, if hand { IDC_HAND } else { IDC_ARROW }).ok());
+                }
+                Some(Some(LRESULT(1)))
             }
             WM_KEYDOWN => {
                 let n = menu.items.len();

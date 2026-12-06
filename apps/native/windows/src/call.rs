@@ -367,32 +367,23 @@ impl App {
         shift: bool,
     ) -> Option<LRESULT> {
         match msg {
-            WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN => {
                 if !self.on_call(x, y) {
                     self.call_ui.focus = None;
                     return None;
                 }
+                let left = matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK);
                 if let Some(p) = self.voice_at(x, y) {
                     self.focus_voice(p);
-                    if p == VPart::Volume && msg == WM_LBUTTONDOWN {
+                    if p == VPart::Volume && left {
                         self.call_ui.dragging = true;
                         unsafe {
                             SetCapture(self.hwnd);
                         }
                         self.call_scrub(x);
-                    } else if msg == WM_LBUTTONDOWN || matches!(p, VPart::Person(_)) {
+                    } else if left || matches!(p, VPart::Person(_)) {
                         self.voice_activate(p);
                     }
-                }
-            }
-            // The window takes double-clicks (CS_DBLCLKS), so a quick second
-            // click on a toggle arrives as one; it toggles back.
-            WM_LBUTTONDBLCLK if self.on_call(x, y) => {
-                if let Some(p @ (VPart::Mute | VPart::Deafen | VPart::LocalMute)) =
-                    self.voice_at(x, y)
-                {
-                    self.focus_voice(p);
-                    self.voice_activate(p);
                 }
             }
             WM_MOUSEMOVE if self.call_ui.dragging => self.call_scrub(x),

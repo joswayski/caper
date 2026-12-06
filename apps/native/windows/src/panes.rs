@@ -144,6 +144,12 @@ impl App {
             || self.attachment_editor.is_some()
             || self.pins.is_some()
             || self.share_picker.is_some()
+            || self.dm_menu.is_some()
+            || self.account_menu.is_some()
+            || self.menu.is_some()
+            || self.picker.is_some()
+            || self.gifs.is_some()
+            || self.profile.is_some()
         {
             return None;
         }
@@ -173,9 +179,14 @@ impl App {
         self.set_thread_focus(false);
         self.set_member_search_focus(false);
         self.set_kb(None);
-        self.panes.focus = Some(p);
-        self.panes_changed();
-        self.events |= EV_FOCUS;
+        if self.panes.focus != Some(p) {
+            self.panes.focus = Some(p);
+            self.dirty.sidebar = true;
+            self.dirty.members = true;
+            self.dirty.thread = true;
+            self.events |= EV_FOCUS;
+            self.need = true;
+        }
     }
 
     pub fn clear_pane_focus(&mut self) {
@@ -201,8 +212,11 @@ impl App {
     }
 
     pub fn set_pane_width(&mut self, p: Pane, width: f32, save: bool) {
+        let before = self.panes.width(p);
         self.panes.set(p, width.min(self.pane_max(p)));
-        self.panes_changed();
+        if (self.panes.width(p) - before).abs() > f32::EPSILON {
+            self.panes_changed();
+        }
         if save {
             self.save_panes();
         }
@@ -310,7 +324,7 @@ impl App {
                     _ => return None,
                 }
             }
-            WM_LBUTTONDOWN => {
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
                 self.clear_pane_focus();
                 return None;
             }

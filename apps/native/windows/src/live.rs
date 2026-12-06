@@ -1355,7 +1355,10 @@ impl Live {
         let n = &self.notifications;
         let now = chrono::Local::now();
         let utc = now.with_timezone(&chrono::Utc);
-        let enabled = n.ready() && !n.saving(scope);
+        // Loaded: changes while another save is in flight queue in
+        // `Notifications::begin`, so rapid toggles (like Hide muted channels)
+        // never dim the menu or drop a second click.
+        let enabled = n.ready();
         let noun = match scope {
             Scope::Space(_) => "space",
             Scope::Channel { .. } => "channel",

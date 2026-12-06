@@ -1051,8 +1051,8 @@ impl App {
                 done
             }
             // The window takes double-clicks (CS_DBLCLKS), so a quick second
-            // click on a part arrives as one; it presses again.
-            WM_LBUTTONDBLCLK if hit.is_some_and(|p| p != PPart::Field) => {
+            // click on a part (or outside to close) arrives as one.
+            WM_LBUTTONDBLCLK if hit != Some(PPart::Field) => {
                 self.profile_input(WM_LBUTTONDOWN, wp, x, y, ctrl, shift)
             }
             WM_LBUTTONDBLCLK if on_card => done,

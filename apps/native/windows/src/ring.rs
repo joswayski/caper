@@ -100,15 +100,13 @@ impl App {
                 SetCursor(LoadCursorW(None, if hand { IDC_HAND } else { IDC_ARROW }).ok());
                 Some(LRESULT(1))
             },
-            WM_LBUTTONDOWN => {
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
                 if let Some(p) = self.ring_part_at(x, y) {
                     self.ring_activate(p);
                 }
                 Some(LRESULT(0))
             }
-            WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_CONTEXTMENU | WM_MOUSEWHEEL => {
-                Some(LRESULT(0))
-            }
+            WM_RBUTTONDOWN | WM_RBUTTONUP | WM_CONTEXTMENU | WM_MOUSEWHEEL => Some(LRESULT(0)),
             _ => None,
         }
     }

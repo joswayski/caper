@@ -1271,8 +1271,7 @@ impl App {
                     self.dirty.picker = true;
                     self.need = true;
                 }
-                // The window under the picker still tracks the pointer.
-                None
+                if contains(p.rect(), x, y) { done } else { None }
             }
             WM_LBUTTONDOWN => {
                 if !contains(p.rect(), x, y) {
@@ -1331,7 +1330,13 @@ impl App {
                 self.events |= EV_SCREEN;
                 done
             }
-            WM_LBUTTONDBLCLK if contains(p.rect(), x, y) => done,
+            WM_LBUTTONDBLCLK => {
+                if p.hit(x, y) == Some(PPart::Search) {
+                    done
+                } else {
+                    self.picker_input(WM_LBUTTONDOWN, wp, x, y, ctrl, shift)
+                }
+            }
             WM_SETCURSOR => {
                 let (px, py) = self.pointer.filter(|(x, y)| contains(p.rect(), *x, *y))?;
                 let cursor = match p.hit(px, py) {

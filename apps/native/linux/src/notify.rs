@@ -240,13 +240,11 @@ impl App {
             crate::images::set_menu_icon(&item, icon);
             item
         };
-        if !settings.ready() || settings.saving(scope) {
+        // Changes while a save is in flight queue in `Notifications::begin`,
+        // so rapid toggles never collapse the menu into a transient "Saving…" row.
+        if !settings.ready() {
             let note = gio::MenuItem::new(
-                Some(settings.load_error().unwrap_or(if settings.ready() {
-                    "Saving…"
-                } else {
-                    "Loading…"
-                })),
+                Some(settings.load_error().unwrap_or("Loading…")),
                 Some("notify.none"),
             );
             let notes = gio::Menu::new();

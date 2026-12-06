@@ -3406,6 +3406,7 @@ impl App {
                 | WM_CHAR
                 | WM_MOUSEMOVE
                 | WM_LBUTTONDOWN
+                | WM_LBUTTONDBLCLK
                 | WM_RBUTTONDOWN
                 | WM_MBUTTONDOWN
                 | WM_MOUSEWHEEL
@@ -3420,6 +3421,7 @@ impl App {
                 | WM_SYSKEYDOWN
                 | WM_CHAR
                 | WM_LBUTTONDOWN
+                | WM_LBUTTONDBLCLK
                 | WM_RBUTTONDOWN
                 | WM_MBUTTONDOWN
                 | WM_IME_COMPOSITION
@@ -3468,12 +3470,21 @@ impl App {
         {
             return Some(r);
         }
-        if msg == WM_LBUTTONDBLCLK && self.select_field_word(x, y) {
+        let covered_by_menu = (self.dm_menu.is_some()
+            && overlay::contains(self.dm_menu_rect(), x, y))
+            || (self.account_menu.is_some() && overlay::contains(self.account_menu_rect(), x, y))
+            || self
+                .menu
+                .as_ref()
+                .is_some_and(|m| overlay::contains(m.rect(), x, y));
+        if msg == WM_LBUTTONDBLCLK && !covered_by_menu && self.select_field_word(x, y) {
             return Some(LRESULT(0));
         }
         // A click Caper saw was outside the player: keys come back here.
-        if matches!(msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN)
-            && let Some(player) = &self.web_player
+        if matches!(
+            msg,
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_MBUTTONDOWN
+        ) && let Some(player) = &self.web_player
         {
             player.blur();
         }
@@ -3787,7 +3798,11 @@ impl App {
                 self.track_card();
                 self.need = true;
             }
-            WM_LBUTTONDOWN => {
+            // The window takes double-clicks (CS_DBLCLKS), so a quick second
+            // click on any toggle, button, reaction, or row arrives as
+            // WM_LBUTTONDBLCLK; handle it like a click everywhere except plain
+            // message text (where double-click selects a word).
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
                 unsafe {
                     SetCapture(self.hwnd);
                 }
@@ -3887,13 +3902,33 @@ impl App {
                         self.open_profile(id, entry, author, x, y);
                     } else if self.in_history(x, y) {
                         if let Some(h) = self.msg_hit(x, y) {
-                            let anchor = if shift {
-                                self.sel.map_or(h, |s| s.0)
+                            if msg == WM_LBUTTONDBLCLK {
+                                let (i, p) = h;
+                                let text = self
+                                    .rows
+                                    .row(i)
+                                    .map(|r| r.plain16.clone())
+                                    .unwrap_or_default();
+                                let word = |c: u16| {
+                                    char::from_u32(c as u32).is_some_and(char::is_alphanumeric)
+                                };
+                                let (mut s, mut e) = (p as usize, p as usize);
+                                while s > 0 && word(text[s - 1]) {
+                                    s -= 1;
+                                }
+                                while e < text.len() && word(text[e]) {
+                                    e += 1;
+                                }
+                                self.set_sel(Some(((i, s as u32), (i, e as u32))));
                             } else {
-                                h
-                            };
-                            self.set_sel(Some((anchor, h)));
-                            self.selecting = true;
+                                let anchor = if shift {
+                                    self.sel.map_or(h, |s| s.0)
+                                } else {
+                                    h
+                                };
+                                self.set_sel(Some((anchor, h)));
+                                self.selecting = true;
+                            }
                         }
                     } else if let Some(p) = self.voice_at(x, y) {
                         self.voice_activate(p);
@@ -3954,32 +3989,6 @@ impl App {
                     // Right-click, or press and hold on a touch screen: the
                     // space name's menu, out from the tile.
                     self.toggle_rail_menu(i);
-                }
-            }
-            // The window takes double-clicks (CS_DBLCLKS), so a quick second
-            // click on Mute, Deafen or a chevron arrives as one; it toggles back.
-            WM_LBUTTONDBLCLK if self.foot_button_at(x, y).is_some() => {
-                if let Some(b) = self.foot_button_at(x, y) {
-                    self.foot_button_activate(b);
-                }
-            }
-            WM_LBUTTONDBLCLK if self.in_history(x, y) => {
-                // Double-click selects a word.
-                if let Some((i, p)) = self.msg_hit(x, y) {
-                    let text = self
-                        .rows
-                        .row(i)
-                        .map(|r| r.plain16.clone())
-                        .unwrap_or_default();
-                    let word = |c: u16| char::from_u32(c as u32).is_some_and(char::is_alphanumeric);
-                    let (mut s, mut e) = (p as usize, p as usize);
-                    while s > 0 && word(text[s - 1]) {
-                        s -= 1;
-                    }
-                    while e < text.len() && word(text[e]) {
-                        e += 1;
-                    }
-                    self.set_sel(Some(((i, s as u32), (i, e as u32))));
                 }
             }
             WM_LBUTTONUP => {
@@ -4323,7 +4332,21 @@ impl App {
                 }
                 None
             }
-            WM_LBUTTONDBLCLK | WM_MOUSEWHEEL => done,
+            WM_LBUTTONDBLCLK => {
+                let forward = self.signin.as_ref().is_some_and(|s| {
+                    if s.restoring {
+                        s.squishy_hit(x, y)
+                    } else {
+                        s.hit(x, y).is_some_and(|p| p != signin::Part::Field)
+                    }
+                });
+                if forward {
+                    self.signin_input(WM_LBUTTONDOWN, wp, lp, x, y, ctrl, shift)
+                } else {
+                    done
+                }
+            }
+            WM_MOUSEWHEEL => done,
             WM_SETCURSOR => {
                 let s = self.signin.as_ref()?;
                 let cursor = if s.restoring {
@@ -7094,6 +7117,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 WM_KEYDOWN
                     | WM_CHAR
                     | WM_LBUTTONDOWN
+                    | WM_LBUTTONDBLCLK
                     | WM_LBUTTONUP
                     | WM_IME_ENDCOMPOSITION
                     | WM_SETFOCUS

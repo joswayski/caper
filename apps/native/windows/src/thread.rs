@@ -2363,21 +2363,26 @@ impl App {
                 self.thread.as_mut()?.tool_focus = None;
                 None
             }
-            WM_LBUTTONDBLCLK if matches!(self.thread_hit(x, y), Some(Part::Row(_))) => {
-                if let Some((i, p)) = self.thread_msg_hit(x, y) {
-                    let text = &self.thread.as_ref()?.rows.row(i)?.plain16;
-                    let word = |c: u16| char::from_u32(c as u32).is_some_and(char::is_alphanumeric);
-                    let (mut s, mut e) = (p as usize, p as usize);
-                    while s > 0 && word(text[s - 1]) {
-                        s -= 1;
+            WM_LBUTTONDBLCLK if self.in_thread(x, y) => match self.thread_hit(x, y) {
+                Some(Part::Field) => done,
+                Some(Part::Row(_)) if self.thread_person_at(x, y).is_none() => {
+                    if let Some((i, p)) = self.thread_msg_hit(x, y) {
+                        let text = &self.thread.as_ref()?.rows.row(i)?.plain16;
+                        let word =
+                            |c: u16| char::from_u32(c as u32).is_some_and(char::is_alphanumeric);
+                        let (mut s, mut e) = (p as usize, p as usize);
+                        while s > 0 && word(text[s - 1]) {
+                            s -= 1;
+                        }
+                        while e < text.len() && word(text[e]) {
+                            e += 1;
+                        }
+                        self.set_thread_selection(Some(((i, s as u32), (i, e as u32))));
                     }
-                    while e < text.len() && word(text[e]) {
-                        e += 1;
-                    }
-                    self.set_thread_selection(Some(((i, s as u32), (i, e as u32))));
+                    done
                 }
-                done
-            }
+                _ => self.thread_input(WM_LBUTTONDOWN, wp, x, y, ctrl, shift),
+            },
             WM_LBUTTONUP if self.thread.as_ref()?.history_drag => {
                 let clicked = self
                     .thread

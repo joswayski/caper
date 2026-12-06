@@ -3665,9 +3665,11 @@ impl App {
                     self.dirty.settings = true;
                     self.need = true;
                 }
-                None
+                if inside { done } else { None }
             }
-            WM_LBUTTONDOWN => {
+            // The window takes double-clicks (CS_DBLCLKS), so a quick second
+            // click in the menu arrives as WM_LBUTTONDBLCLK.
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
                 if let Some(k) = hit {
                     self.account_activate(k);
                     return done;
@@ -3677,6 +3679,12 @@ impl App {
                 }
                 self.toggle_account_menu(kind);
                 if opener { done } else { None }
+            }
+            WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_RBUTTONDBLCLK | WM_MBUTTONDOWN
+            | WM_MBUTTONUP | WM_MBUTTONDBLCLK
+                if inside =>
+            {
+                done
             }
             WM_KEYDOWN => {
                 let n = items.len();
@@ -3697,8 +3705,9 @@ impl App {
                 self.need = true;
                 done
             }
-            WM_SETCURSOR if hit.is_some() => {
-                unsafe { SetCursor(LoadCursorW(None, IDC_HAND).ok()) };
+            WM_SETCURSOR if inside => {
+                let cursor = if hit.is_some() { IDC_HAND } else { IDC_ARROW };
+                unsafe { SetCursor(LoadCursorW(None, cursor).ok()) };
                 Some(Some(LRESULT(1)))
             }
             _ => None,

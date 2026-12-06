@@ -386,7 +386,7 @@ impl App {
                 }
                 done
             }
-            WM_LBUTTONDOWN if inside(popup) => {
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK if inside(popup) => {
                 if let Some(k) = row {
                     self.suggest_accept(Some(k));
                 }
@@ -397,7 +397,7 @@ impl App {
                 unsafe { SetCursor(LoadCursorW(None, cursor).ok()) };
                 Some(Some(LRESULT(1)))
             }
-            WM_MOUSEWHEEL | WM_LBUTTONDBLCLK if inside(popup) => done,
+            WM_MOUSEWHEEL if inside(popup) => done,
             _ => None,
         }
     }

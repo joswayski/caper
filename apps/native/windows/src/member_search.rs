@@ -620,7 +620,11 @@ impl App {
                     }
                 }
             }
-            WM_LBUTTONDBLCLK if self.member_search_hit(x, y).is_some() => done,
+            WM_LBUTTONDBLCLK => match self.member_search_hit(x, y) {
+                Some(Part::Field) => done,
+                Some(_) => self.member_search_input(WM_LBUTTONDOWN, wp, x, y, ctrl, shift),
+                None => None,
+            },
             WM_SETCURSOR => {
                 let (px, py) = self.pointer?;
                 let cursor = match self.member_search_hit(px, py)? {

@@ -86,6 +86,7 @@ impl App {
             }
             crate::WM_MOUSELEAVE
             | WM_LBUTTONDOWN
+            | WM_LBUTTONDBLCLK
             | WM_RBUTTONDOWN
             | WM_MBUTTONDOWN
             | WM_MOUSEWHEEL

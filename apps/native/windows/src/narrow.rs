@@ -385,7 +385,7 @@ impl App {
                 SetCursor(LoadCursorW(None, IDC_HAND).ok());
             }
             return Some(LRESULT(1));
-        } else if msg == WM_LBUTTONDOWN {
+        } else if matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK) {
             if let Some(p) = hit {
                 self.focus_narrow(p);
                 self.narrow_activate(p);
@@ -465,7 +465,7 @@ impl App {
             return Some(LRESULT(0));
         }
         if self.narrow.menu && pointer {
-            if msg == WM_LBUTTONDOWN {
+            if matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK) {
                 self.narrow.menu = false;
                 self.focus_narrow(Part::Heading);
             }
@@ -483,7 +483,7 @@ impl App {
                 }
                 self.pointer = Some(at);
                 self.update_hover();
-                if msg == WM_LBUTTONDOWN
+                if matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK)
                     && let Some(i) = self.hover_member
                 {
                     self.open_member_profile(i, at.0, at.1);
@@ -506,7 +506,7 @@ impl App {
                 return Some(LRESULT(0));
             }
             if self.is_narrow() {
-                if msg == WM_LBUTTONDOWN {
+                if matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK) {
                     self.narrow_activate(Part::CloseMembers);
                 }
                 return Some(LRESULT(0));
@@ -519,7 +519,7 @@ impl App {
                 return Some(r);
             }
             match msg {
-                WM_LBUTTONDOWN => {
+                WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
                     if self.on_gear(at.0, at.1) {
                         self.open_settings();
                     } else if let Some(b) = self.foot_button_at(at.0, at.1) {

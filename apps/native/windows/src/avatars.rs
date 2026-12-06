@@ -731,9 +731,21 @@ impl crate::App {
         }
     }
 
-    /// A picture arrived: every panel that may show it redraws.
+    /// A picture arrived: every panel that may show it redraws (without
+    /// forcing a full relayout of unaffected surfaces).
     pub fn avatars_changed(&mut self) {
-        self.dirty = crate::Dirty::all();
+        self.dirty.rail = true;
+        self.dirty.sidebar = true;
+        self.dirty.header = true;
+        self.dirty.members = true;
+        self.dirty.overlay = true;
+        self.dirty.pins = true;
+        self.dirty.settings = true;
+        self.dirty.card = true;
+        self.dirty.profile = true;
+        self.dirty.suggest = true;
+        self.dirty.thread = true;
+        self.dirty.narrow = true;
         self.drawn = None;
         self.events |= crate::EV_ROWS;
         self.need = true;
