@@ -68,6 +68,8 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     private let suggestions = ComposerSuggestionsList()
     /// Escape closes them until the draft or caret moves again.
     private var dismissed = false
+    /// Bold, Italic and the other styles, above the box while text is selected.
+    private let formatBar = ComposerFormatBar()
     /// The recording bar, above the box while the microphone records: the draft stays editable.
     private let recordingBar = HostedView()
     private var recordingBarHeight: NSLayoutConstraint!
@@ -174,9 +176,11 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         textView.addGestureRecognizer(hold)
         textView.addGestureRecognizer(UIHoverGestureRecognizer(target: textView, action: #selector(ComposerTextView.inspectEmojiHover(_:))))
         suggestions.accepted = { [weak self] in self?.accept($0) }
+        formatBar.format = { [weak self] in self?.format($0) }
         NotificationCenter.default.addObserver(self, selector: #selector(keyboardWillChange(_:)), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(sceneDeactivating(_:)), name: UIScene.willDeactivateNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(sceneActivated(_:)), name: UIScene.didActivateNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(screenshotTaken), name: UIApplication.userDidTakeScreenshotNotification, object: nil)
         textView.accessibilityIdentifier = "message-composer"
         // The text view's own label carries the prompt.
         placeholder.accessibilityElementsHidden = true
@@ -245,6 +249,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         addSubview(schedule)
         addSubview(accessories)
         addSubview(suggestions)
+        addSubview(formatBar)
 
         height = textView.heightAnchor.constraint(equalToConstant: 42)
         NSLayoutConstraint.activate([
@@ -254,7 +259,10 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             suggestions.topAnchor.constraint(equalTo: accessories.bottomAnchor),
             suggestions.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
             suggestions.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -18),
-            recordingBar.topAnchor.constraint(equalTo: suggestions.bottomAnchor, constant: 3),
+            formatBar.topAnchor.constraint(equalTo: suggestions.bottomAnchor),
+            formatBar.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
+            formatBar.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -18),
+            recordingBar.topAnchor.constraint(equalTo: formatBar.bottomAnchor, constant: 3),
             recordingBar.leadingAnchor.constraint(equalTo: field.leadingAnchor),
             recordingBar.trailingAnchor.constraint(equalTo: field.trailingAnchor),
             field.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
@@ -309,7 +317,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         placeholder.text = prompt
         textView.accessibilityLabel = prompt
         textView.isEditable = enabled
-        if !enabled { suggestions.show(nil); textView.hideEmojiName() }
+        if !enabled { suggestions.show(nil); formatBar.show(nil); textView.hideEmojiName() }
         send.isEnabled = enabled && canSend
         send.accessibilityValue = sending ? "Sending" : nil
         // Disabled steps back to raised neutral chrome (below), not IconButton's fade.
@@ -517,6 +525,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
 
     func textViewDidBeginEditing(_ textView: UITextView) { render() }
     func textViewDidEndEditing(_ textView: UITextView) {
+        editingEnded = CACurrentMediaTime()
         // Swiped away with the timeline. A camera or picker the drawer opened
         // only covers it; the drawer comes back when that closes.
         // Leaving the foreground (a screenshot, too) only takes it away for now.
@@ -524,6 +533,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         typing.end()
         self.textView.hideEmojiName()
         suggestions.show(nil)
+        formatBar.show(nil)
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) { textView.hideEmojiName() }
@@ -579,6 +589,8 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             highlighting = false
         }
         suggest()
+        let selecting = textView.isFirstResponder && textView.isEditable && textView.markedTextRange == nil && textView.selectedRange.length > 0
+        formatBar.show(selecting ? MessageFormatting.selectionStyles(textView.text, selection: textView.selectedRange) : nil)
     }
     private var mentions: MentionSource?
 
@@ -715,18 +727,34 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     private var away = false
     /// The field had focus when the scene left the foreground.
     private var editingWhenAway = false
+    /// When editing last ended, and when a screenshot found the field focused.
+    /// The screenshot editor can take the keyboard before the scene reports
+    /// leaving, so focus that ended just before still counts as editing.
+    private var editingEnded: CFTimeInterval = -.infinity
+    private var editingAtScreenshot: CFTimeInterval = -.infinity
+    private var editingJustNow: Bool { textView.isFirstResponder || CACurrentMediaTime() - editingEnded < 1.5 }
+    @objc private func screenshotTaken() {
+        if window != nil, editingJustNow { editingAtScreenshot = CACurrentMediaTime() }
+    }
     @objc private func sceneDeactivating(_ notification: Notification) {
         guard let scene = notification.object as? UIScene, scene === window?.windowScene, !away else { return }
-        away = true; editingWhenAway = textView.isFirstResponder
+        away = true
+        editingWhenAway = editingJustNow || CACurrentMediaTime() - editingAtScreenshot < 3
+        editingAtScreenshot = -.infinity
     }
     @objc private func sceneActivated(_ notification: Notification) {
         guard let scene = notification.object as? UIScene, scene === window?.windowScene else { return }
         away = false
         let editing = editingWhenAway; editingWhenAway = false
         if drawer != nil { restoreDrawer() }
-        else if editing, window != nil, !isHidden, textView.isEditable, presentedByNothing, !textView.isFirstResponder {
-            textView.becomeFirstResponder()
-        }
+        else if editing { DispatchQueue.main.async { [weak self] in self?.refocus() } }
+    }
+    /// Back from the screenshot editor, the window may not be key yet: retry
+    /// briefly until the field takes the keyboard again.
+    private func refocus(left: Int = 5) {
+        guard !away, window != nil, !isHidden, textView.isEditable, presentedByNothing, drawer == nil,
+              !textView.isFirstResponder, !textView.becomeFirstResponder(), left > 0 else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.refocus(left: left - 1) }
     }
 
     /// The field returns while the cover is still closing, so wait for its
@@ -1109,6 +1137,101 @@ final class TypingIndicatorView: UIView {
     }
 
     private func stop() { (dots + emojiRow.arrangedSubviews).forEach { $0.layer.removeAnimation(forKey: "bounce") } }
+}
+
+/// Above the box while text is selected, as Android's and web's selection
+/// toolbars: Bold, Italic, Underline, Strikethrough and Inline code, then
+/// Quote, Code block and Spoiler after a gap. A style the selection already
+/// has shows pressed. It rises in and leaves at once.
+final class ComposerFormatBar: UIView {
+    var format: ((MessageStyle) -> Void)?
+    private let box = UIView()
+    private var buttons: [(UIButton, MessageFormattingAction)] = []
+    private var height: NSLayoutConstraint!
+
+    init() {
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        accessibilityIdentifier = "composer-formatting"
+        box.translatesAutoresizingMaskIntoConstraints = false
+        box.backgroundColor = UIKitStyle.surface
+        box.layer.cornerRadius = CaperTheme.Radius.popover
+        box.layer.cornerCurve = .continuous
+        box.layer.borderWidth = 1
+        box.layer.borderColor = UIKitStyle.border.cgColor
+        box.clipsToBounds = true
+        box.accessibilityLabel = "Message formatting"
+        box.shouldGroupAccessibilityChildren = true
+        // Eight buttons can outgrow a narrow phone: scroll rather than squeeze them.
+        let scroll = UIScrollView()
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.showsHorizontalScrollIndicator = false
+        let row = UIStackView()
+        row.translatesAutoresizingMaskIntoConstraints = false
+        for item in MessageFormattingAction.all {
+            if item.style == .quote { // A gap before Quote, as Discord.
+                let gap = UIView()
+                gap.widthAnchor.constraint(equalToConstant: 12).isActive = true
+                row.addArrangedSubview(gap)
+            }
+            let button = UIButton(type: .custom)
+            button.setImage(item.image(size: 17), for: .normal)
+            button.accessibilityLabel = item.title
+            button.accessibilityIdentifier = "format-\(item.icon)"
+            // Taps never take focus, so the keyboard and the selection stay.
+            button.addAction(UIAction { [weak self] _ in self?.format?(item.style) }, for: .touchUpInside)
+            button.widthAnchor.constraint(equalToConstant: 44).isActive = true
+            row.addArrangedSubview(button)
+            buttons.append((button, item))
+        }
+        addSubview(box)
+        box.addSubview(scroll)
+        scroll.addSubview(row)
+        height = heightAnchor.constraint(equalToConstant: 0)
+        let fit = box.widthAnchor.constraint(equalTo: row.widthAnchor)
+        fit.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            height, fit,
+            box.topAnchor.constraint(equalTo: topAnchor),
+            box.leadingAnchor.constraint(equalTo: leadingAnchor),
+            box.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
+            box.heightAnchor.constraint(equalToConstant: 44),
+            scroll.topAnchor.constraint(equalTo: box.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: box.bottomAnchor),
+            scroll.leadingAnchor.constraint(equalTo: box.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: box.trailingAnchor),
+            row.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+            row.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
+            row.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+            row.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+            row.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor),
+        ])
+        isHidden = true
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// The selection's styles while text is selected; nil hides the bar.
+    func show(_ styles: MessageStyle?) {
+        for (button, item) in buttons {
+            let pressed = styles?.contains(item.style) ?? false
+            // As web and Android: muted, or pressed in the accent at 28%.
+            button.tintColor = pressed ? UIKitStyle.text : UIKitStyle.muted
+            button.backgroundColor = pressed ? UIKitStyle.terracotta.withAlphaComponent(0.28) : .clear
+            button.accessibilityTraits = pressed ? [.button, .selected] : .button
+        }
+        let shown = styles != nil
+        guard shown == isHidden else { return }
+        isHidden = !shown
+        // A 4-point gap above the composer box.
+        height.constant = shown ? 48 : 0
+        box.layer.removeAllAnimations()
+        box.alpha = 1; box.transform = .identity
+        guard shown, !UIKitStyle.reduceMotion else { return }
+        box.alpha = 0; box.transform = CGAffineTransform(translationX: 0, y: 4)
+        let animator = UIViewPropertyAnimator(duration: UIKitStyle.motionFast, timingParameters: UIKitStyle.easeOut)
+        animator.addAnimations { [box] in box.alpha = 1; box.transform = .identity }
+        animator.startAnimation()
+    }
 }
 
 /// The composer's suggestions, as SwiftUI's ComposerSuggestionsView draws

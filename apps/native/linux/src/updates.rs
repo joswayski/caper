@@ -852,7 +852,7 @@ impl App {
         actions.append(&later);
         let primary = gtk::Button::with_label(match (update.can_apply, in_call) {
             (false, _) => "Download",
-            (true, true) => "Restart and leave call",
+            (true, true) => "Restart and rejoin call",
             (true, false) => "Restart to update",
         });
         primary.add_css_class("primary");

@@ -388,7 +388,7 @@ impl Dialog {
     pub(crate) fn update_primary(&self) -> &'static str {
         match self.update.as_ref().map(|u| u.can_apply) {
             Some(false) => "Download",
-            _ if self.in_call => "Restart and leave call",
+            _ if self.in_call => "Restart and rejoin call",
             _ => "Restart to update",
         }
     }
@@ -863,10 +863,10 @@ mod tests {
             ]
         );
         assert_eq!(d.update_footer(), None);
-        // In a call it says it will leave; a copy it can't replace downloads.
+        // In a call it says it will rejoin; a copy it can't replace downloads.
         assert_eq!(
             Dialog::update(release(), None, true).primary_label(),
-            "Restart and leave call"
+            "Restart and rejoin call"
         );
         let manual = Available {
             can_apply: false,

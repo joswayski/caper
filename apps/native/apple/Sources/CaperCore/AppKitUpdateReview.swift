@@ -105,7 +105,7 @@ import AppKit
         }
         let later = AppKitKitButton("Later") { [weak self] in self?.close() }
         later.keyEquivalent = "\u{1b}"
-        let install = AppKitKitButton(update.canApply ? (inCall ? "Restart and leave call" : "Restart to update") : "Download",
+        let install = AppKitKitButton(update.canApply ? (inCall ? "Restart and rejoin call" : "Restart to update") : "Download",
                                       kind: .primary) { [weak self] in
             guard let self else { return }
             self.update.canApply ? self.restart() : self.download()
