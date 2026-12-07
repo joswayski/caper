@@ -1,4 +1,5 @@
 import XCTest
+import ImageIO
 @testable import CaperCore
 
 final class ReactorSummaryTests: XCTestCase {
@@ -61,6 +62,32 @@ final class ReactorSummaryTests: XCTestCase {
         XCTAssertEqual(EmojiArtwork.name(for: "\u{2764}\u{FE0F}\u{200D}\u{1F525}"), "heart-on-fire")
         XCTAssertNil(EmojiArtwork.name(for: "\u{1F44D}\u{1F3FD}"), "unnamed variants show their glyph")
         XCTAssertNil(EmojiArtwork.name(for: "not an emoji"))
+    }
+
+    /// Each emoji bitmap is its sheet's cell, byte for byte, including cells on
+    /// a sheet's last row and column.
+    func testEmojiImagesAreTheirSheetCells() throws {
+        var bySheet: [Int: [EmojiCatalogEntry]] = [:]
+        var index = 0
+        while let entry = EmojiArtwork.entry(at: index) { bySheet[entry.sheet, default: []].append(entry); index += 1 }
+        XCTAssertGreaterThan(bySheet.count, 1)
+        for (sheet, entries) in bySheet {
+            let url = try XCTUnwrap(EmojiArtwork.resourceURL(name: "sheet-\(sheet)", extension: "png"))
+            let source = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
+            let reference = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+            let pixels = try XCTUnwrap(reference.dataProvider?.data as Data?)
+            let bytesPerPixel = reference.bitsPerPixel / 8, edge = EmojiArtwork.cellEdge
+            let corners = [entries.min { ($0.x + $0.y) < ($1.x + $1.y) }, entries.max { ($0.x + $0.y) < ($1.x + $1.y) }]
+            for entry in corners.compactMap({ $0 }) {
+                let image = try XCTUnwrap(EmojiArtwork.image(for: entry), entry.id)
+                XCTAssertEqual([image.width, image.height, image.bitsPerPixel], [edge, edge, reference.bitsPerPixel], entry.id)
+                let cell = (0..<edge).reduce(into: Data()) { data, row in
+                    let start = (entry.y + row) * reference.bytesPerRow + entry.x * bytesPerPixel
+                    data.append(pixels[start..<start + edge * bytesPerPixel])
+                }
+                XCTAssertEqual(image.dataProvider?.data as Data?, cell, "\(entry.id) on sheet \(sheet)")
+            }
+        }
     }
 
     func testReactorListDecodesTheServerShapeAndNullNames() throws {

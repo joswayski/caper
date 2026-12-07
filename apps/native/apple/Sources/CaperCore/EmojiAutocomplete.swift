@@ -882,15 +882,23 @@ public final class ComposerTextView: NSTextView {
     public override func moveRight(_ sender: Any?) { if hasMarkedText() { super.moveRight(sender) } else { moveVisible(backward: false, extending: false) } }
     public override func moveLeftAndModifySelection(_ sender: Any?) { if hasMarkedText() { super.moveLeftAndModifySelection(sender) } else { moveVisible(backward: true, extending: true) } }
     public override func moveRightAndModifySelection(_ sender: Any?) { if hasMarkedText() { super.moveRightAndModifySelection(sender) } else { moveVisible(backward: false, extending: true) } }
+    /// True while Delete selects what it is about to remove: hosts need not
+    /// offer formatting for that selection, which is gone a moment later.
+    public private(set) var selectingDeletion = false
+    private func selectDeletion(_ range: NSRange) {
+        selectingDeletion = true
+        setSelectedRange(range)
+        selectingDeletion = false
+    }
     public override func deleteBackward(_ sender: Any?) {
         guard !hasMarkedText() else { super.deleteBackward(sender); return }
         guard let range = MessageFormatting.deletionRange(string, selection: selectedRange(), backward: true) else { return }
-        setSelectedRange(range); super.deleteBackward(sender)
+        selectDeletion(range); super.deleteBackward(sender)
     }
     public override func deleteForward(_ sender: Any?) {
         guard !hasMarkedText() else { super.deleteForward(sender); return }
         guard let range = MessageFormatting.deletionRange(string, selection: selectedRange(), backward: false) else { return }
-        setSelectedRange(range); super.deleteForward(sender)
+        selectDeletion(range); super.deleteForward(sender)
     }
     public override func copy(_ sender: Any?) {
         guard selectedRange().length > 0 else { return }

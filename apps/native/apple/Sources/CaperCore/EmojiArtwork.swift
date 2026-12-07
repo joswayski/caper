@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import ImageIO
+import Accelerate
 @_implementationOnly import CaperMobile
 
 public struct EmojiCatalogEntry: Codable, Identifiable, Sendable, Equatable {
@@ -98,7 +99,7 @@ enum EmojiArtwork {
         EmojiImageCache.shared.image(for: entry)
     }
 
-    private static func resourceURL(name: String, extension ext: String) -> URL? {
+    static func resourceURL(name: String, extension ext: String) -> URL? {
         #if SWIFT_PACKAGE
         let bundle = Bundle.module
         #else
@@ -170,13 +171,12 @@ enum EmojiArtwork {
                 guard let url = EmojiArtwork.resourceURL(name: "sheet-\(entry.sheet)", extension: "png"),
                       let source = CGImageSourceCreateWithURL(url as CFURL, nil),
                       let loaded = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCache: false] as CFDictionary),
-                      let pixels = loaded.dataProvider?.data else { return nil }
-                let decoded = SheetBox(image: loaded, pixels: pixels)
+                      let decoded = SheetBox(image: loaded) else { return nil }
                 sheetCache.setObject(decoded, forKey: key)
                 sheet = decoded
             }
             let image = sheet.image
-            guard let base = CFDataGetBytePtr(sheet.pixels) else { return nil }
+            let base = UnsafePointer(sheet.pixels.assumingMemoryBound(to: UInt8.self))
             // The catalog contains CGImage pixel coordinates, not grid indices.
             // Copy that block's decoded bytes, in the sheet's own format.
             let edge = EmojiArtwork.cellEdge
@@ -185,7 +185,7 @@ enum EmojiArtwork {
             var block = Data(count: rowBytes * edge)
             block.withUnsafeMutableBytes { out in
                 for row in 0..<edge {
-                    memcpy(out.baseAddress! + row * rowBytes, base + (entry.y + row) * image.bytesPerRow + entry.x * bytesPerPixel, rowBytes)
+                    memcpy(out.baseAddress! + row * rowBytes, base + (entry.y + row) * sheet.bytesPerRow + entry.x * bytesPerPixel, rowBytes)
                 }
             }
             guard let provider = CGDataProvider(data: block as CFData),
@@ -197,10 +197,34 @@ enum EmojiArtwork {
         }
     }
 
+    /// A sheet decoded, in its own pixel format, into pages it maps itself.
+    /// Released, they go straight back to the system: malloc keeps a freed
+    /// block this large in the app's footprint, and `CGDataProvider.data`
+    /// grew each 16 MiB sheet into a 32 MiB one.
     private final class SheetBox {
         let image: CGImage
-        let pixels: CFData
-        init(image: CGImage, pixels: CFData) { self.image = image; self.pixels = pixels }
+        let pixels: UnsafeMutableRawPointer
+        let bytesPerRow: Int
+        private let size: Int
+
+        init?(image: CGImage) {
+            guard let space = image.colorSpace else { return nil }
+            bytesPerRow = image.width * image.bitsPerPixel / 8
+            size = bytesPerRow * image.height
+            guard let mapped = mmap(nil, size, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0),
+                  mapped != UnsafeMutableRawPointer(bitPattern: -1) else { return nil }
+            var format = vImage_CGImageFormat(bitsPerComponent: UInt32(image.bitsPerComponent), bitsPerPixel: UInt32(image.bitsPerPixel),
+                colorSpace: Unmanaged.passUnretained(space), bitmapInfo: image.bitmapInfo, version: 0, decode: nil,
+                renderingIntent: image.renderingIntent)
+            var buffer = vImage_Buffer(data: mapped, height: vImagePixelCount(image.height), width: vImagePixelCount(image.width), rowBytes: bytesPerRow)
+            guard vImageBuffer_InitWithCGImage(&buffer, &format, nil, image, vImage_Flags(kvImageNoAllocate)) == kvImageNoError else {
+                munmap(mapped, size)
+                return nil
+            }
+            self.image = image
+            pixels = mapped
+        }
+        deinit { munmap(pixels, size) }
     }
     private final class CGImageBox { let image: CGImage; init(_ image: CGImage) { self.image = image } }
 }

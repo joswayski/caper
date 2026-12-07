@@ -1651,11 +1651,15 @@ import CaperCore
                 composer.setSelectedRange(selection, affinity: composer.selectionAffinity, stillSelecting: false)
             }
             highlightDraft(storage, source: model.composerMentions)
+            // One assignment: each one makes the text view refresh the font
+            // panel, and a dozen of them were a fifth of a keystroke's work.
+            var attributes = composer.typingAttributes
             for key in [NSAttributedString.Key.composerDelimiter, .obliqueness, .backgroundColor, .toolTip, .draftLink, .kern] + composerFormattingAttributes {
-                composer.typingAttributes.removeValue(forKey: key)
+                attributes.removeValue(forKey: key)
             }
-            composer.typingAttributes[.font] = NativeStyle.font(14)
-            composer.typingAttributes[.foregroundColor] = NativeStyle.text
+            attributes[.font] = NativeStyle.font(14)
+            attributes[.foregroundColor] = NativeStyle.text
+            if !(attributes as NSDictionary).isEqual(to: composer.typingAttributes) { composer.typingAttributes = attributes }
             formattingDraft = false
         }
         let focused = composer.isEditable && composer.window?.firstResponder === composer
@@ -1665,6 +1669,7 @@ import CaperCore
         layoutSuggestions()
         let range = composer.selectedRange()
         let showFormat = focused && !composerField.isHidden && !composer.hasMarkedText() && range.length > 0 && !formatToolbarDismissed
+            && !composer.selectingDeletion
         if showFormat {
             formatToolbar.update(text: composer.string, selection: range)
             formatToolbar.present(frame: formatToolbarFrame())
