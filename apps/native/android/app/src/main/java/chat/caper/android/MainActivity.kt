@@ -55,6 +55,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.interaction.FocusInteraction
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -107,6 +108,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -5855,8 +5857,8 @@ internal fun counterTone(count: Int): Color {
 
 /**
  * New message (web's StartDirectDialog): one person opens a DM; adding more ([GROUP_MEMBER_LIMIT] with you) starts a group.
- * [people] suggests usernames (`/api/people`, refreshed by [loadPeople] on open); the lookup stays exact. A group with
- * exactly the chosen people offers [open] it or Start a new group.
+ * Each chosen person is a pill inside the To field, ahead of the text. [people] suggests usernames (`/api/people`, refreshed
+ * by [loadPeople] on open); the lookup stays exact. A group with exactly the chosen people offers [open] it or Start a new group.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable private fun StartDirectDialog(
@@ -5866,68 +5868,115 @@ internal fun counterTone(count: Int): Color {
     startGroup: (List<String>, Boolean, (String) -> Unit) -> Unit,
     start: (String, (String) -> Unit) -> Unit,
 ) {
+    // The text after the pills: the next username being typed.
     var username by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
-    var resolved by remember { mutableStateOf<Person?>(null) }
-    // People added so far; the field may hold one more.
+    // Everyone chosen so far, each a pill inside the field ahead of the text.
     var chosen by remember { mutableStateOf(emptyList<Person>()) }
+    // The typed username is being looked up (Finding…), and the conversation opens once that lookup is done.
+    var finding by remember { mutableStateOf(false) }
+    var openWhenFound by remember { mutableStateOf(false) }
     // An existing group has exactly these people: open it, or start another.
     var existing by remember { mutableStateOf<DirectConversation?>(null) }
-    val self = state.account?.id
-    val recipient = resolved ?: state.people?.firstOrNull { it.username == username }
-    val everyone = if (recipient != null && chosen.none { it.id == recipient.id }) chosen + recipient else chosen
-    val group = everyone.size > 1
+    val account = state.account
+    val self = account?.id
+    // A self-DM is allowed, and the group endpoint drops you, so only the others count.
+    val you = account?.let { a -> a.username?.let { Person(a.id, it, a.displayName ?: it, a.avatarId, a.avatarAsset, a.avatarUrl) } }
+    val field = remember { FocusRequester() }
     val full = chosen.size >= GROUP_MEMBER_LIMIT - 1
-    fun edited() { error = null; resolved = null; existing = null }
-    fun addRecipient() {
-        if (recipient == null || full) return
-        chosen = everyone; username = ""; edited()
+    val working = busy || finding
+    val pending = username.takeIf(::usernameValid)
+    val others = chosen.count { it.id != self } + if (pending != null && pending != you?.username && chosen.none { it.username == pending }) 1 else 0
+    val group = others > 1
+    fun edited() { error = null; existing = null }
+    fun known(name: String) = you?.takeIf { it.username == name } ?: state.people?.firstOrNull { it.username == name }
+    fun add(person: Person) {
+        if (!full && chosen.none { it.id == person.id }) chosen = chosen + person
+        username = ""; edited()
+        runCatching { field.requestFocus() }
     }
-    fun submit() {
-        if (busy) return
-        if (username.isNotEmpty() && recipient == null) {
-            if (!usernameValid(username)) { error = "Enter an exact valid username."; return }
-            error = null
-            lookup(username, { resolved = it }, { error = it })
-            return
-        }
-        if (everyone.isEmpty()) return
+    fun remove(person: Person) { chosen = chosen.filter { it.id != person.id }; edited() }
+    fun openChosen() {
+        if (chosen.isEmpty()) return
         error = null
-        if (!group) { start(everyone.single().username) { error = it }; return }
-        val match = self?.let { groupWith(state.directConversations, everyone.map { it.id } + it) }
-        if (match != null) existing = match else startGroup(everyone.map { it.username }, false) { error = it }
+        val people = chosen.filter { it.id != self }
+        if (people.size <= 1) { start((people.singleOrNull() ?: chosen.first()).username) { error = it }; return }
+        val match = self?.let { groupWith(state.directConversations, people.map { it.id } + it) }
+        if (match != null) existing = match else startGroup(people.map { it.username }, false) { error = it }
     }
+    // The typed username becomes a pill: a known person, otherwise the exact lookup. [open] then opens the conversation.
+    fun resolve(open: Boolean) {
+        if (!usernameValid(username)) { error = "Enter an exact valid username."; return }
+        val match = known(username)
+        if (match != null) { add(match); if (open) openChosen(); return }
+        error = null; finding = true
+        lookup(username, { finding = false; add(it); openWhenFound = open }, { finding = false; error = it })
+    }
+    fun submit() { if (!working) { if (username.isNotEmpty()) resolve(open = true) else openChosen() } }
+    // Enter/Done: a typed username becomes a pill; an empty field opens the conversation.
+    fun enter() { if (!working) { if (username.isNotEmpty()) resolve(open = false) else openChosen() } }
+    // The lookup's own request must finish before the conversation opens, or its end would clear the opening state.
+    LaunchedEffect(openWhenFound, busy) { if (openWhenFound && !busy) { openWhenFound = false; openChosen() } }
     LaunchedEffect(Unit) { loadPeople() }
     CaperDialog("New message", close, busy = busy, description = "Message one person, or add more to start a group of up to 10.") {
-        val field = remember { FocusRequester() }
         LaunchedEffect(Unit) { runCatching { field.requestFocus() } }
-        if (chosen.isNotEmpty()) FlowRow(Modifier.fillMaxWidth().semantics { contentDescription = "People in this conversation" },
-            horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            chosen.forEach { person ->
-                key(person.id) {
-                    Surface(color = SurfaceRaised, shape = CircleShape, border = BorderStroke(1.dp, Border)) {
-                        Row(Modifier.padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Avatar(person.displayName, 20.dp, avatarId = person.avatarId, avatarAsset = person.avatarAsset, avatarUrl = person.avatarUrl)
-                            Spacer(Modifier.width(6.dp))
-                            Text(person.displayName, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            val interactions = remember { MutableInteractionSource() }
-                            IconButton({ chosen = chosen.filter { it.id != person.id }; existing = null }, Modifier.size(36.dp), enabled = !busy, interactionSource = interactions) {
-                                Icon(painterResource(R.drawable.lucide_x), "Remove ${person.displayName}", Modifier.size(14.dp).iconMotion(IconMotion.Close, interactions), tint = TextMuted)
+        // The field is read-only while the conversation opens, so suggestions wait too.
+        val suggestions = if (working || full) emptyList() else people.filter { candidate -> chosen.none { it.username == candidate.username } }
+        UsernameSuggestions(username, { username = it; edited(); resolve(open = false) }, suggestions) { suggestionKeys, imeAction ->
+            // A token field styled like OutlinedTextField: the pills, then the text input in the remaining width.
+            val interactions = remember { MutableInteractionSource() }
+            val focused by interactions.collectIsFocusedAsState()
+            val colors = MaterialTheme.colorScheme
+            FlowRow(
+                Modifier.fillMaxWidth().heightIn(min = OutlinedTextFieldDefaults.MinHeight)
+                    .border(if (focused) OutlinedTextFieldDefaults.FocusedBorderThickness else OutlinedTextFieldDefaults.UnfocusedBorderThickness,
+                        if (focused) colors.primary else colors.outline, OutlinedTextFieldDefaults.shape)
+                    .pointerInput(Unit) { detectTapGestures { runCatching { field.requestFocus() } } }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("To", color = TextMuted, fontSize = 14.sp)
+                chosen.forEach { person ->
+                    key(person.id) {
+                        Surface(Modifier.entrance(MOTION_FAST, dy = 4.dp), color = SurfaceRaised, shape = CircleShape, border = BorderStroke(1.dp, Border)) {
+                            Row(Modifier.height(28.dp).padding(start = 4.dp, end = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Avatar(person.displayName, 20.dp, avatarId = person.avatarId, avatarAsset = person.avatarAsset, avatarUrl = person.avatarUrl)
+                                Spacer(Modifier.width(6.dp))
+                                Text(person.displayName, Modifier.widthIn(max = 160.dp), color = Text, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                val removeInteractions = remember { MutableInteractionSource() }
+                                Box(Modifier.padding(start = 2.dp).size(24.dp).clip(CircleShape)
+                                    .clickable(interactionSource = removeInteractions, indication = ripple(), enabled = !working, role = Role.Button) { remove(person) }
+                                    .semantics { contentDescription = "Remove ${person.displayName}" }, contentAlignment = Alignment.Center) {
+                                    Icon(painterResource(R.drawable.lucide_x), null, Modifier.size(14.dp).iconMotion(IconMotion.Close, removeInteractions), tint = TextMuted)
+                                }
                             }
                         }
                     }
                 }
+                val placeholder = when { full -> "Groups hold up to 10 people"; chosen.isEmpty() -> "@username"; else -> "Add someone else" }
+                BasicTextField(username, { username = normalizeUsername(it); edited() },
+                    Modifier.weight(1f).widthIn(min = 120.dp).focusRequester(field).then(suggestionKeys).onPreviewKeyEvent { event ->
+                        if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        when (event.key) {
+                            // Hardware keys only: on-screen keyboards delete through the IME without a key event.
+                            Key.Backspace -> (username.isEmpty() && chosen.isNotEmpty() && !working).also { if (it) remove(chosen.last()) }
+                            Key.Enter, Key.NumPadEnter -> (event.nativeKeyEvent.flags and android.view.KeyEvent.FLAG_SOFT_KEYBOARD == 0).also { if (it) enter() }
+                            else -> false
+                        }
+                    }.semantics { contentDescription = "To" },
+                    readOnly = working || full, singleLine = true, textStyle = TextStyle(color = Text, fontSize = 16.sp),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { imeAction(::enter) }),
+                    interactionSource = interactions, cursorBrush = SolidColor(colors.primary),
+                    decorationBox = { inner ->
+                        Box(Modifier.heightIn(min = 28.dp), contentAlignment = Alignment.CenterStart) {
+                            if (username.isEmpty()) Text(placeholder, color = TextMuted, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            inner()
+                        }
+                    })
             }
         }
-        // The field is read-only while the conversation opens, so suggestions wait too.
-        val suggestions = if (busy || full) emptyList() else people.filter { candidate -> chosen.none { it.username == candidate.username } }
-        UsernameSuggestions(username, { username = it; edited() }, suggestions) { suggestionKeys, imeAction ->
-            OutlinedTextField(username, { username = normalizeUsername(it); edited() }, label = { Text(if (chosen.isEmpty()) "Username" else "Add someone else") },
-                placeholder = { Text(if (full) "Groups hold up to 10 people" else "username") }, readOnly = busy || full,
-                modifier = Modifier.fillMaxWidth().focusRequester(field).then(suggestionKeys), singleLine = true,
-                keyboardActions = KeyboardActions(onDone = { imeAction { submit() } }))
-        }
-        Box(Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics { liveRegion = LiveRegionMode.Polite }) {
+        Box(Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }) {
             val shownExisting = existing
             when {
                 error != null -> Text(error!!, color = ErrorText, fontSize = 12.sp)
@@ -5937,27 +5986,16 @@ internal fun counterTone(count: Int): Color {
                         OutlinedButton({ open(shownExisting) }, enabled = !busy, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border), colors = neutralOutlinedButtonColors()) {
                             Text("Open ${shownExisting.title}", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        OutlinedButton({ startGroup(everyone.map { it.username }, true) { error = it } }, enabled = !busy, shape = MaterialTheme.shapes.small,
+                        OutlinedButton({ startGroup(chosen.filter { it.id != self }.map { it.username }, true) { error = it } }, enabled = !busy, shape = MaterialTheme.shapes.small,
                             border = BorderStroke(1.dp, Border), colors = neutralOutlinedButtonColors()) { Text("Start a new group") }
-                    }
-                }
-                recipient != null -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Avatar(recipient.displayName, 20.dp, avatarId = recipient.avatarId, avatarAsset = recipient.avatarAsset, avatarUrl = recipient.avatarUrl)
-                        Spacer(Modifier.width(8.dp))
-                        Text("${recipient.displayName} (@${recipient.username})", color = TextMuted, fontSize = 12.sp)
-                    }
-                    if (!full && recipient.id != self) TextButton(::addRecipient, enabled = !busy, shape = MaterialTheme.shapes.small, colors = neutralTextButtonColors()) {
-                        Icon(painterResource(R.drawable.lucide_plus), null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Add someone else")
                     }
                 }
             }
         }
-        val finding = username.isNotEmpty() && recipient == null
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             TextButton(close, enabled = !busy, shape = MaterialTheme.shapes.small, colors = neutralTextButtonColors()) { Text("Cancel") }; Spacer(Modifier.width(8.dp))
-            Button(::submit, enabled = !busy && (if (username.isNotEmpty()) usernameValid(username) else everyone.isNotEmpty()), shape = MaterialTheme.shapes.small, colors = primaryButtonColors()) {
-                PendingLabel(if (finding) "Find person" else if (group) "Start group" else "Open conversation", if (finding) "Finding…" else "Opening…", busy)
+            Button(::submit, enabled = !working && (chosen.isNotEmpty() || pending != null), shape = MaterialTheme.shapes.small, colors = primaryButtonColors()) {
+                PendingLabel(if (group) "Start group" else "Open conversation", if (finding) "Finding…" else "Opening…", working)
             }
         }
     }

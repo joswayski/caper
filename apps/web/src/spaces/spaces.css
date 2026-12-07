@@ -2268,26 +2268,6 @@ html[data-resizing-sections] * {
 .start-direct-error .space-form-error {
   margin: 0;
 }
-.start-direct-recipient {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 8px;
-  margin: 0;
-  color: var(--text-muted);
-  font-size: 0.72rem;
-  overflow-wrap: anywhere;
-}
-.start-direct-recipient .direct-avatar {
-  flex: 0 0 20px;
-  width: 20px;
-  height: 20px;
-  overflow: hidden;
-  border-radius: var(--radius-avatar);
-}
-.start-direct-recipient > span:not(.direct-avatar) {
-  min-width: 0;
-}
 .start-direct-form .primary {
   min-width: 140px;
 }
@@ -3875,32 +3855,72 @@ html[data-resizing-sections] * {
   height: 100%;
   box-shadow: none;
 }
-.start-direct-chosen {
+/* Chosen people are pills inside the field, ahead of the text typed next. */
+.start-direct-field {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 6px;
-  margin: 0 0 12px;
+  min-height: 42px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-composer);
+  cursor: text;
+}
+.start-direct-field:focus-within {
+  border-color: var(--terracotta);
+  outline: 2px solid rgb(var(--accent-rgb) / 0.22);
+}
+.start-direct-field ul {
+  display: contents;
+  margin: 0;
   padding: 0;
   list-style: none;
 }
-.start-direct-chosen li {
+.start-direct-field li {
   display: flex;
   align-items: center;
   gap: 2px;
-  padding: 3px 4px 3px 2px;
+  max-width: 100%;
+  height: 28px;
+  padding: 0 4px 0 3px;
   border: 1px solid var(--border);
   border-radius: var(--radius-pill);
   background: var(--surface-raised);
   font-size: 0.78rem;
+  font-weight: 600;
+  cursor: default;
+  animation: start-direct-pill-arrive var(--motion-fast) var(--ease-out);
 }
-.start-direct-chosen .direct-avatar {
+@keyframes start-direct-pill-arrive {
+  from {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .start-direct-field li {
+    animation: none;
+  }
+}
+.start-direct-field li > span:not(.direct-avatar) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.start-direct-field .direct-avatar {
+  flex: 0 0 20px;
   width: 20px;
   height: 20px;
-  margin-inline: 2px 4px;
+  margin-inline-end: 4px;
+  overflow: hidden;
   border-radius: var(--radius-avatar);
 }
-.start-direct-chosen button {
+.start-direct-field li button {
   display: grid;
+  flex: 0 0 auto;
   place-items: center;
   width: 20px;
   height: 20px;
@@ -3910,29 +3930,22 @@ html[data-resizing-sections] * {
   color: var(--text-muted);
   background: transparent;
 }
-.start-direct-chosen button:hover {
+.start-direct-field li button:hover {
   color: var(--text);
   background: var(--surface-composer);
 }
-.start-direct-chosen button svg {
+.start-direct-field li button svg {
   width: 13px;
   height: 13px;
 }
-.start-direct-recipient .start-direct-add {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 0;
+.space-field .start-direct-field input {
+  flex: 1 1 120px;
+  min-width: 120px;
+  height: 28px;
+  padding: 0 4px;
   border: 0;
-  color: var(--text);
-  background: none;
-  font: inherit;
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-.start-direct-add svg {
-  width: 12px;
-  height: 12px;
+  outline: 0;
+  background: transparent;
 }
 .start-direct-existing p {
   margin: 0 0 8px;

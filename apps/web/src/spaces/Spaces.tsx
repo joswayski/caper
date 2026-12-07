@@ -1755,7 +1755,8 @@ function ManageChannelDialog({
 }
 
 /**
- * Starts a DM with one person, or a group with several. Anyone can be found
+ * Starts a DM with one person, or a group with several. Chosen people become
+ * pills inside the field, ahead of the text you type next. Anyone can be found
  * by exact username for a DM; groups take people you share a space or DM with,
  * and the server refuses anyone else.
  */
@@ -1773,58 +1774,85 @@ function StartDirectDialog({
   onClose: () => void;
   onCreated: (conversation: DirectConversation) => void;
 }) {
+  const fieldId = useId();
+  const input = useRef<HTMLInputElement>(null);
   const [username, setUsername] = useState("");
-  const [pending, setPending] = useState(false);
+  const [pending, setPending] = useState<"find" | "open">();
   const [error, setError] = useState<string>();
-  const [resolved, setResolved] = useState<Person>();
-  // People added so far; the field may hold one more.
   const [chosen, setChosen] = useState<Person[]>([]);
   // An existing group has exactly these people: open it, or start another.
   const [existing, setExisting] = useState<DirectConversation>();
-  const recipient = resolved ?? people?.find((person) => person.username === username);
-  const everyone = recipient && !chosen.some((person) => person.id === recipient.id) ? [...chosen, recipient] : chosen;
-  const group = everyone.length > 1;
   const full = chosen.length >= GROUP_MEMBER_LIMIT - 1;
+  // You may message yourself, but the server leaves you out of groups.
+  const others = (list: Person[]) => list.filter((person) => person.id !== account?.id);
+  const typed = people?.find((person) => person.username === username);
+  const typedCounts = !!username && !(typed && (typed.id === account?.id || chosen.some((p) => p.id === typed.id)));
+  const group = others(chosen).length + (typedCounts ? 1 : 0) > 1;
+  const edited = () => {
+    setError(undefined);
+    setExisting(undefined);
+  };
+  const add = (person: Person) => {
+    setChosen((current) =>
+      current.some((item) => item.id === person.id) || current.length >= GROUP_MEMBER_LIMIT - 1
+        ? current
+        : [...current, person],
+    );
+    setUsername("");
+    edited();
+    input.current?.focus();
+  };
   const matches = usePeopleSuggestions({
     value: username,
     people: pending
       ? undefined
       : people?.filter((person) => person.id !== account?.id && !chosen.some((item) => item.id === person.id)),
     onChoose: (value) => {
-      setUsername(value);
-      setError(undefined);
-      setResolved(undefined);
-      setExisting(undefined);
+      const person = people?.find((item) => item.username === value);
+      if (person) add(person);
     },
   });
-  const addRecipient = () => {
-    if (!recipient || full) return;
-    setChosen(everyone);
-    setUsername("");
-    setResolved(undefined);
-    setExisting(undefined);
+  /** The typed username's person: a known one at once, anyone else by lookup. */
+  const resolve = async () => {
+    const invalid = usernameError(username);
+    if (invalid) return void setError(invalid);
+    if (typed) return typed;
+    setPending("find");
+    setError(undefined);
+    try {
+      return await lookupDirectPerson(username);
+    } catch (reason) {
+      setError(errorMessage(reason));
+    } finally {
+      setPending(undefined);
+    }
   };
-  const start = (separate: boolean) => {
-    setPending(true);
+  const start = (list: Person[], separate: boolean) => {
+    const targets = others(list);
+    if (targets.length > 1 && !separate && account) {
+      const match = groupWith(directs, [account.id, ...targets.map((person) => person.id)]);
+      if (match) return setExisting(match);
+    }
+    setPending("open");
     setError(undefined);
     const action =
-      everyone.length === 1
-        ? createDirectConversation(everyone[0].username)
-        : createGroupConversation(
-            everyone.map((person) => person.username),
+      targets.length > 1
+        ? createGroupConversation(
+            targets.map((person) => person.username),
             separate,
-          );
+          )
+        : createDirectConversation((targets[0] ?? list[0]).username);
     void action
       .then(onCreated)
       .catch((reason) => setError(errorMessage(reason)))
-      .finally(() => setPending(false));
+      .finally(() => setPending(undefined));
   };
   return (
     <Dialog
       title="New message"
       description="Message one person, or add more to start a group of up to 10."
       dismissOnBackdrop={!pending}
-      closeDisabled={pending}
+      closeDisabled={!!pending}
       onClose={onClose}
     >
       <form
@@ -1832,64 +1860,85 @@ function StartDirectDialog({
         onSubmit={(event) => {
           event.preventDefault();
           if (pending) return;
-          if (!recipient && username) {
-            if (usernameError(username)) return;
-            setPending(true);
-            setError(undefined);
-            void lookupDirectPerson(username)
-              .then(setResolved)
-              .catch((reason) => setError(errorMessage(reason)))
-              .finally(() => setPending(false));
-            return;
-          }
-          if (!everyone.length) return;
-          const match = group && account ? groupWith(directs, [account.id, ...everyone.map((p) => p.id)]) : undefined;
-          if (match) return setExisting(match);
-          start(false);
+          // A username still in the field joins the conversation too.
+          void (async () => {
+            let list = chosen;
+            if (username) {
+              const person = await resolve();
+              if (!person) return;
+              add(person);
+              if (!list.some((item) => item.id === person.id)) list = [...list, person];
+            }
+            if (list.length) start(list, false);
+          })();
         }}
       >
-        {chosen.length > 0 && (
-          <ul className="start-direct-chosen" aria-label="People in this conversation">
-            {chosen.map((person) => (
-              <li key={person.id}>
-                <span className="direct-avatar" aria-hidden="true">
-                  <Avatar person={person} name={person.displayName} />
-                </span>
-                <span>{person.displayName}</span>
-                <button
-                  type="button"
-                  aria-label={`Remove ${person.displayName}`}
-                  title="Remove"
-                  disabled={pending}
-                  onClick={() => {
-                    setChosen((current) => current.filter((item) => item.id !== person.id));
-                    setExisting(undefined);
-                  }}
-                >
-                  <X aria-hidden="true" />
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-        <label className="space-field">
-          {chosen.length ? "Add someone else" : "Username"}
-          <input
-            autoFocus
-            data-initial-focus
-            autoComplete="off"
-            value={username}
-            readOnly={pending || full}
-            placeholder={full ? "Groups hold up to 10 people" : "@username"}
-            {...matches.input}
-            onChange={(event) => {
-              setUsername(normalizeUsername(event.target.value));
-              setError(undefined);
-              setResolved(undefined);
-              setExisting(undefined);
+        <div className="space-field">
+          <label htmlFor={fieldId}>To</label>
+          {/* Clicking the field's empty space types into it, as on a real input. */}
+          <div
+            className="start-direct-field"
+            onPointerDown={(event) => {
+              if (event.target !== event.currentTarget) return;
+              event.preventDefault();
+              input.current?.focus();
             }}
-          />
-        </label>
+          >
+            {chosen.length > 0 && (
+              <ul aria-label="People in this conversation">
+                {chosen.map((person) => (
+                  <li key={person.id}>
+                    <span className="direct-avatar" aria-hidden="true">
+                      <Avatar person={person} name={person.displayName} />
+                    </span>
+                    <span title={`@${person.username}`}>{person.displayName}</span>
+                    <button
+                      type="button"
+                      aria-label={`Remove ${person.displayName}`}
+                      title="Remove"
+                      disabled={!!pending}
+                      onClick={() => {
+                        setChosen((current) => current.filter((item) => item.id !== person.id));
+                        edited();
+                        input.current?.focus();
+                      }}
+                    >
+                      <X aria-hidden="true" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <input
+              ref={input}
+              id={fieldId}
+              autoFocus
+              data-initial-focus
+              autoComplete="off"
+              value={username}
+              readOnly={!!pending || full}
+              placeholder={full ? "Groups hold up to 10 people" : chosen.length ? "Add someone else" : "@username"}
+              {...matches.input}
+              onKeyDown={(event) => {
+                matches.input.onKeyDown(event);
+                if (event.defaultPrevented || event.nativeEvent.isComposing || pending) return;
+                if (event.key === "Enter" && username) {
+                  // Enter turns the typed name into a pill; on an empty field it opens the conversation.
+                  event.preventDefault();
+                  void resolve().then((person) => person && add(person));
+                } else if (event.key === "Backspace" && !username && chosen.length) {
+                  event.preventDefault();
+                  setChosen((current) => current.slice(0, -1));
+                  edited();
+                }
+              }}
+              onChange={(event) => {
+                setUsername(normalizeUsername(event.target.value));
+                edited();
+              }}
+            />
+          </div>
+        </div>
         {matches.list}
         <div className="start-direct-error" aria-live="polite" aria-atomic="true">
           {error ? (
@@ -1898,36 +1947,21 @@ function StartDirectDialog({
             <div className="start-direct-existing">
               <p>You already have a group with these people.</p>
               <div>
-                <button type="button" className="secondary" disabled={pending} onClick={() => onCreated(existing)}>
+                <button type="button" className="secondary" disabled={!!pending} onClick={() => onCreated(existing)}>
                   Open {directTitle(existing)}
                 </button>
-                <button type="button" className="secondary" disabled={pending} onClick={() => start(true)}>
+                <button type="button" className="secondary" disabled={!!pending} onClick={() => start(chosen, true)}>
                   Start a new group
                 </button>
               </div>
             </div>
-          ) : recipient ? (
-            <p className="start-direct-recipient">
-              <span className="direct-avatar" aria-hidden="true">
-                <Avatar person={recipient} name={recipient.displayName} />
-              </span>
-              <span>
-                {recipient.displayName} (@{recipient.username})
-              </span>
-              {!full && recipient.id !== account?.id && (
-                <button type="button" className="start-direct-add" disabled={pending} onClick={addRecipient}>
-                  <Plus aria-hidden="true" />
-                  Add someone else
-                </button>
-              )}
-            </p>
           ) : null}
         </div>
         <SubmitRow
-          pending={pending}
-          label={username && !recipient ? "Find person" : group ? "Start group" : "Open conversation"}
-          pendingLabel={username && !recipient ? "Finding…" : "Opening…"}
-          disabled={username ? !!usernameError(username) : !everyone.length}
+          pending={!!pending}
+          label={group ? "Start group" : "Open conversation"}
+          pendingLabel={pending === "find" ? "Finding…" : "Opening…"}
+          disabled={username ? !!usernameError(username) : !chosen.length}
           onCancel={onClose}
         />
       </form>

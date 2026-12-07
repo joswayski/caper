@@ -24,6 +24,9 @@ pub struct PeopleField {
     /// Escape or a pick hides the rows until the text changes again.
     hidden: Cell<bool>,
     changed: RefCell<Option<Changed>>,
+    /// Set by token fields: a picked row is handed over instead of filling
+    /// the text.
+    picked: RefCell<Option<Changed>>,
 }
 
 impl PeopleField {
@@ -48,6 +51,7 @@ impl PeopleField {
             selected: Cell::new(0),
             hidden: Cell::new(false),
             changed: RefCell::default(),
+            picked: RefCell::default(),
         });
         let weak = Rc::downgrade(&field);
         field.entry.connect_changed(move |entry| {
@@ -106,6 +110,11 @@ impl PeopleField {
     /// Calls `changed` with the normalized text after each edit.
     pub fn connect_changed(&self, changed: impl Fn(&str) + 'static) {
         *self.changed.borrow_mut() = Some(Box::new(changed));
+    }
+
+    /// Calls `picked` with a chosen row's username, leaving the text to it.
+    pub fn connect_picked(&self, picked: impl Fn(&str) + 'static) {
+        *self.picked.borrow_mut() = Some(Box::new(picked));
     }
 
     pub fn set_people(self: &Rc<Self>, people: Vec<Person>) {
@@ -206,6 +215,11 @@ impl PeopleField {
         };
         let field = self.clone();
         glib::idle_add_local_once(move || {
+            if let Some(picked) = field.picked.borrow().as_ref() {
+                picked(&username);
+                field.entry.grab_focus_without_selecting();
+                return;
+            }
             field.entry.set_text(&username);
             field.entry.set_position(-1);
             field.entry.grab_focus_without_selecting();

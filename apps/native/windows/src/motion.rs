@@ -586,6 +586,10 @@ impl App {
                 .as_ref()
                 .is_some_and(|t| t.rows.arrivals.active() || t.send.active())
             || self.profile.as_ref().is_some_and(|c| c.send.active())
+            || self
+                .dialog
+                .as_ref()
+                .is_some_and(crate::overlay::Dialog::pill_arriving)
     }
 
     pub fn arm_arrivals(&self) {
@@ -618,6 +622,13 @@ impl App {
         }
         if let Some(c) = &mut self.profile {
             self.dirty.profile |= c.send.tick(crate::files::motion());
+        }
+        // New message's arriving pill, through its final frame.
+        if let Some(d) = self.dialog.as_mut().filter(|d| d.arrival.is_some()) {
+            if !d.pill_arriving() || !crate::files::motion() {
+                d.arrival = None;
+            }
+            self.dirty.overlay = true;
         }
         if self
             .format_motion

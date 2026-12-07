@@ -112,33 +112,45 @@ async function testRecipientLookup() {
     browser("fill", ".space-dialog input", "az");
     assert.equal(evaluate('!!document.querySelector(".people-suggestions")'), false);
     assert.equal(evaluate(`document.querySelector('${submit}').disabled`), true);
+    const pills = () => evaluate('[...document.querySelectorAll(".start-direct-field li")].map(li => li.textContent)');
     browser("fill", ".space-dialog input", "azz");
-    assert.equal(evaluate(`document.querySelector('${submit}').textContent`), "Find person");
+    assert.equal(evaluate(`document.querySelector('${submit}').textContent`), "Open conversation");
     screenshot(`dm-lookup-unknown-${width}`);
-    browser("click", submit);
+    browser("press", "Enter");
     wait('!!document.querySelector(".space-form-error")');
     assert.match(evaluate('document.querySelector(".space-form-error").textContent'), /not found/i);
+    assert.deepEqual(pills(), [], "A missing account never becomes a pill");
     assert.equal((await conversations()).conversations.length, 0);
     screenshot(`dm-lookup-error-${width}`);
     // Jordan shares no spaces or DMs: absence from suggestions isn't absence from Caper.
     browser("fill", ".space-dialog input", "jordan");
     browser("press", "Enter");
-    wait('document.querySelector(".start-direct-recipient")?.textContent.includes("Jordan (@jordan)")');
+    wait('document.querySelector(".start-direct-field li")?.textContent === "Jordan"');
+    assert.equal(evaluate('document.querySelector(".space-dialog input").value'), "", "A pill clears the text");
+    assert.equal(evaluate('document.activeElement === document.querySelector(".space-dialog input")'), true);
     assert.equal(evaluate(`document.querySelector('${submit}').textContent`), "Open conversation");
     assert.equal((await conversations()).conversations.length, 0, "Finding a recipient must not send a request");
     screenshot(`dm-lookup-confirmed-${width}`);
-    browser("fill", ".space-dialog input", "jordanx");
-    assert.equal(evaluate(`document.querySelector('${submit}').textContent`), "Find person");
-    assert.equal(evaluate('!!document.querySelector(".start-direct-recipient")'), false);
+    // Choosing a suggestion adds the next pill at once; typing another makes a group.
+    browser("fill", ".space-dialog input", "ma");
+    wait('!!document.querySelector(".people-suggestions")');
+    browser("press", "Enter");
+    wait('document.querySelectorAll(".start-direct-field li").length === 2');
+    assert.equal(evaluate(`document.querySelector('${submit}').textContent`), "Start group");
+    screenshot(`dm-pills-group-${width}`);
+    browser("press", "Backspace");
+    assert.deepEqual(pills(), ["Jordan"], "Backspace in the empty field removes the last pill");
+    browser("click", '.start-direct-field button[aria-label="Remove Jordan"]');
+    assert.deepEqual(pills(), []);
+    assert.equal(evaluate(`document.querySelector('${submit}').disabled`), true);
     browser("fill", ".space-dialog input", "alex");
     assert.equal(
       evaluate(`document.querySelector('${submit}').textContent`),
       "Open conversation",
       "Known exact recipients need no lookup",
     );
+    // A typed username still in the field opens with one click.
     browser("fill", ".space-dialog input", "jordan");
-    browser("click", submit);
-    wait('!!document.querySelector(".start-direct-recipient")');
     browser("click", submit);
     wait('!document.querySelector(".space-dialog[open]")');
     const created = (await conversations()).conversations;
@@ -146,8 +158,14 @@ async function testRecipientLookup() {
     assert.equal(created[0].peer.username, "jordan");
     assert.equal(created[0].status, "outgoing");
 
-    if (width === 390) browser("click", ".navigation-toggle");
+    if (width === 390) {
+      // Opening the DM closes the phone navigation; reopen it once that settles.
+      wait('!document.querySelector(".navigation-open")');
+      browser("click", ".navigation-toggle");
+      wait('!!document.querySelector(".navigation-open")');
+    }
     browser("click", '[aria-label="New direct message"]');
+    wait('!!document.querySelector(".space-dialog input")');
     browser("fill", ".space-dialog input", "maya");
     wait('!!document.querySelector(".people-suggestions")');
     const buttonRect = () => evaluate(`document.querySelector('${submit}').getBoundingClientRect().toJSON()`);
@@ -167,7 +185,7 @@ async function testRecipientLookup() {
       "One click must open the exact recipient while suggestions are showing",
     );
     console.log(
-      `PASS: recipient lookup, missing account, confirmation, edit invalidation, known recipient and explicit creation at ${width}px`,
+      `PASS: recipient lookup, missing account, pills from lookup and suggestions, Backspace/× removal, group label, known recipient and one-click creation at ${width}px`,
     );
   }
 }
@@ -355,8 +373,6 @@ async function testDirectMessages() {
   assert.match(evaluate('document.querySelector(".space-form-error").textContent'), /not found/i);
   screenshot("dm-start-error");
   browser("fill", ".space-dialog input", "fixture_alex");
-  browser("click", '.space-dialog button[type="submit"]');
-  wait('!!document.querySelector(".start-direct-recipient")');
   browser("click", '.space-dialog button[type="submit"]');
   wait(
     'document.querySelector(".chat-heading")?.textContent.includes("TEST FIXTURE Alex") && !document.querySelector(".space-dialog[open]")',

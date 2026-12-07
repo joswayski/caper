@@ -122,7 +122,7 @@ impl Dialog {
         }
     }
 
-    /// The invitation dialog's heading, or the New DM dialog's person.
+    /// The invitation dialog's heading, or Create a channel's privacy note.
     pub fn hint_text(&self) -> String {
         if self.kind == Kind::CreateChannel {
             return self.privacy_note();
@@ -130,7 +130,7 @@ impl Dialog {
         match self.invitation.as_deref() {
             Some(Invitation::Space(s)) => format!("Join {}?", s.name),
             Some(Invitation::Channel(c)) => format!("Join #{}?", c.channel.name),
-            None => self.recipient_label().unwrap_or_default(),
+            None => String::new(),
         }
     }
 

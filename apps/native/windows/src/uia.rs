@@ -1167,7 +1167,7 @@ fn name(a: &App, id: Id) -> String {
                 DPart::EmojiForm(k) => d.emoji_form_name(k),
                 DPart::SpaceEmoji(k) => d.space_emoji_name(k),
                 DPart::Field if d.kind == Kind::AddEmoji => "Emoji name".into(),
-                DPart::Field if d.kind == Kind::StartDirect => "Username".into(),
+                DPart::Field | DPart::Label if d.kind == Kind::StartDirect => "To".into(),
                 DPart::Field if d.shortcut_help() => "Search shortcuts".into(),
                 DPart::Field if d.switcher() => "Find a conversation".into(),
                 DPart::Field if d.kind == Kind::Browse => "Search channels".into(),
@@ -1220,12 +1220,7 @@ fn name(a: &App, id: Id) -> String {
                 DPart::Hint if d.kind == Kind::Browse => d.browse_empty().into(),
                 DPart::Channel(k) => d.browse_row_name(k),
                 DPart::Field => "Message".into(),
-                DPart::Hint
-                    if matches!(
-                        d.kind,
-                        Kind::StartDirect | Kind::Invitation | Kind::CreateChannel
-                    ) =>
-                {
+                DPart::Hint if matches!(d.kind, Kind::Invitation | Kind::CreateChannel) => {
                     d.hint_text()
                 }
                 DPart::Error => d.error.clone().unwrap_or_default(),

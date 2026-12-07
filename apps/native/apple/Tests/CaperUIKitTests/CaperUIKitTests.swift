@@ -1507,8 +1507,8 @@ final class CaperUIKitTests: XCTestCase {
         screenshot("uikit-conversation-empty")
     }
 
-    /// Browse lists DMs under the channels; New message opens a DM by exact
-    /// username, and the conversation sends like a channel.
+    /// Browse lists DMs under the channels; New message turns a username into
+    /// a pill and opens the DM, and the conversation sends like a channel.
     func testNewDirectMessageOpensAndSends() {
         let app = launch()
         XCTAssertTrue(row(Self.latest).waitForExistence(timeout: 30))
@@ -1519,15 +1519,12 @@ final class CaperUIKitTests: XCTestCase {
         newMessage.tap()
         let username = app.textFields["dm-username"]
         XCTAssertTrue(username.waitForExistence(timeout: 10))
-        username.typeText("maya")
         let submit = app.buttons["dm-create-submit"]
-        // A known person opens at once; anyone else is found first.
-        if submit.label == "Find person" {
-            submit.tap()
-            expectation(for: NSPredicate(format: "label == %@", "Open conversation"), evaluatedWith: submit)
-            waitForExpectations(timeout: 10)
-        }
-        XCTAssertTrue(app.staticTexts["Maya (@maya)"].exists, "The sheet names who you'll message")
+        XCTAssertFalse(submit.isEnabled, "Nobody chosen yet")
+        // Return picks the highlighted suggestion, or finds the exact username.
+        username.typeText("maya\n")
+        XCTAssertTrue(app.buttons["dm-remove-maya"].waitForExistence(timeout: 10), "Maya shows as a pill in the To field")
+        XCTAssertEqual(submit.label, "Open conversation")
         submit.tap()
         let composer = app.textViews["message-composer"]
         XCTAssertTrue(composer.waitForExistence(timeout: 10))

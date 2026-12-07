@@ -583,16 +583,26 @@ const FIELD_PAD_Y: f32 = 8.0;
 /// The edit field shows this many lines, then scrolls.
 const FIELD_LINES: f32 = 6.0;
 pub(crate) const DIRECT_FIELD_H: f32 = 42.0;
-/// New message's added person, with Remove.
-const CHIP_H: f32 = 40.0;
 /// New message's `Part::LinkAction`s.
-pub const ADD_PERSON: u8 = 0;
 pub const OPEN_GROUP: u8 = 1;
 pub const NEW_GROUP: u8 = 2;
 /// A suggested person's row, and the highlighted row's fill (egui's).
 const SUGGEST_H: f32 = 44.0;
-/// The found person's 20-DIP avatar and the gap after it.
-const RECIPIENT_FACE: f32 = 28.0;
+/// New message's To field: each person is a 28-DIP pill inside the box,
+/// 7 DIPs in from its edge (one row keeps the 42-DIP field), 6 apart: a
+/// 20-DIP avatar 4 DIPs in, the name, and a 20-DIP × 4 DIPs from the end.
+const PILL_H: f32 = 28.0;
+const PILL_GAP: f32 = 6.0;
+const PILL_INSET: f32 = (DIRECT_FIELD_H - PILL_H) / 2.0;
+const PILL_PAD: f32 = 4.0;
+const PILL_FACE: f32 = 20.0;
+const PILL_X: f32 = 20.0;
+/// A pill's width beyond its name: pads, avatar and the gaps around it, ×.
+const PILL_CHROME: f32 = PILL_PAD + PILL_FACE + 6.0 + 2.0 + PILL_X + PILL_PAD;
+/// The narrowest the text input gets after the pills before it wraps.
+const PILL_INPUT_MIN: f32 = 140.0;
+/// At most 9 pills: a group holds 10 people with you.
+pub const MAX_PILLS: usize = caper_client::model::GROUP_MEMBER_LIMIT - 1;
 
 /// What a Leave dialog leaves: a space, or one of its channels; its name,
 /// and whether leaving loses access (a private channel you don't own).
@@ -630,18 +640,23 @@ pub struct Dialog {
     /// How far the history's body is scrolled, and where it shows.
     pub scroll: f32,
     pub body: Rect,
-    /// The New DM dialog's person for the typed username (someone you
-    /// know, or the lookup's answer), the username it is for, and whether
-    /// the conversation is opening.
-    pub recipient: Option<core::Person>,
+    /// The username the field's text was last checked as, whether the
+    /// conversation is opening, and (New message) whether the running
+    /// lookup's person opens the conversation once added (the primary
+    /// button resolved a typed username) rather than only becoming a pill.
     pub resolved: String,
     pub creating: bool,
-    /// New message's people added so far (the field may name one more),
-    /// and the group with exactly them, offered before starting another
-    /// (its ID and title).
+    pub then_open: bool,
+    /// New message's people, the pills in its To field, and the group
+    /// with exactly them, offered before starting another (its ID and
+    /// title).
     pub chosen: Vec<core::Person>,
     pub existing: Option<(String, String)>,
-    /// Your account, whom New message never adds.
+    /// The newest pill's person and when it arrived, while its entrance
+    /// runs.
+    pub arrival: Option<(String, std::time::Instant)>,
+    /// Your account, whom New message never suggests and doesn't count
+    /// among the people a conversation is with.
     pub me: Option<String>,
     /// The New DM field's people suggestions (egui's `people_field`): the
     /// rows for the typed text, the highlighted one, and whether Escape or
@@ -760,11 +775,12 @@ impl Dialog {
             history: None,
             scroll: 0.0,
             body: (0.0, 0.0, 0.0, 0.0),
-            recipient: None,
             resolved: String::new(),
             creating: false,
+            then_open: false,
             chosen: Vec::new(),
             existing: None,
+            arrival: None,
             me: None,
             suggestions: Vec::new(),
             selected: 0,
@@ -887,31 +903,74 @@ impl Dialog {
         }
     }
 
-    /// New message's people: those added, then the one the field names.
-    pub fn everyone(&self) -> Vec<core::Person> {
-        let mut everyone = self.chosen.clone();
-        if let Some(p) = &self.recipient
-            && !everyone.iter().any(|c| c.id == p.id)
-        {
-            everyone.push(p.clone());
+    /// Whether New message's To field holds as many pills as a group
+    /// allows; its text input is then read-only.
+    pub fn start_full(&self) -> bool {
+        self.chosen.len() >= MAX_PILLS
+    }
+
+    /// New message's typed username, while it is long enough (3) to name
+    /// someone.
+    fn typed_username(&self) -> Option<String> {
+        Some(self.draft()).filter(|name| name.len() >= 3)
+    }
+
+    /// How many people other than you New message opens with: its pills
+    /// plus a typed username not already among them.
+    pub fn start_others(&self) -> usize {
+        let me = self.me.as_deref();
+        let pills = self.chosen.iter().filter(|p| Some(p.id.as_str()) != me);
+        let typed = self
+            .typed_username()
+            .filter(|name| !self.chosen.iter().any(|p| &p.username == name));
+        pills.count() + usize::from(typed.is_some())
+    }
+
+    /// New message's text input placeholder: "@username" before the first
+    /// pill, "Add someone else" after it, and why no more fit once full.
+    pub fn start_placeholder(&self) -> &'static str {
+        if self.start_full() {
+            caper_client::model::GROUP_FULL_PLACEHOLDER
+        } else if self.chosen.is_empty() {
+            "@username"
+        } else {
+            "Add someone else"
         }
-        everyone
     }
 
-    /// Whether "Add someone else" shows: someone else is named and the
-    /// group has room (10 with you).
-    pub fn can_add_recipient(&self, me: Option<&str>) -> bool {
-        self.recipient
-            .as_ref()
-            .is_some_and(|p| Some(p.id.as_str()) != me)
-            && self.chosen.len() + 1 < caper_client::model::GROUP_MEMBER_LIMIT
+    /// Adds `p` as a pill in New message's To field (unless already there
+    /// or full), then clears the text for the next name, keeping focus.
+    pub fn add_person(&mut self, p: core::Person, live: Option<&crate::live::Live>) {
+        if !self.chosen.iter().any(|c| c.id == p.id) && !self.start_full() {
+            self.arrival =
+                crate::files::motion().then(|| (p.id.clone(), std::time::Instant::now()));
+            self.chosen.push(p);
+        }
+        self.existing = None;
+        self.error = None;
+        self.field.text.clear();
+        self.field.caret = 0;
+        self.field.anchor = 0;
+        self.field.focused = true;
+        self.username_changed(live);
     }
 
-    /// New message's "Add someone else", "Open {group}" and "Start a new
-    /// group" (`Part::LinkAction`s `ADD_PERSON`, `OPEN_GROUP`, `NEW_GROUP`).
+    /// Removes pill `k` from New message's To field, at once.
+    pub fn remove_person(&mut self, k: usize) {
+        if k < self.chosen.len() {
+            let p = self.chosen.remove(k);
+            if self.arrival.as_ref().is_some_and(|(id, _)| *id == p.id) {
+                self.arrival = None;
+            }
+            self.existing = None;
+            self.error = None;
+        }
+    }
+
+    /// New message's "Open {group}" and "Start a new group"
+    /// (`Part::LinkAction`s `OPEN_GROUP`, `NEW_GROUP`).
     pub fn start_action_label(&self, k: u8) -> String {
         match k {
-            ADD_PERSON => "Add someone else".into(),
             OPEN_GROUP => format!(
                 "Open {}",
                 self.existing
@@ -922,32 +981,28 @@ impl Dialog {
         }
     }
 
-    /// Chosen person `k`'s row and its Remove, as spoken.
+    /// Pill `k`, as spoken.
     pub fn chosen_name(&self, k: usize) -> String {
         self.chosen.get(k).map_or_else(String::new, |p| {
             format!("{} @{}", p.display_name, p.username)
         })
     }
 
-    /// Who the New DM dialog will open, as egui shows them.
-    pub fn recipient_label(&self) -> Option<String> {
-        let p = self.recipient.as_ref()?;
-        Some(format!("{} \u{b7} @{}", p.display_name, p.username))
-    }
-
     /// The New DM field's text changed: it keeps only username characters
-    /// (egui's `normalize_username`), and a new username drops the person
-    /// found for the old one, matching someone you know instead.
+    /// (egui's `normalize_username`), none once New message is full, and
+    /// a new username clears the last one's error and suggestions.
     fn username_changed(&mut self, live: Option<&crate::live::Live>) {
         let typed = self.draft();
-        let name = caper_client::names::normalize_username(&typed);
+        let mut name = caper_client::names::normalize_username(&typed);
+        if self.kind == Kind::StartDirect && self.start_full() {
+            name.clear();
+        }
         if name != typed {
             self.field.text = gfx::wide(&name);
             self.field.caret = self.field.caret.min(self.field.text.len());
             self.field.anchor = self.field.anchor.min(self.field.text.len());
         }
         if name != self.resolved {
-            self.recipient = live.and_then(|l| l.person_named(&name)).cloned();
             self.error = None;
             self.existing = None;
             if let Some(ip) = self.inviting.as_deref_mut() {
@@ -1026,13 +1081,16 @@ impl Dialog {
         self.selected = self.selected.min(self.suggestions.len().saturating_sub(1));
     }
 
-    /// Puts suggestion `k`'s exact username in the field with the caret
-    /// after it, and hides the list until the text changes. It never
-    /// submits.
+    /// New message adds suggestion `k` as a pill; Invite people puts its
+    /// exact username in the field with the caret after it, and hides the
+    /// list until the text changes. It never submits.
     fn choose(&mut self, k: usize, live: Option<&crate::live::Live>) {
         let Some(p) = self.suggestions.get(k) else {
             return;
         };
+        if self.kind == Kind::StartDirect {
+            return self.add_person(p.clone(), live);
+        }
         self.field.text = gfx::wide(&p.username);
         self.field.caret = self.field.text.len();
         self.field.anchor = self.field.caret;
@@ -1051,10 +1109,7 @@ impl Dialog {
             (Kind::History | Kind::Reactions, _) => "Close",
             (Kind::StartDirect, true) if self.creating => "Opening\u{2026}",
             (Kind::StartDirect, true) => "Finding\u{2026}",
-            (Kind::StartDirect, false) if self.recipient.is_none() && !self.draft().is_empty() => {
-                "Find person"
-            }
-            (Kind::StartDirect, false) if self.everyone().len() > 1 => "Start group",
+            (Kind::StartDirect, false) if self.start_others() > 1 => "Start group",
             (Kind::StartDirect, false) => "Open conversation",
             (Kind::Block, false) => "Block",
             (Kind::Block, true) => "Blocking\u{2026}",
@@ -1136,12 +1191,9 @@ impl Dialog {
                         Kind::Edit => caper_client::edits::valid_text(&self.draft()),
                         Kind::Delete | Kind::Block | Kind::LeaveSpace | Kind::LeaveChannel => true,
                         Kind::History | Kind::Browse | Kind::Reactions => false,
-                        Kind::StartDirect
-                            if self.recipient.is_none() && !self.draft().is_empty() =>
-                        {
-                            self.draft().len() >= 3
+                        Kind::StartDirect => {
+                            !self.chosen.is_empty() || self.typed_username().is_some()
                         }
-                        Kind::StartDirect => !self.everyone().is_empty(),
                         // Only a link the shared parser accepts can continue.
                         Kind::JoinInvite => {
                             self.invite.is_some()
@@ -1374,6 +1426,8 @@ impl Dialog {
         .max(200.0);
         let inner = card_w - 2.0 * CARD_PAD;
         let mut parts = Vec::new();
+        // New message's text input, card-relative, when it isn't the box's.
+        let mut input: Option<(f32, f32)> = None;
         let mut y = 0.0;
         let title = layout(g, &self.title(), &g.formats.dialog_title, inner)?;
         parts.push((Part::Title, (0.0, y, inner, height(&title))));
@@ -1496,23 +1550,51 @@ impl Dialog {
             }
         }
         if self.kind == Kind::StartDirect {
-            // The people added so far, each with Remove.
-            if !self.chosen.is_empty() {
-                y += 12.0;
-                let rw = width(&layout(g, "Remove", &g.formats.button, 1e6)?) + 24.0;
-                for k in 0..self.chosen.len() {
-                    parts.push((Part::Member(k), (0.0, y, inner - rw - 12.0, CHIP_H)));
-                    let by = y + (CHIP_H - 32.0) / 2.0;
-                    parts.push((Part::RemoveMember(k), (inner - rw, by, rw, 32.0)));
-                    y += CHIP_H;
-                }
-            }
-            // One line, egui's 42-DIP username field, then who it finds.
+            // "To", then the field: its pills (each with its ×) ahead of
+            // the text input, which keeps the room after the last pill or
+            // takes a row of its own; the box grows a row at a time from
+            // egui's 42-DIP field. The pills come first so their × wins a
+            // click over the box; the box draws them.
             y += 12.0;
+            let label = layout(g, "To", &g.formats.dialog_note, inner)?;
+            parts.push((Part::Label, (0.0, y, inner, height(&label))));
+            y += height(&label) + 6.0;
+            let right = inner - PILL_INSET;
+            let (mut x, mut row) = (PILL_INSET, 0.0_f32);
+            for (k, p) in self.chosen.iter().enumerate() {
+                let name = layout(g, &p.display_name, &g.formats.direct_name, 1e6)?;
+                let pw = (width(&name) + PILL_CHROME).min(right - PILL_INSET);
+                if x > PILL_INSET && x + pw > right {
+                    x = PILL_INSET;
+                    row += 1.0;
+                }
+                let py = y + PILL_INSET + row * (PILL_H + PILL_GAP);
+                parts.push((Part::Member(k), (x, py, pw, PILL_H)));
+                let bx = x + pw - PILL_PAD - PILL_X;
+                let by = py + (PILL_H - PILL_X) / 2.0;
+                parts.push((Part::RemoveMember(k), (bx, by, PILL_X, PILL_X)));
+                x += pw + PILL_GAP;
+            }
+            let full_w = inner - 2.0 * FIELD_PAD_X;
             self.field
-                .relayout_with(g, &g.formats.composer, 15.0, inner - 2.0 * FIELD_PAD_X)?;
-            parts.push((Part::Field, (0.0, y, inner, DIRECT_FIELD_H)));
-            y += DIRECT_FIELD_H;
+                .relayout_with(g, &g.formats.composer, 15.0, full_w)?;
+            let typed_w = self.field.layout.as_ref().map_or(0.0, width);
+            let hint = layout(g, self.start_placeholder(), &g.formats.composer, 1e6)?;
+            let need = PILL_INPUT_MIN.max(typed_w.max(width(&hint)) + 4.0);
+            let (tx, row) = if self.chosen.is_empty() {
+                (FIELD_PAD_X, row)
+            } else if x + need > inner - FIELD_PAD_X {
+                (FIELD_PAD_X, row + 1.0)
+            } else {
+                (x, row)
+            };
+            self.field
+                .relayout_with(g, &g.formats.composer, 15.0, inner - FIELD_PAD_X - tx)?;
+            let fh = DIRECT_FIELD_H + row * (PILL_H + PILL_GAP);
+            parts.push((Part::Field, (0.0, y, inner, fh)));
+            let ty = y + PILL_INSET + row * (PILL_H + PILL_GAP) + (PILL_H - LINE) / 2.0;
+            input = Some((tx, ty));
+            y += fh;
             // The people list under the field, 44-DIP rows in a 4-DIP frame.
             if !self.suggestions.is_empty() {
                 y += 8.0;
@@ -1521,28 +1603,6 @@ impl Dialog {
                     y += SUGGEST_H;
                 }
                 y += 4.0;
-            }
-            // Who the field finds: their face, then name and @username.
-            if let Some(label) = self.recipient_label() {
-                y += 8.0;
-                let l = layout(g, &label, &g.formats.dialog_note, inner - RECIPIENT_FACE)?;
-                let h = height(&l).max(RECIPIENT_FACE - 8.0);
-                parts.push((Part::Hint, (0.0, y, inner, h)));
-                y += h;
-            }
-            if self.can_add_recipient(self.me.as_deref()) {
-                y += 8.0;
-                let l = layout(
-                    g,
-                    &self.start_action_label(ADD_PERSON),
-                    &g.formats.button,
-                    1e6,
-                )?;
-                parts.push((
-                    Part::LinkAction(ADD_PERSON),
-                    (0.0, y, width(&l) + 24.0, 32.0),
-                ));
-                y += 32.0;
             }
             if self.existing.is_some() {
                 y += 12.0;
@@ -1620,6 +1680,10 @@ impl Dialog {
                 0.0
             };
             self.field_origin = (fx + FIELD_PAD_X + icon, fy + pad);
+        }
+        // New message's text input follows its pills.
+        if let Some((ix, iy)) = input {
+            self.field_origin = (cx + CARD_PAD + ix, cy + CARD_PAD + iy);
         }
         Ok(())
     }
@@ -1712,6 +1776,9 @@ impl Dialog {
                     }
                     Part::Field => {
                         self.draw_field(g, dc, (x, y, pw, ph))?;
+                        if self.kind == Kind::StartDirect {
+                            self.draw_pills(g, dc)?;
+                        }
                         if self.kind == Kind::CreateChannel {
                             self.draw_channel_icon(dc, (x, y, pw, ph));
                         }
@@ -1741,35 +1808,12 @@ impl Dialog {
                             Kind::CreateChannel => &g.brushes.muted,
                             _ => &g.brushes.text,
                         };
-                        match self
-                            .recipient
-                            .as_ref()
-                            .filter(|_| self.kind == Kind::StartDirect)
-                        {
-                            Some(p) => {
-                                let face = crate::live::person(
-                                    &p.id,
-                                    &p.display_name,
-                                    crate::avatars::Face::avatar(p),
-                                );
-                                let r = (RECIPIENT_FACE - 8.0) / 2.0;
-                                crate::avatars::circle(
-                                    g,
-                                    dc,
-                                    &face.avatar,
-                                    (x + r, y + ph / 2.0, r),
-                                    face.color,
-                                    &face.initials,
-                                )?;
-                                let l = layout(g, &self.hint_text(), format, pw - RECIPIENT_FACE)?;
-                                let ty = y + (ph - height(&l)) / 2.0;
-                                crate::text::draw(dc, &l, x + RECIPIENT_FACE, ty, brush);
-                            }
-                            None => {
-                                let l = layout(g, &self.hint_text(), format, pw)?;
-                                crate::text::draw(dc, &l, x, y, brush);
-                            }
-                        }
+                        let l = layout(g, &self.hint_text(), format, pw)?;
+                        crate::text::draw(dc, &l, x, y, brush);
+                    }
+                    Part::Label if self.kind == Kind::StartDirect => {
+                        let l = layout(g, "To", &g.formats.dialog_note, pw)?;
+                        crate::text::draw(dc, &l, x, y, &g.brushes.text);
                     }
                     Part::Label if self.kind == Kind::Category => {
                         let l = layout(g, "Category name", &g.formats.dialog_note, pw)?;
@@ -1853,26 +1897,7 @@ impl Dialog {
                     Part::Release | Part::Changes => {
                         self.draw_release(g, dc, (x, y, pw, ph), *part)?
                     }
-                    Part::Member(k) if self.kind == Kind::StartDirect => {
-                        if let Some(p) = self.chosen.get(*k) {
-                            let m = core::Member {
-                                admin: p.admin,
-                                id: p.id.clone(),
-                                username: p.username.clone(),
-                                display_name: p.display_name.clone(),
-                                avatar_id: p.avatar_id,
-                                avatar_asset: p.avatar_asset.clone(),
-                                avatar_url: p.avatar_url.clone(),
-                                owner: false,
-                                role_ids: Vec::new(),
-                            };
-                            let sub = format!("@{}", p.username);
-                            crate::space_settings::draw_person(g, dc, &m, &sub, (x, y, pw, ph))?;
-                        }
-                    }
-                    Part::RemoveMember(_) if self.kind == Kind::StartDirect => {
-                        self.button(g, dc, *part, "Remove", (x, y, pw, ph), Tone::Secondary)?
-                    }
+                    // New message's pills draw with their box (`Part::Field`).
                     Part::LinkAction(k) if self.kind == Kind::StartDirect => self.button(
                         g,
                         dc,
@@ -1919,7 +1944,7 @@ impl Dialog {
         }
         let (ox, oy) = self.text_origin();
         let hint = match self.kind {
-            Kind::StartDirect => Some("Username"),
+            Kind::StartDirect => Some(self.start_placeholder()),
             Kind::CreateSpace => Some("Gaming nights"),
             Kind::CreateChannel => Some("project-updates"),
             Kind::Category => Some("Projects"),
@@ -1938,6 +1963,171 @@ impl Dialog {
             .draw_text(g, dc, ox, oy, hint.as_ref().map(|l| (l, &g.brushes.muted)));
         unsafe { dc.PopAxisAlignedClip() };
         Ok(())
+    }
+
+    /// New message's pills inside its To field: a raised neutral chip with
+    /// a hairline border, a 20-DIP avatar, the name (cut with an ellipsis
+    /// when long) and its ×, lit on hover. The newest fades and rises in
+    /// while its entrance runs.
+    fn draw_pills(&self, g: &Gfx, dc: &ID2D1DeviceContext) -> Result<()> {
+        for (k, p) in self.chosen.iter().enumerate() {
+            let Some((x, y, w, h)) = self.part_rect(Part::Member(k)) else {
+                continue;
+            };
+            let progress = match &self.arrival {
+                Some((id, at)) if *id == p.id => {
+                    crate::motion::ease(at.elapsed().as_secs_f64() / crate::motion::FAST) as f32
+                }
+                _ => 1.0,
+            };
+            let remove = Part::RemoveMember(k);
+            let enabled = self.enabled(remove);
+            let lit = enabled && self.hover == Some(remove);
+            crate::motion::row(dc, rect(x, y, x + w, y + h), progress, |dy| {
+                // `row`'s 10-DIP rise, kept to 4 inside the field.
+                let y = y + dy * 0.4;
+                let body = rect(x, y, x + w, y + h);
+                fill_round(dc, body, RADIUS_PILL, &g.brushes.raised);
+                stroke_round(dc, body, RADIUS_PILL, &g.brushes.border);
+                let face =
+                    crate::live::person(&p.id, &p.display_name, crate::avatars::Face::avatar(p));
+                let r = PILL_FACE / 2.0;
+                crate::avatars::circle(
+                    g,
+                    dc,
+                    &face.avatar,
+                    (x + PILL_PAD + r, y + h / 2.0, r),
+                    face.color,
+                    &face.initials,
+                )?;
+                let name = layout(
+                    g,
+                    &p.display_name,
+                    &g.formats.direct_name,
+                    (w - PILL_CHROME).max(1.0),
+                )?;
+                unsafe {
+                    name.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+                    name.SetTrimming(
+                        &DWRITE_TRIMMING {
+                            granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                            ..Default::default()
+                        },
+                        &g.dwrite
+                            .CreateEllipsisTrimmingSign(&g.formats.direct_name)?,
+                    )?;
+                }
+                let tx = x + PILL_PAD + PILL_FACE + 6.0;
+                let ty = y + (h - height(&name)) / 2.0;
+                crate::text::draw(dc, &name, tx, ty, &g.brushes.text);
+                let (bx, by) = (x + w - PILL_PAD - PILL_X, y + (h - PILL_X) / 2.0);
+                let button = rect(bx, by, bx + PILL_X, by + PILL_X);
+                if lit {
+                    fill_round(dc, button, RADIUS_PILL, &g.brushes.hover);
+                }
+                icons::draw(
+                    dc,
+                    Icon::Close,
+                    rect(bx + 4.0, by + 4.0, bx + PILL_X - 4.0, by + PILL_X - 4.0),
+                    if lit {
+                        crate::theme::text()
+                    } else {
+                        crate::theme::text_muted()
+                    },
+                    if enabled { 1.0 } else { 0.5 },
+                );
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Whether New message's newest pill is still arriving.
+    pub fn pill_arriving(&self) -> bool {
+        self.arrival
+            .as_ref()
+            .is_some_and(|(_, at)| at.elapsed().as_secs_f64() < crate::motion::FAST)
+    }
+
+    /// New message resolves its typed username, as Enter does: someone
+    /// already a pill just clears the text, someone you know becomes a
+    /// pill, anyone else is looked up (the lookup's answer becomes one).
+    /// With `then_open` (the primary button), the conversation then opens
+    /// with everyone, once any lookup succeeds.
+    pub fn resolve_typed(&mut self, live: &mut crate::live::Live, then_open: bool) {
+        if self.busy {
+            return;
+        }
+        self.error = None;
+        if let Some(name) = self.typed_username() {
+            let known = self
+                .chosen
+                .iter()
+                .chain(live.person_named(&name))
+                .find(|p| p.username == name)
+                .cloned();
+            match known {
+                Some(p) => self.add_person(p, Some(&*live)),
+                None => {
+                    self.busy = true;
+                    self.then_open = then_open;
+                    self.request = live.lookup_direct(name);
+                    return;
+                }
+            }
+        }
+        if then_open {
+            self.open_start(live);
+        }
+    }
+
+    /// Opens New message's conversation with its pills, counting people
+    /// other than you: none (only you) is your own DM, one is a DM with
+    /// them, more start a group with them, unless you already have one
+    /// with exactly them, which is offered first.
+    fn open_start(&mut self, live: &mut crate::live::Live) {
+        let me = self.me.as_deref();
+        let others: Vec<&core::Person> = self
+            .chosen
+            .iter()
+            .filter(|p| Some(p.id.as_str()) != me)
+            .collect();
+        let mut usernames: Vec<String> = match (others.as_slice(), self.chosen.first()) {
+            ([], Some(own)) => vec![own.username.clone()],
+            _ => others.iter().map(|p| p.username.clone()).collect(),
+        };
+        if usernames.len() > 1 {
+            let ids: Vec<&str> = live
+                .account_id
+                .as_deref()
+                .into_iter()
+                .chain(others.iter().map(|p| p.id.as_str()))
+                .collect();
+            if let Some(existing) = live.group_with(&ids) {
+                // Open it, or start another: the person chooses.
+                self.existing = Some(existing);
+                return;
+            }
+        }
+        if usernames.is_empty() {
+            return;
+        }
+        self.busy = true;
+        self.creating = true;
+        if usernames.len() == 1 {
+            live.create_direct(usernames.remove(0));
+        } else {
+            live.create_group(usernames, false);
+        }
+    }
+
+    /// New message's people for a new group: everyone but you.
+    fn start_group_usernames(&self) -> Vec<String> {
+        self.chosen
+            .iter()
+            .filter(|p| Some(&p.id) != self.me.as_ref())
+            .map(|p| p.username.clone())
+            .collect()
     }
 
     /// Suggested person `k`: highlighted or hovered, a 24-DIP avatar, the
@@ -2628,6 +2818,10 @@ impl App {
         self.events |= EV_TEXT;
         self.need = true;
         self.ime_position();
+        // A new pill's entrance steps on the arrival timer.
+        if self.dialog.as_ref().is_some_and(Dialog::pill_arriving) {
+            self.arm_arrivals();
+        }
     }
 
     /// Clicks, Enter and UIA Invoke on a dialog part.
@@ -2795,20 +2989,8 @@ impl App {
             Part::Channel(k) => return self.browse_open(k),
             Part::ManageRow(k) => return self.browse_manage(k),
             Part::RemoveMember(k) if d.kind == Kind::StartDirect => {
-                if !d.busy && k < d.chosen.len() {
-                    d.chosen.remove(k);
-                    d.existing = None;
-                }
-            }
-            Part::LinkAction(ADD_PERSON) if d.kind == Kind::StartDirect => {
-                let me = self.live.as_ref().and_then(|l| l.account_id.clone());
-                if !d.busy && d.can_add_recipient(me.as_deref()) {
-                    d.chosen = d.everyone();
-                    d.recipient = None;
-                    d.existing = None;
-                    d.field.text.clear();
-                    d.field.caret = 0;
-                    d.field.anchor = 0;
+                if !d.busy {
+                    d.remove_person(k);
                     d.field.focused = true;
                     self.events |= EV_FOCUS;
                 }
@@ -2833,45 +3015,17 @@ impl App {
                 if d.busy {
                     return;
                 }
-                let usernames = d.everyone().into_iter().map(|p| p.username).collect();
+                let usernames = d.start_group_usernames();
                 d.busy = true;
                 d.creating = true;
                 d.error = None;
                 live.create_group(usernames, true);
             }
+            // A typed username is resolved and included first, so one
+            // exact username opens its DM in one step.
             Part::Primary if d.kind == Kind::StartDirect => {
                 let Some(live) = &mut self.live else { return };
-                d.error = None;
-                // Anyone not known yet is looked up first.
-                if d.recipient.is_none() && !d.draft().is_empty() {
-                    d.busy = true;
-                    d.request = live.lookup_direct(d.draft());
-                } else {
-                    let everyone = d.everyone();
-                    let ids: Vec<&str> = live
-                        .account_id
-                        .as_deref()
-                        .into_iter()
-                        .chain(everyone.iter().map(|p| p.id.as_str()))
-                        .collect();
-                    let existing = (everyone.len() > 1)
-                        .then(|| live.group_with(&ids))
-                        .flatten();
-                    let mut usernames: Vec<String> =
-                        everyone.iter().map(|p| p.username.clone()).collect();
-                    if existing.is_some() {
-                        // Open it, or start another: the person chooses.
-                        d.existing = existing;
-                    } else if usernames.len() == 1 {
-                        d.busy = true;
-                        d.creating = true;
-                        live.create_direct(usernames.remove(0));
-                    } else if !usernames.is_empty() {
-                        d.busy = true;
-                        d.creating = true;
-                        live.create_group(usernames, false);
-                    }
-                }
+                d.resolve_typed(live, true);
             }
             Part::Primary if d.kind == Kind::Block => {
                 let (Some(live), Some((account, request))) = (&mut self.live, d.block.clone())
@@ -3008,7 +3162,9 @@ impl App {
         self.open_dialog(d);
     }
 
-    /// The New DM lookup's answer: the person to open, or why not.
+    /// The New message lookup's answer: the person becomes a pill (and the
+    /// conversation opens when the primary button asked), or the error
+    /// shows under the field with the typed username kept.
     pub fn direct_found(
         &mut self,
         request: u64,
@@ -3021,8 +3177,14 @@ impl App {
         };
         d.busy = false;
         d.field.focused = true;
+        let open = std::mem::take(&mut d.then_open);
         match result {
-            Ok(p) => d.recipient = Some(p),
+            Ok(p) => {
+                d.add_person(p, self.live.as_ref());
+                if let Some(live) = self.live.as_mut().filter(|_| open) {
+                    d.open_start(live);
+                }
+            }
             Err(e) => d.error = Some(e),
         }
         self.dialog_changed();
@@ -3482,8 +3644,30 @@ impl App {
                         };
                         self.dialog_changed();
                     }
-                    // Ctrl+Enter saves, as in the egui client; Enter finds or
-                    // opens the New DM's person.
+                    // New message's Enter with a typed username makes it a
+                    // pill (someone known, else the lookup's answer); with
+                    // nothing typed it opens the conversation (below).
+                    VK_RETURN if d.kind == Kind::StartDirect && !ctrl && !d.draft().is_empty() => {
+                        if let Some(live) = &mut self.live {
+                            d.resolve_typed(live, false);
+                        }
+                        self.dialog_changed();
+                    }
+                    // Backspace in its empty text input removes the last pill.
+                    VK_BACK
+                        if d.kind == Kind::StartDirect
+                            && d.field.focused
+                            && !d.busy
+                            && d.field.text.is_empty()
+                            && d.field.comp.is_empty()
+                            && !d.field.composing
+                            && !d.chosen.is_empty() =>
+                    {
+                        d.remove_person(d.chosen.len() - 1);
+                        self.dialog_changed();
+                    }
+                    // Ctrl+Enter saves, as in the egui client; Enter opens
+                    // New message's conversation.
                     VK_RETURN
                         if ctrl
                             || matches!(
@@ -3672,5 +3856,89 @@ impl App {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn person(id: &str, username: &str) -> core::Person {
+        core::Person {
+            admin: false,
+            id: id.into(),
+            username: username.into(),
+            display_name: username.to_uppercase(),
+            avatar_id: None,
+            avatar_asset: None,
+            avatar_url: None,
+        }
+    }
+
+    fn new_message() -> Dialog {
+        let mut d = Dialog::start_direct();
+        d.me = Some("me".into());
+        d
+    }
+
+    #[test]
+    fn new_message_pills_count_people_other_than_you_and_a_typed_username() {
+        let mut d = new_message();
+        assert!(!d.enabled(Part::Primary), "nobody chosen or typed");
+        assert_eq!(d.start_placeholder(), "@username");
+        // One exact username typed is one person: a DM in one step.
+        d.field.text = gfx::wide("bob");
+        assert!(d.enabled(Part::Primary));
+        assert_eq!(
+            (d.start_others(), d.primary_label()),
+            (1, "Open conversation")
+        );
+        // Too short to name anyone.
+        d.field.text = gfx::wide("bo");
+        assert!(!d.enabled(Part::Primary));
+        d.field.text.clear();
+        d.add_person(person("b", "bob"), None);
+        assert_eq!(d.start_placeholder(), "Add someone else");
+        assert_eq!(
+            (d.start_others(), d.primary_label()),
+            (1, "Open conversation")
+        );
+        // A typed username already a pill isn't counted twice.
+        d.field.text = gfx::wide("bob");
+        assert_eq!(d.start_others(), 1);
+        d.field.text = gfx::wide("carol");
+        assert_eq!((d.start_others(), d.primary_label()), (2, "Start group"));
+        d.field.text.clear();
+        // Your own pill doesn't count: you and Bob is a DM with Bob.
+        d.add_person(person("me", "self"), None);
+        assert_eq!(
+            (d.start_others(), d.primary_label()),
+            (1, "Open conversation")
+        );
+        assert_eq!(d.start_group_usernames(), ["bob"]);
+    }
+
+    #[test]
+    fn new_message_adds_each_person_once_up_to_nine_and_removes_at_once() {
+        let mut d = new_message();
+        d.field.text = gfx::wide("bo");
+        d.add_person(person("b", "bob"), None);
+        assert!(d.draft().is_empty(), "choosing clears the text");
+        assert!(d.field.focused, "and keeps focus for the next name");
+        d.add_person(person("b", "bob"), None);
+        assert_eq!(d.chosen.len(), 1, "no duplicate pills");
+        for k in 1..20 {
+            d.add_person(person(&k.to_string(), &format!("user{k}")), None);
+        }
+        assert_eq!(d.chosen.len(), MAX_PILLS);
+        assert!(d.start_full());
+        assert_eq!(
+            d.start_placeholder(),
+            caper_client::model::GROUP_FULL_PLACEHOLDER
+        );
+        d.remove_person(0);
+        assert_eq!(d.chosen.len(), MAX_PILLS - 1);
+        assert_eq!(d.chosen[0].username, "user1");
+        assert!(!d.start_full());
     }
 }

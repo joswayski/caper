@@ -643,6 +643,11 @@ private final class AppKitKitButtonCell: NSButtonCell {
     private var themeObserver: NSObjectProtocol?
     private var tracking: NSTrackingArea?
     private var hovered = false
+    /// Draws the field's fill and borders in its place, e.g. New message's To
+    /// box, which holds pills before the field; the field then draws neither.
+    weak var outline: NSView? {
+        didSet { layer?.borderWidth = outline == nil ? 1 : 0; applyTheme() }
+    }
 
     /// `height`: 42 in dialogs, as on web; pickers use a shorter search field.
     /// `fill` replaces the composer fill, e.g. surface on the sign-in page.
@@ -680,12 +685,14 @@ private final class AppKitKitButtonCell: NSButtonCell {
         } else {
             color = AppKitKit.border
         }
-        layer?.borderColor = color.cgColor
+        (outline?.layer ?? layer)?.borderColor = color.cgColor
     }
 
     private func applyTheme() {
         textColor = AppKitKit.text
-        layer?.backgroundColor = (customFill ?? AppKitKit.composer).cgColor
+        let fill = (customFill ?? AppKitKit.composer).cgColor
+        layer?.backgroundColor = outline == nil ? fill : NSColor.clear.cgColor
+        outline?.layer?.backgroundColor = fill
         updateBorder()
         needsDisplay = true
     }

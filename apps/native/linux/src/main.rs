@@ -35,6 +35,7 @@ mod video;
 mod viewer;
 mod web_player;
 mod wheel;
+mod wrap;
 mod zoom;
 
 use gtk::{gio, glib, prelude::*};

@@ -9,6 +9,9 @@ import Observation
 public enum GroupDirect {
     public static let newMessageTitle = "New message"
     public static let newMessageDetail = "Message one person, or add more to start a group of up to 10."
+    /// The New message field's label; everyone chosen shows in it as a pill.
+    public static let toLabel = "To"
+    public static let usernamePlaceholder = "@username"
     public static let addSomeoneElse = "Add someone else"
     public static let fullPlaceholder = "Groups hold up to 10 people"
     public static let existing = "You already have a group with these people."
@@ -28,58 +31,66 @@ public enum GroupDirect {
     }
 }
 
-/// New message: one person opens a DM; adding more starts a group of up to ten,
-/// or offers the existing group with exactly these people.
+/// New message: everyone chosen shows as a pill in the To field. One person
+/// (or only you) opens a DM; two or more others start a group of up to ten,
+/// or offer the existing group with exactly these people.
 @MainActor @Observable public final class NativeNewMessage {
     public let model: AppModel
     private let epoch: Int
-    /// The exact-username field.
-    public var username = "" { didSet { if username != oldValue { resolved = nil; error = nil; existing = nil } } }
-    /// The person an exact-username lookup found for the field.
-    public private(set) var resolved: Person?
-    /// People added so far; the field may name one more.
+    /// The text after the pills: the next username being typed.
+    public var username = "" { didSet { if username != oldValue { error = nil; existing = nil } } }
+    /// The pills, in the order they were added. You may be one of them (a note to self).
     public private(set) var chosen: [Person] = []
     /// A group you're in with exactly these people: open it, or start another.
     public private(set) var existing: DirectMessageConversation?
     public private(set) var error: String?
     public private(set) var pending = false
+    /// True while the typed username is looked up ("Finding…"), not while opening.
+    public private(set) var lookingUp = false
 
     public init(model: AppModel) { self.model = model; epoch = model.accountEpoch }
 
     private var current: Bool { epoch == model.accountEpoch }
+    private var accountID: String? { model.account?.id }
+    /// The pills other than you.
+    private var others: [Person] { chosen.filter { $0.id != accountID } }
 
-    /// Suggestions: people you know, never yourself or anyone already added.
+    /// Suggestions: people you know, never yourself or anyone already chosen.
     public var candidates: [MentionCandidate] {
-        PeopleSuggestions.directMessage(people: model.people, accountID: model.account?.id)
+        PeopleSuggestions.directMessage(people: model.people, accountID: accountID)
             .filter { candidate in !chosen.contains { $0.id == candidate.id } }
     }
-    /// The person the field names: looked up, or someone you know by exact username.
-    public var recipient: Person? {
-        resolved ?? (model.people ?? []).first { $0.username == username && $0.id != model.account?.id }
-    }
-    public var everyone: [Person] {
-        guard let recipient, !chosen.contains(where: { $0.id == recipient.id }) else { return chosen }
-        return chosen + [recipient]
-    }
-    public var isGroup: Bool { everyone.count > 1 }
-    /// Ten including you.
-    public var full: Bool { chosen.count >= DirectMessageGroup.memberLimit - 1 }
     public var validUsername: Bool { username.range(of: "^[a-z0-9_]{3,32}$", options: .regularExpression) != nil }
-    /// The next press looks the field's username up rather than opening anything.
-    public var finding: Bool { !username.isEmpty && recipient == nil }
-    public var canSubmit: Bool { !pending && (username.isEmpty ? !everyone.isEmpty : validUsername) }
-    public var submitLabel: String {
-        pending ? (finding ? "Finding…" : "Opening…") : finding ? "Find person" : isGroup ? "Start group" : "Open conversation"
+    /// A typed username that would join the pills when the button is pressed.
+    private var typedOther: Bool {
+        validUsername && username != model.account?.username && !chosen.contains { $0.username == username }
     }
-    public var canAddAnother: Bool { !pending && !full && recipient.map { $0.id != model.account?.id } == true }
-    public var fieldPlaceholder: String { full ? GroupDirect.fullPlaceholder : chosen.isEmpty ? "Exact username" : GroupDirect.addSomeoneElse }
-    /// "Maya (@maya)" for the person the field names.
-    public var recipientLine: String? { recipient.map { "\($0.displayName) (@\($0.username))" } }
+    /// Two or more people other than you, counting a typed username.
+    public var isGroup: Bool { others.count + (typedOther ? 1 : 0) > 1 }
+    /// Ten including you, so nine others.
+    public var full: Bool { others.count >= DirectMessageGroup.memberLimit - 1 }
+    /// Pills, or a typed username; with pills, unfinished text is checked on the press.
+    public var canSubmit: Bool { !pending && (!chosen.isEmpty || validUsername) }
+    public var submitLabel: String {
+        pending ? (lookingUp ? "Finding…" : "Opening…") : isGroup ? "Start group" : "Open conversation"
+    }
+    public var fieldPlaceholder: String {
+        full ? GroupDirect.fullPlaceholder : chosen.isEmpty ? GroupDirect.usernamePlaceholder : GroupDirect.addSomeoneElse
+    }
+    /// Who the conversation is with: the others, or only you for a note to self.
+    private var recipients: [Person] { others.isEmpty ? chosen : others }
 
-    /// Moves the field's person into the list, leaving the field for another.
-    public func addRecipient() {
-        guard canAddAnother else { return }
-        chosen = everyone; username = ""
+    /// A suggestion becomes a pill at once and the text clears for the next name.
+    public func choose(_ candidate: MentionCandidate) {
+        guard current, !pending else { return }
+        if let person = (model.people ?? []).first(where: { $0.id == candidate.id }) { add(person) }
+        else { username = candidate.username; resolveTyped(then: nil) }
+    }
+
+    /// Return in the field: an empty field opens the conversation, typed text
+    /// becomes a pill (someone you know, or found by exact username).
+    public func commit(close: @escaping () -> Void) {
+        if username.isEmpty { submit(close: close) } else { resolveTyped(then: nil) }
     }
 
     public func remove(_ person: Person) {
@@ -87,31 +98,23 @@ public enum GroupDirect {
         chosen.removeAll { $0.id == person.id }; existing = nil
     }
 
-    /// Finds the field's person, or opens the DM or group.
+    /// Backspace in an empty field.
+    public func removeLast() {
+        guard username.isEmpty, let last = chosen.last else { return }
+        remove(last)
+    }
+
+    /// The button: a typed username joins the pills first, then the DM or group opens.
     public func submit(close: @escaping () -> Void) {
         guard current, canSubmit else { return }
-        if finding {
-            let submitted = username
-            pending = true; error = nil
-            Task {
-                defer { pending = false }
-                do {
-                    let person = try await model.lookupDirectPerson(username: submitted)
-                    if current, username == submitted { resolved = person }
-                } catch { if current, username == submitted { self.error = FriendlyError.message(for: error) } }
-            }
-            return
-        }
-        let people = everyone
-        guard !people.isEmpty else { return }
-        if people.count > 1, let match = model.existingGroup(with: people.map(\.id)) { existing = match; return }
-        start(people, separate: false, close: close)
+        if username.isEmpty { open(close: close) }
+        else { resolveTyped { [weak self] in self?.open(close: close) } }
     }
 
     /// "Start a new group" beside an existing match.
     public func startSeparate(close: @escaping () -> Void) {
         guard current, !pending, existing != nil else { return }
-        start(everyone, separate: true, close: close)
+        start(recipients, separate: true, close: close)
     }
 
     /// "Open <title>" beside an existing match.
@@ -123,6 +126,40 @@ public enum GroupDirect {
             pending = false
             close()
         }
+    }
+
+    /// No duplicates and no more than the group holds; the text clears either way.
+    private func add(_ person: Person) {
+        if !chosen.contains(where: { $0.id == person.id }), person.id == accountID || !full { chosen.append(person) }
+        username = ""; existing = nil
+    }
+
+    /// The typed username as a pill: already chosen, someone you know, or
+    /// found by exact username; `then` runs once it is a pill.
+    private func resolveTyped(then: (() -> Void)?) {
+        guard current, !pending, !username.isEmpty else { return }
+        let submitted = username
+        if let invalid = WorkspaceValidation.usernameError(submitted) { error = invalid; return }
+        if let person = chosen.first(where: { $0.username == submitted })
+            ?? (model.people ?? []).first(where: { $0.username == submitted }) {
+            add(person); then?(); return
+        }
+        pending = true; lookingUp = true; error = nil
+        Task {
+            var found: Person?
+            do { found = try await model.lookupDirectPerson(username: submitted) }
+            catch { if current, username == submitted { self.error = FriendlyError.message(for: error) } }
+            pending = false; lookingUp = false
+            guard current, username == submitted, let found else { return }
+            add(found); then?()
+        }
+    }
+
+    private func open(close: @escaping () -> Void) {
+        let people = recipients
+        guard current, !pending, !people.isEmpty else { return }
+        if people.count > 1, let match = model.existingGroup(with: people.map(\.id)) { existing = match; return }
+        start(people, separate: false, close: close)
     }
 
     private func start(_ people: [Person], separate: Bool, close: @escaping () -> Void) {
