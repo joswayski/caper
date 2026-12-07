@@ -919,6 +919,13 @@ pub const VEIN_THICK: f32 = 2.2;
 /// Outer haze cutoff around any unified navigation glow shape, in points.
 pub const NAV_MARGIN: f32 = 26.0;
 
+/// How far a retracting row pill's outline sinks inward as its presence drains,
+/// so it keeps shrinking and its haze fades out instead of popping off at full glow.
+fn row_vanish(row_pres: f32) -> f32 {
+    let gone = 1.0 - row_pres;
+    (NAV_MARGIN + 8.0) * gone * gone * gone
+}
+
 /// One frame's inputs for the unified navigation glow (Space tile + Seam conduit +
 /// active Channel or DM pill). Coordinates are in the shared `[rail + sidebar]`
 /// container's points, y down.
@@ -1399,7 +1406,7 @@ impl<'a> NavScene<'a> {
         }
 
         let d_row = if self.row_pres > 0.005 {
-            self.row_body.sdf(px, py, l.row_off)
+            self.row_body.sdf(px, py, l.row_off) + row_vanish(self.row_pres)
         } else {
             1e5
         };
@@ -2020,6 +2027,24 @@ mod tests {
         assert!(nav_band(&dm, 0.0, 42.0).is_none());
         assert!(shade_nav(&dm, 25.0, 260.0, 0.5)[3] < 0.01);
         assert!(shade_nav(&dm, 170.0, 260.0, 0.5)[3] > 0.85);
+    }
+
+    #[test]
+    fn retracting_row_pill_fades_out_instead_of_popping() {
+        // Switching to a space without channels drains the row pill at the seam edge.
+        // Its brightest pixel dims steadily, and is nearly gone before it stops drawing.
+        let brightest = |presence: f32| {
+            let mut f = nav_frame(400.0, 200.0, 1.0, presence);
+            (f.row_x, f.row_half_w, f.row_half_h) = (68.0, 10.0, 14.0);
+            (40..=110)
+                .flat_map(|x| (170..=230).map(move |y| (x as f32, y as f32)))
+                .map(|(x, y)| shade_nav(&f, x, y, 0.5)[3])
+                .fold(0.0, f32::max)
+        };
+        let alphas = [1.0, 0.5, 0.25, 0.1, 0.03, 0.006].map(brightest);
+        assert!(alphas[0] > 0.85, "{alphas:?}");
+        assert!(alphas.windows(2).all(|w| w[1] <= w[0]), "{alphas:?}");
+        assert!(alphas[5] < 0.03, "{alphas:?}");
     }
 
     #[test]

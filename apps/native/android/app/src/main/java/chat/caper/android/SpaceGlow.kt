@@ -773,7 +773,10 @@ internal object SpaceGlow {
         val rRad = mix(5f, f.rowRadius, rowPres)
 
         val dRow = if (rowPres > 0.005f) {
-            deformedBodySDF(px, py, f.rowX, rHW, rHH, f.rowUpper, f.rowLower, f.rowRound, f.rowLean, rRad, 6.5f * rowPres)
+            // A retracting pill keeps sinking inward until its haze is gone, rather than popping off.
+            val gone = 1f - rowPres
+            deformedBodySDF(px, py, f.rowX, rHW, rHH, f.rowUpper, f.rowLower, f.rowRound, f.rowLean, rRad, 6.5f * rowPres) +
+                (NAV_MARGIN + 8f) * gone * gone * gone
         } else 1e5f
         var d = dRow
         var bridgeMask = 1f
@@ -1511,6 +1514,7 @@ half4 main(float2 fragCoord) {
 
     float dRow = rPres > 0.005
         ? deformedBody(px, py, rowX, rHW, rHH, rowUpper, rowLower, rowRound, rowLean, rRad, 6.5 * rPres)
+            + (NAV_MARGIN + 8.0) * (1.0 - rPres) * (1.0 - rPres) * (1.0 - rPres)
         : 1e5;
     float d = dRow;
     float bridgeMask = 1.0;

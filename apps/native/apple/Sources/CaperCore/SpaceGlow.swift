@@ -1027,6 +1027,8 @@ public enum SpaceGlow {
         let dRow: Float = rowPres > 0.005
             ? deformedBodySDF(px: px, py: py, cx: f.rowX, baseHW: rHW, baseHH: rHH, upper: f.rowUpper, lower: f.rowLower,
                               round: f.rowRound, lean: f.rowLean, radius: rRad, pinchMax: 6.5 * rowPres)
+                // A retracting pill keeps sinking inward until its haze is gone, rather than popping off.
+                + (navMargin + 8) * (1 - rowPres) * (1 - rowPres) * (1 - rowPres)
             : 1e5
         var d = dRow
         var bridgeMask: Float = 1
@@ -1335,6 +1337,7 @@ public enum SpaceGlow {
 
         float d_row = row_pres > 0.005f
             ? nav_deformed_body(px, py, row_x, r_hw, r_hh, row_up, row_lo, row_round, f.rowMotion.x, r_rad, 6.5f * row_pres)
+                + (NAV_MARGIN + 8.0f) * (1.0f - row_pres) * (1.0f - row_pres) * (1.0f - row_pres)
             : 1e5f;
         float d = d_row;
         float bridge_mask = 1.0f;

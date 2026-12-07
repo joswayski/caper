@@ -399,7 +399,10 @@ void main() {
   if (rowPres > 0.005) {
     vec2 rHalf = mix(vec2(8., 8.), uRowHalf, rowPres);
     float rRad = mix(5., uRowRadius, rowPres);
-    dRow = deformedBox(p, uRowPos, rHalf, uRowUpper, uRowLower, uRowRound, uRowLean, rRad, 6.5 * rowPres);
+    // A retracting pill keeps sinking inward until its haze is gone, rather than popping off.
+    float rowGone = 1. - rowPres;
+    dRow = deformedBox(p, uRowPos, rHalf, uRowUpper, uRowLower, uRowRound, uRowLean, rRad, 6.5 * rowPres)
+      + (NAV_MARGIN + 8.) * rowGone * rowGone * rowGone;
   }
 
   float dSpace = 1e5;
