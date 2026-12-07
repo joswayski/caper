@@ -790,11 +790,20 @@ impl RailGlow {
             ]
         };
 
+        let rail_bottom = self
+            .rail
+            .last_child()
+            .filter(|footer| footer.is_visible() && footer.height() > 0)
+            .and_then(|footer| footer.compute_bounds(&self.host))
+            .map_or(stage_h, |b| b.y().clamp(0.0, stage_h));
+
         let frame = NavFrame {
             rail_width: rail_wf,
             total_width: rail_wf + sidebar_wf,
             stage_height: stage_h,
             header_height: header_h,
+            rail_top: 0.0,
+            rail_bottom,
             tile_half,
             tile_radius: tile_half * 13.0 / 20.0,
             tiles: &tiles,

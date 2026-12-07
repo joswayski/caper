@@ -1101,8 +1101,12 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
     var settleId by remember { mutableStateOf<String?>(null) }
     val reorderable = state.account != null
     val navGlow = LocalNavGlow.current
+    SideEffect { navGlow?.hasRailFooter = state.account != null }
     Column(modifier.fillMaxHeight().background(Blackout).navGlowRail(navGlow), horizontalAlignment = Alignment.CenterHorizontally) {
-      Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(top = 13.dp, bottom = 14.dp)
+      Box(Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { coords ->
+          if (navGlow != null) navGlow.railViewportBottomInRoot = coords.boundsInRoot().bottom
+      }) {
+        Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(top = 13.dp, bottom = 14.dp)
         .pointerInput(reorderable, still) {
             if (!reorderable) return@pointerInput
             val half = 24.dp.toPx()
@@ -1314,6 +1318,17 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
             Modifier.size(48.dp).clip(PictureShape).clickable(role = Role.Button) { show(Overlay.JoinInvite) }.semantics { contentDescription = "Join with invite link" },
             color = Surface, shape = PictureShape, border = BorderStroke(1.dp, Border),
         ) { Box(contentAlignment = Alignment.Center) { Icon(painterResource(R.drawable.lucide_link), null, Modifier.size(20.dp), tint = TextMuted) } }
+        }
+        if (state.account != null && scroll.canScrollForward) {
+            Box(
+                Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .padding(end = 3.dp)
+                    .height(18.dp)
+                    .background(Brush.verticalGradient(listOf(Color.Transparent, Blackout)))
+            )
+        }
       }
       if (state.account != null) {
         val dndLabel = rememberDndLabel(state.notificationSettings?.pausedUntil)

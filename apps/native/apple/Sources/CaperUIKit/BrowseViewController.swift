@@ -27,7 +27,9 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
     private let railScroll = UIScrollView()
     private let railFooter = UIStackView()
     private let railFooterRule = UIView()
-    /// The selected space's liquid plate, behind the tiles and scrolling with them.
+    /// Soft bottom scroll-edge fade above the pinned rail footer when tiles extend beneath it.
+    private let railFade = RailBottomFadeView()
+    /// The selected space's liquid plate, pinned behind the rail viewport so it never drifts from the sidebar.
     private let glow = SpaceGlowView()
     private var glowSpaces: [Space] = []
     private var glowSelected: String?
@@ -191,15 +193,24 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
     private func buildRail() {
         railScroll.translatesAutoresizingMaskIntoConstraints = false
         railScroll.showsVerticalScrollIndicator = false
+        railScroll.backgroundColor = .clear
+        railScroll.delegate = self
         rail.axis = .vertical
         rail.spacing = 10
         rail.alignment = .center
         rail.translatesAutoresizingMaskIntoConstraints = false
         railScroll.addSubview(rail)
-        railScroll.insertSubview(glow, at: 0)
+        // Stationary behind the scrolling tiles, pinned to `railScroll`'s viewport so
+        // the rail and sidebar Metal slices stay locked across the seam during scroll.
+        glow.translatesAutoresizingMaskIntoConstraints = false
+        glow.clipsToBounds = true
         glow.sidebarColor = { UIKitStyle.sidebar }
-        glow.onRailScroll = { [weak self] in self?.updateGlow() }
+        view.addSubview(glow)
         view.addSubview(railScroll)
+        railFade.translatesAutoresizingMaskIntoConstraints = false
+        railFade.isUserInteractionEnabled = false
+        railFade.isHidden = true
+        view.addSubview(railFade)
         // A group, so VoiceOver names the column when focus enters it.
         railScroll.accessibilityContainerType = .semanticGroup
         railScroll.accessibilityLabel = "Spaces"
@@ -224,6 +235,14 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
             railScroll.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
             railScroll.widthAnchor.constraint(equalToConstant: 60),
             railScroll.bottomAnchor.constraint(equalTo: railFooter.topAnchor),
+            glow.topAnchor.constraint(equalTo: railScroll.topAnchor),
+            glow.leadingAnchor.constraint(equalTo: railScroll.leadingAnchor),
+            glow.trailingAnchor.constraint(equalTo: railScroll.trailingAnchor),
+            glow.bottomAnchor.constraint(equalTo: railScroll.bottomAnchor),
+            railFade.leadingAnchor.constraint(equalTo: railScroll.leadingAnchor),
+            railFade.trailingAnchor.constraint(equalTo: railScroll.trailingAnchor, constant: -3),
+            railFade.bottomAnchor.constraint(equalTo: railScroll.bottomAnchor),
+            railFade.heightAnchor.constraint(equalToConstant: 18),
             railFooter.leadingAnchor.constraint(equalTo: railScroll.leadingAnchor),
             railFooter.trailingAnchor.constraint(equalTo: railScroll.trailingAnchor),
             railFooterRule.widthAnchor.constraint(equalToConstant: 36),
@@ -357,8 +376,8 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         [sidebarColumn, railRule, sidebarRule].forEach {
             $0.translatesAutoresizingMaskIntoConstraints = false
             $0.isHidden = true
-            // The rail's rule sits under the rail, so the glow's plate melts over it into the sidebar.
-            view.insertSubview($0, belowSubview: $0 === railRule ? railScroll : card)
+            // The rail's rule sits under the rail glow, so the glow's plate melts over it into the sidebar.
+            view.insertSubview($0, belowSubview: $0 === railRule ? glow : card)
         }
         sidebarColumn.backgroundColor = UIKitStyle.sidebar
         railRule.backgroundColor = UIKitStyle.border
@@ -480,8 +499,12 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
     private func updateGlow() {
         railScroll.layoutIfNeeded()
         card.layoutIfNeeded()
-        glow.frame = CGRect(x: 0, y: 0, width: railScroll.bounds.width, height: max(railScroll.contentSize.height, railScroll.bounds.height))
+        let stageHeight = max(card.bounds.height, railScroll.bounds.height)
         let railTopOffset = glow.convert(CGPoint.zero, to: card).y
+        let hasFooter = !railFooterRule.isHidden
+        let railBottom = hasFooter ? glow.convert(CGPoint(x: 0, y: glow.bounds.height), to: card).y : stageHeight
+        let canScrollDown = railScroll.contentOffset.y + railScroll.bounds.height < railScroll.contentSize.height - 2
+        railFade.isHidden = !(hasFooter && canScrollDown)
         let tiles = zip(glowSpaces, rail.arrangedSubviews).map { space, tile in
             let centerY = rail.convert(CGPoint(x: 0, y: tile.frame.midY), to: card).y
             return SpaceGlowTile(id: space.id, center: centerY, picture: space.iconPicture)
@@ -536,7 +559,7 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         glow.updateNav(
             railWidth: railScroll.bounds.width,
             sidebarWidth: card.bounds.width,
-            stageHeight: max(card.bounds.height, railScroll.bounds.height),
+            stageHeight: stageHeight,
             headerHeight: headerRule.frame.maxY,
             tileSide: NativeSpaceTile.side,
             tileRadius: NativeSpaceTile.corner,
@@ -547,7 +570,9 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
             activeDirectPicture: activeDirectPicture,
             directItems: directItems,
             railTopOffset: railTopOffset,
-            sidebarTopOffset: 0
+            sidebarTopOffset: 0,
+            railTop: railTopOffset,
+            railBottom: railBottom
         )
     }
 
@@ -1865,4 +1890,35 @@ extension BrowseViewController: UIGestureRecognizerDelegate {
     /// the menu also lifts the tile.
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool { true }
+}
+
+/// Soft vertical fade above the pinned rail footer so scrolling tiles dissolve
+/// cleanly before meeting the Notifications divider.
+private final class RailBottomFadeView: UIView {
+    override class var layerClass: AnyClass { CAGradientLayer.self }
+    private var gradient: CAGradientLayer { layer as! CAGradientLayer }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        accessibilityElementsHidden = true
+        gradient.startPoint = CGPoint(x: 0.5, y: 0)
+        gradient.endPoint = CGPoint(x: 0.5, y: 1)
+        applyColors()
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: RailBottomFadeView, _: UITraitCollection) in
+            view.applyColors()
+        }
+        NotificationCenter.default.addObserver(self, selector: #selector(themeChanged),
+            name: CaperThemeStore.didChangeNotification, object: nil)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    isolated deinit { NotificationCenter.default.removeObserver(self) }
+
+    @objc private func themeChanged() { applyColors() }
+
+    private func applyColors() {
+        let base = UIKitStyle.blackout.resolvedColor(with: traitCollection)
+        gradient.colors = [base.withAlphaComponent(0).cgColor, base.cgColor]
+    }
 }

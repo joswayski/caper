@@ -17,30 +17,30 @@
   display: flex;
   flex-direction: column;
   align-items: center;
+  overflow: hidden;
+  /* Inset, so the selected space's glow (SpaceGlow.tsx) paints over it where the
+     plate melts into the sidebar. */
+  box-shadow: inset -1px 0 0 var(--border-subtle);
+  background: var(--blackout);
+}
+.space-rail-list {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
   gap: 10px;
   /* 7px top padding centres the first 40px tile at 27px, aligned with the 54px space header. */
   padding: 7px 0 14px;
   overflow-y: auto;
   /* A classic scrollbar would squeeze the tiles off-center in the 60px rail. */
   scrollbar-width: none;
-  /* Inset, so the selected space's glow (SpaceGlow.tsx) paints over it where the
-     plate melts into the sidebar. */
-  box-shadow: inset -1px 0 0 var(--border-subtle);
-  background: var(--blackout);
 }
-/* The selected space's liquid glow: a band of the rail behind the tiles. */
+/* The selected space's liquid glow: a stationary viewport-aligned band behind the rail list. */
 .space-rail > .space-glow {
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 100%;
-  pointer-events: none;
-}
-/* The sidebar half of the unified liquid glow, painted behind channels and DMs. */
-.people-panel {
-  position: relative;
-}
-.people-panel > .nav-glow-sidebar {
   position: absolute;
   top: 0;
   left: 0;
@@ -48,7 +48,22 @@
   width: 100%;
   pointer-events: none;
 }
-.people-panel > :not(.nav-glow-sidebar) {
+/* The sidebar half of the unified liquid glow, painted behind channels and DMs inside the sidebar card. */
+.people-panel {
+  position: relative;
+}
+.sidebar-channels {
+  position: relative;
+}
+.sidebar-channels > .nav-glow-sidebar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 0;
+  width: 100%;
+  pointer-events: none;
+}
+.sidebar-channels > :not(.nav-glow-sidebar) {
   position: relative;
   z-index: 1;
 }
@@ -61,13 +76,17 @@
   background: transparent;
   box-shadow: none;
 }
+.call-room.spaces-room[data-nav-glow="on"] .channel-navigation:has(> .sidebar-sections) > header {
+  background: transparent;
+  box-shadow: none;
+}
 @media (min-width: 761px) {
   .call-room.spaces-room[data-nav-glow="on"] .channel-navigation > header {
     background: transparent;
     box-shadow: none;
   }
 }
-.space-rail::-webkit-scrollbar {
+.space-rail-list::-webkit-scrollbar {
   display: none;
 }
 .space-rail-item {
@@ -102,7 +121,7 @@
 }
 /* Utility controls keep their hover treatment; space tiles use only the pill. */
 @media (hover: hover) {
-  .space-rail > :is(button, a):hover:not(:disabled, [aria-current="page"]) {
+  .space-rail-list > :is(button, a):hover:not(:disabled, [aria-current="page"]) {
     border-color: var(--btn-secondary-border-hover);
     color: var(--text);
     background: var(--surface-raised);
@@ -164,7 +183,7 @@
 .space-rail[data-dragging] > .space-glow {
   opacity: 0;
 }
-.space-rail[data-dragging] > .space-rail-item:not([data-lifted]) {
+.space-rail[data-dragging] .space-rail-item:not([data-lifted]) {
   transition: transform var(--motion-fast) var(--ease-out);
 }
 .space-rail-item[data-lifted] {
@@ -184,7 +203,7 @@
   -webkit-user-drag: none;
 }
 @media (prefers-reduced-motion: reduce) {
-  .space-rail[data-dragging] > .space-rail-item:not([data-lifted]) {
+  .space-rail[data-dragging] .space-rail-item:not([data-lifted]) {
     transition: none;
   }
 }
@@ -414,12 +433,21 @@ html[data-resizing-sections] * {
 }
 /* Keep navigation and rosters scrollable without platform scrollbar chrome,
    matching the conversation timeline. This also covers the homepage demo. */
-.spaces-room :is(.space-rail, .channel-navigation, .people-panel ul, .space-member-presence, .member-presence-scroll) {
+.spaces-room
+  :is(
+    .space-rail,
+    .space-rail-list,
+    .channel-navigation,
+    .people-panel ul,
+    .space-member-presence,
+    .member-presence-scroll
+  ) {
   scrollbar-width: none;
 }
 .spaces-room
   :is(
     .space-rail,
+    .space-rail-list,
     .channel-navigation,
     .people-panel ul,
     .space-member-presence,
@@ -2996,6 +3024,7 @@ html[data-resizing-sections] * {
       .sidebar-channels,
       .sidebar-section-scroll,
       .space-rail,
+      .space-rail-list,
       .space-member-presence,
       .member-presence-scroll
     ) {
@@ -4151,15 +4180,15 @@ html[data-resizing-sections] * {
 
 /* D1 · Account-wide utility icons pinned to the bottom of the Space Rail */
 .space-rail-footer {
-  margin-top: auto;
   flex: 0 0 auto;
   width: 100%;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 6px;
-  padding-top: 10px;
+  padding: 10px 0 14px;
   position: relative;
+  z-index: 2;
 }
 .space-rail-footer::before {
   content: "";
@@ -4167,6 +4196,17 @@ html[data-resizing-sections] * {
   height: 1px;
   margin-bottom: 4px;
   background: var(--border-subtle);
+}
+/* Soft bottom scroll-edge fade above the pinned footer when tiles extend beneath it. */
+.space-rail[data-rail-overflow] > .space-rail-footer::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 3px;
+  bottom: 100%;
+  height: 18px;
+  background: linear-gradient(to bottom, transparent, var(--blackout));
+  pointer-events: none;
 }
 .space-rail .space-rail-utility {
   position: relative;

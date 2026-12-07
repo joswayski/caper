@@ -5762,12 +5762,16 @@ impl App {
             } else {
                 [21.0 / 255.0, 23.0 / 255.0, 30.0 / 255.0]
             };
+            let rail_bottom = rail_inbox
+                .first()
+                .map_or(self.h, |(_, (_, first_y, _, _))| (first_y - 16.0).max(0.0));
             let glow_paint = self.glow.paint(
                 tiles,
                 RAIL_W,
                 sw,
                 self.h,
                 HEADER_H,
+                rail_bottom,
                 glow::rgb(theme::surface_sidebar()),
                 pill_fill,
                 files::motion(),
@@ -6034,12 +6038,18 @@ impl App {
             } else {
                 [21.0 / 255.0, 23.0 / 255.0, 30.0 / 255.0]
             };
+            let side_rail_bottom = if self.inbox_rows().is_empty() {
+                self.h
+            } else {
+                (self.inbox_rect(0).1 - 16.0).max(0.0)
+            };
             let side_glow = self.glow.paint(
                 side_tiles,
                 RAIL_W,
                 sw,
                 self.h,
                 HEADER_H,
+                side_rail_bottom,
                 glow::rgb(theme::surface_sidebar()),
                 pill_fill,
                 files::motion(),

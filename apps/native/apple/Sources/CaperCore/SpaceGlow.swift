@@ -93,6 +93,8 @@ public enum SpaceGlow {
         public var railWidth: Float
         public var stageHeight: Float
         public var headerHeight: Float
+        public var railTop: Float
+        public var railBottom: Float
         public var tileHalf: Float
         public var tileRadius: Float
         public var tiles: [Float]
@@ -120,13 +122,16 @@ public enum SpaceGlow {
         public var sidebar: Rgb
         public var pillFill: Rgb
 
-        public init(railWidth: Float, stageHeight: Float, headerHeight: Float, tileHalf: Float, tileRadius: Float,
+        public init(railWidth: Float, stageHeight: Float, headerHeight: Float,
+                    railTop: Float = 0, railBottom: Float? = nil,
+                    tileHalf: Float, tileRadius: Float,
                     tiles: [Float], spaceX: Float, spaceY: Float, spaceUpper: Float, spaceLower: Float,
                     spaceRound: Float, spaceLean: Float, spacePresence: Float, rowX: Float, rowY: Float,
                     rowHalfW: Float, rowHalfH: Float, rowRadius: Float, rowUpper: Float, rowLower: Float,
                     rowRound: Float, rowLean: Float, rowPresence: Float, sinceSelect: Float, seed: Float,
                     time: Float, colors: [Rgb], sidebar: Rgb, pillFill: Rgb) {
             self.railWidth = railWidth; self.stageHeight = stageHeight; self.headerHeight = headerHeight
+            self.railTop = railTop; self.railBottom = railBottom ?? stageHeight
             self.tileHalf = tileHalf; self.tileRadius = tileRadius; self.tiles = tiles
             self.spaceX = spaceX; self.spaceY = spaceY; self.spaceUpper = spaceUpper; self.spaceLower = spaceLower
             self.spaceRound = spaceRound; self.spaceLean = spaceLean; self.spacePresence = spacePresence
@@ -956,9 +961,14 @@ public enum SpaceGlow {
     /// The tight vertical band `(top, bottom)` in stage points that the unified
     /// nav glow touches in horizontal slice `xStart..<xEnd`, or nil if empty.
     public static func navBand(_ f: NavFrame, xStart: Float, xEnd: Float) -> (Float, Float)? {
+        let railTop = f.railTop
+        let railBottom = f.railBottom > 0 ? min(f.railBottom, f.stageHeight) : f.stageHeight
+        let hasFooter = railBottom < f.stageHeight - 1
+        let botMargin: Float = hasFooter ? 56 : 135
         let spPres = clamp(f.spacePresence, 0, 1)
         let rowPres = clamp(f.rowPresence, 0, 1)
-        let spInView = smoothstep(-135, 26, f.spaceY) * (1 - smoothstep(f.stageHeight - 26, f.stageHeight + 135, f.spaceY))
+        let spInView = smoothstep(railTop - 135, railTop + 26, f.spaceY)
+            * (1 - smoothstep(railBottom - 26, railBottom + botMargin, f.spaceY))
         let rowInView = smoothstep(f.headerHeight - 125, f.headerHeight + 22, f.rowY)
             * (1 - smoothstep(f.stageHeight - 22, f.stageHeight + 125, f.rowY))
         var top: Float = .infinity
@@ -992,7 +1002,8 @@ public enum SpaceGlow {
             let gooSoft = goo * goo * (3 - 2 * goo)
             let conduitThick = mix(veinThick, 10, gooSoft) * bridgeVis
             let pad = conduitThick + navMargin
-            let ysC = clamp(f.spaceY, -24, f.stageHeight + 24)
+            let ysMax: Float = hasFooter ? railBottom - 6 : f.stageHeight + 24
+            let ysC = clamp(f.spaceY, railTop - 24, ysMax)
             let ycC = clamp(f.rowY, f.headerHeight - 16, f.stageHeight + 24)
             let spHW = mix(6, f.tileHalf + 2.5, spPres)
             let rHW = mix(8, f.rowHalfW, rowPres)
@@ -1000,7 +1011,9 @@ public enum SpaceGlow {
             let seamX = clamp(f.railWidth - 0.5, min(xLeft, xRight), max(xLeft, xRight))
             include(min(ysC, ycC) - pad, max(ysC, ycC) + pad, min(xLeft, seamX) - pad, max(xRight, seamX) + pad)
         }
-        let lo = max(top, 0), hi = min(bottom, f.stageHeight)
+        let minY: Float = xStart < f.railWidth ? min(railTop, 0) : 0
+        let maxY: Float = xEnd <= f.railWidth ? railBottom : f.stageHeight
+        let lo = max(top, minY), hi = min(bottom, maxY)
         return hi > lo ? (lo, hi) : nil
     }
 
@@ -1011,11 +1024,19 @@ public enum SpaceGlow {
         let sidebarMask = mix(1, sidebarMaskY, inSidebar)
         if sidebarMask < 0.002 { return .zero }
 
+        let railTop = f.railTop
+        let railBottom = f.railBottom > 0 ? min(f.railBottom, f.stageHeight) : f.stageHeight
+        let hasFooter = railBottom < f.stageHeight - 1
+        let botMargin: Float = hasFooter ? 56 : 135
         let spPres = clamp(f.spacePresence, 0, 1)
         let rowPres = clamp(f.rowPresence, 0, 1)
-        let spInView = smoothstep(-135, 26, f.spaceY) * (1 - smoothstep(f.stageHeight - 26, f.stageHeight + 135, f.spaceY))
+        let spInView = smoothstep(railTop - 135, railTop + 26, f.spaceY)
+            * (1 - smoothstep(railBottom - 26, railBottom + botMargin, f.spaceY))
         let rowInView = smoothstep(f.headerHeight - 125, f.headerHeight + 22, f.rowY)
             * (1 - smoothstep(f.stageHeight - 22, f.stageHeight + 125, f.rowY))
+        let spFootVis: Float = hasFooter ? (1 - smoothstep(railBottom + f.tileHalf * 0.2, railBottom + f.tileHalf + 24, f.spaceY)) : 1
+        let spGone = 1 - spFootVis
+        let spVanish = (navMargin + 8) * spGone * spGone * spGone
 
         let spHW = mix(6, f.tileHalf + 2.5, spPres)
         let spHH = mix(6, f.tileHalf + 2.5, spPres)
@@ -1032,10 +1053,12 @@ public enum SpaceGlow {
             : 1e5
         var d = dRow
         var bridgeMask: Float = 1
+        var seamXForFoot = f.railWidth - 0.5
 
         if spPres > 0.005 {
             let dSpace = deformedBodySDF(px: px, py: py, cx: f.spaceX, baseHW: spHW, baseHH: spHH, upper: f.spaceUpper,
                                          lower: f.spaceLower, round: f.spaceRound, lean: f.spaceLean, radius: spRad, pinchMax: 9 * spPres)
+                + spVanish
             d = dSpace
             let pairVis = spPres * rowPres
             if pairVis > 0.005 {
@@ -1044,6 +1067,7 @@ public enum SpaceGlow {
                     let ys = f.spaceY, yc = f.rowY
                     let xLeft = f.spaceX + spHW - 4, xRight = f.rowX - rHW + 5
                     let seamX = clamp(f.railWidth - 0.5, min(xLeft, xRight), max(xLeft, xRight))
+                    seamXForFoot = seamX
                     let vDist = abs(ys - yc)
                     let dir: Float = yc >= ys ? 1 : -1
                     let goo = 1 - smoothstep(10, 105, vDist)
@@ -1051,7 +1075,8 @@ public enum SpaceGlow {
                     let farTight = smoothstep(95, 230, vDist)
                     let turn = min(vDist * 0.45, mix(14, 5.5, farTight))
                     let yMidS = ys + dir * turn, yMidC = yc - dir * turn
-                    let ysClamp = clamp(ys, -24, f.stageHeight + 24)
+                    let ysMax: Float = hasFooter ? railBottom - 6 : f.stageHeight + 24
+                    let ysClamp = clamp(ys, railTop - 24, ysMax)
                     let ycClamp = clamp(yc, f.headerHeight - 16, f.stageHeight + 24)
                     let yVeinA = spInView > 0.01 ? yMidS : ysClamp
                     let yVeinB = rowInView > 0.01 ? yMidC : ycClamp
@@ -1066,10 +1091,15 @@ public enum SpaceGlow {
                     let dBridge = dPath - conduitThick
                     d = smin(dRow, smin(dSpace, dBridge, kJoin), kJoin)
 
-                    let offTop = max(-ys, 0), offBot = max(ys - f.stageHeight, 0)
+                    let offTop = max(railTop - ys, 0)
+                    let botAnchor: Float = hasFooter ? railBottom - 14 : f.stageHeight
+                    let offBot = max(ys - botAnchor, 0)
                     let rOffTop = max(f.headerHeight - yc, 0), rOffBot = max(yc - f.stageHeight, 0)
-                    let fadeTop = offTop > 0 ? mix(1, smoothstep(0, 135, py) * exp(-offTop / 110), smoothstep(0, 35, offTop)) : 1
-                    let fadeBot = offBot > 0 ? mix(1, (1 - smoothstep(f.stageHeight - 135, f.stageHeight, py)) * exp(-offBot / 110), smoothstep(0, 35, offBot)) : 1
+                    let fadeTop = offTop > 0 ? mix(1, smoothstep(railTop, railTop + 135, py) * exp(-offTop / 110), smoothstep(0, 35, offTop)) : 1
+                    let botSpan: Float = hasFooter ? 95 : 135
+                    let botDecay: Float = hasFooter ? 55 : 110
+                    let botRamp: Float = hasFooter ? 30 : 35
+                    let fadeBot = offBot > 0 ? mix(1, (1 - smoothstep(railBottom - botSpan, railBottom, py)) * exp(-offBot / botDecay), smoothstep(0, botRamp, offBot)) : 1
                     let rFadeTop = rOffTop > 0 ? mix(1, smoothstep(f.headerHeight, f.headerHeight + 125, py) * exp(-rOffTop / 100), smoothstep(0, 35, rOffTop)) : 1
                     let rFadeBot = rOffBot > 0 ? mix(1, (1 - smoothstep(f.stageHeight - 125, f.stageHeight, py)) * exp(-rOffBot / 100), smoothstep(0, 35, rOffBot)) : 1
                     let fadeY = fadeTop * fadeBot * rFadeTop * rFadeBot
@@ -1152,7 +1182,21 @@ public enum SpaceGlow {
         let white = glint * rim * mix(0.36, 0.16, isLight)
         let alpha = clamp(fill * mix(0.95, 1, inRail) + light + white, 0, 1)
         let cover = 1 - min(light, 1)
-        let mask = sidebarMask * bridgeMask
+        var footerMask: Float = 1
+        if hasFooter {
+            let footFade = 1 - smoothstep(railBottom - 14, railBottom, py)
+            if footFade < 0.999 {
+                let onSidebar = smoothstep(f.railWidth - 3, f.railWidth + 1, px)
+                let keepRow: Float = rowPres > 0.005 ? (1 - smoothstep(4, navMargin, dRow)) : 0
+                let rowBelow = smoothstep(railBottom - 14, railBottom + 4, f.rowY)
+                    * (1 - smoothstep(railBottom - 22, railBottom + 16, f.spaceY))
+                let aboveRow = 1 - smoothstep(f.rowY - 2, f.rowY + 12, py)
+                let keepConduit = rowBelow * aboveRow * (1 - smoothstep(3, 20, abs(px - seamXForFoot))) * pairVis
+                footerMask = mix(footFade, 1, max(keepRow, keepConduit) * onSidebar)
+            }
+        }
+        let mask = sidebarMask * bridgeMask * footerMask
+        if mask < 0.002 { return .zero }
         return SIMD4<Float>(
             min(baseFill[0] * fill * cover + rimColor[0] * light + white, alpha) * mask,
             min(baseFill[1] * fill * cover + rimColor[1] * light + white, alpha) * mask,
@@ -1176,12 +1220,12 @@ public enum SpaceGlow {
         float4 stage;     // rail_width, stage_height, header_height, scale
         float4 tile;      // tile_half, tile_radius, tile_count, left_offset
         float4 space;     // space_x, space_y, space_upper, space_lower
-        float4 spaceDef;  // space_round, space_lean, space_presence, 0
+        float4 spaceDef;  // space_round, space_lean, space_presence, rail_top
         float4 row;       // row_x, row_y, row_half_w, row_half_h
         float4 rowDef;    // row_radius, row_upper, row_lower, row_round
         float4 rowMotion; // row_lean, row_presence, since_select, seed
         float4 color0;    // colors[0], time
-        float4 color1;    // colors[1], 0
+        float4 color1;    // colors[1], rail_bottom
         float4 sidebar;   // sidebar.rgb, top_offset
         float4 pillFill;  // pill_fill.rgb, 0
     };
@@ -1324,9 +1368,20 @@ public enum SpaceGlow {
         float row_x = f.row.x, row_y = f.row.y, row_hw_in = f.row.z, row_hh_in = f.row.w;
         float row_rad_in = f.rowDef.x, row_up = f.rowDef.y, row_lo = f.rowDef.z, row_round = f.rowDef.w;
 
-        float sp_in_view = nav_smooth_step(-135.0f, 26.0f, sp_y) * (1.0f - nav_smooth_step(stage_h - 26.0f, stage_h + 135.0f, sp_y));
+        float rail_top = f.spaceDef.w;
+        float rail_bot = f.color1.w > 0.0f ? min(f.color1.w, stage_h) : stage_h;
+        float has_footer = rail_bot < stage_h - 1.0f ? 1.0f : 0.0f;
+        float bot_margin = mix(135.0f, 56.0f, has_footer);
+
+        float sp_in_view = nav_smooth_step(rail_top - 135.0f, rail_top + 26.0f, sp_y)
+            * (1.0f - nav_smooth_step(rail_bot - 26.0f, rail_bot + bot_margin, sp_y));
         float row_in_view = nav_smooth_step(header_h - 125.0f, header_h + 22.0f, row_y)
             * (1.0f - nav_smooth_step(stage_h - 22.0f, stage_h + 125.0f, row_y));
+        float sp_foot_vis = has_footer > 0.5f
+            ? (1.0f - nav_smooth_step(rail_bot + tile_half * 0.2f, rail_bot + tile_half + 24.0f, sp_y))
+            : 1.0f;
+        float sp_gone = 1.0f - sp_foot_vis;
+        float sp_vanish = (NAV_MARGIN + 8.0f) * sp_gone * sp_gone * sp_gone;
 
         float sp_hw = mix(6.0f, tile_half + 2.5f, sp_pres);
         float sp_hh = mix(6.0f, tile_half + 2.5f, sp_pres);
@@ -1341,9 +1396,11 @@ public enum SpaceGlow {
             : 1e5f;
         float d = d_row;
         float bridge_mask = 1.0f;
+        float seam_x_foot = rail_w - 0.5f;
 
         if (sp_pres > 0.005f) {
-            float d_space = nav_deformed_body(px, py, sp_x, sp_hw, sp_hh, sp_up, sp_lo, f.spaceDef.x, f.spaceDef.y, sp_rad, 9.0f * sp_pres);
+            float d_space = nav_deformed_body(px, py, sp_x, sp_hw, sp_hh, sp_up, sp_lo, f.spaceDef.x, f.spaceDef.y, sp_rad, 9.0f * sp_pres)
+                + sp_vanish;
             d = d_space;
             float pair_vis = sp_pres * row_pres;
             if (pair_vis > 0.005f) {
@@ -1352,6 +1409,7 @@ public enum SpaceGlow {
                     float x_left = sp_x + sp_hw - 4.0f;
                     float x_right = row_x - r_hw + 5.0f;
                     float seam_x = clamp(rail_w - 0.5f, min(x_left, x_right), max(x_left, x_right));
+                    seam_x_foot = seam_x;
                     float v_dist = fabs(sp_y - row_y);
                     float dir = row_y >= sp_y ? 1.0f : -1.0f;
                     float goo = 1.0f - nav_smooth_step(10.0f, 105.0f, v_dist);
@@ -1360,7 +1418,8 @@ public enum SpaceGlow {
                     float turn = min(v_dist * 0.45f, mix(14.0f, 5.5f, far_tight));
                     float y_mid_s = sp_y + dir * turn;
                     float y_mid_c = row_y - dir * turn;
-                    float ys_clamp = clamp(sp_y, -24.0f, stage_h + 24.0f);
+                    float ys_max = mix(stage_h + 24.0f, rail_bot - 6.0f, has_footer);
+                    float ys_clamp = clamp(sp_y, rail_top - 24.0f, ys_max);
                     float yc_clamp = clamp(row_y, header_h - 16.0f, stage_h + 24.0f);
                     float y_vein_a = sp_in_view > 0.01f ? y_mid_s : ys_clamp;
                     float y_vein_b = row_in_view > 0.01f ? y_mid_c : yc_clamp;
@@ -1376,10 +1435,15 @@ public enum SpaceGlow {
                     float d_bridge = d_path - conduit_thick;
                     d = nav_smin(d_row, nav_smin(d_space, d_bridge, k_join), k_join);
 
-                    float off_top = max(-sp_y, 0.0f), off_bot = max(sp_y - stage_h, 0.0f);
+                    float off_top = max(rail_top - sp_y, 0.0f);
+                    float bot_anchor = mix(stage_h, rail_bot - 14.0f, has_footer);
+                    float off_bot = max(sp_y - bot_anchor, 0.0f);
                     float r_off_top = max(header_h - row_y, 0.0f), r_off_bot = max(row_y - stage_h, 0.0f);
-                    float fade_top = off_top > 0.0f ? mix(1.0f, nav_smooth_step(0.0f, 135.0f, py) * exp(-off_top / 110.0f), nav_smooth_step(0.0f, 35.0f, off_top)) : 1.0f;
-                    float fade_bot = off_bot > 0.0f ? mix(1.0f, (1.0f - nav_smooth_step(stage_h - 135.0f, stage_h, py)) * exp(-off_bot / 110.0f), nav_smooth_step(0.0f, 35.0f, off_bot)) : 1.0f;
+                    float fade_top = off_top > 0.0f ? mix(1.0f, nav_smooth_step(rail_top, rail_top + 135.0f, py) * exp(-off_top / 110.0f), nav_smooth_step(0.0f, 35.0f, off_top)) : 1.0f;
+                    float bot_span = mix(135.0f, 95.0f, has_footer);
+                    float bot_decay = mix(110.0f, 55.0f, has_footer);
+                    float bot_ramp = mix(35.0f, 30.0f, has_footer);
+                    float fade_bot = off_bot > 0.0f ? mix(1.0f, (1.0f - nav_smooth_step(rail_bot - bot_span, rail_bot, py)) * exp(-off_bot / bot_decay), nav_smooth_step(0.0f, bot_ramp, off_bot)) : 1.0f;
                     float r_fade_top = r_off_top > 0.0f ? mix(1.0f, nav_smooth_step(header_h, header_h + 125.0f, py) * exp(-r_off_top / 100.0f), nav_smooth_step(0.0f, 35.0f, r_off_top)) : 1.0f;
                     float r_fade_bot = r_off_bot > 0.0f ? mix(1.0f, (1.0f - nav_smooth_step(stage_h - 125.0f, stage_h, py)) * exp(-r_off_bot / 100.0f), nav_smooth_step(0.0f, 35.0f, r_off_bot)) : 1.0f;
                     float fade_y = fade_top * fade_bot * r_fade_top * r_fade_bot;
@@ -1456,7 +1520,21 @@ public enum SpaceGlow {
         float white = glint * rim * mix(0.36f, 0.16f, is_light);
         float alpha = clamp(fill * mix(0.95f, 1.0f, in_rail) + light + white, 0.0f, 1.0f);
         float cover = 1.0f - min(light, 1.0f);
-        float mask = sidebar_mask * bridge_mask;
+        float footer_mask = 1.0f;
+        if (has_footer > 0.5f) {
+            float foot_fade = 1.0f - nav_smooth_step(rail_bot - 14.0f, rail_bot, py);
+            if (foot_fade < 0.999f) {
+                float on_sidebar = nav_smooth_step(rail_w - 3.0f, rail_w + 1.0f, px);
+                float keep_row = row_pres > 0.005f ? (1.0f - nav_smooth_step(4.0f, NAV_MARGIN, d_row)) : 0.0f;
+                float row_below = nav_smooth_step(rail_bot - 14.0f, rail_bot + 4.0f, row_y)
+                    * (1.0f - nav_smooth_step(rail_bot - 22.0f, rail_bot + 16.0f, sp_y));
+                float above_row = 1.0f - nav_smooth_step(row_y - 2.0f, row_y + 12.0f, py);
+                float keep_conduit = row_below * above_row * (1.0f - nav_smooth_step(3.0f, 20.0f, fabs(px - seam_x_foot))) * pair_vis;
+                footer_mask = mix(foot_fade, 1.0f, max(keep_row, keep_conduit) * on_sidebar);
+            }
+        }
+        float mask = sidebar_mask * bridge_mask * footer_mask;
+        if (mask < 0.002f) return float4(0.0f);
         float3 rgb = min(base_fill * (fill * cover) + rim_color * light + float3(white), float3(alpha));
         return float4(rgb * mask, alpha * mask);
     }
@@ -1556,11 +1634,10 @@ final class SpaceGlowRenderer: @unchecked Sendable {
         buffer.commit()
     }
 
-    /// Draws one horizontal slice (`left` + `topOffset` in unified stage points)
-    /// of the unified navigation glow into `layer`, scissored to `band`. Glow thread only.
-    func drawNav(_ frame: SpaceGlow.NavFrame, band: Range<Int>, scale: Float, left: Float, topOffset: Float, into layer: CAMetalLayer) {
-        guard frame.colors.count == 2, let drawable = layer.nextDrawable(), let buffer = queue.makeCommandBuffer() else { return }
-        let texture = drawable.texture
+    /// Encodes one horizontal slice (`left` + `topOffset` in unified stage points)
+    /// of the unified navigation glow into `texture` on `buffer`, scissored to `band`.
+    private func encodeNav(_ frame: SpaceGlow.NavFrame, band: Range<Int>, scale: Float, left: Float, topOffset: Float,
+                           into texture: MTLTexture, buffer: MTLCommandBuffer) {
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = texture
         pass.colorAttachments[0].loadAction = .clear
@@ -1574,12 +1651,12 @@ final class SpaceGlowRenderer: @unchecked Sendable {
                 SIMD4<Float>(frame.railWidth, frame.stageHeight, frame.headerHeight, scale),
                 SIMD4<Float>(frame.tileHalf, frame.tileRadius, Float(min(frame.tiles.count, 256)), left),
                 SIMD4<Float>(frame.spaceX, frame.spaceY, frame.spaceUpper, frame.spaceLower),
-                SIMD4<Float>(frame.spaceRound, frame.spaceLean, frame.spacePresence, 0),
+                SIMD4<Float>(frame.spaceRound, frame.spaceLean, frame.spacePresence, frame.railTop),
                 SIMD4<Float>(frame.rowX, frame.rowY, frame.rowHalfW, frame.rowHalfH),
                 SIMD4<Float>(frame.rowRadius, frame.rowUpper, frame.rowLower, frame.rowRound),
                 SIMD4<Float>(frame.rowLean, frame.rowPresence, frame.sinceSelect, frame.seed),
                 SIMD4<Float>(a[0], a[1], a[2], frame.time),
-                SIMD4<Float>(b[0], b[1], b[2], 0),
+                SIMD4<Float>(b[0], b[1], b[2], frame.railBottom),
                 SIMD4<Float>(s[0], s[1], s[2], topOffset),
                 SIMD4<Float>(p[0], p[1], p[2], 0),
             ]
@@ -1591,7 +1668,30 @@ final class SpaceGlowRenderer: @unchecked Sendable {
             encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         }
         encoder.endEncoding()
-        buffer.present(drawable)
+    }
+
+    /// Draws the rail slice and optional sidebar slice in one `MTLCommandBuffer`
+    /// so both halves of the seam conduit present on the exact same vsync. Glow thread only.
+    func drawNavPair(
+        _ frame: SpaceGlow.NavFrame,
+        scale: Float,
+        railBand: Range<Int>,
+        railTopOffset: Float,
+        railLayer: CAMetalLayer,
+        sidebar: (band: Range<Int>, left: Float, topOffset: Float, layer: CAMetalLayer)?
+    ) {
+        guard frame.colors.count == 2, let buffer = queue.makeCommandBuffer() else { return }
+        let railDrawable = railLayer.nextDrawable()
+        let sideDrawable = sidebar?.layer.nextDrawable()
+        if let railDrawable {
+            encodeNav(frame, band: railBand, scale: scale, left: 0, topOffset: railTopOffset, into: railDrawable.texture, buffer: buffer)
+        }
+        if let sidebar, let sideDrawable {
+            encodeNav(frame, band: sidebar.band, scale: scale, left: sidebar.left, topOffset: sidebar.topOffset, into: sideDrawable.texture, buffer: buffer)
+        }
+        guard railDrawable != nil || sideDrawable != nil else { return }
+        if let railDrawable { buffer.present(railDrawable) }
+        if let sideDrawable { buffer.present(sideDrawable) }
         buffer.commit()
     }
 }
@@ -1831,7 +1931,9 @@ public typealias SpaceGlowColor = UIColor
         activeDirectPicture: CaperPicture?,
         directItems: [SpaceGlowDirectItem] = [],
         railTopOffset: CGFloat = 0,
-        sidebarTopOffset: CGFloat = 0
+        sidebarTopOffset: CGFloat = 0,
+        railTop: CGFloat = 0,
+        railBottom: CGFloat? = nil
     ) {
         navMode = true
         layoutMetal()
@@ -1857,13 +1959,17 @@ public typealias SpaceGlowColor = UIColor
         }
         let (now, reduceMotion) = (CACurrentMediaTime(), CaperAccessibility.reduceMotion)
         let railW = Float(railWidth)
+        let stageH = max(Float(stageHeight), 1)
+        let railBot = railBottom.map { Float($0) } ?? stageH
 
         driver.mutate { s in
             s.navMode = true
             s.geometry = geometry
             s.sidebarWidth = Float(sidebarWidth)
-            s.stageHeight = max(Float(stageHeight), 1)
+            s.stageHeight = stageH
             s.headerHeight = max(Float(headerHeight), 0)
+            s.railTop = Float(railTop)
+            s.railBottom = railBot
             s.railTopOffset = Float(railTopOffset)
             s.sidebarTopOffset = Float(sidebarTopOffset)
             s.centers = tiles.map { Float($0.center) }
@@ -1893,13 +1999,15 @@ public typealias SpaceGlowColor = UIColor
             let nextSpace = inDirect ? nil : selectedSpace
             let nextRowKey = activeRow?.key
             let selectionChanged = nextSpace != prevSpace || nextRowKey != prevRowKey || inDirect != prevDirect
+            let prevRowRect = s.navRowRect
+            let prevSpaceTargetY = s.navSpaceTargetY
 
             // 1:1 scroll lock when the same item moves smoothly without a selection change.
             if !first && !selectionChanged {
-                if let prevY = s.navSpaceTargetY, let newY = spaceTargetY, abs(newY - prevY) > 0.05 {
+                if let prevY = prevSpaceTargetY, let newY = spaceTargetY, abs(newY - prevY) > 0.05 {
                     s.navSpaceSpring.shift(newY - prevY)
                 }
-                if let prevR = s.navRowRect, let newR = rowRect {
+                if let prevR = prevRowRect, let newR = rowRect {
                     let prevCY = prevR.y + prevR.w * 0.5
                     let newCY = newR.y + newR.w * 0.5
                     if abs(newCY - prevCY) > 0.05 {
@@ -1928,6 +2036,19 @@ public typealias SpaceGlowColor = UIColor
             s.navRowRect = rowRect
             s.navRowRadius = Float(activeRow?.radius ?? 10)
 
+            let samePresence = (prevSpaceTargetY != nil) == (spaceTargetY != nil) && (prevRowRect != nil) == (rowRect != nil)
+            let sameRowShape: Bool = {
+                switch (prevRowRect, rowRect) {
+                case let (a?, b?):
+                    return abs(a.x - b.x) < 0.1 && abs(a.z - b.z) < 0.1 && abs(a.w - b.w) < 0.1
+                case (nil, nil):
+                    return true
+                default:
+                    return false
+                }
+            }()
+            let scrollOnly = !first && !selectionChanged && !s.navMoving && samePresence && sameRowShape
+
             if first || reduceMotion {
                 let spPres: Float = (!inDirect && spaceTargetY != nil) ? 1 : 0
                 let rowPres: Float = rowRect != nil ? 1 : 0
@@ -1955,7 +2076,7 @@ public typealias SpaceGlowColor = UIColor
                     SpaceGlow.Follow.at(targetColors[1].z)
                 )
                 s.navMoving = false
-            } else {
+            } else if !scrollOnly {
                 s.navMoving = true
             }
             s.stale = true
@@ -2193,11 +2314,16 @@ public typealias SpaceGlowColor = UIColor
         }
         movedToWindow()
     }
+    public override func layout() { super.layout(); layoutMetal() }
     public override func viewDidHide() { super.viewDidHide(); refresh() }
     public override func viewDidUnhide() { super.viewDidUnhide(); driver.mutate { $0.stale = true }; refresh() }
     public override func viewDidChangeBackingProperties() { super.viewDidChangeBackingProperties(); themeChanged() }
     public override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); themeChanged() }
     #else
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        layoutMetal()
+    }
     public override func didMoveToWindow() {
         super.didMoveToWindow()
         movedToWindow()
@@ -2213,6 +2339,8 @@ private struct SpaceGlowState {
     var sidebarWidth: Float = 220
     var stageHeight: Float = 600
     var headerHeight: Float = 50
+    var railTop: Float = 0
+    var railBottom: Float = 600
     var railTopOffset: Float = 0
     var sidebarTopOffset: Float = 0
     /// Every tile's centre and colours, top to bottom.
@@ -2368,6 +2496,8 @@ private final class SpaceGlowDriver: @unchecked Sendable {
     private var fast = false
     /// Frees the layers' drawables once the glow has rested for a moment.
     private var releaseTimer: Timer?
+    /// Coalesces rapid scroll-driven still draws so the glow thread renders the freshest state once.
+    private var stillQueued = false
 
     init(layer: CAMetalLayer, spill: CAMetalLayer) { self.layer = layer; self.spill = spill }
 
@@ -2423,7 +2553,17 @@ private final class SpaceGlowDriver: @unchecked Sendable {
     }
 
     func drawStill() {
+        let shouldQueue: Bool = {
+            lock.lock(); defer { lock.unlock() }
+            if stillQueued { return false }
+            stillQueued = true
+            return true
+        }()
+        guard shouldQueue else { return }
         SpaceGlowRenderer.shared?.perform { [self] in
+            lock.lock()
+            stillQueued = false
+            lock.unlock()
             draw(CACurrentMediaTime(), advance: false)
             scheduleRelease()
         }
@@ -2510,6 +2650,8 @@ private final class SpaceGlowDriver: @unchecked Sendable {
                 railWidth: s.geometry.x,
                 stageHeight: s.stageHeight,
                 headerHeight: s.headerHeight,
+                railTop: s.railTop,
+                railBottom: s.railBottom,
                 tileHalf: s.geometry.y,
                 tileRadius: s.geometry.z,
                 tiles: s.centers.filter { abs($0 - spY) < 120 },
@@ -2549,9 +2691,9 @@ private final class SpaceGlowDriver: @unchecked Sendable {
             } else {
                 railBand = 0..<0
             }
-            renderer.drawNav(frame, band: railBand, scale: s.scale, left: 0, topOffset: s.railTopOffset, into: layer)
 
             // Sidebar slice (`railWidth..<railWidth + sidebarWidth`) in `spill`'s local pixel coordinates.
+            var sidebarSlice: (band: Range<Int>, left: Float, topOffset: Float, layer: CAMetalLayer)?
             if s.spills && s.spillSize.width > 0 {
                 if spill.drawableSize != s.spillSize { spill.drawableSize = s.spillSize }
                 let sideBand: Range<Int>
@@ -2562,8 +2704,16 @@ private final class SpaceGlowDriver: @unchecked Sendable {
                 } else {
                     sideBand = 0..<0
                 }
-                renderer.drawNav(frame, band: sideBand, scale: s.scale, left: s.geometry.x, topOffset: s.sidebarTopOffset, into: spill)
+                sidebarSlice = (band: sideBand, left: s.geometry.x, topOffset: s.sidebarTopOffset, layer: spill)
             }
+            renderer.drawNavPair(
+                frame,
+                scale: s.scale,
+                railBand: railBand,
+                railTopOffset: s.railTopOffset,
+                railLayer: layer,
+                sidebar: sidebarSlice
+            )
             return
         }
 

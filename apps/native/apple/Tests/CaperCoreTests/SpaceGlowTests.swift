@@ -241,6 +241,35 @@ final class SpaceGlowTests: XCTestCase {
         XCTAssertNotNil(SpaceGlow.navBand(f, xStart: 60, xEnd: 280))
     }
 
+    func testNavFooterBlocksSpaceBleedAndKeepsSidebarRowsBelow() {
+        let underFooter = SpaceGlow.NavFrame(
+            railWidth: 60, stageHeight: 600, headerHeight: 50, railTop: -8, railBottom: 470,
+            tileHalf: 22, tileRadius: 13, tiles: [440, 515], spaceX: 30, spaceY: 515,
+            spaceUpper: 515, spaceLower: 515, spaceRound: 0, spaceLean: 0, spacePresence: 1,
+            rowX: 168, rowY: 140, rowHalfW: 96, rowHalfH: 16, rowRadius: 10, rowUpper: 140,
+            rowLower: 140, rowRound: 0, rowLean: 0, rowPresence: 1, sinceSelect: 5, seed: 0.4, time: 1,
+            colors: SpaceGlow.defaultColors, sidebar: sidebar, pillFill: SpaceGlow.Rgb(21, 23, 30) / 255
+        )
+        XCTAssertEqual(SpaceGlow.shadeNav(underFooter, 30, 500, 0.5)[3], 0)
+        XCTAssertEqual(SpaceGlow.shadeNav(underFooter, 59.5, 480, 0.5)[3], 0)
+        XCTAssertEqual(SpaceGlow.shadeNav(underFooter, 64, 500, 0.5)[3], 0)
+        XCTAssertGreaterThan(SpaceGlow.shadeNav(underFooter, 168, 140, 0.5)[3], 0.85)
+        if let (_, bot) = SpaceGlow.navBand(underFooter, xStart: 0, xEnd: 60) {
+            XCTAssertLessThanOrEqual(bot, 470)
+        }
+
+        let dmBesideFooter = SpaceGlow.NavFrame(
+            railWidth: 60, stageHeight: 600, headerHeight: 50, railTop: 0, railBottom: 470,
+            tileHalf: 22, tileRadius: 13, tiles: [100], spaceX: 30, spaceY: 100,
+            spaceUpper: 100, spaceLower: 100, spaceRound: 0, spaceLean: 0, spacePresence: 0,
+            rowX: 168, rowY: 530, rowHalfW: 96, rowHalfH: 16, rowRadius: 10, rowUpper: 530,
+            rowLower: 530, rowRound: 0, rowLean: 0, rowPresence: 1, sinceSelect: 5, seed: 0.4, time: 1,
+            colors: SpaceGlow.defaultColors, sidebar: sidebar, pillFill: SpaceGlow.Rgb(21, 23, 30) / 255
+        )
+        XCTAssertGreaterThan(SpaceGlow.shadeNav(dmBesideFooter, 168, 530, 0.5)[3], 0.85)
+        XCTAssertEqual(SpaceGlow.shadeNav(dmBesideFooter, 30, 530, 0.5)[3], 0)
+    }
+
     func testSeededSpringVariesAndShiftsOneToOne() {
         var a = SpaceGlow.Spring.at(0)
         var b = SpaceGlow.Spring.at(0)

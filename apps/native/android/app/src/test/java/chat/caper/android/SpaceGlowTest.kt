@@ -210,6 +210,38 @@ class SpaceGlowTest {
     }
 
     @Test
+    fun navFooterBlocksSpaceBleedAndKeepsSidebarRowsBelow() {
+        val underFooter = SpaceGlow.NavFrame(
+            railWidth = 60f, stageHeight = 600f, headerHeight = 56f, railTop = 0f, railBottom = 470f,
+            tileHalf = 24f, tileRadius = 14.4f,
+            tiles = floatArrayOf(440f, 515f), spaceX = 30f, spaceY = 515f, spaceUpper = 515f, spaceLower = 515f,
+            spaceRound = 0f, spaceLean = 0f, spacePresence = 1f, rowX = 180f, rowY = 140f,
+            rowHalfW = 100f, rowHalfH = 22f, rowRadius = 10f, rowUpper = 140f, rowLower = 140f,
+            rowRound = 0f, rowLean = 0f, rowPresence = 1f, sinceSelect = 5f, seed = 0.4f, time = 1f,
+            colors = SpaceGlow.DEFAULT_COLORS, sidebar = sidebar, pillFill = Rgb(21f / 255f, 23f / 255f, 30f / 255f),
+        )
+        assertEquals(0f, SpaceGlow.shadeNav(underFooter, 30f, 500f, 0.5f)[3], 1e-4f)
+        assertEquals(0f, SpaceGlow.shadeNav(underFooter, 59.5f, 480f, 0.5f)[3], 1e-4f)
+        assertEquals(0f, SpaceGlow.shadeNav(underFooter, 64f, 500f, 0.5f)[3], 1e-4f)
+        assertTrue(SpaceGlow.shadeNav(underFooter, 180f, 140f, 0.5f)[3] > 0.85f)
+        SpaceGlow.navBand(underFooter, 0f, 60f)?.let { (_, bot) ->
+            assertTrue("rail band exceeded footer: $bot", bot <= 470f)
+        }
+
+        val dmBesideFooter = SpaceGlow.NavFrame(
+            railWidth = 60f, stageHeight = 600f, headerHeight = 56f, railTop = 0f, railBottom = 470f,
+            tileHalf = 24f, tileRadius = 14.4f,
+            tiles = floatArrayOf(100f), spaceX = 30f, spaceY = 100f, spaceUpper = 100f, spaceLower = 100f,
+            spaceRound = 0f, spaceLean = 0f, spacePresence = 0f, rowX = 180f, rowY = 530f,
+            rowHalfW = 100f, rowHalfH = 22f, rowRadius = 10f, rowUpper = 530f, rowLower = 530f,
+            rowRound = 0f, rowLean = 0f, rowPresence = 1f, sinceSelect = 5f, seed = 0.4f, time = 1f,
+            colors = SpaceGlow.DEFAULT_COLORS, sidebar = sidebar, pillFill = Rgb(21f / 255f, 23f / 255f, 30f / 255f),
+        )
+        assertTrue(SpaceGlow.shadeNav(dmBesideFooter, 180f, 530f, 0.5f)[3] > 0.85f)
+        assertEquals(0f, SpaceGlow.shadeNav(dmBesideFooter, 30f, 530f, 0.5f)[3], 1e-4f)
+    }
+
+    @Test
     fun seededSpringVariesAndShiftsOneToOne() {
         val a = Spring.at(0f)
         val b = Spring.at(0f)

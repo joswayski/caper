@@ -19,13 +19,15 @@ import CaperCore
     private let presenceObservation = NativeObservation()
     /// Self speaking ring: observed on its own so voice level ticks never re-render the sidebar.
     private let speakingObservation = NativeObservation()
-    private let rail = NativeView(NativeStyle.blackout)
+    private let rail = NativeView()
     private let railScroll = NSScrollView()
     private let railFooter = NativeView(NativeStyle.blackout)
     private let railFooterRule = NativeView(NativeStyle.border)
+    /// Soft bottom scroll-edge fade above the pinned rail footer when tiles extend beneath it.
+    private let railFade = NativeRailBottomFade()
     private var railButtons: [String: NativeButton] = [:]
     private var railOrder: [NativeButton] = []
-    /// The selected space's liquid plate, behind the tiles and scrolling with them.
+    /// The selected space's liquid plate, pinned behind the rail viewport so it never drifts from the sidebar.
     private let glow = SpaceGlowView()
     /// Rail tiles sit 10 points apart, as on web: 40-point faces on a 50-point pitch.
     private static let railPitch: CGFloat = 50
@@ -177,12 +179,13 @@ import CaperCore
 
     init(model: AppModel) {
         self.model = model
-        super.init()
-        [railScroll, railFooter, sidebar].forEach { addSubview($0) }
+        super.init(NativeStyle.blackout)
+        glow.wantsLayer = true
+        glow.layer?.masksToBounds = true
+        [glow, railScroll, railFade, railFooter, sidebar].forEach { addSubview($0) }
         railScroll.documentView = rail; railScroll.drawsBackground = false
-        rail.addSubview(glow)
         glow.sidebarColor = { NativeStyle.sidebar }
-        glow.onRailScroll = { [weak self] in self?.updateGlow() }
+        railFade.isHidden = true
         [railFooterRule, activity, feedback].forEach { railFooter.addSubview($0) }
         railFooterRule.setAccessibilityElement(false)
         [voiceDrawer, panelDivider].forEach { accountPanel.addSubview($0) }
@@ -190,7 +193,7 @@ import CaperCore
         [space, close, channels, sectionsDivider, directs, feedbackList, updateButton, accountPanel,
          accountAvatar, accountName, accountStatus, account, mute, inputOptions, deafen, outputOptions, settings,
          moonBadge].forEach { sidebar.addSubview($0) }
-        for clip in [channels.contentView, directs.contentView] {
+        for clip in [railScroll.contentView, channels.contentView, directs.contentView] {
             clip.postsBoundsChangedNotifications = true
             NotificationCenter.default.addObserver(self, selector: #selector(sidebarScrolled),
                 name: NSView.boundsDidChangeNotification, object: clip)
@@ -332,6 +335,8 @@ import CaperCore
                 + CGFloat(max(0, footerButtons.count - 1)) * 6 + 12
         railFooter.isHidden = footerButtons.isEmpty
         railScroll.frame = NSRect(x: 0, y: 0, width: Self.railWidth, height: max(0, bounds.height - footerHeight))
+        glow.frame = railScroll.frame
+        railFade.frame = NSRect(x: 0, y: max(0, railScroll.frame.maxY - 18), width: max(0, Self.railWidth - 3), height: min(18, railScroll.frame.height))
         railFooter.frame = NSRect(x: 0, y: railScroll.frame.maxY, width: Self.railWidth, height: footerHeight)
         railFooterRule.frame = NSRect(x: 12, y: 0, width: Self.railWidth - 24, height: 1)
         for (index, child) in footerButtons.enumerated() {
@@ -341,7 +346,6 @@ import CaperCore
         // Each button spans the rail so its unread dot and badges stay inside it;
         // the 40-point face starts 5 points down, dead-centred with the space header.
         rail.frame.size = NSSize(width: Self.railWidth, height: max(railScroll.bounds.height, CGFloat(railOrder.count) * Self.railPitch + 18))
-        glow.frame = rail.bounds
         layoutRail(animated: false)
         sidebar.frame = NSRect(x: Self.railWidth, y: 0, width: bounds.width - Self.railWidth, height: bounds.height)
         glow.sidebarView.frame = sidebar.bounds
@@ -457,11 +461,17 @@ import CaperCore
     /// space tile slots and the active channel or DM row geometry.
     private func updateGlow(tops: [CGFloat]? = nil, selectedOverride: String? = nil) {
         let tops = tops ?? railSpaceTops()
-        let railTopOffset = rail.convert(NSPoint.zero, to: sidebar).y
+        let stageHeight = max(bounds.height, sidebar.bounds.height)
+        let railScrollOffset = rail.convert(NSPoint.zero, to: sidebar).y
+        let railTopOffset = glow.convert(NSPoint.zero, to: sidebar).y
+        let hasFooter = !railFooter.isHidden
+        let railBottom = hasFooter ? glow.convert(NSPoint(x: 0, y: glow.bounds.height), to: sidebar).y : stageHeight
+        let canScrollDown = railScroll.contentView.bounds.maxY < rail.bounds.height - 2
+        railFade.isHidden = !(hasFooter && canScrollDown)
         let tiles = zip(railSpaceIDs, tops).map { id, top in
             SpaceGlowTile(
                 id: id,
-                center: railTopOffset + top + NativeRailFace.inset + NativeRailFace.side / 2,
+                center: railScrollOffset + top + NativeRailFace.inset + NativeRailFace.side / 2,
                 picture: model.spaces.first { $0.id == id }?.iconPicture
             )
         }
@@ -520,7 +530,7 @@ import CaperCore
         glow.updateNav(
             railWidth: Self.railWidth,
             sidebarWidth: sidebar.bounds.width,
-            stageHeight: max(bounds.height, sidebar.bounds.height),
+            stageHeight: stageHeight,
             headerHeight: channels.frame.minY,
             tileSide: NativeRailFace.side,
             tileRadius: NativeRailFace.corner,
@@ -531,7 +541,9 @@ import CaperCore
             activeDirectPicture: activeDirectPicture,
             directItems: directItems,
             railTopOffset: railTopOffset,
-            sidebarTopOffset: 0
+            sidebarTopOffset: 0,
+            railTop: railTopOffset,
+            railBottom: railBottom
         )
     }
 
@@ -1988,5 +2000,42 @@ private final class NativeFeedbackRow: NativeView {
         let width = max(18, mentionText.intrinsicContentSize.width + 8)
         mentionBadge.frame = NSRect(x: x + side - width + 3, y: y + side - 15, width: width, height: 18)
         mentionText.frame = NSRect(x: 0, y: 2, width: width, height: 14)
+    }
+}
+
+/// Soft vertical fade above the pinned rail footer so scrolling tiles dissolve
+/// cleanly before meeting the Notifications divider. Passes clicks and scrolling through.
+@MainActor private final class NativeRailBottomFade: NSView {
+    private let gradient = CAGradientLayer()
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        // Unflipped: (0.5, 1) is top and (0.5, 0) is bottom.
+        gradient.startPoint = CGPoint(x: 0.5, y: 1)
+        gradient.endPoint = CGPoint(x: 0.5, y: 0)
+        layer = gradient
+        wantsLayer = true
+        setAccessibilityElement(false)
+        applyTheme()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleThemeDidChange),
+            name: CaperThemeStore.didChangeNotification,
+            object: nil
+        )
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    isolated deinit { NotificationCenter.default.removeObserver(self) }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    @objc private func handleThemeDidChange() { applyTheme() }
+
+    private func applyTheme() {
+        gradient.colors = [
+            NativeStyle.blackout.withAlphaComponent(0).cgColor,
+            NativeStyle.blackout.cgColor,
+        ]
     }
 }

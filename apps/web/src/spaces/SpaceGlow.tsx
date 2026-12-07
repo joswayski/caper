@@ -323,7 +323,7 @@ function sampleIcon(url: string, done: () => void) {
 
 const VERTEX = "attribute vec2 a; void main() { gl_Position = vec4(a, 0., 1.); }";
 const FRAGMENT = `precision highp float;
-uniform float uBuffer, uScale, uTop, uLeft, uRailW, uHeaderH, uStageH, uHalf, uRadius;
+uniform float uBuffer, uScale, uTop, uLeft, uRailW, uHeaderH, uStageH, uRailTop, uRailBot, uHalf, uRadius;
 uniform vec2 uSpacePos, uRowPos, uRowHalf;
 uniform float uSpaceUpper, uSpaceLower, uSpaceRound, uSpaceLean, uSpacePres;
 uniform float uRowUpper, uRowLower, uRowRound, uRowLean, uRowPres, uRowRadius;
@@ -388,12 +388,21 @@ void main() {
   float sidebarMask = mix(1.0, ss(uHeaderH - 1.0, uHeaderH + 4.0, p.y), inSidebar);
   if (sidebarMask < 0.002) { gl_FragColor = vec4(0.); return; }
 
+  float railBot = uRailBot > 0.0 ? min(uRailBot, uStageH) : uStageH;
+  bool hasFooter = railBot < uStageH - 1.0;
   float spPres = clamp(uSpacePres, 0., 1.);
   float rowPres = clamp(uRowPres, 0., 1.);
 
-  // Wide (~155px) gradual off-screen visibility ramps.
-  float spInView = ss(-135., 26., uSpacePos.y) * (1. - ss(uStageH - 26., uStageH + 135., uSpacePos.y));
+  // Continuous off-screen visibility ramps; tighten bottom ramp when a pinned rail footer bounds the spaces list.
+  float botMargin = hasFooter ? 56.0 : 135.0;
+  float spInView = ss(uRailTop - 135., uRailTop + 26., uSpacePos.y)
+    * (1. - ss(railBot - 26., railBot + botMargin, uSpacePos.y));
   float rowInView = ss(uHeaderH - 125., uHeaderH + 22., uRowPos.y) * (1. - ss(uStageH - 22., uStageH + 125., uRowPos.y));
+  float spFootVis = hasFooter ? (1. - ss(railBot + uHalf * 0.2, railBot + uHalf + 24.0, uSpacePos.y)) : 1.0;
+  float spVanish = (NAV_MARGIN + 8.0) * (1. - spFootVis) * (1. - spFootVis) * (1. - spFootVis);
+  float rowBelowFoot = hasFooter
+    ? ss(railBot - 14.0, railBot + 4.0, uRowPos.y) * (1. - ss(railBot - 22.0, railBot + 16.0, uSpacePos.y))
+    : 0.0;
 
   float dRow = 1e5;
   if (rowPres > 0.005) {
@@ -408,20 +417,20 @@ void main() {
   float dSpace = 1e5;
   float d = dRow;
   float bridgeMask = 1.0;
+  vec2 spHalf = mix(vec2(6., 6.), vec2(uHalf + 2.5), spPres);
+  float xLeft = uSpacePos.x + spHalf.x - 4.;
+  float xRight = uRowPos.x - mix(8., uRowHalf.x, rowPres) + 5.;
+  float seamX = clamp(uRailW - 0.5, min(xLeft, xRight), max(xLeft, xRight));
 
   if (spPres > 0.005) {
-    vec2 spHalf = mix(vec2(6., 6.), vec2(uHalf + 2.5), spPres);
     float spRad = mix(5., uRadius + 2.0, spPres);
-    dSpace = deformedBox(p, uSpacePos, spHalf, uSpaceUpper, uSpaceLower, uSpaceRound, uSpaceLean, spRad, 9.0 * spPres);
+    dSpace = deformedBox(p, uSpacePos, spHalf, uSpaceUpper, uSpaceLower, uSpaceRound, uSpaceLean, spRad, 9.0 * spPres) + spVanish;
     d = dSpace;
 
     float pairVis = spPres * rowPres;
     if (pairVis > 0.005) {
       float yS = uSpacePos.y;
       float yC = uRowPos.y;
-      float xLeft = uSpacePos.x + spHalf.x - 4.;
-      float xRight = uRowPos.x - mix(8., uRowHalf.x, rowPres) + 5.;
-      float seamX = clamp(uRailW - 0.5, min(xLeft, xRight), max(xLeft, xRight));
       float vDist = abs(yS - yC);
       float dir = yC >= yS ? 1.0 : -1.0;
 
@@ -433,7 +442,8 @@ void main() {
       float bothVis = spInView * rowInView;
 
       if (bridgeVis > 0.005 && (spInView > 0.005 || rowInView > 0.005)) {
-        float ySClamp = clamp(yS, -24., uStageH + 24.);
+        float ySMax = hasFooter ? (railBot - 6.0) : (uStageH + 24.0);
+        float ySClamp = clamp(yS, uRailTop - 24., ySMax);
         float yCClamp = clamp(yC, uHeaderH - 16., uStageH + 24.);
         float turn = min(vDist * 0.45, mix(14.0, 5.5, farTight));
         float yMidS = yS + dir * turn;
@@ -457,12 +467,13 @@ void main() {
         float dWithSpace = smin(dSpace, dBridge, kJoin);
         d = smin(dRow, dWithSpace, kJoin);
 
-        float offTop = max(0., -yS);
-        float offBot = max(0., yS - uStageH);
+        float offTop = max(0., uRailTop - yS);
+        float botAnchor = hasFooter ? (railBot - 14.0) : uStageH;
+        float offBot = max(0., yS - botAnchor);
         float rowOffTop = max(0., uHeaderH - yC);
         float rowOffBot = max(0., yC - uStageH);
-        float fadeTop = offTop > 0. ? mix(1.0, ss(0., 135., p.y) * exp(-offTop / 110.), ss(0., 35., offTop)) : 1.0;
-        float fadeBot = offBot > 0. ? mix(1.0, (1. - ss(uStageH - 135., uStageH, p.y)) * exp(-offBot / 110.), ss(0., 35., offBot)) : 1.0;
+        float fadeTop = offTop > 0. ? mix(1.0, ss(uRailTop, uRailTop + 135., p.y) * exp(-offTop / 110.), ss(0., 35., offTop)) : 1.0;
+        float fadeBot = offBot > 0. ? mix(1.0, (1. - ss(railBot - (hasFooter ? 95.0 : 135.0), railBot, p.y)) * exp(-offBot / (hasFooter ? 55.0 : 110.0)), ss(0., hasFooter ? 30.0 : 35.0, offBot)) : 1.0;
         float rFadeTop = rowOffTop > 0. ? mix(1.0, ss(uHeaderH, uHeaderH + 125., p.y) * exp(-rowOffTop / 100.), ss(0., 35., rowOffTop)) : 1.0;
         float rFadeBot = rowOffBot > 0. ? mix(1.0, (1. - ss(uStageH - 125., uStageH, p.y)) * exp(-rowOffBot / 100.), ss(0., 35., rowOffBot)) : 1.0;
         float onVein = 1. - ss(3., 20., abs(p.x - seamX));
@@ -530,8 +541,21 @@ void main() {
   float white = glint * rim * mix(.36, .16, isLight);
   float alpha = clamp(fill * mix(0.95, 1.0, inRail) + light + white, 0., 1.);
   float cover = 1. - min(light, 1.);
+  float footFade = hasFooter ? (1. - ss(railBot - 14.0, railBot, p.y)) : 1.0;
+  float footerMask = 1.0;
+  if (footFade < 0.999) {
+    float onSidebar = ss(uRailW - 3.0, uRailW + 1.0, p.x);
+    float keepRow = rowPres > 0.005 ? (1. - ss(4.0, NAV_MARGIN, dRow)) : 0.0;
+    float aboveRowFoot = rowBelowFoot > 0.0 ? (1. - ss(uRowPos.y - 2.0, uRowPos.y + 12.0, p.y)) : 0.0;
+    float keepConduit = rowBelowFoot > 0.0 && aboveRowFoot > 0.0
+      ? rowBelowFoot * aboveRowFoot * (1. - ss(3.0, 20.0, abs(p.x - seamX))) * spPres * rowPres
+      : 0.0;
+    footerMask = mix(footFade, 1.0, max(keepRow, keepConduit) * onSidebar);
+  }
+  float mask = sidebarMask * bridgeMask * footerMask;
+  if (mask < 0.002) { gl_FragColor = vec4(0.); return; }
   vec3 rgb = min(baseFill * fill * cover + rimColor * light + white, vec3(alpha));
-  gl_FragColor = vec4(rgb, alpha) * sidebarMask * bridgeMask;
+  gl_FragColor = vec4(rgb, alpha) * mask;
 }`;
 
 const UNIFORMS = [
@@ -542,6 +566,8 @@ const UNIFORMS = [
   "uRailW",
   "uHeaderH",
   "uStageH",
+  "uRailTop",
+  "uRailBot",
   "uHalf",
   "uRadius",
   "uSpacePos",
@@ -631,10 +657,12 @@ const SpaceGlow = memo(function SpaceGlow({
   useEffect(() => {
     const railCanvas = canvas.current;
     const rail = railCanvas?.parentElement;
+    const railList = rail?.querySelector<HTMLElement>(":scope > .space-rail-list") ?? rail;
     const room = rail?.closest<HTMLElement>(".call-room.spaces-room");
     const panel = room?.querySelector<HTMLElement>(":scope > .people-panel");
-    const sideCanvas = panel?.querySelector<HTMLCanvasElement>(":scope > .nav-glow-sidebar") ?? null;
-    if (!railCanvas || !rail) return;
+    const sideHost = panel?.querySelector<HTMLElement>(":scope > .sidebar-channels") ?? panel;
+    const sideCanvas = sideHost?.querySelector<HTMLCanvasElement>(":scope > .nav-glow-sidebar") ?? null;
+    if (!railCanvas || !rail || !railList) return;
 
     let railSetup = setUp(railCanvas);
     if (!railSetup) {
@@ -692,9 +720,12 @@ const SpaceGlow = memo(function SpaceGlow({
     let railW = 60;
     let panelW = 220;
     let stageH = 600;
+    let railTop = 0;
+    let railBottom = 600;
+    let sideLeft = 60;
+    let sideTopOffset = 0;
+    let sideH = 600;
     let headerH = 54;
-    let railScrollTop = rail.scrollTop;
-    let railContentH = 1;
     let railTilesY: number[] = [];
     let railColors: Glow[] = [];
     let dmRowsY: number[] = [];
@@ -727,19 +758,15 @@ const SpaceGlow = memo(function SpaceGlow({
       const railBox = rail.getBoundingClientRect();
       railW = rail.clientWidth || railBox.width || 60;
       stageH = rail.clientHeight || railBox.height || 600;
-      railScrollTop = rail.scrollTop;
       const originX = railBox.left + rail.clientLeft;
       const originY = railBox.top + rail.clientTop;
+      const railFooter = rail.querySelector<HTMLElement>(":scope > .space-rail-footer");
+      railTop = 0;
+      railBottom = railFooter
+        ? Math.max(0, Math.min(stageH, railFooter.getBoundingClientRect().top - originY))
+        : stageH;
 
-      let content = stageH;
-      for (const child of rail.children) {
-        if (child !== railCanvas && child instanceof HTMLElement) {
-          content = Math.max(content, child.offsetTop + child.offsetHeight);
-        }
-      }
-      railContentH = content;
-
-      const items = [...rail.querySelectorAll<HTMLElement>(".space-rail-item")];
+      const items = [...railList.querySelectorAll<HTMLElement>(".space-rail-item")];
       railTilesY = [];
       railColors = [];
       activeSpaceRect = undefined;
@@ -755,10 +782,14 @@ const SpaceGlow = memo(function SpaceGlow({
         }
       }
 
-      if (panel && sideSetup) {
-        const panelBox = panel.getBoundingClientRect();
-        panelW = panel.clientWidth || panelBox.width || 220;
-        const navHeader = panel.querySelector<HTMLElement>(".channel-navigation > header");
+      if (sideHost && sideSetup) {
+        const sideBox = sideHost.getBoundingClientRect();
+        panelW = sideHost.clientWidth || sideBox.width || 220;
+        sideLeft = sideBox.width > 0 ? sideBox.left - originX : railW;
+        sideTopOffset = sideBox.height > 0 ? sideBox.top - originY : 0;
+        sideH = sideHost.clientHeight || sideBox.height || stageH;
+        stageH = Math.max(stageH, sideTopOffset + sideH);
+        const navHeader = sideHost.querySelector<HTMLElement>(".channel-navigation > header");
         if (navHeader) {
           const hb = navHeader.getBoundingClientRect();
           headerH = Math.max(0, hb.bottom - originY);
@@ -767,7 +798,7 @@ const SpaceGlow = memo(function SpaceGlow({
         }
 
         // Sample DM avatars & track DM row positions for vertical passing-color blends.
-        const dmButtons = [...panel.querySelectorAll<HTMLElement>(".direct-select")];
+        const dmButtons = [...sideHost.querySelectorAll<HTMLElement>(".direct-select")];
         dmRowsY = [];
         dmColors = [];
         for (const btn of dmButtons) {
@@ -779,7 +810,7 @@ const SpaceGlow = memo(function SpaceGlow({
           dmColors.push((url && iconCache.get(url)) || DEFAULT_COLORS);
         }
 
-        const currentBtn = panel.querySelector<HTMLElement>(
+        const currentBtn = sideHost.querySelector<HTMLElement>(
           ".channel-navigation .channel-select[aria-current='page'], .channel-navigation .direct-select[aria-current='page']",
         );
         if (currentBtn) {
@@ -963,7 +994,6 @@ const SpaceGlow = memo(function SpaceGlow({
       }
       const clampedMin = Math.max(0, Math.floor(minY / 64) * 64);
       const clampedMax = Math.min(stageH, Math.ceil(maxY / 64) * 64);
-      const bandH = Math.max(0, clampedMax - clampedMin);
 
       const paintSlice = (
         targetCanvas: HTMLCanvasElement,
@@ -1003,6 +1033,8 @@ const SpaceGlow = memo(function SpaceGlow({
         gl.uniform1f(u.uRailW, railW);
         gl.uniform1f(u.uHeaderH, headerH);
         gl.uniform1f(u.uStageH, stageH);
+        gl.uniform1f(u.uRailTop, railTop);
+        gl.uniform1f(u.uRailBot, railBottom);
         gl.uniform1f(u.uHalf, TILE_HALF);
         gl.uniform1f(u.uRadius, TILE_RADIUS);
         gl.uniform2f(u.uSpacePos, spaceX.value, spaceY!.y);
@@ -1033,26 +1065,33 @@ const SpaceGlow = memo(function SpaceGlow({
         gl.drawArrays(gl.TRIANGLES, 0, 3);
       };
 
-      // Rail canvas lives inside `.space-rail` (scrolling content), so offset by railScrollTop.
-      const railDrawH = Math.min(bandH, Math.max(0, railContentH - (clampedMin + railScrollTop)));
-      const railTransform = `translateY(${clampedMin + railScrollTop}px)`;
+      // Both canvases are stationary viewport-aligned slices, so rail & sidebar stay locked at the seam during scroll.
+      const railMax = Math.min(clampedMax, railBottom);
+      const railDrawH = Math.max(0, railMax - clampedMin);
+      const railTransform = `translateY(${clampedMin}px)`;
       if (railTransform !== lastRailTransform) {
         railCanvas.style.transform = railTransform;
         lastRailTransform = railTransform;
       }
-      if (spacePres.value > 0.005 || (rowPres.value > 0.005 && rowX.value - rowHW.value < railW + NAV_MARGIN)) {
-        paintSlice(railCanvas, railSetup, 0, railW, clampedMin, Math.max(0, railDrawH), false);
+      if (
+        railDrawH > 0 &&
+        (spacePres.value > 0.005 || (rowPres.value > 0.005 && rowX.value - rowHW.value < railW + NAV_MARGIN))
+      ) {
+        paintSlice(railCanvas, railSetup, 0, railW, clampedMin, railDrawH, false);
       } else {
         railCanvas.style.visibility = "hidden";
       }
 
       if (sideCanvas && sideSetup && !sideLost && !sideSetup.gl.isContextLost()) {
-        const sideTransform = `translateY(${clampedMin}px)`;
+        const sideMin = Math.max(sideTopOffset, clampedMin);
+        const sideMax = Math.min(sideTopOffset + sideH, clampedMax);
+        const sideDrawH = Math.max(0, sideMax - sideMin);
+        const sideTransform = `translateY(${sideMin - sideTopOffset}px)`;
         if (sideTransform !== lastSideTransform) {
           sideCanvas.style.transform = sideTransform;
           lastSideTransform = sideTransform;
         }
-        paintSlice(sideCanvas, sideSetup, railW, panelW, clampedMin, bandH, true);
+        paintSlice(sideCanvas, sideSetup, sideLeft, panelW, sideMin, sideDrawH, true);
       }
 
       // At rest the canvases keep their last frame and nothing redraws until something
@@ -1076,9 +1115,9 @@ const SpaceGlow = memo(function SpaceGlow({
     const wake = () => kick.current();
 
     // 1:1 scroll lock on rail & sidebar scrollers so scrolling never rubber-bands the glow.
-    let lastRailScroll = rail.scrollTop;
+    let lastRailScroll = railList.scrollTop;
     const onRailScroll = () => {
-      const next = rail.scrollTop;
+      const next = railList.scrollTop;
       const dy = lastRailScroll - next;
       lastRailScroll = next;
       if (spaceY && !propsRef.current.inDirect) spaceY.shift(dy);
@@ -1113,9 +1152,10 @@ const SpaceGlow = memo(function SpaceGlow({
     });
     const resize = new ResizeObserver(wake);
     resize.observe(rail);
-    if (panel) resize.observe(panel);
-    rail.addEventListener("scroll", onRailScroll, { passive: true });
-    panel?.addEventListener("scroll", onSidebarScroll, { passive: true, capture: true });
+    if (railList !== rail) resize.observe(railList);
+    if (sideHost) resize.observe(sideHost);
+    railList.addEventListener("scroll", onRailScroll, { passive: true });
+    sideHost?.addEventListener("scroll", onSidebarScroll, { passive: true, capture: true });
     window.addEventListener("resize", wake);
     document.addEventListener("visibilitychange", wake);
     window.addEventListener("focus", wake);
@@ -1165,8 +1205,8 @@ const SpaceGlow = memo(function SpaceGlow({
       cancelScheduled();
       themeObserver.disconnect();
       resize.disconnect();
-      rail.removeEventListener("scroll", onRailScroll);
-      panel?.removeEventListener("scroll", onSidebarScroll, true);
+      railList.removeEventListener("scroll", onRailScroll);
+      sideHost?.removeEventListener("scroll", onSidebarScroll, true);
       window.removeEventListener("resize", wake);
       document.removeEventListener("visibilitychange", wake);
       window.removeEventListener("focus", wake);

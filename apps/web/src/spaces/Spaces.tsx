@@ -2805,6 +2805,7 @@ const SpaceRail = memo(function SpaceRail({
   footer?: ReactNode;
 }) {
   const nav = useRef<HTMLElement>(null);
+  const list = useRef<HTMLDivElement>(null);
   const [drag, showDrag] = useState<{ index: number; target: number; delta: number }>();
   const dragging = useRef(drag);
   const setDrag = (next: typeof drag) => {
@@ -2827,16 +2828,30 @@ const SpaceRail = memo(function SpaceRail({
 
   useEffect(() => {
     const rail = nav.current;
-    if (!rail) return;
+    const scroller = list.current;
+    if (!rail || !scroller) return;
     // Once a touch drag holds, the finger moves the tile instead of scrolling the rail.
     const hold = (event: TouchEvent) => {
       if (press.current?.armed) event.preventDefault();
     };
+    const updateOverflow = () => {
+      const hasOverflow = Boolean(footer) && scroller.scrollTop + scroller.clientHeight < scroller.scrollHeight - 2;
+      if (hasOverflow) rail.setAttribute("data-rail-overflow", "");
+      else rail.removeAttribute("data-rail-overflow");
+    };
+    updateOverflow();
+    const resize = new ResizeObserver(updateOverflow);
+    resize.observe(scroller);
+    scroller.addEventListener("scroll", updateOverflow, { passive: true });
     rail.addEventListener("touchmove", hold, { passive: false });
-    return () => rail.removeEventListener("touchmove", hold);
-  }, []);
+    return () => {
+      resize.disconnect();
+      scroller.removeEventListener("scroll", updateOverflow);
+      rail.removeEventListener("touchmove", hold);
+    };
+  }, [footer, spaces.length, invitations.length]);
 
-  const tiles = () => [...(nav.current?.querySelectorAll<HTMLElement>(":scope > .space-rail-item") ?? [])];
+  const tiles = () => [...(list.current?.querySelectorAll<HTMLElement>(":scope > .space-rail-item") ?? [])];
   const end = (commit: boolean) => {
     const current = press.current;
     press.current = undefined;
@@ -2857,15 +2872,15 @@ const SpaceRail = memo(function SpaceRail({
   };
   const move = (clientY: number) => {
     const current = press.current;
-    const rail = nav.current;
-    if (!current?.dragging || !rail) return;
+    const scroller = list.current;
+    if (!current?.dragging || !scroller) return;
     // Near an edge, a long rail scrolls toward the pointer.
-    const bounds = rail.getBoundingClientRect();
-    if (clientY < bounds.top + 32) rail.scrollTop -= 8;
-    else if (clientY > bounds.bottom - 32) rail.scrollTop += 8;
+    const bounds = scroller.getBoundingClientRect();
+    if (clientY < bounds.top + 32) scroller.scrollTop -= 8;
+    else if (clientY > bounds.bottom - 32) scroller.scrollTop += 8;
     const { tops, index } = current;
     const delta = Math.min(
-      Math.max(clientY - current.y + rail.scrollTop - current.scroll, tops[0] - tops[index]),
+      Math.max(clientY - current.y + scroller.scrollTop - current.scroll, tops[0] - tops[index]),
       tops[tops.length - 1] - tops[index],
     );
     let target = 0;
@@ -2908,7 +2923,7 @@ const SpaceRail = memo(function SpaceRail({
           id: event.pointerId,
           index,
           y: event.clientY,
-          scroll: event.currentTarget.scrollTop,
+          scroll: list.current?.scrollTop ?? 0,
           tops: items.map((item) => item.offsetTop),
           armed: event.pointerType === "mouse",
           dragging: false,
@@ -2967,65 +2982,67 @@ const SpaceRail = memo(function SpaceRail({
         inDirect={inDirect}
         navigationOpen={navigationOpen}
       />
-      {spaces.map((space, index) => {
-        const muted = isMuted(overrideFor(notifications, { spaceId: space.id })?.mutedUntil);
-        const unread = unreadSpaces.find((item) => item.id === space.id);
-        // The dot means anything new; the count is only mentions and replies to you.
-        const mentionCount = unread?.channels.reduce((total, channel) => total + (channel.mentionCount ?? 0), 0) ?? 0;
-        const connected = connectedSpaceId === space.id;
-        const voiceActive = connected || voiceActivity.includes(space.id);
-        return (
-          <SpaceRailItem
+      <div ref={list} className="space-rail-list">
+        {spaces.map((space, index) => {
+          const muted = isMuted(overrideFor(notifications, { spaceId: space.id })?.mutedUntil);
+          const unread = unreadSpaces.find((item) => item.id === space.id);
+          // The dot means anything new; the count is only mentions and replies to you.
+          const mentionCount = unread?.channels.reduce((total, channel) => total + (channel.mentionCount ?? 0), 0) ?? 0;
+          const connected = connectedSpaceId === space.id;
+          const voiceActive = connected || voiceActivity.includes(space.id);
+          return (
+            <SpaceRailItem
+              key={space.id}
+              space={space}
+              active={space.id === activeSpaceId}
+              busy={busySpaceId === space.id}
+              muted={muted}
+              unread={!!unread}
+              mentionCount={mentionCount}
+              connected={connected}
+              voiceActive={voiceActive}
+              shift={shiftOf(index)}
+              onChoose={onChoose}
+              onPrefetch={onPrefetch}
+              onMenu={space.demo ? undefined : onSpaceMenu}
+            />
+          );
+        })}
+        {invitations.map((space) => (
+          <button
             key={space.id}
-            space={space}
-            active={space.id === activeSpaceId}
-            busy={busySpaceId === space.id}
-            muted={muted}
-            unread={!!unread}
-            mentionCount={mentionCount}
-            connected={connected}
-            voiceActive={voiceActive}
-            shift={shiftOf(index)}
-            onChoose={onChoose}
-            onPrefetch={onPrefetch}
-            onMenu={space.demo ? undefined : onSpaceMenu}
-          />
-        );
-      })}
-      {invitations.map((space) => (
+            className="invited-space"
+            type="button"
+            title={`Invitation to ${space.name}`}
+            aria-label={`Invitation to ${space.name}`}
+            onClick={() => onOpenInvitation(space)}
+          >
+            {/* The space's initial (or icon) in a dashed tile, as on Apple, Android and desktop. */}
+            <SpaceIcon space={space} />
+          </button>
+        ))}
         <button
-          key={space.id}
-          className="invited-space"
+          className="add-space"
           type="button"
-          title={`Invitation to ${space.name}`}
-          aria-label={`Invitation to ${space.name}`}
-          onClick={() => onOpenInvitation(space)}
+          title={
+            !signedIn
+              ? "Sign in to create a space"
+              : canCreateSpace
+                ? "Create space"
+                : `Space limit reached (${limits?.ownedSpaces ?? 20} owned, ${limits?.totalSpaces ?? 100} total)`
+          }
+          aria-label="Create space"
+          disabled={signedIn && !canCreateSpace}
+          onClick={onCreateSpace}
         >
-          {/* The space's initial (or icon) in a dashed tile, as on Apple, Android and desktop. */}
-          <SpaceIcon space={space} />
+          <Plus aria-hidden="true" />
         </button>
-      ))}
-      <button
-        className="add-space"
-        type="button"
-        title={
-          !signedIn
-            ? "Sign in to create a space"
-            : canCreateSpace
-              ? "Create space"
-              : `Space limit reached (${limits?.ownedSpaces ?? 20} owned, ${limits?.totalSpaces ?? 100} total)`
-        }
-        aria-label="Create space"
-        disabled={signedIn && !canCreateSpace}
-        onClick={onCreateSpace}
-      >
-        <Plus aria-hidden="true" />
-      </button>
-      {busySpaceId && (
-        <span className="sr-only" role="status">
-          Opening {spaces.find((space) => space.id === busySpaceId)?.name}…
-        </span>
-      )}
+        {busySpaceId && (
+          <span className="sr-only" role="status">
+            Opening {spaces.find((space) => space.id === busySpaceId)?.name}…
+          </span>
+        )}
+      </div>
       {footer && <div className="space-rail-footer">{footer}</div>}
     </nav>
   );
