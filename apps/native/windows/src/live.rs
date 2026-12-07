@@ -4958,6 +4958,17 @@ impl Live {
         })
     }
 
+    /// Whether anyone is in voice in channel `id`, as `voice_people` would
+    /// list them, without copying the roster.
+    pub fn has_voice_people(&self, id: &str) -> bool {
+        if self.own_call(id) {
+            return !self.voice.participants.is_empty();
+        }
+        self.rosters
+            .get(id)
+            .is_some_and(|(people, _)| !people.is_empty())
+    }
+
     /// Faces in a channel: your media roster when in it, otherwise the
     /// gateway's spectator-safe identities. Only your call has levels.
     pub fn voice_people(&self, id: &str) -> Vec<core::VoiceOccupant> {

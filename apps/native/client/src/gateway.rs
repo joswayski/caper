@@ -241,11 +241,14 @@ pub struct GatewayControl {
     stop: Arc<AtomicBool>,
     activity: Arc<Mutex<Instant>>,
     extra: Arc<Mutex<ExtraWatch>>,
+    /// The socket's thread, unparked from a reconnect wait by `stop`.
+    thread: thread::Thread,
 }
 
 impl GatewayControl {
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
+        self.thread.unpark();
     }
     /// Watches `ids` by id in the presence space, besides its first page
     /// (at most `member_pages::EXTRA_WATCHED`); empty stops. Kept through
@@ -289,7 +292,7 @@ pub fn spawn(
         "ws"
     })
     .expect("compatible scheme");
-    thread::spawn(move || {
+    let thread = thread::spawn(move || {
         run(
             url,
             account_token,
@@ -303,11 +306,14 @@ pub fn spawn(
             thread_activity,
             thread_extra,
         )
-    });
+    })
+    .thread()
+    .clone();
     GatewayControl {
         stop,
         activity,
         extra,
+        thread,
     }
 }
 
@@ -438,11 +444,14 @@ fn run(
         }
         attempt = attempt.saturating_add(1);
         let delay = Duration::from_millis((250_u64 << attempt.min(4)).min(5_000));
-        for _ in 0..delay.as_millis().div_ceil(100) {
+        // Parked rather than polled, so an offline wait sleeps until it ends
+        // or `stop` unparks it.
+        let deadline = Instant::now() + delay;
+        while let Some(left) = deadline.checked_duration_since(Instant::now()) {
             if stop.load(Ordering::Relaxed) {
                 return;
             }
-            thread::sleep(Duration::from_millis(100));
+            thread::park_timeout(left);
         }
     }
 }

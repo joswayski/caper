@@ -35,11 +35,14 @@ pub struct Control {
     stop: Arc<AtomicBool>,
     activity: Arc<Mutex<Instant>>,
     finished: Receiver<()>,
+    /// The socket's thread, unparked from a reconnect wait by `stop`.
+    thread: thread::Thread,
 }
 
 impl Control {
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
+        self.thread.unpark();
     }
 
     pub fn stop_and_wait(&self) -> bool {
@@ -78,7 +81,7 @@ pub fn spawn(
             "ws"
         })
         .expect("compatible WebSocket scheme");
-    thread::spawn(move || {
+    let thread = thread::spawn(move || {
         run(
             endpoint,
             account_token,
@@ -90,11 +93,14 @@ pub fn spawn(
             thread_activity,
         );
         let _ = completion.send(());
-    });
+    })
+    .thread()
+    .clone();
     Control {
         stop,
         activity,
         finished,
+        thread,
     }
 }
 
@@ -310,12 +316,14 @@ fn run(
         }
         attempt = attempt.saturating_add(1);
         let delay = Duration::from_millis((250_u64 << attempt.min(4)).min(5_000));
+        // Parked rather than polled, so an offline wait sleeps until it ends
+        // or `stop` unparks it.
         let deadline = Instant::now() + delay;
-        while Instant::now() < deadline {
+        while let Some(left) = deadline.checked_duration_since(Instant::now()) {
             if stop.load(Ordering::Relaxed) {
                 return;
             }
-            thread::sleep(Duration::from_millis(50));
+            thread::park_timeout(left);
         }
     }
 }

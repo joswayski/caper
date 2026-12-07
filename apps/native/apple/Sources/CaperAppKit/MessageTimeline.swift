@@ -161,9 +161,23 @@ enum PendingAction { case retry, edit, dismiss }
     @objc private func windowDidBecomeKey() { refreshHover() }
     @objc private func windowDidResignKey() { rows.values.forEach { $0.clearHover() } }
 
-    func refreshHover() {
+    /// Where the pointer was when the window server last said whether this
+    /// window is frontmost under it.
+    private var frontmostAt: (location: NSPoint, frontmost: Bool)?
+
+    /// `reusingFrontmost`, for scrolling: while the pointer has not moved,
+    /// the last answer stands instead of asking the window server again on
+    /// every scrolled frame.
+    func refreshHover(reusingFrontmost: Bool = false) {
         guard let window, window.isKeyWindow else { return }
-        let isTopWindow = NSWindow.windowNumber(at: NSEvent.mouseLocation, belowWindowWithWindowNumber: 0) == window.windowNumber
+        let location = NSEvent.mouseLocation
+        let isTopWindow: Bool
+        if reusingFrontmost, let cached = frontmostAt, cached.location == location {
+            isTopWindow = cached.frontmost
+        } else {
+            isTopWindow = NSWindow.windowNumber(at: location, belowWindowWithWindowNumber: 0) == window.windowNumber
+            frontmostAt = (location, isTopWindow)
+        }
         for row in rows.values { row.refreshHover(windowIsFrontmost: isTopWindow) }
     }
 
@@ -551,7 +565,7 @@ enum PendingAction { case retry, edit, dismiss }
             needed = place()
             passes += 1
         }
-        refreshHover()
+        refreshHover(reusingFrontmost: true)
         // These are real, selectable NSTextViews/buttons, not label-only mirrors.
         var children: [NSView] = needed.compactMap { rows[ids[$0]] }
         if let footer { children.append(footer) }

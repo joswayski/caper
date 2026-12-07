@@ -4,9 +4,12 @@
 //! main loop through a channel that `App` drains there.
 
 use caper_client::Host;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+/// How close a requested wake must be to a pending timer to share it.
+const SAME_WAKE: Duration = Duration::from_millis(2);
 
 pub enum Signal {
     /// Drain the worker's events.
@@ -43,6 +46,8 @@ pub enum Signal {
 pub struct Wakes {
     pub sender: async_channel::Sender<Signal>,
     pending: Arc<AtomicBool>,
+    /// When the pending `wake_after` timers fire.
+    timers: Arc<Mutex<Vec<Instant>>>,
 }
 
 impl Wakes {
@@ -50,6 +55,7 @@ impl Wakes {
         Self {
             sender,
             pending: Arc::default(),
+            timers: Arc::default(),
         }
     }
 
@@ -67,14 +73,34 @@ impl Host for Wakes {
         }
     }
 
-    /// A main-loop timer, not a sleeping thread per request: a call asks
-    /// for a wake with every voice report.
+    /// A main-loop timer, not a sleeping thread per request. A call asks
+    /// again for the same deadline ("Still sharing?", speaking
+    /// release) with every voice report, so a request a pending timer
+    /// already covers shares it instead of adding another.
     fn wake_after(&self, delay: Duration) {
         if delay.is_zero() {
             return self.wake();
         }
+        let at = Instant::now() + delay;
+        {
+            let mut timers = self.timers.lock().unwrap_or_else(PoisonError::into_inner);
+            if timers
+                .iter()
+                .any(|&timer| timer <= at + SAME_WAKE && at <= timer + SAME_WAKE)
+            {
+                return;
+            }
+            timers.push(at);
+        }
         let wakes = self.clone();
-        gtk::glib::timeout_add_once(delay, move || wakes.wake());
+        gtk::glib::timeout_add_once(delay, move || {
+            wakes
+                .timers
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .retain(|&timer| timer != at);
+            wakes.wake();
+        });
     }
 
     fn bring_to_front(&self) {

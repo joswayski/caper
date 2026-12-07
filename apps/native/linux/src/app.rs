@@ -713,6 +713,14 @@ struct RailSpaceKey {
     official: bool,
 }
 
+/// Everything a reply shelf shows (`content::reply_shelf`).
+#[derive(PartialEq, Eq)]
+struct ShelfKey {
+    attachments: Vec<caper_client::model::Attachment>,
+    gif: Option<caper_client::klipy::Gif>,
+    embeds: Vec<caper_client::model::Embed>,
+}
+
 #[derive(PartialEq, Eq)]
 struct RailKey {
     spaces: Vec<RailSpaceKey>,
@@ -766,6 +774,9 @@ pub struct App {
     rendered_files: Cell<u64>,
     /// Last inputs rendered by `render_members` so unchanged renders short-circuit.
     rendered_members: RefCell<Option<members::RenderKey>>,
+    /// What the composer's and the thread's reply shelves show, so a render
+    /// rebuilds one only when its quote's media changed.
+    reply_shelves: RefCell<[Option<ShelfKey>; 2]>,
     /// The rail's last rendered structure and buttons; selection updates in place.
     rail_key: RefCell<Option<RailKey>>,
     rail_buttons: RefCell<Vec<(String, gtk::Button)>>,
@@ -1085,6 +1096,7 @@ pub fn start(
         rendered_layout: Cell::new(u64::MAX),
         rendered_files: Cell::new(u64::MAX),
         rendered_members: RefCell::default(),
+        reply_shelves: RefCell::default(),
         rail_key: RefCell::default(),
         rail_buttons: RefCell::default(),
         rail_action: RefCell::default(),
@@ -3504,6 +3516,48 @@ impl App {
             message,
             open: true,
         });
+    }
+
+    /// Fills reply shelf `slot` (0 the composer's, 1 the thread's) with
+    /// `quote`'s media, unless it already shows exactly that: a rebuild
+    /// would restart its pictures and any voice message playing in it.
+    fn render_reply_shelf(
+        &self,
+        slot: usize,
+        shelf: &gtk::Box,
+        quote: &MessageReply,
+        window: &gtk::ApplicationWindow,
+    ) {
+        let mut shelves = self.reply_shelves.borrow_mut();
+        if shelves[slot].as_ref().is_some_and(|key| {
+            key.attachments == quote.attachments
+                && key.gif == quote.gif
+                && key.embeds == quote.embeds
+        }) {
+            return;
+        }
+        shelves[slot] = Some(ShelfKey {
+            attachments: quote.attachments.clone(),
+            gif: quote.gif.clone(),
+            embeds: quote.embeds.clone(),
+        });
+        drop(shelves);
+        while let Some(child) = shelf.first_child() {
+            shelf.remove(&child);
+        }
+        if let Some(built) = crate::content::reply_shelf(
+            &self.images,
+            &quote.attachments,
+            quote.gif.as_ref(),
+            &quote.embeds,
+            Some(window),
+            None,
+        ) {
+            shelf.append(&built);
+            shelf.set_visible(true);
+        } else {
+            shelf.set_visible(false);
+        }
     }
 
     /// Asks about the message links in loaded messages whose cards are due
@@ -7376,22 +7430,7 @@ impl App {
                     ui.compose_excerpt.set_markup(&reply_excerpt(quote));
                     ui.compose_excerpt.set_visible(true);
                 }
-                while let Some(child) = ui.compose_shelf.first_child() {
-                    ui.compose_shelf.remove(&child);
-                }
-                if let Some(shelf) = crate::content::reply_shelf(
-                    &self.images,
-                    &quote.attachments,
-                    quote.gif.as_ref(),
-                    &quote.embeds,
-                    Some(&ui.window),
-                    None,
-                ) {
-                    ui.compose_shelf.append(&shelf);
-                    ui.compose_shelf.set_visible(true);
-                } else {
-                    ui.compose_shelf.set_visible(false);
-                }
+                self.render_reply_shelf(0, &ui.compose_shelf, quote, &ui.window);
                 ui.compose_bar.set_visible(true);
             }
             Some(Compose::Edit { .. }) => {
@@ -7399,10 +7438,12 @@ impl App {
                 ui.compose_label
                     .set_label("Editing message · Enter to save, Escape to cancel");
                 ui.compose_excerpt.set_visible(false);
+                self.reply_shelves.borrow_mut()[0] = None;
                 ui.compose_shelf.set_visible(false);
                 ui.compose_bar.set_visible(true);
             }
             None => {
+                self.reply_shelves.borrow_mut()[0] = None;
                 ui.compose_shelf.set_visible(false);
                 ui.compose_bar.set_visible(false);
             }
@@ -7460,25 +7501,11 @@ impl App {
                     ui.thread_reply_excerpt.set_markup(&reply_excerpt(quote));
                     ui.thread_reply_excerpt.set_visible(true);
                 }
-                while let Some(child) = ui.thread_reply_shelf.first_child() {
-                    ui.thread_reply_shelf.remove(&child);
-                }
-                if let Some(shelf) = crate::content::reply_shelf(
-                    &self.images,
-                    &quote.attachments,
-                    quote.gif.as_ref(),
-                    &quote.embeds,
-                    Some(&ui.window),
-                    None,
-                ) {
-                    ui.thread_reply_shelf.append(&shelf);
-                    ui.thread_reply_shelf.set_visible(true);
-                } else {
-                    ui.thread_reply_shelf.set_visible(false);
-                }
+                self.render_reply_shelf(1, &ui.thread_reply_shelf, quote, &ui.window);
                 ui.thread_reply_bar.set_visible(true);
             }
             None => {
+                self.reply_shelves.borrow_mut()[1] = None;
                 ui.thread_reply_shelf.set_visible(false);
                 ui.thread_reply_bar.set_visible(false);
             }

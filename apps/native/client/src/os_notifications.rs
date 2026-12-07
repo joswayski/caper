@@ -309,10 +309,13 @@ impl Retractions {
 pub struct Control {
     stop: Arc<AtomicBool>,
     activity: Arc<Mutex<Instant>>,
+    /// The feed's thread, unparked from a reconnect wait by `stop`.
+    thread: std::thread::Thread,
 }
 impl Control {
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
+        self.thread.unpark();
         wake();
     }
     pub fn activity(&self) {
@@ -339,10 +342,7 @@ pub fn watch(
 ) -> Control {
     let stop = Arc::new(AtomicBool::new(false));
     let activity = Arc::new(Mutex::new(Instant::now()));
-    let control = Control {
-        stop: stop.clone(),
-        activity: activity.clone(),
-    };
+    let (control_stop, control_activity) = (stop.clone(), activity.clone());
     let mut url = base.join("api/chat/events").expect("constant gateway path");
     url.set_scheme(if base.scheme() == "https" {
         "wss"
@@ -350,7 +350,7 @@ pub fn watch(
         "ws"
     })
     .expect("WebSocket scheme");
-    std::thread::spawn(move || {
+    let thread = std::thread::spawn(move || {
         let mut cursor: Option<u64> = None;
         let mut attempt = 0_u32;
         // Across sockets: a retraction may arrive on a different one.
@@ -445,15 +445,22 @@ pub fn watch(
             // heartbeat proved healthy starts again from the shortest wait.
             attempt = if proven { 1 } else { attempt.saturating_add(1) };
             let delay = Duration::from_millis((250_u64 << attempt.min(4)).min(5_000));
-            for _ in 0..delay.as_millis().div_ceil(100) {
+            // Parked rather than polled, so an offline wait sleeps until it
+            // ends or `stop` unparks it.
+            let deadline = Instant::now() + delay;
+            while let Some(left) = deadline.checked_duration_since(Instant::now()) {
                 if stop.load(Ordering::Relaxed) {
                     break;
                 }
-                std::thread::sleep(Duration::from_millis(100));
+                std::thread::park_timeout(left);
             }
         }
     });
-    control
+    Control {
+        stop: control_stop,
+        activity: control_activity,
+        thread: thread.thread().clone(),
+    }
 }
 
 fn avatar(index: Option<i32>, directory: &std::path::Path) -> Option<std::path::PathBuf> {
@@ -1074,6 +1081,7 @@ mod tests {
         let control = Control {
             stop: stop.clone(),
             activity: Arc::new(Mutex::new(Instant::now())),
+            thread: thread::current(),
         };
         let mut retractions = Retractions::default();
         let now = Instant::now();

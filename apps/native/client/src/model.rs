@@ -3067,10 +3067,15 @@ impl Timeline {
     /// loaded or pinned row changed.
     pub fn apply_embeds(&mut self, update: EmbedsUpdate) -> bool {
         let mut changed = false;
-        let mut loaded = false;
-        for message in self
-            .messages
-            .values_mut()
+        let row = self
+            .ids
+            .get(&update.message_id)
+            .and_then(|seq| self.messages.get_mut(seq));
+        let loaded = row
+            .as_ref()
+            .is_some_and(|message| message.channel_id == update.channel_id);
+        for message in row
+            .into_iter()
             .chain(self.pinned.values_mut())
             .chain(self.unseen_pins.values_mut())
             .chain(self.edits.values_mut())
@@ -3079,13 +3084,6 @@ impl Timeline {
             })
         {
             changed |= message.adopt_embeds(update.revision, &update.embeds);
-        }
-        if let Some(message) = self
-            .messages
-            .values()
-            .find(|message| message.id == update.message_id)
-        {
-            loaded = message.channel_id == update.channel_id;
         }
         if !loaded {
             self.unseen_embeds
@@ -3195,10 +3193,10 @@ impl Timeline {
         }
         self.thread_summaries
             .insert(root.to_owned(), summary.clone());
-        for loaded in self
-            .messages
-            .values_mut()
-            .filter(|loaded| loaded.id == root)
+        if let Some(loaded) = self
+            .ids
+            .get(root)
+            .and_then(|seq| self.messages.get_mut(seq))
         {
             loaded.thread = Some(summary.clone());
         }
@@ -3229,10 +3227,10 @@ impl Timeline {
         }
         self.emptied_threads.insert(root.to_owned(), seq);
         self.thread_summaries.remove(root);
-        for loaded in self
-            .messages
-            .values_mut()
-            .filter(|loaded| loaded.id == root)
+        if let Some(loaded) = self
+            .ids
+            .get(root)
+            .and_then(|seq| self.messages.get_mut(seq))
         {
             loaded.thread = None;
         }
@@ -3296,9 +3294,9 @@ impl Timeline {
         }
         let mut accepted = false;
         if let Some(existing) = self
-            .messages
-            .values_mut()
-            .find(|item| item.id == update.message.id)
+            .ids
+            .get(&update.message.id)
+            .and_then(|seq| self.messages.get_mut(seq))
         {
             let current = existing
                 .pin_seq
@@ -3334,11 +3332,7 @@ impl Timeline {
     fn merge_pin_message(&mut self, message: Message) -> Result<(), String> {
         message.validate()?;
         let mut message = self.remember_edit(message);
-        if let Some(loaded) = self
-            .messages
-            .values()
-            .find(|loaded| loaded.id == message.id)
-        {
+        if let Some(loaded) = self.get(&message.id) {
             message.adopt_newer_attachments(
                 loaded.content.attachments.clone(),
                 loaded.attachments_seq.clone(),

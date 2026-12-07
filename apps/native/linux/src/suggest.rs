@@ -202,6 +202,12 @@ impl Popup {
         } else {
             parent.min(272) - 12
         };
+        let _warm = self
+            .images
+            .warm_emoji(choices.iter().filter_map(|choice| match choice {
+                Choice::Emoji(entry) => Some(*entry),
+                Choice::Mention(_) => None,
+            }));
         state.rows = choices
             .iter()
             .enumerate()

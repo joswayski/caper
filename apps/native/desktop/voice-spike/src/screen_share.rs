@@ -12,7 +12,7 @@ use libwebrtc::desktop_capturer::{
 };
 use libwebrtc::native::yuv_helper;
 use libwebrtc::screen_audio::{self, ScreenAudioCapturer};
-use libwebrtc::video_frame::{I420Buffer, VideoFrame, VideoRotation};
+use libwebrtc::video_frame::{I420Buffer, VideoBuffer, VideoFrame, VideoRotation};
 use libwebrtc::video_source::native::NativeVideoSource;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -758,12 +758,32 @@ pub(crate) fn fit(width: u32, height: u32, max_height: u32) -> (u32, u32) {
     ((width & !1).max(2), (height & !1).max(2))
 }
 
-fn i420(frame: &DesktopFrame, max_height: u32) -> Option<I420Buffer> {
+/// The frame as I420 within `max_height`. A frame that needs scaling is
+/// converted into `scratch`, kept between frames of the same size, since only
+/// the scaled copy goes to WebRTC.
+fn i420(
+    frame: &DesktopFrame,
+    max_height: u32,
+    scratch: &mut Option<I420Buffer>,
+) -> Option<I420Buffer> {
     let (width, height) = (frame.width(), frame.height());
     if width < 2 || height < 2 {
         return None;
     }
-    let mut buffer = I420Buffer::new(width as u32, height as u32);
+    let (fitted_width, fitted_height) = fit(width as u32, height as u32, max_height);
+    let scaled = (fitted_width, fitted_height) != (width as u32, height as u32);
+    let mut fresh = None;
+    let buffer = if scaled {
+        if scratch
+            .as_ref()
+            .is_none_or(|buffer| (buffer.width(), buffer.height()) != (width as u32, height as u32))
+        {
+            *scratch = Some(I420Buffer::new(width as u32, height as u32));
+        }
+        scratch.as_mut()?
+    } else {
+        fresh.insert(I420Buffer::new(width as u32, height as u32))
+    };
     let (stride_y, stride_u, stride_v) = buffer.strides();
     let (y, u, v) = buffer.data_mut();
     // libyuv's "ARGB" is BGRA in memory: the desktop frame's layout.
@@ -779,14 +799,11 @@ fn i420(frame: &DesktopFrame, max_height: u32) -> Option<I420Buffer> {
         width,
         height,
     );
-    let (fitted_width, fitted_height) = fit(width as u32, height as u32, max_height);
-    Some(
-        if (fitted_width, fitted_height) == (width as u32, height as u32) {
-            buffer
-        } else {
-            buffer.scale(fitted_width as i32, fitted_height as i32)
-        },
-    )
+    if scaled {
+        Some(buffer.scale(fitted_width as i32, fitted_height as i32))
+    } else {
+        fresh
+    }
 }
 
 /// Why a capture did not start.
@@ -939,9 +956,10 @@ fn capture(
     let mut last_preview = Instant::now()
         .checked_sub(Duration::from_secs(1))
         .unwrap_or_else(Instant::now);
+    let mut scratch = None;
     capturer.start_capture(selected, move |result| match result {
         Ok(frame) => {
-            let Some(buffer) = i420(&frame, max_height) else {
+            let Some(buffer) = i420(&frame, max_height, &mut scratch) else {
                 return;
             };
             video.capture_frame(&VideoFrame::new(VideoRotation::VideoRotation0, buffer));

@@ -28,6 +28,8 @@ struct View {
     closed: bool,
     /// The window's style and placement before full screen.
     restore: Option<(isize, WINDOWPLACEMENT)>,
+    /// Minimized: the frame timer is stopped until the window is restored.
+    minimized: bool,
     font: HFONT,
     surface_brush: HBRUSH,
     green_brush: HBRUSH,
@@ -147,6 +149,7 @@ impl Viewer {
                         frame: None,
                         closed: false,
                         restore: None,
+                        minimized: false,
                         font,
                         surface_brush,
                         green_brush,
@@ -522,6 +525,24 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 LRESULT(0)
             }
             WM_SIZE => {
+                // A minimized viewer draws nothing, so its 60 Hz frame timer
+                // stops until it is restored.
+                let minimized = wp.0 as u32 == SIZE_MINIMIZED;
+                let restored = VIEWS.with(|views| {
+                    // Busy (a resize from inside a borrow): keep it running.
+                    let Ok(mut views) = views.try_borrow_mut() else {
+                        return !minimized;
+                    };
+                    views.get_mut(&key(hwnd)).is_some_and(|view| {
+                        let was = std::mem::replace(&mut view.minimized, minimized);
+                        was && !minimized && !view.closed
+                    })
+                });
+                if minimized {
+                    let _ = KillTimer(Some(hwnd), TIMER_FRAME);
+                } else if restored {
+                    SetTimer(Some(hwnd), TIMER_FRAME, 16, None);
+                }
                 let _ = InvalidateRect(Some(hwnd), None, false);
                 DefWindowProcW(hwnd, msg, wp, lp)
             }

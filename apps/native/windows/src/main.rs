@@ -379,8 +379,6 @@ pub struct App {
     _target: IDCompositionTarget,
     background: IDCompositionVisual2,
     rail: Panel,
-    /// The space glow's spill past the rail's edge, over the sidebar.
-    rail_spill: Panel,
     sidebar: Panel,
     header: Panel,
     members: Panel,
@@ -821,7 +819,6 @@ impl App {
                 DCOMPOSITION_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
             )?;
             let rail = Panel::new(&g)?;
-            let rail_spill = Panel::new(&g)?;
             let sidebar = Panel::new(&g)?;
             let header = Panel::new(&g)?;
             let members = Panel::new(&g)?;
@@ -880,7 +877,6 @@ impl App {
             root.AddVisual(&background, false, None)?;
             navigation_layer.AddVisual(&rail.visual, false, None)?;
             navigation_layer.AddVisual(&sidebar.visual, true, &rail.visual)?;
-            navigation_layer.AddVisual(&rail_spill.visual, true, &sidebar.visual)?;
             thread_layer.AddVisual(&thread_p.visual, false, None)?;
             thread_layer.AddVisual(&thread_box_p.visual, true, &thread_p.visual)?;
             thread_layer.AddVisual(&thread_jump_p.visual, true, &thread_p.visual)?;
@@ -966,7 +962,6 @@ impl App {
                 _target: target,
                 background,
                 rail,
-                rail_spill,
                 sidebar,
                 header,
                 members,
@@ -1902,8 +1897,15 @@ impl App {
         let mut dm_rows = Vec::with_capacity(drows.len());
         let mut dm_colors = Vec::with_capacity(drows.len());
         let mut active_dm = None;
+        // `direct_rect` lays out every channel above the DMs each call.
+        let first_dm = self.direct_rect(0);
         for (k, row) in drows.iter().enumerate() {
-            let r = self.direct_rect(k);
+            let r = (
+                first_dm.0,
+                first_dm.1 + crate::directs::PITCH * k as f32,
+                first_dm.2,
+                first_dm.3,
+            );
             let cols = avatars::glow_colors(&row.avatar);
             dm_rows.push(r.1 + r.3 * 0.5);
             dm_colors.push(cols);
@@ -3165,7 +3167,13 @@ impl App {
             if let Some(d) = self.rail_drag.as_ref().filter(|d| d.lifted) {
                 space = Some(d.index);
             }
-            channel = (0..self.c.channels.len()).find(|&i| inside(self.channel_rect(i), x, y));
+            // One layout for the whole scan: `channel_rect` lays out every
+            // channel each call.
+            let rows = self.channel_layout().rows;
+            let (left, width) = (RAIL_W + 12.0, self.sidebar_w() - 24.0);
+            channel = rows.iter().position(|top| {
+                top.is_some_and(|top| inside((left, top, width, CHANNEL_H - 2.0), x, y))
+            });
             // A hidden member list leaves its column to the conversation.
             // Rows scrolled under its heading aren't there.
             if self.members_w() > 0.0 && y >= self.members_list_top() {
@@ -5014,8 +5022,6 @@ impl App {
             })?;
         }
         self.dirty.rail |= self.rail.ensure(&self.g, px(RAIL_W), px(h))?;
-        self.dirty.rail |= self.rail_spill.ensure(&self.g, px(glow::SPILL), px(h))?;
-        self.rail_spill.offset((RAIL_W * s).round(), 0.0)?;
         self.dirty.sidebar |= self.sidebar.ensure(&self.g, px(sw), px(h))?;
         self.dirty.narrow = true;
         unsafe {
@@ -5887,12 +5893,6 @@ impl App {
                 }
                 Ok(())
             })?;
-            // The unified navigation glow renders its sidebar half directly behind
-            // channels and DMs in `self.sidebar`, so `rail_spill` stays clear.
-            self.rail_spill.draw(s, |dc| unsafe {
-                dc.Clear(Some(&gfx::color(0x000000, 0.0)));
-                Ok(())
-            })?;
             avatars_drawn(&mut animated.rail);
         }
         if d.sidebar {
@@ -6029,10 +6029,10 @@ impl App {
                 let list = self.channel_layout();
                 self.draw_category_headings(g, dc, &list, invite_hover)?;
                 for (i, l) in layouts.iter().enumerate() {
-                    if list.rows.get(i).copied().flatten().is_none() {
+                    let Some(y) = list.rows.get(i).copied().flatten() else {
                         continue;
-                    }
-                    let (_, y, w, h) = self.channel_rect(i);
+                    };
+                    let (w, h) = (self.sidebar_w() - 24.0, CHANNEL_H - 2.0);
                     let r = rect(12.0, y, 12.0 + w, y + h);
                     if i == c.channel && c.direct.is_none() {
                         if !glow_active {

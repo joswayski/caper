@@ -34,7 +34,7 @@ use windows::core::*;
 /// A row and its pitch, egui's 28 + 2.
 /// A row: 6 DIPs around its 20 DIP avatar inside the highlight.
 const ROW_H: f32 = 32.0;
-const PITCH: f32 = 34.0;
+pub(crate) const PITCH: f32 = 34.0;
 /// The gap between the waiting note and what is under it.
 const NOTE_GAP: f32 = 6.0;
 /// The scheduled messages bar's inner padding.
@@ -1226,10 +1226,18 @@ impl App {
         if inside((RAIL_W, top, self.sidebar_w(), LABEL_H)) {
             return Some(Spot::Heading);
         }
-        if let Some(k) = (0..n).find(|&k| rows[k].menu() && inside(self.direct_options_rect(k))) {
+        // Row rects from one layout: `direct_rect` lays out every channel
+        // above the DMs each call.
+        let (x0, y0, w, h) = self.direct_rect(0);
+        let row = |k: usize| (x0, y0 + PITCH * k as f32, w, h);
+        let options = |k: usize| {
+            let (x, y, w, _) = row(k);
+            (x + w - 32.0, y + (ROW_H - 24.0) / 2.0, 24.0, 24.0)
+        };
+        if let Some(k) = (0..n).find(|&k| rows[k].menu() && inside(options(k))) {
             return Some(Spot::Options(k));
         }
-        (0..n).find(|&k| inside(self.direct_rect(k))).map(Spot::Row)
+        (0..n).find(|&k| inside(row(k))).map(Spot::Row)
     }
 
     /// Row `k`'s options button (client DIPs), shown while it is hovered.

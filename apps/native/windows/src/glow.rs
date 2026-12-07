@@ -8,7 +8,6 @@
 //! its last frame and draws nothing until something changes (as on Apple and
 //! web), and nothing while Caper is in the background, minimized, or with
 //! Windows animations off.
-pub use caper_client::space_glow::SPILL;
 use caper_client::space_glow::{self, Follow, NavFrame, Rgb, Spring};
 use std::time::Instant;
 use windows::Win32::Graphics::Direct2D::*;
@@ -412,6 +411,50 @@ pub fn rgb(c: u32) -> Rgb {
 thread_local! {
     static BITMAPS: std::cell::RefCell<[Option<ID2D1Bitmap1>; 2]> =
         const { std::cell::RefCell::new([None, None]) };
+    /// What each slot's bitmap was rendered from (`slice_key`).
+    static KEYS: std::cell::RefCell<[Vec<u32>; 2]> =
+        const { std::cell::RefCell::new([Vec::new(), Vec::new()]) };
+}
+
+/// Every input of a slice's pixels. A resting glow repaints (hover, the call
+/// clock, badges) with the same key, so it draws its last bitmap instead of
+/// rendering again. The time since selecting only matters during the glint:
+/// at `GLINT_DONE` and after it, nothing it drives shows.
+fn slice_key(frame: &NavFrame, scale: f32, x_start: f32, x_end: f32) -> Vec<u32> {
+    let mut key = vec![scale, x_start, x_end];
+    key.extend([
+        frame.rail_width,
+        frame.total_width,
+        frame.stage_height,
+        frame.header_height,
+        frame.tile_half,
+        frame.tile_radius,
+        frame.space_x,
+        frame.space_y,
+        frame.space_upper,
+        frame.space_lower,
+        frame.space_round,
+        frame.space_lean,
+        frame.space_presence,
+        frame.row_x,
+        frame.row_y,
+        frame.row_half_w,
+        frame.row_half_h,
+        frame.row_radius,
+        frame.row_upper,
+        frame.row_lower,
+        frame.row_round,
+        frame.row_lean,
+        frame.row_presence,
+        frame.since_select.min(space_glow::GLINT_DONE),
+        frame.seed,
+        frame.time,
+    ]);
+    key.extend(frame.colors.iter().flatten());
+    key.extend(frame.sidebar);
+    key.extend(frame.pill_fill);
+    key.extend(frame.tiles);
+    key.into_iter().map(f32::to_bits).collect()
 }
 
 fn nav_frame<'a>(p: &'a Paint, tile_half: f32, tile_radius: f32) -> NavFrame<'a> {
@@ -508,25 +551,21 @@ fn blit_slice(
     if width_px == 0 || rows == 0 {
         return Ok(());
     }
-    let mut pixels = space_glow::render_nav_slice(&frame, scale, x0_px, width_px, top_px, rows);
-    for px in pixels.as_chunks_mut::<4>().0 {
-        px.swap(0, 2);
-    }
     let (w, h) = (width_px as u32, rows as u32);
-    let bitmap = BITMAPS.with_borrow_mut(|cache| -> Result<ID2D1Bitmap1> {
-        if let Some(bmp) = cache[slot].as_ref() {
+    let key = slice_key(&frame, scale, x_start, x_end);
+    let unchanged = KEYS.with_borrow(|keys| keys[slot] == key);
+    let cached = BITMAPS.with_borrow(|cache| {
+        cache[slot].clone().filter(|bmp| {
             let size = unsafe { bmp.GetPixelSize() };
-            if size.width == w
-                && size.height == h
-                && unsafe { bmp.CopyFromMemory(None, pixels.as_ptr().cast(), w * 4) }.is_ok()
-            {
-                return Ok(bmp.clone());
-            }
-        }
-        let bmp = crate::gfx::bitmap_on(dc, w, h, &pixels)?;
-        cache[slot] = Some(bmp.clone());
-        Ok(bmp)
-    })?;
+            unchanged && size.width == w && size.height == h
+        })
+    });
+    let bitmap = if let Some(bmp) = cached {
+        bmp
+    } else {
+        render_slice(dc, &frame, scale, (x0_px, width_px, top_px, rows), slot)?
+    };
+    KEYS.with_borrow_mut(|keys| keys[slot] = key);
     let y0 = top_px as f32 / scale;
     unsafe {
         dc.DrawBitmap(
@@ -544,6 +583,36 @@ fn blit_slice(
         );
     }
     Ok(())
+}
+
+/// Renders a slice into its slot's bitmap, reusing the bitmap when its size
+/// fits.
+fn render_slice(
+    dc: &ID2D1DeviceContext,
+    frame: &NavFrame,
+    scale: f32,
+    (x0_px, width_px, top_px, rows): (usize, usize, usize, usize),
+    slot: usize,
+) -> Result<ID2D1Bitmap1> {
+    let mut pixels = space_glow::render_nav_slice(frame, scale, x0_px, width_px, top_px, rows);
+    for px in pixels.as_chunks_mut::<4>().0 {
+        px.swap(0, 2);
+    }
+    let (w, h) = (width_px as u32, rows as u32);
+    BITMAPS.with_borrow_mut(|cache| -> Result<ID2D1Bitmap1> {
+        if let Some(bmp) = cache[slot].as_ref() {
+            let size = unsafe { bmp.GetPixelSize() };
+            if size.width == w
+                && size.height == h
+                && unsafe { bmp.CopyFromMemory(None, pixels.as_ptr().cast(), w * 4) }.is_ok()
+            {
+                return Ok(bmp.clone());
+            }
+        }
+        let bmp = crate::gfx::bitmap_on(dc, w, h, &pixels)?;
+        cache[slot] = Some(bmp.clone());
+        Ok(bmp)
+    })
 }
 
 #[cfg(test)]

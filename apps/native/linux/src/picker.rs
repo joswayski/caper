@@ -179,6 +179,11 @@ pub fn show(
     // `smileys_people`…`flags`, or `space:{id}`.
     let category = Rc::new(RefCell::new(emoji::CATEGORIES[0].0.to_owned()));
     let custom_on = custom.is_some();
+    let _warm = images.warm_emoji(
+        emoji::CATEGORIES
+            .iter()
+            .filter_map(|(_, _, icon)| emoji::find(icon)),
+    );
     let tab_buttons: Vec<(String, gtk::Button)> = emoji::CATEGORIES
         .iter()
         .map(|(id, name, icon)| {

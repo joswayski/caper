@@ -98,7 +98,7 @@ impl App {
         let Some(id) = self.ids.channels.get(i) else {
             return false;
         };
-        !live.voice_people(id).is_empty()
+        live.has_voice_people(id)
     }
 
     pub fn channel_layout(&self) -> Layout {

@@ -122,7 +122,10 @@ pub fn picker_rank(category: &str) -> usize {
 
 pub fn find(value: &str) -> Option<&'static Entry> {
     let id = unicode_id(value);
-    catalog().iter().find(|entry| entry.id == id)
+    index()
+        .get(&id)
+        .map(|&position| &catalog()[position])
+        .filter(|entry| entry.id == id)
 }
 
 /// The catalog by Twemoji id, and by its emoji without U+FE0F, for text.
@@ -199,7 +202,10 @@ pub fn name(value: &str) -> Option<&'static str> {
     find(value)
         .or_else(|| {
             let wanted = bare(value);
-            catalog().iter().find(|entry| bare(&entry.emoji) == wanted)
+            index()
+                .get(&wanted)
+                .map(|&position| &catalog()[position])
+                .filter(|entry| bare(&entry.emoji) == wanted)
         })
         .filter(|entry| entry.name != entry.id)
         .map(|entry| entry.name.as_str())

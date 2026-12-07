@@ -213,6 +213,12 @@ import CaperCore
     private let formatToolbar = AppKitFormatToolbar()
     private var formatToolbarDismissed = false
     private var formattingDraft = false
+    /// The text and mentions the draft was last highlighted for. Highlighting
+    /// re-lays out the whole draft, and moving the caret (or the selection
+    /// change that comes with each keystroke) changes neither. Any edit
+    /// clears it, since replacing text resets its attributes even when the
+    /// text comes out the same.
+    private var highlighted: (text: String, source: MentionSource)?
     /// The style web carries between typed keys (shared/messages/composer.rs).
     private var typing = ComposerTyping()
     private lazy var send = NativeButton("Send") { [weak self] in self?.submit() }
@@ -1064,6 +1070,7 @@ import CaperCore
         let draft = inThread ? chat.threadDraft : chat.draft
         if composer.string != draft, !composer.hasMarkedText() {
             typing.end()
+            highlighted = nil
             composer.string = draft
             composer.setSelectedRange(NSRange(location: composer.string.utf16.count, length: 0))
             composer.needsDisplay = true
@@ -1576,6 +1583,7 @@ import CaperCore
     }
 
     func textView(_ view: NSTextView, shouldChangeTextIn affectedCharRange: NSRange, replacementString: String?) -> Bool {
+        if view === composer { highlighted = nil }
         guard !formattingDraft, !view.hasMarkedText(), let replacement = replacementString,
               view.undoManager?.isUndoing != true, view.undoManager?.isRedoing != true else { return true }
         let proposed = (view.string as NSString).replacingCharacters(in: affectedCharRange, with: replacement)
@@ -1650,7 +1658,12 @@ import CaperCore
             if selection != composer.selectedRange() {
                 composer.setSelectedRange(selection, affinity: composer.selectionAffinity, stillSelecting: false)
             }
-            highlightDraft(storage, source: model.composerMentions)
+            let source = model.composerMentions
+            let text = composer.string
+            if highlighted.map({ $0.text == text && $0.source == source }) != true {
+                highlightDraft(storage, source: source)
+                highlighted = (text, source)
+            }
             // One assignment: each one makes the text view refresh the font
             // panel, and a dozen of them were a fifth of a keystroke's work.
             var attributes = composer.typingAttributes
@@ -1804,6 +1817,7 @@ import CaperCore
     }
 
     @objc private func handleThemeChange() {
+        highlighted = nil
         applyComposerChrome()
         emptyTitle.textColor = NativeStyle.text
         emptyNote.textColor = NativeStyle.muted

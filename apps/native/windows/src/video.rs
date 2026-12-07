@@ -777,8 +777,24 @@ impl App {
             .video
             .tick(&self.g.dc, v.attachment.animated && !v.outside);
         let busy = matches!(v.video.state, VideoState::Probing(_));
-        if frame || clock || polled.is_some() {
+        if clock || polled.is_some() {
             self.video_redraw();
+        } else if frame {
+            // A new picture alone changes only the tile, inside its own row,
+            // and no row's accessible content (as GIF frames).
+            let thread = v.target.thread;
+            if thread {
+                self.dirty.thread = true;
+                self.need = true;
+            } else if let Some(c) = self
+                .playback
+                .video
+                .as_ref()
+                .and_then(|v| self.target_control(&v.target, Part::Play))
+            {
+                self.redraw.push(c.row);
+                self.need = true;
+            }
         }
         if let Some(next) = next.or(busy.then_some(std::time::Duration::from_millis(100))) {
             unsafe {

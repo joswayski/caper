@@ -656,8 +656,9 @@ fn retire(transceivers: &[RtpTransceiver]) {
     }
 }
 
-/// A decoded frame as BGRA rows: width, height and pixels.
-fn bgra_picture(buffer: &dyn VideoBuffer) -> Option<(u32, u32, Vec<u8>)> {
+/// A decoded frame as BGRA rows: width, height and pixels, written into
+/// `pixels` (a spare frame's buffer, or empty) without zeroing it first.
+fn bgra_picture(buffer: &dyn VideoBuffer, mut pixels: Vec<u8>) -> Option<(u32, u32, Vec<u8>)> {
     let converted;
     let i420 = match buffer.as_i420() {
         Some(i420) => i420,
@@ -670,7 +671,9 @@ fn bgra_picture(buffer: &dyn VideoBuffer) -> Option<(u32, u32, Vec<u8>)> {
     if width == 0 || height == 0 {
         return None;
     }
-    let mut pixels = vec![0; width as usize * height as usize * 4];
+    // `to_argb` writes every byte of a `width * 4` stride, so only growth
+    // needs filling.
+    pixels.resize(width as usize * height as usize * 4, 0);
     i420.to_argb(
         VideoFormatType::ARGB,
         &mut pixels,
@@ -1160,13 +1163,21 @@ impl JoinControl {
             .name("caper-remote-video".into())
             .spawn(move || {
                 let mut sequence = 0_u64;
+                // Replaced frames, reused once the viewer lets go of them, so
+                // a share does not allocate a full frame per decoded frame.
+                let mut spares: Vec<Arc<Vec<u8>>> = Vec::new();
                 while let Ok(buffer) = rx.recv() {
-                    let Some((width, height, pixels)) = bgra_picture(buffer.as_ref()) else {
+                    let spare = spares
+                        .iter()
+                        .position(|pixels| Arc::strong_count(pixels) == 1)
+                        .and_then(|index| Arc::try_unwrap(spares.swap_remove(index)).ok())
+                        .unwrap_or_default();
+                    let Some((width, height, pixels)) = bgra_picture(buffer.as_ref(), spare) else {
                         continue;
                     };
                     sequence += 1;
                     if let Ok(mut screens) = screens.lock() {
-                        screens.insert(
+                        let replaced = screens.insert(
                             track_id.clone(),
                             ScreenFrame {
                                 width,
@@ -1175,6 +1186,12 @@ impl JoinControl {
                                 sequence,
                             },
                         );
+                        if let Some(replaced) = replaced {
+                            spares.push(replaced.pixels);
+                            if spares.len() > 2 {
+                                spares.remove(0);
+                            }
+                        }
                     }
                 }
             })

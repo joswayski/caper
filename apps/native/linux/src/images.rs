@@ -430,6 +430,29 @@ impl Images {
         Some(texture)
     }
 
+    /// Cuts the cells `entries` will show, a sheet at a time. Only one
+    /// decoded sheet is kept, and lists such as ranked suggestions or the
+    /// picker's tabs mix sheets, so cutting them in list order could decode
+    /// the same 16 MiB sheet again for every switch. Hold the cells it
+    /// returns until widgets show them, or a trim may release them first.
+    #[must_use]
+    pub fn warm_emoji<'a>(
+        &self,
+        entries: impl IntoIterator<Item = &'a caper_client::emoji::Entry>,
+    ) -> Vec<gdk::Texture> {
+        let mut cold: Vec<&caper_client::emoji::Entry> = {
+            let cells = self.emoji.borrow();
+            entries
+                .into_iter()
+                .filter(|entry| !cells.contains_key(&entry.id))
+                .collect()
+        };
+        cold.sort_by_key(|entry| entry.sheet);
+        cold.into_iter()
+            .filter_map(|entry| self.emoji(entry))
+            .collect()
+    }
+
     /// `entry` as an image `size` pixels square.
     pub fn emoji_image(&self, entry: &caper_client::emoji::Entry, size: i32) -> gtk::Image {
         let image = gtk::Image::new();

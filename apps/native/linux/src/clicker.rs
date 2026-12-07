@@ -654,8 +654,26 @@ pub fn open_window(parent: &gtk::Window, on_report: Rc<dyn Fn(u32, u32)>) {
         // late timers don't stall production.
         let last_tick = Cell::new(Instant::now());
         glib::timeout_add_local(Duration::from_millis(100), move || {
-            if win_weak.upgrade().is_none() {
+            let Some(window) = win_weak.upgrade() else {
                 return glib::ControlFlow::Break;
+            };
+            // Rests while Caper is in the background or the Clicker is
+            // minimized, as on Windows; the next tick catches up on the time
+            // that passed.
+            let minimized = window
+                .surface()
+                .and_then(|surface| surface.downcast::<gtk::gdk::Toplevel>().ok())
+                .is_some_and(|toplevel| {
+                    toplevel
+                        .state()
+                        .contains(gtk::gdk::ToplevelState::MINIMIZED)
+                });
+            let foreground = gtk::Window::list_toplevels().iter().any(|top| {
+                top.downcast_ref::<gtk::Window>()
+                    .is_some_and(|top| top.is_active())
+            });
+            if minimized || !foreground {
+                return glib::ControlFlow::Continue;
             }
             let now = Instant::now();
             let dt = now.duration_since(last_tick.replace(now)).as_secs_f64();
