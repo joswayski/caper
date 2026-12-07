@@ -52,7 +52,6 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.acos
@@ -1181,10 +1180,11 @@ private class SpaceGlowMotion {
 
     /**
      * Moves the plate toward [target] (the selected tile's centre, in points). Frames run every vsync
-     * while the spring moves or the rim glints, then at about 20 fps for the [drift] alone. [still]
-     * (animations off) jumps the plate and freezes the clocks.
+     * while the spring moves or the rim glints; at rest the glow keeps its last frame and draws nothing
+     * until something changes, as on Apple and web. [still] (animations off) jumps the plate and
+     * freezes the clocks.
      */
-    suspend fun run(target: State<Float?>, selected: State<String?>, still: Boolean, drift: Boolean) = coroutineScope {
+    suspend fun run(target: State<Float?>, selected: State<String?>, still: Boolean) = coroutineScope {
         val changes = Channel<Unit>(Channel.CONFLATED)
         val watcher = launch {
             snapshotFlow { target.value to selected.value }.collect { changes.trySend(Unit) }
@@ -1222,26 +1222,11 @@ private class SpaceGlowMotion {
                 }
                 val moving = y != goal || velocity != 0f || upper != goal || lower != goal
                 val glinting = sinceSelect < GLINT_DONE
-                if (!moving && !glinting && (still || !drift)) {
+                if (!moving && !glinting) {
                     // Nothing changes until the selection or its tile does.
                     while (target.value == goal && selected.value == id) changes.receive()
                     wokeFromIdle = true
                     continue
-                }
-                if (!moving && !glinting) {
-                    changes.tryReceive()
-                    if (target.value != goal || selected.value != id) {
-                        wokeFromIdle = true
-                        continue
-                    }
-                    val woke = withTimeoutOrNull(50) {
-                        while (target.value == goal && selected.value == id) changes.receive()
-                        Unit
-                    }
-                    if (woke != null) {
-                        wokeFromIdle = true
-                        continue
-                    }
                 }
                 val now = withFrameNanos { it }
                 val dt = if (wokeFromIdle) {
@@ -1308,7 +1293,7 @@ internal val LocalSpaceGlowPaused = androidx.compose.runtime.compositionLocalOf 
     LaunchedEffect(lifecycle, still, shader, target, isPaused) {
         if (isPaused) return@LaunchedEffect
         // Paused while the app is not in front or covered by an opaque screen.
-        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { motion.run(target, selection, still, drift = shader != null) }
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { motion.run(target, selection, still) }
     }
     return drawBehind {
         if (!motion.placed || selection.value == null) return@drawBehind
@@ -1835,7 +1820,6 @@ internal class NavGlowHostState {
         activeDirectAssetState: State<String?>,
         coveredState: State<Boolean>,
         still: Boolean,
-        drift: Boolean,
     ) {
         var last = withFrameNanos { it }
         var wokeFromIdle = false
@@ -2033,23 +2017,13 @@ internal class NavGlowHostState {
 
             val glinting = sinceSelect < GLINT_DONE
             if (!moving && !glinting) {
-                if (!drift) {
-                    snapshotFlow {
-                        Triple(selectedSpaceState.value, activeRowKeyState.value, inDirectState.value)
-                    }.first {
-                        (if (it.third) null else it.first) != selSpace || it.second != rowKey || it.third != inDirect
-                    }
-                    wokeFromIdle = true
-                } else {
-                    val woke = withTimeoutOrNull(50) {
-                        snapshotFlow {
-                            Triple(selectedSpaceState.value, activeRowKeyState.value, inDirectState.value)
-                        }.first {
-                            (if (it.third) null else it.first) != selSpace || it.second != rowKey || it.third != inDirect
-                        }
-                    }
-                    if (woke != null) wokeFromIdle = true
+                // At rest the glow keeps its last frame until the selection changes, as on Apple and web.
+                snapshotFlow {
+                    Triple(selectedSpaceState.value, activeRowKeyState.value, inDirectState.value)
+                }.first {
+                    (if (it.third) null else it.first) != selSpace || it.second != rowKey || it.third != inDirect
                 }
+                wokeFromIdle = true
             }
         }
     }
@@ -2080,9 +2054,9 @@ internal val LocalNavGlow = compositionLocalOf<NavGlowHostState?> { null }
     val directState = rememberUpdatedState(inDirect)
     val dmAssetState = rememberUpdatedState(activeDirectAsset)
     val coveredState = rememberUpdatedState(covered)
-    LaunchedEffect(lifecycle, still, hasShader, density) {
+    LaunchedEffect(lifecycle, still, density) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            host.run(density, spacesState, spaceState, rowKeyState, directState, dmAssetState, coveredState, still, drift = hasShader)
+            host.run(density, spacesState, spaceState, rowKeyState, directState, dmAssetState, coveredState, still)
         }
     }
     return host

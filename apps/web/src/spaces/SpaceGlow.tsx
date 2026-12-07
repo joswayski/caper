@@ -679,8 +679,10 @@ const SpaceGlow = memo(function SpaceGlow({
     let fast = false;
     let primed = false;
     let frame = 0;
-    let idleTimer: ReturnType<typeof setTimeout> | undefined;
     let last = 0;
+    // The drift and breathing clock, in seconds: it runs only on animated frames, so a
+    // resting glow that redraws (a scroll, a theme change) shows the same phase.
+    let clock = 0;
     let sidebarColor: Rgb = [13 / 255, 14 / 255, 17 / 255];
     let pillFillColor: Rgb = [21 / 255, 23 / 255, 30 / 255];
     let themeDirty = true;
@@ -711,10 +713,6 @@ const SpaceGlow = memo(function SpaceGlow({
       if (frame) {
         cancelAnimationFrame(frame);
         frame = 0;
-      }
-      if (idleTimer !== undefined) {
-        clearTimeout(idleTimer);
-        idleTimer = undefined;
       }
     };
 
@@ -933,6 +931,7 @@ const SpaceGlow = memo(function SpaceGlow({
           moving = colB[i].step(targetCols[1][i], stepDt) || moving;
         }
         since += stepDt;
+        clock = (clock + stepDt) % 3600;
       }
 
       fast = moving || since < 1.2;
@@ -1022,7 +1021,7 @@ const SpaceGlow = memo(function SpaceGlow({
         gl.uniform1f(u.uRowRadius, 9.5);
         gl.uniform1f(u.uSince, since);
         gl.uniform1f(u.uSeed, seed);
-        gl.uniform1f(u.uTime, reduced.matches ? 2 : (now / 1000) % 3600);
+        gl.uniform1f(u.uTime, reduced.matches ? 2 : clock);
         gl.uniform3f(u.uA, colA[0].value, colA[1].value, colA[2].value);
         gl.uniform3f(u.uB, colB[0].value, colB[1].value, colB[2].value);
         gl.uniform3fv(u.uSidebar, sidebarColor);
@@ -1056,15 +1055,9 @@ const SpaceGlow = memo(function SpaceGlow({
         paintSlice(sideCanvas, sideSetup, railW, panelW, clampedMin, bandH, true);
       }
 
-      if (reduced.matches || covered || !active()) return;
-      if (fast) {
-        schedule();
-      } else {
-        idleTimer = setTimeout(() => {
-          idleTimer = undefined;
-          if (!reduced.matches && active()) schedule();
-        }, 48);
-      }
+      // At rest the canvases keep their last frame and nothing redraws until something
+      // changes, as on Apple: no GPU work while Caper sits open.
+      if (fast && !reduced.matches && !covered && active()) schedule();
     };
 
     const schedule = () => {

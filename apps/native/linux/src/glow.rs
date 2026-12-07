@@ -7,24 +7,20 @@
 //! Two non-measuring `gtk::Picture` overlays sit behind `rail` (`host`) and
 //! behind `sidebar` (`sidebar_host`), each rendering only its tight vertical
 //! band on the CPU as a premultiplied texture. Frames come every display frame
-//! while moving or glinting, then about 15 a second for slow drift, and stop
-//! while the window is in the background or animations are disabled.
+//! while moving or glinting; at rest the glow keeps its last frame and draws
+//! nothing until something changes, as on Apple and web.
 
 use caper_client::space_glow::{self, Follow, NavFrame, Rgb, Spring};
 use gtk::{gdk, glib, prelude::*};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::{Duration, Instant};
-
-/// About 15 fps between faster frames.
-const DRIFT: Duration = Duration::from_millis(66);
+use std::time::Instant;
 
 /// How often the glow wants frames.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Pace {
     Still,
     Fast,
-    Slow,
 }
 
 /// Row bounding rectangle `(x, y, w, h)` in unified stage points (`x >= rail_w`).
@@ -69,7 +65,10 @@ struct Motion {
     seed: f32,
     /// The previous step's frame time while moving, in µs.
     last: Option<i64>,
-    epoch: Instant,
+    /// The drift and breathing clock in seconds. It runs only on fast frames,
+    /// so a resting glow that redraws (a scroll, a resize) keeps its phase.
+    clock: f32,
+    clock_at: Option<Instant>,
     moving: bool,
 }
 
@@ -93,7 +92,8 @@ impl Default for Motion {
             selected_at: None,
             seed: 0.4,
             last: None,
-            epoch: Instant::now(),
+            clock: 0.0,
+            clock_at: None,
             moving: false,
         }
     }
@@ -290,27 +290,27 @@ impl Motion {
             .map_or(99.0, |at| at.elapsed().as_secs_f32())
     }
 
-    fn pace(&self, animate: bool) -> Pace {
-        if self.space_y.is_none() && self.row_y.is_none() {
+    /// How often the glow wants frames, advancing the drift clock on fast ones.
+    fn pace(&mut self, animate: bool) -> Pace {
+        let fast = animate
+            && (self.space_y.is_some() || self.row_y.is_some())
+            && (self.moving || self.last.is_some() || self.since_select() < 1.2);
+        if !fast {
+            self.clock_at = None;
             return Pace::Still;
         }
-        if !animate {
-            return Pace::Still;
+        let now = Instant::now();
+        if let Some(at) = self.clock_at {
+            // At most a tenth of a second, so a stalled frame doesn't jump.
+            self.clock = (self.clock + (now - at).as_secs_f32().min(0.1)) % 3600.0;
         }
-        if self.moving || self.last.is_some() || self.since_select() < 1.2 {
-            Pace::Fast
-        } else {
-            Pace::Slow
-        }
+        self.clock_at = Some(now);
+        Pace::Fast
     }
 
-    /// The clock: frozen with animations off, wrapped to keep precision.
+    /// The clock: frozen with animations off.
     fn time(&self, motion: bool) -> f32 {
-        if motion {
-            self.epoch.elapsed().as_secs_f32() % 3600.0
-        } else {
-            2.0
-        }
+        if motion { self.clock } else { 2.0 }
     }
 
     fn colors(&self) -> [Rgb; 2] {
@@ -356,7 +356,6 @@ struct State {
     sidebar: Rgb,
     motion: Motion,
     tick: Option<gtk::TickCallbackId>,
-    timer: Option<glib::SourceId>,
     last_channels_scroll: f32,
     last_directs_scroll: f32,
     /// Frames still to render after a change, so the one after the layout
@@ -564,9 +563,6 @@ impl RailGlow {
     fn kick_with_settle(self: &Rc<Self>, settle: u8) {
         let mut state = self.state.borrow_mut();
         state.settle = state.settle.max(settle);
-        if let Some(timer) = state.timer.take() {
-            timer.remove();
-        }
         if state.tick.is_some() {
             return;
         }
@@ -584,15 +580,6 @@ impl RailGlow {
                         return glib::ControlFlow::Continue;
                     }
                     state.tick = None;
-                    if pace == Pace::Slow {
-                        let weak = Rc::downgrade(&glow);
-                        state.timer = Some(glib::timeout_add_local_once(DRIFT, move || {
-                            if let Some(glow) = weak.upgrade() {
-                                glow.state.borrow_mut().timer = None;
-                                glow.kick_with_settle(1);
-                            }
-                        }));
-                    }
                     glib::ControlFlow::Break
                 }
             }
@@ -966,7 +953,7 @@ mod tests {
             false,
         );
         assert!(m.follow(&t0, 64.0, true, 0));
-        assert_eq!(m.pace(true), Pace::Slow);
+        assert_eq!(m.pace(true), Pace::Still);
         assert_eq!(m.space_pres.value, 1.0);
         assert_eq!(m.row_pres.value, 1.0);
 

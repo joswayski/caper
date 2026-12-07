@@ -410,10 +410,8 @@ pub struct App {
     /// The row currently drawn with the hover highlight (active menu/picker, else hovered).
     lit_row: Option<usize>,
     hover_space: Option<usize>,
-    /// The selected space's glow behind the rail's tiles, and whether its
-    /// drift timer is armed.
+    /// The selected space's glow behind the rail's tiles.
     glow: glow::Glow,
-    glow_timer: bool,
     /// Whether `icon_motion`'s step timer is armed.
     icon_timer: bool,
     /// The account bar's audio control under a held button.
@@ -992,7 +990,6 @@ impl App {
                 hover_space: None,
                 rail_drag: None,
                 glow: glow::Glow::default(),
-                glow_timer: false,
                 icon_timer: false,
                 audio_pressed: None,
                 hover_channel: None,
@@ -1953,17 +1950,6 @@ impl App {
             self.dirty.rail |= self.glow.rail_active();
             self.dirty.sidebar |= self.glow.sidebar_active();
             self.need = true;
-        }
-        let drift = pace == glow::Pace::Slow;
-        if drift != self.glow_timer {
-            self.glow_timer = drift;
-            unsafe {
-                if drift {
-                    SetTimer(Some(self.hwnd), glow::TIMER_GLOW, glow::DRIFT_MS, None);
-                } else {
-                    let _ = KillTimer(Some(self.hwnd), glow::TIMER_GLOW);
-                }
-            }
         }
     }
 
@@ -3718,15 +3704,6 @@ impl App {
                 TIMER_MEDIA => self.next_gif_frame(),
                 TIMER_AVATARS => self.next_avatar_frame(),
                 files::TIMER_FINE_RELEASE => files::release_fine_timers(),
-                glow::TIMER_GLOW => {
-                    unsafe {
-                        let _ = KillTimer(Some(self.hwnd), glow::TIMER_GLOW);
-                    }
-                    self.glow_timer = false;
-                    self.dirty.rail |= self.glow.rail_active();
-                    self.dirty.sidebar |= self.glow.sidebar_active();
-                    self.need = true;
-                }
                 drop_overlay::TIMER_DROP => self.need = true,
                 autoscroll::TIMER_AUTOSCROLL => self.autoscroll_tick(),
                 motion::TIMER_ARRIVAL => self.arrivals_tick(),

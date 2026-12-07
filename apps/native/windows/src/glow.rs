@@ -4,25 +4,20 @@
 //! channel via a balanced seam conduit, and smoothly pouring off the rail into
 //! an avatar-coloured liquid pill when viewing a DM.
 //!
-//! Pacing: every display frame while moving or glinting, then ~15 fps for slow
-//! drift, nothing while Caper is in the background, minimized, or with Windows
-//! animations off.
+//! Pacing: every display frame while moving or glinting; at rest the glow keeps
+//! its last frame and draws nothing until something changes (as on Apple and
+//! web), and nothing while Caper is in the background, minimized, or with
+//! Windows animations off.
 pub use caper_client::space_glow::SPILL;
 use caper_client::space_glow::{self, Follow, NavFrame, Rgb, Spring};
 use std::time::Instant;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::core::Result;
 
-/// The slow drift's frame timer.
-pub const TIMER_GLOW: usize = 57;
-/// About 15 fps between faster frames.
-pub const DRIFT_MS: u32 = 66;
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Pace {
     Still,
     Fast,
-    Slow,
 }
 
 /// Row bounding rectangle `(x, y, w, h)` in stage DIPs (`x >= rail_w`).
@@ -63,7 +58,10 @@ pub struct Glow {
     selected_at: Option<Instant>,
     seed: f32,
     last: Option<Instant>,
-    epoch: Instant,
+    /// The drift and breathing clock in seconds. It runs only on fast frames,
+    /// so a resting glow that redraws (a scroll, a resize) keeps its phase.
+    clock: f32,
+    clock_at: Option<Instant>,
     moving: bool,
 }
 
@@ -87,7 +85,8 @@ impl Default for Glow {
             selected_at: None,
             seed: 0.4,
             last: None,
-            epoch: Instant::now(),
+            clock: 0.0,
+            clock_at: None,
             moving: false,
         }
     }
@@ -323,18 +322,22 @@ impl Glow {
             .map_or(99.0, |at| at.elapsed().as_secs_f32())
     }
 
-    pub fn pace(&self, animate: bool) -> Pace {
-        if self.space_y.is_none() && self.row_y.is_none() {
+    /// How often the glow wants frames, advancing the drift clock on fast ones.
+    pub fn pace(&mut self, animate: bool) -> Pace {
+        let fast = animate
+            && (self.space_y.is_some() || self.row_y.is_some())
+            && (self.moving || self.last.is_some() || self.since_select() < 1.2);
+        if !fast {
+            self.clock_at = None;
             return Pace::Still;
         }
-        if !animate {
-            return Pace::Still;
+        let now = Instant::now();
+        if let Some(at) = self.clock_at {
+            // At most a tenth of a second, so a stalled frame doesn't jump.
+            self.clock = (self.clock + (now - at).as_secs_f32().min(0.1)) % 3600.0;
         }
-        if self.moving || self.last.is_some() || self.since_select() < 1.2 {
-            Pace::Fast
-        } else {
-            Pace::Slow
-        }
+        self.clock_at = Some(now);
+        Pace::Fast
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -378,11 +381,7 @@ impl Glow {
             row_presence: self.row_pres.value,
             since_select: self.since_select(),
             seed: self.seed,
-            time: if motion {
-                self.epoch.elapsed().as_secs_f32() % 3600.0
-            } else {
-                2.0
-            },
+            time: if motion { self.clock } else { 2.0 },
             colors: [
                 [
                     self.col_a[0].value,
@@ -573,7 +572,7 @@ mod tests {
         let mut g = Glow::default();
         let t0 = sample_target(Some((0, 27.0)), Some((0, (72.0, 80.0, 196.0, 32.0))), false);
         assert_eq!(g.follow_nav(&t0, 60.0, true), (true, true));
-        assert_eq!(g.pace(true), Pace::Slow);
+        assert_eq!(g.pace(true), Pace::Still);
 
         // Switching to a DM starts draining the space lobe while moving to the DM row.
         let dm = sample_target(None, Some((100, (72.0, 220.0, 196.0, 32.0))), true);
