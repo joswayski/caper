@@ -234,7 +234,7 @@ internal class VoiceNoteCapture private constructor(
         while (offset < count) {
             val index = encoder.dequeueInputBuffer(10_000)
             if (index < 0) {
-                check(++stalls < 100) { "The AAC encoder stopped accepting audio." }
+                check(++stalls < 100) { "Couldn’t record the voice message. Try again." }
                 drain(end = false)
                 continue
             }

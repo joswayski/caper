@@ -149,7 +149,7 @@ export function createDirectNavigation() {
       try {
         const history = await loadChatHistory(id, controller.signal);
         if (history.space.id !== "" || history.channel.direct !== true)
-          throw new Error("The chat service returned the wrong conversation.");
+          throw new Error("Couldn’t open this conversation.");
         return { history };
       } catch (error) {
         if (controller.signal.aborted || (error instanceof ChatHistoryError && [401, 403, 404].includes(error.status)))
@@ -323,8 +323,7 @@ export function createSpaceNavigation() {
         // Messaging being unavailable must not hide space settings/navigation.
         historyError = error instanceof Error ? error.message : "Messages are unavailable.";
       }
-      if (history && history.space.id !== detail.space.id)
-        throw new Error("The chat service returned the wrong space.");
+      if (history && history.space.id !== detail.space.id) throw new Error("Couldn’t open this space.");
       return { detail, channelId: channel?.id, history, historyError };
     })();
     entries.delete(key);

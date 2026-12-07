@@ -313,7 +313,7 @@ impl Inbox {
                 self.cursor = page.cursor;
                 self.loaded = true;
             }
-            Ok(_) => self.error = Some("Caper returned an invalid feedback list.".into()),
+            Ok(_) => self.error = Some("Couldn\u{2019}t load feedback. Try again.".into()),
             Err(error) => self.error = Some(error),
         }
     }

@@ -69,11 +69,8 @@ function Profile() {
             </Link>
           )}
         </div>
-        <p className="mt-14 text-[.7rem] font-bold tracking-[.14em] text-content-muted max-[480px]:mt-[42px]">
-          {account.username ? "PROFILE" : "ONE LAST THING"}
-        </p>
-        <h1 className="my-5 text-[clamp(2.2rem,7vw,3.1rem)] leading-[1.08] font-bold tracking-[-.025em]">
-          {account.username ? "Edit your profile" : "Choose how you show up."}
+        <h1 className="mt-14 mb-5 max-[480px]:mt-[42px] text-[clamp(2.2rem,7vw,3.1rem)] leading-[1.08] font-bold tracking-[-.025em]">
+          {account.username ? "Edit your profile" : "Set up your profile"}
         </h1>
         <ProfileForm
           ref={profileForm}

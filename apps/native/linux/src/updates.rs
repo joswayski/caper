@@ -780,7 +780,7 @@ impl App {
         }
         let rule = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         rule.set_margin_top(8);
-        rule.append(&label("WHAT’S NEW", &["update-rule"]));
+        rule.append(&label("What’s new", &["update-rule"]));
         let line_rule = gtk::Separator::new(gtk::Orientation::Horizontal);
         line_rule.set_hexpand(true);
         line_rule.set_valign(gtk::Align::Center);

@@ -211,7 +211,7 @@ class CaperApi(
     /** Starts a group with [usernames] (two or more others), or reopens one with exactly these people unless [separate]. */
     suspend fun startGroupConversation(token: String, usernames: List<String>, separate: Boolean = false): DirectConversation = post<DirectConversation>(
         "/api/dms/groups", buildJsonObject { putJsonArray("usernames") { usernames.forEach { add(it.trim()) } }; put("new", separate) }, token,
-    ).also { require(it.group != null) { "Caper returned another conversation." } }
+    ).also { require(it.group != null) { "Couldn’t start the group. Try again." } }
     /** An empty [name] shows the members' names again. */
     suspend fun renameGroup(token: String, id: String, name: String): DirectConversation = request(
         "/api/dms/${id.pathId()}/group", "PATCH", token, buildJsonObject { put("name", name.trim().ifEmpty { null }) }.toString(),
@@ -321,7 +321,7 @@ class CaperApi(
                 put("sendAt", sendAt.toString()); put("timeZone", timeZone)
             },
             token, mapOf("x-caper-chat-token" to chatToken),
-        ).also { require(it.channelId == channel) { "Scheduled in another conversation." } }
+        ).also { require(it.channelId == channel) { "Couldn’t schedule the message. Try again." } }
     }
     /** The account's pending and failed scheduled messages, soonest first. */
     suspend fun scheduledMessages(token: String): ScheduledMessageList = get("/api/scheduled-messages", token)
@@ -373,7 +373,7 @@ class CaperApi(
     suspend fun pushConfig(token: String): PushConfig = get("/api/push/config", token)
     /** KLIPY's client key and this account's customer id; 404 while GIFs are off. */
     suspend fun klipyConfig(token: String): KlipyConfig =
-        get<KlipyConfig>("/api/klipy", token).also { require(it.valid) { "Invalid GIF configuration." } }
+        get<KlipyConfig>("/api/klipy", token).also { require(it.valid) { "Couldn’t load GIFs. Try again." } }
     /** Registers this FCM token for the calling sign-in session; [appId] is the application ID. */
     suspend fun registerPush(token: String, deviceToken: String, appId: String) { request<Unit>("/api/push/devices", "POST", token, pushDevice(deviceToken, appId)) }
     suspend fun unregisterPush(token: String, deviceToken: String, appId: String) { request<Unit>("/api/push/devices", "DELETE", token, pushDevice(deviceToken, appId)) }
@@ -398,16 +398,16 @@ class CaperApi(
         setOverride("/api/dms/${conversation.pathId()}/notifications", token, change, directKey(conversation))
     private suspend fun setOverride(path: String, token: String, change: OverrideChange, key: String): NotificationOverride {
         val result = request<NotificationOverride>(path, "PUT", token, change.body().toString()).normalized()
-        require(result.key == key) { "Notification setting mismatch." }
+        require(result.key == key) { "Couldn’t save this notification setting. Try again." }
         return result
     }
-    suspend fun general(): ChatHistory = validatedHistory(get("/api/chat/general"))
+    suspend fun general(): ChatHistory = get<ChatHistory>("/api/chat/general").let { checked("Couldn’t load messages. Try again.") { validatedHistory(it) } }
     suspend fun history(token: String?, channel: String, before: String? = null, after: String? = null, around: String? = null): ChatHistory {
         val query = historyQuery(before, after, around)
         val history: ChatHistory = get(
             "/api/chat/channels/${channel.pathId()}/messages$query", token,
         )
-        return validatedHistory(history, channel)
+        return checked(if (after != null) "Couldn’t load newer messages." else "Couldn’t load messages. Try again.") { validatedHistory(history, channel) }
     }
     private fun historyQuery(before: String?, after: String?, around: String?): String {
         require(listOfNotNull(before, after, around).size <= 1) { "Use one history anchor." }
@@ -419,9 +419,11 @@ class CaperApi(
     suspend fun thread(token: String?, channel: String, root: String, before: String? = null, after: String? = null, around: String? = null): ThreadHistory {
         require(messageId.matches(root)) { "Invalid message ID." }
         val page: ThreadHistory = get("/api/chat/channels/${channel.pathId()}/messages/$root/thread" + historyQuery(before, after, around), token)
-        page.root.validated(channel)
-        require(page.root.id == root && page.root.threadRootId == null) { "Invalid thread parent." }
-        page.messages.forEach { it.validated(channel); require(it.threadRootId == root) { "Invalid thread reply." } }
+        checked("Couldn’t load this thread. Try again.") {
+            page.root.validated(channel)
+            require(page.root.id == root && page.root.threadRootId == null) { "Invalid thread parent." }
+            page.messages.forEach { it.validated(channel); require(it.threadRootId == root) { "Invalid thread reply." } }
+        }
         return page
     }
     private fun validatedHistory(history: ChatHistory, expectedChannel: String? = history.channel?.id): ChatHistory {
@@ -442,17 +444,21 @@ class CaperApi(
             buildJsonObject { put("sourceChannelId", source.channelId); put("sourceMessageId", source.id); put("clientMessageId", key.toString()); put("text", text) },
             token, mapOf("x-caper-chat-token" to chatToken),
         )
-        require(message.forward != null) { "Invalid forward." }
-        return message.validated(destination, expectedClientMessageId = key, expectedText = text)
+        return checked("Couldn’t forward the message. Try again.") {
+            require(message.forward != null) { "Invalid forward." }
+            message.validated(destination, expectedClientMessageId = key, expectedText = text)
+        }
     }
 
     suspend fun forwardedConversation(token: String, source: ChatMessage, before: String? = null): ForwardConversation {
         require(messageId.matches(source.id)) { "Invalid message ID." }
         before?.let { require(Regex("^(0|[1-9][0-9]*)$").matches(it)) { "Invalid cursor." } }
         val conversation: ForwardConversation = get("/api/chat/channels/${source.channelId.pathId()}/forwards/${source.id}/thread" + (before?.let { "?before=$it" } ?: ""), token)
-        require(Regex("^(0|[1-9][0-9]*)$").matches(conversation.cursor)) { "Invalid source cursor." }
-        conversation.root?.let { it.validated(it.channelId) }
-        conversation.messages.forEach { it.validated(it.channelId) }
+        checked("Couldn’t open this conversation.") {
+            require(Regex("^(0|[1-9][0-9]*)$").matches(conversation.cursor)) { "Invalid source cursor." }
+            conversation.root?.let { it.validated(it.channelId) }
+            conversation.messages.forEach { it.validated(it.channelId) }
+        }
         return conversation
     }
 
@@ -491,9 +497,12 @@ class CaperApi(
             },
             token, mapOf("x-caper-chat-token" to chatToken),
         )
-        require(message.threadRootId == threadRootId && message.broadcast == broadcast) { "Reply destination mismatch." }
-        require(message.replyTo?.id == replyToId) { "Reply reference mismatch." }
-        return message.validated(channel, author, clientMessageId, text)
+        // Every send failure reads after "may not have sent", so this says only what to do next.
+        return checked("Check the conversation before sending again.") {
+            require(message.threadRootId == threadRootId && message.broadcast == broadcast) { "Reply destination mismatch." }
+            require(message.replyTo?.id == replyToId) { "Reply reference mismatch." }
+            message.validated(channel, author, clientMessageId, text)
+        }
     }
 
     /**
@@ -566,8 +575,8 @@ class CaperApi(
         require(
             if (plan != null) plan.partBytes > 0 && plan.partCount.toLong() == (byteSize + plan.partBytes - 1) / plan.partBytes
             else reservation.upload?.let { it.method == "PUT" && it.url.isStorageUrl() } == true,
-        ) { "The upload service returned an invalid response." }
-        reservation.previewUpload?.let { require(it.method == "PUT" && it.url.isStorageUrl()) { "The upload service returned an invalid response." } }
+        ) { "Couldn’t upload this file. Try again." }
+        reservation.previewUpload?.let { require(it.method == "PUT" && it.url.isStorageUrl()) { "Couldn’t upload this file. Try again." } }
         return reservation
     }
 
@@ -600,7 +609,7 @@ class CaperApi(
             put("width", width); put("height", height)
         }, token)
         reservation.id.assetPathId()
-        require(reservation.upload?.let { it.method == "PUT" && it.url.isStorageUrl() } == true) { "The upload service returned an invalid response." }
+        require(reservation.upload?.let { it.method == "PUT" && it.url.isStorageUrl() } == true) { "Couldn’t upload this file. Try again." }
         return reservation
     }
 
@@ -658,7 +667,7 @@ class CaperApi(
         }.build()
         try {
             storageClient.newCall(request).awaitDecoded { response ->
-                if (!response.isSuccessful) throw UploadException("Storage refused the upload (${response.code}).", transient = response.code >= 500)
+                if (!response.isSuccessful) throw UploadException("Couldn’t upload this file (${response.code}). Try again.", transient = response.code >= 500)
             }
         } catch (error: UploadException) { throw error } catch (error: IOException) {
             throw UploadException("The upload was interrupted.", transient = true)
@@ -677,8 +686,10 @@ class CaperApi(
             buildJsonObject { put("text", text); put("expectedRevision", expectedRevision) }.toString(),
             mapOf("x-caper-chat-token" to chatToken),
         )
-        require(result.id == message) { "Message identity mismatch." }
-        return result.validated(channel)
+        return checked("Couldn’t save your edit. Try again.") {
+            require(result.id == message) { "Message identity mismatch." }
+            result.validated(channel)
+        }
     }
 
     /** Returns the tombstone; repeating it on a deleted message returns the same one. */
@@ -688,22 +699,26 @@ class CaperApi(
             "/api/chat/channels/${channel.pathId()}/messages/$message", "DELETE", token,
             headers = mapOf("x-caper-chat-token" to chatToken),
         )
-        require(result.id == message) { "Message identity mismatch." }
-        require(result.deletedAt != null) { "The message was not deleted." }
-        return result.validated(channel)
+        return checked("Couldn’t delete the message. Try again.") {
+            require(result.id == message) { "Message identity mismatch." }
+            require(result.deletedAt != null) { "The message was not deleted." }
+            result.validated(channel)
+        }
     }
 
     suspend fun loadMessage(token: String?, channel: String, message: String): ChatMessage {
         require(messageId.matches(message)) { "Invalid message ID." }
         val result: ChatMessage = get("/api/chat/channels/${channel.pathId()}/messages/$message", token)
-        require(result.id == message) { "Message identity mismatch." }
-        return result.validated(channel)
+        return checked("Couldn’t load this message. Try again.") {
+            require(result.id == message) { "Message identity mismatch." }
+            result.validated(channel)
+        }
     }
 
     suspend fun messageVersions(token: String?, channel: String, message: String, before: Int? = null): MessageVersions {
         require(messageId.matches(message) && (before == null || before > 0)) { "Invalid message history request." }
         val page: MessageVersions = get("/api/chat/channels/${channel.pathId()}/messages/$message/versions" + (before?.let { "?before=$it" } ?: ""), token)
-        return page.validated(message, before)
+        return checked("Couldn’t load message history. Try again.") { page.validated(message, before) }
     }
 
     suspend fun setReaction(token: String?, chatToken: String, channel: String, message: String, emoji: String, active: Boolean): ReactionUpdate {
@@ -713,14 +728,14 @@ class CaperApi(
             buildJsonObject { put("emoji", emoji); put("active", active) }.toString(),
             mapOf("x-caper-chat-token" to chatToken),
         )
-        return update.validated(channel, message)
+        return checked("Couldn’t save your reaction. Try again.") { update.validated(channel, message) }
     }
 
     /** Who reacted, with the same read access and credentials as [history]. */
     suspend fun reactors(token: String?, channel: String, message: String): ReactorList {
         require(messageId.matches(message)) { "Invalid message ID." }
         val list: ReactorList = get("/api/chat/channels/${channel.pathId()}/messages/$message/reactions", token)
-        return list.validated(message)
+        return checked("Couldn’t load reactions.") { list.validated(message) }
     }
 
     suspend fun setPin(token: String?, chatToken: String, channel: String, message: String, active: Boolean): PinUpdate {
@@ -729,7 +744,7 @@ class CaperApi(
             "/api/chat/channels/${channel.pathId()}/messages/$message/pin", "PUT", token,
             buildJsonObject { put("active", active) }.toString(), mapOf("x-caper-chat-token" to chatToken),
         )
-        return update.validated(channel, message)
+        return checked("Couldn’t update the pin. Try again.") { update.validated(channel, message) }
     }
 
     /** Your spaces' custom emoji, in rail order, for reaction pickers and the Add emoji form. */
@@ -977,7 +992,7 @@ class CaperApi(
                 throw error
             }
         }
-        throw ApiException(503, "API is draining", "api_draining")
+        throw ApiException(503, "Caper is having trouble right now. Try again in a moment.", "api_draining")
     }
 
     fun json() = json
@@ -988,6 +1003,9 @@ private val externalId = Regex("^[A-Za-z0-9]{12}$")
 private val assetId = Regex("^[A-Za-z0-9]{16}([A-Za-z0-9]{4})?$")
 fun String.assetPathId(): String = also { require(assetId.matches(it)) { "Invalid file ID." } }
 private fun String.isStorageUrl() = startsWith("https://") || startsWith("http://")
+/** Runs a response's checks; a failed one reads [message], what went wrong for the person, instead of the check's own wording. */
+private inline fun <T> checked(message: String, block: () -> T): T =
+    try { block() } catch (error: IllegalArgumentException) { throw IllegalArgumentException(message, error) }
 
 /**
  * Streams exactly [size] bytes with upload progress. No content type: the presigned header is

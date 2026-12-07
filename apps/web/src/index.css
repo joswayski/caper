@@ -645,14 +645,6 @@
 .status-page-squishy {
   margin-bottom: 10px;
 }
-.status-page-eyebrow {
-  margin: 0 0 12px;
-  color: var(--terracotta-bright);
-  font-size: 0.75rem;
-  font-weight: 700;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-}
 .status-page h1 {
   margin: 0;
   font-size: clamp(2.4rem, 6vw, 4rem);
@@ -662,7 +654,7 @@
   overflow-wrap: anywhere;
   text-wrap: balance;
 }
-.status-page section > p:not(.status-page-eyebrow) {
+.status-page section > p {
   max-width: 420px;
   margin: 14px 0 0;
   color: var(--text-muted);

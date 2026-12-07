@@ -34,7 +34,7 @@ internal data class ProfileMessageDraft(
 /** [uncertain]: a send may have reached the server, so Retry resends the same message. */
 internal data class ProfileVoiceStatus(val uncertain: Boolean) {
     val message: String get() =
-        if (uncertain) "Voice message delivery isn’t confirmed. Retry resends the same message." else "Voice message didn’t send."
+        if (uncertain) "Your voice message may not have sent. Retry to make sure it arrives." else "Voice message didn’t send."
 }
 
 /** Profile drafts never use the active conversation's composer; only Send posts a message. */
@@ -157,7 +157,7 @@ internal class ProfileMessageDrafts(private val api: CaperApi) {
             existing ?: api.startDirectConversation(token, username)
         }
         writable(conversation)
-        require(recipient(conversation)) { "Direct message recipient mismatch." }
+        require(recipient(conversation)) { "Couldn’t open this conversation." }
         conversations[person] = conversation
         uploadFiles(person, conversation.id, token, keys, request) { writable(conversation) }
         conversation
@@ -283,7 +283,7 @@ internal class ProfileMessageDrafts(private val api: CaperApi) {
                 threadRootId = operation.threadRootId, replyToId = operation.replyTo?.id,
                 spoilerAttachmentIds = operation.spoilerAttachmentIds, gif = operation.gif)
             current()
-            check(tracker.confirm(message) != null) { "Could not confirm delivery. Retry sends the same message safely." }
+            check(tracker.confirm(message) != null) { "Check the conversation before sending again." }
             if (media == null) draft.files.forEach { prepared.remove(it.key) }
             // A voice message waiting for Retry stays with the person.
             if (media != null) update(person) { it.copy(sending = false, uncertain = false, pendingGif = null, pendingGifQuery = "", error = null) }

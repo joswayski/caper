@@ -425,12 +425,14 @@ fn run(
                 });
                 break;
             }
-            Err(Failure::Retry(detail)) => {
+            // Why it dropped (a bad frame, a replay gap) is for developers;
+            // the header only says what happens next, as web's does.
+            Err(Failure::Retry(_)) => {
                 let _ = events.send(GatewayEvent::Status {
                     generation,
                     channel: channel.clone(),
                     online: false,
-                    detail,
+                    detail: "Reconnecting\u{2026}".into(),
                 });
             }
         }
@@ -1764,7 +1766,7 @@ mod tests {
         assert!(
             incoming.try_iter().any(|event| matches!(
                 event,
-                GatewayEvent::Status { online: false, ref detail, .. } if detail == "chat unavailable"
+                GatewayEvent::Status { online: false, ref detail, .. } if detail == "Reconnecting\u{2026}"
             )),
             "the ended presence is reported, not ignored"
         );

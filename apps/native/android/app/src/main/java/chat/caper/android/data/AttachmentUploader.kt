@@ -86,7 +86,7 @@ class AttachmentUploader(
             else api.putUpload(checkNotNull(reservation.upload), size, file.file::inputStream, report)
             val attachment = complete(token, reservation.id)
             currentCoroutineContext().ensureActive()
-            if (attachment.id != reservation.id) throw UploadException("The upload service returned an invalid response.")
+            if (attachment.id != reservation.id) throw UploadException("Couldn’t upload this file. Try again.")
             progress(1f)
             return attachment
         } catch (error: Throwable) {
@@ -112,7 +112,7 @@ class AttachmentUploader(
             val url = urls.remove(number) ?: run {
                 val ahead = (number + 1..plan.partCount).asSequence().filter { it !in urls && it !in handedOut }
                 urls += api.assetParts(token, id, (sequenceOf(number) + ahead).take(PART_BATCH).toList())
-                urls.remove(number) ?: throw UploadException("The upload service returned an invalid response.")
+                urls.remove(number) ?: throw UploadException("Couldn’t upload this file. Try again.")
             }
             handedOut += number
             url

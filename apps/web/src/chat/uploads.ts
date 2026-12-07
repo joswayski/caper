@@ -296,10 +296,10 @@ async function failure(response: Response, fallback: string) {
   const body = (await response.json().catch(() => undefined)) as { error?: unknown; code?: unknown } | undefined;
   if (body?.code === "storage_full") return new UploadError("You’ve used all of your file storage.", true);
   if (body?.code === "media_too_large") return new UploadError("Photos, videos and audio can be up to 5 GB.");
-  if (body?.code === "upload_incomplete") return new UploadError("The upload did not arrive intact. Try again.");
+  if (body?.code === "upload_incomplete") return new UploadError("This file didn’t upload completely. Try again.");
   if (response.status === 413) return new UploadError("This file is too large to upload.");
   if (response.status === 422 && body?.code !== "media_metadata")
-    return new UploadError("The upload did not arrive intact. Try again.");
+    return new UploadError("This file didn’t upload completely. Try again.");
   return new UploadError(typeof body?.error === "string" ? body.error : fallback);
 }
 
@@ -379,7 +379,7 @@ async function uploadParts(
       await requested.get(number);
     }
     const url = urls.get(number);
-    if (!url) throw new UploadError("The upload service returned an invalid response.");
+    if (!url) throw new UploadError("Couldn’t upload this file. Try again.");
     return url;
   };
   const send = async (number: number) => {
@@ -464,7 +464,7 @@ export async function uploadPrepared(
     multipart?: Partial<MultipartPlan>;
     previewUpload?: Partial<PresignedPut>;
   };
-  if (typeof reservation.id !== "string") throw new UploadError("The upload service returned an invalid response.");
+  if (typeof reservation.id !== "string") throw new UploadError("Couldn’t upload this file. Try again.");
   try {
     signal.throwIfAborted();
     const plan = reservation.multipart;
@@ -477,10 +477,10 @@ export async function uploadPrepared(
         ? !parts || parts.partCount !== Math.ceil(file.blob.size / parts.partBytes)
         : typeof reservation.upload?.url !== "string"
     )
-      throw new UploadError("The upload service returned an invalid response.");
+      throw new UploadError("Couldn’t upload this file. Try again.");
     // A reserved preview must be uploaded, or /complete rejects the asset.
     if (file.preview && typeof reservation.previewUpload?.url !== "string")
-      throw new UploadError("The upload service returned an invalid response.");
+      throw new UploadError("Couldn’t upload this file. Try again.");
     const preview =
       file.preview && reservation.previewUpload?.url
         ? { blob: file.preview, url: reservation.previewUpload.url, headers: reservation.previewUpload.headers ?? {} }

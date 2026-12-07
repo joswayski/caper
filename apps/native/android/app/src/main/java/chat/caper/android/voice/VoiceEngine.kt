@@ -216,7 +216,7 @@ class VoiceEngine(
                     bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
                 }
                 val connection = factory!!.createPeerConnection(rtcConfiguration, observer)
-                    ?: error("Could not create voice connection.")
+                    ?: error("Couldn’t connect to the call. Try again.")
                 peer = connection
                 source = factory!!.createAudioSource(MediaConstraints())
                 // Capture begins silent and stays disabled until connected.
@@ -236,13 +236,13 @@ class VoiceEngine(
                     putJsonObject("sessionDescription") { put("type", "offer"); put("sdp", localSdp) }
                 }, joined.token,
             )
-            val answer = published.sessionDescription ?: error("Media service did not answer publication.")
+            val answer = published.sessionDescription ?: error("Couldn’t connect to the call. Try again.")
             current.setRemoteDescriptionAwait(RtcSessionDescription(RtcSessionDescription.Type.ANSWER, answer.sdp), resources)
             val signaled = monotonicMs()
             withTimeout(20_000) {
                 connectionState.first { it == PeerConnection.PeerConnectionState.CONNECTED || it == PeerConnection.PeerConnectionState.FAILED }
             }
-            check(connectionState.value == PeerConnection.PeerConnectionState.CONNECTED) { "Voice transport failed to connect." }
+            check(connectionState.value == PeerConnection.PeerConnectionState.CONNECTED) { "Couldn’t connect to the call. Try again." }
             val transportConnected = monotonicMs()
             // The SFU session must be connected before requesting remote tracks.
             reconcile(onParticipants)
@@ -400,7 +400,7 @@ class VoiceEngine(
         if (settings.maxShares == 0) throw ScreenShareRefused("Screen sharing is turned off.")
         check(connected.get()) { "Voice is not connected." }
         if (share != null) return@withLock
-        val token = mediaToken ?: error("Voice session is unavailable.")
+        val token = mediaToken ?: error("Not connected to the call.")
         val local = resources.use {
             val egl = ScreenVideo.egl ?: throw ScreenShareRefused("This phone can’t share its screen.")
             val currentFactory = factory ?: error("Voice transport is unavailable.")
@@ -456,7 +456,7 @@ class VoiceEngine(
                 }
                 throw error
             }
-            val answer = response.sessionDescription ?: error("The media service did not answer the screen share.")
+            val answer = response.sessionDescription ?: error("Couldn’t start screen sharing. Try again.")
             current.setRemoteDescriptionAwait(RtcSessionDescription(RtcSessionDescription.Type.ANSWER, answer.sdp), resources)
             if (share !== local) return@withLock
             local.published = true
@@ -738,7 +738,7 @@ class VoiceEngine(
         }
         resources.use {
             rtcConfiguration.iceServers = servers
-            check(peer?.setConfiguration(rtcConfiguration) == true) { "Could not refresh TURN credentials." }
+            check(peer?.setConfiguration(rtcConfiguration) == true) { "Couldn’t keep the call connected. Join again." }
         }
         withTimeout(20_000) {
             restarts.pending?.let { restartIceLocked(it.generation) }
@@ -758,7 +758,7 @@ class VoiceEngine(
 
     private suspend fun restartIceLocked(generation: String) {
         val current = resources.use { peer ?: error("Voice transport is unavailable.") }
-        val token = resources.use { mediaToken ?: error("Voice session is unavailable.") }
+        val token = resources.use { mediaToken ?: error("Not connected to the call.") }
         val pending = restarts.pending ?: run {
             resources.use { current.restartIce() }
             current.setLocalDescriptionAwait(current.createOfferAwait(resources), resources)
@@ -768,7 +768,7 @@ class VoiceEngine(
         if (!pending.answerApplied) {
             val answerSdp = pending.answerSdp ?: run {
                 val response: SignalResponse = retryIceRequest { media("restart-ice", pending.offer(), token) }
-                val answer = response.sessionDescription ?: error("Media service did not answer ICE restart.")
+                val answer = response.sessionDescription ?: error("Couldn’t reconnect the call.")
                 restarts.recordAnswer(pending, answer.sdp)
                 answer.sdp
             }
@@ -1223,9 +1223,9 @@ internal fun retryableIceRestart(error: Throwable): Boolean = when (error) {
 
 internal fun subscriptionMid(response: SignalResponse): String {
     if (response.sessionDescription == null && response.requiresImmediateRenegotiation) {
-        error("Media service requested negotiation without an offer.")
+        error("Couldn’t connect to the call. Try again.")
     }
-    return response.tracks.firstOrNull()?.mid ?: error("Media service did not identify the remote track.")
+    return response.tracks.firstOrNull()?.mid ?: error("Couldn’t connect to the call. Try again.")
 }
 
 internal fun departedTrack(error: ApiException) = error.status == 404 && error.code == "track_gone"

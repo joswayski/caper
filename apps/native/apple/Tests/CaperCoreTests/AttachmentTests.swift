@@ -1792,7 +1792,7 @@ final class AttachmentTests: XCTestCase {
                                                     completeRetryDelays: [.zero, .zero]) { _ in }
             XCTFail("expected upload_incomplete")
         } catch {
-            XCTAssertEqual(AttachmentPolicy.uploadErrorMessage(error), "The upload did not arrive intact. Try again.")
+            XCTAssertEqual(AttachmentPolicy.uploadErrorMessage(error), "This file didn’t upload completely. Try again.")
         }
         XCTAssertEqual(AttachmentURLProtocol.requests.filter { $0.url.path.hasSuffix("/complete") }.count, 1, "not retried")
         XCTAssertTrue(AttachmentURLProtocol.requests.contains { $0.url.path == "/api/assets/Asset0000006/cancel" })
@@ -1821,7 +1821,7 @@ final class AttachmentTests: XCTestCase {
             _ = try await AttachmentUploader.upload(PreparedAttachment(original: original), channelID: channelID, api: client()) { _ in }
             XCTFail("expected storage refusal")
         } catch {
-            XCTAssertEqual(AttachmentPolicy.uploadErrorMessage(error), "Storage refused the upload.")
+            XCTAssertEqual(AttachmentPolicy.uploadErrorMessage(error), "Couldn’t upload this file. Try again.")
         }
         XCTAssertFalse(AttachmentURLProtocol.requests.contains { $0.url.path.hasSuffix("/complete") })
         XCTAssertEqual(AttachmentPolicy.uploadErrorMessage(APIError(status: 429, message: "x")), "Uploading too quickly. Try again shortly.")

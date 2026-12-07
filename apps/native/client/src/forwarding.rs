@@ -334,8 +334,7 @@ impl Picker {
                 match (rejected, scheduling) {
                     (true, false) => "Remaining forwards not sent.",
                     (true, true) => "Remaining forwards not scheduled.",
-                    (false, _) =>
-                        "Remaining forwards not confirmed. Retry checks the same forwards.",
+                    (false, _) => "The rest may not have sent. Retry to make sure it arrives.",
                 }
             );
         }
@@ -350,7 +349,7 @@ impl Picker {
 fn invalid() -> ApiError {
     ApiError {
         status: Some(reqwest::StatusCode::BAD_GATEWAY),
-        message: "Caper returned an invalid forward.".into(),
+        message: "Couldn\u{2019}t forward the message. Try again.".into(),
         attempts_remaining: None,
         code: None,
     }
@@ -414,7 +413,7 @@ mod tests {
         let keys = queued(&picker);
         assert_eq!(keys[0].1, key);
         let error = picker.failed(failure(None, "Not confirmed"));
-        assert!(error.contains("Retry checks the same forwards"));
+        assert!(error.contains("The rest may not have sent. Retry to make sure it arrives."));
         assert_eq!(picker.label(), "Retry forwards (2)");
         // Retrying reuses the same keys rather than queueing new ones.
         let Some(Operation::Send {

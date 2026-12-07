@@ -148,7 +148,7 @@ import AppKit
     override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); if window != nil { observation.start(reading: { [weak self] in self?.render() }, apply: { _ in }) } else { observation.stop() } }
     private func render() {
         error.isHidden = chat.error == nil; actions.isHidden = error.isHidden
-        error.stringValue = chat.error.map { chat.sendUploadFailed ? $0 : "\(chat.sendRejected ? "Not sent." : "Not confirmed yet.") \($0)" } ?? ""
+        error.stringValue = chat.error.map { chat.sendUploadFailed ? $0 : "\(chat.sendRejected ? "Not sent." : "May not have sent.") \($0)" } ?? ""
         retry.title = chat.sendUploadFailed ? "Retry" : "Retry send"; retry.isHidden = chat.sendRejected
         edit.isHidden = !chat.sendRejected || pending.gif != nil; dismiss.isHidden = !chat.sendRejected
         edit.isEnabled = pending.threadRootId == nil ? chat.draft.isEmpty && chat.attachmentDrafts.isEmpty

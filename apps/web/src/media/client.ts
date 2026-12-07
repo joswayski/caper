@@ -509,7 +509,7 @@ export class PublicCallClient {
             continue;
           }
           throw new CallApiError(
-            detail.error || `Call service returned ${response.status}.`,
+            detail.error || `Couldn’t connect to the call (${response.status}).`,
             response.status,
             detail.code,
           );
@@ -982,7 +982,7 @@ export class PublicCallClient {
         }
         throw error;
       }
-      if (!response.sessionDescription) throw new Error("The media service did not answer the screen share.");
+      if (!response.sessionDescription) throw new Error("Couldn’t start screen sharing. Try again.");
       await pc.setRemoteDescription(response.sessionDescription);
       if (this.screenShare !== share) return;
       share.published = true;
@@ -1251,7 +1251,7 @@ export class PublicCallClient {
           token,
         ));
       if (generation !== this.generation || pc !== this.pc) throw new Error("Call session changed.");
-      if (!response.sessionDescription) throw new Error("The media service did not answer publication.");
+      if (!response.sessionDescription) throw new Error("Couldn’t connect to the call. Try again.");
       await pc.setRemoteDescription(withOpusDtx(response.sessionDescription));
       if (generation !== this.generation) throw new Error("Call session changed.");
       if (!track) return;
@@ -1852,14 +1852,14 @@ export class PublicCallClient {
       }
       if (generation !== this.generation || !this.owns(pc)) return true;
       const mid = response.tracks?.[0]?.mid;
-      if (!mid) throw new Error("The media service did not return a subscription identifier.");
+      if (!mid) throw new Error("Couldn’t connect to the call. Try again.");
       this.subscriptions.set(trackId, mid);
       if (response.sessionDescription) {
         await pc.setRemoteDescription(withOpusDtx(response.sessionDescription));
         await pc.setLocalDescription(await pc.createAnswer());
         await this.negotiateAnswer(pc, token, generation);
       } else if (response.requiresImmediateRenegotiation) {
-        throw new Error("The media service requested negotiation without an offer.");
+        throw new Error("Couldn’t connect to the call. Try again.");
       }
       return true;
     }, generation);
@@ -1897,7 +1897,7 @@ export class PublicCallClient {
         await pc.setLocalDescription(await pc.createAnswer());
         await this.negotiateAnswer(pc, token, generation);
       } else if (response.requiresImmediateRenegotiation) {
-        throw new Error("The media service requested negotiation without an offer.");
+        throw new Error("Couldn’t connect to the call. Try again.");
       }
       return !response.gone?.length;
     }, generation);

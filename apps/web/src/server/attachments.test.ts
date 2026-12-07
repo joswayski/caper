@@ -377,7 +377,7 @@ test("a reserved preview without an upload URL is refused rather than left to fa
       () => undefined,
       new AbortController().signal,
     ),
-    /invalid response/,
+    /Couldn’t upload this file/,
   );
   assert.equal(t.puts.length, 0);
 });
@@ -406,7 +406,7 @@ test("complete waits for queued metadata processing, bounds retries, and treats 
   ]);
   await assert.rejects(
     uploadPrepared("c1", prepared(), mismatch.value, () => undefined, new AbortController().signal),
-    /did not arrive intact/,
+    /didn’t upload completely/,
   );
   assert.deepEqual(mismatch.sleeps, [], "422 is final");
 
@@ -643,7 +643,7 @@ test("missing parts fail at once instead of waiting, and oversized media explain
   }) as typeof fetch;
   await assert.rejects(
     uploadPrepared("c1", large(250), t.value, () => undefined, new AbortController().signal),
-    /did not arrive intact/,
+    /didn’t upload completely/,
   );
   assert.equal(completes, 1);
   const media = transport([]);

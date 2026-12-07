@@ -114,23 +114,6 @@
 .connected-channel[data-phase="connected"] .voice-dock-channel :is(svg, strong) {
   color: var(--voice-session-green);
 }
-.connected-channel[data-phase="connected"] .voice-dock-channel > svg {
-  animation: voice-live-pulse 2.4s ease-in-out infinite;
-}
-@keyframes voice-live-pulse {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.62;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .connected-channel[data-phase="connected"] .voice-dock-channel > svg {
-    animation: none;
-  }
-}
 .connected-channel:not([data-phase="connected"]) .voice-dock-channel :is(svg, strong) {
   color: #d9ab5c;
 }
@@ -1089,8 +1072,6 @@
   position: relative;
   border-color: #53633f;
 }
-/* The glow pulses on a composited layer: animating opacity, unlike box-shadow,
-   does not repaint every frame for as long as the dialog stays open. */
 .mic-comparison article.latest::after {
   position: absolute;
   inset: -1px;
@@ -1098,12 +1079,6 @@
   border-radius: inherit;
   box-shadow: 0 0 18px rgb(99 122 67 / 0.24);
   pointer-events: none;
-  animation: enhanced-glow 2.4s ease-in-out infinite alternate;
-}
-@keyframes enhanced-glow {
-  to {
-    opacity: 0.45;
-  }
 }
 .mic-comparison article > div {
   display: flex;
@@ -1596,9 +1571,6 @@
   .recording-clock i {
     animation: none;
   }
-  .mic-comparison article.latest::after {
-    animation: none;
-  }
 }
 @media (max-width: 760px) {
   /* The workspace, not the document, owns scrolling. In particular, a short
@@ -1933,8 +1905,7 @@
     background: var(--surface);
   }
 }
-/* People are talking here: Join glows softly until you are in. Only the glow
-   layer's opacity animates, so the pulse never repaints the shadow. */
+/* People are talking here: Join glows softly until you are in. */
 .header-voice-join[data-occupied]:not([aria-disabled="true"]) {
   position: relative;
 }
@@ -1943,22 +1914,8 @@
   position: absolute;
   inset: -1px;
   border-radius: inherit;
-  box-shadow: 0 0 14px 2px rgb(var(--accent-bright-rgb) / 0.45);
-  opacity: 0;
+  box-shadow: 0 0 10px 1px rgb(var(--accent-bright-rgb) / 0.35);
   pointer-events: none;
-  animation: voice-join-glow 2.4s ease-in-out infinite;
-}
-@keyframes voice-join-glow {
-  50% {
-    opacity: 1;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .header-voice-join[data-occupied]:not([aria-disabled="true"])::after {
-    animation: none;
-    box-shadow: 0 0 10px 1px rgb(var(--accent-bright-rgb) / 0.35);
-    opacity: 1;
-  }
 }
 /* Phones: one bordered group of icons beside the name, as in Slack. Who is in
    voice is the subtitle under the name ("2 in voice"), so no faces here; the

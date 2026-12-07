@@ -674,7 +674,7 @@ final class MessageRowView: UIView, UIGestureRecognizerDelegate, UITextViewDeleg
         chips.configure(row.reactions, messageID: row.messageID, canInteract: row.canInteract, width: max(columnWidth, 120))
         chipsWidth = columnWidth
         if let error = row.pendingError {
-            errorText.text = row.pendingUploadFailed ? error : "\(row.pendingRejected ? "Not sent." : "Not confirmed yet.") \(error)"
+            errorText.text = row.pendingUploadFailed ? error : "\(row.pendingRejected ? "Not sent." : "May not have sent.") \(error)"
             errorRetry.setTitle(row.pendingUploadFailed ? "Retry" : "Retry send")
         } else {
             errorText.text = row.reactionError ?? row.pinError

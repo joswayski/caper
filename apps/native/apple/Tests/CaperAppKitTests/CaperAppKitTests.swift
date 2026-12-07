@@ -780,7 +780,7 @@ import XCTest
         let retry = app.buttons["Retry forwards (1)"]
         XCTAssertTrue(retry.waitForExistence(timeout: 10))
         let partial = app.staticTexts.matching(NSPredicate(format: "value BEGINSWITH %@", "Forwarded to 1 destination.")).firstMatch
-        XCTAssertEqual(partial.value as? String, "Forwarded to 1 destination. Remaining forwards not confirmed. Retry checks the same forwards. TEST FIXTURE: requested failure.")
+        XCTAssertEqual(partial.value as? String, "Forwarded to 1 destination. The rest may not have sent. TEST FIXTURE: requested failure. Retry to make sure it arrives.")
         XCTAssertFalse(search.isEnabled); XCTAssertFalse(first.isEnabled); XCTAssertFalse(second.isEnabled)
         XCTAssertEqual(first.value as? String, "Not selected"); XCTAssertEqual(second.value as? String, "Selected")
         XCTAssertEqual(note.value as? String, rawNote)

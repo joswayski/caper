@@ -150,12 +150,12 @@ async function postDirectMessage(
     message.threadRootId !== command.threadRootId ||
     message.replyTo?.id !== command.replyToId
   )
-    throw new Error("The chat service returned an invalid confirmation.");
+    throw new Error("Your message may not have sent. Retry to make sure it arrives.");
 }
 const isFinal = (reason: unknown) => !!(reason as { final?: unknown } | undefined)?.final;
 const failure = (reason: unknown) =>
   reason instanceof TypeError
-    ? "Couldn’t confirm delivery. Check your connection."
+    ? "Your message may not have sent. Check your connection."
     : reason instanceof Error
       ? reason.message
       : "Couldn’t send this message.";
@@ -622,7 +622,7 @@ export default function ProfileComposer({
       {draft.command && !sending ? (
         <p className="chat-send-status">
           <span className="chat-send-error" role="alert">
-            {error ?? "Delivery isn’t confirmed."}
+            {error ?? "Your message may not have sent."}
           </span>
           <button type="button" onClick={() => void submit()}>
             Retry

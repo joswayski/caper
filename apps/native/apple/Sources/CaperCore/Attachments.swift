@@ -631,17 +631,17 @@ public enum AttachmentPolicy {
             if error.code == "storage_full" { return "You’ve used all of your file storage." }
             if error.code == "media_metadata" { return error.message }
             if error.code == "media_too_large" { return "Photos, videos and audio can be up to 5 GB." }
-            if error.code == "upload_incomplete" { return "The upload did not arrive intact. Try again." }
+            if error.code == "upload_incomplete" { return "This file didn’t upload completely. Try again." }
             switch error.status {
             case 413: return "This file is too large to upload."
             case 429: return "Uploading too quickly. Try again shortly."
             case 404: return "You can’t upload files here."
             case 409: return "The upload didn’t finish. Remove it and try again."
-            case 422: return "The uploaded file didn’t match. Remove it and try again."
+            case 422: return "This file didn’t upload completely. Remove it and try again."
             default: return error.message
             }
         }
-        if error is StorageUploadError { return "Storage refused the upload." }
+        if error is StorageUploadError { return "Couldn’t upload this file. Try again." }
         if error is URLError { return "The upload was interrupted." }
         return "Upload failed."
     }

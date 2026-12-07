@@ -94,7 +94,7 @@ impl App {
         root.add_css_class("dialog-body");
         root.append(&label("Audio test", &["dialog-title"]));
         root.append(&label(
-            "Audio tests run locally — only you can hear them.",
+            "Only you can hear audio tests.",
             &["muted", "small"],
         ));
         let syncing = Rc::new(Cell::new(false));

@@ -200,8 +200,8 @@ import chat.caper.android.ui.CardShape
                             val status = when {
                                 rejected && confirmed > 0 -> "Remaining forwards not sent."
                                 rejected -> "Not sent."
-                                confirmed > 0 -> "Remaining forwards not confirmed. Retry checks the same forwards."
-                                else -> "Not confirmed. Retry checks the same forward."
+                                confirmed > 0 -> "The rest may not have sent. Retry to make sure they arrive."
+                                else -> "May not have sent. Retry to make sure it arrives."
                             }
                             error = "$done$status ${friendlyError(reason, "Try again.")}"
                         } finally { sending = false }

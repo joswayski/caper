@@ -357,7 +357,7 @@ test("inline drafts survive collapse and live reads; replies keep their destinat
     await act(async () => window.dispatchEvent(new Event("focus")));
     expect(composer().value).toBe("A separate inbox draft");
     await click(container.querySelector<HTMLButtonElement>('[aria-label="Send reply"]')!);
-    expect(container.textContent).toContain("Couldn’t confirm delivery");
+    expect(container.textContent).toContain("Your message may not have sent");
     expect(commands[0]).toMatchObject({ replyToId: "original0001", text: "A separate inbox draft" });
     expect(commands[0]).not.toHaveProperty("threadRootId");
     loseConfirmation = false;

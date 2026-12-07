@@ -1338,7 +1338,7 @@ enum PendingAction { case retry, edit, dismiss }
             picture: grouped ? nil : author?.avatarPicture
         )
         pendingFailure.isHidden = error == nil
-        pendingFailure.stringValue = error.map { uploadFailed ? $0 : "\(rejected ? "Not sent." : "Not confirmed yet.") \($0)" } ?? ""
+        pendingFailure.stringValue = error.map { uploadFailed ? $0 : "\(rejected ? "Not sent." : "May not have sent.") \($0)" } ?? ""
         if error != nil {
             let (retrySend, editPending, dismissPending) = ensurePendingFailureControls()
             retrySend.title = uploadFailed ? "Retry" : "Retry send"

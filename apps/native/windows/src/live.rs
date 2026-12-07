@@ -7089,7 +7089,9 @@ impl Live {
                 generation,
                 result: Err(e),
             } if generation == current => {
-                out.push(Update::Failed(format!("Could not save the session: {e}")));
+                out.push(Update::Failed(format!(
+                    "Couldn\u{2019}t keep you signed in: {e}"
+                )));
             }
             Event::NavigationPrepared {
                 generation,
@@ -7217,11 +7219,14 @@ impl Live {
                     self.detail = detail.clone();
                     let mut timeline = core::Timeline::default();
                     // The history's pinned messages seed Pins, as in egui.
-                    if let Err(e) = timeline
+                    if timeline
                         .reset(history.messages, &history.cursor)
                         .and_then(|()| timeline.reset_pins(history.pinned_messages))
+                        .is_err()
                     {
-                        out.push(Update::Failed(e));
+                        out.push(Update::Failed(
+                            "Couldn\u{2019}t load messages. Try again.".into(),
+                        ));
                         return;
                     }
                     match session {
@@ -7419,7 +7424,7 @@ impl Live {
                     }
                     Ok(_) => {
                         out.push(Update::Failed(
-                            "Caper returned invalid message context.".into(),
+                            "Couldn\u{2019}t load messages. Try again.".into(),
                         ));
                         out.push(Update::OlderState);
                         return;
@@ -8115,7 +8120,7 @@ impl Live {
                 generation,
                 result: Err(e),
             } if generation == current => out.push(Update::SignedOut(Some(format!(
-                "Signed out locally; server revocation failed: {e}"
+                "Logged out, but couldn\u{2019}t reach Caper to finish: {e}"
             )))),
             Event::ProfileStatus {
                 epoch,

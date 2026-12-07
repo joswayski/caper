@@ -146,7 +146,7 @@ class PicturesTest {
         assertEquals("That’s no longer available.", pictureError(ApiException(404, "resource not found"), avatar))
         assertEquals("The upload didn’t finish. Try again.", pictureError(ApiException(409, "upload not finished"), avatar))
         assertEquals(PicturePolicy.GIF_UNREADABLE, pictureError(PictureException(PicturePolicy.GIF_UNREADABLE), avatar))
-        assertEquals("Storage refused the upload (403).", pictureError(UploadException("Storage refused the upload (403)."), avatar))
+        assertEquals("Couldn’t upload this file (403). Try again.", pictureError(UploadException("Couldn’t upload this file (403). Try again."), avatar))
         assertEquals("Couldn’t reach Caper. Check your connection.", pictureError(IOException("reset"), avatar))
     }
 

@@ -251,7 +251,7 @@ final class ProfilePictureTests: XCTestCase {
         XCTAssertEqual(message(APIError(status: 503, message: "x")), "Picture uploads aren’t available right now.")
         XCTAssertTrue(ProfilePicturePolicy.uploadsUnavailable(APIError(status: 503, message: "x")))
         XCTAssertFalse(ProfilePicturePolicy.uploadsUnavailable(APIError(status: 500, message: "x")))
-        XCTAssertEqual(message(StorageUploadError(status: 403)), "Storage refused the upload. Try again.")
+        XCTAssertEqual(message(StorageUploadError(status: 403)), "Couldn’t upload this picture. Try again.")
         XCTAssertEqual(message(URLError(.notConnectedToInternet)), "Couldn’t reach Caper. Check your connection.")
     }
 
@@ -586,7 +586,7 @@ final class ProfilePictureTests: XCTestCase {
             _ = try await ProfilePictureUploader.uploadAvatar(picture, api: client())
             XCTFail("expected a storage refusal")
         } catch {
-            XCTAssertEqual(ProfilePicturePolicy.message(for: error, purpose: .avatar), "Storage refused the upload. Try again.")
+            XCTAssertEqual(ProfilePicturePolicy.message(for: error, purpose: .avatar), "Couldn’t upload this picture. Try again.")
         }
         let paths = PictureURLProtocol.requests.map { "\($0.method) \($0.url.path)" }
         XCTAssertTrue(paths.contains("POST /api/assets/\(pictureID)/cancel"))
@@ -784,7 +784,7 @@ final class ProfilePictureTests: XCTestCase {
         let picture = try webPPicture(width: 1, height: 1)
         draft.displayName = "New name"; draft.usePicture(picture)
         do { try await model.saveProfile(draft: draft); XCTFail("expected storage refusal") }
-        catch { XCTAssertEqual(ProfileEditDraft.saveError(error), "Storage refused the upload. Try again.") }
+        catch { XCTAssertEqual(ProfileEditDraft.saveError(error), "Couldn’t upload this picture. Try again.") }
         XCTAssertEqual(model.account, original)
         XCTAssertEqual(draft.preparedPicture, picture)
         XCTAssertEqual(draft.displayName, "New name")

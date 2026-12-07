@@ -202,7 +202,7 @@ public final class AppModel {
             guard generation == attempt else { throw CancellationError() }
             guard MessageValidation.acceptsResponse(message, channelID: channel, command: command, authorID: account.id),
                   (message.content.attachments ?? []).map(\.id) == command.attachmentIDs else {
-                throw APIError(status: 502, message: "The chat service returned an invalid message.")
+                throw APIError(status: 502, message: "Retry to make sure it arrives.")
             }
             if let media = command.gif {
                 draft.pending = nil
@@ -214,7 +214,7 @@ public final class AppModel {
             guard generation == attempt, !draft.discarded else { return false }
             if attemptedSend, let refusal = error as? APIError, [400, 401, 403, 404, 409, 413, 422].contains(refusal.status) { draft.pending = nil }
             draft.error = draft.pending == nil ? FriendlyError.message(for: error)
-                : "Send outcome is unknown. Retry Send safely resends the same message. \(FriendlyError.message(for: error))"
+                : "Your message may not have sent. \(FriendlyError.message(for: error))"
             return false
         }
     }
@@ -1762,7 +1762,7 @@ public final class AppModel {
             guard generation == attempt else { throw CancellationError() }
             guard MessageValidation.acceptsResponse(message, channelID: conversation.id, command: command, authorID: account.id),
                   (message.content.attachments ?? []).map(\.id) == command.attachmentIDs else {
-                throw APIError(status: 502, message: "The chat service returned an invalid message.")
+                throw APIError(status: 502, message: "Retry to make sure it arrives.")
             }
             draft.clear()
             chat.receiveProfileMessage(message)
@@ -1776,7 +1776,7 @@ public final class AppModel {
                 draft.pending = nil
                 draft.error = FriendlyError.message(for: refusal)
             } else if draft.pending != nil {
-                draft.error = "Send outcome is unknown. Retry Send safely resends the same message. \(FriendlyError.message(for: error))"
+                draft.error = "Your message may not have sent. \(FriendlyError.message(for: error))"
             } else { draft.error = FriendlyError.message(for: error) }
             if refusal?.code == "dm_blocked" { Task { await refreshBlocks(); await refreshDirectMessages() } }
             return false
@@ -1809,7 +1809,7 @@ public final class AppModel {
             try draft.checkActive()
             guard generation == attempt else { throw CancellationError() }
             guard MessageValidation.acceptsResponse(message, channelID: conversation.id, command: command, authorID: account.id) else {
-                throw APIError(status: 502, message: "The chat service returned an invalid message.")
+                throw APIError(status: 502, message: "Your message may not have sent. Check the conversation before sending again.")
             }
             KlipyShare.send(gif, query: query, configuration: klipy)
             chat.receiveProfileMessage(message)
@@ -1898,7 +1898,7 @@ public final class AppModel {
             guard generation == attempt else { throw CancellationError() }
             guard MessageValidation.acceptsResponse(message, channelID: channel, command: command, authorID: account.id),
                   (message.content.attachments ?? []).map(\.id) == command.attachmentIDs else {
-                throw APIError(status: 502, message: "The chat service returned an invalid message.")
+                throw APIError(status: 502, message: "Retry to make sure it arrives.")
             }
             draft.finishVoice()
             if let conversation {
@@ -1998,7 +1998,7 @@ public final class AppModel {
             guard let history = prepared.history,
                   history.space?.id == "", history.channel?.id == conversation.id,
                   history.channel?.direct == true else {
-                throw APIError(status: 502, message: "Caper returned another conversation.")
+                throw APIError(status: 502, message: "Couldn’t open this conversation.")
             }
             rememberCurrentNavigation()
             remember(prepared)
@@ -2037,7 +2037,7 @@ public final class AppModel {
                 return false
             }
             guard source.message.id == conversation.root?.id, source.message.channelId == conversation.root?.channelId else {
-                throw APIError(status: 502, message: "Conversation is unavailable.")
+                throw APIError(status: 502, message: "Couldn’t open this conversation.")
             }
             guard try await openConversation(of: source, attempt: attempt, navigation: navigation) else { return false }
             guard await chat.goToMessage(source.message) else { return false }
@@ -2554,7 +2554,7 @@ public final class AppModel {
         let task = Task<PreparedNavigation, Error> {
             let history = try await api.history(channelID: conversation.id)
             guard history.space?.id == "", history.channel?.id == conversation.id, history.channel?.direct == true else {
-                throw APIError(status: 502, message: "Caper returned another conversation.")
+                throw APIError(status: 502, message: "Couldn’t open this conversation.")
             }
             return PreparedNavigation(detail: nil, channelID: conversation.id, history: history)
         }
@@ -2584,7 +2584,7 @@ public final class AppModel {
         let api = self.api
         let task = Task<PreparedNavigation, Error> {
             let detail = try await api.space(space.id)
-            guard detail.space.id == space.id else { throw APIError(status: 502, message: "The service returned another space.") }
+            guard detail.space.id == space.id else { throw APIError(status: 502, message: "Couldn’t open this space.") }
             if let previousID = previous?.channelID, !detail.channels.contains(where: { $0.id == previousID }) {
                 throw APIError(status: 404, message: "This channel is no longer accessible.")
             }
@@ -2599,7 +2599,7 @@ public final class AppModel {
             else if let channel { history = try await api.history(channelID: channel.id) }
             else { history = nil }
             if let history, history.space?.id != space.id || history.channel?.id != channel?.id {
-                throw APIError(status: 502, message: "The service returned another conversation.")
+                throw APIError(status: 502, message: "Couldn’t open this conversation.")
             }
             return PreparedNavigation(detail: detail, channelID: channel?.id, history: history)
         }
@@ -2672,7 +2672,7 @@ public final class AppModel {
             let detail: SpaceDetail
             detail = try await self.fetchingProfiles(since: profileMark, { try await detailRequest.value }, people: { $0.profiles })
             guard navigationGeneration == navigation, generation == attempt, cacheValid() else { return }
-            guard detail.space.id == space.id else { throw APIError(status: 502, message: "The service returned another space.") }
+            guard detail.space.id == space.id else { throw APIError(status: 502, message: "Couldn’t open this space.") }
             spaceVerified = true
             let restoredChannelID = channelID ?? prepared?.channelID ?? lastChannelBySpace[space.id]
             let restoredChannel = restoredChannelID.flatMap { id in detail.channels.first { $0.id == id } }
@@ -2696,7 +2696,7 @@ public final class AppModel {
                 else { history = try await api.history(channelID: channel.id) }
                 guard navigationGeneration == navigation, generation == attempt, cacheValid() else { return }
                 guard history?.space?.id == space.id, history?.channel?.id == channel.id else {
-                    throw APIError(status: 502, message: "The service returned another conversation.")
+                    throw APIError(status: 502, message: "Couldn’t open this conversation.")
                 }
             } else { history = nil }
             guard navigationGeneration == navigation, generation == attempt, cacheValid() else { return }
@@ -4401,7 +4401,7 @@ extension AppModel {
             let history = try await api.history(channelID: target.channelID, around: target.rootID)
             guard generation == attempt, navigationGeneration == navigation else { return }
             guard history.channel?.id == target.channelID else {
-                throw APIError(status: 502, message: "Caper returned another conversation.")
+                throw APIError(status: 502, message: "Couldn’t open this conversation.")
             }
             let direct = history.channel?.direct == true || history.space?.id == ""
             if !history.visitor {
@@ -5248,7 +5248,7 @@ public final class ChatModel {
         do {
             let result = try await api.deleteMessage(channelID: message.channelId, messageID: message.id, sessionToken: session.token)
             guard request == generation, channelID == message.channelId else { return }
-            guard result.author.id == message.author.id else { error = "Message author mismatch."; return }
+            guard result.author.id == message.author.id else { error = MessageDeletion.failure; return }
             if !applyEditSnapshot(result) { requestResync(generation: request, channelID: message.channelId) }
         } catch {
             guard request == generation, channelID == message.channelId, !(error is CancellationError) else { return }
@@ -5264,7 +5264,7 @@ public final class ChatModel {
         defer { if request == generation { mutations.edits[message.id] = nil } }
         let result = try await api.editMessage(channelID: message.channelId, messageID: message.id, sessionToken: session.token, text: text, expectedRevision: message.revision ?? 1)
         guard request == generation, canEdit(message) else { throw CancellationError() }
-        guard result.author.id == session.author.id else { throw UserFacingError(message: "Message author mismatch.") }
+        guard result.author.id == session.author.id else { throw UserFacingError(message: "Couldn’t save your edit. Try again.") }
         if !applyEditSnapshot(result) { requestResync(generation: request, channelID: message.channelId) }
     }
 
@@ -5495,7 +5495,7 @@ public final class ChatModel {
             let history: ChatHistory
             if let prepared { history = prepared }
             else { history = try await api.history(channelID: channelID) }
-            // Web keeps the conversation when only the session fails, with Retry session.
+            // Web keeps the conversation when only the session fails, with Reconnect.
             let chatSession: ChatSession?
             var sessionFailure: String?
             do { chatSession = try await sessionRequest } catch {
@@ -5570,7 +5570,7 @@ public final class ChatModel {
                 }
                 reactionSnapshots.seed(messages)
             }
-            guard let actualChannel = resolvedChannelID else { throw APIError(status: 502, message: "Channel metadata is missing.") }
+            guard let actualChannel = resolvedChannelID else { throw APIError(status: 502, message: "Couldn’t load messages. Try again.") }
             let newSubscription = await gateway.subscribeChat(channelID: actualChannel, after: delivery.cursor) { [weak self] event in
                 self?.receive(event, generation: requestGeneration, channelID: actualChannel)
             }
@@ -5616,7 +5616,7 @@ public final class ChatModel {
         return accountedCursor == newCursor
     }
 
-    /// Web's Retry session.
+    /// Web’s Reconnect.
     public func retrySession() async {
         guard let lastOpen, session == nil else { return }
         let requestGeneration = generation
@@ -5696,7 +5696,7 @@ public final class ChatModel {
             } else {
                 let page = try await api.history(channelID: channelID, around: id)
                 guard generation == requestGeneration, request == historyAnchorRequest else { return false }
-                guard page.messages.contains(where: { $0.id == id }) else { throw APIError(status: 502, message: "Message context is unavailable.") }
+                guard page.messages.contains(where: { $0.id == id }) else { throw APIError(status: 502, message: "Couldn’t open this message. Try again.") }
                 // Deleted since the quote or pin was drawn: deleted rows aren't shown, so say so and stay put.
                 if page.messages.contains(where: { $0.id == id && $0.isDeleted }) { throw APIError(status: 410, message: Self.jumpDeleted) }
                 windowStart = page.messages.first?.seq; windowEnd = page.hasNewer ? page.messages.last?.seq : nil
@@ -5798,7 +5798,7 @@ public final class ChatModel {
         guard !sending, uploadSubmission == nil, !delivery.rejected else { return }
         guard !retryPending || delivery.pending != nil else { return }
         guard gif == nil || delivery.pending == nil else { return }
-        guard let channelID, let session else { error = "Messaging session is unavailable."; return }
+        guard let channelID, let session else { error = "Not connected to chat. Reconnect, then send again."; return }
         let rootID = inThread ? (retryPending ? delivery.pending?.threadRootId : threadRootID) : nil
         guard !inThread || rootID != nil else { return }
         if let pending = delivery.pending, pending.threadRootId != rootID { return }
@@ -5926,7 +5926,7 @@ public final class ChatModel {
             guard self.channelID == channelID,
                   generation == requestGeneration || delivery.pending?.id == command.id else { return }
             guard MessageValidation.acceptsResponse(message, channelID: channelID, command: command, authorID: session.author.id) else {
-                throw APIError(status: 502, message: "The chat service returned an invalid message.")
+                throw APIError(status: 502, message: "Retry to make sure it arrives.")
             }
             merge([command.carryingEmbeds(message)]); delivery.confirmHTTP(id: command.id)
             releasePendingUploads()
@@ -5949,7 +5949,7 @@ public final class ChatModel {
                 self.error = apiError.localizedDescription
                 if apiError.code == "dm_blocked" { onDirectMessageBlocked?() }
             } else {
-                self.error = "Send outcome is unknown. Retry to safely resend the same message. \(error.localizedDescription)"
+                self.error = FriendlyError.message(for: error)
                 scheduleAutoRetry(commandID: command.id, inThread: command.threadRootId != nil)
             }
         }
@@ -6776,7 +6776,7 @@ public final class ChatModel {
     /// `scheduleNotice` shows briefly. Errors are a send's, to show in place.
     public func schedule(at date: Date, zone: TimeZone) async throws {
         guard !scheduling else { return }
-        guard let channelID, let session, showsSchedule else { throw UserFacingError(message: "Messaging session is unavailable.") }
+        guard let channelID, let session, showsSchedule else { throw UserFacingError(message: "Not connected to chat. Reconnect, then try again.") }
         if let problem = ScheduleTime.problem(date, now: Date()) { throw UserFacingError(message: problem) }
         let files = attachmentFiles()
         guard files.allSatisfy({ $0.attachment != nil }) else { throw UserFacingError(message: "Wait for your files to finish uploading.") }

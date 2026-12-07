@@ -604,7 +604,7 @@ pub fn upload(
                 .map(Applied::Space)
         }
     }
-    .ok_or_else(|| Failure::new("The upload service returned an invalid response."))?;
+    .ok_or_else(|| Failure::new("Couldn\u{2019}t upload your picture. Try again."))?;
     if *target == Target::Avatar {
         api.reset_chat_session();
     }

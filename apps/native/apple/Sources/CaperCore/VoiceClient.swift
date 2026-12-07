@@ -1231,7 +1231,7 @@ public final class VoiceClient {
                     await self.syncState()
                 }
             } else {
-                self.error = "Voice state did not sync: \(error.localizedDescription)"
+                self.error = "Couldn’t update your mute or deafen status. Try again."
             }
         }
     }
@@ -1837,7 +1837,7 @@ private enum VoiceError: LocalizedError { case setup, invalidAnswer, permission,
     var errorDescription: String? {
         switch self {
         case .setup: return "The audio connection could not be prepared."
-        case .invalidAnswer: return "The voice service returned an invalid answer."
+        case .invalidAnswer: return "Couldn’t connect to the call. Try again."
         case .permission: return "Microphone permission is required to join voice."
         case .timeout: return "The voice connection timed out."
         }

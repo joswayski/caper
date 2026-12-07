@@ -316,7 +316,7 @@ export function ForwardPicker({
           `${confirmed ? `Forwarded to ${confirmed} ${confirmed === 1 ? "destination" : "destinations"}. ` : ""}${
             rejected
               ? `${confirmed ? "Remaining forwards not sent." : "Not sent."} ${detail || "Try again."}`
-              : `${confirmed ? "Remaining forwards not confirmed yet." : "Not confirmed yet."}${detail ? ` ${detail}` : ""} Retry to check delivery.`
+              : `${confirmed ? "The rest may not have sent." : "May not have sent."}${detail ? ` ${detail}` : ""} Retry to make sure it arrives.`
           }`,
         );
       }

@@ -238,7 +238,7 @@ internal enum class AudioPanel { Test, Connection, Diagnostics }
     val label = if (input) "Microphone" else "Audio output"
     val summary = selected?.name ?: "System default"
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(MaterialTheme.shapes.small)
-        .clickable(role = Role.Button, onClickLabel = "Choose communication device") { picking = true }
+        .clickable(role = Role.Button, onClickLabel = "Choose audio device") { picking = true }
         .padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Icon(painterResource(audioRouteIcon(selected?.type ?: 0, input)), null, Modifier.size(20.dp), tint = TextMuted)
         Column(Modifier.weight(1f)) {
@@ -247,11 +247,11 @@ internal enum class AudioPanel { Test, Connection, Diagnostics }
         }
         Icon(painterResource(R.drawable.lucide_chevron_down), null, Modifier.size(14.dp), tint = TextMuted)
     }
-    if (input) Text("Microphone follows the communication route.", color = TextMuted, fontSize = 11.sp)
-    if (picking) CaperDialog("Communication device", { picking = false }) {
-        Text("Android chooses the microphone for the communication route. Changing this device changes both call input and output. Outside a call, audio tests may use the system default.", color = TextMuted, fontSize = 12.sp)
+    if (input) Text("Uses the same device as audio output.", color = TextMuted, fontSize = 11.sp)
+    if (picking) CaperDialog("Audio device", { picking = false }) {
+        Text("Calls use one device for your microphone and speaker, so changing it changes both. Outside a call, audio tests may use the system default.", color = TextMuted, fontSize = 12.sp)
         if (Build.VERSION.SDK_INT < 31) Text("Choose audio devices in system settings on this Android version.", color = TextMuted, fontSize = 12.sp)
-        else if (voice.routes.isEmpty()) Text("No communication devices available. Join voice to choose a route; otherwise use system settings.", color = TextMuted, fontSize = 12.sp)
+        else if (voice.routes.isEmpty()) Text("No audio devices to choose from. Join voice to choose one, or use system settings.", color = TextMuted, fontSize = 12.sp)
         else Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             voice.routes.forEach { route ->
                 val active = route.id == voice.selectedRouteId
@@ -529,7 +529,7 @@ private class AudioTestMeterState {
         if (dialogActive) teardownTest()
     } }
     CaperDialog("Audio test", close) {
-        Text("Audio tests run locally — only you can hear them.", color = TextMuted, fontSize = 12.sp)
+        Text("Only you can hear audio tests.", color = TextMuted, fontSize = 12.sp)
         VolumeRow("Microphone volume", inputGain)
         DefaultSlider(inputGain.toFloat(), { inputGain = it.toInt(); VoiceCallService.setInputGain(context, inputGain, persist = false); prejoin?.gain(inputGain) },
             modifier = Modifier.semantics { contentDescription = "Test microphone volume" }, valueRange = 0f..200f, defaultValue = 100f,

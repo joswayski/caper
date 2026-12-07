@@ -260,7 +260,7 @@ public final class PresenceModel {
             guard let id = value["userId"] as? String,
                   let rawStatus = value["status"] as? String,
                   let status = PresenceStatus(rawValue: rawStatus) else {
-                error = "Member presence returned invalid data."
+                error = "Couldn’t load who’s online."
                 return
             }
             next[id] = status

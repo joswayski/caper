@@ -238,7 +238,7 @@ public enum AttachmentUploader {
             if let preview {
                 // A declared preview must be stored too, or `complete` reports 409.
                 guard let previewUpload = reservation.previewUpload else {
-                    throw APIError(status: 502, message: "The upload service returned an invalid response.")
+                    throw APIError(status: 502, message: "Couldn’t upload this file. Try again.")
                 }
                 try await api.putToStorage(previewUpload, body: .file(preview.url))
                 try Task.checkCancellation()
@@ -246,13 +246,13 @@ public enum AttachmentUploader {
             let report: @Sendable (Double) -> Void = { sent in progress((previewSize + sent) / total) }
             if let plan = reservation.multipart {
                 guard plan.partBytes > 0, plan.partCount == (file.byteSize + plan.partBytes - 1) / plan.partBytes else {
-                    throw APIError(status: 502, message: "The upload service returned an invalid response.")
+                    throw APIError(status: 502, message: "Couldn’t upload this file. Try again.")
                 }
                 try await uploadParts(file.fileURL, size: file.byteSize, plan: plan, id: reservation.id, api: api,
                                       retryDelays: partRetryDelays, progress: report)
             } else {
                 guard let upload = reservation.upload else {
-                    throw APIError(status: 502, message: "The upload service returned an invalid response.")
+                    throw APIError(status: 502, message: "Couldn’t upload this file. Try again.")
                 }
                 try await api.putToStorage(upload, body: .file(file.fileURL)) { fraction in report(fraction * originalSize) }
             }
@@ -384,7 +384,7 @@ private final class PartState: @unchecked Sendable {
             let fetched = try await fetch(Array(numbers))
             self.lock.withLock { self.ready.merge(fetched) { _, new in new } }
             guard let upload = self.take(number) else {
-                throw APIError(status: 502, message: "The upload service returned an invalid response.")
+                throw APIError(status: 502, message: "Couldn’t upload this file. Try again.")
             }
             return upload
         }

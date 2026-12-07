@@ -106,7 +106,7 @@ import kotlinx.coroutines.delay
     var open by remember { mutableStateOf(false) }
     var confirmation by remember { mutableStateOf<String?>(null) }
     confirmation?.let { action ->
-        ConfirmDialog("$action?", "The previous URL stops admitting new members." +
+        ConfirmDialog("$action?", "The previous link stops working for new members." +
             if (action == "Regenerate link") " The new link resets to 30 days and 100 joins." else "",
             action, false, { confirmation = null }, focusCancel = true) {
             confirmation = null
@@ -244,7 +244,7 @@ import kotlinx.coroutines.delay
     var revoking by remember { mutableStateOf<String?>(null) }
     var revokeTarget by remember(detail.space.id) { mutableStateOf<chat.caper.android.model.InviteLink?>(null) }
     revokeTarget?.let { link ->
-        ConfirmDialog("Revoke link?", "The previous URL stops admitting new members.",
+        ConfirmDialog("Revoke link?", "The previous link stops working for new members.",
             "Revoke", false, { revokeTarget = null }, focusCancel = true) {
             revokeTarget = null
             if (!state.busy) { error = null; revoking = link.code; viewModel.revokeInviteLink(link) { error = it } }

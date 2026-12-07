@@ -61,7 +61,7 @@ final class MacMicrophoneTest {
             ready = await Task.detached(priority: .userInitiated) { device.prepareDenoise() }.value
         }
         guard attempt == generation else { return }
-        guard ready else { error = "On-device noise suppression could not start. No microphone audio was captured."; return }
+        guard ready else { error = "Couldn’t start noise suppression, so nothing was recorded. Try again."; return }
         if let voice {
             guard let attempt = voice.beginMicrophoneComparison() else {
                 error = "Could not start recording from the selected microphone."

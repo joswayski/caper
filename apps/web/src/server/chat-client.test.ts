@@ -928,7 +928,7 @@ test("a late reaction rejection after stopping cannot recreate a chat session", 
   await request;
   assert.equal(fetch.mock.calls.length, 1, "do not mint a session for an abandoned conversation");
   assert.equal(f.state, before);
-  await assert.rejects(f.client.setReaction("message-1", "👍", true), /unavailable/);
+  await assert.rejects(f.client.setReaction("message-1", "👍", true), /Not connected to chat/);
   assert.equal(fetch.mock.calls.length, 1);
 });
 
@@ -1738,7 +1738,7 @@ test("prefetch rejects a history payload containing another channel's messages",
       hasMore: false,
     }),
   );
-  await assert.rejects(loadChatHistory("alphaChannel"), /another channel/);
+  await assert.rejects(loadChatHistory("alphaChannel"), /Couldn’t load messages/);
 });
 
 test("report context preparation requests its root upfront and rejects a missing anchor", async () => {
@@ -1767,7 +1767,7 @@ test("report context preparation requests its root upfront and rejects a missing
   const history = await loadChatHistory("alphaChannel", undefined, "root");
   assert.equal(history.hasNewer, true);
   assert.equal(history.messages[0].id, "root");
-  await assert.rejects(loadChatHistory("alphaChannel", undefined, "missing"), /invalid message context/);
+  await assert.rejects(loadChatHistory("alphaChannel", undefined, "missing"), /Couldn’t load messages/);
   assert.deepEqual(paths, [
     "/api/chat/channels/alphaChannel/messages?around=root",
     "/api/chat/channels/alphaChannel/messages?around=missing",
@@ -1923,7 +1923,7 @@ test("older history from another channel is rejected without contaminating the s
   );
   await loading;
   assert.deepEqual(f.state.messages, [4, 5].map(f.message), "reject the whole page, including valid rows");
-  assert.match(f.state.olderError!, /another channel/);
+  assert.match(f.state.olderError!, /Couldn’t load messages/);
   assert.equal(f.state.loadingOlder, false);
   assert.equal(f.state.hasMore, true, "the failed page must remain retryable");
   assert.deepEqual(f.client.snapshotHistory()?.messages, [4, 5].map(f.message));
@@ -1946,7 +1946,7 @@ test("prepared history receives the same channel isolation checks as fetched his
     hasMore: false,
   });
   assert.equal(state.phase, "error");
-  assert.match(state.error!, /another channel/);
+  assert.match(state.error!, /Couldn’t load messages/);
   assert.deepEqual(state.messages, []);
   assert.equal(sockets.length, 0);
 });
@@ -2088,7 +2088,7 @@ test("older history from another channel is rejected without polluting the timel
   await loading;
   assert.deepEqual(f.state.messages, [4, 5].map(f.message));
   assert.equal(f.state.hasMore, true);
-  assert.equal(f.state.olderError, "The chat service returned messages from another channel.");
+  assert.equal(f.state.olderError, "Couldn’t load messages. Try again.");
 });
 
 test("live attachment updates are sequenced, and progress is ephemeral and dropped once ready", async (t) => {

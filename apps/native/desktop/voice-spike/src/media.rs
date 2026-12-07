@@ -521,7 +521,7 @@ impl MediaApi {
             .await?
             .json()
             .await
-            .map_err(|_| MediaError::local("media service returned invalid JSON"))
+            .map_err(|_| MediaError::local("Couldn\u{2019}t connect to the call. Try again."))
     }
 
     async fn send(
@@ -561,7 +561,9 @@ impl MediaApi {
                 .json(&body)
                 .send()
                 .await
-                .map_err(|_| MediaError::local("media request failed or timed out"))?;
+                .map_err(|_| {
+                    MediaError::local("Couldn\u{2019}t connect to the call. Check your connection.")
+                })?;
             if response.status().is_success() {
                 return Ok(response);
             }
@@ -588,7 +590,9 @@ impl MediaApi {
                 detail: error_body["error"]
                     .as_str()
                     .map(str::to_owned)
-                    .unwrap_or_else(|| format!("media service returned {status}")),
+                    .unwrap_or_else(|| {
+                        format!("Couldn\u{2019}t connect to the call ({}).", status.as_u16())
+                    }),
             });
         }
     }
@@ -2189,7 +2193,7 @@ impl NativeSession {
             .map_err(|error| error.to_string())?;
         let mid = transceiver
             .mid()
-            .ok_or_else(|| "native WebRTC did not assign a media identifier".to_owned())?;
+            .ok_or_else(|| "Couldn\u{2019}t connect to the call. Try again.".to_owned())?;
         let local = local_sdp(&peer)?;
         let response: SignalingResponse = api
             .post(
@@ -2201,7 +2205,7 @@ impl NativeSession {
             .map_err(VoiceError::Media)?;
         let answer = response
             .session_description
-            .ok_or_else(|| "media service did not answer publication".to_owned())?;
+            .ok_or_else(|| "Couldn\u{2019}t connect to the call. Try again.".to_owned())?;
         peer.set_remote_description(answer.parse(SdpType::Answer)?)
             .await
             .map_err(|error| error.to_string())?;
@@ -2349,7 +2353,7 @@ impl NativeSession {
         let current = self
             .turn
             .as_ref()
-            .ok_or_else(|| "media service omitted TURN renewal metadata".to_owned())?
+            .ok_or_else(|| "Couldn\u{2019}t reconnect the call.".to_owned())?
             .generation
             .clone();
         let credentials: TurnResponse = self
@@ -2404,7 +2408,7 @@ impl NativeSession {
                 .map_err(|error| self.fail_closed(error))?;
             let answer = response
                 .session_description
-                .ok_or_else(|| "media service did not answer ICE restart".to_owned())?;
+                .ok_or_else(|| "Couldn\u{2019}t reconnect the call.".to_owned())?;
             self.peer
                 .set_remote_description(answer.parse(SdpType::Answer)?)
                 .await
@@ -2667,7 +2671,7 @@ impl NativeSession {
                 .map_err(|error| error.to_string())?;
             let mid = transceiver
                 .mid()
-                .ok_or("native WebRTC did not assign a media identifier")?;
+                .ok_or("Couldn\u{2019}t start screen sharing. Try again.")?;
             let mut body = json!({
                 "mid": mid,
                 "sessionDescription": local_sdp(&self.peer)?,
@@ -2675,7 +2679,7 @@ impl NativeSession {
             if let Some(audio_tx) = &audio_transceiver {
                 let audio_mid = audio_tx
                     .mid()
-                    .ok_or("native WebRTC did not assign an audio media identifier")?;
+                    .ok_or("Couldn\u{2019}t start screen sharing. Try again.")?;
                 body["audioMid"] = json!(audio_mid);
             }
             Ok::<_, String>(body)
@@ -2721,7 +2725,7 @@ impl NativeSession {
                     .map_err(|error| error.to_string()),
                 Err(error) => Err(error),
             },
-            None => Err("The media service did not answer the screen share.".into()),
+            None => Err("Couldn\u{2019}t start screen sharing. Try again.".into()),
         };
         if let Err(detail) = answered {
             retire(&transceivers);
@@ -2795,7 +2799,7 @@ impl NativeSession {
             .tracks
             .first()
             .map(|track| track.mid.clone())
-            .ok_or_else(|| "media service omitted subscription identifier".to_owned())?;
+            .ok_or_else(|| "Couldn\u{2019}t connect to the call. Try again.".to_owned())?;
         self.subscriptions
             .lock()
             .map_err(|_| "voice subscription state unavailable")?
@@ -2837,7 +2841,7 @@ impl NativeSession {
                 return Err(self.fail_closed(error));
             }
         } else if response.requires_immediate_renegotiation {
-            return Err("media service requested negotiation without an offer".into());
+            return Err("Couldn\u{2019}t connect to the call. Try again.".into());
         }
         Ok(())
     }
@@ -3024,7 +3028,7 @@ fn wanted_tracks(
 fn local_sdp(peer: &PeerConnection) -> Result<Sdp, String> {
     let description = peer
         .local_description()
-        .ok_or_else(|| "native WebRTC did not produce a local description".to_owned())?;
+        .ok_or_else(|| "Couldn\u{2019}t connect to the call. Try again.".to_owned())?;
     Ok(Sdp {
         kind: description.sdp_type().to_string(),
         sdp: description.to_string(),
@@ -3059,10 +3063,10 @@ async fn wait_for_connection(peer: &PeerConnection) -> Result<Option<Instant>, S
         match peer.connection_state() {
             PeerConnectionState::Connected => return Ok(ice_connected),
             PeerConnectionState::Failed | PeerConnectionState::Closed => {
-                return Err("native WebRTC transport failed".into());
+                return Err("Couldn\u{2019}t connect to the call. Check your connection.".into());
             }
             _ if Instant::now() >= deadline => {
-                return Err("native WebRTC connection timed out".into());
+                return Err("Couldn\u{2019}t connect to the call. Check your connection.".into());
             }
             _ => tokio::time::sleep(Duration::from_millis(20)).await,
         }

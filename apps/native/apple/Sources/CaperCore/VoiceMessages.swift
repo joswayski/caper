@@ -129,7 +129,7 @@ public enum VoiceMessage {
     /// The profile card's line for a voice message that didn't go:
     /// `unconfirmed` once the send may have reached the server.
     public static func retryNotice(unconfirmed: Bool) -> String {
-        unconfirmed ? "Voice message delivery isn’t confirmed. Retry resends the same message." : "Voice message didn’t send."
+        unconfirmed ? "Your voice message may not have sent. Retry resends the same message." : "Voice message didn’t send."
     }
 
     /// The declared duration: the measured file length, else the clock, within the server's range.

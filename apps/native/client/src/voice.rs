@@ -2019,10 +2019,12 @@ impl Voice {
                     self.leave();
                     self.error = Some(detail);
                 }
-                Report::Gateway(g, media_gateway::Event::Offline { detail, .. })
+                // The reason stays internal (web keeps it for diagnostics);
+                // the person only needs to know the call is catching up.
+                Report::Gateway(g, media_gateway::Event::Offline { .. })
                     if g == self.state.generation =>
                 {
-                    self.error = Some(detail)
+                    self.error = Some("Lost connection to voice. Reconnecting\u{2026}".into())
                 }
                 Report::Gateway(g, media_gateway::Event::Online { .. })
                     if g == self.state.generation =>
@@ -2476,8 +2478,8 @@ mod tests {
         );
         assert!(join_failure("microphone is unavailable").contains("Close other apps"));
         assert_eq!(
-            join_failure("media request failed or timed out"),
-            "media request failed or timed out"
+            join_failure("Couldn\u{2019}t connect to the call. Try again."),
+            "Couldn\u{2019}t connect to the call. Try again."
         );
     }
 

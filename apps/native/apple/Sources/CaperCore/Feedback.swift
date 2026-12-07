@@ -196,7 +196,7 @@ public enum FeedbackInbox {
     public static func archiveLabel(_ report: FeedbackReport) -> String { "Archive feedback from \(report.reporter.displayName)" }
     public static let loadFailed = "Couldn’t load feedback."
     /// Under a message that asked the Caper team (`@feedback`, `@caper`, `@admin`…).
-    public static let notified = "Caper team has been notified 🫡"
+    public static let notified = "The Caper team has been notified."
     public static let answered = "Answered"
     public static let waiting = "Waiting"
 

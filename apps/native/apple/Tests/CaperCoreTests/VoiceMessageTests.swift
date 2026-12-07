@@ -220,7 +220,7 @@ final class VoiceMessageTests: XCTestCase {
             XCTAssertFalse(VoiceMessage.keepsForRetry(attemptedSend: true, status: status), "\(status) is a definitive refusal")
         }
         XCTAssertEqual(VoiceMessage.retryNotice(unconfirmed: false), "Voice message didn’t send.")
-        XCTAssertEqual(VoiceMessage.retryNotice(unconfirmed: true), "Voice message delivery isn’t confirmed. Retry resends the same message.")
+        XCTAssertEqual(VoiceMessage.retryNotice(unconfirmed: true), "Your voice message may not have sent. Retry resends the same message.")
     }
 
     func testSendOnStopSettingDefaultsOffAndStagesByDefault() {

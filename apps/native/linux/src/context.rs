@@ -123,14 +123,14 @@ impl App {
             Some(&message.channel_id) == channel.as_ref() && message.is_channel_message()
         }) || (!newer && !page.messages.iter().any(|message| message.id == anchor))
         {
-            state.error = Some("Caper returned invalid message context.".into());
+            state.error = Some("Couldn\u{2019}t load messages. Try again.".into());
             return;
         }
         let seq = |message: Option<&Message>| message.and_then(|message| message.seq.parse().ok());
         let start = seq(page.messages.first()).unwrap_or(0);
         let end = seq(page.messages.last()).filter(|_| page.has_newer);
-        if let Err(error) = state.timeline.prepend(page.messages) {
-            state.error = Some(error);
+        if state.timeline.prepend(page.messages).is_err() {
+            state.error = Some("Couldn\u{2019}t load messages. Try again.".into());
             return;
         }
         state.has_newer = page.has_newer;

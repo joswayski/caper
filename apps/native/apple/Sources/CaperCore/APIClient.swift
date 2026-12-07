@@ -329,7 +329,7 @@ public actor APIClient {
     public func unreadThreads(channelID: String) async throws -> [UnreadThread] {
         let response: UnreadThreadsResponse = try await request("api/chat/channels/\(try pathID(channelID))/threads/unread")
         guard response.threads.allSatisfy({ !$0.rootId.isEmpty && (try? Sequence.compare($0.seq, "0")) != nil }) else {
-            throw APIError(status: 502, message: "Caper returned invalid unread threads.")
+            throw APIError(status: 502, message: "Couldn’t load unread threads. Try again.")
         }
         return response.threads
     }
@@ -363,7 +363,7 @@ public actor APIClient {
         guard response.conversations.allSatisfy({
             (try? Sequence.compare($0.lastSeq, "0")) != nil && (try? Sequence.compare($0.readSeq, "0")) != nil
                 && (try? Sequence.compare($0.readSeq, $0.lastSeq)) != .orderedDescending
-        }) else { throw APIError(status: 502, message: "Caper returned invalid direct messages.") }
+        }) else { throw APIError(status: 502, message: "Couldn’t load your direct messages. Try again.") }
         return response.conversations
     }
     /// Everyone you can `@` in a DM: accounts sharing an active space or a DM with you.
@@ -380,7 +380,7 @@ public actor APIClient {
     /// Accepts an incoming request (idempotent); the conversation comes back `accepted`.
     public func acceptDirectMessage(id: String) async throws -> DirectMessageConversation {
         let conversation: DirectMessageConversation = try await request("api/dms/\(try pathID(id))/accept", method: "POST")
-        guard conversation.id == id else { throw APIError(status: 502, message: "Caper returned another conversation.") }
+        guard conversation.id == id else { throw APIError(status: 502, message: "Couldn’t open this conversation.") }
         return conversation
     }
     /// Hides an incoming request from you only; the sender is not told.
@@ -392,20 +392,20 @@ public actor APIClient {
     public func createGroupDirectMessage(usernames: [String], separate: Bool = false) async throws -> DirectMessageConversation {
         struct Input: Encodable { let usernames: [String]; let new: Bool }
         let conversation: DirectMessageConversation = try await request("api/dms/groups", method: "POST", body: Input(usernames: usernames, new: separate))
-        guard conversation.group != nil else { throw APIError(status: 502, message: "Caper returned another conversation.") }
+        guard conversation.group != nil else { throw APIError(status: 502, message: "Couldn’t open this conversation.") }
         return conversation
     }
     /// Nil or empty clears the name, so the group shows its members' names.
     public func renameGroup(id: String, name: String?) async throws -> DirectMessageConversation {
         let conversation: DirectMessageConversation = try await request("api/dms/\(try pathID(id))/group", method: "PATCH", body: GroupNameInput(name: name))
-        guard conversation.id == id, conversation.group != nil else { throw APIError(status: 502, message: "Caper returned another conversation.") }
+        guard conversation.id == id, conversation.group != nil else { throw APIError(status: 502, message: "Couldn’t rename the group. Try again.") }
         return conversation
     }
     /// Any member adds people (already present ones are ignored), up to ten in all.
     public func addGroupMembers(id: String, usernames: [String]) async throws -> DirectMessageConversation {
         struct Input: Encodable { let usernames: [String] }
         let conversation: DirectMessageConversation = try await request("api/dms/\(try pathID(id))/members", method: "POST", body: Input(usernames: usernames))
-        guard conversation.id == id, conversation.group != nil else { throw APIError(status: 502, message: "Caper returned another conversation.") }
+        guard conversation.id == id, conversation.group != nil else { throw APIError(status: 502, message: "Couldn’t add people. Try again.") }
         return conversation
     }
     /// Your own account ID leaves the group; only its owner removes anyone else.
@@ -580,7 +580,7 @@ public actor APIClient {
             path = "api/dms/\(try pathID(conversationID))/notifications"
         }
         let saved: NotificationOverride = try await request(path, method: "PUT", body: change)
-        guard saved.scope == scope else { throw APIError(status: 502, message: "Caper returned another conversation's settings.") }
+        guard saved.scope == scope else { throw APIError(status: 502, message: "Couldn’t save your notification settings. Try again.") }
         return saved
     }
     public func space(_ id: String) async throws -> SpaceDetail { try await request("api/spaces/\(try pathID(id))") }
@@ -676,7 +676,7 @@ public actor APIClient {
     /// Works signed out; 404 when the link is invalid, expired or used up.
     public func invitePreview(code: String) async throws -> InvitePreview {
         let preview: InvitePreview = try await request("api/invites/\(try inviteCodePath(code))")
-        guard preview.code == code else { throw APIError(status: 502, message: "Caper returned another invite.") }
+        guard preview.code == code else { throw APIError(status: 502, message: "Couldn’t open this invite. Try again.") }
         return preview
     }
 
@@ -857,7 +857,7 @@ public actor APIClient {
                   ($0.channelId == history.channel?.id || history.channel == nil) && $0.pin != nil
                       && (try? Sequence.compare($0.pinSeq ?? "", "0")) != nil
               }) else {
-            throw APIError(status: 502, message: "The chat service returned invalid history.")
+            throw APIError(status: 502, message: "Couldn’t load messages. Try again.")
         }
         return history
     }
@@ -879,7 +879,7 @@ public actor APIClient {
         let page: ThreadHistory = try await request(path)
         guard page.root.id == rootID, page.root.channelId == channelID, page.root.threadRootId == nil,
               page.messages.allSatisfy({ $0.channelId == channelID && $0.threadRootId == rootID && $0.content.version == 1 && $0.content.type == "text" && (try? Sequence.compare($0.seq, "0")) != nil }) else {
-            throw APIError(status: 502, message: "The chat service returned an invalid thread.")
+            throw APIError(status: 502, message: "Couldn’t load this thread. Try again.")
         }
         return page
     }
@@ -894,7 +894,8 @@ public actor APIClient {
         let message: ChatMessage = try await request("api/chat/channels/\(try pathID(destinationID))/forwards", method: "POST",
             body: Input(sourceChannelId: source.channelId, sourceMessageId: source.id, clientMessageId: clientMessageID, text: text), extraHeaders: ["x-caper-chat-token": sessionToken])
         guard message.channelId == destinationID, message.clientMessageId == clientMessageID.lowercased(), message.forward != nil, message.isValidForward else {
-            throw APIError(status: 502, message: "Caper returned an invalid forward.")
+            // Empty: the picker already says the forward may not have sent.
+            throw APIError(status: 502, message: "")
         }
         return message
     }
@@ -909,7 +910,7 @@ public actor APIClient {
         guard (try? Sequence.compare(history.cursor, "0")) != nil,
               (history.root.map { $0.content.version == 1 && $0.content.type == "text" && $0.isValidForward } ?? true),
               history.messages.allSatisfy({ $0.content.version == 1 && $0.content.type == "text" && $0.isValidForward && (try? Sequence.compare($0.seq, "0")) != nil }) else {
-            throw APIError(status: 502, message: "Caper returned an invalid forwarded conversation.")
+            throw APIError(status: 502, message: "Couldn’t load messages. Try again.")
         }
         return history
     }
@@ -938,41 +939,41 @@ public actor APIClient {
         guard expectedRevision > 0, MessageValidation.error(for: text) == nil else { throw APIError(status: 400, message: "Invalid message edit.") }
         let message: ChatMessage = try await request("api/chat/channels/\(try pathID(channelID))/messages/\(try messagePathID(messageID))",
             method: "PUT", body: EditInput(text: text, expectedRevision: expectedRevision), extraHeaders: ["x-caper-chat-token": sessionToken])
-        return try validateSnapshot(message, channelID: channelID, messageID: messageID)
+        return try validateSnapshot(message, channelID: channelID, messageID: messageID, failure: "Couldn’t save your edit. Try again.")
     }
 
     /// Returns the tombstone; repeating it on a deleted message returns the same one.
     public func deleteMessage(channelID: String, messageID: String, sessionToken: String) async throws -> ChatMessage {
         let message: ChatMessage = try await request("api/chat/channels/\(try pathID(channelID))/messages/\(try messagePathID(messageID))",
             method: "DELETE", extraHeaders: ["x-caper-chat-token": sessionToken])
-        guard message.deletedAt != nil else { throw APIError(status: 502, message: "Invalid message deletion.") }
-        return try validateSnapshot(message, channelID: channelID, messageID: messageID)
+        guard message.deletedAt != nil else { throw APIError(status: 502, message: MessageDeletion.failure) }
+        return try validateSnapshot(message, channelID: channelID, messageID: messageID, failure: MessageDeletion.failure)
     }
 
     public func loadMessage(channelID: String, messageID: String) async throws -> ChatMessage {
         let message: ChatMessage = try await request("api/chat/channels/\(try pathID(channelID))/messages/\(try messagePathID(messageID))")
-        return try validateSnapshot(message, channelID: channelID, messageID: messageID)
+        return try validateSnapshot(message, channelID: channelID, messageID: messageID, failure: "Couldn’t load this message. Try again.")
     }
 
     public func messageVersions(channelID: String, messageID: String, before: Int? = nil) async throws -> MessageVersions {
         guard before == nil || before! > 0 else { throw APIError(status: 400, message: "Invalid version cursor.") }
         let page: MessageVersions = try await request("api/chat/channels/\(try pathID(channelID))/messages/\(try messagePathID(messageID))/versions" + (before.map { "?before=\($0)" } ?? ""))
-        guard page.isValid(messageID: messageID, before: before) else { throw APIError(status: 502, message: "Invalid message history.") }
+        guard page.isValid(messageID: messageID, before: before) else { throw APIError(status: 502, message: "Couldn’t load the edit history. Try again.") }
         return page
     }
 
-    private func validateSnapshot(_ message: ChatMessage, channelID: String, messageID: String) throws -> ChatMessage {
+    private func validateSnapshot(_ message: ChatMessage, channelID: String, messageID: String, failure: String) throws -> ChatMessage {
         guard message.id == messageID, message.channelId == channelID, (message.revision ?? 1) >= 1,
               message.content.version == 1, message.content.type == "text",
               // A deleted message's tombstone has empty content.
               message.deletedAt != nil || MessageValidation.error(for: message.content.text, attachmentCount: message.content.attachments?.count ?? 0,
                                                                   hasGif: message.content.gif != nil) == nil,
-              (try? Sequence.compare(message.seq, "0")) != nil else { throw APIError(status: 502, message: "Invalid message snapshot.") }
+              (try? Sequence.compare(message.seq, "0")) != nil else { throw APIError(status: 502, message: failure) }
         if (message.revision ?? 1) > 1 {
             let raw = try JSONSerialization.jsonObject(with: JSONEncoder().encode(message))
             guard EditEvent.message(["type": "message.edited", "schemaVersion": 1, "channelId": channelID,
                                      "seq": message.editSeq ?? "", "message": raw], channelID: channelID) != nil else {
-                throw APIError(status: 502, message: "Invalid message edit metadata.")
+                throw APIError(status: 502, message: failure)
             }
         }
         return message
@@ -1009,7 +1010,7 @@ public actor APIClient {
 
     public func createAsset(_ input: AssetCreateInput) async throws -> AssetReservation {
         let reservation: AssetReservation = try await request("api/assets", method: "POST", body: input)
-        guard Self.validAssetID(reservation.id) else { throw APIError(status: 502, message: "The upload service returned an invalid response.") }
+        guard Self.validAssetID(reservation.id) else { throw APIError(status: 502, message: "Couldn’t upload this file. Try again.") }
         return reservation
     }
 
@@ -1048,7 +1049,7 @@ public actor APIClient {
     /// and completion as attachments follow.
     public func createPicture(_ input: PictureCreateInput) async throws -> AssetReservation {
         let reservation: AssetReservation = try await request("api/assets", method: "POST", body: input)
-        guard Self.validAssetID(reservation.id) else { throw APIError(status: 502, message: "The upload service returned an invalid response.") }
+        guard Self.validAssetID(reservation.id) else { throw APIError(status: 502, message: "Couldn’t upload this file. Try again.") }
         return reservation
     }
 
@@ -1167,7 +1168,7 @@ public actor APIClient {
     /// attached; URLSession sets Content-Length, which the URL signs.
     public func putToStorage(_ upload: PresignedUpload, body: UploadBody, progress: (@Sendable (Double) -> Void)? = nil) async throws {
         guard upload.method.uppercased() == "PUT", ChatAttachment.isWebURL(upload.url), let url = URL(string: upload.url) else {
-            throw APIError(status: 502, message: "The upload service returned an invalid response.")
+            throw APIError(status: 502, message: "Couldn’t upload this file. Try again.")
         }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 120)
         request.httpMethod = "PUT"
@@ -1195,7 +1196,7 @@ public actor APIClient {
             extraHeaders: ["x-caper-chat-token": sessionToken]
         )
         guard event.isValid, event.channelId == channelID, event.messageId == messageID else {
-            throw APIError(status: 502, message: "The chat service returned invalid reactions.")
+            throw APIError(status: 502, message: "Couldn’t save your reaction. Try again.")
         }
         return event
     }
@@ -1207,7 +1208,7 @@ public actor APIClient {
             "api/chat/channels/\(try pathID(channelID))/messages/\(try messagePathID(messageID))/reactions"
         )
         guard list.isValid(messageID: messageID) else {
-            throw APIError(status: 502, message: "The chat service returned invalid reactions.")
+            throw APIError(status: 502, message: "Couldn’t load reactions.")
         }
         return list
     }
@@ -1218,7 +1219,7 @@ public actor APIClient {
             method: "PUT", body: PinInput(active: active), extraHeaders: ["x-caper-chat-token": sessionToken]
         )
         guard event.isValid, event.channelId == channelID, event.message.id == messageID else {
-            throw APIError(status: 502, message: "The chat service returned an invalid pin.")
+            throw APIError(status: 502, message: "Couldn’t update the pin. Try again.")
         }
         return event
     }
@@ -1299,7 +1300,7 @@ public actor APIClient {
             }
             if T.self == Empty.self { return Empty() as! T }
             do { return try decoder.decode(T.self, from: data) }
-            catch { throw APIError(status: 502, message: "Caper returned an invalid response.") }
+            catch { throw APIError(status: 502, message: "That didn’t work. Try again.") }
         }
         throw APIError(status: 503, message: "API is draining", code: "api_draining")
     }

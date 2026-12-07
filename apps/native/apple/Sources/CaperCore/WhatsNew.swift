@@ -33,7 +33,7 @@ public struct WhatsNewSnapshot: Codable, Equatable, Sendable {
 
     public func validated(platform expectedPlatform: String, revision expectedRevision: String) throws -> Self {
         func require(_ condition: Bool) throws {
-            if !condition { throw APIError(status: 502, message: "Caper returned invalid release notes.") }
+            if !condition { throw APIError(status: 502, message: "Couldn’t load release notes. Try again.") }
         }
         try require(schema == 1 && platform == expectedPlatform && ["android", "ios", "macos"].contains(platform))
         try require(Self.validRevision(revision) && revision == expectedRevision && (1...Self.maximumSequence).contains(sequence))
@@ -47,7 +47,7 @@ public struct WhatsNewSnapshot: Codable, Equatable, Sendable {
             try require(release.version.map { Self.validText($0, limit: 64) } ?? true)
             try require(release.publishedAt.utf8.count <= 40 && release.publishedAt.hasSuffix("Z"))
             guard let date = CaperDates.parseISO8601(release.publishedAt) else {
-                throw APIError(status: 502, message: "Caper returned invalid release dates.")
+                throw APIError(status: 502, message: "Couldn’t load release notes. Try again.")
             }
             try require(previousDate.map { date >= $0 } ?? true)
             try require(release.highlights.count <= 5)

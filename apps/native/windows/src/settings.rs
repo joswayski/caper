@@ -1207,7 +1207,7 @@ impl Builder<'_> {
         b.switch_row(SPart::VoiceSend)?;
         b.y += 12.0;
         b.text(
-            "Choose your microphone and speaker, adjust volumes, and run local audio tests.",
+            "Choose your microphone and speaker, adjust volumes, and test your audio.",
             Style::Detail,
         )?;
         b.y += 10.0;

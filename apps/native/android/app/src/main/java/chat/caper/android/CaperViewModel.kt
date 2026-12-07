@@ -1179,7 +1179,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                     else conversationHistories[channel.id] ?: prefetched?.await()?.getOrNull() ?: api.history(accountToken, channel.id)
                 val visitUnread = visitUnreadRequest?.await()?.getOrElse { if (it is CancellationException) throw it else null }
                 if (request != generation || accountRequest != accountGeneration || navigation != conversationOpeningRevision) return@launch
-                require(history.channel?.id == channel.id && history.space?.id == channel.spaceId) { "Caper returned another conversation." }
+                require(history.channel?.id == channel.id && history.space?.id == channel.spaceId) { "Couldn’t open this conversation." }
                 rememberConversationHistory()
                 openingConversationId = null
                 conversationHistoryJob = null
@@ -1229,7 +1229,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                 val history = if (report != null) api.history(requireAccountToken(), conversation.id, around = report.thread)
                     else conversationHistories[conversation.id] ?: api.history(requireAccountToken(), conversation.id)
                 if (request != generation || accountRequest != accountGeneration || navigation != conversationOpeningRevision) return@launch
-                require(history.space?.id == "" && history.channel?.id == conversation.id && history.channel?.direct == true) { "Caper returned another conversation." }
+                require(history.space?.id == "" && history.channel?.id == conversation.id && history.channel?.direct == true) { "Couldn’t open this conversation." }
                 rememberConversationHistory()
                 openingConversationId = null
                 conversationHistoryJob = null
@@ -1437,7 +1437,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun profileChatSession(request: Long): suspend () -> Pair<String, ChatAuthor> = {
-        val capability = createChatSession(request) ?: error("Chat session is unavailable.")
+        val capability = createChatSession(request) ?: error("Not connected to chat.")
         capability to requireNotNull(chatAuthor)
     }
 
@@ -1494,7 +1494,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     fun renameGroup(conversation: DirectConversation, name: String, done: () -> Unit, failed: (String) -> Unit) = accountRequest(failed) { token, request ->
         val updated = api.renameGroup(token, conversation.id, name)
         if (request != accountGeneration) return@accountRequest
-        require(updated.id == conversation.id && updated.group != null) { "Caper returned another conversation." }
+        require(updated.id == conversation.id && updated.group != null) { "Couldn’t rename the group. Try again." }
         replaceGroup(updated); done()
     }
 
@@ -1502,7 +1502,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     fun addGroupMember(conversation: DirectConversation, username: String, done: () -> Unit, failed: (String) -> Unit) = accountRequest(failed) { token, request ->
         val updated = api.addGroupMembers(token, conversation.id, listOf(username))
         if (request != accountGeneration) return@accountRequest
-        require(updated.id == conversation.id && updated.group != null) { "Caper returned another conversation." }
+        require(updated.id == conversation.id && updated.group != null) { "Couldn’t add them to the group. Try again." }
         replaceGroup(updated); done()
     }
 
@@ -1651,7 +1651,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                 val history = api.history(token, target.channelId, around = target.thread)
                 if (request != generation || accountRequest != accountGeneration) return@launch
                 val room = requireNotNull(history.channel) { "Conversation is unavailable." }
-                require(room.id == target.channelId) { "Caper returned another conversation." }
+                require(room.id == target.channelId) { "Couldn’t open this conversation." }
                 val spaceId = history.space?.id?.takeIf { it.isNotEmpty() }
                 if (!history.visitor && openAsMember(target, room.direct, spaceId)) return@launch
                 val visit = VisitUi(target.channelId, spaceId, history.space?.name?.takeIf { spaceId != null }, room.name, room.direct,
@@ -1714,7 +1714,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
             mutable.value = mutable.value.copy(thread = null, focusedMessageId = target.messageId,
                 focusRevision = mutable.value.focusRevision + 1)
         } else {
-            mutable.value = mutable.value.copy(messagesError = "Message context is unavailable.")
+            mutable.value = mutable.value.copy(messagesError = "Couldn’t load messages. Try again.")
         }
     }
 
@@ -2719,7 +2719,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                 val threadPage = if (root != null) api.thread(accountToken, channel, root, around = targetId) else null
                 if (request != generation || anchor != historyAnchorRequest) return@launch
                 val context = page?.messages ?: requireNotNull(threadPage).messages
-                require(context.any { it.id == targetId }) { "Message context is unavailable." }
+                require(context.any { it.id == targetId }) { "Couldn’t load messages. Try again." }
                 // Deleted since the quote or pin was drawn: deleted rows aren't shown, so say so and stay put.
                 require(context.none { it.id == targetId && it.deletedAt != null }) { JUMP_DELETED }
                 val loaded = mutable.value.messages.map { it.id }.toSet()
@@ -2971,7 +2971,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         scheduledMutable.value = scheduledMutable.value.copy(scheduling = true, error = null)
         viewModelScope.launch {
             try {
-                val capability = chatToken ?: createChatSession(account) ?: throw IOException("Chat session is unavailable.")
+                val capability = chatToken ?: createChatSession(account) ?: throw IOException("Not connected to chat.")
                 val item = try {
                     api.scheduleMessage(token, capability, channel.id, key, text, ids, files.filter { it.spoiler }.mapNotNull { it.attachment?.id }, suppressEmbeds, at, zone, replyToId = reply)
                 } catch (error: IOException) {
@@ -3008,7 +3008,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     internal suspend fun scheduleForward(source: ChatMessage, destination: String, key: UUID, text: String, at: Instant, zone: String): ScheduledMessage {
         val epoch = accountGeneration
         val token = requireNotNull(accountToken) { "Sign in required." }
-        val capability = chatToken ?: createChatSession(epoch) ?: error("Chat session is unavailable.")
+        val capability = chatToken ?: createChatSession(epoch) ?: error("Not connected to chat.")
         require(epoch == accountGeneration) { "Account changed." }
         val item = try {
             api.scheduleMessage(token, capability, destination, key, text, emptyList(), emptyList(), false, at, zone, forward = source)
@@ -3187,7 +3187,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
             while (true) {
                 val intent = reactionIntents[messageId]?.values?.firstOrNull() ?: break
                 try {
-                    val capability = chatToken ?: createChatSession(requestAccountGeneration) ?: throw IllegalStateException("Chat session is unavailable.")
+                    val capability = chatToken ?: createChatSession(requestAccountGeneration) ?: throw IllegalStateException("Not connected to chat.")
                     if (requestAccountGeneration != accountGeneration || token != accountToken || request != generation ||
                         mutable.value.selectedChannel?.let { it.id == channel.id && it.joined } != true) break
                     val update = api.setReaction(token, capability, channel.id, messageId, intent.emoji, intent.active)
@@ -3237,7 +3237,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         )
         pinWorkers[messageId] = viewModelScope.launch {
             try {
-                val capability = chatToken ?: createChatSession(accountGeneration) ?: error("Chat session is unavailable.")
+                val capability = chatToken ?: createChatSession(accountGeneration) ?: error("Not connected to chat.")
                 if (request != generation || mutable.value.selectedChannel?.id != channel.id) return@launch
                 val update = api.setPin(accountToken, capability, channel.id, messageId, active)
                 if (request == generation && mutable.value.selectedChannel?.id == channel.id) {
@@ -3269,7 +3269,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun forward(source: ChatMessage, destination: String, key: java.util.UUID, text: String): ChatMessage {
         val epoch = accountGeneration
         val token = requireNotNull(accountToken) { "Sign in required." }
-        val capability = chatToken ?: createChatSession(epoch) ?: error("Chat session is unavailable.")
+        val capability = chatToken ?: createChatSession(epoch) ?: error("Not connected to chat.")
         require(epoch == accountGeneration) { "Account changed." }
         val message = api.forward(token, capability, source, destination, key, text)
         if (epoch == accountGeneration && mutable.value.selectedChannel?.id == destination) addMessage(message)
@@ -3548,7 +3548,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                 val session = createChatSession(accountRequest)
                 if (request != generation || accountRequest != accountGeneration || mutable.value.selectedChannel?.id != channel.id) return@launch
                 if (session != null && chatAuthor != null) send(text, confirmed, threadRootId, broadcast, suppressEmbeds = suppressEmbeds, embeds = embeds)
-                else fail(IllegalStateException("Chat session is unavailable."))
+                else fail(IllegalStateException("Not connected to chat."))
             }
             return true
         }
@@ -4400,7 +4400,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
             val session = api.chatSession(accountToken, name)
             if (requestAccountGeneration != accountGeneration) return null
             val account = mutable.value.account
-            if (account != null) require(session.author.id == account.id && !session.author.isGuest) { "Chat identity mismatch." }
+            if (account != null) require(session.author.id == account.id && !session.author.isGuest) { "Couldn’t connect to chat. Try again." }
             chatToken = session.token
             chatAuthor = session.author
             mutable.value = mutable.value.copy(sessionError = null, chatAuthorId = session.author.id)
@@ -4411,7 +4411,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** Web's Retry session. */
+    /** Web's Reconnect. */
     fun retrySession() { viewModelScope.launch { createChatSession(accountGeneration) } }
 
     /**
@@ -4784,7 +4784,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         val authorId = requireNotNull(chatAuthor).id
         mutable.value = mutable.value.copy(editIntents = mutable.value.editIntents + (message.id to EditIntentUi(text, message.revision)))
         try {
-            val capability = chatToken ?: createChatSession(accountGeneration) ?: error("Chat session is unavailable.")
+            val capability = chatToken ?: createChatSession(accountGeneration) ?: error("Not connected to chat.")
             val result = try {
                 api.editMessage(accountToken, capability, message.channelId, message.id, text, message.revision)
             } catch (error: ApiException) {
@@ -4792,7 +4792,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                 throw error
             }
             if (request != generation || !canEdit(message)) throw kotlinx.coroutines.CancellationException()
-            require(result.author.id == authorId) { "Message author mismatch." }
+            require(result.author.id == authorId) { "Couldn’t save your edit. Try again." }
             applyEditSnapshot(result)
         } finally {
             if (request == generation) mutable.value = mutable.value.copy(editIntents = mutable.value.editIntents - message.id)
@@ -4808,7 +4808,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         check(canDelete(message)) { "Only the author or a moderator can delete while participating." }
         val request = generation
         val authorId = message.author.id
-        val capability = chatToken ?: createChatSession(accountGeneration) ?: error("Chat session is unavailable.")
+        val capability = chatToken ?: createChatSession(accountGeneration) ?: error("Not connected to chat.")
         val result = try {
             api.deleteMessage(accountToken, capability, message.channelId, message.id)
         } catch (error: ApiException) {
@@ -4816,7 +4816,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
             throw error
         }
         if (request != generation || mutable.value.selectedChannel?.id != message.channelId) throw kotlinx.coroutines.CancellationException()
-        require(result.author.id == authorId) { "Message author mismatch." }
+        require(result.author.id == authorId) { "Couldn’t delete the message. Try again." }
         applyEditSnapshot(result)
     }
 

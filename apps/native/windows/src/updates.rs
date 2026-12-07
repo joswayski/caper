@@ -121,7 +121,7 @@ impl History {
 pub enum Line {
     /// "The last update didn't finish", in the error colour.
     Failed,
-    /// "WHAT'S NEW".
+    /// "What’s new".
     Heading,
     /// A highlight's title.
     Title,
@@ -413,7 +413,7 @@ impl Dialog {
             ));
             out.push((Line::Body, e.clone()));
         }
-        out.push((Line::Heading, "WHAT\u{2019}S NEW".into()));
+        out.push((Line::Heading, "What\u{2019}s new".into()));
         if !u.history_complete {
             out.push((
                 Line::Body,
@@ -857,7 +857,7 @@ mod tests {
         assert_eq!(
             d.update_lines(),
             vec![
-                (Line::Heading, "WHAT\u{2019}S NEW".into()),
+                (Line::Heading, "What\u{2019}s new".into()),
                 (Line::Title, "Faster scrolling".into()),
                 (Line::Body, "Long channels scroll smoothly.".into()),
             ]

@@ -8,7 +8,7 @@ pub const REVISION: &str = env!("CAPER_SOURCE_REVISION");
 pub const PLATFORM: &str = if cfg!(windows) { "windows" } else { "linux" };
 pub const MAX_BYTES: usize = 64 * 1024;
 pub const MAX_SEQUENCE: u64 = 9_007_199_254_740_991;
-const INVALID: &str = "Caper returned invalid release highlights. Please try again.";
+const INVALID: &str = "Couldn\u{2019}t load release highlights. Try again.";
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]

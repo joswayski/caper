@@ -126,7 +126,7 @@ class ProfileVoiceMessageTest {
         sends += 503
         assertNull(sendVoice())
         assertEquals(ProfileVoiceStatus(uncertain = true), composer[peer].voice)
-        assertEquals("Voice message delivery isn’t confirmed. Retry resends the same message.", composer[peer].voice!!.message)
+        assertEquals("Your voice message may not have sent. Retry to make sure it arrives.", composer[peer].voice!!.message)
         assertEquals(key, composer.voiceKey(peer))
         assertEquals("Keep this typed text", composer[peer].text)
         assertTrue("typing and Send stay available", composer[peer].editable)

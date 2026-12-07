@@ -1202,7 +1202,7 @@ pub enum Event {
         general: bool,
         result: Result<(History, SessionResult), LoadError>,
     },
-    /// Web's Retry session.
+    /// Web's Reconnect.
     SessionCreated {
         generation: u64,
         result: SessionResult,
@@ -1470,7 +1470,7 @@ pub struct PreparedNavigation {
     pub conversation: Option<(History, SessionResult)>,
 }
 
-/// Web keeps a loaded conversation when only its chat session fails, with Retry session.
+/// Web keeps a loaded conversation when only its chat session fails, with Reconnect.
 pub type SessionResult = Result<ChatSession, String>;
 
 fn session_result(
@@ -1529,7 +1529,7 @@ fn prepare_navigation(
     {
         return Err(crate::api::ApiError {
             status: None,
-            message: "Caper returned another space.".into(),
+            message: "Couldn\u{2019}t open this space.".into(),
             attempts_remaining: None,
             code: None,
         }
@@ -1583,7 +1583,7 @@ fn prepare_navigation(
         // A visit may land in a space channel; the app decides how to show it.
         if (!visit && !history.space.id.is_empty()) || history.channel.id != id {
             return Err(LoadError {
-                message: "Caper returned another conversation.".into(),
+                message: "Couldn\u{2019}t open this conversation.".into(),
                 access_denied: false,
                 space_access_denied: false,
             });
@@ -1598,7 +1598,7 @@ fn prepare_navigation(
     {
         return Err(crate::api::ApiError {
             status: None,
-            message: "Caper returned another conversation.".into(),
+            message: "Couldn\u{2019}t open this conversation.".into(),
             attempts_remaining: None,
             code: None,
         }
@@ -1612,17 +1612,18 @@ fn prepare_navigation(
         {
             return Err(crate::api::ApiError {
                 status: None,
-                message: "Caper returned messages from another channel.".into(),
+                message: "Couldn\u{2019}t load messages. Try again.".into(),
                 attempts_remaining: None,
                 code: None,
             }
             .into());
         }
+        // Why the page didn't fit together is for developers.
         crate::model::Timeline::default()
             .reset(history.messages.clone(), &history.cursor)
-            .map_err(|message| crate::api::ApiError {
+            .map_err(|_| crate::api::ApiError {
                 status: None,
-                message,
+                message: "Couldn\u{2019}t load messages. Try again.".into(),
                 attempts_remaining: None,
                 code: None,
             })?;
@@ -1692,7 +1693,7 @@ fn prepare_navigation_read(
         let history = api.history(token, id, None)?;
         if !history.space.id.is_empty() || history.channel.id != id {
             return Err(LoadError {
-                message: "Caper returned another conversation.".into(),
+                message: "Couldn\u{2019}t open this conversation.".into(),
                 access_denied: false,
                 space_access_denied: false,
             });
@@ -4051,7 +4052,7 @@ mod tests {
         );
         assert_eq!(
             refused.err().unwrap().message,
-            "Caper returned another conversation."
+            "Couldn\u{2019}t open this conversation."
         );
         worker.join().unwrap();
     }

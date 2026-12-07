@@ -277,7 +277,7 @@ final class FeedbackTests: XCTestCase {
         XCTAssertFalse(MentionAutocomplete.asksFeedback(message("@caper hi", [])))
         XCTAssertFalse(MentionAutocomplete.mentionsCurrentUser(message("@feedback", [.feedback]), currentUserID: selfID),
                        "@feedback does not tint the row as a mention of you")
-        XCTAssertEqual(FeedbackInbox.notified, "Caper team has been notified 🫡")
+        XCTAssertEqual(FeedbackInbox.notified, "The Caper team has been notified.")
         // Every team name is a pill once the message asked the team.
         XCTAssertEqual(MentionAutocomplete.segments(in: "@Admin @mods @support_x", mentions: [.feedback]), [
             MentionSegment(text: "@Admin", highlighted: true),

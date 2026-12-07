@@ -8,12 +8,10 @@ import Wordmark from "./Wordmark";
  */
 export default function StatusPage({
   className,
-  eyebrow,
   title,
   children,
 }: {
   className?: string;
-  eyebrow?: string;
   title?: string;
   children: ReactNode;
 }) {
@@ -24,7 +22,6 @@ export default function StatusPage({
       </header>
       <section>
         <SquishyCaper size={156} error showCaption={false} reportClient="web" className="status-page-squishy" />
-        {eyebrow && <p className="status-page-eyebrow">{eyebrow}</p>}
         {title && <h1>{title}</h1>}
         {children}
       </section>
@@ -35,7 +32,7 @@ export default function StatusPage({
 /** Router fallback when a page fails to load, instead of the framework's raw error. */
 export function RouteError() {
   return (
-    <StatusPage eyebrow="Something went wrong" title="Caper didn’t load.">
+    <StatusPage title="Caper didn’t load">
       <p>Check your connection, then try again.</p>
       <div className="status-page-actions">
         <a href="/">Return home</a>

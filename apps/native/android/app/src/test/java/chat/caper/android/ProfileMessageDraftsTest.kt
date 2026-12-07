@@ -227,7 +227,7 @@ class ProfileMessageDraftsTest {
         server.enqueue(MockResponse().setBody("""{"conversations":[]}"""))
         server.enqueue(MockResponse().setBody("""{"id":"${direct.id}","peer":{"id":"other0000001","username":"maya","displayName":"Maya"},"lastSeq":"0","readSeq":"0"}"""))
         val error = runCatching { composer.upload(peer, peer, "maya", "account-token", { emptyList() }, { emptySet() }) }.exceptionOrNull()
-        assertEquals("Direct message recipient mismatch.", error?.message)
+        assertEquals("Couldn’t open this conversation.", error?.message)
         assertEquals(2, server.requestCount)
         assertNull(composer[peer].files.single().attachment)
         assertTrue(composer[peer].editable)

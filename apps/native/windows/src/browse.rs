@@ -385,22 +385,35 @@ impl Dialog {
             if self.hover == Some(*part) || self.hover == Some(Part::ManageRow(k)) || selected {
                 fill_round(dc, rect(x, y, full, y + h), RADIUS, &g.brushes.hover);
             }
+            // A private channel gets the lock icon the channel lists use,
+            // not an emoji.
             let mark = match row.target {
-                Target::Channel(_) if row.private => "\u{1F512}",
+                Target::Channel(_) if row.private => "",
                 Target::Channel(_) => "#",
                 Target::Direct | Target::Person(_) => "@",
                 Target::Space => "\u{25C6}",
                 Target::Shortcut => "\u{2328}",
             };
-            let l = layout(g, mark, &g.formats.channel, 40.0)?;
-            crate::emoji::apply(&l, mark, 15.0, 0.9)?;
-            crate::text::draw(
-                dc,
-                &l,
-                x + 12.0,
-                y + (h - height(&l)) / 2.0,
-                &g.brushes.muted,
-            );
+            if mark.is_empty() {
+                let cy = y + h / 2.0;
+                icons::draw(
+                    dc,
+                    Icon::Lock,
+                    rect(x + 12.0, cy - 7.0, x + 26.0, cy + 7.0),
+                    crate::theme::text_muted(),
+                    1.0,
+                );
+            } else {
+                let l = layout(g, mark, &g.formats.channel, 40.0)?;
+                crate::emoji::apply(&l, mark, 15.0, 0.9)?;
+                crate::text::draw(
+                    dc,
+                    &l,
+                    x + 12.0,
+                    y + (h - height(&l)) / 2.0,
+                    &g.brushes.muted,
+                );
+            }
             let right = if row.unread {
                 x + w - 24.0
             } else {

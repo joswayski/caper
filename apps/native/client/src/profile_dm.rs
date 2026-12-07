@@ -459,8 +459,7 @@ impl Send {
                 != item.and_then(|item| item.quote_id())
         {
             return Err(Failure {
-                message: "Could not confirm message delivery. Retry sends the same message safely."
-                    .into(),
+                message: "Your message may not have sent. Retry to make sure it arrives.".into(),
                 uncertain: true,
             });
         }

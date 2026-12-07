@@ -4561,7 +4561,7 @@ private struct ChatView: View {
             if let sessionError = chat.sessionError {
                 HStack(spacing: 8) {
                     Text(sessionError).font(CaperTheme.font(11)).foregroundStyle(CaperTheme.error)
-                    Button("Retry session") { Task { await chat.retrySession() } }.buttonStyle(.plain)
+                    Button("Reconnect") { Task { await chat.retrySession() } }.buttonStyle(.plain)
                         .font(CaperTheme.font(11, weight: .bold)).foregroundStyle(CaperTheme.text).modifier(ControlHover())
                     Spacer()
                 }.padding(.horizontal, 18)
@@ -4638,7 +4638,7 @@ private struct ChatView: View {
                     if let root = chat.pendingMessage?.threadRootId, !chat.sending,
                        chat.error != nil || chat.sendRejected, chat.threadRootID != root {
                         HStack(spacing: 8) {
-                            Text(chat.sendRejected ? "A thread reply wasn’t sent." : "A thread reply couldn’t be confirmed.")
+                            Text(chat.sendRejected ? "A thread reply wasn’t sent." : "A thread reply may not have sent.")
                                 .foregroundStyle(CaperTheme.error)
                             Button("Review reply") { Task { await chat.openThread(root) } }
                         }.font(CaperTheme.font(11))
@@ -5159,7 +5159,7 @@ private struct NativeThreadView: View {
                     // As under the channel's composer.
                     HStack(spacing: 8) {
                         Text(error).font(CaperTheme.font(11)).foregroundStyle(CaperTheme.error)
-                        Button("Retry session") { Task { await chat.retrySession() } }.buttonStyle(.plain)
+                        Button("Reconnect") { Task { await chat.retrySession() } }.buttonStyle(.plain)
                             .font(CaperTheme.font(11, weight: .bold)).foregroundStyle(CaperTheme.text).modifier(ControlHover())
                     }
                 }
@@ -6517,8 +6517,9 @@ struct MentionCardView: View {
                         .accessibilityIdentifier("mention-card-voice-discard")
                 }
             }
-            if draft.pending != nil, !draft.sending {
-                Text("Delivery isn’t confirmed. Send retries the same message.")
+            // As the Mac and UIKit composers: the error, when there is one, already says so.
+            if draft.pending != nil, !draft.sending, draft.error == nil {
+                Text("Your message may not have sent. Send retries the same message.")
                     .font(CaperTheme.font(12)).foregroundStyle(CaperTheme.error)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -7982,7 +7983,7 @@ struct PendingMessageRow: View {
                 MessageEmbedsView(embeds: pending.embeds)
                 if let error {
                     VStack(alignment: .leading, spacing: 5) {
-                        Text(uploadFailed ? error : "\(rejected ? "Not sent." : "Not confirmed yet.") \(error)")
+                        Text(uploadFailed ? error : "\(rejected ? "Not sent." : "May not have sent.") \(error)")
                         HStack(spacing: 12) {
                             if rejected {
                                 // A GIF has no draft to return to.
@@ -8015,10 +8016,8 @@ struct ProfileView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 Wordmark()
-                Text("ONE LAST THING").font(CaperTheme.font(12, weight: .bold)).tracking(2).foregroundStyle(CaperTheme.muted)
-                    .padding(.top, 20)
-                Text("Choose how you show up.").font(CaperTheme.font(28, weight: .bold))
-                    .fixedSize(horizontal: false, vertical: true)
+                Text("Set up your profile").font(CaperTheme.font(28, weight: .bold))
+                    .fixedSize(horizontal: false, vertical: true).padding(.top, 20)
                 CaperField(title: "Username", text: $username)
                     .submitLabel(.next).onSubmit { displayNameFocused = true }
                 Text("Must be unique across Caper. 3–32 lowercase letters, numbers, or underscores.")
@@ -10784,7 +10783,7 @@ private struct AudioPreferencesView: View {
 
     private var controls: some View {
         VStack(alignment: .leading, spacing: 18) {
-            Text("Audio tests run locally — only you can hear them.").font(CaperTheme.font(12)).foregroundStyle(CaperTheme.muted)
+            Text("Only you can hear audio tests.").font(CaperTheme.font(12)).foregroundStyle(CaperTheme.muted)
             microphoneColumn
             speakerColumn
             microphoneTestCard

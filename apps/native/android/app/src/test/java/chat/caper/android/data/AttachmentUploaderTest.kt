@@ -139,7 +139,7 @@ class AttachmentUploaderTest {
             AttachmentUploader(CaperApi(baseUrl = server.url("/").toString())).upload("account-secret", "channel00001", prepared(preview = false))
         }.exceptionOrNull()
         assertTrue(error is UploadException)
-        assertEquals("Storage refused the upload (403).", AttachmentPolicy.uploadErrorMessage(error!!))
+        assertEquals("Couldn’t upload this file (403). Try again.", AttachmentPolicy.uploadErrorMessage(error!!))
         assertEquals(3, server.requestCount)
         repeat(2) { server.takeRequest() }
         val cancelled = server.takeRequest()
@@ -293,7 +293,7 @@ class AttachmentUploaderTest {
 
         val error = runCatching { uploader.upload("account-secret", "channel00001", prepared(preview = false)) }.exceptionOrNull()
 
-        assertEquals("The upload did not arrive intact. Try again.", AttachmentPolicy.uploadErrorMessage(error!!))
+        assertEquals("This file didn’t upload completely. Try again.", AttachmentPolicy.uploadErrorMessage(error!!))
         listOf("/api/assets", "/r2/original/$id?X-Amz-Signature=abc", "/api/assets/$id/complete", "/api/assets/$id/cancel")
             .forEach { assertEquals(it, server.takeRequest().path) }
         assertEquals(4, server.requestCount)

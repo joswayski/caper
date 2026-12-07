@@ -4,13 +4,7 @@ import { getRequest, setResponseHeader } from "@tanstack/react-start/server";
 import { Search } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { CopyButton, DocsArticle, DocsSectionHeading, type TocItem } from "../docs/DocsShell";
-import {
-  buildLimitsPayload,
-  filterLimitSections,
-  limitsSpec,
-  resolveLimitSections,
-  type LiveLimitsResponse,
-} from "../docs/limits";
+import { buildLimitsPayload, filterLimitSections, resolveLimitSections, type LiveLimitsResponse } from "../docs/limits";
 
 const LIMITS_TIMEOUT_MS = 2_500;
 const CURL_EXAMPLE = "curl -s https://caper.chat/api/limits";
@@ -68,7 +62,7 @@ function LimitsDocs() {
   const toc = useMemo<TocItem[]>(
     () => [
       ...filtered.map((section) => ({ id: section.id, label: section.title })),
-      { id: "endpoint", label: "JSON endpoint" },
+      { id: "endpoint", label: "Limits as JSON" },
     ],
     [filtered],
   );
@@ -99,21 +93,9 @@ function LimitsDocs() {
 
       <h1 className="docs-title">Limits &amp; quotas</h1>
       <p className="docs-lead">
-        Current bounds enforced by the Caper API across messages, uploads, voice calls, spaces, and profiles. Stable
-        keys shown beneath each item match the public JSON payload and will carry directly into future API tooling.
+        Current limits on messages, files, voice calls, spaces, and profiles. The name under each limit is its key in
+        the JSON below.
       </p>
-
-      <div className="docs-meta-row">
-        <span className={`docs-pill ${live ? "docs-pill-live" : ""}`}>
-          {live && <span className="docs-live-dot" aria-hidden="true" />}
-          {live ? "Synced with live API" : "Default specification"}
-        </span>
-        <a className="docs-pill docs-pill-mono" href="#endpoint">
-          GET /api/limits
-        </a>
-        <span className="docs-pill">Schema v{limitsSpec.schemaVersion}</span>
-        <span className="docs-pill">{totalCount} documented limits</span>
-      </div>
 
       <div className="docs-filter-wrap">
         <Search className="docs-filter-icon" aria-hidden="true" />
@@ -178,18 +160,6 @@ function LimitsDocs() {
                       <td className="docs-limit-value-cell">
                         <div className="docs-limit-value">
                           <span>{item.formattedValue}</span>
-                          {item.configurable && (
-                            <span
-                              className="docs-tag docs-tag-live"
-                              title={
-                                item.overridden
-                                  ? "Live production value overrides the default"
-                                  : "Configurable at runtime via API environment"
-                              }
-                            >
-                              Live
-                            </span>
-                          )}
                         </div>
                         <span className="docs-limit-scope">{item.scope}</span>
                         {item.exactDetail && <span className="docs-limit-sub">{item.exactDetail}</span>}
@@ -205,10 +175,9 @@ function LimitsDocs() {
       )}
 
       <section className="docs-section" id="endpoint">
-        <DocsSectionHeading id="endpoint">Machine-readable endpoint</DocsSectionHeading>
+        <DocsSectionHeading id="endpoint">Limits as JSON</DocsSectionHeading>
         <p className="docs-section-desc">
-          Fetch the active limits directly as JSON without authentication. Runtime-configurable quotas reflect the
-          serving deployment’s live configuration and are cached publicly for 5 minutes.
+          The same limits as JSON, without signing in. Responses can be up to 5 minutes old.
         </p>
 
         <div className="docs-code-card">
@@ -225,12 +194,6 @@ function LimitsDocs() {
           <pre className="docs-pre">
             <code>{jsonPreview}</code>
           </pre>
-        </div>
-
-        <div className="docs-callout">
-          <strong>Always up to date:</strong> Fixed limits are checked against the API’s Rust constants on every test
-          run via <code className="docs-inline-code">shared/limits/limits.json</code>, and runtime-configurable limits
-          are read live from <code className="docs-inline-code">GET /api/limits</code>.
         </div>
       </section>
     </DocsArticle>

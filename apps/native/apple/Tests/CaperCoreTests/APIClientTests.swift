@@ -3496,7 +3496,7 @@ final class APIClientTests: XCTestCase {
         XCTAssertFalse(first)
         XCTAssertEqual(draft.text, "Hello Jordan 👋")
         XCTAssertFalse(draft.editable, "uncertain payloads are frozen until confirmed")
-        XCTAssertTrue(draft.error?.contains("Send outcome is unknown") == true)
+        XCTAssertTrue(draft.error?.contains("Your message may not have sent") == true)
         XCTAssertEqual(model.selectedDirectMessageID, source.id, "a failed send never navigates")
         XCTAssertEqual(model.chat.draft, "Keep the active conversation's draft")
         let retry = await model.sendProfileMessage(to: person)

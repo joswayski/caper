@@ -230,14 +230,14 @@ export async function loadChatHistory(
   if (!response.ok)
     throw new ChatHistoryError(response.status, (await apiError(response, "Messages are unavailable.")).message);
   const history: unknown = await response.json();
-  if (!validHistory(history, true)) throw new Error("The chat service returned invalid history.");
-  if (channelId && history.channel.id !== channelId) throw new Error("The chat service returned the wrong channel.");
+  if (!validHistory(history, true)) throw new Error("Couldn’t load messages. Try again.");
+  if (channelId && history.channel.id !== channelId) throw new Error("Couldn’t load messages. Try again.");
   if (history.messages.some((message) => message.channelId !== history.channel.id))
-    throw new Error("The chat service returned messages from another channel.");
+    throw new Error("Couldn’t load messages. Try again.");
   if (history.pinnedMessages?.some((message) => message.channelId !== history.channel.id))
-    throw new Error("The chat service returned pins from another channel.");
+    throw new Error("Couldn’t load messages. Try again.");
   if (around && !history.messages.some((message) => message.id === around))
-    throw new Error("The chat service returned invalid message context.");
+    throw new Error("Couldn’t load messages. Try again.");
   return history;
 }
 
@@ -278,7 +278,7 @@ export async function loadMessageVersions(
         typeof version.content.text === "string",
     )
   )
-    throw new Error("The chat service returned invalid message history.");
+    throw new Error("Couldn’t load messages. Try again.");
   return { versions: page.versions, hasMore: page.hasMore };
 }
 
@@ -308,7 +308,7 @@ async function mintSession(name: string, signal: AbortSignal): Promise<ChatSessi
     body: JSON.stringify({ name }),
     signal,
   });
-  if (!response.ok) throw await apiError(response, "Guest messaging is unavailable.");
+  if (!response.ok) throw await apiError(response, "Couldn’t connect to chat.");
   const session = (await response.json()) as Partial<ChatSession>;
   if (
     typeof session.token !== "string" ||
@@ -318,7 +318,7 @@ async function mintSession(name: string, signal: AbortSignal): Promise<ChatSessi
     typeof session.author.name !== "string" ||
     typeof session.author.isGuest !== "boolean"
   )
-    throw new Error("The chat service returned an invalid session.");
+    throw new Error("Couldn’t connect to chat. Try again.");
   return session as ChatSession;
 }
 
@@ -350,7 +350,7 @@ export function sharedAccountSession(accountId: string, name: string): Promise<C
     // Not tied to one client's lifetime: another conversation may be waiting.
     session: mintSession(name, AbortSignal.timeout(10_000)).then((minted) => {
       if (minted.author.id !== accountId || minted.author.isGuest)
-        throw new Error("The chat service returned another identity.");
+        throw new Error("Couldn’t connect to chat. Try again.");
       entry.token = minted.token;
       entry.resolved = minted;
       return minted;
@@ -721,7 +721,7 @@ export class ChatClient {
   /** Mark unread: moves this thread's read position back to `seq` and keeps it there while the thread stays open. */
   async markThreadUnread(rootId: string, seq: string) {
     const channel = this.state.channelId;
-    if (!channel) throw new Error("Chat session is unavailable.");
+    if (!channel) throw new Error("Not connected to chat.");
     this.threadReadsPaused.add(rootId);
     try {
       const response = await fetch(
@@ -895,7 +895,7 @@ export class ChatClient {
           history.messages.some((message) => message.channelId !== channelId || message.threadRootId !== rootId) ||
           (around && !history.messages.some((message) => message.id === around))
         )
-          throw new Error("The chat service returned an invalid thread.");
+          throw new Error("Couldn’t load this thread. Try again.");
         // Merge instead of replacing: live replies/reactions may arrive during GET.
         const beforeMessages = this.timeline.messages;
         const loaded = new Set(beforeMessages.map((message) => message.id));
@@ -1000,10 +1000,10 @@ export class ChatClient {
       );
       if (!response.ok) throw await apiError(response, "Older messages could not be loaded.");
       const history: unknown = await response.json();
-      if (!validHistory(history, false)) throw new Error("The chat service returned invalid history.");
+      if (!validHistory(history, false)) throw new Error("Couldn’t load messages. Try again.");
       if (generation !== this.generation || anchorGeneration !== this.historyAnchorGeneration) return;
       if (history.messages.some((message) => message.channelId !== channelId))
-        throw new Error("The chat service returned messages from another channel.");
+        throw new Error("Couldn’t load messages. Try again.");
       for (const message of history.messages) this.threadOnlyRows.delete(message.id);
       this.timeline.prepend(history.messages);
       if (this.contextWindow && history.messages[0]) this.contextWindow.start = sequence(history.messages[0].seq);
@@ -1051,7 +1051,7 @@ export class ChatClient {
       history.messages.some((row) => row.channelId !== message.channelId || !isChannelMessage(row)) ||
       !history.messages.some((row) => row.id === message.id)
     )
-      throw new Error("The chat service returned invalid message context.");
+      throw new Error("Couldn’t load messages. Try again.");
     // Merge snapshots without advancing replay; expose only the contiguous
     // context window, not retained latest rows beyond a history gap.
     this.contextWindow = {
@@ -1094,7 +1094,7 @@ export class ChatClient {
         !validHistory(history, false) ||
         history.messages.some((row) => row.channelId !== this.state.channelId || sequence(row.seq) <= sequence(after))
       )
-        throw new Error("The chat service returned invalid newer messages.");
+        throw new Error("Couldn’t load newer messages.");
       if (this.contextWindow)
         this.contextWindow.end = history.hasNewer ? sequence(history.messages.at(-1)?.seq ?? after) : undefined;
       for (const row of history.messages) this.threadOnlyRows.delete(row.id);
@@ -1156,12 +1156,12 @@ export class ChatClient {
     if (/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/u.test(pending.text))
       throw new Error("Messages cannot contain control characters.");
     const channelId = this.state.channelId;
-    if (!channelId) throw new Error("Chat is not ready yet.");
+    if (!channelId) throw new Error("Still connecting. Try again in a moment.");
     const session = this.session;
     if (!session) {
       this.update({
         pendingSend: pending,
-        sendError: "Your guest session is unavailable. Retry the session, then send again.",
+        sendError: "Not connected to chat. Reconnect, then send again.",
       });
       return false;
     }
@@ -1267,7 +1267,7 @@ export class ChatClient {
             message.clientMessageId !== pending.clientMessageId ||
             message.author.id !== session.author.id
           )
-            throw new Error("The chat service returned an invalid message.");
+            throw new Error("Retry to make sure it arrives.");
           return message;
         }
       })();
@@ -1324,7 +1324,7 @@ export class ChatClient {
     const channelId = this.state.channelId;
     const session = this.session;
     if (this.controller.signal.aborted || !channelId || !session)
-      throw new Error("Your chat session is unavailable. Retry the session, then react again.");
+      throw new Error("Not connected to chat. Reconnect, then react again.");
     const intents = this.reactionIntents.get(messageId) ?? new Map();
     const intent = { active, authorId: session.author.id, generation };
     intents.set(emoji, intent);
@@ -1354,7 +1354,7 @@ export class ChatClient {
         }
         const event: unknown = await response.json();
         if (!isChatReactionEvent(event) || event.channelId !== channelId || event.messageId !== messageId)
-          throw new Error("The chat service returned an invalid reaction.");
+          throw new Error("Couldn’t save your reaction. Try again.");
         if (!current()) return;
         this.timeline.mergeReactions(event);
       } catch (error) {
@@ -1404,7 +1404,7 @@ export class ChatClient {
     const channelId = this.state.channelId;
     const session = this.session;
     if (this.controller.signal.aborted || !channelId || !session)
-      throw new Error("Your chat session is unavailable. Retry the session, then try again.");
+      throw new Error("Not connected to chat. Reconnect, then try again.");
     if (this.pinIntents.has(messageId)) return;
     const intent = {
       pin: active ? { author: session.author, createdAt: new Date().toISOString() } : null,
@@ -1431,7 +1431,7 @@ export class ChatClient {
         throw await apiError(response, active ? "Message could not be pinned." : "Message could not be unpinned.");
       const event: unknown = await response.json();
       if (!isChatPinEvent(event) || event.channelId !== channelId || event.message.id !== messageId)
-        throw new Error("The chat service returned an invalid pin.");
+        throw new Error("Couldn’t update the pin. Try again.");
       if (generation !== this.generation || this.controller.signal.aborted || session !== this.session) return;
       this.timeline.mergePin(event);
     } finally {
@@ -1459,7 +1459,7 @@ export class ChatClient {
     const channelId = input.channelId ?? this.state.channelId;
     const session = this.session;
     if (this.controller.signal.aborted || !channelId || !session || session.author.isGuest)
-      throw new Error("Your chat session is unavailable. Retry the session, then try again.");
+      throw new Error("Not connected to chat. Reconnect, then try again.");
     const attachmentIds = input.attachments.map((attachment) => attachment.id);
     const spoilerAttachmentIds = input.attachments.filter((file) => file.spoiler).map((file) => file.id);
     const response = await fetch(`/api/chat/channels/${encodeURIComponent(channelId)}/scheduled`, {
@@ -1488,7 +1488,7 @@ export class ChatClient {
     const channelId = this.state.channelId;
     const session = this.session;
     if (this.controller.signal.aborted || !channelId || !session || session.author.isGuest)
-      throw new Error("Your chat session is unavailable. Retry the session, then try again.");
+      throw new Error("Not connected to chat. Reconnect, then try again.");
     const response = await fetch(`/api/chat/channels/${encodeURIComponent(destination)}/forwards`, {
       method: "POST",
       headers: {
@@ -1504,7 +1504,7 @@ export class ChatClient {
       signal: AbortSignal.any([this.controller.signal, AbortSignal.timeout(10_000)]),
     });
     // Without a server error, leave the message empty: the picker words it by status
-    // ("Not sent." or "Not confirmed yet.") and explains Retry itself.
+    // ("Not sent." or "May not have sent.") and explains Retry itself.
     if (!response.ok) throw new ChatHistoryError(response.status, (await apiError(response, "")).message);
     const message: unknown = await response.json();
     if (
@@ -1514,7 +1514,8 @@ export class ChatClient {
       message.clientMessageId !== clientMessageId ||
       message.author.id !== session.author.id
     )
-      throw new Error("The chat service returned an invalid forward.");
+      // Empty for the same reason: the picker says it may not have sent.
+      throw new Error("");
     if (!this.controller.signal.aborted && this.state.channelId === destination) {
       this.timeline.mergeSent(message);
       this.update({ messages: this.timeline.messages });
@@ -1527,7 +1528,7 @@ export class ChatClient {
       channelId = this.state.channelId,
       session = this.session;
     if (this.controller.signal.aborted || !channelId || !session)
-      throw new Error("Your chat session is unavailable. Retry the session, then edit again.");
+      throw new Error("Not connected to chat. Reconnect, then edit again.");
     if (this.editIntents.has(messageId)) throw new Error("This message is already being saved.");
     const intent = { text, expectedRevision };
     this.editIntents.set(messageId, intent);
@@ -1553,7 +1554,7 @@ export class ChatClient {
         message.id !== messageId ||
         message.author.id !== session.author.id
       )
-        throw new Error("The chat service returned an invalid edit.");
+        throw new Error("Couldn’t save your edit. Try again.");
       if (generation !== this.generation || this.controller.signal.aborted || session !== this.session)
         throw new Error("The conversation changed. Reopen the message to edit it.");
       this.timeline.mergeEdit(message);
@@ -1569,7 +1570,7 @@ export class ChatClient {
       channelId = this.state.channelId,
       session = this.session;
     if (this.controller.signal.aborted || !channelId || !session)
-      throw new Error("Your chat session is unavailable. Retry the session, then delete again.");
+      throw new Error("Not connected to chat. Reconnect, then delete again.");
     const response = await fetch(
       `/api/chat/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}`,
       {
@@ -1581,7 +1582,7 @@ export class ChatClient {
     if (!response.ok) throw await apiError(response, "Couldn’t delete the message. Try again.");
     const message: unknown = await response.json();
     if (!isChatMessage(message) || !message.deletedAt || message.channelId !== channelId || message.id !== messageId)
-      throw new Error("The chat service returned an invalid deletion.");
+      throw new Error("Couldn’t delete the message. Try again.");
     if (generation !== this.generation || this.controller.signal.aborted || session !== this.session) return;
     this.timeline.mergeEdit(message);
     this.update({ messages: this.timeline.messages, pinnedMessages: this.timeline.pinnedMessages });
@@ -1601,7 +1602,7 @@ export class ChatClient {
     if (!response.ok) throw await apiError(response, "The latest message could not be loaded.");
     const message: unknown = await response.json();
     if (!isChatMessage(message) || message.channelId !== channelId || message.id !== messageId)
-      throw new Error("The chat service returned an invalid message.");
+      throw new Error("The latest message could not be loaded.");
     if (generation !== this.generation || this.controller.signal.aborted)
       throw new Error("The conversation changed. Reopen the message to edit it.");
     this.timeline.mergeEdit(message);
@@ -1659,13 +1660,13 @@ export class ChatClient {
     }
     try {
       const history = prepared ?? (await loadChatHistory(this.channelId, this.controller.signal));
-      if (!validHistory(history, true)) throw new Error("The chat service returned invalid history.");
+      if (!validHistory(history, true)) throw new Error("Couldn’t load messages. Try again.");
       if (this.channelId && history.channel.id !== this.channelId)
-        throw new Error("The chat service returned the wrong channel.");
+        throw new Error("Couldn’t load messages. Try again.");
       if (history.messages.some((message) => message.channelId !== history.channel.id))
-        throw new Error("The chat service returned messages from another channel.");
+        throw new Error("Couldn’t load messages. Try again.");
       if (history.pinnedMessages?.some((message) => message.channelId !== history.channel.id))
-        throw new Error("The chat service returned pins from another channel.");
+        throw new Error("Couldn’t load messages. Try again.");
       if (generation !== this.generation) return;
       this.spaceId = history.space.id;
       this.channel = history.channel;
@@ -1824,7 +1825,7 @@ export class ChatClient {
     } catch (error) {
       if (!this.controller.signal.aborted && generation === this.sessionGeneration)
         this.update({
-          sessionError: error instanceof Error ? error.message : "Guest messaging is unavailable.",
+          sessionError: error instanceof Error ? error.message : "Couldn’t connect to chat.",
         });
     }
   }

@@ -224,7 +224,7 @@ import AppKit
             send.isHidden = !state.hasContent
             if state.hasContent { SendArrival.play(send) }
         }
-        status.stringValue = state.draft.error ?? (state.draft.pending != nil && !state.draft.sending ? "Delivery isn’t confirmed. Send retries the same message." : state.draft.progress ?? "")
+        status.stringValue = state.draft.error ?? (state.draft.pending != nil && !state.draft.sending ? "Your message may not have sent. Send retries the same message." : state.draft.progress ?? "")
         status.isHidden = status.stringValue.isEmpty
         files.isHidden = state.draft.files.isEmpty; files.render()
         gif.isHidden = state.model.chat.klipy == nil; gif.isEnabled = state.editable && !state.incoming && !state.draft.presentingDialog
@@ -379,7 +379,7 @@ import UIKit
             send.isHidden = !state.hasContent
             if state.hasContent { SendArrival.play(send) }
         }
-        status.text = state.draft.error ?? (state.draft.pending != nil && !state.draft.sending ? "Delivery isn’t confirmed. Send retries the same message." : state.draft.progress)
+        status.text = state.draft.error ?? (state.draft.pending != nil && !state.draft.sending ? "Your message may not have sent. Send retries the same message." : state.draft.progress)
         status.isHidden = status.text == nil; files.isHidden = state.draft.files.isEmpty; files.render()
         gif.isHidden = state.model.chat.klipy == nil; gif.isEnabled = state.editable && !state.incoming
         voiceRetryText.text = VoiceMessage.retryNotice(unconfirmed: state.draft.voice?.command != nil)

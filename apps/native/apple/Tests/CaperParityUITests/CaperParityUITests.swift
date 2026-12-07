@@ -2568,7 +2568,7 @@ final class CaperParityUITests: XCTestCase {
         let app = launch(fixture: "audio-recorded")
         app.descendants(matching: .any)["account-settings-menu"].tap()
         app.descendants(matching: .any)["Audio test"].tap()
-        assertStaticText("Audio tests run locally — only you can hear them.", in: app)
+        assertStaticText("Only you can hear audio tests.", in: app)
         assertStaticText("Test your microphone", in: app)
         assertStaticText("TEST FIXTURE — completed local recording layout only; no microphone or playback.", in: app)
         XCTAssertTrue(app.buttons["local-mic-test"].exists)
@@ -3066,7 +3066,7 @@ final class CaperParityUITests: XCTestCase {
 
         XCTAssertTrue(app.descendants(matching: .any)["audio-preferences-sheet"].waitForExistence(timeout: 5))
         assertStaticText("Audio test", in: app, timeout: 2)
-        assertStaticText("Audio tests run locally — only you can hear them.", in: app, timeout: 2)
+        assertStaticText("Only you can hear audio tests.", in: app, timeout: 2)
         XCTAssertTrue(app.buttons["speaker-test"].exists)
         let gain = app.sliders["Test speaker volume"]
         XCTAssertTrue(gain.waitForExistence(timeout: 2))
@@ -3337,7 +3337,7 @@ final class CaperParityUITests: XCTestCase {
         let displayName = app.textFields["Display name"]
         let submit = app.buttons["profile-continue"]
         XCTAssertTrue(username.waitForExistence(timeout: 5))
-        assertStaticText("Choose how you show up.", in: app)
+        assertStaticText("Set up your profile", in: app)
         XCTAssertEqual(submit.label, "Finish setup")
         XCTAssertFalse(submit.isEnabled)
         type("ab", into: username)

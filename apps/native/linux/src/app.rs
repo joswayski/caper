@@ -174,7 +174,7 @@ enum Retry {
     Reload,
     /// An older page failed: "Retry".
     Older,
-    /// No messaging session: "Retry session".
+    /// No messaging session: "Reconnect".
     Session,
 }
 
@@ -5482,7 +5482,7 @@ impl App {
                 result: Err(error),
             } if generation == state.generation => {
                 state.error = Some(format!(
-                    "Signed out locally; server revocation failed: {error}"
+                    "Logged out, but couldn\u{2019}t reach Caper to finish: {error}"
                 ));
             }
             Event::DirectsLoaded {
@@ -5804,8 +5804,8 @@ impl App {
                         {
                             window.start = first.seq.parse().unwrap_or(window.start);
                         }
-                        if let Err(error) = state.timeline.prepend(history.messages) {
-                            state.error = Some(error);
+                        if state.timeline.prepend(history.messages).is_err() {
+                            state.error = Some("Couldn\u{2019}t load messages. Try again.".into());
                         }
                     }
                     Err(_) => {
@@ -5896,11 +5896,13 @@ impl App {
                             thread.message = Some(history.root);
                             thread.has_more = history.has_more;
                         }
-                        if let Err(error) = state.timeline.prepend(history.messages) {
-                            state.error = Some(error);
+                        if state.timeline.prepend(history.messages).is_err() {
+                            state.error = Some("Couldn\u{2019}t load messages. Try again.".into());
                         }
                     }
-                    Ok(_) => state.error = Some("Caper returned another conversation.".into()),
+                    Ok(_) => {
+                        state.error = Some("Couldn\u{2019}t load this thread. Try again.".into())
+                    }
                     Err(error) => {
                         state.thread = None;
                         state.error = Some(error.message);
@@ -5926,8 +5928,11 @@ impl App {
                 match result {
                     Ok(message) => {
                         if state.timeline.merge_sent(message).is_err() {
-                            state.send_error =
-                                Some("Caper returned an invalid send confirmation.".into());
+                            state.send_error = Some(
+                                "Your message may not have sent. Check the conversation \
+                                 before sending again."
+                                    .into(),
+                            );
                         } else if let Some(share) = pending.and_then(|pending| pending.share) {
                             // Best effort, once KLIPY's GIF is really sent.
                             share.send();
@@ -6322,12 +6327,13 @@ impl App {
                             state.channel_name = history.channel.name.clone();
                         }
                         state.markup.clear();
-                        if let Err(error) = state
+                        if state
                             .timeline
                             .reset(history.messages, &history.cursor)
                             .and_then(|()| state.timeline.reset_pins(history.pinned_messages))
+                            .is_err()
                         {
-                            state.error = Some(error);
+                            state.error = Some("Couldn\u{2019}t load messages. Try again.".into());
                         }
                         state.has_more = history.has_more;
                         match session {
@@ -7105,7 +7111,7 @@ impl App {
         ui.error_retry.set_visible(retry.is_some());
         ui.error_retry.set_label(match retry {
             Some(Retry::Reload) => "Try again",
-            Some(Retry::Session) => "Retry session",
+            Some(Retry::Session) => "Reconnect",
             _ => "Retry",
         });
 

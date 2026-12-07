@@ -221,7 +221,7 @@ class VoiceCallService : Service() {
                     commitCallResult(current, attempt) { it.copy(muted = current.muted, deafened = current.deafened) }
                 } }
                     .onSuccess { commitCallResult(current, attempt) { it.copy(muted = current.muted, deafened = current.deafened, error = null) } }
-                    .onFailure { localControlFailed(current, attempt, it, "Mute is local; voice status will retry.") }
+                    .onFailure { localControlFailed(current, attempt, it, "Couldn’t share your mute status. Trying again.") }
             }
             ACTION_DEAFEN -> scope.launch {
                 if (state.value.monitoring) return@launch
@@ -231,7 +231,7 @@ class VoiceCallService : Service() {
                     commitCallResult(current, attempt) { it.copy(deafened = current.deafened, muted = current.muted) }
                 } }
                     .onSuccess { commitCallResult(current, attempt) { it.copy(deafened = current.deafened, muted = current.muted, error = null) } }
-                    .onFailure { localControlFailed(current, attempt, it, "Deafen is local; voice status will retry.") }
+                    .onFailure { localControlFailed(current, attempt, it, "Couldn’t share your deafen status. Trying again.") }
             }
             ACTION_STOP -> stopCall()
             ACTION_SHARE_CONFIRM -> confirmShare()
@@ -322,7 +322,7 @@ class VoiceCallService : Service() {
             try {
                 current.connect { value -> scope.launch { participants(current, attempt, value) } }
                 if (engine !== current || !attempts.isCurrent(attempt)) { current.disconnect(); return@launch }
-                val eventToken = current.eventToken() ?: error("Voice event capability is unavailable.")
+                val eventToken = current.eventToken() ?: error("Couldn’t connect to the call. Try again.")
                 mediaEvents = MediaEventClient(
                     CaperApi().baseUrl, token, channelId.takeUnless { demo }, eventToken,
                     onSnapshot = { snapshot -> scope.launch {
@@ -430,7 +430,7 @@ class VoiceCallService : Service() {
                         current.heartbeat { value -> scope.launch { participants(current, attempt, value) } }
                     }
                 } catch (timeout: TimeoutCancellationException) {
-                    throw IOException("Voice heartbeat timed out.", timeout)
+                    throw IOException("Couldn’t keep the call connected. Join again.", timeout)
                 }
                 schedulePullRetry(current, attempt)
                 commitCallResult(current, attempt) { it.copy(error = null) }
@@ -438,7 +438,7 @@ class VoiceCallService : Service() {
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
                 if (!transientVoiceControlError(error) || System.currentTimeMillis() - started >= 30_000) throw error
-                commitCallResult(current, attempt) { it.copy(error = "Voice control is reconnecting; audio remains protected.") }
+                commitCallResult(current, attempt) { it.copy(error = "Reconnecting to the call…") }
                 delay(3_000)
             }
         }
@@ -503,7 +503,7 @@ class VoiceCallService : Service() {
                 withTimeout(20_000) { current.recoverIce() }
                 commitCallResult(current, attempt) { it.copy(phase = VoiceState.Phase.CONNECTED) }
             } catch (error: TimeoutCancellationException) {
-                failCall(current, IOException("Voice recovery timed out.", error))
+                failCall(current, IOException("Couldn’t reconnect the call.", error))
             } catch (error: Throwable) {
                 if (error !is CancellationException) failCall(current, error)
             }

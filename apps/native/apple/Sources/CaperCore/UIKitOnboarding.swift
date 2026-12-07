@@ -55,8 +55,7 @@ import SwiftUI
         }
         switch page {
         case .profile:
-            body.addArrangedSubview(UIKitMessageDialog.label("ONE LAST THING", bold: true))
-            heading("Choose how you show up.")
+            heading("Set up your profile")
             field(username, label: "Username"); username.returnKeyType = .next
             body.addArrangedSubview(UIKitMessageDialog.label("Must be unique across Caper. 3–32 lowercase letters, numbers, or underscores."))
             field(name, label: "Display name"); body.addArrangedSubview(hint); body.addArrangedSubview(error)

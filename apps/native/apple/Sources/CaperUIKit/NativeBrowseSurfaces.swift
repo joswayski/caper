@@ -668,11 +668,11 @@ final class NativeVoiceDrawer: UIView {
         deckDivider.backgroundColor = UIColor(VoicePresentation.callTrayBorder)
         deck.backgroundColor = UIColor(VoicePresentation.callTrayFill)
 
-        if !UIKitStyle.reduceMotion {
-            if wasPending != pending { dot.layer.removeAnimation(forKey: "pulse") }
+        // Pulses only while connecting; a connected call's dot holds a steady green.
+        if pending, !UIKitStyle.reduceMotion {
             if dot.layer.animation(forKey: "pulse") == nil {
                 let pulse = CABasicAnimation(keyPath: "opacity")
-                pulse.fromValue = 1.0; pulse.toValue = pending ? 0.35 : 0.65; pulse.duration = pending ? 0.7 : 1.6
+                pulse.fromValue = 1.0; pulse.toValue = 0.35; pulse.duration = 0.7
                 pulse.autoreverses = true; pulse.repeatCount = .infinity
                 pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                 dot.layer.add(pulse, forKey: "pulse")

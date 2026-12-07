@@ -188,7 +188,7 @@ class PictureUploader(
                 is PictureTarget.SpaceIcon -> result.space?.id == target.spaceId
                 is PictureTarget.Emoji -> true
             }
-            if (result.id != reservation.id || !applied) throw UploadException("The upload service returned an invalid response.")
+            if (result.id != reservation.id || !applied) throw UploadException("Couldn’t upload this picture. Try again.")
             return result
         } catch (error: Throwable) {
             api.cancelAsset(token, reservation.id)

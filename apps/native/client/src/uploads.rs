@@ -862,7 +862,7 @@ fn upload_parts(
     cancel: &Arc<AtomicBool>,
     delays: &[Duration],
 ) -> Result<(), UploadError> {
-    let invalid = || UploadError::new("The upload service returned an invalid response.");
+    let invalid = || UploadError::new("Couldn\u{2019}t upload this file. Try again.");
     // Set when the upload is cancelled or a part fails; aborts parts in flight.
     let stop = Arc::new(AtomicBool::new(false));
     let sent: Arc<Vec<AtomicU64>> = Arc::new((0..count).map(|_| AtomicU64::new(0)).collect());
@@ -996,7 +996,7 @@ fn transfer<T>(
     draft: bool,
     finish: impl FnOnce(&str, &Value) -> Option<T>,
 ) -> Result<T, UploadError> {
-    let invalid = || UploadError::new("The upload service returned an invalid response.");
+    let invalid = || UploadError::new("Couldn\u{2019}t upload this file. Try again.");
     cancelled(&cancel)?;
     let Prepared {
         name,
@@ -1993,7 +1993,10 @@ mod tests {
             .unwrap_err()
             .message
         };
-        assert_eq!(attempt(), "The upload did not arrive intact. Try again.");
+        assert_eq!(
+            attempt(),
+            "This file didn\u{2019}t upload completely. Try again."
+        );
         assert_eq!(attempt(), "Photos, videos and audio can be up to 5 GB.");
         let requests = server.join().unwrap();
         assert_eq!(
@@ -2064,7 +2067,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             refused.message,
-            "The upload service returned an invalid storage address."
+            "Couldn\u{2019}t upload this file. Try again."
         );
     }
 

@@ -776,7 +776,7 @@ function MessageRowView({
                 <MessageEmbeds embeds={embeds} />
                 {"content" in message && !deleted && !pending && <MessageLinkCards text={message.content.text} />}
                 {"content" in message && reportsFeedback(message) && (
-                  <p className="chat-feedback-note">Caper team has been notified 🫡</p>
+                  <p className="chat-feedback-note">The Caper team has been notified.</p>
                 )}
                 {"content" in message && !deleted && message.forward && (
                   <ForwardCard message={message} onOpen={onOpenForward} onView={onViewForwardAttachment} />
@@ -851,7 +851,7 @@ function MessageRowView({
             {pending && !inThread && sendError && (
               <div className="chat-send-status chat-send-error" role="alert">
                 <span>
-                  {!sendUploadFailed && (sendRejected ? "Not sent. " : "Not confirmed yet. ")}
+                  {!sendUploadFailed && (sendRejected ? "Not sent. " : "May not have sent. ")}
                   {sendError}
                 </span>
                 {sendRejected ? (

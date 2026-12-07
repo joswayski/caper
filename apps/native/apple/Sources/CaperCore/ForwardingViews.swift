@@ -187,7 +187,9 @@ struct ForwardPickerView: View {
                             catch {
                                 let rejected = (error as? APIError).map { [400, 401, 403, 404, 409, 422].contains($0.status) } ?? false
                                 if rejected { pending = nil }
-                                self.error = "\(confirmed > 0 ? "Forwarded to \(confirmed) \(confirmed == 1 ? "destination" : "destinations"). " : "")\(rejected ? "Remaining forwards not sent." : "Remaining forwards not confirmed. Retry checks the same forwards.") \(error.localizedDescription)"
+                                let outcome = rejected ? "Remaining forwards not sent." : confirmed > 0 ? "The rest may not have sent." : "May not have sent."
+                                let detail = (error as? APIError)?.message ?? error.localizedDescription
+                                self.error = "\(confirmed > 0 ? "Forwarded to \(confirmed) \(confirmed == 1 ? "destination" : "destinations"). " : "")\(outcome)\(detail.isEmpty ? "" : " \(detail)")\(rejected ? "" : " Retry to make sure it arrives.")"
                             }
                         }
                     }.buttonStyle(CaperPrimaryButton()).disabled(selected.isEmpty || sending || note.unicodeScalars.count > 4000)

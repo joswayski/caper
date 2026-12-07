@@ -54,7 +54,7 @@ final class IOSMicrophoneTest {
         guard permitted else { error = "Microphone access is required for a local test."; return }
         let ready = await voice.prepareMicrophoneDenoise()
         guard next == generation else { voice.releaseIdleAudioPreparation(); return }
-        guard ready else { error = "On-device noise suppression could not start. No microphone audio was captured."; return }
+        guard ready else { error = "Couldn’t start noise suppression, so nothing was recorded. Try again."; return }
         guard let attempt = voice.beginMicrophoneComparison() else {
             error = "Could not start recording from this microphone."
             return

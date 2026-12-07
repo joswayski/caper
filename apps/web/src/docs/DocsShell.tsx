@@ -48,7 +48,7 @@ const NAV_GROUPS: NavGroup[] = [
   {
     heading: "Resources",
     items: [
-      { label: "Live stats", to: "/stats", icon: Gauge },
+      { label: "Stats", to: "/stats", icon: Gauge },
       { label: "Privacy", to: "/privacy", icon: Shield },
       { label: "GitHub", to: REPOSITORY_URL, icon: ArrowUpRight, external: true },
     ],

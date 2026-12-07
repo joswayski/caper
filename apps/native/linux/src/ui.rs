@@ -1287,7 +1287,7 @@ pub struct Ui {
     pub members_scroll: gtk::ScrolledWindow,
     pub list: List,
     pub error: gtk::Label,
-    /// The banner's way to try again: Retry, Try again or Retry session.
+    /// The banner's way to try again: Retry, Try again or Reconnect.
     pub error_retry: gtk::Button,
     /// Over an empty conversation: "No messages yet." and its note, or
     /// "No joined channels" with Create channel for owners.

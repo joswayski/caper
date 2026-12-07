@@ -348,7 +348,6 @@ export default function NotificationsInbox({
     <Dialog
       title="Notifications"
       titleIcon={<Bell aria-hidden="true" />}
-      description="Messages, replies, reactions, and invitations—all in one place."
       onClose={onClose}
       closeDisabled={composerBusy}
       // A tap outside closes it, as with any sheet, unless a reply is open there.

@@ -120,7 +120,7 @@ final class CaperUIKitTests: XCTestCase {
         let username = app.textFields["Username"]
         let submit = app.buttons["profile-continue"]
         XCTAssertTrue(username.waitForExistence(timeout: 20))
-        XCTAssertTrue(app.staticTexts["Choose how you show up."].exists)
+        XCTAssertTrue(app.staticTexts["Set up your profile"].exists)
         XCTAssertTrue(app.staticTexts["TEST FIXTURE — username already taken. Choose another username."].exists)
         XCTAssertFalse(submit.isEnabled)
         username.tap()
@@ -133,7 +133,7 @@ final class CaperUIKitTests: XCTestCase {
         XCTAssertTrue(submit.isEnabled)
         // Below the fields, possibly under the keyboard: scroll it clear first.
         let logOut = app.buttons["Log out"]
-        if !logOut.isHittable { app.staticTexts["Choose how you show up."].swipeUp() }
+        if !logOut.isHittable { app.staticTexts["Set up your profile"].swipeUp() }
         logOut.tap()
         XCTAssertTrue(app.textFields["login-email"].waitForExistence(timeout: 10), "Log out returns to sign-in")
     }
@@ -148,7 +148,7 @@ final class CaperUIKitTests: XCTestCase {
         app.textFields["Display name"].typeText("Fixture New")
         let submit = app.buttons["profile-continue"]
         XCTAssertTrue(submit.isEnabled)
-        if !submit.isHittable { app.staticTexts["Choose how you show up."].swipeUp() }
+        if !submit.isHittable { app.staticTexts["Set up your profile"].swipeUp() }
         screenshot("uikit-finish-setup")
         submit.tap()
         XCTAssertTrue(row(Self.latest).waitForExistence(timeout: 30), "The workspace opens at the latest message")

@@ -114,8 +114,8 @@ internal class AudioCapture private constructor(private val handle: Long) {
                         if (!target.isFile || sha256(target) != expected) {
                             val staging = context.noBackupFilesDir.resolve("dpdfnet8_48khz_hr.onnx.tmp")
                             context.assets.open("dpdfnet8_48khz_hr.onnx").use { source -> staging.outputStream().use(source::copyTo) }
-                            check(sha256(staging) == expected) { "Bundled audio model failed validation." }
-                            check(staging.renameTo(target)) { "Cannot prepare local audio model." }
+                            check(sha256(staging) == expected) { "Couldn’t start voice enhancement. Try again." }
+                            check(staging.renameTo(target)) { "Couldn’t start voice enhancement. Try again." }
                         }
                         verifiedModelPath = path
                     }

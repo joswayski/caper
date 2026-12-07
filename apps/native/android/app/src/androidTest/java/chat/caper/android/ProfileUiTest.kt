@@ -73,7 +73,7 @@ class ProfileUiTest {
                 }
             }
         }
-        compose.onNodeWithText("Choose how you show up.").assertExists()
+        compose.onNodeWithText("Set up your profile").assertExists()
         compose.onNodeWithText("Create your profile").assertDoesNotExist()
         compose.onNodeWithText("Save profile").assertDoesNotExist()
         compose.onNodeWithText("Finish setup").assertIsNotEnabled()

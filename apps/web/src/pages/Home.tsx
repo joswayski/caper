@@ -109,7 +109,7 @@ export default function Home({ account, initialNow, latestChanges, downloadPlatf
               your <Rolodex words={rotatingWords} />
             </span>
           </h1>
-          <p className="hero-lede">Fast chat, clear voice calls, and screen sharing—without the clutter.</p>
+          <p className="hero-lede">Chat, voice calls, and screen sharing.</p>
           <div className="app-downloads">
             {download && platform === "android" && <AndroidBetaSteps groupUrl={download.url} />}
             <div className="download-actions">

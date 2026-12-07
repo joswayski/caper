@@ -394,7 +394,7 @@ import kotlinx.coroutines.launch
     }
     if (draft.sending) Text("Sending…", Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = TextMuted, fontSize = 12.sp)
     draft.error?.let {
-        Text(if (draft.uncertain) "Delivery isn’t confirmed. $it Send retries the same message." else it,
+        Text(if (draft.uncertain) "Your message may not have sent. $it Send retries the same message." else it,
             Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = ErrorText, fontSize = 12.sp)
     }
 }

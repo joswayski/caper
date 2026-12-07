@@ -308,7 +308,7 @@ test("a send that failed offline is retried once when the connection returns, un
     createdAt: history.messages[0].createdAt,
   };
   await act(async () => client.emit({ phase: "ready", online: true, author: history.messages[0].author }));
-  await act(async () => client.emit({ online: false, pendingSend, sendError: "Not confirmed yet." }));
+  await act(async () => client.emit({ online: false, pendingSend, sendError: "May not have sent." }));
   expect(client.sent).toEqual([]);
   await act(async () => client.emit({ online: true }));
   expect(client.sent).toEqual([["sent in a tunnel", { threadRootId: undefined, broadcast: undefined }]]);

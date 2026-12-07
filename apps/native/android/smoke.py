@@ -613,7 +613,7 @@ def main() -> None:
         "Connection details are only offered while connected"
     )
     tap(text="Audio test")
-    audio = capture("caper-android-audio-prejoin", "Audio tests run locally — only you can hear them.")
+    audio = capture("caper-android-audio-prejoin", "Only you can hear audio tests.")
     for label in ("Test microphone volume", "Voice processing", "Test speaker volume"):
         assert find(audio, description=label) is not None, f"Missing labeled slider: {label}"
     for label in (
@@ -657,13 +657,13 @@ def main() -> None:
     )
     wait_for(text="0%")
     # The microphone test sits below the fold of the tall dialog.
-    lower = reveal("Test microphone", anchor="Audio tests run locally — only you can hear them.")
+    lower = reveal("Test microphone", anchor="Only you can hear audio tests.")
     assert find(lower, text="Input level") is not None, "Missing audio test copy: Input level"
     # Closing the Audio test returns to Settings → Voice & audio.
     tap(description="Close Audio test")
     tap(text="Audio test")
     capture("caper-android-audio-prejoin-zero-output", "0%")
-    reveal("Test microphone", anchor="Audio tests run locally — only you can hear them.")
+    reveal("Test microphone", anchor="Only you can hear audio tests.")
     tap(description="Close Audio test")
     tap(description="Back to Settings")
     tap(description="Close Settings")
@@ -821,7 +821,7 @@ def main() -> None:
     tap(description="User Settings")
     tap(text="Voice & audio")
     tap(text="Audio test")
-    audio_narrow = capture("caper-android-audio-prejoin-narrow", "Audio tests run locally — only you can hear them.")
+    audio_narrow = capture("caper-android-audio-prejoin-narrow", "Only you can hear audio tests.")
     assert find(audio_narrow, description="Test microphone volume") is not None
     tap(description="Close Audio test")
     # Back from a page returns to Settings, and from Settings to the app.

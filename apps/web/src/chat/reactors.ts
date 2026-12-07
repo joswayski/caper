@@ -179,8 +179,7 @@ export function loadReactors(channelId: string, messageId: string, reactionSeq =
     );
     if (!response.ok) throw await apiError(response, "Reactions are unavailable.");
     const list: unknown = await response.json();
-    if (!isReactionList(list) || list.messageId !== messageId)
-      throw new Error("The chat service returned invalid reactions.");
+    if (!isReactionList(list) || list.messageId !== messageId) throw new Error("Couldn’t load reactions.");
     const previous = cache.get(key);
     // Different revisions may load concurrently; completion order is not freshness.
     if (!previous || BigInt(list.reactionSeq) >= BigInt(previous.reactionSeq)) {

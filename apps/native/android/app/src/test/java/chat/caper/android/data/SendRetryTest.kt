@@ -25,7 +25,7 @@ class SendRetryTest {
         // An upload interrupted or failed by storage retries; a file problem does not.
         assertTrue(transientSendFailure(UploadException("The upload was interrupted.", transient = true)))
         assertFalse(transientSendFailure(UploadException("This file is empty.")))
-        assertFalse(transientSendFailure(IllegalStateException("Chat session is unavailable.")))
+        assertFalse(transientSendFailure(IllegalStateException("Not connected to chat.")))
     }
 
     @Test fun `queued messages return to the composer after its text when the conversation closes`() {

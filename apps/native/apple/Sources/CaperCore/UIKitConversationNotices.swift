@@ -128,7 +128,7 @@ import Observation
             }
             if let root = chat.pendingMessage?.threadRootId, !chat.sending,
                chat.error != nil || chat.sendRejected, chat.threadRootID != root {
-                rows.append(row([label(chat.sendRejected ? "A thread reply wasn’t sent." : "A thread reply couldn’t be confirmed.", error: true),
+                rows.append(row([label(chat.sendRejected ? "A thread reply wasn’t sent." : "A thread reply may not have sent.", error: true),
                     UIKitMessageDialog.button("Review reply") { Task { await chat.openThread(root) } }]))
             }
             if let notice = chat.scheduleNotice { rows.append(label(notice, id: "schedule-notice")) }
@@ -168,7 +168,7 @@ import Observation
         render()
     }
     private func sessionError(_ text: String) -> UIView {
-        row([label(text, error: true), UIKitMessageDialog.button("Retry session") { [model] in Task { await model.chat.retrySession() } }])
+        row([label(text, error: true), UIKitMessageDialog.button("Reconnect") { [model] in Task { await model.chat.retrySession() } }])
     }
 }
 

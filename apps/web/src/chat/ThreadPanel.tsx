@@ -933,7 +933,7 @@ export default function ThreadPanel({
               <p className="chat-inline-error" role="alert">
                 {state.sessionError}{" "}
                 <button type="button" onClick={() => client?.retrySession()}>
-                  Retry session
+                  Reconnect
                 </button>
               </p>
             )}
@@ -944,7 +944,7 @@ export default function ThreadPanel({
             )}
             {pending && state.sendError && (
               <p className="chat-inline-error" role="alert">
-                {state.sendRejected ? "Not sent." : "Not confirmed yet."} {state.sendError}{" "}
+                {state.sendRejected ? "Not sent." : "May not have sent."} {state.sendError}{" "}
                 {state.sendRejected ? (
                   <>
                     <button

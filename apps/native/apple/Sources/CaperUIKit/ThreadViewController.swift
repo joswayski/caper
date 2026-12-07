@@ -46,7 +46,7 @@ final class ThreadViewController: UIViewController, UICollectionViewDelegate {
     private var composerStack: UIStackView!
     private let backdrop = ComposerBackdropView()
     private lazy var fileDrop = UIKitFileDrop(model: model, inThread: true)
-    /// The preview note, a failed action, Retry session and the pending note.
+    /// The preview note, a failed action, Reconnect and the pending note.
     private lazy var notices = UIKitConversationNotices(model: model, inThread: true)
     var closed: (() -> Void)?
     /// "You’re viewing older messages", while the reader is up in the replies

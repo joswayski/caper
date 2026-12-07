@@ -264,7 +264,7 @@ try {
   evaluate("reactionFixture.releases.splice(0).forEach(release => release(503))");
   wait('document.body.textContent.includes("TEST FIXTURE session unavailable")');
   check(true);
-  browser("find", "role", "button", "click", "--name", "Retry session", "--exact");
+  browser("find", "role", "button", "click", "--name", "Reconnect", "--exact");
   wait("reactionFixture.releases.length > 0");
   evaluate("reactionFixture.releases.splice(0).forEach(release => release(200))");
   wait('document.querySelector(".chat-reaction").getAttribute("aria-disabled") === "false"');

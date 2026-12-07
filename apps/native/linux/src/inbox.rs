@@ -735,7 +735,7 @@ impl App {
                 row.append(&self.inbox_file_chips(item, &reply.files, editable));
                 if reply.retry_id.is_some() {
                     let note = label(
-                        "Delivery is uncertain. Send again to retry the same message and attachments.",
+                        "Your message may not have sent. Send again to make sure it arrives.",
                         &["muted", "small"],
                     );
                     note.set_wrap(true);

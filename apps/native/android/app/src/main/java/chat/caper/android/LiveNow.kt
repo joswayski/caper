@@ -320,7 +320,7 @@ internal fun formatVoiceSessionDuration(startedAt: Long, now: Long): String {
     Text(
         duration,
         modifier.clearAndSetSemantics {
-            contentDescription = "Voice session duration"
+            contentDescription = "Call duration"
             stateDescription = duration
         },
         color = color,

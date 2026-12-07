@@ -5,8 +5,8 @@ import { formatLimitValue, limitsSpec } from "../docs/limits";
 
 const TOC: TocItem[] = [
   { id: "reference", label: "Reference guides" },
-  { id: "highlights", label: "Key limits at a glance" },
-  { id: "machine-readable", label: "Machine-readable metadata" },
+  { id: "highlights", label: "Common limits" },
+  { id: "machine-readable", label: "Limits as JSON" },
 ];
 
 const CURL_SNIPPET = "curl -s https://caper.chat/api/limits | jq";
@@ -25,13 +25,13 @@ export const Route = createFileRoute("/docs/")({
       { title: "Docs — Caper" },
       {
         name: "description",
-        content: "Reference documentation for Caper limits, quotas, permissions, and live metadata endpoints.",
+        content: "Caper’s limits, quotas, and space permissions.",
       },
       { property: "og:url", content: "https://caper.chat/docs" },
       { property: "og:title", content: "Caper Documentation" },
       {
         property: "og:description",
-        content: "Reference documentation for Caper limits, quotas, permissions, and live metadata endpoints.",
+        content: "Caper’s limits, quotas, and space permissions.",
       },
     ],
   }),
@@ -41,9 +41,9 @@ export const Route = createFileRoute("/docs/")({
 function DocsOverview() {
   const highlights = [
     { value: defaultValue("messages.maxCharacters"), label: "Max message length" },
-    { value: defaultValue("files.maxFileBytes"), label: "Max media / single upload" },
-    { value: defaultValue("files.storageQuotaBytes"), label: "Account storage quota" },
-    { value: defaultValue("profiles.pictureMaxBytes"), label: "Profile & space picture cap" },
+    { value: defaultValue("files.maxFileBytes"), label: "Largest photo or video" },
+    { value: defaultValue("files.storageQuotaBytes"), label: "Storage per account" },
+    { value: defaultValue("profiles.pictureMaxBytes"), label: "Largest profile picture" },
   ];
 
   return (
@@ -53,15 +53,11 @@ function DocsOverview() {
       </p>
       <h1 className="docs-title">Caper Documentation</h1>
       <p className="docs-lead">
-        Product reference for how Caper works today — limits, file and media quotas, and space permissions. Every table
-        is backed by the same specification files enforced by the API, so documentation stays in sync with production.
+        What Caper allows today: message and file limits, storage, and who can do what in a space.
       </p>
 
       <section className="docs-section" id="reference">
         <DocsSectionHeading id="reference">Reference guides</DocsSectionHeading>
-        <p className="docs-section-desc">
-          Start with the live limits reference or explore how space and channel permission bitmasks resolve.
-        </p>
         <div className="docs-cards">
           <Link className="docs-card" to="/docs/limits">
             <div className="docs-card-head">
@@ -72,8 +68,7 @@ function DocsOverview() {
             </div>
             <h3 className="docs-card-title">Limits &amp; quotas</h3>
             <p className="docs-card-desc">
-              Message length, attachments, storage quotas, profile pictures, voice calls, spaces, channels, and invite
-              links — synced with live API configuration.
+              Message length, attachments, storage, profile pictures, voice calls, spaces, channels, and invite links.
             </p>
           </Link>
 
@@ -86,17 +81,14 @@ function DocsOverview() {
             </div>
             <h3 className="docs-card-title">Permissions</h3>
             <p className="docs-card-desc">
-              Bit positions, scopes, built-in role templates, and default bitmasks for space and channel access control.
+              What each space and channel permission allows, and the built-in role templates.
             </p>
           </Link>
         </div>
       </section>
 
       <section className="docs-section" id="highlights">
-        <DocsSectionHeading id="highlights">Key limits at a glance</DocsSectionHeading>
-        <p className="docs-section-desc">
-          Common defaults enforced across Web, Mac, Windows, Linux, iPhone, and Android.
-        </p>
+        <DocsSectionHeading id="highlights">Common limits</DocsSectionHeading>
         <div className="docs-highlights">
           {highlights.map((item) => (
             <div className="docs-stat-tile" key={item.label}>
@@ -108,11 +100,10 @@ function DocsOverview() {
       </section>
 
       <section className="docs-section" id="machine-readable">
-        <DocsSectionHeading id="machine-readable">Machine-readable metadata</DocsSectionHeading>
+        <DocsSectionHeading id="machine-readable">Limits as JSON</DocsSectionHeading>
         <p className="docs-section-desc">
-          Caper exposes current product limits as public JSON at{" "}
-          <code className="docs-inline-code">GET /api/limits</code>. As Caper’s public API takes shape, this docs hub
-          will expand with endpoint references, authentication, and rate-limit headers alongside these core schemas.
+          The current limits are also available as JSON at <code className="docs-inline-code">GET /api/limits</code>,
+          without signing in.
         </p>
         <div className="docs-code-card">
           <div className="docs-code-header">

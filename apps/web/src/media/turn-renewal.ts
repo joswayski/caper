@@ -141,7 +141,7 @@ export class TurnRenewal {
           ),
         );
         this.live();
-        if (!answer.sessionDescription) throw new Error("The media service did not answer ICE restart.");
+        if (!answer.sessionDescription) throw new Error("Couldn’t reconnect the call.");
         await this.pc.setRemoteDescription(withOpusDtx(answer.sessionDescription));
         this.live();
         await this.retry(() =>

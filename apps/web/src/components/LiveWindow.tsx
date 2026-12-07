@@ -479,7 +479,6 @@ export default function LiveWindow({ joinTo }: { joinTo: "/login" | "/profile" |
           }}
         >
           <span className="live-invite">
-            <i aria-hidden="true" />
             <span className="live-invite-fine">
               {joinTo === "/spaces" ? "Click to open" : joinTo === "/profile" ? "Finish setup" : "Click to join"}
             </span>

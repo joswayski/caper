@@ -3096,7 +3096,7 @@ export default function Chat({
               target={forwardTarget}
               onClose={closeForward}
               onForward={(destination, messageId, key, text) => {
-                if (!clientRef.current) return Promise.reject(new Error("Chat session is unavailable."));
+                if (!clientRef.current) return Promise.reject(new Error("Not connected to chat."));
                 return clientRef.current.forward(destination, messageId, key, text);
               }}
               onSent={(count) => {
@@ -3106,7 +3106,7 @@ export default function Chat({
               onSchedule={
                 signedIn
                   ? async (destination, messageId, key, text, at, timeZone) => {
-                      if (!clientRef.current) throw new Error("Chat session is unavailable.");
+                      if (!clientRef.current) throw new Error("Not connected to chat.");
                       receiveScheduled(
                         await clientRef.current.schedule({
                           clientMessageId: key,
@@ -3172,7 +3172,7 @@ export default function Chat({
                 state.sendError &&
                 state.thread?.rootId !== state.pendingSend.threadRootId && (
                   <p className="chat-inline-error" role="alert">
-                    {state.sendRejected ? "A thread reply wasn’t sent." : "A thread reply couldn’t be confirmed."}{" "}
+                    {state.sendRejected ? "A thread reply wasn’t sent." : "A thread reply may not have sent."}{" "}
                     <button type="button" onClick={() => openThread(state.pendingSend!.threadRootId!)}>
                       Review reply
                     </button>
@@ -3183,7 +3183,7 @@ export default function Chat({
                 <p className="chat-inline-error" role="alert">
                   {state.sessionError}{" "}
                   <button type="button" onClick={() => clientRef.current?.retrySession()}>
-                    Retry session
+                    Reconnect
                   </button>
                 </p>
               )}

@@ -13,7 +13,7 @@
           "value": 4000,
           "unit": "characters",
           "scope": "Per message",
-          "note": "Counted in Unicode scalar values. Messages with attachments may omit text."
+          "note": "Some emoji count as more than one character. Messages with attachments can skip the text."
         },
         {
           "key": "messages.attachmentsPerMessage",
@@ -29,7 +29,7 @@
           "value": 20,
           "unit": "mentions",
           "scope": "Per message",
-          "note": "Distinct @username mentions resolved per message."
+          "note": "Different people you can @mention in one message."
         },
         {
           "key": "messages.linkPreviewsPerMessage",
@@ -37,7 +37,7 @@
           "value": 5,
           "unit": "previews",
           "scope": "Per message",
-          "note": "First five distinct URLs in a message receive rich link preview cards."
+          "note": "The first five links in a message get previews."
         },
         {
           "key": "messages.distinctReactionsPerMessage",
@@ -45,7 +45,7 @@
           "value": 50,
           "unit": "emoji",
           "scope": "Per message",
-          "note": "Unique Unicode or custom emoji types on a single message."
+          "note": "Different emoji on one message, including custom emoji."
         },
         {
           "key": "messages.totalReactionsPerMessage",
@@ -69,7 +69,7 @@
           "value": 100,
           "unit": "forwards",
           "scope": "Per message",
-          "note": "Total live forwards of one original message across all accounts."
+          "note": "How many times one message can be forwarded, by everyone combined."
         },
         {
           "key": "messages.forwardsPerMessagePerAccount",
@@ -85,7 +85,7 @@
           "value": 16000,
           "unit": "characters",
           "scope": "Per draft",
-          "note": "Longer than the send cap so works-in-progress never truncate while editing."
+          "note": "Longer than a message, so a draft isn’t cut off while you write it."
         },
         {
           "key": "messages.draftsPerAccount",
@@ -117,7 +117,7 @@
           "value": 30,
           "unit": "per_minute",
           "scope": "Per account, per channel",
-          "note": "Burst ceiling for one account posting into the same conversation."
+          "note": "How quickly one person can post in the same conversation."
         },
         {
           "key": "messages.channelSendRate",
@@ -132,7 +132,7 @@
     {
       "id": "files",
       "title": "Files, photos & media",
-      "description": "Upload ceilings, per-account storage quota, client-side media optimization targets, voice notes, and dictation.",
+      "description": "File sizes, storage, how photos and videos are resized, voice messages, and dictation.",
       "limits": [
         {
           "key": "files.maxFileBytes",
@@ -140,7 +140,7 @@
           "value": 5368709120,
           "unit": "bytes",
           "scope": "Per file",
-          "note": "Ceiling for photos, videos, audio, and single-request uploads. Generic files uploaded via multipart can use up to your remaining storage quota."
+          "note": "For photos, videos, and audio. Other files can use up to your remaining storage."
         },
         {
           "key": "files.storageQuotaBytes",
@@ -149,7 +149,7 @@
           "unit": "bytes",
           "scope": "Per account",
           "configurable": true,
-          "note": "Counts uploaded originals and previews until purged (about 24 hours after deletion). Profile pictures, space icons, and custom emoji do not count toward this quota."
+          "note": "Deleted files stop counting about 24 hours later. Profile pictures, space icons, and custom emoji don’t count."
         },
         {
           "key": "files.photoMaxEdgePx",
@@ -158,7 +158,7 @@
           "unit": "px",
           "scope": "Per photo",
           "configurable": true,
-          "note": "Longest side after client optimization (AVIF or WebP; flat screenshots use lossless PNG). Set to 0 to keep original dimensions."
+          "note": "Photos are resized to fit this on their longest side before they’re sent."
         },
         {
           "key": "files.videoMaxHeightPx",
@@ -167,7 +167,7 @@
           "unit": "px",
           "scope": "Per video",
           "configurable": true,
-          "note": "Short-edge ceiling when clients transcode videos to H.264 before upload. Set to 0 to upload unchanged."
+          "note": "Videos are compressed to this height before they’re sent."
         },
         {
           "key": "files.videoMaxBitrateKbps",
@@ -176,7 +176,7 @@
           "unit": "kbps",
           "scope": "Per video",
           "configurable": true,
-          "note": "Baseline bitrate target at 1080p30; scales proportionally for higher resolutions and frame rates."
+          "note": "For 1080p at 30 fps; higher resolutions and frame rates get proportionally more."
         },
         {
           "key": "files.maxMediaDimensionPx",
@@ -184,7 +184,7 @@
           "value": 32768,
           "unit": "px",
           "scope": "Per side",
-          "note": "Maximum accepted width or height metadata for uploaded image and video attachments."
+          "note": "Largest width or height for a photo or video."
         },
         {
           "key": "files.maxMediaDurationSeconds",
@@ -192,7 +192,7 @@
           "value": 86400,
           "unit": "seconds",
           "scope": "Per attachment",
-          "note": "Maximum reported duration for attached audio or video files."
+          "note": "Longest audio or video file you can attach."
         },
         {
           "key": "files.voiceMessageMaxSeconds",
@@ -200,7 +200,7 @@
           "value": 600,
           "unit": "seconds",
           "scope": "Per voice message",
-          "note": "Recorded as mono AAC with waveform and automatic transcription when enabled."
+          "note": "Voice messages come with an automatic transcript."
         },
         {
           "key": "files.dictationMaxSeconds",
@@ -208,7 +208,7 @@
           "value": 600,
           "unit": "seconds",
           "scope": "Per recording",
-          "note": "Audio is transcribed into your draft and discarded immediately; returned text caps at 4,000 characters."
+          "note": "Your words go into the message box and the audio is deleted. Up to 4,000 characters of text."
         },
         {
           "key": "files.uploadsPerMinute",
@@ -216,7 +216,7 @@
           "value": 30,
           "unit": "per_minute",
           "scope": "Per account",
-          "note": "New file upload reservations started per minute."
+          "note": "Files you can start uploading in one minute."
         },
         {
           "key": "files.pendingUploads",
@@ -224,14 +224,14 @@
           "value": 20,
           "unit": "concurrent",
           "scope": "Per account",
-          "note": "In-flight uploads awaiting completion. Unfinished reservations expire automatically."
+          "note": "Uploads that haven’t finished yet. Unfinished uploads are dropped automatically."
         }
       ]
     },
     {
       "id": "voice",
       "title": "Voice calls & screen sharing",
-      "description": "Real-time voice channel capacity and screen-share stream caps over Cloudflare Realtime.",
+      "description": "Call size and screen sharing quality.",
       "limits": [
         {
           "key": "voice.maxParticipants",
@@ -248,7 +248,7 @@
           "unit": "shares",
           "scope": "Per call",
           "configurable": true,
-          "note": "Concurrent screen shares inside one voice call (hard server ceiling is 4)."
+          "note": "Screens that can be shared at the same time in one voice call."
         },
         {
           "key": "voice.screenShareMaxHeightPx",
@@ -256,7 +256,7 @@
           "value": 1080,
           "unit": "px",
           "scope": "Per stream",
-          "note": "Maximum vertical resolution published for a screen share."
+          "note": "Highest resolution for a shared screen."
         },
         {
           "key": "voice.screenShareMaxFps",
@@ -264,7 +264,7 @@
           "value": 60,
           "unit": "fps",
           "scope": "Per stream",
-          "note": "Maximum frame rate published for a screen share."
+          "note": "Highest frame rate for a shared screen."
         },
         {
           "key": "voice.screenShareMaxBitrateKbps",
@@ -272,7 +272,7 @@
           "value": 8000,
           "unit": "kbps",
           "scope": "Per stream",
-          "note": "Maximum video bitrate for a screen share stream."
+          "note": "Highest video bitrate for a shared screen."
         },
         {
           "key": "voice.screenShareCheckMinutes",
@@ -280,7 +280,7 @@
           "value": 30,
           "unit": "minutes",
           "scope": "Per share",
-          "note": "Sharers are prompted every 30 minutes and automatically stopped after 60 seconds without a response."
+          "note": "Caper asks “Still sharing?” every 30 minutes and stops the share if nobody answers within 60 seconds."
         }
       ]
     },
@@ -346,7 +346,7 @@
           "value": 80,
           "unit": "characters",
           "scope": "Per channel",
-          "note": "Lowercase ASCII letters separated by single hyphens (for example, design-review)."
+          "note": "Lowercase letters separated by single hyphens (for example, design-review)."
         },
         {
           "key": "spaces.categoryNameMaxCharacters",
@@ -394,7 +394,7 @@
           "value": 5,
           "unit": "names",
           "scope": "Per space",
-          "note": "Lifetime slugs reserved to one space under /invite/<name>; switching back to a previous name is free."
+          "note": "Each name stays reserved to its space at /invite/<name>. Switching back to an earlier name doesn’t use up another."
         }
       ]
     },
@@ -433,7 +433,7 @@
           "value": 32,
           "unit": "characters",
           "scope": "Per account",
-          "note": "Lowercase ASCII letters, digits, and underscores (a-z, 0-9, _)."
+          "note": "Lowercase letters, numbers, and underscores (a–z, 0–9, _)."
         },
         {
           "key": "profiles.displayNameMaxCharacters",
@@ -449,7 +449,7 @@
           "value": 5242880,
           "unit": "bytes",
           "scope": "Per picture",
-          "note": "Applies to both still and animated avatars and space icons (PNG, JPEG, WebP, and GIF). Larger GIFs are automatically shrunk on device."
+          "note": "For still and animated profile pictures and space icons (PNG, JPEG, WebP, and GIF). Larger GIFs are shrunk automatically."
         },
         {
           "key": "profiles.pictureMaxDimensionPx",
@@ -457,7 +457,7 @@
           "value": 1024,
           "unit": "px",
           "scope": "Per side",
-          "note": "Maximum width or height accepted for avatars and space icons. Clients crop still uploads to a 512 px square."
+          "note": "Largest width or height for a profile picture or space icon. Still pictures are cropped to a 512 px square."
         },
         {
           "key": "profiles.pictureUploadsPerDay",
@@ -481,7 +481,7 @@
           "value": 256,
           "unit": "px",
           "scope": "Per side",
-          "note": "Server ceiling; clients fit uploads to 128 px for crisp reactions."
+          "note": "Caper resizes custom emoji to 128 px."
         },
         {
           "key": "profiles.customEmojiNameMaxCharacters",

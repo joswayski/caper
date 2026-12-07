@@ -139,7 +139,9 @@ impl Connection {
                 tungstenite::Error::Http(response)
                     if matches!(response.status().as_u16(), 401 | 403 | 404) =>
                 {
-                    Failure::Denied("channel access or account session expired".into())
+                    Failure::Denied(
+                        "You no longer have access to this call. Sign in again or rejoin.".into(),
+                    )
                 }
                 _ => Failure::Retry("live updates are offline".into()),
             })?;

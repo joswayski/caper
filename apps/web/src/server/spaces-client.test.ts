@@ -310,7 +310,7 @@ test("DM preparation cancels abandoned reads, preserves explicit load errors, an
   await assert.rejects(navigation.take("direct000001", new AbortController().signal), /Access removed/);
   vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json(history("direct000001")));
   assert.deepEqual(await navigation.take("direct000001", new AbortController().signal), {
-    historyError: "The chat service returned the wrong conversation.",
+    historyError: "Couldn’t open this conversation.",
   });
   let prefetchSignal: AbortSignal | undefined;
   vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
@@ -397,7 +397,7 @@ test("failed speculation retries and rejects history for another space", async (
   const navigation = createSpaceNavigation();
   await assert.rejects(navigation.prepare("space1234567"), /Access removed/);
   denied = false;
-  await assert.rejects(navigation.take("space1234567"), /wrong space/);
+  await assert.rejects(navigation.take("space1234567"), /Couldn’t open this space/);
 });
 
 test("a message outage preserves channel navigation and space management", async () => {

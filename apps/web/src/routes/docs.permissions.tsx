@@ -49,13 +49,13 @@ export const Route = createFileRoute("/docs/permissions")({
       { title: "Permissions — Caper Docs" },
       {
         name: "description",
-        content: "Space and channel permission bits, decimal bitmasks, and role templates in Caper.",
+        content: "What each space and channel permission allows in Caper, and the built-in role templates.",
       },
       { property: "og:url", content: "https://caper.chat/docs/permissions" },
       { property: "og:title", content: "Permissions — Caper Docs" },
       {
         property: "og:description",
-        content: "Space and channel permission bits, decimal bitmasks, and role templates in Caper.",
+        content: "What each space and channel permission allows in Caper, and the built-in role templates.",
       },
     ],
   }),
@@ -107,22 +107,16 @@ function PermissionsDocs() {
 
       <h1 className="docs-title">Permissions</h1>
       <p className="docs-lead">
-        Spaces use integer bitmasks serialized as decimal strings to represent channel and space-wide capabilities. Bits
-        tagged <span className="docs-tag docs-tag-live">Default</span> are granted to{" "}
-        <code className="docs-inline-code">@everyone</code> on new spaces.
+        What each permission lets people do in a space. Permissions marked{" "}
+        <span className="docs-tag docs-tag-live">Default</span> are given to{" "}
+        <code className="docs-inline-code">@everyone</code> in new spaces.
       </p>
-
-      <div className="docs-meta-row">
-        <span className="docs-pill">{spec.permissions.length} permission flags</span>
-        <span className="docs-pill docs-pill-mono">@everyone = {spec.everyoneDefault}</span>
-        <span className="docs-pill docs-pill-mono">channelMask = {spec.channelMask}</span>
-      </div>
 
       <section className="docs-section" id="channel-permissions">
         <DocsSectionHeading id="channel-permissions">Channel permissions</DocsSectionHeading>
         <p className="docs-section-desc">
-          Bits 0–9 apply per channel and can be allowed, inherited, or denied on individual channels for{" "}
-          <code className="docs-inline-code">@everyone</code>, roles, and specific members.
+          These can be allowed or denied on each channel for <code className="docs-inline-code">@everyone</code>, a
+          role, or a member.
         </p>
         <PermissionTable entries={channelPermissions} />
       </section>
@@ -130,15 +124,14 @@ function PermissionsDocs() {
       <section className="docs-section" id="space-permissions">
         <DocsSectionHeading id="space-permissions">Space permissions</DocsSectionHeading>
         <p className="docs-section-desc">
-          Bits 16–26 apply across the entire space. Space owners implicitly hold every permission, and{" "}
-          <code className="docs-inline-code">ADMINISTRATOR</code> bypasses channel-level denials.
+          These apply to the whole space. The owner has every permission, and Administrator overrides channel denials.
         </p>
         <PermissionTable entries={spacePermissions} />
       </section>
 
       <section className="docs-section" id="role-templates">
         <DocsSectionHeading id="role-templates">Role templates</DocsSectionHeading>
-        <p className="docs-section-desc">Built-in starting presets available when creating a role in space settings.</p>
+        <p className="docs-section-desc">Starting points when you create a role in space settings.</p>
         <div className="docs-table-card">
           <table className="docs-table">
             <thead>
@@ -169,15 +162,9 @@ function PermissionsDocs() {
       <section className="docs-section" id="bitmask-format">
         <DocsSectionHeading id="bitmask-format">Bitmask format</DocsSectionHeading>
         <p className="docs-section-desc">
-          Permission sets travel in JSON as base-10 strings (for example{" "}
-          <code className="docs-inline-code">&quot;{spec.everyoneDefault}&quot;</code>) so flags remain lossless across
-          JavaScript, Swift, Kotlin, and Rust clients as higher bits are added.
+          In the API, a set of permissions is a decimal string of these bits, such as{" "}
+          <code className="docs-inline-code">&quot;{spec.everyoneDefault}&quot;</code> for the defaults.
         </p>
-        <div className="docs-callout">
-          <strong>Single source of truth:</strong> Generated directly from{" "}
-          <code className="docs-inline-code">shared/permissions/permissions.json</code>, which is test-verified against
-          the API and every native client.
-        </div>
       </section>
     </DocsArticle>
   );

@@ -3279,7 +3279,7 @@ export default function Call({
           )}
           {audioPanel === "mic" && (
             <>
-              <p className="noise-status">Audio tests run locally — only you can hear them.</p>
+              <p className="noise-status">Only you can hear audio tests.</p>
               <div className="audio-test-devices">
                 <div>
                   <AudioDevicePicker

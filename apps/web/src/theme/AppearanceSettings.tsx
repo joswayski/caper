@@ -50,7 +50,6 @@ export default function AppearanceSettings({ compact = false }: { compact?: bool
 
   return (
     <section className="appearance-settings" data-compact={compact ? "" : undefined} aria-label="Appearance">
-      {!compact && <p className="appearance-eyebrow">Appearance</p>}
       <h2 className="appearance-heading">Theme</h2>
       <p className="appearance-copy">Choose how Caper looks on this device.</p>
 

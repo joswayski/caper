@@ -529,7 +529,7 @@ export class AppGateway {
       if (!pending) return;
       if (frame.status >= 200 && frame.status < 300) this.finishCommand(frame.id, frame.body);
       else {
-        const detail = errorBody(frame.body, `Call service returned ${frame.status}.`);
+        const detail = errorBody(frame.body, `Couldn’t connect to the call (${frame.status}).`);
         const isPending = frame.status === 409 && detail.code === "command_pending";
         const isGatewayDraining = frame.status === 503 && detail.code === "gateway_draining";
         const isApiDraining = frame.status === 503 && detail.code === "api_draining" && pending.retries < 3;

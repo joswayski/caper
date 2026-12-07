@@ -2662,7 +2662,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                             }
                         }
                         DraftCounter(draft.text)
-                        if (state.pendingMessage?.rejected == true && pending == null) Text("Confirm or dismiss the pending message first.", color = TextMuted)
+                        if (state.pendingMessage?.rejected == true && pending == null) Text("Edit or dismiss the unsent message first.", color = TextMuted)
                     } } else Text(when {
                         state.canParticipate -> "You don’t have permission to send messages in this channel."
                         state.selectedDirect?.incoming == true -> "Accept the request to reply."
@@ -2979,7 +2979,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                     channelPending?.error?.let { pending ->
                         val editable = canEditRejectedMessage(draft.text, channelPending.text)
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(if (channelPending.uploadFailed) pending else if (channelPending.rejected) "Not sent. $pending" else "Not confirmed yet. $pending", Modifier.weight(1f), color = ErrorText, fontSize = 11.sp)
+                            Text(if (channelPending.uploadFailed) pending else if (channelPending.rejected) "Not sent. $pending" else "May not have sent. $pending", Modifier.weight(1f), color = ErrorText, fontSize = 11.sp)
                             TextButton({
                                 if (channelPending.rejected) {
                                     if (editable) viewModel.discardPending(restoreFiles = true)?.let { updateDraft(TextFieldValue(it, TextRange(it.length))) }
@@ -3025,7 +3025,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                         state.pendingMessage?.takeIf { it.error != null && it.threadRootId != state.thread?.rootId }?.let { pending ->
                             pending.threadRootId?.let { root ->
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(if (pending.rejected) "A thread reply wasn’t sent." else "A thread reply couldn’t be confirmed.", Modifier.weight(1f), color = ErrorText, fontSize = 12.sp)
+                                    Text(if (pending.rejected) "A thread reply wasn’t sent." else "A thread reply may not have sent.", Modifier.weight(1f), color = ErrorText, fontSize = 12.sp)
                                     TextButton({ viewModel.openThread(root) }, shape = MaterialTheme.shapes.small) { Text("Review reply") }
                                 }
                             }
@@ -3033,7 +3033,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                         state.sessionError?.let { error ->
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(error, Modifier.weight(1f), color = ErrorText, fontSize = 12.sp)
-                                TextButton(viewModel::retrySession, shape = MaterialTheme.shapes.small) { Text("Retry session", fontSize = 12.sp) }
+                                TextButton(viewModel::retrySession, shape = MaterialTheme.shapes.small) { Text("Reconnect", fontSize = 12.sp) }
                             }
                         }
                         state.attachmentError?.let { error -> Text(error, Modifier.padding(bottom = 6.dp), color = ErrorText, fontSize = 12.sp) }
@@ -5651,7 +5651,6 @@ internal fun counterTone(count: Int): Color {
 /** Web's status pages for a launch that didn't load: today's character, what failed and Try again. */
 @Composable private fun UnavailableScreen(screen: SessionScreen.Unavailable, loggingOut: Boolean, error: String?, retry: () -> Unit, logout: () -> Unit) = AuthFrame {
     Avatar("Caper", 72.dp, Modifier.padding(bottom = 20.dp), avatarId = LocalBrandAvatar.current)
-    if (screen.account == null) Text("SOMETHING WENT WRONG", Modifier.padding(bottom = 6.dp), color = TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
     Text(if (screen.account == null) "Caper didn’t load." else "Spaces are unavailable.", Modifier.semantics { heading() },
         style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
     Text(if (screen.account == null) "Check your connection, then try again." else screen.message,
@@ -5764,10 +5763,7 @@ internal fun counterTone(count: Int): Color {
     // `error` is app-wide: Edit profile shows only its own save's failure, never an earlier one.
     var submitted by remember { mutableStateOf(close == null) }
     val form: @Composable ColumnScope.() -> Unit = {
-        if (close == null) Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("ONE LAST THING", color = TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
-            Text("Choose how you show up.", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-        }
+        if (close == null) Text("Set up your profile", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         if (picture != null) { picture(); HorizontalDivider(color = Border) }
         // Web's field hints (account/ProfileForm.tsx).
         OutlinedTextField(username, { username = normalizeUsername(it) }, label = { Text("Username") }, singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth(),

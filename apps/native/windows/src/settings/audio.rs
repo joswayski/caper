@@ -184,7 +184,7 @@ fn track(x: f32, w: f32) -> (f32, f32) {
 
 impl Builder<'_> {
     /// The Audio test page: Devices (microphone, speaker, volumes, refresh)
-    /// first, then Audio tests ("Only you can hear these tests.", speaker
+    /// first, then Audio tests ("Only you can hear audio tests.", speaker
     /// test, and the microphone test with voice enhancement).
     pub(super) fn audio(&mut self, s: &AudioSnap) -> Result<()> {
         let header_y = self.y;
@@ -216,10 +216,7 @@ impl Builder<'_> {
         self.separator();
         self.text("Audio tests", Style::Section)?;
         self.y += 4.0;
-        self.text(
-            "Audio tests run locally \u{2014} only you can hear them.",
-            Style::Detail,
-        )?;
+        self.text("Only you can hear audio tests.", Style::Detail)?;
         self.y += 12.0;
         let test = if s.speaker_testing {
             "Stop speaker test"

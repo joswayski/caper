@@ -79,7 +79,7 @@ import AppKit
     override var dismissDisabled: Bool { picker?.isShown == true }
     init(voice: VoiceClient, debugEnabled: Bool, close: @escaping () -> Void) {
         state = NativeAudioTest(voice: voice)
-        super.init(title: "Audio test", detail: "Audio tests run locally — only you can hear them.", closeLabel: "Close audio settings", identifier: "audio-preferences-sheet", close: close)
+        super.init(title: "Audio test", detail: "Only you can hear audio tests.", closeLabel: "Close audio settings", identifier: "audio-preferences-sheet", close: close)
         header.close.setAccessibilityIdentifier("close-audio-preferences")
         subviews.compactMap { $0 as? NSScrollView }.first?.setAccessibilityIdentifier("audio-preferences-controls")
         input.setAccessibilityIdentifier("audio-input-device"); output.setAccessibilityIdentifier("audio-output-device")
@@ -226,7 +226,7 @@ import MediaPlayer
         samples.axis = .vertical; samples.spacing = 8; [natural!, enhanced!, stopPlayback!].forEach(samples.addArrangedSubview); samples.accessibilityLabel = "Recorded samples"
         meterView.layer.addSublayer(meter.shape); meterView.heightAnchor.constraint(equalToConstant: 36).isActive = true; meterView.isAccessibilityElement = true
         let fixture = Self.label("TEST FIXTURE — completed local recording layout only; no microphone or playback."); fixture.isHidden = !state.recordedPreview
-        [Self.label("Audio tests run locally — only you can hear them."), inputRoute, Self.label("Microphone follows the system audio route."), inputLabel, inputGain,
+        [Self.label("Only you can hear audio tests."), inputRoute, Self.label("Microphone follows the system audio route."), inputLabel, inputGain,
          output, outputLabel, outputGain, speaker!, Self.label("Test your microphone", size: 14, bold: true), Self.label("Record a short clip to compare natural and enhanced audio."), strengthLabel, strength,
          Self.label("Natural                                  Enhanced"), record!, elapsed, meterView, fixture, status, samples].forEach(body.addArrangedSubview)
         if debugEnabled {

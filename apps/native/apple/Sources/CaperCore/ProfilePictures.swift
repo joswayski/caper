@@ -273,7 +273,7 @@ public enum ProfilePicturePolicy {
             default: return FriendlyError.message(for: error)
             }
         }
-        if error is StorageUploadError { return "Storage refused the upload. Try again." }
+        if error is StorageUploadError { return "Couldn’t upload this picture. Try again." }
         return FriendlyError.message(for: error)
     }
 
@@ -444,7 +444,7 @@ public enum ProfilePictureUploader {
         do {
             try Task.checkCancellation()
             guard let upload = reservation.upload else {
-                throw APIError(status: 502, message: "The upload service returned an invalid response.")
+                throw APIError(status: 502, message: "Couldn’t upload this picture. Try again.")
             }
             try await api.putToStorage(upload, body: .file(cleaned.url))
             try Task.checkCancellation()

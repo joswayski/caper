@@ -195,13 +195,13 @@ import CaperCore
         othersDivider.backgroundColor = CaperThemeStore.callTrayBorderColor.cgColor
         CATransaction.commit()
 
-        if !CaperAccessibility.reduceMotion {
-            if wasPending != pending { dotLayer.removeAnimation(forKey: "pulse") }
+        // Pulses only while connecting; a connected call's dot holds a steady green.
+        if pending, !CaperAccessibility.reduceMotion {
             if dotLayer.animation(forKey: "pulse") == nil {
                 let pulse = CABasicAnimation(keyPath: "opacity")
                 pulse.fromValue = 1.0
-                pulse.toValue = pending ? 0.35 : 0.65
-                pulse.duration = pending ? 0.7 : 1.6
+                pulse.toValue = 0.35
+                pulse.duration = 0.7
                 pulse.autoreverses = true
                 pulse.repeatCount = .infinity
                 pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)

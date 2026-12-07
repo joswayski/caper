@@ -162,7 +162,7 @@ impl Api {
         let challenge_id = value["challengeId"]
             .as_str()
             .map(str::to_owned)
-            .ok_or_else(|| invalid("The sign-in service returned an invalid challenge."))?;
+            .ok_or_else(|| invalid("Couldn\u{2019}t send a sign-in code. Try again."))?;
         Ok(crate::sign_in::CodeChallenge {
             challenge_id,
             resend_after_seconds: value["resendAfterSeconds"].as_u64(),
@@ -187,7 +187,7 @@ impl Api {
             Some(json!({"challengeId":challenge,"code":code,"tokenTransport":"bearer"})),
         )?;
         if verified.token.is_empty() {
-            return Err(invalid("The sign-in service returned an invalid session."));
+            return Err(invalid("Couldn\u{2019}t sign in. Try again."));
         }
         Ok((verified.account, verified.token))
     }
@@ -282,7 +282,7 @@ impl Api {
     ) -> Result<Vec<crate::custom_emoji::EmojiSpace>, ApiError> {
         let body: Value = self.request(Method::GET, "api/emojis", Some(token), None, None)?;
         crate::custom_emoji::parse_spaces(&body)
-            .ok_or_else(|| invalid("Caper returned an invalid response."))
+            .ok_or_else(|| invalid("Couldn\u{2019}t load emoji. Try again."))
     }
 
     /// `GET /api/spaces/{space}/emojis`: its emoji, who added each, and
@@ -1951,7 +1951,7 @@ impl Api {
             })?;
         let body: Value = checked(response)?
             .json()
-            .map_err(|_| invalid("Caper returned an invalid response."))?;
+            .map_err(|_| invalid("Couldn\u{2019}t transcribe your recording. Try again."))?;
         Ok(body["text"].as_str().unwrap_or_default().trim().to_owned())
     }
 
@@ -1998,7 +1998,7 @@ impl Api {
         }
         response
             .json()
-            .map_err(|_| UploadError::new("The upload service returned an invalid response."))
+            .map_err(|_| UploadError::new("Couldn\u{2019}t upload this file. Try again."))
     }
 
     /// `POST /api/assets/{id}/complete`: the API verifies the stored bytes
@@ -2031,7 +2031,7 @@ impl Api {
         }
         response
             .json()
-            .map_err(|_| UploadError::new("The upload service returned an invalid response."))
+            .map_err(|_| UploadError::new("Couldn\u{2019}t upload this file. Try again."))
     }
 
     /// `POST /api/assets/{id}/parts`: presigned `PUT`s for some parts
@@ -2051,7 +2051,7 @@ impl Api {
         }
         response
             .json()
-            .map_err(|_| UploadError::new("The upload service returned an invalid response."))
+            .map_err(|_| UploadError::new("Couldn\u{2019}t upload this file. Try again."))
     }
 
     /// Best-effort cancellation; server expiry remains the offline fallback.
@@ -2081,9 +2081,8 @@ impl Api {
         headers: &BTreeMap<String, String>,
         body: reqwest::blocking::Body,
     ) -> Result<(), UploadError> {
-        let url = media_url(url).ok_or_else(|| {
-            UploadError::new("The upload service returned an invalid storage address.")
-        })?;
+        let url = media_url(url)
+            .ok_or_else(|| UploadError::new("Couldn\u{2019}t upload this file. Try again."))?;
         let mut request = self.upload.put(url);
         for (name, value) in headers {
             request = request.header(name, value);
@@ -2205,7 +2204,12 @@ impl Api {
             Some(chat_token),
             Some(json!({"text":text,"expectedRevision":original.revision})),
         )?;
-        Self::edit_snapshot(message, &original.channel_id, &original.id)
+        Self::edit_snapshot(
+            message,
+            &original.channel_id,
+            &original.id,
+            "Couldn\u{2019}t save your edit. Try again.",
+        )
     }
 
     /// Delete the author's own message, authorized like `edit_message`. The
@@ -2225,9 +2229,14 @@ impl Api {
             None,
         )?;
         if tombstone.deleted_at.is_none() {
-            return Err(invalid("Caper returned an invalid message snapshot."));
+            return Err(invalid("Couldn\u{2019}t delete the message. Try again."));
         }
-        Self::edit_snapshot(tombstone, channel, message)
+        Self::edit_snapshot(
+            tombstone,
+            channel,
+            message,
+            "Couldn\u{2019}t delete the message. Try again.",
+        )
     }
 
     pub fn load_message(
@@ -2243,14 +2252,25 @@ impl Api {
             None,
             None,
         )?;
-        Self::edit_snapshot(snapshot, channel, message)
+        Self::edit_snapshot(
+            snapshot,
+            channel,
+            message,
+            "Couldn\u{2019}t load this message. Try again.",
+        )
     }
 
-    fn edit_snapshot(message: Message, channel: &str, id: &str) -> Result<Message, ApiError> {
+    /// `message` itself, if it is the one asked for; else `failure`.
+    fn edit_snapshot(
+        message: Message,
+        channel: &str,
+        id: &str,
+        failure: &str,
+    ) -> Result<Message, ApiError> {
         if message.id != id || message.channel_id != channel || message.validate().is_err() {
             return Err(ApiError {
                 status: None,
-                message: "Caper returned an invalid message snapshot.".into(),
+                message: failure.into(),
                 attempts_remaining: None,
                 code: None,
             });
@@ -2276,7 +2296,7 @@ impl Api {
         if !page.valid(message, before) {
             return Err(ApiError {
                 status: None,
-                message: "Caper returned invalid message history.".into(),
+                message: "Couldn\u{2019}t load the edit history. Try again.".into(),
                 attempts_remaining: None,
                 code: None,
             });
@@ -2355,7 +2375,7 @@ impl Api {
     ) -> Result<T, ApiError> {
         checked(self.raw(method, path, token, chat_token, body)?)?
             .json()
-            .map_err(|_| invalid("Caper returned an invalid response."))
+            .map_err(|_| invalid("Something went wrong. Try again."))
     }
 
     fn raw(
@@ -2468,7 +2488,7 @@ fn upload_failure(response: Response) -> UploadError {
     let mut error = match code.as_deref() {
         Some("media_too_large") => UploadError::new("Photos, videos and audio can be up to 5 GB."),
         Some("upload_incomplete") => {
-            UploadError::new("The upload did not arrive intact. Try again.")
+            UploadError::new("This file didn\u{2019}t upload completely. Try again.")
         }
         _ if status == StatusCode::PAYLOAD_TOO_LARGE => {
             UploadError::new("This file is too large to upload.")

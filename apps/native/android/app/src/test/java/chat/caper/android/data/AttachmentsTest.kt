@@ -178,7 +178,7 @@ class AttachmentsTest {
         assertEquals("This file is too large to upload.", AttachmentPolicy.uploadErrorMessage(ApiException(413, "too large")))
         assertEquals("Uploading too quickly. Try again shortly.", AttachmentPolicy.uploadErrorMessage(ApiException(429, "slow down")))
         assertEquals("invalid file name", AttachmentPolicy.uploadErrorMessage(ApiException(400, "invalid file name")))
-        assertEquals("Storage refused the upload (403).", AttachmentPolicy.uploadErrorMessage(UploadException("Storage refused the upload (403).")))
+        assertEquals("Couldn’t upload this file (403). Try again.", AttachmentPolicy.uploadErrorMessage(UploadException("Couldn’t upload this file (403). Try again.")))
         assertEquals("This file could not be uploaded.", AttachmentPolicy.uploadErrorMessage(IllegalStateException("boom")))
     }
 }

@@ -17,7 +17,7 @@ export const Route = createRootRoute({
       { name: "viewport", content: "width=device-width, initial-scale=1.0" },
       {
         name: "description",
-        content: "Fast chat, clear voice calls, and screen sharing for your people.",
+        content: "Chat, voice calls, and screen sharing for your people.",
       },
       { property: "og:site_name", content: "Caper" },
       { property: "og:type", content: "website" },
@@ -25,7 +25,7 @@ export const Route = createRootRoute({
       { property: "og:title", content: "Caper — A place for your people" },
       {
         property: "og:description",
-        content: "Fast chat, clear voice calls, and screen sharing for your people.",
+        content: "Chat, voice calls, and screen sharing for your people.",
       },
       { name: "twitter:card", content: "summary" },
       { name: "theme-color", content: "#0b0b0c" },
@@ -93,7 +93,7 @@ function RootComponent() {
 
 function NotFound() {
   return (
-    <StatusPage eyebrow="404" title="Page not found">
+    <StatusPage title="Page not found">
       <p>This page doesn’t exist or may have moved.</p>
       <div className="status-page-actions">
         <a href="/">Back to home</a>
