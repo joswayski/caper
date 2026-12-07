@@ -4,7 +4,10 @@
 use crate::Host;
 use crate::api::Api;
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// How often the count is read while nothing else reads it.
+const POLL: Duration = Duration::from_secs(15);
 
 #[derive(Default)]
 struct State {
@@ -14,6 +17,9 @@ struct State {
     /// The count last shown, so a 15 s poll that finds no change wakes
     /// nothing and leaves the title, launcher and taskbar badge alone.
     shown: Option<u64>,
+    /// When the window last read the same count itself (`Badge::observed`):
+    /// the next poll waits a full interval from then.
+    observed: Option<Instant>,
 }
 
 impl State {
@@ -42,6 +48,14 @@ impl<H: Host> Badge<H> {
                     break;
                 }
                 if let Some(token) = state.token.clone() {
+                    if let Some(left) = state
+                        .observed
+                        .and_then(|at| POLL.checked_sub(at.elapsed()))
+                        .filter(|left| !left.is_zero())
+                    {
+                        state = wake.wait_timeout(state, left).unwrap().0;
+                        continue;
+                    }
                     let revision = state.revision;
                     drop(state);
                     let result = api.unread_spaces(&token);
@@ -61,7 +75,7 @@ impl<H: Host> Badge<H> {
                         }
                         Err(_) => {} // Keep the last known count during an outage.
                     }
-                    state = wake.wait_timeout(state, Duration::from_secs(15)).unwrap().0;
+                    state = wake.wait_timeout(state, POLL).unwrap().0;
                 } else {
                     state = wake.wait(state).unwrap();
                 }
@@ -73,6 +87,7 @@ impl<H: Host> Badge<H> {
     pub fn account(&self, token: Option<String>) {
         let mut state = self.shared.0.lock().unwrap();
         state.revision = state.revision.wrapping_add(1);
+        state.observed = None;
         state.token = token;
         state.show(&self.host, 0);
         self.shared.1.notify_one();
@@ -81,6 +96,22 @@ impl<H: Host> Badge<H> {
     pub fn refresh(&self) {
         let mut state = self.shared.0.lock().unwrap();
         state.revision = state.revision.wrapping_add(1);
+        state.observed = None;
+        self.shared.1.notify_one();
+    }
+
+    /// The window read the unread count itself (`GET api/spaces/unread`,
+    /// as this polls): shown now, and it counts as this interval's poll, so
+    /// a window that polls on its own doesn't read it twice.
+    pub fn observed(&self, token: &str, count: u64) {
+        let mut state = self.shared.0.lock().unwrap();
+        // Not a read made for an account since signed out of.
+        if state.token.as_deref() != Some(token) {
+            return;
+        }
+        state.revision = state.revision.wrapping_add(1);
+        state.observed = Some(Instant::now());
+        state.show(&self.host, count);
         self.shared.1.notify_one();
     }
 }

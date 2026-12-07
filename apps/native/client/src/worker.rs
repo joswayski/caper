@@ -2032,7 +2032,33 @@ fn manage<H: Host>(
                         | Command::Picture { .. }
                 );
                 command_pool(heavy).submit(Box::new(move || {
-                    execute(&api, command, &events, &host);
+                    // The window's own unread read updates the badge, which
+                    // then skips its next poll of the same endpoint.
+                    if let Command::LoadUnread {
+                        epoch,
+                        revision,
+                        visit,
+                        token,
+                    } = command
+                    {
+                        let result = api.unread_spaces(&token);
+                        if let Some(count) = result.as_ref().ok().and_then(|u| u.badge_count) {
+                            badge.observed(&token, count);
+                        }
+                        let result = result.map_err(|error| error.to_string());
+                        send(
+                            &events,
+                            &host,
+                            Event::UnreadLoaded {
+                                epoch,
+                                revision,
+                                visit,
+                                result,
+                            },
+                        );
+                    } else {
+                        execute(&api, command, &events, &host);
+                    }
                     if refresh_badge {
                         badge.refresh();
                     }
