@@ -877,9 +877,41 @@ impl App {
         Some((list, people.len(), own))
     }
 
-    /// Keeps the sidebar's room timers running while any show.
+    /// Whether the window is on screen: shown and not minimized.
+    fn window_shown(&self) -> bool {
+        let minimized = self
+            .ui
+            .window
+            .surface()
+            .and_then(|s| s.downcast::<gtk::gdk::Toplevel>().ok())
+            .is_some_and(|top| top.state().contains(gtk::gdk::ToplevelState::MINIMIZED));
+        self.ui.window.is_visible() && !minimized
+    }
+
+    /// Restarts the sidebar's room timers, parked while the window was
+    /// hidden or minimized, showing the current time at once.
+    fn room_resume(self: &Rc<Self>) {
+        if self.room_ticking.get() || !self.window_shown() {
+            return;
+        }
+        {
+            let mut timers = self.room_timers.borrow_mut();
+            timers.retain(|(label, _)| label.parent().is_some());
+            if timers.is_empty() {
+                return;
+            }
+            let now = now_ms();
+            for (label, started) in timers.iter() {
+                label.set_label(&voice::session_duration(*started, now));
+            }
+        }
+        self.room_tick();
+    }
+
+    /// Keeps the sidebar's room timers running while any show and the
+    /// window is on screen (`room_resume` restarts them).
     fn room_tick(self: &Rc<Self>) {
-        if self.room_ticking.replace(true) {
+        if !self.window_shown() || self.room_ticking.replace(true) {
             return;
         }
         let weak = Rc::downgrade(self);
@@ -887,6 +919,10 @@ impl App {
             let Some(app) = weak.upgrade() else {
                 return glib::ControlFlow::Break;
             };
+            if !app.window_shown() {
+                app.room_ticking.set(false);
+                return glib::ControlFlow::Break;
+            }
             let mut timers = app.room_timers.borrow_mut();
             timers.retain(|(label, _)| label.parent().is_some());
             if timers.is_empty() {
@@ -1825,6 +1861,31 @@ impl App {
 
     /// Connects the header's voice button and the account bar's toggles.
     pub(super) fn connect_voice(self: &Rc<Self>) {
+        // The sidebar's room timers resume when the window shows again.
+        let weak = Rc::downgrade(self);
+        self.ui.window.connect_visible_notify(move |_| {
+            if let Some(app) = weak.upgrade() {
+                app.room_resume();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        let follow = move |window: &gtk::ApplicationWindow| {
+            if let Some(toplevel) = window
+                .surface()
+                .and_then(|s| s.downcast::<gtk::gdk::Toplevel>().ok())
+            {
+                let weak = weak.clone();
+                toplevel.connect_state_notify(move |_| {
+                    if let Some(app) = weak.upgrade() {
+                        app.room_resume();
+                    }
+                });
+            }
+        };
+        if self.ui.window.is_realized() {
+            follow(&self.ui.window);
+        }
+        self.ui.window.connect_realize(follow);
         let weak = Rc::downgrade(self);
         self.ui.direct_call.connect_clicked(move |_| {
             let Some(app) = weak.upgrade() else {

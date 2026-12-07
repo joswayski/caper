@@ -628,9 +628,7 @@ fn platform_show(
     lifetime: Lifetime,
     clicked: impl Fn() + Send + 'static,
 ) -> Result<Option<Action>, String> {
-    let inline = alert.actionable()
-        && notify_rust::get_capabilities()
-            .is_ok_and(|capabilities| capabilities.iter().any(|c| c == "inline-reply"));
+    let inline = alert.actionable() && inline_reply();
     let mut notification = notify_rust::Notification::new();
     notification
         .appname("Caper")
@@ -685,6 +683,19 @@ fn platform_show(
         }
         handle.close_async().await;
         Ok(chosen.filter(|_| !lifetime.ended()))
+    })
+}
+
+/// Whether the notification server takes inline replies, asked once over
+/// the session bus and remembered after it answers.
+#[cfg(target_os = "linux")]
+fn inline_reply() -> bool {
+    static INLINE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if let Some(&inline) = INLINE.get() {
+        return inline;
+    }
+    notify_rust::get_capabilities().is_ok_and(|capabilities| {
+        *INLINE.get_or_init(|| capabilities.iter().any(|c| c == "inline-reply"))
     })
 }
 

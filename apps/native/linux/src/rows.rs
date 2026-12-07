@@ -565,10 +565,15 @@ pub enum Op {
 /// The changes from `old` to `new`: rows are matched by id at both ends
 /// (history arrives at the top, live messages at the bottom), the middle is
 /// replaced, and matched rows whose content changed are replaced alone.
-pub fn diff(old: &[Row], new: &[Row]) -> Vec<Op> {
+pub fn diff<O: std::borrow::Borrow<Row>, N: std::borrow::Borrow<Row>>(
+    old: &[O],
+    new: &[N],
+) -> Vec<Op> {
+    let old: Vec<&Row> = old.iter().map(O::borrow).collect();
+    let new: Vec<&Row> = new.iter().map(N::borrow).collect();
     let prefix = old
         .iter()
-        .zip(new)
+        .zip(&new)
         .take_while(|(old, new)| old.id == new.id)
         .count();
     let suffix = old[prefix..]
@@ -600,7 +605,7 @@ pub fn diff(old: &[Row], new: &[Row]) -> Vec<Op> {
 
 /// Applies `new` to `store`, which shows `old`: only new or changed rows get
 /// new items, so only they are bound again. Returns whether anything changed.
-pub fn apply(store: &gtk::gio::ListStore, old: &[Row], new: &[Row]) -> bool {
+pub fn apply(store: &gtk::gio::ListStore, old: &[Rc<Row>], new: &[Rc<Row>]) -> bool {
     let item = |index: usize| glib::BoxedAnyObject::new(new[index].clone());
     let ops = diff(old, new);
     for op in &ops {
@@ -629,7 +634,7 @@ pub const ARRIVAL: std::time::Duration = std::time::Duration::from_secs(1);
 /// entrance instead of starting another.
 pub fn mark_arrivals(
     arrived: &mut HashMap<String, std::time::Instant>,
-    old: &[Row],
+    old: &[Rc<Row>],
     new: &mut [Row],
     watching: bool,
     sent: impl Fn(&str) -> Option<String>,
@@ -1534,7 +1539,7 @@ struct Widgets {
     call_icon: gtk::Box,
     call_text: gtk::Label,
     call_time: gtk::Label,
-    row: RefCell<Option<Row>>,
+    row: RefCell<Option<Rc<Row>>>,
 }
 
 /// A row's hover toolbar. It is about a quarter of a row's widgets, and GTK
@@ -1671,7 +1676,7 @@ pub fn factory(images: Rc<Images>, handler: Handler, spare: usize) -> gtk::Signa
         let (images, handler) = (images.clone(), handler.clone());
         item.connect_item_notify(move |item| {
             if let Some(object) = item.item().and_downcast::<glib::BoxedAnyObject>() {
-                let row = object.borrow::<Row>().clone();
+                let row = object.borrow::<Rc<Row>>().clone();
                 if labelled {
                     item.set_property("accessible-label", row.accessible_label());
                 }
@@ -1720,7 +1725,7 @@ impl Standalone {
         let widgets = Rc::new(build_widgets());
         connect(&widgets, images, handler);
         fill(&widgets, images, row, handler);
-        *widgets.row.borrow_mut() = Some(row.clone());
+        *widgets.row.borrow_mut() = Some(Rc::new(row.clone()));
         Self(widgets)
     }
 
@@ -2129,7 +2134,7 @@ fn toolbar(widgets: &Rc<Widgets>, images: &Images, handler: &Handler) {
                     .iter()
                     .any(|chip| chip.emoji == emoji && chip.mine);
                 handler(Action::React {
-                    id: row.id,
+                    id: row.id.clone(),
                     emoji: emoji.to_owned(),
                     active: !mine,
                 });
@@ -3528,6 +3533,8 @@ mod tests {
     #[test]
     fn only_rows_landing_at_a_watched_live_end_arrive() {
         let rows = |ids: &[&str]| ids.iter().map(|id| row(id, id)).collect::<Vec<_>>();
+        // What the list keeps of a render, as `old`.
+        let kept = |rows: &[Row]| rows.iter().cloned().map(Rc::new).collect::<Vec<_>>();
         fn arriving(rows: &[Row]) -> Vec<&str> {
             rows.iter()
                 .filter(|row| row.arriving)
@@ -3542,27 +3549,33 @@ mod tests {
         let mut first = rows(&["b", "c"]);
         mark_arrivals(&mut arrived, &[], &mut first, true, none);
         let mut page = rows(&["a", "b", "c"]);
-        mark_arrivals(&mut arrived, &first, &mut page, true, none);
+        mark_arrivals(&mut arrived, &kept(&first), &mut page, true, none);
         assert!(arriving(&page).is_empty());
         // Away from the end, a new message arrives unseen.
         let mut unseen = rows(&["a", "b", "c", "d"]);
-        mark_arrivals(&mut arrived, &page, &mut unseen, false, none);
+        mark_arrivals(&mut arrived, &kept(&page), &mut unseen, false, none);
         assert!(arriving(&unseen).is_empty());
         // Watching, your pending send arrives, and the message that replaces
         // it keeps that entrance's start.
         let mut pending = rows(&["a", "b", "c", "d", "client-1"]);
-        mark_arrivals(&mut arrived, &unseen, &mut pending, true, none);
+        mark_arrivals(&mut arrived, &kept(&unseen), &mut pending, true, none);
         assert_eq!(arriving(&pending), ["client-1"]);
         let started = arrived["client-1"];
         let mut sent = rows(&["a", "b", "c", "d", "m1"]);
         let client = |id: &str| (id == "m1").then(|| "client-1".to_owned());
-        mark_arrivals(&mut arrived, &pending, &mut sent, true, client);
+        mark_arrivals(&mut arrived, &kept(&pending), &mut sent, true, client);
         assert_eq!(arriving(&sent), ["m1"]);
         assert_eq!(arrived["m1"], started);
         // A repeated id (rows without one) counts from its first place.
         let mut arrived = HashMap::new();
         let mut repeated = rows(&["", "a", "b", ""]);
-        mark_arrivals(&mut arrived, &rows(&["a", ""]), &mut repeated, true, none);
+        mark_arrivals(
+            &mut arrived,
+            &kept(&rows(&["a", ""])),
+            &mut repeated,
+            true,
+            none,
+        );
         assert_eq!(arriving(&repeated), ["b"]);
     }
 }

@@ -308,8 +308,9 @@ struct State {
     reactions: caper_client::reactions::Reactions,
     joining: bool,
     thread: Option<Thread>,
-    rows: Vec<Row>,
-    thread_rows: Vec<Row>,
+    /// What the lists show, shared with their items.
+    rows: Vec<Rc<Row>>,
+    thread_rows: Vec<Rc<Row>>,
     /// When rows arrived at a live end, for their entrance.
     arrived: HashMap<String, Instant>,
     markup: rows::Markup,
@@ -7784,6 +7785,7 @@ impl App {
                 self.follow.get() && !has_newer,
                 sent,
             );
+            let main: Vec<_> = main.into_iter().map(Rc::new).collect();
             let changed = rows::apply(&self.ui.list.store, &state.rows, &main);
             state.rows = main;
             let thread = match &state.thread {
@@ -7834,6 +7836,7 @@ impl App {
                 self.thread_follow.get(),
                 sent,
             );
+            let thread: Vec<_> = thread.into_iter().map(Rc::new).collect();
             let thread_changed =
                 rows::apply(&self.ui.thread_list.store, &state.thread_rows, &thread);
             state.thread_rows = thread;
