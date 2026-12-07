@@ -1289,6 +1289,10 @@ impl App {
                         && IsWindowVisible(self.hwnd).as_bool()
                 },
         );
+        live.set_hidden(unsafe {
+            windows::Win32::UI::WindowsAndMessaging::IsIconic(self.hwnd).as_bool()
+                || !IsWindowVisible(self.hwnd).as_bool()
+        });
         let updates = live.drain();
         let images = live.pump_media(&mut files::D2d(self.g.dc.clone()));
         let requests = live
@@ -3742,6 +3746,10 @@ impl App {
                     self.resume_gifs();
                     self.arm_call_timer();
                     self.resume_clicker_timer();
+                    // Polls that waited while minimized catch up.
+                    unsafe {
+                        let _ = PostMessageW(Some(self.hwnd), live::WM_LIVE, WPARAM(0), LPARAM(0));
+                    }
                 }
                 // Nothing was drawn while minimized; GIFs resume with this frame.
                 self.need = true;
@@ -6141,6 +6149,13 @@ impl App {
                 text::draw(dc, &label, 18.0, SECTION_TOP + 4.0, &g.brushes.muted);
                 let list = self.channel_layout();
                 self.draw_category_headings(g, dc, &list, invite_hover)?;
+                // Every row's "#" or "🔒", laid out once per draw.
+                let channel_mark = |mark: &str| -> Result<IDWriteTextLayout> {
+                    let layout = g.layout(&gfx::wide(mark), &g.formats.channel, 40.0)?;
+                    emoji::apply(&layout, mark, 15.0, 0.9)?;
+                    Ok(layout)
+                };
+                let (hash_mark, lock_mark) = (channel_mark("#")?, channel_mark("🔒")?);
                 for (i, l) in layouts.iter().enumerate() {
                     let Some(y) = list.rows.get(i).copied().flatten() else {
                         continue;
@@ -6219,21 +6234,15 @@ impl App {
                     } else {
                         (&g.brushes.text, &g.brushes.muted)
                     };
-                    let mark = g.layout(
-                        &gfx::wide(if c.channels[i].private { "🔒" } else { "#" }),
-                        &g.formats.channel,
-                        40.0,
-                    )?;
-                    emoji::apply(
-                        &mark,
-                        if c.channels[i].private { "🔒" } else { "#" },
-                        15.0,
-                        0.9,
-                    )?;
+                    let mark = if c.channels[i].private {
+                        &lock_mark
+                    } else {
+                        &hash_mark
+                    };
                     // 6 DIPs in from the highlight on every side.
                     text::draw(
                         dc,
-                        &mark,
+                        mark,
                         18.0,
                         y + 6.0,
                         if i == c.channel && !*muted {

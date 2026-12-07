@@ -5,7 +5,7 @@
 //! that say where Caper went are its balloons, which Windows shows as toasts.
 
 use caper_client::background;
-use windows::Win32::Foundation::{HWND, LPARAM, POINT};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_RESPECT_QUIET_TIME, NIIF_USER,
     NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NIN_BALLOONUSERCLICK, NIN_SELECT, NINF_KEY,
@@ -283,6 +283,8 @@ impl crate::App {
                 let _ = ShowWindow(self.hwnd, SW_RESTORE);
             }
             let _ = SetForegroundWindow(self.hwnd);
+            // Polls that waited while it was in the tray catch up.
+            let _ = PostMessageW(Some(self.hwnd), crate::live::WM_LIVE, WPARAM(0), LPARAM(0));
         }
         self.arm_call_timer();
         self.need = true;

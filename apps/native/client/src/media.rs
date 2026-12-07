@@ -484,6 +484,22 @@ impl<T: Textures> Media<T> {
         !self.waiting.is_empty() || !self.refresher.is_empty()
     }
 
+    /// When a [`Media::poll`] next releases GIF frames that have not been
+    /// drawn: `None` while it holds none.
+    pub fn next_release(&self) -> Option<Duration> {
+        self.images
+            .values()
+            .filter_map(|entry| match entry {
+                Entry::Ready {
+                    animation: Some(animation),
+                    ..
+                } => Some(animation.seen),
+                _ => None,
+            })
+            .min()
+            .map(|seen| GIF_IDLE.saturating_sub(seen.elapsed()))
+    }
+
     /// Apply finished loads, start queued ones, and bound texture memory.
     pub fn poll(&mut self, textures: &mut T, now: Instant) {
         self.frame += 1;

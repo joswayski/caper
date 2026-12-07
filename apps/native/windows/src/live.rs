@@ -622,6 +622,9 @@ pub struct Live {
     prefetch: Option<(u64, u64, Option<HashMap<String, (u64, u64)>>)>,
     reads: HashMap<String, String>,
     foreground: bool,
+    /// The window is minimized or in the tray: the rail's spaces and voice
+    /// activity, which nothing shows there, wait to poll until it is back.
+    hidden: bool,
     /// Who reacted, per message, for the chips' cards (the shared cache).
     reactors: HashMap<String, ReactorCache>,
     /// Spaces and channels with anything new (and mentions of you), as the
@@ -1027,6 +1030,7 @@ impl Live {
             prefetch: None,
             reads: HashMap::new(),
             foreground: false,
+            hidden: false,
             reactors: HashMap::new(),
             unread_spaces: Vec::new(),
             unread_revision: 0,
@@ -4488,6 +4492,11 @@ impl Live {
         }
     }
 
+    /// Whether the window is minimized or in the tray (`hidden`).
+    pub fn set_hidden(&mut self, hidden: bool) {
+        self.hidden = hidden;
+    }
+
     /// The visible conversation, so the worker suppresses its notifications.
     pub fn showing(&mut self, visible: bool) {
         self.worker
@@ -5048,6 +5057,14 @@ impl Live {
             }
             self.voice_activity_at =
                 Instant::now().checked_sub(MEMBERSHIP_EVERY - Duration::from_secs(2));
+        }
+        if self.hidden {
+            // Undrawn GIF frames still go on time, without the 15 s polls
+            // that used to wake for it.
+            if let Some(release) = self.media.next_release() {
+                self.host.wake_after(release + Duration::from_millis(50));
+            }
+            return;
         }
         let Some(token) = self.token.clone() else {
             return;
@@ -6936,9 +6953,10 @@ impl Live {
         {
             self.refresh_unread();
         }
-        if self
-            .membership_at
-            .is_some_and(|at| at.elapsed() + Duration::from_millis(50) >= MEMBERSHIP_EVERY)
+        if !self.hidden
+            && self
+                .membership_at
+                .is_some_and(|at| at.elapsed() + Duration::from_millis(50) >= MEMBERSHIP_EVERY)
         {
             self.refresh_membership();
         }
