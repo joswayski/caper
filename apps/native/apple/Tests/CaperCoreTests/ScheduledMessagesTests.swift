@@ -196,9 +196,9 @@ final class ScheduledMessagesTests: XCTestCase {
             "Raj & 1 other | 7:30 PM",
             "Carol | 11:00 PM",
         ])
-        // Wednesday 10:00 PM in New York is Thursday 4:00 AM in Madrid: includes short weekday.
+        // Wednesday 10:00 PM in New York is Thursday 4:00 AM in Madrid: includes short weekday and date.
         XCTAssertEqual(plain(ScheduleTime.localTime(at("2026-12-03T03:00:00Z"), in: TimeZone(identifier: "Europe/Madrid")!, relativeTo: newYork, locale: locale)),
-                       "Thu, 4:00 AM")
+                       "Thu, Dec 3, 4:00 AM")
     }
 
     func testTimeZonesDecode() throws {

@@ -109,9 +109,10 @@ class ScheduledMessagesTest {
         assertEquals(listOf("Tom", "Raj", "Carol"), zoneExamples(zones, ZoneId.of("Europe/Madrid"), now, 3).map { it.name })
         assertEquals(listOf("Dr. Backwood & 4 others", "Raj & 1 other", "Carol"),
             scheduleAudience(ConversationTimeZones(zones = zones), newYork, now).examples.map { it.label })
-        // Local time includes short weekday when calendar date differs.
+        // Local time includes short weekday and date when calendar date differs.
         assertEquals("7:00 AM", localTimeForOther(Instant.parse("2026-12-02T14:00:00Z"), ZoneId.of("America/Denver"), newYork, false, Locale.US))
-        assertEquals("Thu, 3:00 AM", localTimeForOther(Instant.parse("2026-12-03T03:00:00Z"), ZoneId.of("Europe/London"), newYork, false, Locale.US))
+        assertEquals("Wed, Jan 20, 10:00 PM", localTimeForOther(Instant.parse("2027-01-21T06:00:00Z"), ZoneId.of("America/Los_Angeles"), newYork, false, Locale.US))
+        assertEquals("Thu, Dec 3, 3:00 AM", localTimeForOther(Instant.parse("2026-12-03T03:00:00Z"), ZoneId.of("Europe/London"), newYork, false, Locale.US))
     }
 
     @Test fun `device zones are IANA names, never bare offsets`() {

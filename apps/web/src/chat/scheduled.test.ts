@@ -130,13 +130,16 @@ it("keeps full display names and member counts per other offset, busiest first",
   expect(zoneExamples(zones, "Europe/Madrid", at, 3).map((example) => example.name)).toEqual(["Tom", "Raj", "Carol"]);
 });
 
-it("includes the short weekday only when the other zone is on a different calendar date", () => {
+it("includes the short weekday and date only when the other zone is on a different calendar date", () => {
   // 2026-12-02 09:00 EST is 07:00 MST (same day) and 23:00 JST (same day).
   const morning = zonedTime({ year: 2026, month: 12, day: 2, hour: 9, minute: 0 }, NY);
   expect(localTimeForOther(morning, "America/Denver", NY).replace(/\u202f/g, " ")).toBe("7:00 AM");
   // 2026-12-02 22:00 EST is 2026-12-03 03:00 GMT (next day: Thursday).
   const late = zonedTime({ year: 2026, month: 12, day: 2, hour: 22, minute: 0 }, NY);
-  expect(localTimeForOther(late, "Europe/London", NY).replace(/\u202f/g, " ")).toBe("Thu, 3:00 AM");
+  expect(localTimeForOther(late, "Europe/London", NY).replace(/\u202f/g, " ")).toBe("Thu, Dec 3, 3:00 AM");
+  // 2027-01-21 01:00 EST is 2027-01-20 22:00 PST (previous day).
+  const early = zonedTime({ year: 2027, month: 1, day: 21, hour: 1, minute: 0 }, NY);
+  expect(localTimeForOther(early, "America/Los_Angeles", NY).replace(/\u202f/g, " ")).toBe("Wed, Jan 20, 10:00 PM");
 });
 
 describe("the account's scheduled messages", () => {

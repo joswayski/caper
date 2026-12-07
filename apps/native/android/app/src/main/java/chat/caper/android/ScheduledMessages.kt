@@ -104,13 +104,13 @@ internal data class ZoneExample(val name: String, val members: Int, val zone: Zo
     }
 }
 
-/** Local clock time in [target] for [at], prepending the short weekday ("Wed, 3:00 AM") when its calendar date differs from [reference]. */
+/** Local clock time in [target] for [at], prepending the short weekday and date ("Wed, Jan 20, 3:00 AM") when its calendar date differs from [reference]. */
 internal fun localTimeForOther(at: Instant, target: ZoneId, reference: ZoneId, hour24: Boolean, locale: Locale = Locale.getDefault()): String {
     val t = at.atZone(target)
     val r = at.atZone(reference)
     val clock = scheduleClock(t, hour24, locale)
     return if (t.toLocalDate() == r.toLocalDate()) clock
-    else "${t.dayOfWeek.getDisplayName(TextStyle.SHORT, locale)}, $clock"
+    else "${t.dayOfWeek.getDisplayName(TextStyle.SHORT, locale)}, ${t.month.getDisplayName(TextStyle.SHORT, locale)} ${t.dayOfMonth}, $clock"
 }
 
 /**

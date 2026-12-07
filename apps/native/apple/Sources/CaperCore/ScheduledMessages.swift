@@ -288,7 +288,7 @@ public enum ScheduleTime {
     }
 
     /// Local clock time in `target` for `date`, prepending the short weekday
-    /// ("Wed, 3:00 AM") when its calendar date differs from `reference`.
+    /// and date ("Wed, Jan 20, 3:00 AM") when its calendar date differs from `reference`.
     public static func localTime(_ date: Date, in target: TimeZone, relativeTo reference: TimeZone,
                                  locale: Locale = .current, timeFormat: CaperTimeFormat = CaperDates.timeFormat) -> String {
         let time = clock(date, in: target, locale: locale, timeFormat: timeFormat)
@@ -300,7 +300,7 @@ public enum ScheduleTime {
         let day = DateFormatter()
         day.locale = locale
         day.timeZone = target
-        day.dateFormat = "EEE"
+        day.dateFormat = "EEE, MMM d"
         return "\(day.string(from: date)), \(time)"
     }
 

@@ -695,7 +695,8 @@ pub fn format_time(at: Timestamp, zone: &str, hour12: bool) -> String {
 }
 
 /// Local clock time in `target_zone` for `at`, prepending the short weekday
-/// (`Thu, 3:00 AM`) when its calendar date differs from `reference_zone`.
+/// and date (`Thu, Dec 3, 3:00 AM`) when its calendar date differs from
+/// `reference_zone`.
 pub fn local_time_for_other(
     at: Timestamp,
     target_zone: &str,
@@ -708,7 +709,12 @@ pub fn local_time_for_other(
     if target_day == ref_day {
         time
     } else {
-        format!("{}, {time}", &weekday_name(target_day.weekday())[..3])
+        format!(
+            "{}, {} {}, {time}",
+            &weekday_name(target_day.weekday())[..3],
+            MONTHS[target_day.month() as usize - 1],
+            target_day.day()
+        )
     }
 }
 
@@ -1309,10 +1315,19 @@ mod tests {
                 ("Carol".into(), "11:00 PM".into()),
             ]
         );
-        // Cross-day local times include the short weekday.
+        // Cross-day local times include the short weekday and date, in both
+        // directions and across a month boundary.
         assert_eq!(
             local_time_for_other(ts("2026-12-02T22:00:00Z"), "Asia/Tokyo", NY, true),
-            "Thu, 7:00 AM"
+            "Thu, Dec 3, 7:00 AM"
+        );
+        assert_eq!(
+            local_time_for_other(ts("2027-01-21T06:00:00Z"), "America/Los_Angeles", NY, true),
+            "Wed, Jan 20, 10:00 PM"
+        );
+        assert_eq!(
+            local_time_for_other(ts("2027-01-31T23:30:00Z"), "Asia/Tokyo", NY, true),
+            "Mon, Feb 1, 8:30 AM"
         );
     }
 

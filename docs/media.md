@@ -832,7 +832,7 @@ Every client offers the same flow:
 3. In a one-to-one DM whose recipient reported a zone with a different offset
    from yours, the menu and dialog say what time it is for them
    (`It's 3:12 PM for Dr. Backwood`), each preset shows their local time too
-   (`7:00 AM for Dr. Backwood`, adding a short weekday like `Thu, 3:00 AM` when
+   (`7:00 AM for Dr. Backwood`, adding a short weekday and date like `Thu, Dec 3, 3:00 AM` when
    the calendar day differs), a **Your time / <Name>'s time** switch picks the
    zone the presets and dialog use (and the switch's zone is stored), and the
    dialog previews the opposite side's local time under **Local time for

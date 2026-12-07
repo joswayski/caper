@@ -278,15 +278,20 @@ export function exampleLabel(example: Pick<ZoneExample, "name" | "members">): st
   return `${example.name} & ${extra} ${extra === 1 ? "other" : "others"}`;
 }
 
-/** Local clock time in `targetZone` for `at`, adding its short weekday when the
- * calendar date differs from `referenceZone` (e.g. "Wed, 3:00 AM"). */
+/** Local clock time in `targetZone` for `at`, adding its short weekday and date
+ * when the calendar date differs from `referenceZone` (e.g. "Wed, Jan 20, 3:00 AM"). */
 export function localTimeForOther(at: number, targetZone: string, referenceZone: string): string {
   const time = clockTime(at, targetZone);
   const a = parts(at, targetZone);
   const b = parts(at, referenceZone);
   if (a.year === b.year && a.month === b.month && a.day === b.day) return time;
-  const weekday = new Intl.DateTimeFormat(undefined, { timeZone: targetZone, weekday: "short" }).format(at);
-  return `${weekday}, ${time}`;
+  const day = new Intl.DateTimeFormat(undefined, {
+    timeZone: targetZone,
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+  }).format(at);
+  return `${day}, ${time}`;
 }
 
 /** Calendar date comparison in days relative to `clock`. */
