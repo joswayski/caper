@@ -1187,6 +1187,15 @@ impl App {
         let Some(live) = self.live.as_ref().filter(|_| self.c.is_live()) else {
             return vec![];
         };
+        // Your own id arrives only once connected, while the roster can already
+        // list you: like the other clients, show nobody until then, so the
+        // account card's profile is never duplicated above it.
+        if matches!(
+            live.voice.state.phase,
+            caper_client::state::Phase::Joining(_)
+        ) {
+            return vec![];
+        }
         live.voice
             .state
             .active_channel()
