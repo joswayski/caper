@@ -133,7 +133,9 @@ export default defineConfig(async () => {
       tailwindcss(),
       tanstackStart({
         prerender: { enabled: false },
-        server: { build: { inlineCss: true } },
+        // Link the stylesheets rather than inline them: the HTML is no-store, so
+        // inlining resent ~370 KB of CSS on every page load; linked, it is cached.
+        server: { build: { inlineCss: false } },
       }),
       react(),
       nitro({
