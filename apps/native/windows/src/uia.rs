@@ -2466,6 +2466,7 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
                     (Id::Voice(p), _) => a.voice_enabled(p),
                     (Id::Rec(p), _) => a.rec_enabled(p),
                     (Id::BoxPart(crate::uploads::Part::Mic), _) => a.mic_blocked().is_none(),
+                    (Id::BoxPart(crate::uploads::Part::Schedule), _) => a.schedule_enabled(),
                     (Id::DmItem(k), _) => {
                         let (on, items) = a.dm_menu_items();
                         items.get(k).is_some_and(|i| i.usable(on))

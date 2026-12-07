@@ -191,10 +191,10 @@ final class ScheduledMessagesTests: XCTestCase {
         let menu = ScheduleMenu.build(now: now, viewer: newYork, zones: zones, recipientTime: false, locale: locale)
         XCTAssertEqual(menu.choices.first.map { plain($0.label) },
                        "Later today at 9:00 AM · 3:00 PM for Dr. Backwood & 4 others · 7:30 PM for Raj & 1 other")
-        XCTAssertEqual(menu.localTimes(for: at("2026-12-02T14:00:00Z"), viewer: newYork, locale: locale).map { ($0.label, plain($0.time)) }, [
-            ("Dr. Backwood & 4 others", "3:00 PM"),
-            ("Raj & 1 other", "7:30 PM"),
-            ("Carol", "11:00 PM"),
+        XCTAssertEqual(menu.localTimes(for: at("2026-12-02T14:00:00Z"), viewer: newYork, locale: locale).map { "\($0.label) | \(plain($0.time))" }, [
+            "Dr. Backwood & 4 others | 3:00 PM",
+            "Raj & 1 other | 7:30 PM",
+            "Carol | 11:00 PM",
         ])
         // Wednesday 10:00 PM in New York is Thursday 4:00 AM in Madrid: includes short weekday.
         XCTAssertEqual(plain(ScheduleTime.localTime(at("2026-12-03T03:00:00Z"), in: TimeZone(identifier: "Europe/Madrid")!, relativeTo: newYork, locale: locale)),
@@ -520,12 +520,13 @@ final class ScheduledMessagesTests: XCTestCase {
         }
         let chat = ChatModel(api: client())
         await chat.open(channelID: channel, displayName: "Me")
-        XCTAssertFalse(chat.showsSchedule, "nothing to send")
+        XCTAssertTrue(chat.showsSchedule, "schedule button stays visible for writable conversations")
+        XCTAssertFalse(chat.canSchedule, "nothing to send")
         chat.draft = "See you"
-        XCTAssertTrue(chat.showsSchedule)
+        XCTAssertTrue(chat.canSchedule)
         chat.replyTargets["channel"] = try JSONDecoder().decode(MessageReply.self, from: Data(
             #"{"id":"Message00000001","author":{"id":"u","name":"U","isGuest":false},"text":"hi","hasAttachments":false}"#.utf8))
-        XCTAssertTrue(chat.showsSchedule, "a reply can be scheduled")
+        XCTAssertTrue(chat.canSchedule, "a reply can be scheduled")
 
         let when = Date().addingTimeInterval(3600)
         try await chat.schedule(at: when, zone: newYork)

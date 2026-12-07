@@ -438,8 +438,13 @@ private class OwnedBitmap(val bitmap: Bitmap) {
                         if (active == null) {
                             // Viewing: the same picture in the same place, zooming like the media viewer. Its canvas
                             // is the stage less the padding, which the zoom insets by, so the fit is identical.
-                            ZoomableImage(active = true, IntSize(max(1, regionWidth.roundToInt()), max(1, regionHeight.roundToInt())),
-                                Modifier.semantics { contentDescription = name }, inset = STAGE_PADDING) {
+                            ZoomableImage(
+                                active = true,
+                                IntSize(max(1, regionWidth.roundToInt()), max(1, regionHeight.roundToInt())),
+                                Modifier.semantics { contentDescription = name },
+                                inset = STAGE_PADDING,
+                                onTapOutside = { if (field == null && !saving) cancel() },
+                            ) {
                                 Canvas(Modifier.fillMaxSize()) {
                                     val fit = min(size.width / regionWidth, size.height / regionHeight)
                                     val width = regionWidth * fit

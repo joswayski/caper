@@ -1135,9 +1135,10 @@ import CaperCore
         if schedule.isHidden != hideSchedule {
             schedule.isHidden = hideSchedule
             view.needsLayout = true
-            if !hideSchedule { SendArrival.play(schedule) }
         }
-        schedule.isEnabled = composer.isEditable && chat.canSchedule
+        let enableSchedule = composer.isEditable && chat.canSchedule
+        schedule.isEnabled = enableSchedule
+        schedule.toolTip = enableSchedule ? "Schedule message" : "Type a message to schedule"
         // "Scheduled for …" shows on the bar for a moment, then its summary.
         let barTitle = inThread || hidden ? nil
             : chat.scheduleNotice ?? ScheduleTime.barTitle(chat.scheduledHere, now: Date(), in: .current)

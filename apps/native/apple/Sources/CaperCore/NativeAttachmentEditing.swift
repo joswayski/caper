@@ -31,7 +31,7 @@ import Observation
     private var cropHandle: AttachmentEdit.CropHandle?
     private var fieldClosed = false
     private var moved = false
-    private var saving = false
+    private(set) var saving = false
     @ObservationIgnored private var blurred: (edit: AttachmentEdit, image: CGImage)?
 
     init(request: AttachmentEditRequest, close: @escaping () -> Void) {

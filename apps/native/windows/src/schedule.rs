@@ -570,13 +570,18 @@ impl Dialog {
 }
 
 impl App {
-    /// The clock shows while the open conversation can take a scheduled
-    /// message and there is something to send (a reply schedules as a
-    /// reply).
+    /// The clock stays visible while the open conversation can take a scheduled
+    /// message, disabled until there is something to send (a reply schedules as
+    /// a reply).
     pub fn schedule_shown(&self) -> bool {
         let Some(live) = &self.live else { return false };
-        live.schedule_channel().is_some()
-            && self.c.is_live()
+        live.schedule_channel().is_some() && self.c.is_live()
+    }
+
+    /// Whether the clock is enabled (there is text or a staged file to schedule).
+    pub fn schedule_enabled(&self) -> bool {
+        let Some(live) = &self.live else { return false };
+        self.schedule_shown()
             && (!String::from_utf16_lossy(&self.composer.text)
                 .trim()
                 .is_empty()
@@ -598,6 +603,9 @@ impl App {
 
     /// The composer's clock: Schedule message's menu.
     pub fn open_schedule_menu(&mut self) {
+        if !self.schedule_enabled() {
+            return;
+        }
         let Some(live) = &mut self.live else { return };
         let Some(channel) = live.schedule_channel().map(str::to_owned) else {
             return;

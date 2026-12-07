@@ -269,7 +269,7 @@ private class ScheduleZones(val audience: ScheduleAudience, val theirs: Boolean,
     var open by remember(channelId) { mutableStateOf(false) }
     Box(modifier) {
         IconButton({ open = true }, Modifier.size(48.dp), enabled = enabled) {
-            Icon(painterResource(R.drawable.lucide_clock), "Schedule message", Modifier.size(20.dp), tint = TextMuted)
+            Icon(painterResource(R.drawable.lucide_clock), "Schedule message", Modifier.size(20.dp), tint = if (enabled) TextMuted else TextMuted.copy(alpha = 0.45f))
         }
         ScheduleMenu(open, { open = false }, channelId, viewModel, schedule)
     }

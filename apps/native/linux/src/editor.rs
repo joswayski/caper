@@ -707,15 +707,32 @@ impl App {
             let Some(area) = gesture.widget() else {
                 return;
             };
-            let started = {
+            let (started, dismiss) = {
                 let mut session = held.borrow_mut();
-                let Some(layout) =
-                    session.layout(f64::from(area.width()), f64::from(area.height()))
-                else {
-                    return;
-                };
-                begin(&mut session, &layout, (x, y))
+                let layout = session.layout(f64::from(area.width()), f64::from(area.height()));
+                if session.viewing && session.field.is_none() {
+                    let outside = match &layout {
+                        Some(layout) => {
+                            x < layout.x
+                                || x > layout.x + layout.width
+                                || y < layout.y
+                                || y > layout.y + layout.height
+                        }
+                        None => true,
+                    };
+                    (false, outside)
+                } else {
+                    let Some(layout) = layout else {
+                        return;
+                    };
+                    (begin(&mut session, &layout, (x, y)), false)
+                }
             };
+            if dismiss {
+                gesture.set_state(gtk::EventSequenceState::Denied);
+                app.finish_editor(Outcome::Cancel);
+                return;
+            }
             if !started {
                 gesture.set_state(gtk::EventSequenceState::Denied);
             }

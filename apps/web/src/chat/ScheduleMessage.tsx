@@ -238,11 +238,13 @@ function LocalTimesCard({
 export function ScheduleButton({
   channelId,
   disabled,
+  title = "Schedule message",
   onSchedule,
   returnFocus,
 }: {
   channelId?: string;
   disabled?: boolean;
+  title?: string;
   onSchedule: (at: number, timeZone: string) => Promise<void>;
   returnFocus?: RefObject<HTMLElement | null>;
 }) {
@@ -282,7 +284,7 @@ export function ScheduleButton({
         type="button"
         className="chat-composer-tool chat-composer-schedule"
         aria-label="Schedule message"
-        title="Schedule for later"
+        title={title}
         aria-haspopup="menu"
         aria-expanded={open}
         disabled={disabled}

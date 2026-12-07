@@ -3065,9 +3065,10 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                                 if (viewModel.send(sent, unchanged = { draft.text == sent }, accepted = clear, suppressEmbeds = preview.removed(sent), embeds = listOfNotNull(card))) clear()
                             }
                         }
-                        // Schedule message: the conversation's own composer only, text, files and its reply; never a GIF or voice message.
-                        val canSchedule = hasContent && state.account != null && state.chatAuthorId != null &&
+                        // Schedule message: always visible in the conversation's own composer (disabled until there is something to send); never a GIF or voice message.
+                        val showSchedule = state.account != null && state.chatAuthorId != null &&
                             state.pendingMessage?.rejected != true && state.drafts.none { it.voice }
+                        val canSchedule = showSchedule && hasContent && !scheduled.scheduling
                         fun scheduleDraft(at: java.time.Instant, zone: String) {
                             val sent = draft.text
                             val scheduling = viewModel.scheduleDraft(sent, at, zone, suppressEmbeds = preview.removed(sent)) {
@@ -3136,9 +3137,9 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                                         below = preview.embed?.let { embed -> @Composable { ComposerLinkPreview(embed, preview.remove) } },
                                     )
                                     }
-                                    // Beside Send while there is something to send, with or without a reply set.
-                                    if (canSchedule) ScheduleButton(channel.id, viewModel, enabled = !scheduled.scheduling, schedule = ::scheduleDraft,
-                                        modifier = Modifier.padding(bottom = 8.dp).entrance(MOTION_FAST, scale = 0.85f))
+                                    // Always visible beside the composer for writable conversations; enabled once there is something to send.
+                                    if (showSchedule) ScheduleButton(channel.id, viewModel, enabled = canSchedule, schedule = ::scheduleDraft,
+                                        modifier = Modifier.padding(bottom = 8.dp))
                                     ComposerSendButton(
                                         { sendDraft() },
                                         // Centred on a one-line field (56dp in the 4dp trough), and near the bottom as the field grows.

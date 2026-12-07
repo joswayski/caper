@@ -223,6 +223,7 @@ struct NativeAttachmentEditorBridge: UIViewControllerRepresentable {
     private var text: UITextField?
     private var pan: CGPoint?
     private var panOffset = CGSize.zero
+    private var backdropTap: CGPoint?
     override var canBecomeFirstResponder: Bool { true }
     init(state: NativeAttachmentEditing, playerView: UIView) {
         self.state = state; self.playerView = playerView; super.init(frame: .zero)
@@ -278,18 +279,44 @@ struct NativeAttachmentEditorBridge: UIViewControllerRepresentable {
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let touch = touches.first else { return }
         let point = touch.location(in: self)
-        if state.tool == nil { pan = point; panOffset = state.offset } else { state.begin(at: point, size: bounds.size) }
+        if state.tool == nil {
+            if (event?.allTouches?.count ?? 1) == 1, state.field == nil, state.scale <= 1, !state.saving, !state.rect(in: bounds.size).contains(point) {
+                backdropTap = point
+                pan = nil
+            } else {
+                backdropTap = nil
+                pan = point; panOffset = state.offset
+            }
+        } else {
+            backdropTap = nil
+            state.begin(at: point, size: bounds.size)
+        }
     }
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let touch = touches.first else { return }
         let point = touch.location(in: self)
+        if let start = backdropTap, hypot(point.x - start.x, point.y - start.y) >= 12 { backdropTap = nil }
         if state.tool == nil, state.scale > 1, let pan {
             state.offset = MediaViewerPolicy.clampedOffset(CGSize(width: panOffset.width + point.x - pan.x, height: panOffset.height + point.y - pan.y),
                 scale: state.scale, fitted: state.rect(in: bounds.size).size, container: bounds.size)
         } else { state.drag(to: point, size: bounds.size) }
     }
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) { state.end(size: bounds.size); pan = nil }
-    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { state.cancelGesture(); pan = nil }
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if let start = backdropTap, let touch = touches.first {
+            backdropTap = nil
+            let point = touch.location(in: self)
+            if hypot(point.x - start.x, point.y - start.y) < 12,
+               state.tool == nil, state.field == nil, state.scale <= 1, !state.saving,
+               !state.rect(in: bounds.size).contains(point) {
+                pan = nil
+                state.close()
+                return
+            }
+        }
+        backdropTap = nil
+        state.end(size: bounds.size); pan = nil
+    }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { backdropTap = nil; state.cancelGesture(); pan = nil }
     @objc private func magnify(_ recognizer: UIPinchGestureRecognizer) {
         guard state.tool == nil, state.playback == nil else { return }
         state.scale = min(MediaViewerPolicy.maxZoom, max(1, state.scale * recognizer.scale)); recognizer.scale = 1

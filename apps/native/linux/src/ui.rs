@@ -884,8 +884,6 @@ impl Composer {
         schedule.add_css_class("flat");
         schedule.add_css_class("composer-tool");
         schedule.set_visible(false);
-        // It fades in when there is something to schedule.
-        arrive(&schedule);
         line.append(&schedule);
         let schedule_allowed = Rc::new(Cell::new(false));
         let schedule_check: Rc<dyn Fn()> = {
@@ -896,9 +894,15 @@ impl Composer {
                 schedule_allowed.clone(),
             );
             Rc::new(move || {
-                button.set_visible(
-                    !thread && allowed.get() && (has_text(&field.buffer()) || shown.is_visible()),
-                );
+                let visible = !thread && allowed.get();
+                let enabled = visible && (has_text(&field.buffer()) || shown.is_visible());
+                button.set_visible(visible);
+                button.set_sensitive(enabled);
+                button.set_tooltip_text(Some(if enabled {
+                    "Schedule message"
+                } else {
+                    "Type a message to schedule"
+                }));
             })
         };
         let check = schedule_check.clone();

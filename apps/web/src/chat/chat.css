@@ -8229,25 +8229,47 @@ a.chat-draft-preview {
 
 /* Scheduled messages: room for the clock button beside the composer's tools. */
 .chat-composer form[data-schedule] .chat-rich-input {
-  padding-right: 86px;
+  padding-right: 88px;
 }
-.chat-composer form[data-schedule][data-voice] .chat-rich-input {
+.chat-composer form[data-schedule][data-voice] .chat-rich-input,
+.chat-composer form[data-schedule]:has(.chat-gif-tool) .chat-rich-input {
   padding-right: 126px;
 }
+.chat-composer form[data-schedule][data-voice]:has(.chat-gif-tool) .chat-rich-input {
+  padding-right: 164px;
+}
 @media (max-width: 760px), (pointer: coarse) {
-  .chat-composer form[data-schedule] .chat-rich-input {
+  .chat-composer form[data-schedule][data-send] .chat-rich-input {
     padding-right: 126px;
   }
-  .chat-composer form[data-schedule][data-voice] .chat-rich-input {
+  .chat-composer form[data-schedule][data-send][data-voice] .chat-rich-input,
+  .chat-composer form[data-schedule][data-send]:has(.chat-gif-tool) .chat-rich-input {
     padding-right: 164px;
+  }
+  .chat-composer form[data-schedule][data-send][data-voice]:has(.chat-gif-tool) .chat-rich-input {
+    padding-right: 202px;
   }
 }
 @media (pointer: coarse) {
   .chat-composer form[data-schedule] .chat-rich-input {
+    padding-right: 96px;
+  }
+  .chat-composer form[data-schedule][data-voice] .chat-rich-input,
+  .chat-composer form[data-schedule]:has(.chat-gif-tool) .chat-rich-input {
     padding-right: 140px;
   }
-  .chat-composer form[data-schedule][data-voice] .chat-rich-input {
+  .chat-composer form[data-schedule][data-voice]:has(.chat-gif-tool) .chat-rich-input {
     padding-right: 184px;
+  }
+  .chat-composer form[data-schedule][data-send] .chat-rich-input {
+    padding-right: 140px;
+  }
+  .chat-composer form[data-schedule][data-send][data-voice] .chat-rich-input,
+  .chat-composer form[data-schedule][data-send]:has(.chat-gif-tool) .chat-rich-input {
+    padding-right: 184px;
+  }
+  .chat-composer form[data-schedule][data-send][data-voice]:has(.chat-gif-tool) .chat-rich-input {
+    padding-right: 228px;
   }
 }
 .chat-schedule-menu {

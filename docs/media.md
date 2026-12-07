@@ -815,8 +815,9 @@ deleted, and message text is never logged.
 
 Every client offers the same flow:
 
-1. A clock button beside the composer's send controls, shown when there is
-   something to send (with or without a reply set), opens **Schedule message**: up to three presets and
+1. A clock button beside the composer's send controls (always visible in
+   writable main conversations, disabled until there is something to send,
+   with or without a reply set) opens **Schedule message**: up to three presets and
    **Custom time…**. Presets: **Later today at …** (the first of 9:00 AM,
    1:00 PM and 6:00 PM at least an hour away, if any), **Tomorrow at 9:00 AM**
    and **Monday at 9:00 AM** (skipped when it is tomorrow; **Next Monday at 9:00 AM**

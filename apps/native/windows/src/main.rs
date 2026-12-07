@@ -6632,7 +6632,7 @@ impl App {
             let bar = self.dm_bar();
             let rec = self.rec().is_some();
             let mic = (bw, self.mic_blocked().is_none());
-            let schedule = self.schedule_shown();
+            let schedule = self.schedule_shown().then(|| self.schedule_enabled());
             let voice = self.playback.view();
             let card = self.preview_card().cloned();
             let (bar_hover, bar_pressed) = (self.bar_hover, self.bar_pressed);

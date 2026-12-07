@@ -453,12 +453,20 @@ private class ViewerDismiss(private val scope: CoroutineScope) {
  * area's. Unzoomed one-finger drags are left to the caller (the viewer's pager and swipe-to-close).
  * The media viewer and a staged file's preview share it.
  */
-@Composable internal fun ZoomableImage(active: Boolean, contentSize: IntSize?, modifier: Modifier, inset: Dp = 0.dp, content: @Composable BoxScope.() -> Unit) {
+@Composable internal fun ZoomableImage(
+    active: Boolean,
+    contentSize: IntSize?,
+    modifier: Modifier,
+    inset: Dp = 0.dp,
+    onTapOutside: (() -> Unit)? = null,
+    content: @Composable BoxScope.() -> Unit,
+) {
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
     var viewport by remember { mutableStateOf(IntSize.Zero) }
     val bounds by rememberUpdatedState(contentSize)
     val margin by rememberUpdatedState(with(LocalDensity.current) { inset.toPx() })
+    val outside by rememberUpdatedState(onTapOutside)
     val scope = rememberCoroutineScope()
     // A double tap's zoom, which a pinch or pan takes over from where it is.
     val zoomMotion = remember { object { var job: Job? = null } }
@@ -473,7 +481,25 @@ private class ViewerDismiss(private val scope: CoroutineScope) {
     Box(
         modifier.fillMaxSize().onSizeChanged { viewport = it }
             .pointerInput(Unit) {
-                detectTapGestures(onDoubleTap = { tap ->
+                detectTapGestures(
+                    onTap = { tap ->
+                        val dismiss = outside ?: return@detectTapGestures
+                        if (scale > 1f) return@detectTapGestures
+                        val b = bounds
+                        if (b == null || b.width <= 0 || b.height <= 0) {
+                            dismiss()
+                            return@detectTapGestures
+                        }
+                        val availW = (viewport.width - margin * 2f).coerceAtLeast(1f)
+                        val availH = (viewport.height - margin * 2f).coerceAtLeast(1f)
+                        val fit = minOf(availW / b.width, availH / b.height)
+                        val drawnW = b.width * fit
+                        val drawnH = b.height * fit
+                        val left = (viewport.width - drawnW) / 2f
+                        val top = (viewport.height - drawnH) / 2f
+                        if (tap.x < left || tap.x > left + drawnW || tap.y < top || tap.y > top + drawnH) dismiss()
+                    },
+                    onDoubleTap = { tap ->
                     val center = Offset(size.width / 2f, size.height / 2f)
                     val toScale = if (scale > 1f) 1f else DOUBLE_TAP_ZOOM
                     val toOffset = if (toScale == 1f) Offset.Zero else clamped((center - tap) * (DOUBLE_TAP_ZOOM - 1f), DOUBLE_TAP_ZOOM)

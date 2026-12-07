@@ -589,21 +589,35 @@ import SwiftUI
         }
     }
 
-    /// As the workspace's confirmations: a sheet sized to its content, starting on its initial focus.
+    private static weak var activeFrame: AppKitDialogFrame?
+
+    /// A workspace dialog frame overlaid on `parent`'s window, so Escape and
+    /// clicking the dimmed backdrop outside the card both close it.
     private static func present(in parent: NSView, width: CGFloat, _ make: (@escaping () -> Void) -> AppKitDialogContent) {
-        guard let window = parent.window, window.attachedSheet == nil else { return }
-        let sheet = NSWindow()
-        let content = make({ [weak sheet] in
-            guard let sheet else { return }
-            sheet.sheetParent?.endSheet(sheet); sheet.orderOut(nil)
-        })
-        let fitted = min(width, max(1, window.contentLayoutRect.width - 32))
-        content.widthAnchor.constraint(equalToConstant: fitted).isActive = true
-        sheet.contentView = content; content.layoutSubtreeIfNeeded()
-        sheet.setContentSize(NSSize(width: fitted, height: ceil(content.fittingSize.height)))
-        sheet.initialFirstResponder = content.initialFocus
-        window.beginSheet(sheet)
-        if let focus = content.initialFocus { sheet.makeFirstResponder(focus) }
+        guard let window = parent.window, let host = window.contentView, activeFrame == nil else { return }
+        weak var previousFocus = window.firstResponder
+        var frameRef: AppKitDialogFrame?
+        let dismiss: () -> Void = { [weak window] in
+            guard let frame = frameRef else { return }
+            frameRef = nil
+            if activeFrame === frame { activeFrame = nil }
+            frame.removeFromSuperview()
+            if let previous = previousFocus { window?.makeFirstResponder(previous) }
+        }
+        let content = make(dismiss)
+        let frame = AppKitDialogFrame(content: content, width: width, requestClose: dismiss)
+        frameRef = frame
+        activeFrame = frame
+        frame.translatesAutoresizingMaskIntoConstraints = false
+        host.addSubview(frame)
+        NSLayoutConstraint.activate([
+            frame.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+            frame.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+            frame.topAnchor.constraint(equalTo: host.topAnchor),
+            frame.bottomAnchor.constraint(equalTo: host.bottomAnchor),
+        ])
+        host.layoutSubtreeIfNeeded()
+        window.makeFirstResponder(content.initialFocus ?? frame)
     }
 }
 
@@ -1602,16 +1616,6 @@ private final class AppKitCenteredNumberCell: NSTextFieldCell {
         }
         submit.title = dismissDisabled ? (message == nil ? "Scheduling…" : "Saving…") : actionTitle
         submit.isEnabled = !dismissDisabled; cancel.isEnabled = !dismissDisabled; header.close.isEnabled = !dismissDisabled
-        resizeSheetIfNeeded()
-    }
-
-    private func resizeSheetIfNeeded() {
-        guard let window else { return }
-        layoutSubtreeIfNeeded()
-        let wanted = ceil(fittingSize.height)
-        if abs(window.contentLayoutRect.height - wanted) > 1 {
-            window.setContentSize(NSSize(width: window.contentLayoutRect.width, height: wanted))
-        }
     }
 
     private func run() {

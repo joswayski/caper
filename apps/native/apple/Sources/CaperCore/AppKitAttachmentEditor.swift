@@ -236,6 +236,10 @@ import SwiftUI
         window?.makeFirstResponder(self)
         let point = convert(event.locationInWindow, from: nil)
         if state.tool == nil {
+            if state.field == nil, state.scale <= 1, !state.saving, !state.rect(in: bounds.size).contains(point) {
+                state.close()
+                return
+            }
             if event.clickCount == 2 { zoom(at: point) }
             else { pan = point; panOffset = state.offset }
         } else { state.begin(at: point, size: bounds.size) }

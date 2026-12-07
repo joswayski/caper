@@ -372,8 +372,9 @@ export default function Composer({
   const characterCount = Array.from(draft).length;
   /** Send shows only with something to send: text, files, a voice message or a send to retry. */
   const sendable = !!draft.trim() || !!attachments?.drafts.length || !!(pendingSend && !pendingSend.threadRootId);
+  const showsSchedule = !!onSchedule;
   const schedulable =
-    !!onSchedule &&
+    showsSchedule &&
     identityReady &&
     !pendingSend &&
     !sending &&
@@ -428,7 +429,7 @@ export default function Composer({
           data-attach={!!attachments || undefined}
           data-voice={!!attachments?.voice || undefined}
           data-send={sendable || undefined}
-          data-schedule={schedulable || undefined}
+          data-schedule={showsSchedule || undefined}
           onSubmit={(event) => {
             event.preventDefault();
             // Send leaves once the draft clears: keep a keyboard user's focus in the draft.
@@ -513,10 +514,11 @@ export default function Composer({
               }
             />
             {voice.button}
-            {schedulable && (
+            {showsSchedule && (
               <ScheduleButton
                 channelId={channelId}
-                disabled={disabled || attachments?.sendWaiting}
+                disabled={disabled || !schedulable || attachments?.sendWaiting}
+                title={schedulable ? "Schedule message" : "Type a message to schedule"}
                 onSchedule={schedule}
                 returnFocus={composerRef}
               />

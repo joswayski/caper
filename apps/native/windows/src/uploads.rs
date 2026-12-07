@@ -745,15 +745,15 @@ pub fn draw(
     can_attach: bool,
     gif: Option<(f32, bool)>,
     emoji: bool,
-    schedule: bool,
+    schedule: Option<bool>,
     mic: (f32, bool),
     voice: Option<&crate::playback::View>,
     hover: Option<Part>,
 ) -> Result<()> {
     let (bw, recordable) = mic;
-    if schedule {
+    if let Some(schedulable) = schedule {
         let r = schedule_rect(top, bw, gif.is_some());
-        let schedule_hover = hover == Some(Part::Schedule);
+        let schedule_hover = schedulable && hover == Some(Part::Schedule);
         if schedule_hover {
             fill_round(dc, r, RADIUS_PILL, &g.brushes.hover);
         }
@@ -765,8 +765,10 @@ pub fn draw(
             16.0,
             if schedule_hover {
                 crate::theme::text()
-            } else {
+            } else if schedulable {
                 crate::theme::text_muted()
+            } else {
+                crate::theme::border()
             },
         );
     }
@@ -1262,7 +1264,12 @@ impl App {
             },
             Part::Gif => "Send a GIF".into(),
             Part::Emoji => "Insert emoji".into(),
-            Part::Schedule => "Schedule message".into(),
+            Part::Schedule => if self.schedule_enabled() {
+                "Schedule message"
+            } else {
+                "Type a message to schedule"
+            }
+            .into(),
             Part::Mic => "Dictate".into(),
             Part::RemovePreview => "Remove link preview".into(),
             Part::Play(k) => {

@@ -539,13 +539,13 @@ impl App {
         }
         items.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         let custom = menu_item("Custom time…");
-        let (app, menu) = (Rc::downgrade(self), popover.downgrade());
+        let (app, menu, custom_picker) = (Rc::downgrade(self), popover.downgrade(), picker.clone());
         custom.connect_clicked(move |_| {
             if let Some(menu) = menu.upgrade() {
                 menu.popdown();
             }
             if let Some(app) = app.upgrade() {
-                app.open_schedule_dialog(target.clone(), picker.clone());
+                app.open_schedule_dialog(target.clone(), custom_picker.clone());
             }
         });
         items.append(&custom);

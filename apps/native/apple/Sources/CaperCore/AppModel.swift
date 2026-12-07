@@ -6739,16 +6739,15 @@ public final class ChatModel {
         return loadedTimeZones.value
     }
 
-    /// The clock button shows beside the conversation's composer while it
-    /// holds something to send, with or without a reply set. Signed-in
-    /// accounts only.
+    /// The clock button stays visible beside the conversation's composer for
+    /// signed-in accounts, disabled until there is something to send.
     public var showsSchedule: Bool {
-        !isPreview && channelID != nil && session?.author.isGuest == false && hasSendableDraft(inThread: false)
+        !isPreview && channelID != nil && session?.author.isGuest == false
     }
 
-    /// Scheduling waits for staged files to finish uploading.
+    /// Scheduling needs something to send and waits for staged files to finish uploading.
     public var canSchedule: Bool {
-        showsSchedule && !scheduling && attachmentFiles().allSatisfy { $0.attachment != nil }
+        showsSchedule && hasSendableDraft(inThread: false) && !scheduling && attachmentFiles().allSatisfy { $0.attachment != nil }
     }
 
     /// Loads who the open conversation reaches by time zone, at most once a
@@ -6777,6 +6776,7 @@ public final class ChatModel {
     public func schedule(at date: Date, zone: TimeZone) async throws {
         guard !scheduling else { return }
         guard let channelID, let session, showsSchedule else { throw UserFacingError(message: "Not connected to chat. Reconnect, then try again.") }
+        guard hasSendableDraft(inThread: false) else { throw UserFacingError(message: "Type a message or attach a file to schedule.") }
         if let problem = ScheduleTime.problem(date, now: Date()) { throw UserFacingError(message: problem) }
         let files = attachmentFiles()
         guard files.allSatisfy({ $0.attachment != nil }) else { throw UserFacingError(message: "Wait for your files to finish uploading.") }

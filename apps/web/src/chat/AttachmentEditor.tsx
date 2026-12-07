@@ -238,6 +238,7 @@ export default function AttachmentEditor({
   const brush = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const dialog = useRef<HTMLDivElement | null>(null);
+  const stageDown = useRef(false);
   const returnFocus = useRef<HTMLElement | null>(anchor ?? null);
   const titleId = useId();
   const hintId = useId();
@@ -833,7 +834,20 @@ export default function AttachmentEditor({
                 {saveLabel}
               </button>
             </header>
-            <div ref={setStage} className="chat-editor-stage">
+            <div
+              ref={setStage}
+              className="chat-editor-stage"
+              onPointerDown={(event) => {
+                stageDown.current = event.target === event.currentTarget;
+              }}
+              onClick={(event) => {
+                const pressedBackdrop = stageDown.current;
+                stageDown.current = false;
+                if (pressedBackdrop && event.target === event.currentTarget && !tool && !field && !saving) {
+                  onCancel();
+                }
+              }}
+            >
               {failed ? (
                 <p className="chat-editor-message" role="alert">
                   This file can’t be edited here.

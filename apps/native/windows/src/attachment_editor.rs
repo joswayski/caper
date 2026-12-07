@@ -1051,6 +1051,15 @@ impl App {
         match msg {
             WM_LBUTTONDOWN => {
                 let hit = e.hit(x, y);
+                if hit.is_none()
+                    && e.tool == Tool::View
+                    && !e.busy
+                    && !e.field.focused
+                    && y >= e.canvas.top
+                {
+                    self.close_attachment_editor();
+                    return done;
+                }
                 if let Some(p) = hit.filter(|p| e.enabled(*p)) {
                     unsafe {
                         SetCapture(self.hwnd);
