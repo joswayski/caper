@@ -252,6 +252,7 @@ impl crate::App {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
         }
         self.g.trim();
+        self.arm_release_hidden();
         self.arm_call_timer();
         let call = self.background_call().cloned();
         let Some(live) = &mut self.live else {
@@ -271,6 +272,8 @@ impl crate::App {
     /// A hidden window keeps its maximized state, which `SW_RESTORE` would
     /// undo.
     pub(crate) fn show_window(&mut self) {
+        // Drawn while still hidden, so it shows no trimmed history.
+        self.repaint_released();
         // SAFETY: plain calls on our own window.
         unsafe {
             if !IsWindowVisible(self.hwnd).as_bool() {

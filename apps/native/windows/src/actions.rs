@@ -291,6 +291,14 @@ pub struct Picker {
     pub insert: Option<(InsertTarget, usize, usize)>,
 }
 
+/// Closing (or replacing) the picker frees the emoji sheets its pages kept
+/// decoded (`emoji::batch`).
+impl Drop for Picker {
+    fn drop(&mut self) {
+        emoji::release_sheets();
+    }
+}
+
 impl Picker {
     fn new(row: usize, id: String, anchor: (f32, f32), window: (f32, f32)) -> Self {
         let mut search = Composer {

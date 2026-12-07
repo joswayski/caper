@@ -3802,19 +3802,19 @@ impl App {
         match &self.dialog {
             Some(d) => {
                 let settle_bg = modal_open_before && self.dialog_p.surface.is_none();
-                self.dialog_p.ensure(g, px(self.w), px(self.h))?;
                 if settle_bg {
                     self.dialog_p.offset_settled(0.0, 0.0)?;
                 } else {
                     self.dialog_p.offset(0.0, 0.0)?;
                 }
-                self.dialog_p.draw(s, |dc| {
-                    unsafe {
-                        let (scrim, scrim_alpha) = crate::theme::scrim();
-                        dc.Clear(Some(&gfx::color(scrim, scrim_alpha)));
-                    }
-                    Ok(())
-                })?;
+                // The scrim: one colour stretched over the window.
+                let (scrim, scrim_alpha) = crate::theme::scrim();
+                self.dialog_p.fill(
+                    g,
+                    s,
+                    (0.0, 0.0, px(self.w), px(self.h)),
+                    gfx::color(scrim, scrim_alpha),
+                )?;
                 let settle_card = modal_open_before && self.dialog_card_p.surface.is_none();
                 self.dialog_card_p.ensure(g, px(self.w), px(self.h))?;
                 if settle_card {

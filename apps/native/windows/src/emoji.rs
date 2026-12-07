@@ -71,25 +71,51 @@ struct Atlas {
 /// neighbouring emoji.
 const GUTTER: u32 = 16;
 const SLOT: u32 = CELL + 2 * GUTTER;
-const PAGE: u32 = SLOT * 8;
+const PAGE: u32 = SLOT * 4;
 const PER_PAGE: u32 = (PAGE / SLOT) * (PAGE / SLOT);
-/// 6.25 MiB of GPU memory per page: 512 emoji in all, several pickers' worth.
-const MAX_PAGES: u32 = 8;
+/// 1.56 MiB of GPU memory per page, allocated as needed: 512 emoji in all,
+/// several pickers' worth.
+const MAX_PAGES: u32 = 32;
+
+/// A whole decoded sheet: its stride, its pixels, and whether the current
+/// [`batch`] has used it.
+struct Sheet {
+    stride: usize,
+    px: Vec<u8>,
+    used: bool,
+}
 
 thread_local! {
     static ATLAS: RefCell<Option<Atlas>> = const { RefCell::new(None) };
-    /// Whole sheets decoded during [`batch`], dropped when it ends.
-    static SHEETS_OPEN: RefCell<Option<HashMap<usize, (usize, Vec<u8>)>>> = const { RefCell::new(None) };
+    /// Whole sheets decoded during a [`batch`]: kept while the picker that
+    /// draws them stays open, so scrolling it does not decode them again.
+    static SHEETS_OPEN: RefCell<HashMap<usize, Sheet>> = RefCell::new(HashMap::new());
+    static IN_BATCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Runs `f`, which may draw many new emoji (a page of the reaction picker):
-/// each sheet it needs is decoded once, instead of once per cell, and freed
-/// afterwards.
+/// each sheet it needs is decoded once, instead of once per cell. Sheets it
+/// used stay decoded for the next batch, until [`release_sheets`]; the rest
+/// are freed.
 pub fn batch<R>(f: impl FnOnce() -> R) -> R {
-    SHEETS_OPEN.with(|s| *s.borrow_mut() = Some(HashMap::new()));
+    SHEETS_OPEN.with_borrow_mut(|s| s.values_mut().for_each(|sheet| sheet.used = false));
+    IN_BATCH.set(true);
     let r = f();
-    SHEETS_OPEN.with(|s| *s.borrow_mut() = None);
+    IN_BATCH.set(false);
+    SHEETS_OPEN.with_borrow_mut(|s| s.retain(|_, sheet| sheet.used));
     r
+}
+
+/// Frees the sheets [`batch`] kept: the picker closed.
+pub fn release_sheets() {
+    SHEETS_OPEN.with_borrow_mut(|s| *s = HashMap::new());
+}
+
+/// Frees the emoji artwork on the GPU and any decoded sheets while the window
+/// is hidden; whatever is drawn next copies its cells in again.
+pub fn release() {
+    release_sheets();
+    ATLAS.with_borrow_mut(|a| *a = None);
 }
 
 /// The converter for a whole sheet in premultiplied BGRA.
@@ -115,27 +141,34 @@ fn sheet_source(wic: &IWICImagingFactory, sheet: usize) -> Option<IWICFormatConv
     }
 }
 
-/// `entry`'s cell out of its whole decoded sheet, inside a [`batch`].
+/// `entry`'s cell out of its whole decoded sheet: decoding it inside a
+/// [`batch`], else only from a sheet a batch kept.
 fn batched_cell(wic: &IWICImagingFactory, entry: &Entry) -> Option<Vec<u8>> {
-    SHEETS_OPEN.with(|s| {
-        let mut s = s.borrow_mut();
-        let sheets = s.as_mut()?;
-        let (stride, sheet) = match sheets.entry(entry.sheet) {
+    SHEETS_OPEN.with_borrow_mut(|sheets| {
+        let sheet = match sheets.entry(entry.sheet) {
             Slot::Occupied(open) => open.into_mut(),
             Slot::Vacant(slot) => {
+                if !IN_BATCH.get() {
+                    return None;
+                }
                 let source = sheet_source(wic, entry.sheet)?;
                 let (mut w, mut h) = (0, 0);
                 unsafe { source.GetSize(&mut w, &mut h).ok()? };
                 let mut px = vec![0u8; (w * h * 4) as usize];
                 unsafe { source.CopyPixels(std::ptr::null(), w * 4, &mut px).ok()? };
-                slot.insert((w as usize * 4, px))
+                slot.insert(Sheet {
+                    stride: w as usize * 4,
+                    px,
+                    used: false,
+                })
             }
         };
-        let stride = *stride;
+        sheet.used |= IN_BATCH.get();
+        let stride = sheet.stride;
         let mut px = Vec::with_capacity((CELL * CELL * 4) as usize);
         for row in 0..CELL as usize {
             let start = (entry.y as usize + row) * stride + entry.x as usize * 4;
-            px.extend_from_slice(sheet.get(start..start + CELL as usize * 4)?);
+            px.extend_from_slice(sheet.px.get(start..start + CELL as usize * 4)?);
         }
         Some(px)
     })
@@ -236,6 +269,15 @@ pub fn draw(dc: &ID2D1DeviceContext, entry: &Entry, dest: D2D_RECT_F) {
 
 /// Draws `entry`'s artwork into `dest` (DIPs) at `opacity`.
 pub fn draw_with(dc: &ID2D1DeviceContext, entry: &Entry, dest: D2D_RECT_F, opacity: f32) {
+    // A batch keeps the sheets of everything it shows, copied in or not, so
+    // their neighbours scrolling into view need no decode.
+    if IN_BATCH.get() {
+        SHEETS_OPEN.with_borrow_mut(|s| {
+            if let Some(sheet) = s.get_mut(&entry.sheet) {
+                sheet.used = true;
+            }
+        });
+    }
     let found = ATLAS.with(|a| {
         let mut a = a.borrow_mut();
         if a.is_none() {

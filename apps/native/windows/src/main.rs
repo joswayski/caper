@@ -162,6 +162,9 @@ const TIMER_ZOOM: usize = 22;
 /// Saves an edited draft to the server once typing pauses.
 const TIMER_DRAFT_SYNC: usize = 56;
 pub(crate) const TIMER_EMPTY_SQUISHY: usize = 60;
+/// Frees what a minimized or hidden window can draw again
+/// (`App::release_hidden`).
+const TIMER_RELEASE_HIDDEN: usize = 64;
 pub(crate) const WHEEL_STEP: f64 = 48.0;
 pub(crate) const WM_MOUSELEAVE: u32 = 0x02A3;
 
@@ -256,6 +259,8 @@ struct Panel {
     surface: Option<IDCompositionSurface>,
     size: (u32, u32),
     entrance: Option<motion::Entrance>,
+    /// Its surface is `fill`'s 1×1 colour, stretched by the visual's transform.
+    filled: bool,
 }
 
 impl Panel {
@@ -265,6 +270,47 @@ impl Panel {
             surface: None,
             size: (0, 0),
             entrance: None,
+            filled: false,
+        })
+    }
+
+    /// Covers `w`×`h` pixels from `(x, y)` with `color`, like the window
+    /// background: a 1×1 surface scaled by the visual's transform instead of
+    /// a surface that size. Offsets stay at the caller's (0, 0 to show).
+    fn fill(
+        &mut self,
+        g: &Gfx,
+        scale: f32,
+        (x, y, w, h): (f32, f32, u32, u32),
+        color: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F,
+    ) -> Result<()> {
+        if !self.filled || self.surface.is_none() {
+            // Switching from 1:1 content never animates, as a same-size
+            // `ensure` would not.
+            let s = g.surface(1, 1)?;
+            unsafe {
+                self.visual.SetContent(&s)?;
+                self.visual.SetBitmapInterpolationMode(
+                    DCOMPOSITION_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+                )?;
+            }
+            self.surface = Some(s);
+            self.size = (1, 1);
+            self.filled = true;
+        }
+        unsafe {
+            self.visual.SetTransform2(&Matrix3x2 {
+                M11: w as f32,
+                M12: 0.0,
+                M21: 0.0,
+                M22: h as f32,
+                M31: x,
+                M32: y,
+            })?;
+        }
+        self.draw(scale, |dc| {
+            unsafe { dc.Clear(Some(&color)) };
+            Ok(())
         })
     }
 
@@ -275,11 +321,22 @@ impl Panel {
 
     /// Ensures a surface of this pixel size; true when it was (re)created.
     fn ensure(&mut self, g: &Gfx, w: u32, h: u32) -> Result<bool> {
-        if self.surface.is_some() && self.size == (w, h) {
+        // After `fill`, content is drawn 1:1 again, in a new surface that
+        // takes over without settling, as the same-size one it replaces did.
+        let was_filled = std::mem::take(&mut self.filled);
+        if was_filled {
+            unsafe {
+                self.visual.SetTransform2(&Matrix3x2::identity())?;
+                self.visual
+                    .SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_INHERIT)?;
+            }
+        }
+        if self.surface.is_some() && self.size == (w, h) && !was_filled {
             return Ok(false);
         }
         // Resizing an already shown panel must never animate its geometry.
         if self.surface.is_some()
+            && !was_filled
             && let Some(entrance) = &self.entrance
         {
             entrance.settle(&self.visual)?;
@@ -398,6 +455,9 @@ pub struct App {
     drawn_scale: f32,
     /// Pixel rows [a, b) of the virtual surface that hold current content.
     drawn: Option<(i64, i64)>,
+    /// `release_hidden` freed the history's rows: the window draws again
+    /// before it shows (`repaint_released`).
+    released: bool,
     /// The recede line (`recede_line`) the drawn rows show: scrolling moves
     /// only the composition offset, so rows it carries across the line are
     /// redrawn.
@@ -977,6 +1037,7 @@ impl App {
                 draw_w: 1,
                 drawn_scale: scale,
                 drawn: None,
+                released: false,
                 recede_drawn: f64::INFINITY,
                 scroll_top: 0.0,
                 at_end: true,
@@ -3675,6 +3736,7 @@ impl App {
                     files::release_fine_timers_now();
                     self.pause_clicker_timer();
                     self.g.trim();
+                    self.arm_release_hidden();
                 } else {
                     self.resume_caret();
                     self.resume_gifs();
@@ -3713,6 +3775,12 @@ impl App {
                 TIMER_MEDIA => self.next_gif_frame(),
                 TIMER_AVATARS => self.next_avatar_frame(),
                 files::TIMER_FINE_RELEASE => files::release_fine_timers(),
+                TIMER_RELEASE_HIDDEN => unsafe {
+                    let _ = KillTimer(Some(self.hwnd), TIMER_RELEASE_HIDDEN);
+                    if IsIconic(self.hwnd).as_bool() || !IsWindowVisible(self.hwnd).as_bool() {
+                        self.release_hidden();
+                    }
+                },
                 drop_overlay::TIMER_DROP => self.need = true,
                 autoscroll::TIMER_AUTOSCROLL => self.autoscroll_tick(),
                 motion::TIMER_ARRIVAL => self.arrivals_tick(),
@@ -5061,15 +5129,14 @@ impl App {
             self.members.hide()?;
         }
         if self.is_narrow() && self.members_w() > 0.0 {
-            self.members_backdrop
-                .ensure(&self.g, px(w), px(h - HEADER_H))?;
-            self.members_backdrop.offset(0.0, (HEADER_H * s).round())?;
-            self.members_backdrop.draw(s, |dc| {
-                unsafe {
-                    dc.Clear(Some(&gfx::color(0, 0.25)));
-                }
-                Ok(())
-            })?;
+            // Its offset would be scaled too: the transform places it.
+            self.members_backdrop.offset(0.0, 0.0)?;
+            self.members_backdrop.fill(
+                &self.g,
+                s,
+                (0.0, (HEADER_H * s).round(), px(w), px(h - HEADER_H)),
+                gfx::color(0, 0.25),
+            )?;
         } else {
             self.members_backdrop.hide()?;
         }
@@ -5317,6 +5384,48 @@ impl App {
         result
     }
 
+    /// Minimized or hidden in the tray: `release_hidden` runs once Windows'
+    /// minimize or hide animation is long over, if the window still is.
+    pub(crate) fn arm_release_hidden(&self) {
+        unsafe {
+            SetTimer(Some(self.hwnd), TIMER_RELEASE_HIDDEN, 1000, None);
+        }
+    }
+
+    /// Minimized or hidden in the tray, where nothing draws: frees the emoji
+    /// artwork, then trims Direct2D and the driver again so its memory goes
+    /// back too. Only in the tray, which
+    /// has no taskbar preview or restore animation to show it, also frees the
+    /// history's drawn rows; it draws again before the window shows
+    /// (`repaint_released`). The panels keep their surfaces, so nothing
+    /// flashes on the way back.
+    fn release_hidden(&mut self) {
+        if unsafe { !IsWindowVisible(self.hwnd).as_bool() } {
+            unsafe {
+                let _ = self.vs.Trim(None);
+                let _ = self.g.dcomp.Commit();
+            }
+            self.drawn = None;
+            self.released = true;
+        }
+        emoji::release();
+        self.g.trim();
+    }
+
+    /// Back from `release_hidden`: draws now rather than on the next loop
+    /// turn, so Windows never composes the shown window with the history
+    /// still trimmed.
+    pub(crate) fn repaint_released(&mut self) {
+        if !self.released || self.quit {
+            return;
+        }
+        self.need = false;
+        // `frame` clears `released`.
+        if let Err(e) = self.frame() {
+            eprintln!("frame failed: {e:?}");
+        }
+    }
+
     fn update_history(&mut self) -> Result<()> {
         let s = self.scale as f64;
         let vh = self.vh() as f64;
@@ -5421,8 +5530,12 @@ impl App {
                 }
                 let (m0, m1) = (n0.min(d0), n1.max(d1));
                 let span = (vh * s) as i64;
-                if m1 - m0 > span * 6 {
-                    let (k0, k1) = ((n0 - span * 2).max(m0), (n1 + span * 2).min(m1));
+                // Past two viewports beyond what is needed, keep half a
+                // viewport either side: about three in all at rest. A trim
+                // always leaves under the threshold, so it never repeats
+                // every frame.
+                if m1 - m0 > n1 - n0 + span * 2 {
+                    let (k0, k1) = ((n0 - span / 2).max(m0), (n1 + span / 2).min(m1));
                     unsafe {
                         self.vs.Trim(Some(&[RECT {
                             left: 0,
@@ -6837,6 +6950,7 @@ impl App {
 
     fn frame(&mut self) -> Result<()> {
         let started = Instant::now();
+        self.released = false;
         match self.bench.frame() {
             Action::ScrollUp(dy) => self.scroll_by(-(dy as f64)),
             Action::Append => {
@@ -7220,6 +7334,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 if let Err(e) = a.frame() {
                     eprintln!("frame failed: {e:?}");
                 }
+            }
+            // Restored after `release_hidden` (its WM_SIZE): the history
+            // draws before Windows composes the window again.
+            if a.released && !IsIconic(hwnd).as_bool() && IsWindowVisible(hwnd).as_bool() {
+                a.repaint_released();
             }
             r
         });
