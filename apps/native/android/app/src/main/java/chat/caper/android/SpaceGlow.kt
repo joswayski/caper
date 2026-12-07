@@ -1983,7 +1983,8 @@ internal class NavGlowHostState {
             }
             last = now
 
-            if (targetRowPres > 0.5f && rPres.value < 0.08f && !inDirect && rowRect != null) {
+            // Seed once: below the 0.05 seed only, or a 120 Hz frame never grows past the bar.
+            if (targetRowPres > 0.5f && rPres.value < 0.05f && !inDirect && rowRect != null) {
                 rSpring = SpaceGlow.Spring.at(rowRect.center.y)
                 rX.snap(railW + 12f)
                 rHW.snap(14f)

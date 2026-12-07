@@ -897,7 +897,8 @@ const SpaceGlow = memo(function SpaceGlow({
         snapColors(initCols);
       } else {
         // Blooming out of a space switch: start at the new channel's y at the seam edge
-        if (targetRowPres > 0.5 && rowPres.value < 0.08 && !curDm && activeRowRect) {
+        // Seed once: below the 0.05 seed only, or a 120 Hz frame never grows past the bar.
+        if (targetRowPres > 0.5 && rowPres.value < 0.05 && !curDm && activeRowRect) {
           rowY = new Glide(activeRowRect.cy);
           rowX.snap(railW + 12);
           rowHW.snap(14);

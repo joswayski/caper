@@ -228,8 +228,9 @@ impl Motion {
         });
         self.last = Some(now);
 
+        // Seed once: below the 0.05 seed only, or a 120 Hz frame never grows past the bar.
         if target_row_pres > 0.5
-            && self.row_pres.value < 0.08
+            && self.row_pres.value < 0.05
             && !target.in_direct
             && let Some((_, cy, _, hh)) = row_rect
         {
@@ -1003,6 +1004,23 @@ mod tests {
         let empty = target(None, None, false);
         assert!(m.follow(&empty, 64.0, true, 64_000));
         assert_eq!(m.pace(true), Pace::Still);
+    }
+
+    #[test]
+    fn a_row_appearing_blooms_to_full_size_at_120_hz() {
+        let mut m = Motion::default();
+        // Opening: the space is selected before its channel row is measured.
+        assert!(m.follow(&target(Some((0, 26.0)), None, false), 64.0, true, 0));
+        assert_eq!(m.row_pres.value, 0.0);
+
+        let rect = (74.0, 80.0, 196.0, 32.0);
+        let with_row = target(Some((0, 26.0)), Some(("ch:1", rect)), false);
+        for frame in 1..=240 {
+            m.follow(&with_row, 64.0, true, frame * 8_333);
+        }
+        assert_eq!(m.row_pres.value, 1.0);
+        assert_eq!(m.row_x.value, 74.0 + 98.0);
+        assert_eq!(m.row_hw.value, 98.0);
     }
 
     #[test]

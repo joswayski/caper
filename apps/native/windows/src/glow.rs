@@ -243,8 +243,9 @@ impl Glow {
             .max(if selection_changed { 1.0 / 120.0 } else { 0.0 });
         self.last = Some(now);
 
+        // Seed once: below the 0.05 seed only, or a 120 Hz frame never grows past the bar.
         if target_row_pres > 0.5
-            && self.row_pres.value < 0.08
+            && self.row_pres.value < 0.05
             && !target.in_direct
             && let Some((_, cy, _, hh)) = row_rect
         {

@@ -2317,7 +2317,8 @@ private struct SpaceGlowState {
             (targetRowX, targetRowY, targetRowHW, targetRowHH) = (railW + 8, navRowSpring.y, 10, 14)
         }
 
-        if targetRowPres > 0.5 && navRowPres.value < 0.08 && !navInDirect, let (_, cy, _, hh) = rowRect {
+        // Seed once: below the 0.05 seed only, or a 120 Hz frame never grows past the bar.
+        if targetRowPres > 0.5 && navRowPres.value < 0.05 && !navInDirect, let (_, cy, _, hh) = rowRect {
             navRowSpring = .at(cy)
             navRowX.snap(railW + 12)
             navRowHW.snap(14)
