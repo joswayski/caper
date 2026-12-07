@@ -3666,6 +3666,7 @@ impl App {
                 if wp.0 == SIZE_MINIMIZED as usize {
                     files::release_fine_timers_now();
                     self.pause_clicker_timer();
+                    self.g.trim();
                 } else {
                     self.resume_caret();
                     self.resume_gifs();

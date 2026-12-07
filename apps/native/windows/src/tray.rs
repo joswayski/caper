@@ -251,6 +251,7 @@ impl crate::App {
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
         }
+        self.g.trim();
         self.arm_call_timer();
         let call = self.background_call().cloned();
         let Some(live) = &mut self.live else {
