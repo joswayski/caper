@@ -485,7 +485,9 @@ pub(crate) fn routes() -> Router<AppState> {
         )
         .route(
             "/api/spaces/{space}",
-            get(get_space).patch(rename_space).delete(delete_space),
+            get(get_space_signed)
+                .patch(rename_space)
+                .delete(delete_space),
         )
         .route("/api/spaces/{space}/join-channel", put(set_join_channel))
         .route("/api/official-space", get(official::offer))
@@ -984,6 +986,18 @@ async fn get_space(
     Ok(Json(
         json!({"space":Space{id:row.2,name:row.1,owner_id:row.3,icon_asset:row.4,official:row.5,permissions:Some(row.7.to_string())},"channels":channels,"categories":categories,"roles":roles,"members":members,"channelMembers":channel_members,"channelInvitations":invitations,"joinChannelId":row.6,"memberCount":member_count}),
     ))
+}
+
+/// `GET /api/spaces/{space}`: a large, frequent page, so its pictures are
+/// signed here rather than by reparsing it in `sign_picture_urls`.
+async fn get_space_signed(
+    State(state): State<AppState>,
+    principal: Extension<Principal>,
+    space: Path<String>,
+) -> Result<axum::response::Response, ApiError> {
+    let signer = state.chat.as_ref().and_then(|chat| chat.cdn.clone());
+    let Json(detail) = get_space(State(state), principal, space).await?;
+    Ok(crate::pictures::signed_json(detail, signer.as_deref()))
 }
 
 async fn rename_space(

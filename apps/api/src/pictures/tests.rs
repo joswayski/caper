@@ -397,3 +397,57 @@ fn people_are_found_by_account_id_wherever_they_are_nested() {
             .is_none()
     );
 }
+
+#[tokio::test]
+async fn handler_signing_matches_the_middleware_byte_for_byte() {
+    // `signed_json` replaces `sign_picture_urls` for hot pages: the middleware
+    // signs only bodies that mention a picture key, after reparsing them.
+    let signer = CdnSigner::new("https://cdn.test".into(), vec![7; 32]);
+    let picture = "a".repeat(ID_LENGTH);
+    let middleware = |value: &Value| {
+        let bytes = serde_json::to_vec(value).unwrap();
+        let mut parsed: Value = serde_json::from_slice(&bytes).unwrap();
+        if mentioned(&bytes) && sign(&mut parsed, &signer, chrono::Utc::now().timestamp()) {
+            parsed.to_string().into_bytes()
+        } else {
+            bytes
+        }
+    };
+    for value in [
+        json!({"members": [{"id": "x", "avatarId": 1, "avatarAsset": picture}, {"id": "y", "avatarAsset": null}],
+               "embed": {"iconUrl": "https://site.test/icon.png"}, "seq": "9007199254740993", "count": -3}),
+        // No picture key: a stray `iconUrl` stays, as the middleware leaves it.
+        json!({"embed": {"iconUrl": "https://site.test/icon.png"}, "text": "avatarAsset"}),
+    ] {
+        let response = signed_json(value.clone(), Some(&signer));
+        assert!(response.extensions().get::<Signed>().is_some());
+        assert_eq!(
+            response.headers()[axum::http::header::CONTENT_TYPE],
+            "application/json"
+        );
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(body.as_ref(), middleware(&value).as_slice());
+    }
+}
+
+#[test]
+fn known_author_pictures_match_the_lookup_and_defer_to_it_for_others() {
+    let picture = "a".repeat(ID_LENGTH);
+    let author = json!({"id": "me", "avatarId": 3});
+    let mut message = json!({"author": author, "thread": {"participants": [author]}});
+    assert!(enrich_known(&mut message, "me", Some(&picture)));
+    assert_eq!(message["author"]["avatarAsset"], picture.as_str());
+    assert_eq!(
+        message["thread"]["participants"][0]["avatarAsset"],
+        picture.as_str()
+    );
+    assert!(enrich_known(&mut message, "me", None));
+    assert!(message["author"].get("avatarAsset").is_none());
+    // Anyone else needs `enrich_people`; nothing is touched.
+    let mut reply = json!({"author": author, "thread": {"participants": [author, {"id": "you", "avatarId": null}]}});
+    let before = reply.clone();
+    assert!(!enrich_known(&mut reply, "me", Some(&picture)));
+    assert_eq!(reply, before);
+}

@@ -194,7 +194,7 @@ async fn reply(
             let (token, _) =
                 crate::chat::mint_session(pool, user.id, name, principal.token_hash.clone())
                     .await?;
-            let payload = crate::chat::send_message_with_gif(
+            let (payload, _) = crate::chat::send_message_with_gif(
                 pool,
                 &target.channel,
                 &token,

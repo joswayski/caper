@@ -774,9 +774,25 @@ fn refused(renewal: Result<(), ApiError>) -> bool {
 }
 
 async fn event(out: &mpsc::Sender<OutFrame>, id: &str, value: Value) -> Result<(), ApiError> {
-    send(out, json!({"type":"event","id":id,"event":value}))
+    send(out, event_frame(id, value))
         .await
         .map_err(|_| chat::unavailable())
+}
+/// `{"type":"event","id":…,"event":…}`, moving `value` in: `json!` would
+/// deep-copy it.
+fn event_frame(id: &str, value: Value) -> Value {
+    let mut frame = serde_json::Map::new();
+    frame.insert("type".into(), "event".into());
+    frame.insert("id".into(), id.into());
+    frame.insert("event".into(), value);
+    Value::Object(frame)
+}
+/// `{"type":"snapshot","members":…}`, moving `members` in.
+fn presence_snapshot(members: Value) -> Value {
+    let mut snapshot = serde_json::Map::new();
+    snapshot.insert("type".into(), "snapshot".into());
+    snapshot.insert("members".into(), members);
+    Value::Object(snapshot)
 }
 async fn pre_signed_event(
     out: &mpsc::Sender<OutFrame>,
@@ -1202,7 +1218,9 @@ async fn presence_subscription(
     let mut ids = Vec::new();
     let mut feeds = Vec::new();
     let mut changes = futures_util::stream::select_all(Vec::new());
-    let mut last = Value::Null;
+    // The last snapshot sent, serialized: far smaller than its `Value` tree.
+    // `None` until the first one.
+    let mut last: Option<String> = None;
     let mut timer = delayed_interval(Duration::from_secs(10));
     let mut auth = identity.auth.clone();
     // Transient (503) failures retry every two seconds for `PRESENCE_GRACE`,
@@ -1214,7 +1232,7 @@ async fn presence_subscription(
     loop {
         let step = async {
             if checked.is_none_or(|at| at.elapsed() >= EPHEMERAL_RECHECK) {
-                if last.is_null() {
+                if last.is_none() {
                     identity.check(state).await?;
                 }
                 // Anchor authorization on the space, not the returned members: an empty
@@ -1244,7 +1262,7 @@ async fn presence_subscription(
                 } else {
                     sub.user_ids.clone()
                 };
-                if last.is_null() || ids != next_ids {
+                if last.is_none() || ids != next_ids {
                     ids = next_ids;
                     feeds = ids.iter().map(|id| state.application.person(id)).collect();
                     // Rebuild watches with the roster so newly added members are tracked
@@ -1286,13 +1304,15 @@ async fn presence_subscription(
             if values.iter().any(Value::is_null) {
                 return Err(chat::unavailable());
             }
-            let members = json!(values);
-            if members != last {
-                event(out, &sub.id, json!({"type":"snapshot","members":members})).await?;
-                if last.is_null() {
+            // Keys serialize sorted, so equal snapshots serialize equally.
+            let members = Value::Array(values);
+            let serialized = members.to_string();
+            if last.as_deref() != Some(serialized.as_str()) {
+                event(out, &sub.id, presence_snapshot(members)).await?;
+                if last.is_none() {
                     subscribed(out, &sub.id).await?;
                 }
-                last = members;
+                last = Some(serialized);
             }
             Ok(())
         }
@@ -1303,11 +1323,11 @@ async fn presence_subscription(
                 let first = failing.is_none();
                 let since = *failing.get_or_insert_with(tokio::time::Instant::now);
                 if since.elapsed() >= PRESENCE_GRACE {
-                    tracing::warn!(event_name = "presence_subscription_failed", error = %error.message, elapsed_ms = since.elapsed().as_millis() as u64, live = !last.is_null(), "presence subscription ended after retrying");
+                    tracing::warn!(event_name = "presence_subscription_failed", error = %error.message, elapsed_ms = since.elapsed().as_millis() as u64, live = last.is_some(), "presence subscription ended after retrying");
                     return Err(error);
                 }
                 if first {
-                    tracing::warn!(event_name = "presence_subscription_retrying", error = %error.message, live = !last.is_null(), "presence subscription retrying");
+                    tracing::warn!(event_name = "presence_subscription_retrying", error = %error.message, live = last.is_some(), "presence subscription retrying");
                 }
             }
             Err(error) => return Err(error),

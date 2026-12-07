@@ -63,6 +63,26 @@ fn protocol_limits_and_path_validation_are_explicit() {
 }
 
 #[test]
+fn presence_snapshot_frames_keep_their_bytes() {
+    // Every client parses this frame; building it without `json!` copies must
+    // not change a byte.
+    let members = vec![
+        json!({"userId":"zed123456789","status":"online"}),
+        json!({"userId":"amy123456789","status":"offline"}),
+    ];
+    let frame = event_frame(
+        "presence-1",
+        presence_snapshot(Value::Array(members.clone())),
+    );
+    let expected = r#"{"event":{"members":[{"status":"online","userId":"zed123456789"},{"status":"offline","userId":"amy123456789"}],"type":"snapshot"},"id":"presence-1","type":"event"}"#;
+    assert_eq!(frame.to_string(), expected);
+    assert_eq!(
+        json!({"type":"event","id":"presence-1","event":json!({"type":"snapshot","members":json!(members)})}).to_string(),
+        expected
+    );
+}
+
+#[test]
 fn activity_age_accumulates_without_subtracting_from_instant() {
     let now = tokio::time::Instant::now();
     // Large reported ages (e.g. 24h on a freshly booted Linux kernel) never underflow.

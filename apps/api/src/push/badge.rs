@@ -58,12 +58,14 @@ pub(crate) async fn given(pool: &PgPool, device: i64, count: Option<i64>) {
 }
 
 /// `GET /api/spaces/unread` from a phone: its session's registration now
-/// shows `count`.
+/// shows `count`. Polls are frequent and the count rarely moves, so an
+/// unchanged count writes nothing.
 pub(crate) async fn seen(pool: &PgPool, session: &[u8], count: i64) {
     let _ = sqlx::query(
         "INSERT INTO public.notification_badge_syncs(device_id,badge_count)
          SELECT id,$2 FROM public.notification_devices WHERE account_session_hash=$1 AND revoked_at IS NULL
-         ON CONFLICT (device_id) DO UPDATE SET badge_count=EXCLUDED.badge_count",
+         ON CONFLICT (device_id) DO UPDATE SET badge_count=EXCLUDED.badge_count
+         WHERE notification_badge_syncs.badge_count IS DISTINCT FROM EXCLUDED.badge_count",
     )
     .bind(session)
     .bind(count)

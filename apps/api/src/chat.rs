@@ -269,11 +269,11 @@ async fn history(
     Path(channel): Path<String>,
     Query(query): Query<HistoryQuery>,
     headers: HeaderMap,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<axum::response::Response, ApiError> {
     let chat = enabled(&state)?;
     query.validate()?;
     let user = request_user(&chat.pool, &headers).await?;
-    Ok(Json(
+    Ok(crate::pictures::signed_json(
         signed_conversation_window(
             &chat.pool,
             &channel,
@@ -283,6 +283,7 @@ async fn history(
             chat.cdn.as_deref(),
         )
         .await?,
+        chat.cdn.as_deref(),
     ))
 }
 
@@ -883,7 +884,7 @@ async fn send(
 ) -> Result<Json<Value>, ApiError> {
     let chat = enabled(&state)?;
     let gif = input.gif.as_ref().map(crate::klipy::prepare).transpose()?;
-    let payload = send_message_with_gif(
+    let (mut payload, avatar_asset) = send_message_with_gif(
         &chat.pool,
         &channel,
         sender_token(&headers)?,
@@ -899,10 +900,21 @@ async fn send(
     )
     .await?;
     chat.wake.notify_one();
-    Ok(Json(assets::sign_attachments(
-        with_pictures(&chat.pool, payload).await,
-        chat.cdn.as_deref(),
-    )))
+    // A message without a reply names only its author, whose picture the send
+    // just read: no lookup. Replies, threads and the rest go through
+    // `with_pictures`.
+    let author = payload["author"]["id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    let payload = if payload.get("replyTo").is_none()
+        && crate::pictures::enrich_known(&mut payload, &author, avatar_asset.as_deref())
+    {
+        payload
+    } else {
+        with_pictures(&chat.pool, payload).await
+    };
+    Ok(Json(assets::sign_attachments(payload, chat.cdn.as_deref())))
 }
 
 /// Current pictures for a response that follows a committed change. Best
@@ -1164,9 +1176,11 @@ pub(crate) async fn send_message_with_spoilers(
         false,
     )
     .await
+    .map(|(payload, _)| payload)
 }
 
-/// `gif` is a validated `content.gif` from `klipy::prepare`.
+/// `gif` is a validated `content.gif` from `klipy::prepare`. Also returns the
+/// sender's custom picture (`avatarAsset`), read with their session.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn send_message_with_gif(
     pool: &PgPool,
@@ -1181,9 +1195,10 @@ pub(crate) async fn send_message_with_gif(
     reply_to: Option<&str>,
     gif: Option<Value>,
     suppress_embeds: bool,
-) -> Result<Value, ApiError> {
+) -> Result<(Value, Option<String>), ApiError> {
     let mut tx = pool.begin().await.map_err(database_error)?;
     let sender = authorize_sender(&mut tx, token).await?;
+    let avatar_asset = sender.5.clone();
     let (payload, written, read_by) = send_as(
         &mut tx,
         sender,
@@ -1201,7 +1216,7 @@ pub(crate) async fn send_message_with_gif(
     .await?;
     tx.commit().await.map_err(database_error)?;
     after_send(pool, written, read_by).await;
-    Ok(payload)
+    Ok((payload, avatar_asset))
 }
 
 /// Who a message is written as: chat session, author ID, display name,

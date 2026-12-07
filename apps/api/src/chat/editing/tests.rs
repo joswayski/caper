@@ -1720,6 +1720,7 @@ async fn gifs_send_alone_retry_by_content_quote_as_gif_and_survive_caption_edits
                 false,
             )
             .await
+            .map(|(payload, _)| payload)
         }
     };
     let client = Uuid::new_v4();

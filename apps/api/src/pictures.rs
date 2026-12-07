@@ -716,6 +716,23 @@ pub(crate) async fn enrich_people<'e>(
     Ok(())
 }
 
+/// `enrich_people` without its query, for a payload whose only person is `id`
+/// and whose current picture (`asset`) the caller already read. Returns false,
+/// leaving `value` untouched, when it names anyone else.
+pub(crate) fn enrich_known(value: &mut Value, id: &str, asset: Option<&str>) -> bool {
+    let mut others = false;
+    people(value, &mut |found| others |= found != id);
+    if others {
+        return false;
+    }
+    let pictures = asset
+        .map(|asset| (id.to_owned(), asset.to_owned()))
+        .into_iter()
+        .collect();
+    set_pictures(value, &pictures);
+    true
+}
+
 /// A person in a message: an object with an account ID and a saved avatar.
 fn person(object: &serde_json::Map<String, Value>) -> Option<&str> {
     object
@@ -783,6 +800,36 @@ pub(crate) fn mentioned(bytes: &[u8]) -> bool {
         }
     }
     false
+}
+
+/// Marks a response whose handler already signed its pictures, so the
+/// `sign_picture_urls` middleware passes it through untouched.
+#[derive(Clone, Copy)]
+pub(crate) struct Signed;
+
+/// Exactly what `sign_picture_urls` makes of `Json(value)`, without buffering
+/// and reparsing the body: for handlers that send large pages.
+pub(crate) fn signed_json(
+    mut value: Value,
+    signer: Option<&CdnSigner>,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let mut bytes = serde_json::to_vec(&value).expect("JSON values serialize");
+    if let Some(signer) = signer
+        && mentioned(&bytes)
+        && sign(&mut value, signer, chrono::Utc::now().timestamp())
+    {
+        bytes = serde_json::to_vec(&value).expect("JSON values serialize");
+    }
+    (
+        Extension(Signed),
+        [(
+            axum::http::header::CONTENT_TYPE,
+            axum::http::HeaderValue::from_static("application/json"),
+        )],
+        bytes,
+    )
+        .into_response()
 }
 
 /// Adds a signed `avatarUrl`/`iconUrl`/`emojiUrl` beside every

@@ -1692,6 +1692,9 @@ async fn sign_picture_urls(
     next: axum::middleware::Next,
 ) -> Response {
     let response = next.run(request).await;
+    if response.extensions().get::<pictures::Signed>().is_some() {
+        return response;
+    }
     let Some(signer) = state.chat.as_ref().and_then(|chat| chat.cdn.clone()) else {
         return response;
     };

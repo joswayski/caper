@@ -78,10 +78,14 @@ pub(super) async fn list(
             .or_default()
             .push(json!({"id":channel,"lastSeq":seq.to_string(),"readSeq":read_seq.to_string(),"unreadCount":unread_count,"mentionCount":mention_count}));
     }
-    let feedback_waiting = crate::feedback::waiting_count(pool(&state)?, principal.user.id).await?;
-    let badge_count = crate::push::badge::count(pool(&state)?, principal.user.id)
-        .await
-        .map_err(database_error)?;
+    // Independent reads on separate pool connections; errors keep their order.
+    let database = pool(&state)?;
+    let (feedback_waiting, badge_count) = tokio::join!(
+        crate::feedback::waiting_count(database, principal.user.id),
+        crate::push::badge::count(database, principal.user.id),
+    );
+    let feedback_waiting = feedback_waiting?;
+    let badge_count = badge_count.map_err(database_error)?;
     crate::push::badge::seen(pool(&state)?, &principal.token_hash, badge_count).await;
     Ok(Json(
         json!({"spaces":spaces.into_iter().map(|(id,channels)|json!({"id":id,"channels":channels})).collect::<Vec<_>>(),
