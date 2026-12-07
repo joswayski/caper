@@ -12,7 +12,7 @@ internal const val ARRIVAL_MS = 1_000L
  * message ID once confirmed, so its confirmed row resumes the same entrance.
  */
 internal class Arrivals(private val now: () -> Long = { System.nanoTime() / 1_000_000 }) {
-    private class Seen(val key: String, val ids: Set<String>, val last: String?, val live: Boolean)
+    private class Seen(val key: String, val list: List<String>, val ids: Set<String>, val last: String?, val live: Boolean)
 
     private val lists = mutableMapOf<String, Seen>()
     private val arrived = mutableMapOf<String, Long>()
@@ -25,7 +25,10 @@ internal class Arrivals(private val now: () -> Long = { System.nanoTime() / 1_00
      */
     fun observe(scope: String, key: String, ids: List<String>, live: Boolean) {
         val previous = lists[scope]
-        lists[scope] = Seen(key, ids.toSet(), ids.lastOrNull(), live)
+        // The same remembered list again (a recomposition that changed no rows) adds no arrivals, and
+        // [elapsed] already ignores expired ones, so the previous record stands.
+        if (previous != null && previous.list === ids && previous.key == key && previous.live == live) return
+        lists[scope] = Seen(key, ids, ids.toSet(), ids.lastOrNull(), live)
         val last = previous?.last
         if (previous == null || previous.key != key || last == null || !previous.live || !live) return
         // Only rows after the previous newest row are arrivals; prepended history is not.

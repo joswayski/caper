@@ -530,7 +530,9 @@ private fun formatReplyVoiceMs(ms: Long): String {
                         contentAlignment = Alignment.Center,
                     ) {
                         if (thumb != null) {
-                            AsyncImage(model = thumb, contentDescription = gif.label, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                            // The still KLIPY request MessageGif makes, so both share the attachment loader's caches.
+                            val request = remember(thumb) { AttachmentImages.request(context, thumb, "klipy:$thumb") }
+                            AsyncImage(model = request, contentDescription = gif.label, imageLoader = AttachmentImages.loader(context), modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                         }
                         Text(
                             if (gif.sticker) "Sticker" else "GIF",
@@ -597,7 +599,9 @@ private fun formatReplyVoiceMs(ms: Long): String {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (thumb != null) {
-                    AsyncImage(model = thumb, contentDescription = null, modifier = Modifier.size(34.dp).clip(RoundedCornerShape(6.dp)).background(Surface), contentScale = ContentScale.Crop)
+                    // The request EmbedPicture makes for the same embed image.
+                    val request = remember(thumb) { AttachmentImages.request(context, thumb, "embed:$thumb") }
+                    AsyncImage(model = request, contentDescription = null, imageLoader = AttachmentImages.loader(context), modifier = Modifier.size(34.dp).clip(RoundedCornerShape(6.dp)).background(Surface), contentScale = ContentScale.Crop)
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                     Text(siteText, color = TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)

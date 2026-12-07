@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -73,8 +74,9 @@ internal enum class AudioPanel { Test, Connection, Diagnostics }
     VoiceSendOnStopSetting()
     val testable = voice.phase == VoiceState.Phase.IDLE || voice.phase == VoiceState.Phase.FAILED || voice.phase == VoiceState.Phase.CONNECTED
     MenuButton("Audio test", testable) { open(AudioPanel.Test) }
-    if (voice.phase == VoiceState.Phase.CONNECTED && voice.diagnostics != null) MenuButton("Connection details") { open(AudioPanel.Connection) }
-    if (state.account?.debugEnabled == true && voice.phase == VoiceState.Phase.CONNECTED && voice.processing.size == 5)
+    val sampled by VoiceCallService.diagnostics.collectAsStateWithLifecycle()
+    if (voice.phase == VoiceState.Phase.CONNECTED && sampled.diagnostics != null) MenuButton("Connection details") { open(AudioPanel.Connection) }
+    if (state.account?.debugEnabled == true && voice.phase == VoiceState.Phase.CONNECTED && sampled.processing.size == 5)
         MenuButton("Audio diagnostics") { open(AudioPanel.Diagnostics) }
 }
 
@@ -600,11 +602,11 @@ private class AudioTestMeterState {
 }
 
 /** Debug accounts only: the native processing report of the connected call. */
-@Composable internal fun AudioDiagnosticsDialog(voice: VoiceState, close: () -> Unit) = CaperDialog("Audio diagnostics", close) {
+@Composable internal fun AudioDiagnosticsDialog(close: () -> Unit) = CaperDialog("Audio diagnostics", close) {
     val clipboard = LocalClipboardManager.current
     var copyStatus by remember { mutableStateOf("") }
     Text("Local diagnostics only. No audio, device identifiers, or credentials are included. Nothing is uploaded.", color = TextMuted, fontSize = 11.sp)
-    val report = voice.processing
+    val report = VoiceCallService.diagnostics.collectAsStateWithLifecycle().value.processing
     if (report.size == 5) {
         val rows = listOf(
             "Microphone processing" to when (report[0]) { 1L -> "DPDFNet-8"; 2L -> "RNNoise fallback"; else -> "Unavailable" },
@@ -633,7 +635,8 @@ private class AudioTestMeterState {
     LaunchedEffect(Unit) { while (isActive) { VoiceCallService.refreshDiagnostics(); delay(2_000) } }
     val clipboard = LocalClipboardManager.current
     var copyStatus by remember { mutableStateOf("") }
-    val diagnostics = voice.diagnostics.takeIf { voice.phase == VoiceState.Phase.CONNECTED || voice.phase == VoiceState.Phase.RECONNECTING }
+    val sampled by VoiceCallService.diagnostics.collectAsStateWithLifecycle()
+    val diagnostics = sampled.diagnostics.takeIf { voice.phase == VoiceState.Phase.CONNECTED || voice.phase == VoiceState.Phase.RECONNECTING }
     if (diagnostics == null) Text("Join voice to see connection details.", color = TextMuted, fontSize = 12.sp)
     else {
         Column(Modifier.semantics { contentDescription = "Connection statistics" }) {

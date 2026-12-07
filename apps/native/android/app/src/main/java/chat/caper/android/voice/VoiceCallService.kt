@@ -31,6 +31,12 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import java.io.IOException
 
+/**
+ * The call's sampled connection stats and native processing report (empty until sampled). Kept apart from
+ * [VoiceState] so each sample recomposes only the audio settings and dialogs that show them.
+ */
+data class VoiceCallDiagnostics(val diagnostics: VoiceDiagnostics? = null, val processing: List<Long> = emptyList())
+
 data class VoiceState(
     val phase: Phase = Phase.IDLE,
     val channelId: String? = null,
@@ -47,8 +53,6 @@ data class VoiceState(
     val outputVolume: Int = 100,
     val participantVolumes: Map<String, Int> = emptyMap(),
     val locallyMutedParticipants: Set<String> = emptySet(),
-    val diagnostics: VoiceDiagnostics? = null,
-    val processing: List<Long> = emptyList(),
     val routes: List<AudioRoute> = emptyList(),
     val selectedRouteId: Int? = null,
     val error: String? = null,
@@ -263,6 +267,7 @@ class VoiceCallService : Service() {
         val attempt = attempts.begin()
         activeAttempt = attempt
         mutableSpeaking.value = emptySet()
+        mutableDiagnostics.value = VoiceCallDiagnostics()
         update { VoiceState(VoiceState.Phase.CONNECTING, channelId, spaceId, channelName, spaceName,
             muted = !speakAllowed || (previous?.muted ?: prejoin.muted), deafened = previous?.deafened ?: prejoin.deafened,
             inputGain = it.inputGain, processingStrength = it.processingStrength,
@@ -292,6 +297,7 @@ class VoiceCallService : Service() {
             if (!demo && token == null) {
                 attempts.end()
                 activeAttempt = null
+                mutableDiagnostics.value = VoiceCallDiagnostics()
                 update { VoiceState(inputGain = inputGain, processingStrength = processingStrength, outputVolume = outputVolume, muted = prejoin.muted, deafened = prejoin.deafened) }
                 stopForegroundAndSelf()
                 return@launch
@@ -446,8 +452,8 @@ class VoiceCallService : Service() {
 
     private suspend fun sampleDiagnostics(current: VoiceEngine, attempt: Long) {
         runCatching { withTimeout(3_000) { current.diagnostics() } }
-            .onSuccess { diagnostics -> commitCallResult(current, attempt) {
-                it.copy(diagnostics = diagnostics, processing = current.processingReport().toList())
+            .onSuccess { diagnostics -> applyCurrentCallResult(current, engine, attempt, attempts) {
+                mutableDiagnostics.value = VoiceCallDiagnostics(diagnostics, current.processingReport().toList())
             } }
     }
 
@@ -560,6 +566,7 @@ class VoiceCallService : Service() {
         // Web keeps mute and deafen after leaving; the next join starts from them.
         if (current != null) prejoin = current.audioIntent()
         mutableSpeaking.value = emptySet()
+        mutableDiagnostics.value = VoiceCallDiagnostics()
         update { VoiceState(inputGain = it.inputGain, processingStrength = it.processingStrength, outputVolume = it.outputVolume,
             muted = prejoin.muted, deafened = prejoin.deafened) }
         releaseAudio()
@@ -861,6 +868,7 @@ class VoiceCallService : Service() {
         if (current != null) prejoin = current.audioIntent()
         if (wasActive) {
             mutableSpeaking.value = emptySet()
+            mutableDiagnostics.value = VoiceCallDiagnostics()
             mutableState.update {
                 VoiceState(
                     inputGain = it.inputGain,
@@ -939,6 +947,7 @@ class VoiceCallService : Service() {
         private val mutableState = MutableStateFlow(VoiceState())
         private val foregroundFlow = MutableStateFlow(true)
         private val mutableSpeaking = MutableStateFlow<Set<String>>(emptySet())
+        private val mutableDiagnostics = MutableStateFlow(VoiceCallDiagnostics())
         private val controlEpoch = CallAttemptGate()
         @Volatile private var active: VoiceCallService? = null
         /** Mute and deafen while no call exists; web joins unmuted by default. */
@@ -946,6 +955,8 @@ class VoiceCallService : Service() {
         val state: StateFlow<VoiceState> = mutableState
         /** High-frequency speaking activity isolated from [state] so speaking rings don't recompose the whole app. */
         val speakingParticipants: StateFlow<Set<String>> = mutableSpeaking
+        /** Sampled every 15 s in a call; cleared wherever [state] starts over from a fresh [VoiceState]. */
+        val diagnostics: StateFlow<VoiceCallDiagnostics> = mutableDiagnostics
         fun setForeground(visible: Boolean) {
             foregroundFlow.value = visible
             if (!visible) mutableSpeaking.value = emptySet()

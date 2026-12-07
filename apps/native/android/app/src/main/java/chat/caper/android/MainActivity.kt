@@ -667,7 +667,7 @@ internal data class VoiceJoinIntent(
         is Overlay.AudioPanelOverlay -> when (shown.panel) {
             AudioPanel.Test -> AudioTestDialog(voice) { overlay = null }
             AudioPanel.Connection -> ConnectionDetailsDialog(voice) { overlay = null }
-            AudioPanel.Diagnostics -> AudioDiagnosticsDialog(voice) { overlay = null }
+            AudioPanel.Diagnostics -> AudioDiagnosticsDialog { overlay = null }
         }
         null -> Unit
     }
@@ -2621,7 +2621,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                         }
                         VoiceRecordingNotice(recorder)
                         // One transformation per mention source, so typing and presence updates don't refilter the draft.
-                        val source = mentionSource(state)
+                        val source = rememberMentionSource(state)
                         val transformation = remember(source) { MentionVisualTransformation(source) }
                         SuggestingComposer(draft, { draft = it }, source, thread.rootId, sendReply,
                             focusRequest = state.composerFocusRequest?.takeIf { it.channelId == state.selectedChannel?.id && it.rootId == thread.rootId },
@@ -3088,7 +3088,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                             }
                         }
                         // One transformation per mention source, so typing and presence updates don't refilter the draft.
-                        val source = mentionSource(state)
+                        val source = rememberMentionSource(state)
                         val transformation = remember(source) { MentionVisualTransformation(source) }
                         SuggestingComposer(draft, {
                             // Typing follows the text, not caret moves or selections.
@@ -3987,6 +3987,8 @@ internal data class FollowFrame(
 internal fun liveAppend(before: FollowFrame?, now: FollowFrame): Boolean {
     if (before == null || before.historical || now.historical || before.loadingOlder || now.loadingOlder ||
         before.loadingNewer || now.loadingNewer || before.jump != now.jump || before.clientIds.isEmpty()) return false
+    // The same remembered list (a recomposition that changed no rows) never holds a new ID.
+    if (before.clientIds === now.clientIds) return false
     // A remote row may arrive just before the pending row; confirmation retains its client ID.
     val prevIds = before.clientIds
     val currIds = now.clientIds

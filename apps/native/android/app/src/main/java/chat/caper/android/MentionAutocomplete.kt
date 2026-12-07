@@ -1,5 +1,7 @@
 package chat.caper.android
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -121,6 +123,15 @@ internal fun mentionSource(state: AppUiState): MentionSource {
         MentionCandidate(it.username, it.displayName, avatarId = it.avatarId, avatarAsset = it.avatarAsset, avatarUrl = it.avatarUrl)
     }, true, feedback)
 }
+
+/**
+ * [mentionSource], recomputed only when a field it (or [visitMentionPeople]) reads changes, not on
+ * every keystroke. Messages only matter during a visit. Keep these keys in step with both functions.
+ */
+@Composable internal fun rememberMentionSource(state: AppUiState): MentionSource = remember(
+    state.selectedChannel, state.account, state.chatAuthorId, state.visit, state.selectedDirectId,
+    state.directConversations, state.people, state.selectedSpace, state.messages.takeIf { state.visit != null },
+) { mentionSource(state) }
 
 /**
  * A visit's people, without a member list: the reporter, then accounts the loaded messages
