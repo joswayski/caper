@@ -35,7 +35,7 @@ import AppKit
         toolbar.orientation = .horizontal; toolbar.spacing = 2
         for item in MessageFormattingAction.all {
             let button = AppKitKitButton("", kind: .plain) { [weak self] in self?.controller.formatAction?(item.style) }
-            button.image = NSImage(systemSymbolName: item.symbol, accessibilityDescription: item.title)
+            button.image = item.image(size: 17)
             button.setAccessibilityLabel(item.title); button.toolTip = item.title
             button.widthAnchor.constraint(equalToConstant: 36).isActive = true
             button.heightAnchor.constraint(equalToConstant: 36).isActive = true
@@ -154,7 +154,7 @@ import UIKit
         ])
         for item in MessageFormattingAction.all {
             let button = UIButton(type: .system)
-            button.setImage(UIImage(systemName: item.symbol), for: .normal)
+            button.setImage(item.image(size: 20), for: .normal)
             button.accessibilityLabel = item.title; button.tintColor = UIColor(CaperTheme.text)
             button.addAction(UIAction { [weak self] _ in self?.controller.formatAction?(item.style) }, for: .touchUpInside)
             button.widthAnchor.constraint(equalToConstant: 44).isActive = true

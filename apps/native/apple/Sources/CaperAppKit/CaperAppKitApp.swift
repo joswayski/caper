@@ -232,7 +232,7 @@ final class CaperAppKitApp: NSObject, NSApplicationDelegate, NSMenuItemValidatio
             if item.style == .quote { editMenu.addItem(.separator()) }
             let entry = editMenu.addItem(withTitle: ComposerTextView.formatMenuTitle(item),
                                          action: ComposerTextView.formatSelector(item.style), keyEquivalent: item.key ?? "")
-            entry.image = NSImage(systemSymbolName: item.symbol, accessibilityDescription: nil)
+            entry.image = item.image(size: 16)
         }
         edit.submenu = editMenu; menu.addItem(edit)
         // Keyboard navigation, as on every client: ⌘K, ⌥↑/↓ (with ⇧ the

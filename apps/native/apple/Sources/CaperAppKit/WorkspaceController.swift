@@ -2091,13 +2091,20 @@ private final class AppKitTypingDots: NSView {
 }
 
 /// Floating selection formatting bar anchored over the macOS AppKit composer,
-/// matching web's `.chat-format-toolbar` without stealing composer focus.
+/// drawn as Windows' and web's `.chat-format-toolbar` without stealing
+/// composer focus.
+///
+/// It stays in the view tree: showing and hiding only set its alpha, and each
+/// transition animates from what is on screen to that alpha, so no sequence of
+/// selections can leave it shown but invisible, or hidden but drawn. The bar
+/// owns hover for all of its buttons from one tracking area, so moving it
+/// under a still pointer or hiding it never leaves a button lit.
 @MainActor private final class AppKitFormatToolbar: NSView {
     override var isFlipped: Bool { true }
     var formatAction: ((MessageStyle) -> Void)?
     private(set) var isShowing = false
-    private var transitionGeneration = 0
     private var buttons: [(button: AppKitFormatButton, item: MessageFormattingAction)] = []
+    private var hovered: Int?
     private let buttonSize: CGFloat = 36
     private let dividerGap: CGFloat = 12
 
@@ -2121,80 +2128,60 @@ private final class AppKitTypingDots: NSView {
         )
     }
 
+    /// Animates from what is on screen to `opacity` and the resting pose. The
+    /// layer's own opacity (the view's alpha) is already the target, and its
+    /// transform never leaves identity, so the end state needs no completion.
+    private func transition(to opacity: Float, from start: CATransform3D?, to end: CATransform3D?, duration: CFTimeInterval,
+                            timing: CAMediaTimingFunction) {
+        guard let layer else { return }
+        let shown = layer.presentation()
+        let startOpacity = shown?.opacity ?? (opacity == 1 ? 0 : 1)
+        let startTransform = layer.animation(forKey: "visibility") != nil ? (shown?.transform ?? CATransform3DIdentity) : (start ?? CATransform3DIdentity)
+        layer.removeAnimation(forKey: "visibility")
+        guard !CaperAccessibility.reduceMotion else { return }
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = startOpacity; fade.toValue = opacity
+        let move = CABasicAnimation(keyPath: "transform")
+        move.fromValue = NSValue(caTransform3D: startTransform)
+        move.toValue = NSValue(caTransform3D: end ?? CATransform3DIdentity)
+        let group = CAAnimationGroup()
+        group.animations = [fade, move]
+        group.duration = duration
+        group.timingFunction = timing
+        layer.add(group, forKey: "visibility")
+    }
+
     /// Shows or repositions the bar, blooming in on first appearance with a
     /// gentle rise and scale (shared/design.css --motion-base and --ease-spring).
     func present(frame: NSRect) {
         let opening = !isShowing
         isShowing = true
-        transitionGeneration += 1
-        self.frame = frame
-        isHidden = false
+        if self.frame != frame { self.frame = frame }
+        alphaValue = 1
+        setVisibleToAccessibility(true)
+        window?.invalidateCursorRects(for: self)
         syncHover()
         guard opening else { return }
-        guard let layer else { return }
-        let startOpacity = layer.animation(forKey: "exit") != nil ? (layer.presentation()?.opacity ?? 0) : 0
-        let startTransform = layer.animation(forKey: "exit") != nil
-            ? (layer.presentation()?.transform ?? pose(scale: 0.95, dy: 6))
-            : pose(scale: 0.95, dy: 6)
-        layer.removeAnimation(forKey: "exit")
-        layer.removeAnimation(forKey: "entrance")
-        layer.opacity = 1
-        layer.transform = CATransform3DIdentity
-        guard !CaperAccessibility.reduceMotion else { return }
-        let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = startOpacity; fade.toValue = 1
-        let glide = CABasicAnimation(keyPath: "transform")
-        glide.fromValue = NSValue(caTransform3D: startTransform)
-        glide.toValue = NSValue(caTransform3D: CATransform3DIdentity)
-        let entrance = CAAnimationGroup()
-        entrance.animations = [fade, glide]
-        entrance.duration = 0.20
-        entrance.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1, 0.36, 1)
-        layer.add(entrance, forKey: "entrance")
+        transition(to: 1, from: pose(scale: 0.95, dy: 6), to: nil, duration: 0.20,
+                   timing: CAMediaTimingFunction(controlPoints: 0.22, 1, 0.36, 1))
     }
 
     /// Softly tucks and fades the bar away (shared/design.css --motion-fast
     /// and --ease-in-out); clicks pass straight through while it leaves.
-    func dismiss(animated: Bool = true) {
-        guard isShowing || !isHidden else { return }
+    func dismiss() {
+        guard isShowing else { return }
         isShowing = false
-        transitionGeneration += 1
-        let generation = transitionGeneration
-        guard let layer else { isHidden = true; return }
-        let startOpacity = layer.presentation()?.opacity ?? layer.opacity
-        let startTransform = layer.presentation()?.transform ?? layer.transform
-        layer.removeAnimation(forKey: "entrance")
-        layer.removeAnimation(forKey: "exit")
-        if !animated || CaperAccessibility.reduceMotion || isHidden {
-            layer.opacity = 1
-            layer.transform = CATransform3DIdentity
-            isHidden = true
-            return
-        }
-        let endTransform = pose(scale: 0.96, dy: 4)
-        CATransaction.begin()
-        CATransaction.setCompletionBlock { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self, self.transitionGeneration == generation, !self.isShowing else { return }
-                self.layer?.removeAnimation(forKey: "exit")
-                self.layer?.opacity = 1
-                self.layer?.transform = CATransform3DIdentity
-                self.isHidden = true
-            }
-        }
-        let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = startOpacity; fade.toValue = 0
-        let tuck = CABasicAnimation(keyPath: "transform")
-        tuck.fromValue = NSValue(caTransform3D: startTransform)
-        tuck.toValue = NSValue(caTransform3D: endTransform)
-        let exit = CAAnimationGroup()
-        exit.animations = [fade, tuck]
-        exit.duration = 0.14
-        exit.timingFunction = CAMediaTimingFunction(controlPoints: 0.45, 0, 0.2, 1)
-        exit.fillMode = .forwards
-        exit.isRemovedOnCompletion = false
-        layer.add(exit, forKey: "exit")
-        CATransaction.commit()
+        setHovered(nil)
+        alphaValue = 0
+        setVisibleToAccessibility(false)
+        window?.invalidateCursorRects(for: self)
+        transition(to: 0, from: nil, to: pose(scale: 0.96, dy: 4), duration: 0.14,
+                   timing: CAMediaTimingFunction(controlPoints: 0.45, 0, 0.2, 1))
+    }
+
+    private func setVisibleToAccessibility(_ visible: Bool) {
+        setAccessibilityHidden(!visible)
+        for (button, _) in buttons { button.setAccessibilityHidden(!visible) }
     }
 
     override init(frame: NSRect) {
@@ -2211,10 +2198,11 @@ private final class AppKitTypingDots: NSView {
         setAccessibilityElement(false)
         setAccessibilityIdentifier("format-toolbar")
         setAccessibilityLabel("Message formatting")
-        isHidden = true
+        alphaValue = 0
 
         var x: CGFloat = 0
         for item in MessageFormattingAction.all {
+            // A gap, not a rule, before Quote, as on every client.
             if item.style == .quote { x += dividerGap }
             let button = AppKitFormatButton(item: item) { [weak self] in
                 self?.formatAction?(item.style)
@@ -2224,12 +2212,9 @@ private final class AppKitTypingDots: NSView {
             buttons.append((button, item))
             x += buttonSize
         }
-        // Segments are flush with the toolbar: only its outer corners are
-        // rounded, in the toolbar's own radius, so a hover wash stays inside it.
-        buttons.first?.button.layer?.cornerRadius = CaperTheme.Radius.popover
-        buttons.first?.button.layer?.maskedCorners = [.layerMinXMinYCorner, .layerMinXMaxYCorner]
-        buttons.last?.button.layer?.cornerRadius = CaperTheme.Radius.popover
-        buttons.last?.button.layer?.maskedCorners = [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
+        setVisibleToAccessibility(false)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+                                       owner: self, userInfo: nil))
         applyTheme()
     }
 
@@ -2246,6 +2231,7 @@ private final class AppKitTypingDots: NSView {
                 : "This selection cannot be formatted without changing its text or link"
             button.applyTheme()
         }
+        window?.invalidateCursorRects(for: self)
     }
 
     func applyTheme() {
@@ -2256,19 +2242,44 @@ private final class AppKitTypingDots: NSView {
         }
     }
 
-    /// Call once shown and placed: the pointer may already be over a button.
-    func syncHover() {
-        for (button, _) in buttons {
-            button.syncHover()
-            button.applyTheme()
+    override func resetCursorRects() {
+        guard isShowing else { return }
+        for (button, _) in buttons where button.isEnabled { addCursorRect(button.frame, cursor: .pointingHand) }
+    }
+
+    private func button(at windowPoint: NSPoint) -> Int? {
+        let point = convert(windowPoint, from: nil)
+        return buttons.firstIndex { $0.button.frame.contains(point) }
+    }
+
+    private func setHovered(_ index: Int?) {
+        guard hovered != index else { return }
+        hovered = index
+        for (offset, entry) in buttons.enumerated() {
+            entry.button.hovered = offset == index
+            entry.button.applyTheme()
         }
     }
+
+    /// The bar appears and moves under a still pointer, which sends no mouse
+    /// event, so it reads the pointer whenever it is shown or placed.
+    func syncHover() {
+        guard isShowing, let window else { return setHovered(nil) }
+        setHovered(button(at: window.mouseLocationOutsideOfEventStream))
+    }
+
+    override func mouseEntered(with event: NSEvent) { setHovered(isShowing ? button(at: event.locationInWindow) : nil) }
+    override func mouseMoved(with event: NSEvent) { setHovered(isShowing ? button(at: event.locationInWindow) : nil) }
+    override func mouseExited(with event: NSEvent) { setHovered(nil) }
 }
 
+/// One toolbar button, drawn as Windows' `format_button`: the icon muted until
+/// hovered or pressed, over a rounded wash 2 points inside the button that is
+/// the accent at 28% when pressed (38% hovered) and the border colour when
+/// only hovered. Its toolbar decides when it is hovered.
 @MainActor private final class AppKitFormatButton: NSButton {
     private let handler: () -> Void
-    private var tracking: NSTrackingArea?
-    private var hovered = false
+    var hovered = false
     var isActive = false
     override var acceptsFirstResponder: Bool { false }
 
@@ -2277,16 +2288,11 @@ private final class AppKitTypingDots: NSView {
         super.init(frame: .zero)
         isBordered = false
         title = ""
+        image = item.image(size: 17)
         imagePosition = .imageOnly
+        imageScaling = .scaleNone
+        (cell as? NSButtonCell)?.highlightsBy = []
         focusRingType = .none
-        wantsLayer = true
-        layer?.cornerRadius = 0
-        if item.style == .strikethrough {
-            image = Self.strikethroughImage()
-        } else {
-            image = NSImage(systemSymbolName: item.symbol, accessibilityDescription: item.title)?
-                .withSymbolConfiguration(.init(pointSize: 13.5, weight: .medium))
-        }
         setAccessibilityLabel(item.title)
         setAccessibilityIdentifier("format-\(item.title.lowercased().replacingOccurrences(of: " ", with: "-"))")
         target = self
@@ -2301,74 +2307,21 @@ private final class AppKitTypingDots: NSView {
         handler()
     }
 
-    // Installed here, as NativeButton's, so AppKit renews it whenever the
-    // bar is shown or moved, rather than once in init before it has a window.
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let tracking { removeTrackingArea(tracking) }
-        let tracking = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil)
-        self.tracking = tracking; addTrackingArea(tracking)
-        syncHover()
-        applyTheme()
-    }
-
-    /// The bar appears, hides and moves under a still pointer, which sends no
-    /// mouseEntered or mouseExited, so it reads the pointer when shown.
-    func syncHover() {
-        if let window, window.isKeyWindow, !isHiddenOrHasHiddenAncestor {
-            hovered = visibleRect.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil))
-        } else {
-            hovered = false
+    override func draw(_ dirtyRect: NSRect) {
+        let fill: NSColor? = isActive && isEnabled
+            ? NativeStyle.accent.withAlphaComponent(hovered ? 0.38 : 0.28)
+            : hovered && isEnabled ? NativeStyle.border : nil
+        if let fill {
+            fill.setFill()
+            NSBezierPath(roundedRect: bounds.insetBy(dx: 2, dy: 2), xRadius: CaperTheme.Radius.item, yRadius: CaperTheme.Radius.item).fill()
         }
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-        hovered = true
-        applyTheme()
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        hovered = false
-        applyTheme()
-    }
-
-    override func resetCursorRects() {
-        if isEnabled { addCursorRect(bounds, cursor: .pointingHand) }
+        super.draw(dirtyRect)
     }
 
     func applyTheme() {
         alphaValue = isEnabled ? 1 : 0.35
-        contentTintColor = (isActive || (hovered && isEnabled)) ? NativeStyle.text : NativeStyle.muted
-        if isActive {
-            layer?.backgroundColor = NativeStyle.accent.withAlphaComponent(hovered && isEnabled ? 0.38 : 0.28).cgColor
-        } else if hovered && isEnabled {
-            layer?.backgroundColor = NativeStyle.hoverWash.cgColor
-        } else {
-            layer?.backgroundColor = NSColor.clear.cgColor
-        }
+        contentTintColor = isEnabled && (isActive || hovered) ? NativeStyle.text : NativeStyle.muted
         setAccessibilityValue(isActive ? 1 : 0)
-    }
-
-    /// Clear S with a full-width horizontal strike line through its middle.
-    private static func strikethroughImage() -> NSImage {
-        let size = NSSize(width: 17, height: 17)
-        let image = NSImage(size: size, flipped: true) { rect in
-            let glyph = NSAttributedString(string: "S", attributes: [
-                .font: NativeStyle.font(13.5, bold: false),
-                .foregroundColor: NSColor.black,
-            ])
-            let glyphSize = glyph.size()
-            glyph.draw(at: NSPoint(x: (rect.width - glyphSize.width) / 2, y: (rect.height - glyphSize.height) / 2 - 0.5))
-            let bar = NSBezierPath()
-            bar.move(to: NSPoint(x: 2, y: rect.midY))
-            bar.line(to: NSPoint(x: rect.width - 2, y: rect.midY))
-            bar.lineWidth = 1.6
-            bar.lineCapStyle = .round
-            NSColor.black.setStroke()
-            bar.stroke()
-            return true
-        }
-        image.isTemplate = true
-        return image
+        needsDisplay = true
     }
 }

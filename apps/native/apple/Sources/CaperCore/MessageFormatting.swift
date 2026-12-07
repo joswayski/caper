@@ -1,4 +1,9 @@
 import Foundation
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 @_implementationOnly import CaperMobile
 
 /// Style bits of formatted message text (shared/messages/formatting.rs).
@@ -20,23 +25,43 @@ public struct MessageFormattingAction: Sendable {
     public let style: MessageStyle
     /// The accessible name.
     public let title: String
-    /// SF Symbol, matching web's Lucide icon.
-    public let symbol: String
+    /// Web's icon in CaperIcons.xcassets (`caper-<icon>`), as every client draws it.
+    public let icon: String
     /// The lowercase Command shortcut, if any.
     public let key: String?
     /// Quote, Code block and Spoiler follow the inline styles after a divider.
     public var block: Bool { style == .quote || style == .codeBlock || style == .spoiler }
 
     public static let all: [MessageFormattingAction] = [
-        .init(style: .bold, title: "Bold", symbol: "bold", key: "b"),
-        .init(style: .italic, title: "Italic", symbol: "italic", key: "i"),
-        .init(style: .underline, title: "Underline", symbol: "underline", key: "u"),
-        .init(style: .strikethrough, title: "Strikethrough", symbol: "strikethrough", key: nil),
-        .init(style: .code, title: "Inline code", symbol: "chevron.left.forwardslash.chevron.right", key: "e"),
-        .init(style: .quote, title: "Quote", symbol: "text.quote", key: nil),
-        .init(style: .codeBlock, title: "Code block", symbol: "curlybraces.square", key: nil),
-        .init(style: .spoiler, title: "Spoiler", symbol: "eye.slash", key: nil),
+        .init(style: .bold, title: "Bold", icon: "bold", key: "b"),
+        .init(style: .italic, title: "Italic", icon: "italic", key: "i"),
+        .init(style: .underline, title: "Underline", icon: "underline", key: "u"),
+        .init(style: .strikethrough, title: "Strikethrough", icon: "strikethrough", key: nil),
+        .init(style: .code, title: "Inline code", icon: "code", key: "e"),
+        .init(style: .quote, title: "Quote", icon: "text-quote", key: nil),
+        .init(style: .codeBlock, title: "Code block", icon: "square-code", key: nil),
+        .init(style: .spoiler, title: "Spoiler", icon: "eye-off", key: nil),
     ]
+
+    #if os(macOS)
+    /// The icon at `size` points, tinted like text (a template).
+    @MainActor public func image(size: CGFloat) -> NSImage? {
+        guard let source = NSImage(named: "caper-\(icon)") ?? caperResourceBundle.image(forResource: "caper-\(icon)"),
+              let image = source.copy() as? NSImage else { return nil }
+        image.size = NSSize(width: size, height: size)
+        image.isTemplate = true
+        image.accessibilityDescription = title
+        return image
+    }
+    #else
+    /// The icon at `size` points, tinted like text (a template).
+    @MainActor public func image(size: CGFloat) -> UIImage? {
+        guard let source = UIImage(named: "caper-\(icon)") ?? UIImage(named: "caper-\(icon)", in: caperResourceBundle, compatibleWith: nil) else { return nil }
+        return UIGraphicsImageRenderer(size: CGSize(width: size, height: size)).image { _ in
+            source.draw(in: CGRect(x: 0, y: 0, width: size, height: size))
+        }.withRenderingMode(.alwaysTemplate)
+    }
+    #endif
 
     /// The action for a Command shortcut (B, I, U or E).
     public static func shortcut(_ key: String) -> MessageFormattingAction? {

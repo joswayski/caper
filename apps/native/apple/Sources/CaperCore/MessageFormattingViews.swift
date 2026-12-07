@@ -25,15 +25,15 @@ struct NativeMessageComposer: View {
                                 .accessibilityHidden(true)
                         }
                         let pressed = controller.formattingStyles.contains(item.style)
-                        Button { controller.formatAction?(item.style) } label: { Image(systemName: item.symbol) }
+                        Button { controller.formatAction?(item.style) } label: { CaperIcon(name: item.icon, size: 17) }
                             .buttonStyle(FormattingButtonStyle(pressed: pressed))
                             .accessibilityLabel(item.title)
                             .accessibilityAddTraits(pressed ? .isSelected : [])
                             .help(item.key.map { "\(item.title) (⌘\($0.uppercased()))" } ?? item.title)
                     }
                 }
-                .font(.system(size: 15, weight: .medium))
                 .background(CaperTheme.surface).clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.popover))
+                .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.popover).strokeBorder(CaperTheme.border))
                 .disabled(!editable)
             }
             NativeMessageTextEditor(text: $text, placeholder: placeholder, controller: controller,
@@ -56,18 +56,27 @@ private struct FormattingButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .foregroundStyle(CaperTheme.text)
+            // As Windows' and web's: muted until hovered or pressed; pressed is
+            // the accent at 28% (38% hovered), hovered alone the border colour,
+            // each a rounded wash 2 points inside the button.
+            .foregroundStyle(enabled && (pressed || hovered || focused || configuration.isPressed) ? CaperTheme.text : CaperTheme.muted)
             #if os(iOS)
             .frame(width: 44, height: 44)
             #else
             .frame(width: 36, height: 36)
             #endif
             .contentShape(Rectangle())
-            .background(configuration.isPressed || pressed ? CaperTheme.border : (hovered || focused) && enabled ? CaperTheme.raised : Color.clear)
-            .opacity(enabled ? 1 : 0.4)
+            .background(wash(active: hovered || focused || configuration.isPressed).padding(2))
+            .opacity(enabled ? 1 : 0.35)
             .focusEffectDisabled()
             .onHover { hovered = $0 }
             .modifier(ControlPointer())
+    }
+
+    private func wash(active: Bool) -> some View {
+        let fill = pressed ? CaperTheme.terracotta.opacity(active && enabled ? 0.38 : 0.28)
+            : active && enabled ? CaperTheme.border : Color.clear
+        return RoundedRectangle(cornerRadius: CaperTheme.Radius.item).fill(fill)
     }
 }
 

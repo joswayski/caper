@@ -631,7 +631,7 @@ extension MessageFormattingAction {
         let pressed = MessageFormatting.selectionStyles(text, selection: selection)
         return [false, true].map { block -> UIMenuElement in
             let actions = all.filter { $0.block == block }.map { item -> UIMenuElement in
-                UIAction(title: item.title, image: UIImage(systemName: item.symbol), discoverabilityTitle: item.title,
+                UIAction(title: item.title, image: item.image(size: 20), discoverabilityTitle: item.title,
                          state: pressed.contains(item.style) ? .on : .off) { _ in format(item.style) }
             }
             return UIMenu(title: "", options: .displayInline, children: actions)
@@ -950,7 +950,7 @@ public final class ComposerTextView: NSTextView {
                 if item.style == .quote { menu.insertItem(.separator(), at: index); index += 1 }
                 let entry = NSMenuItem(title: Self.formatMenuTitle(item), action: Self.formatSelector(item.style), keyEquivalent: item.key ?? "")
                 entry.target = self
-                entry.image = NSImage(systemSymbolName: item.symbol, accessibilityDescription: nil)
+                entry.image = item.image(size: 16)
                 entry.state = pressed.contains(item.style) ? .on : .off
                 menu.insertItem(entry, at: index); index += 1
             }

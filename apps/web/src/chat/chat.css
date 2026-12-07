@@ -3241,12 +3241,14 @@ button.chat-mention-card-avatar {
   height: 36px;
   min-height: 36px;
   padding: 0;
-  border: 0;
-  border-radius: 0;
+  /* Hover and pressed washes sit 2px inside the 36px button, rounded, as on
+     every client. */
+  border: 2px solid transparent;
+  border-radius: calc(var(--radius-item) + 2px);
   outline: none;
   box-shadow: none;
   color: var(--text-muted);
-  background: transparent;
+  background: transparent padding-box;
   cursor: pointer;
   transition:
     background-color var(--motion-fast) var(--ease-out),
@@ -3254,14 +3256,14 @@ button.chat-mention-card-avatar {
 }
 .chat-format-toolbar[role="group"] button[aria-pressed="true"] {
   color: var(--text);
-  background: rgb(var(--accent-rgb) / 28%);
+  background-color: rgb(var(--accent-rgb) / 28%);
 }
-.chat-format-toolbar[role="group"] button:is(:hover, :focus-visible) {
+.chat-format-toolbar[role="group"] button:enabled:is(:hover, :focus-visible) {
   color: var(--text);
-  background: var(--border);
+  background-color: var(--border);
 }
-.chat-format-toolbar[role="group"] button[aria-pressed="true"]:is(:hover, :focus-visible) {
-  background: rgb(var(--accent-rgb) / 38%);
+.chat-format-toolbar[role="group"] button[aria-pressed="true"]:enabled:is(:hover, :focus-visible) {
+  background-color: rgb(var(--accent-rgb) / 38%);
 }
 .chat-format-toolbar[role="group"] button:disabled {
   opacity: 0.35;

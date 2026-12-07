@@ -3919,11 +3919,14 @@ popover.format-popover > contents {
   border-radius: 13px;
 }
 
+/* Hover and pressed washes sit 2px inside each 36px slot, rounded, as on
+   every client. */
 .format-bar button {
-  min-width: 36px;
-  min-height: 36px;
+  min-width: 32px;
+  min-height: 32px;
+  margin: 2px;
   padding: 0;
-  border-radius: 0;
+  border-radius: 8px;
   background: transparent;
   box-shadow: none;
   transition: background-color 140ms cubic-bezier(0.16, 1, 0.3, 1);

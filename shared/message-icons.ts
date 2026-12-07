@@ -21,6 +21,14 @@ export const Thread = createLucideIcon("Thread", [
   ],
 ]);
 
+// The formatting toolbar's Strikethrough on every client: a clear S with one
+// continuous strike bar across its middle.
+export const Strikethrough = createLucideIcon("Strikethrough", [
+  ["path", { d: "M16 5.5C15.2 4.5 13.7 4 12 4c-2.6 0-4.5 1.4-4.5 3.4 0 1.4.8 2.4 2.4 3", key: "top" }],
+  ["path", { d: "M14.5 13.5c1.5.7 2.2 1.7 2.2 3.1 0 2.1-2 3.4-4.7 3.4-2 0-3.7-.7-4.6-1.8", key: "bottom" }],
+  ["line", { x1: "3", y1: "12", x2: "21", y2: "12", strokeWidth: "2.2", key: "bar" }],
+]);
+
 // The composer's GIF button: a filled badge with the letters cut out, on
 // Lucide's 24-unit grid so it shares the emoji and microphone icons' box.
 export const Gif = createLucideIcon("Gif", [

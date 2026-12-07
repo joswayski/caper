@@ -5,9 +5,9 @@ import { dirname, resolve } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import * as lucide from "lucide-react";
-import { Gif, Reply, Thread } from "../shared/message-icons.ts";
+import { Gif, Reply, Strikethrough, Thread } from "../shared/message-icons.ts";
 
-const icons = { ...lucide, Gif, Reply, Thread };
+const icons = { ...lucide, Gif, Reply, Strikethrough, Thread };
 const names = {
   archive: "Archive",
   "archive-restore": "ArchiveRestore",
@@ -21,6 +21,7 @@ const names = {
   "bell-off": "BellOff",
   "bell-ring": "BellRing",
   bluetooth: "Bluetooth",
+  bold: "Bold",
   brush: "Brush",
   camera: "Camera",
   check: "Check",
@@ -30,6 +31,7 @@ const names = {
   "chevron-up": "ChevronUp",
   "chevrons-down-up": "ChevronsDownUp",
   "chevrons-up-down": "ChevronsUpDown",
+  code: "Code",
   copy: "Copy",
   "corner-up-right": "CornerUpRight",
   crop: "Crop",
@@ -49,6 +51,7 @@ const names = {
   history: "History",
   images: "Images",
   inbox: "Inbox",
+  italic: "Italic",
   link: "Link",
   // Private channels use the keyhole lock on every client; the file keeps its name.
   lock: "LockKeyhole",
@@ -78,9 +81,13 @@ const names = {
   smile: "Smile",
   "smile-plus": "SmilePlus",
   speech: "Speech",
+  "square-code": "SquareCode",
+  strikethrough: "Strikethrough",
+  "text-quote": "TextQuote",
   thread: "Thread",
   "trash-2": "Trash2",
   type: "Type",
+  underline: "Underline",
   "undo-2": "Undo2",
   users: "Users",
   "volume-2": "Volume2",

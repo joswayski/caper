@@ -56,7 +56,7 @@ const TOOLS: [(i32, &str, &str, Option<char>); 8] = [
     (
         STRIKETHROUGH,
         "Strikethrough",
-        r#"<path d="M16 5.5C15.2 4.5 13.7 4 12 4c-2.6 0-4.5 1.4-4.5 3.4 0 1.4.8 2.4 2.4 3"/><path d="M14.5 13.5c1.5.7 2.2 1.7 2.2 3.1 0 2.1-2 3.4-4.7 3.4-2 0-3.7-.7-4.6-1.8"/><line x1="3" x2="21" y1="12" y2="12"/>"#,
+        r#"<path d="M16 5.5C15.2 4.5 13.7 4 12 4c-2.6 0-4.5 1.4-4.5 3.4 0 1.4.8 2.4 2.4 3"/><path d="M14.5 13.5c1.5.7 2.2 1.7 2.2 3.1 0 2.1-2 3.4-4.7 3.4-2 0-3.7-.7-4.6-1.8"/><line x1="3" x2="21" y1="12" y2="12" stroke-width="2.2"/>"#,
         None,
     ),
     (
@@ -74,7 +74,7 @@ const TOOLS: [(i32, &str, &str, Option<char>); 8] = [
     (
         CODE_BLOCK,
         "Code block",
-        r#"<path d="m10 9-3 3 3 3"/><path d="m14 15 3-3-3-3"/><rect x="3" y="3" width="18" height="18" rx="2"/>"#,
+        r#"<path d="M10 9.5 8 12l2 2.5"/><path d="m14 9.5 2 2.5-2 2.5"/><rect x="3" y="3" width="18" height="18" rx="2"/>"#,
         None,
     ),
     (
