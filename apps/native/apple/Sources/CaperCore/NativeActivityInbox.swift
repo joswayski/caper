@@ -21,7 +21,11 @@ import AppKit
     private let model: AppModel
     private let close: () -> Void
     private let observation = AppKitObservation()
+    private var observing = false
     private var polling: Task<Void, Never>?
+    /// Polls only while the window shows: not minimized, covered or on
+    /// another Space. Coming back reloads at once, refreshing rows in place.
+    private lazy var visibility = AppKitWindowVisibility { [weak self] in self?.syncPolling() }
     private var picker: NSPopover?
     private let filters = NSStackView()
     private var filterButtons: [ActivityFilter: AppKitKitButton] = [:]
@@ -116,12 +120,25 @@ import AppKit
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window != nil, polling == nil {
-            polling = pollActivity(model)
-            observation.start(reading: { [weak self] in self?.render() }, apply: { _ in })
-        } else if window == nil {
+        visibility.track(window)
+        if window != nil {
+            if !observing {
+                observing = true
+                observation.start(reading: { [weak self] in self?.render() }, apply: { _ in })
+            }
+            syncPolling()
+        } else {
+            observing = false
             observation.stop(); polling?.cancel(); polling = nil
             picker?.close(); picker = nil
+        }
+    }
+
+    private func syncPolling() {
+        if window != nil, visibility.visible {
+            if polling == nil { polling = pollActivity(model) }
+        } else {
+            polling?.cancel(); polling = nil
         }
     }
 
