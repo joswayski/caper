@@ -1566,8 +1566,29 @@ public struct SquishyCaperView: UIViewRepresentable {
         ))
     }
 
+    /// Restarts the paused loop once the window is uncovered again.
+    private lazy var visibility = AppKitWindowVisibility { [weak self] in self?.syncLoop() }
+    private var activeObserver: NSObjectProtocol?
+
     public override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        visibility.track(window)
+        if window != nil, activeObserver == nil {
+            activeObserver = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification,
+                                                                    object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.syncLoop() }
+            }
+        }
+        syncLoop()
+    }
+
+    public override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        syncLoop()
+    }
+
+    public override func viewDidUnhide() {
+        super.viewDidUnhide()
         syncLoop()
     }
 
@@ -1587,13 +1608,15 @@ public struct SquishyCaperView: UIViewRepresentable {
         needsDisplay = true
     }
 
-    deinit {
+    isolated deinit {
         timer?.invalidate()
+        activeObserver.map(NotificationCenter.default.removeObserver)
     }
 
     private func syncLoop() {
         engine.reducedMotion = CaperAccessibility.reduceMotion
-        if window != nil && isActive && !isHidden && !engine.isIdleAtRest {
+        if let window, isActive, !isHidden, !engine.isIdleAtRest, NSApp.isActive, !isHiddenOrHasHiddenAncestor,
+           window.occlusionState.contains(.visible) {
             startLoop()
         } else {
             stopLoop()
@@ -1619,7 +1642,9 @@ public struct SquishyCaperView: UIViewRepresentable {
     private func tick() {
         guard let window, NSApp.isActive, !isHiddenOrHasHiddenAncestor,
               window.occlusionState.contains(.visible) else {
-            lastTick = ProcessInfo.processInfo.systemUptime
+            // Paused until activation, uncovering or unhiding restarts it via
+            // syncLoop(); startLoop() resets lastTick so no time is skipped.
+            stopLoop()
             return
         }
         let now = ProcessInfo.processInfo.systemUptime

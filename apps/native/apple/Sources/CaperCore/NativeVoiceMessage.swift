@@ -43,14 +43,22 @@ import AppKit
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     isolated deinit { NSWorkspace.shared.notificationCenter.removeObserver(self) }
-    @objc private func motionChanged() { nativeTranscriptMotion(transcript.layer, pending: file.transcript?.display == .pending && window != nil) }
+    /// The pending transcript breathes only while its window shows it and no ancestor is hidden.
+    private lazy var visibility = AppKitWindowVisibility { [weak self] in self?.motionChanged() }
+    private var pendingMotion: Bool {
+        file.transcript?.display == .pending && window != nil && visibility.visible && !isHiddenOrHasHiddenAncestor
+    }
+    @objc private func motionChanged() { nativeTranscriptMotion(transcript.layer, pending: pendingMotion) }
     private var transcriptLimit: CGFloat { ceil(NSLayoutManager().defaultLineHeight(for: AppKitKit.font(13)) * CGFloat(VoiceTranscript.clampedLines)) }
     func update(_ file: ChatAttachment) { self.file = file; render() }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        visibility.track(window)
         if window != nil { observation.start(reading: { [weak self] in self?.render() }, apply: { _ in }) }
         else { observation.stop(); transcript.layer?.removeAllAnimations(); stopWhenGone() }
     }
+    override func viewDidHide() { super.viewDidHide(); motionChanged() }
+    override func viewDidUnhide() { super.viewDidUnhide(); motionChanged() }
     /// Leaving the conversation stops this note, as the SwiftUI row did on
     /// disappear. Rows are rebuilt when playback state changes, so the
     /// deferred check stops only when no row for the note is still shown.
@@ -110,7 +118,7 @@ import AppKit
         rule.frame = CGRect(x: 4, y: 50, width: 2, height: max(0, height(for: width) - 50))
         CATransaction.commit()
         transcript.wantsLayer = true
-        nativeTranscriptMotion(transcript.layer, pending: file.transcript?.display == .pending && window != nil)
+        nativeTranscriptMotion(transcript.layer, pending: pendingMotion)
     }
 }
 

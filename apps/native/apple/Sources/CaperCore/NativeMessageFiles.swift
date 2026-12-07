@@ -21,8 +21,9 @@ import SwiftUI
     private var motion: NSObjectProtocol?
     private var frames: AttachmentOriginal?
     private var active = false
-    /// The Mac window is minimized or covered: looping clips and GIF frames
-    /// hold still (keeping what they decoded) until it shows again.
+    /// The Mac window is minimized or covered, or the tile is hidden: looping
+    /// clips and GIF frames hold still (keeping what they decoded) until it
+    /// shows again.
     private var hidden = false
     private var motionCenter: NotificationCenter {
         #if os(macOS)
@@ -369,7 +370,11 @@ import AppKit
         if window != nil { if voice == nil { media.start() }; observation.start(reading: { [weak self] in self?.render() }, apply: { _ in }) }
         else { media.stop(); observation.stop() }
     }
-    private func visibilityChanged() { media.setHidden(window != nil && !visibility.visible) }
+    override func viewDidHide() { super.viewDidHide(); visibilityChanged() }
+    override func viewDidUnhide() { super.viewDidUnhide(); visibilityChanged() }
+    /// A covered window or a hidden view or ancestor (such as the conversation
+    /// while browsing) holds looping clips and GIF frames still.
+    private func visibilityChanged() { media.setHidden(window != nil && (!visibility.visible || isHiddenOrHasHiddenAncestor)) }
     private func render() {
         guard let file else { return }
         text.stringValue = NativeSentFiles.label(file, revealed: revealed, failed: media.failed, chat: chat)

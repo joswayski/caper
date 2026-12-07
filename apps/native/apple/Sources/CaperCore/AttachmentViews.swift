@@ -116,6 +116,9 @@ final class AttachmentImageLoader: @unchecked Sendable {
     private let cache = NSCache<NSString, CachedAttachmentImage>()
     private let inFlightLock = NSLock()
     private var inFlight: [String: Task<CGImage, Error>] = [:]
+    /// Keys of cached viewer originals, under `inFlightLock`; NSCache can't list its keys.
+    private var originalKeys: Set<String> = []
+    private var trimObserver: NSObjectProtocol?
     private let session: URLSession
 
     init(configuration: URLSessionConfiguration = .ephemeral) {
@@ -128,9 +131,27 @@ final class AttachmentImageLoader: @unchecked Sendable {
         #else
         cache.totalCostLimit = 160 * 1024 * 1024
         #endif
+        #if os(macOS)
+        // Full-size viewer stills decode again when a viewer opens; inline previews stay.
+        trimObserver = NotificationCenter.default.addObserver(forName: BackgroundMemoryTrim.notification, object: nil, queue: nil) { [weak self] _ in
+            self?.evictOriginals()
+        }
+        #endif
     }
 
+    deinit { trimObserver.map(NotificationCenter.default.removeObserver) }
+
     func cached(_ key: String) -> CGImage? { cache.object(forKey: key as NSString)?.image }
+
+    /// Drops cached viewer originals (keys ending in ":original"). Views keep
+    /// the pixels they are showing.
+    func evictOriginals() {
+        let keys = inFlightLock.withLock { () -> Set<String> in
+            defer { originalKeys.removeAll() }
+            return originalKeys
+        }
+        for key in keys { cache.removeObject(forKey: key as NSString) }
+    }
 
     /// A remounted message must paint its previous pixels before its task starts.
     /// This fallback never satisfies a load of a different server variant.
@@ -226,14 +247,16 @@ final class AttachmentImageLoader: @unchecked Sendable {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { throw AttachmentLoadError.undecodable }
         if let animation = try Self.decodeAnimation(source, maxPixelSize: maxPixelSize, maxFrames: Self.maxAnimationFrames,
                                                     byteLimit: animationByteLimit ?? Self.maxAnimationBytes) {
-            if let first = animation.images.first {
+            if key.hasSuffix(":inline-gif"), let first = animation.images.first {
                 // Keep only a still for transitions; caching it as `key` would stop future playback.
+                // `cachedPreview` reads only inline posters, so viewer and KLIPY frames keep none.
                 cache.setObject(CachedAttachmentImage(first), forKey: "poster:\(key)" as NSString, cost: first.bytesPerRow * first.height)
             }
             return animation
         }
         guard let image = Self.decodeStill(source, maxPixelSize: maxPixelSize) else { throw AttachmentLoadError.undecodable }
         cache.setObject(CachedAttachmentImage(image), forKey: key as NSString, cost: image.bytesPerRow * image.height)
+        if key.hasSuffix(":original") { inFlightLock.withLock { _ = originalKeys.insert(key) } }
         return AttachmentOriginal(images: [image], durations: [])
     }
 

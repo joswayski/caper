@@ -104,6 +104,10 @@ import AppKit
         if window != nil { loadPicture() }
         showPicture()
     }
+    // A hidden view or ancestor (such as the conversation while browsing)
+    // keeps the first frame, like a covered window.
+    public override func viewDidHide() { super.viewDidHide(); pictureLayer.removeAnimation(forKey: "frames") }
+    public override func viewDidUnhide() { super.viewDidUnhide(); animateFrames() }
 
     private func loadPicture() {
         guard let custom, custom.picture != nil else { return }
@@ -130,23 +134,27 @@ import AppKit
         pictureLayer.contents = frames?.images.first ?? artwork
         pictureLayer.isHidden = pictureLayer.contents == nil
         text.isHidden = !pictureLayer.isHidden
-        if let frames, frames.animated, visibility.visible, !CaperAccessibility.reduceMotion {
-            let total = frames.durations.reduce(0, +)
-            if total > 0 {
-                var elapsed = 0.0
-                let animation = CAKeyframeAnimation(keyPath: "contents")
-                animation.values = frames.images
-                animation.keyTimes = frames.durations.map { duration in
-                    defer { elapsed += duration }
-                    return NSNumber(value: elapsed / total)
-                } + [1]
-                animation.calculationMode = .discrete
-                animation.duration = total
-                animation.repeatCount = .infinity
-                pictureLayer.add(animation, forKey: "frames")
-            }
-        }
+        animateFrames()
         CATransaction.commit()
+    }
+
+    private func animateFrames() {
+        pictureLayer.removeAnimation(forKey: "frames")
+        guard let frames, frames.animated, visibility.visible, !isHiddenOrHasHiddenAncestor,
+              !CaperAccessibility.reduceMotion else { return }
+        let total = frames.durations.reduce(0, +)
+        guard total > 0 else { return }
+        var elapsed = 0.0
+        let animation = CAKeyframeAnimation(keyPath: "contents")
+        animation.values = frames.images
+        animation.keyTimes = frames.durations.map { duration in
+            defer { elapsed += duration }
+            return NSNumber(value: elapsed / total)
+        } + [1]
+        animation.calculationMode = .discrete
+        animation.duration = total
+        animation.repeatCount = .infinity
+        pictureLayer.add(animation, forKey: "frames")
     }
 }
 

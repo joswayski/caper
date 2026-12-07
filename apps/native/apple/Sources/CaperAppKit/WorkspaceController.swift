@@ -2080,14 +2080,27 @@ private final class AppKitTypingDots: NSView {
 
     private func stopBouncing() { (dots + emojiLayers).forEach { $0.removeAnimation(forKey: "bounce") } }
 
+    /// The endless bounce runs only while the window shows the dots: a
+    /// covered, minimized or hidden window, or a hidden stage, removes it.
+    private lazy var visibility = AppKitWindowVisibility { [weak self] in self?.visibilityChanged() }
+
+    private func visibilityChanged() {
+        if visibility.visible, !isHiddenOrHasHiddenAncestor { animate() } else { stopBouncing() }
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        visibility.track(window)
         if window != nil, !isHidden { animate() }
     }
 
+    override func viewDidHide() { super.viewDidHide(); stopBouncing() }
+    override func viewDidUnhide() { super.viewDidUnhide(); visibilityChanged() }
+
     private func animate() {
         let layers = bouncing
-        guard !CaperAccessibility.reduceMotion, layers.first?.animation(forKey: "bounce") == nil else { return }
+        guard !CaperAccessibility.reduceMotion, visibility.visible, !isHiddenOrHasHiddenAncestor,
+              layers.first?.animation(forKey: "bounce") == nil else { return }
         let now = CACurrentMediaTime()
         let ease = CAMediaTimingFunction(name: .easeInEaseOut)
         for (index, dot) in layers.enumerated() {

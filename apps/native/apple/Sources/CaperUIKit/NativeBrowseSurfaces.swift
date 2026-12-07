@@ -237,6 +237,8 @@ private final class NativeChannelPresenceRow: UIView {
         guard let self, let channel else { return }; ChannelVoiceAction(model: model, channel: channel).join()
     }
     private var timer: Timer?
+    private var backgrounded = false
+    private var lifecycleObservers: [NSObjectProtocol] = []
     private var own = false
     private var people: [CallPerson] = []
     private var occupants: [VoiceSpectator] = []
@@ -307,10 +309,22 @@ private final class NativeChannelPresenceRow: UIView {
             content.topAnchor.constraint(equalTo: surface.topAnchor, constant: 4),
             content.bottomAnchor.constraint(equalTo: surface.bottomAnchor, constant: -4),
         ])
+        // A call keeps Caper running in the background; the clock stops
+        // there and shows the current time again as soon as it returns.
+        backgrounded = UIApplication.shared.applicationState == .background
+        let center = NotificationCenter.default
+        lifecycleObservers = [
+            center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.backgrounded = true; self?.syncTimer() }
+            },
+            center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.backgrounded = false; self?.updateSummary(); self?.syncTimer() }
+            },
+        ]
         render()
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    deinit { timer?.invalidate() }
+    isolated deinit { timer?.invalidate(); lifecycleObservers.forEach(NotificationCenter.default.removeObserver) }
 
     override func didMoveToWindow() {
         super.didMoveToWindow(); timer?.invalidate(); timer = nil
@@ -321,7 +335,7 @@ private final class NativeChannelPresenceRow: UIView {
     }
 
     private func syncTimer() {
-        if window != nil && startedAt != nil {
+        if window != nil && startedAt != nil && !backgrounded {
             if timer == nil {
                 timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
                     MainActor.assumeIsolated { self?.updateSummary() }
@@ -478,6 +492,8 @@ final class NativeVoiceDrawer: UIView {
         return button
     }()
     private var timer: Timer?
+    private var backgrounded = false
+    private var lifecycleObservers: [NSObjectProtocol] = []
     private var active = false
     private var pending = false
     private var startedAt: Double?
@@ -596,10 +612,22 @@ final class NativeVoiceDrawer: UIView {
             deckDivider.heightAnchor.constraint(equalToConstant: 1),
         ])
         isHidden = true
+        // A call keeps Caper running in the background; the clock stops
+        // there and shows the current time again as soon as it returns.
+        backgrounded = UIApplication.shared.applicationState == .background
+        let center = NotificationCenter.default
+        lifecycleObservers = [
+            center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.backgrounded = true; self?.syncTimer() }
+            },
+            center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.backgrounded = false; self?.updateClock(); self?.syncTimer() }
+            },
+        ]
         render()
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    deinit { timer?.invalidate() }
+    isolated deinit { timer?.invalidate(); lifecycleObservers.forEach(NotificationCenter.default.removeObserver) }
 
     override func didMoveToWindow() {
         super.didMoveToWindow(); timer?.invalidate(); timer = nil
@@ -610,7 +638,7 @@ final class NativeVoiceDrawer: UIView {
     }
 
     private func syncTimer() {
-        if window != nil && startedAt != nil {
+        if window != nil && startedAt != nil && !backgrounded {
             if timer == nil {
                 timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
                     MainActor.assumeIsolated { self?.updateClock() }
@@ -969,13 +997,32 @@ final class NativeVoiceStripController: UIViewController {
     }
     private var height: NSLayoutConstraint!
     private var timer: Timer?
+    private var backgrounded = false
+    private var lifecycleObservers: [NSObjectProtocol] = []
     private var availability: Task<Void, Never>?
     private var channelID: String?
     private var faceKey: [String] = []
     private var lastWidth: CGFloat = 0
-    init(model: AppModel, browse: @escaping () -> Void) { self.model = model; self.browse = browse; super.init(nibName: nil, bundle: nil) }
+    init(model: AppModel, browse: @escaping () -> Void) {
+        self.model = model; self.browse = browse; super.init(nibName: nil, bundle: nil)
+        // A call keeps Caper running in the background; the clock stops
+        // there and shows the current time again as soon as it returns.
+        backgrounded = UIApplication.shared.applicationState == .background
+        let center = NotificationCenter.default
+        lifecycleObservers = [
+            center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.backgrounded = true; self?.syncTimer() }
+            },
+            center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.backgrounded = false; self?.updateClock(); self?.syncTimer() }
+            },
+        ]
+    }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    deinit { timer?.invalidate(); availability?.cancel() }
+    isolated deinit {
+        timer?.invalidate(); availability?.cancel()
+        lifecycleObservers.forEach(NotificationCenter.default.removeObserver)
+    }
     static func channel(_ model: AppModel) -> Channel? {
         if model.visit != nil { return model.visitChannel.flatMap { VoicePresentation.isVisit(model, $0) ? $0 : nil } }
         // A DM's call, when it may hold one.
@@ -1028,7 +1075,7 @@ final class NativeVoiceStripController: UIViewController {
     }
     override func viewDidDisappear(_ animated: Bool) { super.viewDidDisappear(animated); visible = false; observer.stop(); timer?.invalidate(); timer = nil; availability?.cancel(); channelID = nil }
     private func syncTimer() {
-        if visible && VoicePresentation.startedAt(model) != nil {
+        if visible && VoicePresentation.startedAt(model) != nil && !backgrounded {
             if timer == nil {
                 timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.updateClock() } }
             }

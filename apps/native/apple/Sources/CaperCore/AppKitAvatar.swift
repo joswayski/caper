@@ -2,8 +2,8 @@
 import AppKit
 
 /// Only realized rows retain decoded frames. Core Animation plays GIFs without
-/// a per-frame main-thread timer; Reduce Motion, and a minimized or covered
-/// window, keep their first frame.
+/// a per-frame main-thread timer; Reduce Motion, a minimized or covered
+/// window, and a hidden view or ancestor keep their first frame.
 @MainActor public final class AppKitAvatar: NSView {
     private let saved = NSImageView()
     private let initial = AppKitKit.label("", size: 11, weight: .bold, wraps: false)
@@ -85,6 +85,10 @@ import AppKit
         super.viewDidChangeBackingProperties()
         refreshPicture()
     }
+    // A hidden view or ancestor (such as the conversation while browsing)
+    // keeps the first frame, like a covered window.
+    public override func viewDidHide() { super.viewDidHide(); pictureLayer.removeAnimation(forKey: "frames") }
+    public override func viewDidUnhide() { super.viewDidUnhide(); animateFrames() }
 
     private func refreshPicture() {
         guard let picture, let window, bounds.width > 0 else {
@@ -119,23 +123,27 @@ import AppKit
         initial.isHidden = !pictureLayer.isHidden || saved.image != nil
         layer?.backgroundColor = (pictureLayer.isHidden && saved.image != nil ? NSColor.clear : AppKitKit.raised).cgColor
         layer?.cornerRadius = corner ?? (pictureLayer.isHidden ? bounds.width / 2 : ProfilePicturePolicy.cornerRadius(side: bounds.width))
-        if let frames, frames.animated, visibility.visible, !CaperAccessibility.reduceMotion {
-            let total = frames.durations.reduce(0, +)
-            if total > 0 {
-                var elapsed = 0.0
-                let animation = CAKeyframeAnimation(keyPath: "contents")
-                animation.values = frames.images
-                animation.keyTimes = frames.durations.map { duration in
-                    defer { elapsed += duration }
-                    return NSNumber(value: elapsed / total)
-                } + [1] // Discrete segments need an end time as well as each frame's start.
-                animation.calculationMode = .discrete
-                animation.duration = total
-                animation.repeatCount = .infinity
-                pictureLayer.add(animation, forKey: "frames")
-            }
-        }
+        animateFrames()
         CATransaction.commit()
+    }
+
+    private func animateFrames() {
+        pictureLayer.removeAnimation(forKey: "frames")
+        guard let frames, frames.animated, visibility.visible, !isHiddenOrHasHiddenAncestor,
+              !CaperAccessibility.reduceMotion else { return }
+        let total = frames.durations.reduce(0, +)
+        guard total > 0 else { return }
+        var elapsed = 0.0
+        let animation = CAKeyframeAnimation(keyPath: "contents")
+        animation.values = frames.images
+        animation.keyTimes = frames.durations.map { duration in
+            defer { elapsed += duration }
+            return NSNumber(value: elapsed / total)
+        } + [1] // Discrete segments need an end time as well as each frame's start.
+        animation.calculationMode = .discrete
+        animation.duration = total
+        animation.repeatCount = .infinity
+        pictureLayer.add(animation, forKey: "frames")
     }
 }
 

@@ -40,7 +40,8 @@ private enum NativeEmbedSource {
     #if os(macOS)
     private let button = AppKitMediaHitTarget()
     private var playerView: AVPlayerView?
-    /// A looping GIF clip holds still while the window is minimized or covered.
+    /// A looping GIF clip holds still while the window is minimized or covered
+    /// or the view or an ancestor (such as the hidden conversation) is hidden.
     private lazy var visibility = AppKitWindowVisibility { [weak self] in self?.visibilityChanged() }
     #else
     private let button = UIButton(type: .custom)
@@ -88,10 +89,12 @@ private enum NativeEmbedSource {
     #if os(macOS)
     override var isFlipped: Bool { true }
     override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); visibility.track(window); attachmentChanged(window != nil) }
+    override func viewDidHide() { super.viewDidHide(); visibilityChanged() }
+    override func viewDidUnhide() { super.viewDidUnhide(); visibilityChanged() }
     override func layout() { super.layout(); layoutMedia() }
     private func visibilityChanged() {
         guard active, playing, let loop else { return }
-        if visibility.visible { loop.player.play() } else { loop.player.pause() }
+        if shows { loop.player.play() } else { loop.player.pause() }
     }
     #else
     override func didMoveToWindow() { super.didMoveToWindow(); attachmentChanged(window != nil) }
@@ -99,7 +102,7 @@ private enum NativeEmbedSource {
     #endif
     private var shows: Bool {
         #if os(macOS)
-        visibility.visible
+        visibility.visible && !isHiddenOrHasHiddenAncestor
         #else
         true
         #endif
