@@ -134,6 +134,14 @@ enum EmojiArtwork {
         private var sheetUsedAt = DispatchTime.now()
         private var sheetReleaseScheduled = false
 
+        init() {
+            #if os(macOS)
+            _ = NotificationCenter.default.addObserver(forName: BackgroundMemoryTrim.notification, object: nil, queue: nil) { [weak self] _ in
+                self?.cache.removeAllObjects()
+            }
+            #endif
+        }
+
         /// Releases the decoded sheets once they have gone unused for
         /// `sheetIdle` seconds. Call with `lock` held.
         private func scheduleSheetRelease(after delay: Double) {

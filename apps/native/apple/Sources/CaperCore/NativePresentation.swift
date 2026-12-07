@@ -435,9 +435,15 @@ private final class MessageTextCache: @unchecked Sendable {
     private let lock = NSLock()
     private var themeRevision = 0
     private var themeObserver: NSObjectProtocol?
+    private var trimObserver: NSObjectProtocol?
 
     init() {
         cache.countLimit = 512
+        #if os(macOS)
+        trimObserver = NotificationCenter.default.addObserver(forName: BackgroundMemoryTrim.notification, object: nil, queue: nil) { [weak self] _ in
+            self?.cache.removeAllObjects()
+        }
+        #endif
         themeObserver = NotificationCenter.default.addObserver(
             forName: CaperThemeStore.didChangeNotification,
             object: nil,
@@ -453,6 +459,7 @@ private final class MessageTextCache: @unchecked Sendable {
 
     deinit {
         if let themeObserver { NotificationCenter.default.removeObserver(themeObserver) }
+        if let trimObserver { NotificationCenter.default.removeObserver(trimObserver) }
     }
 
     func key(text: String, mentions: [MessageMention], size: CGFloat, quoted: Bool) -> MessageTextCacheKey {

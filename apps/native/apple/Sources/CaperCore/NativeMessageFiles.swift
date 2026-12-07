@@ -179,10 +179,16 @@ private enum SpoilerBlur {
         }
         return [memory, background]
     }()
+    #elseif os(macOS)
+    nonisolated(unsafe) private static let lifecycleObservers: [NSObjectProtocol] = [
+        NotificationCenter.default.addObserver(forName: BackgroundMemoryTrim.notification, object: nil, queue: .main) { _ in
+            cache.removeAllObjects()
+        },
+    ]
     #endif
 
     static func blurred(_ still: CGImage, id: String) async -> CGImage? {
-        #if os(iOS)
+        #if os(iOS) || os(macOS)
         _ = lifecycleObservers
         #endif
         if let cached = cache.object(forKey: id as NSString) { return cached }

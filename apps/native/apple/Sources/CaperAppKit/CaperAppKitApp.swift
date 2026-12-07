@@ -40,6 +40,7 @@ final class CaperAppKitApp: NSObject, NSApplicationDelegate, NSMenuItemValidatio
         CaperFontLoader.register()
         CaperThemeStore.shared.applySystemAppearance()
         HoverSync.start()
+        BackgroundMemoryTrim.start()
         let environment = ProcessInfo.processInfo.environment
         let fixture = environment["CAPER_TEST_MODE"] == "parity"
             && URL(string: environment["CAPER_API_BASE_URL"] ?? "").map {
