@@ -15,7 +15,7 @@ pub use grammar::{FEEDBACK_ALIASES, MAX_NAME, name_character, starts_token, toke
 /// The team suggestion's secondary label.
 pub const FEEDBACK_LABEL: &str = "Notify the Caper team";
 /// Under a message that asked the team.
-pub const FEEDBACK_NOTICE: &str = "The Caper team has been notified.";
+pub const FEEDBACK_NOTICE: &str = "Caper team has been notified 🫡";
 
 /// The server entry backing a token's lowercase name. Unresolved names, and
 /// `everyone`/`here` without their entry (as in DMs), stay plain. One
@@ -604,7 +604,7 @@ mod tests {
             !mentions_me(&mentions, "someone", Some("me")),
             "asking the team is not mentioning you"
         );
-        assert_eq!(FEEDBACK_NOTICE, "The Caper team has been notified.");
+        assert_eq!(FEEDBACK_NOTICE, "Caper team has been notified 🫡");
         assert_eq!(FEEDBACK_LABEL, "Notify the Caper team");
     }
 

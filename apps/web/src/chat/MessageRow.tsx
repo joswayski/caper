@@ -776,7 +776,7 @@ function MessageRowView({
                 <MessageEmbeds embeds={embeds} />
                 {"content" in message && !deleted && !pending && <MessageLinkCards text={message.content.text} />}
                 {"content" in message && reportsFeedback(message) && (
-                  <p className="chat-feedback-note">The Caper team has been notified.</p>
+                  <p className="chat-feedback-note">Caper team has been notified 🫡</p>
                 )}
                 {"content" in message && !deleted && message.forward && (
                   <ForwardCard message={message} onOpen={onOpenForward} onView={onViewForwardAttachment} />

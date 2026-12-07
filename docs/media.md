@@ -3161,8 +3161,8 @@ projected edits but not source edit history.
 channel, thread, DM, message request or personal note asks the Caper team to look
 at that conversation. Only accounts can report: a guest's alias, an alias added by
 an edit, and an alias in a forward's note stay plain text. Nothing is copied or
-moved. The message shows its alias as a mention pill and is marked **The Caper
-team has been notified.** for everyone there.
+moved. The message shows its alias as a mention pill and is marked **Caper team
+has been notified 🫡** for everyone there.
 
 - **Report.** The send transaction writes `feedback_reports` (message, channel,
   reporter, and the thread replies belong in: the message itself when top-level).
