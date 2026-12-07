@@ -69,11 +69,11 @@ final class RootViewController: UIViewController {
         let noSpaces = model.spaces.isEmpty && model.invitations.isEmpty && model.selectedDirectMessageID == nil
             && model.visit == nil && !model.navigationOpen
         switch model.phase {
-        case .loading: kind = cached == nil ? .loading : .workspace
+        case .loading: kind = .loading
         case .signedOut: kind = .signIn
         case .onboarding: kind = .onboarding
         case .ready:
-            if model.restoringWorkspace { kind = cached == nil ? .loading : .workspace }
+            if model.restoringWorkspace { kind = .loading }
             else if noSpaces && model.spacesLoaded { kind = .firstSpace }
             // Try again clears the error while it retries; the page stays.
             else if noSpaces && (model.spacesError != nil || (currentKind == .spacesUnavailable && !model.spacesLoaded)) {
@@ -96,6 +96,7 @@ final class RootViewController: UIViewController {
             whatsNew = host
         }
         guard kind != currentKind else { return }
+        let wasLoading = currentKind == .loading
         currentKind = kind
         let next: UIViewController
         switch kind {
@@ -104,23 +105,36 @@ final class RootViewController: UIViewController {
         case .onboarding: next = UIKitHosting.profile(model: model)
         case .firstSpace: next = UIKitHosting.firstSpace(model: model)
         case .spacesUnavailable: next = UIKitHosting.spacesUnavailable(model: model)
-        case .workspace: next = WorkspaceViewController(model: model, cached: cached)
+        case .workspace: next = WorkspaceViewController(model: model, cached: nil)
         }
-        show(next)
+        show(next, crossFade: wasLoading && kind == .workspace)
     }
 
-    private func show(_ next: UIViewController) {
-        if let current {
-            current.willMove(toParent: nil)
-            current.view.removeFromSuperview()
-            current.removeFromParent()
-        }
+    private func show(_ next: UIViewController, crossFade: Bool = false) {
+        let outgoing = current
         addChild(next)
         next.view.frame = view.bounds
         next.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.insertSubview(next.view, at: 0)
         next.didMove(toParent: self)
         current = next
+        if let outgoing {
+            if crossFade && !UIKitStyle.reduceMotion {
+                next.view.layoutIfNeeded()
+                outgoing.view.isUserInteractionEnabled = false
+                UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseOut]) {
+                    outgoing.view.alpha = 0
+                } completion: { _ in
+                    outgoing.willMove(toParent: nil)
+                    outgoing.view.removeFromSuperview()
+                    outgoing.removeFromParent()
+                }
+            } else {
+                outgoing.willMove(toParent: nil)
+                outgoing.view.removeFromSuperview()
+                outgoing.removeFromParent()
+            }
+        }
         UIAccessibility.post(notification: .screenChanged, argument: nil)
     }
 

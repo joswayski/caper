@@ -5,6 +5,8 @@ import UserNotifications
 #endif
 #if os(macOS)
 import AppKit
+#elseif canImport(UIKit)
+import UIKit
 #endif
 
 @MainActor @Observable
@@ -1374,8 +1376,8 @@ public final class AppModel {
                                  mark: profileUpdates.mark)
     }
 
-    /// The first space list and its landing conversation, behind the loading
-    /// screen. The DM list loads alongside instead of after the channel opens.
+    /// The first space list, its landing conversation, drafts, scheduled
+    /// messages, capabilities and recent thumbnails, behind the loading screen.
     private func openWorkspace(generation attempt: Int, prefetch: WorkspacePrefetch? = nil) async {
         let requests = prefetch ?? prefetchWorkspace()
         let limit = Task { [weak self] in
@@ -1383,7 +1385,28 @@ public final class AppModel {
             guard !Task.isCancelled, let self, self.generation == attempt else { return }
             self.restoringWorkspace = false
         }
+        let draftsTask = Task { await chat.reloadServerDrafts() }
+        let scheduledTask = Task { await chat.reloadScheduledMessages() }
+        let uploadsTask = Task { await chat.checkUploadAvailability() }
+        let klipyTask = Task { await chat.checkKlipyAvailability() }
         await loadSpaces(prefetched: requests.spaces)
+        guard generation == attempt, account != nil else {
+            limit.cancel()
+            requests.cancel()
+            draftsTask.cancel()
+            scheduledTask.cancel()
+            uploadsTask.cancel()
+            klipyTask.cancel()
+            return
+        }
+        await draftsTask.value
+        await scheduledTask.value
+        await uploadsTask.value
+        await klipyTask.value
+        guard generation == attempt, account != nil else { limit.cancel(); requests.cancel(); return }
+        if restoringWorkspace {
+            await preloadLandingConversation(generation: attempt)
+        }
         limit.cancel()
         guard generation == attempt, account != nil else { requests.cancel(); return }
         restoringWorkspace = false
@@ -1391,6 +1414,94 @@ public final class AppModel {
         refreshShareRecents(force: true)
         receiveShares()
         await openPendingMessageLink()
+    }
+
+    /// Preloads the landing conversation's visible thumbnails, link-embed images,
+    /// author pictures, message link cards and restored draft link preview so
+    /// the first revealed frame has zero layout or image pop-in.
+    private func preloadLandingConversation(generation attempt: Int) async {
+        let recent = Array(chat.displayedChannelMessages.suffix(12))
+        let chatModel = chat
+        #if os(macOS)
+        let scale = NSScreen.main?.backingScaleFactor ?? 2
+        #elseif canImport(UIKit)
+        let scale = UIScreen.main.scale
+        #else
+        let scale: CGFloat = 2
+        #endif
+        let avatarPixels = ProfilePicturePolicy.displayPixelSize(points: 34, scale: scale)
+
+        var embedURLs: [URL] = []
+        var seenEmbedURLs: Set<String> = []
+        var avatars: [CaperPicture] = []
+        var seenAvatars: Set<String> = []
+        var attachments: [ChatAttachment] = []
+        var seenAttachments: Set<String> = []
+
+        func addEmbedURL(_ raw: String?) {
+            guard let url = LinkEmbeds.openableURL(raw), seenEmbedURLs.insert(url.absoluteString).inserted else { return }
+            embedURLs.append(url)
+        }
+
+        for message in recent where !message.isDeleted {
+            if let picture = message.author.avatarPicture, seenAvatars.insert(picture.asset).inserted {
+                avatars.append(picture)
+            }
+            for attachment in message.content.attachments ?? []
+            where !attachment.unavailable && !attachment.spoiler && attachment.status != .failed
+                  && (attachment.kind == .image || attachment.kind == .video)
+                  && seenAttachments.insert(attachment.id).inserted {
+                attachments.append(attachment)
+            }
+            for embed in message.content.embeds ?? [] {
+                if let thumb = embed.thumbnail { addEmbedURL(thumb.url) }
+                for block in embed.blocks {
+                    switch block {
+                    case .author(let author): addEmbedURL(author.icon)
+                    case .images(let images):
+                        for item in images.items { addEmbedURL(item.url) }
+                    case .video(let video): addEmbedURL(video.poster)
+                    case .player(let player): addEmbedURL(player.poster)
+                    case .title, .text, .footer: break
+                    }
+                }
+            }
+        }
+
+        let work = Task { [weak self] in
+            await withTaskGroup(of: Void.self) { group in
+                for attachment in attachments.prefix(8) {
+                    group.addTask { _ = await loadAttachmentImage(attachment, preview: true, chat: chatModel) }
+                }
+                for url in embedURLs.prefix(12) {
+                    let key = "embed:1200:\(url.absoluteString)"
+                    group.addTask { _ = try? await AttachmentImageLoader.shared.load(key: key, url: url, maxPixelSize: 1200) }
+                }
+                for picture in avatars.prefix(12) {
+                    group.addTask { _ = await ProfilePictureLoader.shared.load(asset: picture.asset, url: picture.url, pixelSize: avatarPixels) }
+                }
+                if !recent.isEmpty {
+                    group.addTask { await MessageLinkCards.shared.preload(messages: recent) }
+                }
+                group.addTask {
+                    await chatModel.loadComposerLinkPreview(inThread: false, immediate: true)
+                    if let raw = await MainActor.run(body: { chatModel.draftLinkPreview(inThread: false)?.compactImage }),
+                       let url = LinkEmbeds.openableURL(raw) {
+                        let key = "embed:168:\(url.absoluteString)"
+                        _ = try? await AttachmentImageLoader.shared.load(key: key, url: url, maxPixelSize: 168)
+                    }
+                }
+                await group.waitForAll()
+            }
+            _ = self
+        }
+        let budget = Task {
+            try? await Task.sleep(for: .milliseconds(1500))
+            work.cancel()
+        }
+        await work.value
+        budget.cancel()
+        guard generation == attempt else { return }
     }
 
     public func loadSpaces() async { await loadSpaces(prefetched: nil) }
@@ -6330,13 +6441,12 @@ public final class ChatModel {
         else if let threadRootID { removedThreadPreviewLinks[threadRootID] = draftPreviewLink(inThread: true) }
     }
 
-    /// Fetches the first link's card after 400 ms of quiet typing. The
-    /// composer runs it as a task keyed by its preview link, so a newer
-    /// draft cancels it. Errors only mean no card.
-    public func loadComposerLinkPreview(inThread: Bool = false) async {
+    /// Fetches the first link's card after 400 ms of quiet typing (or right
+    /// away when `immediate` is set while preloading a restored draft).
+    public func loadComposerLinkPreview(inThread: Bool = false, immediate: Bool = false) async {
         guard let link = draftPreviewLink(inThread: inThread), link != removedLink(inThread: inThread) else { return }
         if (inThread ? threadShownPreview : shownPreview)?.url == link { return }
-        try? await Task.sleep(for: .milliseconds(400))
+        if !immediate { try? await Task.sleep(for: .milliseconds(400)) }
         guard !Task.isCancelled, draftPreviewLink(inThread: inThread) == link else { return }
         let embed = (try? await api.embedPreview(url: link)) ?? nil
         guard !Task.isCancelled, draftPreviewLink(inThread: inThread) == link else { return }

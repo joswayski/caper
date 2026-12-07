@@ -324,7 +324,8 @@ private final class TabbingFieldEditor: NSTextView {
     private lazy var whatsNew = AppKitWhatsNew.presenter(model: model)
     private let observation = NativeObservation()
     private let updateObservation = NativeObservation()
-    private var shownPhase: AppModel.Phase?
+    private enum RootScreen: Equatable { case loading, signIn, workspace }
+    private var shownScreen: RootScreen?
     private var review: NSView?
 
     init(model: AppModel, settings: AppKitSettingsPresenter, updater: AppUpdater?) {
@@ -338,7 +339,9 @@ private final class TabbingFieldEditor: NSTextView {
         addChild(whatsNew)
         whatsNew.view.frame = .zero
         view.addSubview(whatsNew.view)
-        observation.start(reading: { [model] in model.phase }) { [weak self] in self?.updatePhase($0) }
+        observation.start(reading: { [model] in (model.phase, model.restoringWorkspace) }) { [weak self] state in
+            self?.updateScreen(phase: state.0, restoring: state.1)
+        }
         if let updater {
             updateObservation.start(reading: { [updater] in (updater.offeredUpdate, updater.reviewRequest) }) { [weak self] in
                 self?.showReview($0.0)
@@ -376,13 +379,20 @@ private final class TabbingFieldEditor: NSTextView {
         view.window?.deminiaturize(nil)
         view.window?.makeKeyAndOrderFront(nil)
     }
-    private func updatePhase(_ phase: AppModel.Phase) {
-        guard shownPhase != phase else { return }
-        shownPhase = phase
-        for child in children where child !== whatsNew { child.view.removeFromSuperview(); child.removeFromParent() }
-        let child: NSViewController
+    private func updateScreen(phase: AppModel.Phase, restoring: Bool) {
+        let next: RootScreen
         switch phase {
-        case .ready:
+        case .loading: next = .loading
+        case .ready: next = restoring ? .loading : .workspace
+        case .signedOut, .onboarding: next = .signIn
+        }
+        guard shownScreen != next else { return }
+        let wasLoading = shownScreen == .loading
+        shownScreen = next
+        let outgoing = children.filter { $0 !== whatsNew }
+        let child: NSViewController
+        switch next {
+        case .workspace:
             let workspace = WorkspaceController(model: model)
             workspace.updater = updater
             workspace.showSettings = { [weak self] in self?.settings.show(from: self?.view.window) }
@@ -390,12 +400,29 @@ private final class TabbingFieldEditor: NSTextView {
             child = workspace
         case .loading:
             child = AppKitLoadingController(api: model.api)
-        case .signedOut, .onboarding: child = SignInController(model: model)
+        case .signIn:
+            child = SignInController(model: model)
         }
         addChild(child)
         child.view.frame = view.bounds
         child.view.autoresizingMask = [.width, .height]
-        view.addSubview(child.view)
+        if wasLoading && next == .workspace, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, let overlay = outgoing.first {
+            overlay.view.wantsLayer = true
+            view.addSubview(child.view, positioned: .below, relativeTo: overlay.view)
+            child.view.layoutSubtreeIfNeeded()
+            NSAnimationContext.runAnimationGroup({ context in
+                context.duration = 0.2
+                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                overlay.view.animator().alphaValue = 0
+            }, completionHandler: {
+                Task { @MainActor in
+                    for old in outgoing { old.view.removeFromSuperview(); old.removeFromParent() }
+                }
+            })
+        } else {
+            for old in outgoing { old.view.removeFromSuperview(); old.removeFromParent() }
+            view.addSubview(child.view)
+        }
         // A review open while Caper finishes loading stays on top.
         if let review { view.addSubview(review) }
     }
@@ -436,7 +463,20 @@ private final class TabbingFieldEditor: NSTextView {
                 sub.alphaValue = hintAlpha
             }
         }
-        let stack = NSStackView(views: [mascot, status, sub])
+        var views: [NSView] = []
+        if let wordmarkImage = NSImage(named: "CaperWordmark") {
+            let wordmark = NSImageView(image: wordmarkImage)
+            wordmark.imageScaling = .scaleProportionallyUpOrDown
+            wordmark.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                wordmark.widthAnchor.constraint(equalToConstant: 132),
+                wordmark.heightAnchor.constraint(equalToConstant: 35),
+            ])
+            wordmark.setAccessibilityLabel("Caper")
+            views.append(wordmark)
+        }
+        views.append(contentsOf: [mascot, status, sub])
+        let stack = NSStackView(views: views)
         stack.orientation = .vertical
         stack.alignment = .centerX
         stack.spacing = 10

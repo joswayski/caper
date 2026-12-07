@@ -138,9 +138,14 @@ private enum NativeEmbedSource {
             playing = false; updateButton(); return
         }
         if picture.contents == nil, let url = LinkEmbeds.openableURL(source.poster) {
-            pictureTask = Task { [weak self] in
-                let image = try? await AttachmentImageLoader.shared.load(key: "embed:1200:\(url.absoluteString)", url: url, maxPixelSize: 1200)
-                guard !Task.isCancelled else { return }; self?.picture.contents = image
+            let key = "embed:1200:\(url.absoluteString)"
+            if let cached = AttachmentImageLoader.shared.cached(key) {
+                picture.contents = cached
+            } else {
+                pictureTask = Task { [weak self] in
+                    let image = try? await AttachmentImageLoader.shared.load(key: key, url: url, maxPixelSize: 1200)
+                    guard !Task.isCancelled else { return }; self?.picture.contents = image
+                }
             }
         }
         if case .video(let video) = source, video.gif && !CaperAccessibility.reduceMotion && !userPaused { startLoop(video) }

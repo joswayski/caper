@@ -868,9 +868,13 @@ export default function Call({
     () => setOutputSelectable(typeof HTMLMediaElement !== "undefined" && "setSinkId" in HTMLMediaElement.prototype),
     [],
   );
-  const [membersVisible, setMembersVisible] = useState(true);
+  const initialNarrow =
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(max-width: 760px)").matches
+      : false;
+  const [membersVisible, setMembersVisible] = useState(!initialNarrow);
   const wideMembersVisible = useRef(true);
-  const [narrow, setNarrow] = useState(false);
+  const [narrow, setNarrow] = useState(initialNarrow);
   // A thread takes the member column's place: opening one hides the member list, and
   // closing it brings the list back unless the reader showed or hid it meanwhile.
   const membersForThread = useRef({ narrow, visible: membersVisible, hidden: false });

@@ -1180,6 +1180,18 @@ pub enum Event {
         token: String,
         result: Result<Vec<DirectConversation>, String>,
     },
+    /// `GET /api/drafts`, fetched beside the account and spaces by Restore so
+    /// synced drafts and staged files arrive before the loading screen clears.
+    SignedInDrafts {
+        token: String,
+        result: Result<Vec<crate::saved_drafts::ServerDraft>, String>,
+    },
+    /// `GET /api/scheduled-messages`, fetched beside the account and spaces by
+    /// Restore so the scheduled bar arrives before the loading screen clears.
+    SignedInScheduled {
+        token: String,
+        result: Result<Vec<crate::scheduled::ScheduledMessage>, String>,
+    },
     Profiled {
         generation: u64,
         result: Result<(Account, Spaces), String>,
@@ -2875,12 +2887,33 @@ fn execute(api: &Api, command: Command, events: &Sender<Event>, host: &impl Host
                     return;
                 }
             };
-            // The account, spaces and DMs at once; the account's failure
-            // (a 401 signs out) decides first, then the spaces'.
-            let (account, (spaces, directs)) = std::thread::scope(|scope| {
-                let after = scope.spawn(|| launch_lists(api, &token));
-                (api.me(&token), after.join().expect("launch requests"))
-            });
+            // The account, spaces, DMs, capabilities, synced drafts and
+            // scheduled messages at once so the room opens in its final layout.
+            let (account, (spaces, directs), usage, klipy, drafts, scheduled) =
+                std::thread::scope(|scope| {
+                    let after = scope.spawn(|| launch_lists(api, &token));
+                    let usage = scope.spawn(|| api.asset_usage(&token).ok());
+                    let klipy = scope.spawn(|| {
+                        api.klipy(&token)
+                            .ok()
+                            .flatten()
+                            .filter(crate::klipy::Config::valid)
+                    });
+                    let drafts =
+                        scope.spawn(|| api.drafts(&token).map_err(|error| error.to_string()));
+                    let scheduled = scope.spawn(|| {
+                        api.scheduled_messages(&token)
+                            .map_err(|error| error.to_string())
+                    });
+                    (
+                        api.me(&token),
+                        after.join().expect("launch requests"),
+                        usage.join().expect("asset usage request"),
+                        klipy.join().expect("klipy request"),
+                        drafts.join().expect("drafts request"),
+                        scheduled.join().expect("scheduled request"),
+                    )
+                });
             let result = account
                 .map_err(|error| error.to_string())
                 .and_then(|account| Ok(Some((token.clone(), account, spaces?))));
@@ -2889,9 +2922,41 @@ fn execute(api: &Api, command: Command, events: &Sender<Event>, host: &impl Host
             if !signed_in {
                 return;
             }
-            Event::SignedInDirects {
+            send(
+                events,
+                host,
+                Event::SignedInDirects {
+                    token: token.clone(),
+                    result: directs,
+                },
+            );
+            send(
+                events,
+                host,
+                Event::AssetUsage {
+                    settings: usage,
+                    token: token.clone(),
+                },
+            );
+            send(
+                events,
+                host,
+                Event::Klipy {
+                    config: klipy,
+                    token: token.clone(),
+                },
+            );
+            send(
+                events,
+                host,
+                Event::SignedInDrafts {
+                    token: token.clone(),
+                    result: drafts,
+                },
+            );
+            Event::SignedInScheduled {
                 token,
-                result: directs,
+                result: scheduled,
             }
         }
         Command::RequestCode { generation, email } => Event::CodeRequested {

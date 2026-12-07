@@ -7,7 +7,7 @@ import SpacesLoading from "../spaces/SpacesLoading";
 export const Route = createFileRoute("/spaces")({
   ssr: false,
   pendingComponent: SpacesLoading,
-  pendingMs: 150,
+  pendingMs: 0,
   pendingMinMs: 0,
   preloadStaleTime: 5_000,
   preloadGcTime: 5_000,
@@ -26,10 +26,9 @@ export const Route = createFileRoute("/spaces")({
       const navigation = import("../spaces/navigation");
       // The conversation the link or last visit names needs neither read; start it now too.
       void navigation.then((module) => module.speculateSpaceLanding(new URLSearchParams(location.searchStr)));
-      // Read DMs beside the landing conversation so the sidebar arrives whole,
-      // but never hold the conversation for them: Spaces fetches a late list itself.
+      // Read DMs beside the landing conversation so the sidebar arrives whole.
       let initialDirects: DirectConversation[] | undefined;
-      void listDirectConversations().then(
+      const directs = listDirectConversations().then(
         (result) => (initialDirects = result.conversations),
         () => undefined,
       );
@@ -38,12 +37,23 @@ export const Route = createFileRoute("/spaces")({
       if (!account) throw redirect({ href: beforeSpaces("/login", location.searchStr), replace: true });
       if (!account.username || !account.displayName)
         throw redirect({ href: beforeSpaces("/profile", location.searchStr), replace: true });
+      const nav = await navigation;
+      const preloadState = nav.preloadWorkspaceState(account.id);
       const initialSpaceList = await spaces;
       const landing = initialSpaceList
-        ? await (
-            await navigation
-          ).prepareSpaceLanding(account.id, initialSpaceList.spaces, new URLSearchParams(location.searchStr))
+        ? await nav.prepareSpaceLanding(account.id, initialSpaceList.spaces, new URLSearchParams(location.searchStr))
         : undefined;
+      await Promise.all([
+        preloadState,
+        nav.preloadConversationMedia(landing?.initialView?.history?.messages),
+        new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, 1_000);
+          void directs.finally(() => {
+            clearTimeout(timer);
+            resolve();
+          });
+        }),
+      ]);
       return { initialAccount: account, initialSpaceList, initialDirects, ...landing, entrySearch: location.searchStr };
     },
   },

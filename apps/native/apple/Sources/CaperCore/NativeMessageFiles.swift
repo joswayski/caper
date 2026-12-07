@@ -65,6 +65,13 @@ import SwiftUI
     }
     private func load() {
         guard let attachment, !attachment.unavailable, attachment.status != .failed else { return }
+        if (!attachment.spoiler || revealed), let cached = AttachmentImageLoader.shared.cachedPreview(for: attachment.id) {
+            image.contents = cached
+            if attachment.kind == .image, attachment.status == .ready, !attachment.animated, attachment.contentType != "image/gif" {
+                changed?()
+                return
+            }
+        }
         let chat = chat
         task = Task { [weak self] in
             let previewResult = await loadAttachmentImage(attachment, preview: true, chat: chat)

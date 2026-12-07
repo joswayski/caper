@@ -35,7 +35,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -283,6 +285,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     private var gateway: GatewayClient? = null
     private var gatewayTarget: Pair<String, Boolean>? = null
     private var gatewayPaused: Pair<String, Boolean>? = null
+    private var startupPrereqs: Job? = null
     private fun <K, V> boundedMap(limit: Int = 256): MutableMap<K, V> =
         object : LinkedHashMap<K, V>(minOf(limit, 64), 0.75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>?): Boolean = size > limit
@@ -595,8 +598,14 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                 checkOfficialSpace(requestAccountGeneration)
                 createChatSession(requestAccountGeneration)
                 if (requestAccountGeneration != accountGeneration) return@launch
-                checkUploads(requestAccountGeneration)
-                checkKlipy(requestAccountGeneration)
+                val uploadsJob = checkUploads(requestAccountGeneration)
+                val klipyJob = checkKlipy(requestAccountGeneration)
+                val draftsJob = reloadDrafts()
+                val scheduledJob = reloadScheduled()
+                startupPrereqs?.cancel()
+                startupPrereqs = viewModelScope.launch {
+                    listOfNotNull(uploadsJob, klipyJob, draftsJob, scheduledJob).joinAll()
+                }
                 reportTimeZone()
                 shortcutsRefreshedAt = 0L
                 refreshShareShortcuts()
@@ -1192,6 +1201,11 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                 mutable.value = mutable.value.copy(selectedChannel = channel, selectedDirectId = null, channelVisitUnread = visitUnread)
                 renewDraftUploads(channel.id)
                 installHistoryPins(history)
+                if (mutable.value.restoring) {
+                    withTimeoutOrNull(2_500L) { startupPrereqs?.join() }
+                    preloadLandingMedia(history.messages)
+                    if (request != generation || accountRequest != accountGeneration || navigation != conversationOpeningRevision) return@launch
+                }
                 mutable.value = mutable.value.copy(messages = mergeTimelinePins(history.messages), hasMoreMessages = history.hasMore, busy = false, messagesLoading = false, restoring = false)
                 openGateway(channel.id, history.cursor, committed, channel.joined)
                 applyPendingFocus(channel.id, history)
@@ -1239,6 +1253,11 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                 mutable.value = mutable.value.copy(selectedChannel = channel, selectedDirectId = conversation.id)
                 renewDraftUploads(channel.id)
                 installHistoryPins(history)
+                if (mutable.value.restoring) {
+                    withTimeoutOrNull(2_500L) { startupPrereqs?.join() }
+                    preloadLandingMedia(history.messages)
+                    if (request != generation || accountRequest != accountGeneration || navigation != conversationOpeningRevision) return@launch
+                }
                 mutable.value = mutable.value.copy(messages = mergeTimelinePins(history.messages), hasMoreMessages = history.hasMore, busy = false, messagesLoading = false, restoring = false)
                 openGateway(conversation.id, history.cursor, committed)
                 refreshPeople()
@@ -2911,12 +2930,12 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** `scheduled.updated` has no replay: once the profiles subscription is ready, the server's list fills in what it missed. */
-    private fun reloadScheduled() {
-        val token = accountToken ?: return
+    private fun reloadScheduled(): Job? {
+        val token = accountToken ?: return null
         val account = accountGeneration
         val request = ++scheduledReload
         val heard = mutableListOf<ScheduledMessage>().also { scheduledHeard = it }
-        viewModelScope.launch {
+        return viewModelScope.launch {
             val list = try { api.scheduledMessages(token) } catch (error: CancellationException) { throw error } catch (_: Throwable) {
                 if (request == scheduledReload) scheduledHeard = null
                 return@launch
@@ -3062,10 +3081,10 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     internal fun dismissScheduledError() { scheduledMutable.value = scheduledMutable.value.copy(error = null) }
 
     /** `draft.updated` has no replay: once the profiles subscription is ready, the server's drafts fill in what it missed. */
-    private fun reloadDrafts() {
-        val token = accountToken ?: return
+    private fun reloadDrafts(): Job? {
+        val token = accountToken ?: return null
         val account = accountGeneration
-        viewModelScope.launch {
+        return viewModelScope.launch {
             val list = try { api.drafts(token) } catch (error: CancellationException) { throw error } catch (_: Throwable) { return@launch }
             if (account != accountGeneration) return@launch
             val merge = drafts.merge(list.drafts)
@@ -3913,9 +3932,9 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
 
     // --- Attachments ---------------------------------------------------------------------------
 
-    private fun checkUploads(request: Long) {
-        val token = accountToken ?: return
-        viewModelScope.launch {
+    private fun checkUploads(request: Long): Job? {
+        val token = accountToken ?: return null
+        return viewModelScope.launch {
             val usage = try { api.assetUsage(token) } catch (cancelled: CancellationException) { throw cancelled } catch (_: Throwable) { null }
             if (request != accountGeneration) return@launch
             usage?.let { compression = it.compression }
@@ -3924,11 +3943,56 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** `GET /api/klipy`: any failure (404 while GIFs are off) keeps the GIF button hidden. */
-    private fun checkKlipy(request: Long) {
-        val token = accountToken ?: return
-        viewModelScope.launch {
+    private fun checkKlipy(request: Long): Job? {
+        val token = accountToken ?: return null
+        return viewModelScope.launch {
             val config = try { api.klipyConfig(token) } catch (cancelled: CancellationException) { throw cancelled } catch (_: Throwable) { null }
             if (request == accountGeneration) mutable.value = mutable.value.copy(klipy = config)
+        }
+    }
+
+    /** Warms recent attachment previews and embed images into Coil before the loading screen clears. */
+    private suspend fun preloadLandingMedia(messages: List<ChatMessage>) {
+        val recent = messages.takeLast(12)
+        if (recent.isEmpty()) return
+        val app = getApplication<Application>()
+        val loader = AttachmentImages.loader(app)
+        val requests = LinkedHashMap<String, coil3.request.ImageRequest>()
+        fun addEmbed(url: String?) {
+            if (url.isNullOrBlank() || !isWebLink(url) || requests.size >= 16) return
+            val key = "embed:$url"
+            requests.putIfAbsent(key, AttachmentImages.request(app, url, key))
+        }
+        for (message in recent) {
+            if (message.deletedAt != null) continue
+            for (attachment in message.content.attachments) {
+                if (requests.size >= 16) break
+                if (attachment.unavailable || attachment.spoiler || attachment.state == AttachmentState.FAILED) continue
+                if (attachment.kind != "image" && attachment.kind != "video") continue
+                val url = attachment.previewUrl ?: attachment.url ?: continue
+                val variant = if (attachment.previewUrl != null) "preview" else "full"
+                val key = "${attachment.id}:$variant"
+                requests.putIfAbsent(key, AttachmentImages.request(app, url, key))
+            }
+            for (embed in message.content.embeds) {
+                for (block in embed.blocks) {
+                    when (block) {
+                        is EmbedBlock.Author -> addEmbed(block.icon)
+                        is EmbedBlock.Images -> block.items.forEach { addEmbed(it.url) }
+                        is EmbedBlock.Video -> addEmbed(block.poster)
+                        is EmbedBlock.Player -> addEmbed(block.poster)
+                        is EmbedBlock.Title, is EmbedBlock.Text, is EmbedBlock.Footer -> Unit
+                    }
+                }
+            }
+        }
+        if (requests.isEmpty()) return
+        withTimeoutOrNull(1_500L) {
+            coroutineScope {
+                requests.values.map { req ->
+                    launch(Dispatchers.IO) { runCatching { loader.execute(req) } }
+                }.joinAll()
+            }
         }
     }
 
@@ -4505,7 +4569,9 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } },
             onMediaDisconnected = { viewModelScope.launch {
-                if (generation == request) mutable.value = mutable.value.copy(voiceRosters = emptyMap(), voiceSessionStartedAt = emptyMap())
+                if (generation == request && gatewayPaused == null) {
+                    mutable.value = mutable.value.copy(voiceRosters = emptyMap(), voiceSessionStartedAt = emptyMap())
+                }
             } },
             onAccessDenied = { viewModelScope.launch { if (generation == request) revokeChannel() } },
             onResync = { viewModelScope.launch { if (generation == request) resyncChannel(channel) } },

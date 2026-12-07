@@ -1392,11 +1392,11 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
         composer.setAttachAllowed(!isLive || chat.canAttachFiles)
         renderDirectBar()
         composer.configure(prompt: isLive && (direct || model.visit?.direct == true) ? "Message \(chat.channelName)" : "Message #\(name.lowercased())", enabled: ready,
-                           hasContent: chat.composerHasContent(inThread: false), canSend: chat.canPressSend(inThread: false), sending: chat.sending,
+                           hasContent: ready && chat.composerHasContent(inThread: false), canSend: ready && chat.canPressSend(inThread: false), sending: chat.sending,
                            canAttach: chat.canAttach,
                            attachReason: chat.canAttach ? AttachCapacity.hint(chat.attachmentDrafts.count) : chat.attachUnavailableReason,
                            canPickExpressions: ready)
-        composer.show(draft: chat.draft, conversation: chat.editingContext)
+        composer.show(draft: ready ? chat.draft : "", conversation: chat.editingContext)
         composer.refreshContext()
         composer.textView.pasteAttachments = chat.canAttach ? { [weak chat] in chat?.pasteAttachments() ?? false } : nil
         composer.showLinkPreview(ready ? composerPreview : nil)

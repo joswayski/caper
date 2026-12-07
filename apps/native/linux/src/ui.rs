@@ -1382,6 +1382,8 @@ impl Ui {
             .build();
         window.add_css_class("caper");
         let pages = gtk::Stack::new();
+        pages.set_transition_type(gtk::StackTransitionType::Crossfade);
+        pages.set_transition_duration(200);
 
         let loading = crate::squishy::build_loading_page(on_report_squishes.clone());
         pages.add_named(&loading, Some("loading"));

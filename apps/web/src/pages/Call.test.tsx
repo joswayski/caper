@@ -60,7 +60,7 @@ test("a direct spaces visit renders a visible server fallback before account dat
   const markup = renderToStaticMarkup(<Pending />);
   expect(markup).toContain('aria-busy="true"');
   expect(markup).toMatch(/<p[^>]*role="status"[^>]*>Loading your spaces…<\/p>/);
-  expect(markup).toContain('aria-label="Loading messages"');
+  expect(markup).toContain("Squishy Caper mascot");
   expect(markup).not.toContain("sr-only");
   expect(markup).not.toContain("<button");
   expect(markup).not.toContain("<textarea");

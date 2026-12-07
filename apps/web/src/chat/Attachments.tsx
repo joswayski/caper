@@ -47,8 +47,11 @@ const DEFAULT_FRAME = { width: 240, height: 160 };
 
 /** Display size that reserves layout space before the image loads. */
 function frame(attachment: ChatAttachment) {
-  const { width, height } = attachment;
-  if (!width || !height) return undefined;
+  let { width, height } = attachment;
+  if (!width || !height) {
+    if (attachment.kind !== "image") return undefined;
+    ({ width, height } = DEFAULT_FRAME);
+  }
   const compact = compactQuery?.matches;
   const scale = Math.min(
     1,

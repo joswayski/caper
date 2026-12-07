@@ -1904,10 +1904,21 @@ impl App {
         state.drafts.open_for(Some(&drafts_dir()), &account.id);
         state.account = Some(account);
         state.set_spaces(spaces);
-        state.page = Some(Page::Chat);
+        let opening_space = if state.needs_profile() {
+            state.profile_setup = true;
+            state.page = Some(Page::Chat);
+            None
+        } else if let Some(space) = state.spaces.first().map(|space| space.id.clone()) {
+            // Stay on the Squishy Caper loading screen until the landing space
+            // and channel arrive in `navigation_prepared`.
+            Some(space)
+        } else {
+            state.page = Some(Page::Chat);
+            None
+        };
         state.layout += 1;
         self.check_official_space(state);
-        // The DM list arrives with the account (`SignedInDirects`).
+        // The DM list, uploads, Klipy, drafts and scheduled messages arrive with `Restore`.
         self.refresh_unread(state);
         if let Some(token) = state.token.clone() {
             self.worker.send(Command::AssetUsage { token });
@@ -1917,9 +1928,7 @@ impl App {
         state.settings = settings::AccountSettings::default();
         self.load_notifications(state);
         self.start_notifications(state);
-        if state.needs_profile() {
-            state.profile_setup = true;
-        } else if let Some(space) = state.spaces.first().map(|space| space.id.clone()) {
+        if let Some(space) = opening_space {
             self.navigate(state, Some(space), None);
         }
     }
@@ -4288,6 +4297,10 @@ impl App {
                     epoch,
                     result: Ok(drafts),
                 } if epoch == current => state.drafts.loaded(drafts),
+                Event::SignedInDrafts {
+                    token,
+                    result: Ok(drafts),
+                } if state.token.as_ref() == Some(&token) => state.drafts.loaded(drafts),
                 Event::DraftSaved {
                     epoch,
                     save,
@@ -5439,10 +5452,12 @@ impl App {
                     | Event::SwitcherSpace { .. }
                     | Event::Dictated { .. }
                     | Event::DraftsLoaded { .. }
+                    | Event::SignedInDrafts { .. }
                     | Event::DraftSaved { .. }
                     | Event::DraftFileDownloaded { .. }
                     | Event::TimeZoneReported { .. }
                     | Event::ScheduledLoaded { .. }
+                    | Event::SignedInScheduled { .. }
                     | Event::TimeZonesLoaded { .. }
                     | Event::Scheduled { .. }
                     | Event::ScheduledChanged { .. }
@@ -5505,6 +5520,7 @@ impl App {
                 } if epoch == self.state.borrow().epoch => self.inbox_read(items, result),
                 event @ (Event::TimeZoneReported { .. }
                 | Event::ScheduledLoaded { .. }
+                | Event::SignedInScheduled { .. }
                 | Event::TimeZonesLoaded { .. }
                 | Event::Scheduled { .. }
                 | Event::ScheduledChanged { .. }
@@ -5513,6 +5529,7 @@ impl App {
                     ..
                 }) => self.scheduled_event(event),
                 event @ (Event::DraftsLoaded { .. }
+                | Event::SignedInDrafts { .. }
                 | Event::DraftSaved { .. }
                 | Event::DraftFileDownloaded { .. }
                 | Event::Profiles { .. }) => self.draft_event(event),
@@ -6584,6 +6601,9 @@ impl App {
                 state.retry = Some(Retry::Reload);
                 state.layout += 1;
             }
+        }
+        if state.page.is_none() {
+            state.page = Some(Page::Chat);
         }
     }
 

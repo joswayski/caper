@@ -157,6 +157,56 @@ public struct MessageLinkTarget: Equatable, Sendable {
         return targets.compactMap { target in cards[target.messageID].map { Linked(target: target, card: $0) } }
     }
 
+    /// Pre-resolves message links in `messages` before the workspace appears so
+    /// linked-message cards are ready on the first frame instead of popping in.
+    public func preload(messages: [ChatMessage]) async {
+        guard !paused, let resolve else { return }
+        var targets: [MessageLinkTarget] = []
+        var seen: Set<String> = []
+        for message in messages where !message.isDeleted && message.content.text.contains("/m/") {
+            for target in Self.targets(in: message.content.text) where seen.insert(target.messageID).inserted {
+                targets.append(target)
+            }
+        }
+        guard !targets.isEmpty else { return }
+        let now = Date()
+        let attempt = generation
+        let toFetch = targets.filter { target in
+            let id = target.messageID
+            shown[id] = now
+            guard !pending.contains(id), asked[id].map({ now.timeIntervalSince($0) >= Self.refresh }) ?? true else { return false }
+            pending.insert(id)
+            asked[id] = now
+            return true
+        }
+        guard !toFetch.isEmpty else { return }
+        let tasks: [Task<(String, Card?), Never>] = toFetch.map { target in
+            Task {
+                let answer: Card?
+                do {
+                    if let source = try await resolve(target) { answer = .original(source.message) } else { answer = .unavailable }
+                } catch {
+                    answer = nil
+                }
+                return (target.messageID, answer)
+            }
+        }
+        await withTaskCancellationHandler {
+            for task in tasks {
+                let (id, answer) = await task.value
+                guard generation == attempt else { continue }
+                pending.remove(id)
+                if let answer, cards[id] != answer {
+                    cards[id] = answer
+                    revision += 1
+                }
+            }
+        } onCancel: {
+            for task in tasks { task.cancel() }
+        }
+        pruneIfNeeded()
+    }
+
     /// Cancels background polling while inactive; resumes on foreground.
     public func setPaused(_ paused: Bool) {
         guard self.paused != paused else { return }

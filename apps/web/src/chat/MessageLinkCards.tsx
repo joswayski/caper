@@ -38,7 +38,10 @@ export async function resolveMessageLink(link: MessageLink, signal?: AbortSignal
 /** Cards refresh this often while shown, so edits, reactions and deletions follow the original. */
 const REFRESH_MS = 30_000;
 const MAX_LINK_CACHE = 128;
-const cache = new Map<string, { at: number; value: Promise<ResolvedMessageLink | null> }>();
+const cache = new Map<
+  string,
+  { at: number; value: Promise<ResolvedMessageLink | null>; settled?: ResolvedMessageLink | null; hasSettled?: boolean }
+>();
 function cached(link: MessageLink) {
   const key = `${link.channel}/${link.message}`;
   const hit = cache.get(key);
@@ -49,12 +52,47 @@ function cached(link: MessageLink) {
     if (oldest !== undefined) cache.delete(oldest);
   }
   const value = resolveMessageLink(link);
-  cache.set(key, { at: Date.now(), value });
-  // A failure is retried on the next refresh rather than remembered.
-  value.catch(() => {
-    if (cache.get(key)?.value === value) cache.delete(key);
-  });
+  const entry: {
+    at: number;
+    value: Promise<ResolvedMessageLink | null>;
+    settled?: ResolvedMessageLink | null;
+    hasSettled?: boolean;
+  } = { at: Date.now(), value };
+  cache.set(key, entry);
+  value.then(
+    (resolved) => {
+      entry.settled = resolved;
+      entry.hasSettled = true;
+    },
+    () => {
+      // A failure is retried on the next refresh rather than remembered.
+      if (cache.get(key)?.value === value) cache.delete(key);
+    },
+  );
   return value;
+}
+
+function settledCached(link: MessageLink): { value?: ResolvedMessageLink | null } {
+  const hit = cache.get(`${link.channel}/${link.message}`);
+  if (hit && hit.hasSettled && Date.now() - hit.at < REFRESH_MS) return { value: hit.settled };
+  return {};
+}
+
+/** Pre-resolves message links in recent messages before the conversation mounts. */
+export async function preloadMessageLinks(messages: Pick<ChatMessage, "content" | "deletedAt">[]) {
+  const links: MessageLink[] = [];
+  const seen = new Set<string>();
+  for (const message of messages) {
+    if (message.deletedAt) continue;
+    for (const link of messageLinksIn(message.content.text)) {
+      const key = `${link.channel}/${link.message}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      links.push(link);
+    }
+  }
+  if (!links.length) return;
+  await Promise.allSettled(links.slice(0, 10).map((link) => cached(link)));
 }
 
 /** The distinct message links in a message's text, up to five like link previews. */
@@ -77,7 +115,9 @@ const sameResolved = (a: ResolvedMessageLink | null | undefined, b: ResolvedMess
 
 function MessageLinkCard({ link, href }: { link: MessageLink; href: string }) {
   const open = useOpenMessageLink();
-  const [state, setState] = useState<{ value?: ResolvedMessageLink | null; failed?: boolean }>({});
+  const [state, setState] = useState<{ value?: ResolvedMessageLink | null; failed?: boolean }>(() =>
+    settledCached(link),
+  );
   useEffect(() => {
     let cancelled = false;
     const load = () => {

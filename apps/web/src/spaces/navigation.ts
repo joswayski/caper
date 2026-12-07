@@ -1,6 +1,19 @@
 import { ChatHistoryError, loadChatHistory } from "../chat/client.ts";
-import { getSpace, prefetchChannelUnread, SpacesApiError, type SpaceDetail } from "./client.ts";
-import { attachmentsOf, attachmentView, type GeneralChatHistory } from "../chat/types.ts";
+import { preloadServerDrafts } from "../chat/drafts.ts";
+import { embedsOf } from "../chat/embeds.ts";
+import { klipyConfig } from "../chat/klipy.ts";
+import { preloadMessageLinks } from "../chat/MessageLinkCards.tsx";
+import { loadScheduled } from "../chat/scheduled.ts";
+import { attachmentsOf, attachmentView, type ChatMessage, type GeneralChatHistory } from "../chat/types.ts";
+import { loadUploadSettings } from "../chat/uploads.ts";
+import {
+  getSpace,
+  listScheduledMessages,
+  listServerDrafts,
+  prefetchChannelUnread,
+  SpacesApiError,
+  type SpaceDetail,
+} from "./client.ts";
 import { friendlyError } from "./errors.ts";
 
 export interface PreparedSpace {
@@ -78,6 +91,77 @@ export function speculateSpaceLanding(query: URLSearchParams) {
   void detail.catch(() => undefined);
   void history?.catch(() => undefined);
   speculated = { spaceId, channelId, expires: Date.now() + 10_000, detail, history };
+}
+
+function withBudget(task: Promise<unknown>, ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    void task.finally(() => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+}
+
+/**
+ * Preload account-level composer capabilities, synced drafts, and scheduled
+ * messages behind the loading screen so the GIF/attach/mic/schedule controls
+ * and draft text arrive in their final layout on the first frame.
+ */
+export function preloadWorkspaceState(accountId: string): Promise<void> {
+  const work = Promise.allSettled([
+    loadUploadSettings(accountId),
+    klipyConfig(),
+    listServerDrafts().then((drafts) => preloadServerDrafts(accountId, drafts)),
+    listScheduledMessages().then((items) => loadScheduled(items)),
+  ]);
+  return withBudget(work, 2_500);
+}
+
+/**
+ * Decode recent attachment previews, link-embed thumbnails/posters, author
+ * pictures, and in-app message link cards behind the loading screen.
+ */
+export function preloadConversationMedia(messages: ChatMessage[] | undefined): Promise<void> {
+  const recent = messages?.slice(-12) ?? [];
+  if (!recent.length) return Promise.resolve();
+  const tasks: Promise<unknown>[] = [preloadMessageLinks(recent)];
+  if (typeof Image !== "undefined") {
+    const urls = new Set<string>();
+    const add = (url: string | undefined) => {
+      if (url && urls.size < 16) urls.add(url);
+    };
+    for (const message of recent) {
+      if (message.deletedAt) continue;
+      add(message.author.avatarUrl ?? undefined);
+      for (const attachment of attachmentsOf(message)) {
+        if (attachment.spoiler) continue;
+        const view = attachmentView(attachment);
+        const url =
+          view === "image"
+            ? attachment.contentType === "image/gif"
+              ? attachment.url
+              : (attachment.previewUrl ?? attachment.url)
+            : ["video", "animated"].includes(view)
+              ? attachment.previewUrl
+              : undefined;
+        add(url);
+      }
+      for (const embed of embedsOf(message)) {
+        for (const block of embed.blocks) {
+          if (block.type === "author") add(block.icon);
+          else if (block.type === "images") for (const item of block.items) add(item.url);
+          else if (block.type === "video" || block.type === "player") add(block.poster);
+        }
+      }
+    }
+    for (const url of urls) {
+      const image = new Image();
+      image.src = url;
+      tasks.push(image.decode().catch(() => undefined));
+    }
+  }
+  return withBudget(Promise.allSettled(tasks), 1_200);
 }
 
 /** Prepare the first conversation in the route loader, not after the shell mounts. */

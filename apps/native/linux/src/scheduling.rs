@@ -260,6 +260,10 @@ impl App {
                     epoch,
                     result: Ok(items),
                 } if epoch == current => state.scheduled.loaded(items),
+                Event::SignedInScheduled {
+                    token,
+                    result: Ok(items),
+                } if state.token.as_ref() == Some(&token) => state.scheduled.loaded(items),
                 Event::TimeZonesLoaded {
                     epoch,
                     channel,

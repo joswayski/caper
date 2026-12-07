@@ -16,6 +16,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInHorizontally
@@ -299,6 +300,8 @@ class MainActivity : ComponentActivity() {
             level == android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
             EmojiArtwork.trimMemory()
             AttachDrawerCache.trimMemory()
+        }
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
             AttachmentImages.trimMemory(this)
         }
     }
@@ -557,17 +560,25 @@ internal data class VoiceJoinIntent(
                 is SessionScreen.Verify -> VerifyScreen(screen, state.busy, state.error, viewModel::clearError, viewModel::showLogin, viewModel::verify, viewModel::resendCode)
                 is SessionScreen.Profile -> ProfileScreen(screen.account, state.busy, state.error, null, submit = viewModel::saveProfile)
                 is SessionScreen.Unavailable -> UnavailableScreen(screen, state.loggingOut, state.error, viewModel::retryLoading, viewModel::logout)
-                SessionScreen.Home, is SessionScreen.Spaces ->
-                    // Launch stays on the brand screen until the first conversation is ready.
-                    if (state.restoring) BrandLoading(viewModel::reportSquishes)
-                    // Web's first-space page: an account with no spaces names one.
-                    else if (state.account != null && state.limits != null && state.invitations.isEmpty() &&
-                        state.spaces.none { !it.demo } && state.selectedDirectId == null && state.visit == null && !state.feedbackShown && !navigationOpen)
-                        FirstSpaceScreen(state, viewModel)
-                    else HomeScreen(
-                        state, voice, navigationOpen, { navigationOpen = it },
-                        { if (it == Overlay.Settings) settingsPage = SettingsPage.Root else overlay = it }, viewModel,
-                    )
+                SessionScreen.Home, is SessionScreen.Spaces -> {
+                    val reduceMotion = reducedMotion()
+                    Crossfade(
+                        targetState = state.restoring,
+                        animationSpec = if (reduceMotion) snap() else tween(200),
+                        label = "brand-loading",
+                    ) { restoring ->
+                        // Launch stays on the brand screen until the first conversation is ready.
+                        if (restoring) BrandLoading(viewModel::reportSquishes)
+                        // Web's first-space page: an account with no spaces names one.
+                        else if (state.account != null && state.limits != null && state.invitations.isEmpty() &&
+                            state.spaces.none { !it.demo } && state.selectedDirectId == null && state.visit == null && !state.feedbackShown && !navigationOpen)
+                            FirstSpaceScreen(state, viewModel)
+                        else HomeScreen(
+                            state, voice, navigationOpen, { navigationOpen = it },
+                            { if (it == Overlay.Settings) settingsPage = SettingsPage.Root else overlay = it }, viewModel,
+                        )
+                    }
+                }
             } }
             }
             settingsPage?.takeIf { homeVisible }?.let { page ->

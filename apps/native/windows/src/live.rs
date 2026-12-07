@@ -8663,6 +8663,13 @@ impl Live {
                 self.scheduled.loaded(items);
                 out.push(Update::Scheduled);
             }
+            Event::SignedInScheduled {
+                token,
+                result: Ok(items),
+            } if self.token.as_ref() == Some(&token) => {
+                self.scheduled.loaded(items);
+                out.push(Update::Scheduled);
+            }
             Event::TimeZonesLoaded {
                 epoch,
                 channel,
@@ -8736,6 +8743,10 @@ impl Live {
                 epoch,
                 result: Ok(drafts),
             } if epoch == self.account_epoch => out.push(Update::ServerDrafts(drafts)),
+            Event::SignedInDrafts {
+                token,
+                result: Ok(drafts),
+            } if self.token.as_ref() == Some(&token) => out.push(Update::ServerDrafts(drafts)),
             Event::DraftSaved {
                 epoch,
                 save,

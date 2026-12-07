@@ -444,6 +444,16 @@ export function connectDraftSync(accountId: string, api: DraftSyncApi) {
   };
 }
 
+/** Applies `GET /api/drafts` before the composer mounts so synced text and files
+ * are ready on the first frame instead of popping in after WebSocket connect. */
+export function preloadServerDrafts(accountId: string, server: ServerDraft[]) {
+  const device = deviceDrafts(accountId);
+  const dirty = new Set(device.dirtyIds());
+  for (const draft of server) {
+    if (!dirty.has(draftId(draft))) device.write(draft);
+  }
+}
+
 /** A `draft.updated` event from the account's profiles subscription. */
 export function receiveServerDraft(value: unknown) {
   const draft = serverDraft(value);
