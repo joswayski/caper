@@ -57,9 +57,10 @@ fn build_squishy_area_with_caption(
     });
 
     // Drag / press / release interaction
-    // Frame-clock tick callback: runs only while the window is active and the
-    // squishy is animating (or reduced motion is off), stopping when idle or
-    // unfocused so the display frame clock does not wake at 60-144 Hz.
+    // Frame-clock tick callback: runs only while the squishy is mapped, the
+    // window is active and it is animating (or reduced motion is off),
+    // stopping when idle, hidden or unfocused so the display frame clock does
+    // not wake at 60-144 Hz.
     let last_frame = Rc::new(Cell::new(0_i64));
     let drawn_at_rest = Rc::new(Cell::new(false));
     let tick_active = Rc::new(Cell::new(false));
@@ -84,10 +85,14 @@ fn build_squishy_area_with_caption(
             let tick_active = tick_active.clone();
             let sub = sub.clone();
             area_ref.add_tick_callback(move |widget, clock| {
-                let active = widget
-                    .root()
-                    .and_downcast::<gtk::Window>()
-                    .is_none_or(|w| w.is_active());
+                // GTK keeps ticking a realized widget after it unmaps (the
+                // loading page and empty states once the conversation shows);
+                // `connect_map` re-arms it.
+                let active = widget.is_mapped()
+                    && widget
+                        .root()
+                        .and_downcast::<gtk::Window>()
+                        .is_none_or(|w| w.is_active());
                 if !active {
                     last_frame.set(0);
                     tick_active.set(false);

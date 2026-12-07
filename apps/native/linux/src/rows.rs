@@ -2625,6 +2625,37 @@ fn fill_call(widgets: &Widgets, images: &Images, call: &caper_client::calls::Cal
     widgets.call_time.set_label(time);
 }
 
+/// A forwarded message's "Forwarded" label and live original card.
+fn fill_forward(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handler) {
+    while let Some(child) = widgets.forward.first_child() {
+        widgets.forward.remove(&child);
+    }
+    widgets.forward.set_visible(row.forward.is_some());
+    if let Some(original) = &row.forward {
+        widgets.forward.append(
+            &gtk::Label::builder()
+                .label("Forwarded")
+                .xalign(0.0)
+                .css_classes(["muted", "small"])
+                .build(),
+        );
+        match original {
+            Some(original) => {
+                widgets
+                    .forward
+                    .append(&original.view(images, handler, Some(&row.id)))
+            }
+            None => widgets.forward.append(
+                &gtk::Label::builder()
+                    .label("Original conversation unavailable.")
+                    .xalign(0.0)
+                    .css_classes(["muted"])
+                    .build(),
+            ),
+        }
+    }
+}
+
 fn fill(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handler) {
     let mut classes = vec!["message"];
     if row.grouped {
@@ -2754,46 +2785,41 @@ fn fill(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handler) {
         .set_label(row.pinned_by.as_deref().unwrap_or_default());
     widgets.body.set(&row.markup);
     widgets.body.root.set_visible(!row.markup.is_empty());
-    while let Some(child) = widgets.content.first_child() {
-        widgets.content.remove(&child);
-    }
-    if let Some(view) = crate::content::view(images, &row.content, handler) {
-        widgets.content.append(&view);
-    }
-    widgets.content.set_visible(!row.content.is_empty());
-    while let Some(child) = widgets.forward.first_child() {
-        widgets.forward.remove(&child);
-    }
-    widgets.forward.set_visible(row.forward.is_some());
-    if let Some(original) = &row.forward {
-        widgets.forward.append(
-            &gtk::Label::builder()
-                .label("Forwarded")
-                .xalign(0.0)
-                .css_classes(["muted", "small"])
-                .build(),
-        );
-        match original {
-            Some(original) => {
-                widgets
-                    .forward
-                    .append(&original.view(images, handler, Some(&row.id)))
-            }
-            None => widgets.forward.append(
-                &gtk::Label::builder()
-                    .label("Original conversation unavailable.")
-                    .xalign(0.0)
-                    .css_classes(["muted"])
-                    .build(),
-            ),
+    // The same message updated elsewhere (its arrival settling, a reaction,
+    // a hover card's names) keeps its attachments, forward and link cards:
+    // nothing is decoded again and a playing video carries on.
+    let (same_content, same_forward, same_links) = widgets
+        .row
+        .borrow()
+        .as_ref()
+        .filter(|shown| shown.id == row.id)
+        .map_or((false, false, false), |shown| {
+            (
+                shown.content == row.content,
+                shown.forward == row.forward,
+                shown.links == row.links,
+            )
+        });
+    if !same_content {
+        while let Some(child) = widgets.content.first_child() {
+            widgets.content.remove(&child);
         }
+        if let Some(view) = crate::content::view(images, &row.content, handler) {
+            widgets.content.append(&view);
+        }
+        widgets.content.set_visible(!row.content.is_empty());
     }
-    while let Some(child) = widgets.links.first_child() {
-        widgets.links.remove(&child);
+    if !same_forward {
+        fill_forward(widgets, images, row, handler);
     }
-    widgets.links.set_visible(!row.links.is_empty());
-    for card in &row.links {
-        widgets.links.append(&card.view(images, handler));
+    if !same_links {
+        while let Some(child) = widgets.links.first_child() {
+            widgets.links.remove(&child);
+        }
+        widgets.links.set_visible(!row.links.is_empty());
+        for card in &row.links {
+            widgets.links.append(&card.view(images, handler));
+        }
     }
     // Only the hover cards changed (names loaded): update them in place so
     // a card that is showing follows.

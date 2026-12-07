@@ -102,6 +102,12 @@ impl App {
         if !active || state.feedback_open {
             return;
         }
+        // Nor while the window is minimized or hidden: presence changes all
+        // day there, and `room_resume` builds it on the way back.
+        if !self.window_shown() {
+            *self.rendered_members.borrow_mut() = None;
+            return;
+        }
         let query = ui.member_search.text().trim().to_lowercase();
         let pages = state.member_pages.as_ref();
         // A large space's search shows the server's answer, once it comes.

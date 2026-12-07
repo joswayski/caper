@@ -493,7 +493,12 @@ impl Rich {
     fn restyle(&self, buffer: &gtk::TextBuffer) {
         let (start, end) = buffer.bounds();
         for tag in &self.tags {
-            buffer.remove_tag(tag, &start, &end);
+            // GTK lays the whole range out again even for a tag it doesn't
+            // carry, on every keystroke: only one somewhere in it is removed.
+            let mut first = start;
+            if first.has_tag(tag) || first.forward_to_tag_toggle(Some(tag)) {
+                buffer.remove_tag(tag, &start, &end);
+            }
         }
         let text = text(buffer);
         let mut offset = 0;

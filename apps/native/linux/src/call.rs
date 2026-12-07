@@ -878,7 +878,7 @@ impl App {
     }
 
     /// Whether the window is on screen: shown and not minimized.
-    fn window_shown(&self) -> bool {
+    pub(super) fn window_shown(&self) -> bool {
         let minimized = self
             .ui
             .window
@@ -889,9 +889,14 @@ impl App {
     }
 
     /// Restarts the sidebar's room timers, parked while the window was
-    /// hidden or minimized, showing the current time at once.
+    /// hidden or minimized, showing the current time at once, and builds
+    /// the member list, which waits off screen too.
     fn room_resume(self: &Rc<Self>) {
-        if self.room_ticking.get() || !self.window_shown() {
+        if !self.window_shown() {
+            return;
+        }
+        self.render_members();
+        if self.room_ticking.get() {
             return;
         }
         {
