@@ -130,7 +130,7 @@ fn watch(window: &gtk::Window) {
 
 /// Gives `widget` the tip `text` without a GTK tooltip, which also sets an
 /// accessible description: for controls built by the hundred (a message's
-/// tools) that already carry the text as their name.
+/// tools) that already carry the text as their name. Empty text: no tip.
 pub fn set(widget: &impl IsA<gtk::Widget>, text: &str) {
     let widget = widget.as_ref();
     let key = widget.as_ptr() as usize;
@@ -178,7 +178,9 @@ fn text(widget: &gtk::Widget) -> Option<Rc<str>> {
         state
             .texts
             .get(&key)
-            .filter(|(owner, _)| owner.upgrade().is_some_and(|owner| &owner == widget))
+            .filter(|(owner, text)| {
+                !text.trim().is_empty() && owner.upgrade().is_some_and(|owner| &owner == widget)
+            })
             .map(|(_, text)| text.clone())
     });
     set.or_else(|| {

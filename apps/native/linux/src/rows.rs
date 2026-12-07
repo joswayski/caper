@@ -1576,6 +1576,18 @@ fn tooltip(widget: &impl IsA<gtk::Widget>, text: &str) {
     crate::hover::set(widget, text);
 }
 
+/// Sets a time's tooltip, its full date, only when it changes: GTK answers
+/// each `set_tooltip_text` on a shown widget by looking up the pointer
+/// (`gtk_tooltip_trigger_tooltip_query`), an X11 round trip, and a page of
+/// history binds dozens of rows at once. Screen readers hear the tooltip
+/// text as the time's description, so it stays a real tooltip.
+fn time_tip(label: &gtk::Label, full_time: &str) {
+    let tip = Some(full_time).filter(|tip| !tip.is_empty());
+    if label.tooltip_text().as_deref() != tip {
+        label.set_tooltip_text(tip);
+    }
+}
+
 fn tool(images: &Images, icon: Icon, label: &str) -> gtk::Button {
     let button = crate::app::named::<gtk::Button>("GtkButton", label);
     // At its own size: a filled 28px button would scale it up.
@@ -2698,8 +2710,7 @@ fn fill(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handler) {
     if let Some(join) = &row.join {
         widgets.join_text.set_markup(&join.markup);
         widgets.join_time.set_label(&row.time);
-        let tip = Some(row.full_time.as_str()).filter(|tip| !tip.is_empty());
-        widgets.join_time.set_tooltip_text(tip);
+        time_tip(&widgets.join_time, &row.full_time);
         widgets.join_pinned.set_visible(row.pinned_by.is_some());
         widgets
             .join_pinned
@@ -2721,10 +2732,15 @@ fn fill(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handler) {
     }
     widgets.author.set_label(&row.author);
     widgets.time.set_label(&row.time);
-    // As web: rest on either time for its full date.
-    let tip = Some(row.full_time.as_str()).filter(|tip| !tip.is_empty());
-    widgets.time.set_tooltip_text(tip);
-    widgets.gutter_time.set_tooltip_text(tip);
+    // As web: rest on either time for its full date. A grouped row's header,
+    // and so its time, is hidden: neither hovered nor read out until shown.
+    // The gutter's time is presentational (no description to keep), so it
+    // takes Caper's tip directly (see `time_tip`).
+    if row.grouped {
+        crate::hover::set(&widgets.gutter_time, &row.full_time);
+    } else {
+        time_tip(&widgets.time, &row.full_time);
+    }
     widgets.edited.set_visible(row.edited);
     widgets.edited_inline.set_visible(row.edited && row.grouped);
     widgets.pinned.set_visible(row.pinned_by.is_some());
@@ -2789,7 +2805,10 @@ fn fill(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handler) {
         let mut child = widgets.reactions.first_child();
         for chip in &row.reactions {
             let Some(button) = child else { break };
-            button.set_tooltip_text(Some(&chip.summary));
+            // Each set on a shown widget asks the display for the pointer.
+            if button.tooltip_text().as_deref() != Some(chip.summary.as_str()) {
+                button.set_tooltip_text(Some(&chip.summary));
+            }
             child = button.next_sibling();
         }
     } else {
@@ -2824,7 +2843,12 @@ fn fill(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handler) {
         }
         // Taking your own reaction back is always allowed.
         button.set_sensitive(row.offers.react || row.offers.act && chip.mine);
+        // Set while hidden: GTK looks up the pointer (an X11 round trip) for
+        // a tooltip set on a shown widget, even one not in a window yet. The
+        // text stays a tooltip, since screen readers hear it as the summary.
+        button.set_visible(false);
         button.set_tooltip_text(Some(&chip.summary));
+        button.set_visible(true);
         // GTK's tooltip, for its custom card (`hover`'s tips are text).
         button.add_css_class("rich-tip");
         // Discord-style: the emoji large, then who reacted. Hovering is
@@ -2870,7 +2894,8 @@ fn fill(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handler) {
     if !same_chips && row.offers.react && !row.reactions.is_empty() {
         let add: gtk::Button = crate::app::named("GtkButton", "Add reaction");
         add.set_child(Some(&images.icon_image(Icon::SmilePlus, "#b9bcbe", 18)));
-        add.set_tooltip_text(Some("Add reaction"));
+        // Named "Add reaction" already, as the toolbar's buttons (`tooltip`).
+        tooltip(&add, "Add reaction");
         add.add_css_class("reaction");
         add.add_css_class("reaction-add");
         let (handler, id) = (handler.clone(), row.id.clone());

@@ -969,27 +969,35 @@ pub struct NavFrame<'a> {
 }
 
 fn sd_seg(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    sd_seg_squared(px, py, ax, ay, bx, by).sqrt()
+}
+
+/// `sd_seg` squared. Distances here are in points, far from overflow, so
+/// this skips `hypot`'s scaling (a libm call per segment per pixel).
+fn sd_seg_squared(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
     let (pax, pay) = (px - ax, py - ay);
     let (bax, bay) = (bx - ax, by - ay);
     let h = ((pax * bax + pay * bay) / (bax * bax + bay * bay).max(1e-5)).clamp(0.0, 1.0);
-    (pax - bax * h).hypot(pay - bay * h)
+    let (dx, dy) = (pax - bax * h, pay - bay * h);
+    dx * dx + dy * dy
 }
 
 /// Smooth quadratic Bezier evaluated as 4 short segments for organic curved conduit bends.
 #[allow(clippy::too_many_arguments)]
 fn sd_quad_curve(px: f32, py: f32, ax: f32, ay: f32, cx: f32, cy: f32, bx: f32, by: f32) -> f32 {
     let (mut prev_x, mut prev_y) = (ax, ay);
-    let mut d = 1e5f32;
+    // The nearest segment by squared distance: one square root, not four.
+    let mut d2 = 1e10f32;
     for i in 1..=4 {
         let t = i as f32 * 0.25;
         let it = 1.0 - t;
         let cur_x = it * it * ax + 2.0 * it * t * cx + t * t * bx;
         let cur_y = it * it * ay + 2.0 * it * t * cy + t * t * by;
-        d = d.min(sd_seg(px, py, prev_x, prev_y, cur_x, cur_y));
+        d2 = d2.min(sd_seg_squared(px, py, prev_x, prev_y, cur_x, cur_y));
         prev_x = cur_x;
         prev_y = cur_y;
     }
-    d
+    d2.sqrt()
 }
 
 #[derive(Clone, Copy)]
