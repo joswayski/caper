@@ -2,6 +2,7 @@ import Foundation
 import WebRTC
 #if os(macOS)
 import AppKit
+import MetalKit
 public typealias ScreenVideoBase = NSView
 #else
 import UIKit
@@ -13,8 +14,11 @@ public typealias ScreenVideoBase = UIView
 @MainActor public final class ScreenVideoView: ScreenVideoBase {
     #if os(macOS)
     private let renderer = RTCMTLNSVideoView(frame: .zero)
+    /// What the track feeds: the renderer, drawn only when its picture changes.
+    private let sink: ScreenVideoSink
     #else
     private let renderer = RTCMTLVideoView(frame: .zero)
+    private var sink: RTCMTLVideoView { renderer }
     #endif
     private weak var track: RTCVideoTrack?
     private var participantID: String?
@@ -24,6 +28,9 @@ public typealias ScreenVideoBase = UIView
     public var receivingChanged: ((Bool) -> Void)?
 
     public init() {
+        #if os(macOS)
+        sink = ScreenVideoSink(renderer)
+        #endif
         super.init(frame: .zero)
         #if os(macOS)
         wantsLayer = true
@@ -39,7 +46,7 @@ public typealias ScreenVideoBase = UIView
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     isolated deinit {
         observation.stop()
-        track?.remove(renderer)
+        track?.remove(sink)
     }
 
     private func setAccessibilityHiddenRecursively() {
@@ -71,26 +78,66 @@ public typealias ScreenVideoBase = UIView
 
     private func attach(_ next: RTCVideoTrack?) {
         guard next !== track else { return }
-        track?.remove(renderer)
+        track?.remove(sink)
         track = next
-        next?.add(renderer)
+        next?.add(sink)
         receivingChanged?(next != nil)
     }
 
     #if os(macOS)
-    public override func layout() { super.layout(); renderer.frame = bounds }
+    public override func layout() { super.layout(); renderer.frame = bounds; sink.redraw() }
+    public override func viewDidChangeBackingProperties() { super.viewDidChangeBackingProperties(); sink.redraw() }
     public override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window == nil { track?.remove(renderer) } else if let track { track.add(renderer) }
+        if window == nil { track?.remove(sink) } else if let track { track.add(sink); sink.redraw() }
     }
     #else
     public override func layoutSubviews() { super.layoutSubviews(); renderer.frame = bounds }
     public override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window == nil { track?.remove(renderer) } else if let track { track.add(renderer) }
+        if window == nil { track?.remove(sink) } else if let track { track.add(sink) }
     }
     #endif
 }
+
+#if os(macOS)
+/// Feeds the share's frames to the renderer and draws each new picture once.
+/// The renderer's MTKView otherwise redraws its last frame on every display
+/// refresh (re-uploading it and presenting) even while the share is still, so
+/// its clock is paused and frames, layout and backing changes draw instead.
+/// Without that MTKView the renderer keeps drawing on its own, as before.
+private final class ScreenVideoSink: NSObject, RTCVideoRenderer, @unchecked Sendable {
+    private let renderer: RTCVideoRenderer
+    private let metal: MTKView?
+    private let lock = NSLock()
+    private var drawPending = false
+
+    @MainActor init(_ renderer: RTCMTLNSVideoView) {
+        self.renderer = renderer
+        metal = renderer.subviews.lazy.compactMap { $0 as? MTKView }.first { $0.delegate === renderer }
+        metal?.isPaused = true
+        metal?.enableSetNeedsDisplay = false
+    }
+
+    func setSize(_ size: CGSize) { renderer.setSize(size) }
+
+    func renderFrame(_ frame: RTCVideoFrame?) {
+        renderer.renderFrame(frame)
+        if frame != nil { redraw() }
+    }
+
+    /// Draws the latest frame on the main thread; a burst of calls draws once.
+    func redraw() {
+        guard metal != nil else { return }
+        lock.lock(); let pending = drawPending; drawPending = true; lock.unlock()
+        guard !pending else { return }
+        DispatchQueue.main.async { [self] in
+            lock.lock(); drawPending = false; lock.unlock()
+            metal?.draw()
+        }
+    }
+}
+#endif
 
 /// Re-reads an observable value until stopped.
 @MainActor private final class ScreenVideoObservation {
