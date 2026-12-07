@@ -1,9 +1,12 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
   clearScheduled,
+  exampleLabel,
   getScheduled,
   loadScheduled,
+  localTimeForOther,
   offsetCount,
+  otherOffsetCount,
   receiveScheduled,
   scheduledContext,
   scheduledMessage,
@@ -74,16 +77,38 @@ describe("schedule presets", () => {
   });
 });
 
-it("counts distinct current offsets, not zone names", () => {
+it("counts distinct other offsets excluding the viewer", () => {
   const at = Date.parse("2026-12-02T12:00:00Z");
   expect(offsetCount([NY, "America/Toronto"], at)).toBe(1);
   expect(offsetCount([NY, "America/Toronto", "Europe/Madrid", "Europe/Paris", "Asia/Kolkata"], at)).toBe(3);
+  expect(otherOffsetCount([{ timeZone: "America/Toronto", members: 2 }], NY, at)).toBe(0);
+  expect(
+    otherOffsetCount(
+      [
+        { timeZone: "America/Toronto", members: 2 },
+        { timeZone: "America/Denver", members: 1 },
+      ],
+      NY,
+      at,
+    ),
+  ).toBe(1);
+  expect(
+    otherOffsetCount(
+      [
+        { timeZone: "Europe/Madrid", members: 3 },
+        { timeZone: "Europe/Paris", members: 2 },
+        { timeZone: "Asia/Kolkata", members: 1 },
+      ],
+      NY,
+      at,
+    ),
+  ).toBe(2);
 });
 
-it("names one person per other offset, the busiest offsets first", () => {
+it("keeps full display names and member counts per other offset, busiest first", () => {
   const at = Date.parse("2026-12-02T12:00:00Z");
   const zones = [
-    { timeZone: "Europe/Madrid", members: 3, example: "Bob Smith" },
+    { timeZone: "Europe/Madrid", members: 3, example: "Dr. Backwood" },
     { timeZone: "Asia/Kolkata", members: 2, example: "Raj" },
     // Toronto shares New York's clock, so it is never an example.
     { timeZone: "America/Toronto", members: 5, example: "Tom" },
@@ -94,11 +119,24 @@ it("names one person per other offset, the busiest offsets first", () => {
   // Madrid and Paris are one offset of 5, named after Madrid's larger group;
   // Auckland names nobody, so it is skipped rather than shown blank.
   expect(zoneExamples(zones, NY, at, 2)).toEqual([
-    { name: "Bob", timeZone: "Europe/Madrid" },
-    { name: "Raj", timeZone: "Asia/Kolkata" },
+    { name: "Dr. Backwood", members: 5, timeZone: "Europe/Madrid" },
+    { name: "Raj", members: 2, timeZone: "Asia/Kolkata" },
   ]);
-  expect(zoneExamples(zones, NY, at, 3).map((example) => example.name)).toEqual(["Bob", "Raj", "Carol"]);
+  expect(zoneExamples(zones, NY, at, 3).map(exampleLabel)).toEqual([
+    "Dr. Backwood & 4 others",
+    "Raj & 1 other",
+    "Carol",
+  ]);
   expect(zoneExamples(zones, "Europe/Madrid", at, 3).map((example) => example.name)).toEqual(["Tom", "Raj", "Carol"]);
+});
+
+it("includes the short weekday only when the other zone is on a different calendar date", () => {
+  // 2026-12-02 09:00 EST is 07:00 MST (same day) and 23:00 JST (same day).
+  const morning = zonedTime({ year: 2026, month: 12, day: 2, hour: 9, minute: 0 }, NY);
+  expect(localTimeForOther(morning, "America/Denver", NY).replace(/\u202f/g, " ")).toBe("7:00 AM");
+  // 2026-12-02 22:00 EST is 2026-12-03 03:00 GMT (next day: Thursday).
+  const late = zonedTime({ year: 2026, month: 12, day: 2, hour: 22, minute: 0 }, NY);
+  expect(localTimeForOther(late, "Europe/London", NY).replace(/\u202f/g, " ")).toBe("Thu, 3:00 AM");
 });
 
 describe("the account's scheduled messages", () => {

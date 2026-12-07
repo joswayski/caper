@@ -70,14 +70,15 @@ import kotlinx.coroutines.delay
 }
 
 /**
- * "· 3:00 PM for Bob" beside a time picked in yours, or "· 9:00 AM for you" beside one picked in theirs; in a
- * channel, the time for up to [limit] people elsewhere: "3:00 PM for Bob · 6:00 AM for Dana".
+ * "7:00 AM for Dr. Backwood" beside a time picked in yours, or "9:00 AM your time" beside one picked in theirs;
+ * in a channel, the local time for up to [limit] groups elsewhere.
  */
-private fun otherZoneTime(at: Instant, audience: ScheduleAudience, theirs: Boolean, own: ZoneId, hour24: Boolean, limit: Int = 2): String? {
+private fun otherZoneTime(at: Instant, audience: ScheduleAudience, theirs: Boolean, own: ZoneId, reference: ZoneId, hour24: Boolean, limit: Int = 2): String? {
     val zone = audience.recipientZone
         ?: return audience.examples.take(limit).takeIf { it.isNotEmpty() }
-            ?.joinToString(" · ") { (name, theirZone) -> "${scheduleClock(at.atZone(theirZone), hour24)} for $name" }
-    return if (theirs) "${scheduleClock(at.atZone(own), hour24)} for you" else "${scheduleClock(at.atZone(zone), hour24)} for ${audience.recipientName}"
+            ?.joinToString(" · ") { example -> "${localTimeForOther(at, example.zone, reference, hour24)} for ${example.label}" }
+    return if (theirs) "${localTimeForOther(at, own, reference, hour24)} your time"
+    else "${localTimeForOther(at, zone, reference, hour24)} for ${audience.recipientName}"
 }
 
 /** Who a message here reaches and the zone choices are picked in, shared by the menu and its dialog. */
@@ -85,26 +86,68 @@ private class ScheduleZones(val audience: ScheduleAudience, val theirs: Boolean,
     val picked: ZoneId get() = audience.recipientZone?.takeIf { theirs } ?: own
 }
 
-/** "It's 3:12 PM for Bob", the Your time / Bob's time switch, or the notice for readers across time zones. */
+/** "It's 3:12 PM for Bob" and the Your time / Bob's time switch for a 1:1 DM across zones. */
 @Composable private fun ScheduleAudienceHeader(zones: ScheduleZones, now: Instant, hour24: Boolean, setTheirs: (Boolean) -> Unit, modifier: Modifier = Modifier) {
-    val audience = zones.audience
+    val recipientZone = zones.audience.recipientZone ?: return
+    val name = zones.audience.recipientName.orEmpty()
     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        audience.recipientZone?.let { zone ->
-            val name = audience.recipientName.orEmpty()
-            Text("It's ${scheduleClock(now.atZone(zone), hour24)} for $name", color = TextMuted, fontSize = 12.sp)
-            Row(Modifier.border(1.dp, Border, MaterialTheme.shapes.small).padding(2.dp).selectableGroup()) {
-                listOf(false to "Your time", true to "$name's time").forEach { (value, label) ->
-                    val selected = zones.theirs == value
-                    Box(Modifier.clip(ItemShape).background(if (selected) Text.copy(alpha = 0.09f) else Color.Transparent)
-                        .selectable(selected, role = Role.RadioButton) { setTheirs(value) }
-                        .heightIn(min = 36.dp).padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
-                        Text(label, color = if (selected) Text else TextMuted, fontSize = 13.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
+        Text("It’s ${scheduleClock(now.atZone(recipientZone), hour24)} for $name", color = TextMuted, fontSize = 12.sp)
+        Row(Modifier.border(1.dp, Border, MaterialTheme.shapes.small).padding(2.dp).selectableGroup()) {
+            listOf(false to "Your time", true to "$name’s time").forEach { (value, label) ->
+                val selected = zones.theirs == value
+                Box(Modifier.weight(1f).clip(ItemShape).background(if (selected) Text.copy(alpha = 0.09f) else Color.Transparent)
+                    .selectable(selected, role = Role.RadioButton) { setTheirs(value) }
+                    .heightIn(min = 36.dp).padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+                    Text(label, color = if (selected) Text else TextMuted, fontSize = 13.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
+    }
+}
+
+/** Recessed card listing local delivery times for people in other time zones. */
+@Composable private fun LocalTimesCard(at: Instant, zones: ScheduleZones, hour24: Boolean) {
+    val audience = zones.audience
+    val reference = zones.picked
+    val entries: List<Pair<String, String>> = when {
+        audience.recipientZone != null -> listOf(
+            (if (zones.theirs) "Your time" else audience.recipientName.orEmpty()) to
+                localTimeForOther(at, if (zones.theirs) zones.own else audience.recipientZone, reference, hour24)
+        )
+        audience.examples.isNotEmpty() -> audience.examples.map { example ->
+            example.label to localTimeForOther(at, example.zone, reference, hour24)
+        }
+        else -> emptyList()
+    }
+    if (entries.isEmpty()) {
         audience.notice?.let { Text(it, color = TextMuted, fontSize = 12.sp) }
+        return
+    }
+    val heading = when {
+        audience.recipientZone != null -> if (zones.theirs) "Your local time" else "Their local time"
+        else -> "Local time for others"
+    }
+    val badge = if (audience.recipientZone == null && audience.otherZoneCount >= 2) "${audience.otherZoneCount} other time zones" else null
+    val extra = if (audience.recipientZone == null) maxOf(0, audience.otherZoneCount - entries.size) else 0
+    Column(
+        Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small).border(1.dp, Border, MaterialTheme.shapes.small)
+            .background(SurfaceConversation).padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text(heading, color = TextMuted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            badge?.let { Text(it, color = TextMuted, fontSize = 12.sp) }
+        }
+        entries.forEach { (label, time) ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text(label, Modifier.weight(1f).padding(end = 12.dp), color = TextMuted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(time, color = Text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            }
+        }
+        if (extra > 0) {
+            Text("+$extra more ${if (extra == 1) "time zone" else "time zones"}", color = TextMuted, fontSize = 11.sp)
+        }
     }
 }
 
@@ -129,10 +172,10 @@ private class ScheduleZones(val audience: ScheduleAudience, val theirs: Boolean,
     DropdownMenu(expanded, dismiss, Modifier.widthIn(min = 260.dp, max = 340.dp), containerColor = SurfaceRaised,
         shape = PopoverShape, border = BorderStroke(1.dp, Border)) {
         Text("Schedule message", Modifier.padding(horizontal = 12.dp, vertical = 10.dp).semantics { heading() }, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-        if (zones.audience.recipientZone != null || zones.audience.notice != null)
+        if (zones.audience.recipientZone != null)
             ScheduleAudienceHeader(zones, now, hour24, { theirs = it }, Modifier.padding(start = 12.dp, end = 12.dp, bottom = 6.dp))
         schedulePresets(now.atZone(zones.picked), hour24).forEach { preset ->
-            val other = otherZoneTime(preset.at.toInstant(), zones.audience, theirs, own, hour24)
+            val other = otherZoneTime(preset.at.toInstant(), zones.audience, theirs, own, zones.picked, hour24)
             DropdownMenuItem(text = {
                 Text(buildAnnotatedString {
                     append(preset.label)
@@ -140,13 +183,17 @@ private class ScheduleZones(val audience: ScheduleAudience, val theirs: Boolean,
                 }, fontSize = 13.sp)
             }, onClick = { dismiss(); choose(preset.at.toInstant(), zones.picked.id) })
         }
+        HorizontalDivider(color = Border)
         DropdownMenuItem(text = { Text("Custom time…", fontSize = 13.sp) }, onClick = { dismiss(); custom = true })
+        zones.audience.notice?.let {
+            Text(it, Modifier.padding(horizontal = 12.dp, vertical = 6.dp), color = TextMuted, fontSize = 12.sp)
+        }
     }
     if (custom) ScheduleTimeDialog(zones, hour24, initial, { theirs = it }, { custom = false }) { at, zone -> custom = false; choose(at, zone) }
 }
 
 /**
- * Custom time…: a date (today to 120 days ahead) and a time in the picked zone, subtitled with that zone's long name.
+ * Custom time…: a date (today to 120 days ahead) and a time in the picked zone, with a Local time for others card.
  * A past time is refused in place.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -170,8 +217,8 @@ private class ScheduleZones(val audience: ScheduleAudience, val theirs: Boolean,
         at.isAfter(now.plus(SCHEDULE_MAX_DAYS, ChronoUnit.DAYS)) -> "Schedule up to 120 days ahead."
         else -> null
     }
-    CaperDialog("Schedule message", close, description = "Time zone: ${zoneLongName(zone)}") {
-        if (zones.audience.recipientZone != null || zones.audience.notice != null) ScheduleAudienceHeader(zones, now, hour24, setTheirs)
+    CaperDialog("Schedule message", close) {
+        if (zones.audience.recipientZone != null) ScheduleAudienceHeader(zones, now, hour24, setTheirs)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton({ pickingDate = true }, Modifier.weight(1f).semantics { stateDescription = "Date" }, shape = MaterialTheme.shapes.small,
                 colors = neutralOutlinedButtonColors(), border = BorderStroke(1.dp, Border)) {
@@ -182,7 +229,7 @@ private class ScheduleZones(val audience: ScheduleAudience, val theirs: Boolean,
                 Text(scheduleClock(ZonedDateTime.of(date, time, zone), hour24), maxLines = 1)
             }
         }
-        otherZoneTime(at, zones.audience, zones.theirs, zones.own, hour24, limit = 3)?.let { Text(it, color = TextMuted, fontSize = 12.sp) }
+        LocalTimesCard(at, zones, hour24)
         error?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = ErrorText, fontSize = 12.sp) }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             TextButton(close, shape = MaterialTheme.shapes.small, colors = neutralTextButtonColors()) { Text("Cancel") }

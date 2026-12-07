@@ -822,23 +822,31 @@ Every client offers the same flow:
    and **Monday at 9:00 AM** (skipped when it is tomorrow; **Next Monday at 9:00 AM**
    on a Monday). Times use the
    device's 12- or 24-hour setting.
-2. **Custom time…** opens a dialog titled **Schedule message**, subtitled
-   `Time zone: <zone's long name>`, with a date (today to 120 days ahead) and a
-   time, then **Cancel** and **Schedule message**. A past time is refused in
+2. **Custom time…** opens a dialog titled **Schedule message** with an inline
+   date picker (today to 120 days ahead) and a time control (12- or 24-hour
+   matching the user's setting), plus **Local time for others** when readers sit
+   in other time zones, then **Cancel** and **Schedule message**. It does not
+   repeat the sender's own time zone at the top. A past time is refused in
    place.
 3. In a one-to-one DM whose recipient reported a zone with a different offset
    from yours, the menu and dialog say what time it is for them
-   (`It's 3:12 PM for Bob`), each time shows theirs too (`9:00 AM · 3:00 PM for
-   Bob`), and a **Your time / Bob's time** switch picks the zone the presets and
-   dialog use; the switch's zone is the one stored.
-4. In channels and group DMs whose readers (you included) span more than one
-   UTC offset right now: `This will notify people across N time zones.`, N
-   being the number of distinct offsets (New York and Toronto count once).
-   Up to three people on other offsets illustrate it, one per offset, the
-   offsets with the most readers first, by first name: each preset shows two
-   (`9:00 AM · 3:00 PM for Bob · 6:00 AM for Dana`) and the dialog shows three
-   under its fields (`That's 3:00 PM for Bob, 6:00 AM for Dana and 7:30 PM for
-   Raj.`; native clients separate them with `·`).
+   (`It's 3:12 PM for Dr. Backwood`), each preset shows their local time too
+   (`7:00 AM for Dr. Backwood`, adding a short weekday like `Thu, 3:00 AM` when
+   the calendar day differs), a **Your time / <Name>'s time** switch picks the
+   zone the presets and dialog use (and the switch's zone is stored), and the
+   dialog previews the opposite side's local time under **Local time for
+   others**.
+4. In channels and group DMs, display names stay intact (never split on spaces)
+   and offsets count only **other** readers' distinct UTC offsets differing from
+   yours right now (New York and Toronto count once; your own offset is never
+   counted). Up to five reader groups on other offsets illustrate the scheduled
+   instant, one per offset, busiest first (`Dr. Backwood`, `Dr. Backwood & 1
+   other`, `Dr. Backwood & 4 others`): each preset shows up to two (`7:00 AM for
+   Dr. Backwood · 10:30 PM for Raj & 1 other`) and the custom-time dialog lists
+   their local times in a **Local time for others** card. When two or more other
+   offsets differ from yours (or one other offset has no named example), the
+   menu adds a footer note (`Reaches N other time zones`) and the dialog labels
+   the local-times card with the count.
 5. Scheduling clears the composer, its synced draft and its reply (its files
    stay staged for the scheduled message) and shows `Scheduled for <when>.`
    briefly, with `today`/`tomorrow` in lower case

@@ -89,12 +89,35 @@ private fun zoneOrNull(id: String?): ZoneId? = id?.let { runCatching { ZoneId.of
 internal fun offsetCount(zones: Collection<String>, now: Instant): Int =
     zones.mapNotNullTo(HashSet()) { zoneOrNull(it)?.rules?.getOffset(now) }.size
 
+/** Distinct UTC offsets among other readers that differ from [own]'s offset at [now]. */
+internal fun otherOffsetCount(zones: List<TimeZoneMembers>, own: ZoneId, now: Instant): Int {
+    val mine = own.rules.getOffset(now)
+    return zones.mapNotNullTo(HashSet()) { zoneOrNull(it.timeZone)?.rules?.getOffset(now)?.takeIf { offset -> offset != mine } }.size
+}
+
+/** A group of other readers sharing one UTC offset, represented by one full display name. */
+internal data class ZoneExample(val name: String, val members: Int, val zone: ZoneId) {
+    val label: String get() = when (val extra = members - 1) {
+        in Int.MIN_VALUE..0 -> name
+        1 -> "$name & 1 other"
+        else -> "$name & $extra others"
+    }
+}
+
+/** Local clock time in [target] for [at], prepending the short weekday ("Wed, 3:00 AM") when its calendar date differs from [reference]. */
+internal fun localTimeForOther(at: Instant, target: ZoneId, reference: ZoneId, hour24: Boolean, locale: Locale = Locale.getDefault()): String {
+    val t = at.atZone(target)
+    val r = at.atZone(reference)
+    val clock = scheduleClock(t, hour24, locale)
+    return if (t.toLocalDate() == r.toLocalDate()) clock
+    else "${t.dayOfWeek.getDisplayName(TextStyle.SHORT, locale)}, $clock"
+}
+
 /**
- * Up to [limit] people a channel message reaches on other clocks than [own]'s, one per UTC offset, the offsets
- * with the most people first: "3:00 PM for Bob" gives a feel for who is asleep. Zones sharing an offset (New York
- * and Toronto) count as one, named after the largest of them that names someone.
+ * Up to [limit] groups of readers on other clocks than [own]'s, one per UTC offset, the offsets with the most
+ * people first: "7:00 AM for Dr. Backwood" gives a feel for who is asleep. Zones sharing an offset count as one.
  */
-internal fun zoneExamples(zones: List<TimeZoneMembers>, own: ZoneId, now: Instant, limit: Int): List<Pair<String, ZoneId>> {
+internal fun zoneExamples(zones: List<TimeZoneMembers>, own: ZoneId, now: Instant, limit: Int): List<ZoneExample> {
     class Group(var members: Int = 0, var example: Pair<String, ZoneId>? = null)
     val mine = own.rules.getOffset(now)
     val groups = LinkedHashMap<ZoneOffset, Group>()
@@ -104,34 +127,45 @@ internal fun zoneExamples(zones: List<TimeZoneMembers>, own: ZoneId, now: Instan
         if (offset == mine) continue
         val group = groups.getOrPut(offset) { Group() }
         group.members += entry.members
-        val first = entry.example?.trim()?.split(Regex("\\s+"))?.first()?.takeIf { it.isNotEmpty() }
-        if (group.example == null && first != null) group.example = first to zone
+        val fullName = entry.example?.trim()?.takeIf { it.isNotEmpty() }
+        if (group.example == null && fullName != null) group.example = fullName to zone
     }
-    return groups.entries.mapNotNull { (offset, group) -> group.example?.let { Triple(offset.totalSeconds, group.members, it) } }
-        .sortedWith(compareByDescending<Triple<Int, Int, Pair<String, ZoneId>>> { it.second }.thenBy { it.first })
+    return groups.entries.mapNotNull { (offset, group) ->
+        group.example?.let { (name, zone) -> Triple(offset.totalSeconds, group.members, ZoneExample(name, group.members, zone)) }
+    }
+        .sortedWith(compareByDescending<Triple<Int, Int, ZoneExample>> { it.second }.thenBy { it.first })
         .take(limit).map { it.third }
 }
 
 /**
  * Who a message reaches, for the Schedule menu and dialog: in a one-to-one DM whose recipient reported a zone
- * with another offset than [own], their [recipientName] and [recipientZone]; elsewhere, how many UTC offsets
- * the readers ([own] included) span now, [zoneCount], and a few of them on other clocks, [examples].
+ * with another offset than [own], their [recipientName] and [recipientZone]; elsewhere, how many distinct other
+ * UTC offsets ([otherZoneCount], excluding [own]) the readers span now, and groups on those clocks ([examples]).
  */
 internal data class ScheduleAudience(
-    val recipientName: String? = null, val recipientZone: ZoneId? = null, val zoneCount: Int = 1,
-    val examples: List<Pair<String, ZoneId>> = emptyList(),
+    val recipientName: String? = null, val recipientZone: ZoneId? = null, val otherZoneCount: Int = 0,
+    val examples: List<ZoneExample> = emptyList(),
 ) {
-    /** "This will notify people across N time zones.", for two or more offsets. */
-    val notice: String? get() = if (recipientZone == null && zoneCount >= 2) "This will notify people across $zoneCount time zones." else null
+    /** "Reaches N other time zones" when 2+ other offsets exist, or 1 other offset with no named example. */
+    val notice: String? get() = when {
+        recipientZone != null -> null
+        otherZoneCount >= 2 -> "Reaches $otherZoneCount other time zones"
+        otherZoneCount == 1 && examples.isEmpty() -> "Reaches 1 other time zone"
+        else -> null
+    }
 }
 
 internal fun scheduleAudience(zones: ConversationTimeZones?, own: ZoneId, now: Instant): ScheduleAudience {
     zones ?: return ScheduleAudience()
     zones.recipient?.let { recipient ->
         val theirs = zoneOrNull(recipient.timeZone)?.takeIf { it.rules.getOffset(now) != own.rules.getOffset(now) }
-        return ScheduleAudience(recipient.name.takeIf { theirs != null }, theirs)
+        val name = recipient.name.trim().takeIf { it.isNotEmpty() }
+        return ScheduleAudience(name.takeIf { theirs != null }, theirs, otherZoneCount = if (theirs != null) 1 else 0)
     }
-    return ScheduleAudience(zoneCount = offsetCount(zones.zones.map { it.timeZone } + own.id, now), examples = zoneExamples(zones.zones, own, now, 3))
+    return ScheduleAudience(
+        otherZoneCount = otherOffsetCount(zones.zones, own, now),
+        examples = zoneExamples(zones.zones, own, now, 5),
+    )
 }
 
 /** Pending and failed messages are listed; sent and canceled ones leave. */
@@ -205,9 +239,9 @@ internal fun scheduledContext(item: ScheduledMessage): String? = when {
 /** Edit can save [text] in place: blank text needs files, except as a forward's note. */
 internal fun ScheduledMessage.canSaveText(text: String) = text.isNotBlank() || attachments.isNotEmpty() || forward != null
 
-/** The first name of a one-to-one DM's recipient while their Do Not Disturb is on; null otherwise. */
+/** The full display name of a one-to-one DM's recipient while their Do Not Disturb is on; null otherwise. */
 internal fun pausedRecipient(zones: ConversationTimeZones?): String? =
-    zones?.recipient?.takeIf { it.paused }?.name?.trim()?.split(Regex("\\s+"))?.first()?.takeIf { it.isNotEmpty() }
+    zones?.recipient?.takeIf { it.paused }?.name?.trim()?.takeIf { it.isNotEmpty() }
 
 /** Send now's question when the recipient has Do Not Disturb on. */
 internal fun sendNowNotice(name: String, item: ScheduledMessage, zone: ZoneId, hour24: Boolean, now: Instant = Instant.now(), locale: Locale = Locale.getDefault()): String {

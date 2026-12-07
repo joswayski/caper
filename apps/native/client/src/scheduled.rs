@@ -250,13 +250,35 @@ pub struct ZoneCount {
     pub example: Option<String>,
 }
 
+/// A group of other readers sharing one UTC offset, represented by one full display name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ZoneExample {
+    pub name: String,
+    pub members: u64,
+    pub time_zone: String,
+}
+
+impl ZoneExample {
+    /// `"Dr. Backwood"`, `"Dr. Backwood & 1 other"`, or `"Dr. Backwood & 3 others"`.
+    pub fn label(&self) -> String {
+        let extra = self.members.saturating_sub(1);
+        if extra == 0 {
+            self.name.clone()
+        } else if extra == 1 {
+            format!("{} & 1 other", self.name)
+        } else {
+            format!("{} & {extra} others", self.name)
+        }
+    }
+}
+
 impl ConversationZones {
-    /// A one-to-one DM's recipient's first name, when their Do Not Disturb
+    /// A one-to-one DM's recipient's display name, when their Do Not Disturb
     /// is on (Send now asks first).
     pub fn paused(&self) -> Option<String> {
         let recipient = self.recipient.as_ref().filter(|r| r.paused)?;
-        let first = recipient.name.split_whitespace().next();
-        Some(first.unwrap_or(&recipient.name).to_owned())
+        let trimmed = recipient.name.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
     }
 
     /// A one-to-one DM's recipient, when they reported a zone whose offset
@@ -264,8 +286,9 @@ impl ConversationZones {
     pub fn other(&self, mine: &str, now: Timestamp) -> Option<(String, String)> {
         let recipient = self.recipient.as_ref()?;
         let zone = recipient.time_zone.as_deref()?;
-        (zone_of(zone).is_some() && !same_offset(mine, zone, now))
-            .then(|| (recipient.name.clone(), zone.to_owned()))
+        let name = recipient.name.trim();
+        (!name.is_empty() && zone_of(zone).is_some() && !same_offset(mine, zone, now))
+            .then(|| (name.to_owned(), zone.to_owned()))
     }
 
     /// How many distinct UTC offsets the readers' known zones (yours
@@ -283,12 +306,25 @@ impl ConversationZones {
         offsets.len()
     }
 
-    /// Up to `limit` people a channel message reaches on other clocks than
-    /// `mine`, one per UTC offset, the offsets with the most people first,
-    /// as (first name, zone): `3:00 PM for Bob` gives a feel for who is
-    /// asleep. Zones sharing an offset count as one, named after the largest
-    /// of them that names someone.
-    pub fn examples(&self, mine: &str, now: Timestamp, limit: usize) -> Vec<(String, String)> {
+    /// How many distinct UTC offsets among other readers differ from `mine`
+    /// right now (never counting your own offset).
+    pub fn other_offsets(&self, mine: Option<&str>, now: Timestamp) -> usize {
+        let own = mine.and_then(|zone| offset_seconds(zone, now));
+        let mut offsets: Vec<i32> = self
+            .zones
+            .iter()
+            .filter_map(|zone| offset_seconds(&zone.time_zone, now))
+            .filter(|offset| Some(*offset) != own)
+            .collect();
+        offsets.sort_unstable();
+        offsets.dedup();
+        offsets.len()
+    }
+
+    /// Up to `limit` groups of readers a channel message reaches on other
+    /// clocks than `mine`, one per UTC offset, the offsets with the most people
+    /// first, keeping full display names and member counts.
+    pub fn examples(&self, mine: &str, now: Timestamp, limit: usize) -> Vec<ZoneExample> {
         if self.recipient.is_some() {
             return Vec::new();
         }
@@ -320,14 +356,15 @@ impl ConversationZones {
             };
             let group = &mut groups[index];
             group.members += zone.members;
-            let first = zone
+            let full_name = zone
                 .example
                 .as_deref()
-                .and_then(|name| name.split_whitespace().next());
+                .map(str::trim)
+                .filter(|name| !name.is_empty());
             if group.example.is_none()
-                && let Some(first) = first
+                && let Some(full_name) = full_name
             {
-                group.example = Some((first.to_owned(), zone.time_zone.clone()));
+                group.example = Some((full_name.to_owned(), zone.time_zone.clone()));
             }
         }
         groups.retain(|group| group.example.is_some());
@@ -335,18 +372,35 @@ impl ConversationZones {
         groups
             .into_iter()
             .take(limit)
-            .filter_map(|group| group.example)
+            .filter_map(|group| {
+                let (name, time_zone) = group.example?;
+                Some(ZoneExample {
+                    name,
+                    members: group.members,
+                    time_zone,
+                })
+            })
             .collect()
     }
 
-    /// Channels' and group DMs' `This will notify people across N time
-    /// zones.`, when their readers span more than one offset.
+    /// Channels' and group DMs' `Reaches N other time zones` notice when 2+
+    /// other offsets differ from yours (or 1 other offset with no named example).
     pub fn notice(&self, mine: Option<&str>, now: Timestamp) -> Option<String> {
         if self.recipient.is_some() {
             return None;
         }
-        let n = self.offsets(mine, now);
-        (n > 1).then(|| format!("This will notify people across {n} time zones."))
+        let n = self.other_offsets(mine, now);
+        if n >= 2 {
+            Some(format!("Reaches {n} other time zones"))
+        } else if n == 1
+            && self
+                .examples(mine.unwrap_or(FALLBACK_ZONE), now, 1)
+                .is_empty()
+        {
+            Some("Reaches 1 other time zone".into())
+        } else {
+            None
+        }
     }
 }
 
@@ -640,6 +694,24 @@ pub fn format_time(at: Timestamp, zone: &str, hour12: bool) -> String {
     clock(zoned.hour(), zoned.minute(), hour12)
 }
 
+/// Local clock time in `target_zone` for `at`, prepending the short weekday
+/// (`Thu, 3:00 AM`) when its calendar date differs from `reference_zone`.
+pub fn local_time_for_other(
+    at: Timestamp,
+    target_zone: &str,
+    reference_zone: &str,
+    hour12: bool,
+) -> String {
+    let time = format_time(at, target_zone, hour12);
+    let target_day = date_in(target_zone, at);
+    let ref_day = date_in(reference_zone, at);
+    if target_day == ref_day {
+        time
+    } else {
+        format!("{}, {time}", &weekday_name(target_day.weekday())[..3])
+    }
+}
+
 fn weekday_name(day: Weekday) -> &'static str {
     WEEKDAYS[day.to_monday_zero_offset() as usize]
 }
@@ -761,7 +833,7 @@ pub fn presets(now: Timestamp, zone: &str, hour12: bool) -> Vec<Preset> {
 
 /// The schedule menu's and dialog's state for one conversation: your zone,
 /// a one-to-one DM recipient on another offset with the Your time /
-/// Bob's time switch, or a channel's time-zone notice.
+/// Bob's time switch, or a channel's other time zones.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Picker {
     /// The device's zone (`FALLBACK_ZONE` without one).
@@ -771,20 +843,30 @@ pub struct Picker {
     /// The switch is on the recipient's time.
     pub theirs: bool,
     pub notice: Option<String>,
-    /// In a channel or group DM: a few people on other clocks, as
-    /// (first name, zone).
-    pub examples: Vec<(String, String)>,
+    /// Distinct UTC offsets among other readers differing from yours.
+    pub other_zone_count: usize,
+    /// In a channel or group DM: groups of readers on other clocks, busiest first.
+    pub examples: Vec<ZoneExample>,
 }
 
 impl Picker {
     pub fn new(mine: Option<String>, zones: Option<&ConversationZones>, now: Timestamp) -> Self {
         let known = mine.clone();
         let mine = mine.unwrap_or_else(|| FALLBACK_ZONE.to_owned());
+        let other = zones.and_then(|zones| zones.other(&mine, now));
+        let other_zone_count = if other.is_some() {
+            1
+        } else {
+            zones
+                .map(|zones| zones.other_offsets(known.as_deref(), now))
+                .unwrap_or(0)
+        };
         Self {
-            other: zones.and_then(|zones| zones.other(&mine, now)),
+            other,
             notice: zones.and_then(|zones| zones.notice(known.as_deref(), now)),
+            other_zone_count,
             examples: zones
-                .map(|zones| zones.examples(&mine, now, 3))
+                .map(|zones| zones.examples(&mine, now, 5))
                 .unwrap_or_default(),
             mine,
             theirs: false,
@@ -814,27 +896,67 @@ impl Picker {
         Some(("Your time".into(), possessive(name)))
     }
 
-    /// The other side's time for `at`: `3:00 PM for Bob` beside your time,
-    /// or `3:00 AM your time` beside theirs; in a channel, up to three
-    /// people elsewhere: `3:00 PM for Bob · 6:00 AM for Dana · …`.
+    /// Structured `(label, local_time)` rows for the custom-time dialog.
+    pub fn local_times(&self, at: Timestamp, hour12: bool) -> Vec<(String, String)> {
+        let reference = self.zone();
+        if let Some((name, zone)) = self.other.as_ref() {
+            return if self.theirs {
+                vec![(
+                    "Your time".into(),
+                    local_time_for_other(at, &self.mine, reference, hour12),
+                )]
+            } else {
+                vec![(
+                    name.clone(),
+                    local_time_for_other(at, zone, reference, hour12),
+                )]
+            };
+        }
+        self.examples
+            .iter()
+            .map(|example| {
+                (
+                    example.label(),
+                    local_time_for_other(at, &example.time_zone, reference, hour12),
+                )
+            })
+            .collect()
+    }
+
+    /// The other side's time for `at`: `7:00 AM for Dr. Backwood` beside your
+    /// time, or `9:00 AM your time` beside theirs; in a channel, up to three
+    /// groups elsewhere.
     pub fn also(&self, at: Timestamp, hour12: bool) -> Option<String> {
         self.other_side(at, hour12, 3)
     }
 
     fn other_side(&self, at: Timestamp, hour12: bool, limit: usize) -> Option<String> {
+        let reference = self.zone();
         let Some((name, zone)) = self.other.as_ref() else {
             let clocks: Vec<String> = self
                 .examples
                 .iter()
                 .take(limit)
-                .map(|(name, zone)| format!("{} for {name}", format_time(at, zone, hour12)))
+                .map(|example| {
+                    format!(
+                        "{} for {}",
+                        local_time_for_other(at, &example.time_zone, reference, hour12),
+                        example.label()
+                    )
+                })
                 .collect();
             return (!clocks.is_empty()).then(|| clocks.join(" · "));
         };
         Some(if self.theirs {
-            format!("{} your time", format_time(at, &self.mine, hour12))
+            format!(
+                "{} your time",
+                local_time_for_other(at, &self.mine, reference, hour12)
+            )
         } else {
-            format!("{} for {name}", format_time(at, zone, hour12))
+            format!(
+                "{} for {name}",
+                local_time_for_other(at, zone, reference, hour12)
+            )
         })
     }
 
@@ -1154,28 +1276,48 @@ mod tests {
             zones
                 .examples(mine, now, limit)
                 .into_iter()
-                .map(|e| e.0)
+                .map(|e| e.name)
                 .collect()
         };
-        // Madrid and Paris are one offset of 5, named after Madrid; Auckland
-        // names nobody, so it is skipped.
-        assert_eq!(names(NY, 2), ["Bob", "Raj"]);
-        assert_eq!(names(NY, 3), ["Bob", "Raj", "Carol"]);
+        assert_eq!(names(NY, 2), ["Bob Smith", "Raj"]);
+        assert_eq!(names(NY, 3), ["Bob Smith", "Raj", "Carol"]);
         assert_eq!(names("Europe/Madrid", 3), ["Tom", "Raj", "Carol"]);
-        // 7:00 AM in New York: presets name two people, the dialog three.
+        // Member counts per offset are summed across zones sharing an offset.
+        let labels: Vec<String> = zones
+            .examples(NY, now, 3)
+            .into_iter()
+            .map(|e| e.label())
+            .collect();
+        assert_eq!(labels, ["Bob Smith & 4 others", "Raj & 1 other", "Carol"]);
+        // 7:00 AM in New York: presets name two groups, the dialog lists them all.
         let picker = Picker::new(Some(NY.into()), Some(&zones), now);
         assert_eq!(
             picker.presets(now, true)[0].label,
-            "Later today at 9:00 AM · 3:00 PM for Bob · 7:30 PM for Raj"
+            "Later today at 9:00 AM · 3:00 PM for Bob Smith & 4 others · 7:30 PM for Raj & 1 other"
         );
         assert_eq!(
             picker.also(ts("2026-12-02T14:00:00Z"), true).as_deref(),
-            Some("3:00 PM for Bob · 7:30 PM for Raj · 11:00 PM for Carol")
+            Some(
+                "3:00 PM for Bob Smith & 4 others · 7:30 PM for Raj & 1 other · 11:00 PM for Carol"
+            )
+        );
+        assert_eq!(
+            picker.local_times(ts("2026-12-02T14:00:00Z"), true),
+            vec![
+                ("Bob Smith & 4 others".into(), "3:00 PM".into()),
+                ("Raj & 1 other".into(), "7:30 PM".into()),
+                ("Carol".into(), "11:00 PM".into()),
+            ]
+        );
+        // Cross-day local times include the short weekday.
+        assert_eq!(
+            local_time_for_other(ts("2026-12-02T22:00:00Z"), "Asia/Tokyo", NY, true),
+            "Thu, 7:00 AM"
         );
     }
 
     #[test]
-    fn channels_count_distinct_offsets_with_yours() {
+    fn channels_count_only_other_distinct_offsets() {
         let now = ts("2026-12-01T15:30:00Z");
         let zones = ConversationZones {
             recipient: None,
@@ -1189,16 +1331,34 @@ mod tests {
                 .collect(),
             unknown: 3,
         };
-        // New York and Toronto share −5; London is 0; you in New York add none.
+        // New York and Toronto share −5 (yours); only London is another offset.
         assert_eq!(zones.offsets(Some(NY), now), 2);
+        assert_eq!(zones.other_offsets(Some(NY), now), 1);
         assert_eq!(
             zones.notice(Some(NY), now).as_deref(),
-            Some("This will notify people across 2 time zones.")
+            Some("Reaches 1 other time zone")
         );
-        // From Kolkata (+5:30), three.
+        // Once that single other zone names someone (e.g. Dr. Backwood), the
+        // banner is suppressed because the presets already show their local time.
+        let named = ConversationZones {
+            zones: vec![ZoneCount {
+                time_zone: "Europe/London".into(),
+                members: 1,
+                example: Some("Dr. Backwood".into()),
+            }],
+            ..ConversationZones::default()
+        };
+        assert_eq!(named.examples(NY, now, 2)[0].name, "Dr. Backwood");
+        assert_eq!(named.notice(Some(NY), now), None);
+        // From Kolkata (+5:30), two other offsets exist (NY/Toronto and London).
         assert_eq!(zones.offsets(Some("Asia/Kolkata"), now), 3);
+        assert_eq!(zones.other_offsets(Some("Asia/Kolkata"), now), 2);
+        assert_eq!(
+            zones.notice(Some("Asia/Kolkata"), now).as_deref(),
+            Some("Reaches 2 other time zones")
+        );
         // London is +1 in summer but 0 in winter, like Lisbon: in December they
-        // count once.
+        // count once (same as you, so 0 other zones).
         let same = ConversationZones {
             zones: vec![ZoneCount {
                 time_zone: "Europe/Lisbon".into(),
@@ -1207,6 +1367,7 @@ mod tests {
             }],
             ..ConversationZones::default()
         };
+        assert_eq!(same.other_offsets(Some("Europe/London"), now), 0);
         assert_eq!(same.notice(Some("Europe/London"), now), None);
         // A DM never shows the notice.
         let dm = ConversationZones {
@@ -1488,7 +1649,7 @@ mod tests {
             "zones": [], "unknown": 0,
         }));
         assert!(paused.recipient.as_ref().unwrap().paused);
-        assert_eq!(paused.paused().as_deref(), Some("Bob"));
+        assert_eq!(paused.paused().as_deref(), Some("Bob Smith"));
         // Missing or false: not paused; a channel has no recipient.
         let missing = parse(json!({
             "recipient": {"name": "Bob", "timeZone": NY}, "zones": [], "unknown": 0,

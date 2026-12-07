@@ -519,9 +519,6 @@ impl App {
             }
             items.append(&row);
         }
-        if let Some(notice) = &picker.notice {
-            note(notice);
-        }
         for preset in picker.presets(now, hour12) {
             let button = menu_item(&preset.label);
             let (app, menu, zone, target) = (
@@ -552,6 +549,9 @@ impl App {
             }
         });
         items.append(&custom);
+        if let Some(notice) = &picker.notice {
+            note(notice);
+        }
         popover.set_child(Some(&items));
     }
 
@@ -673,9 +673,6 @@ impl App {
             },
             &["dialog-title"],
         ));
-        let subtitle = label(&picker.subtitle(now), &["muted", "small"]);
-        subtitle.set_xalign(0.0);
-        root.append(&subtitle);
         if let Some(line) = picker.their_now(now, hour12) {
             let line = label(&line, &["muted", "small"]);
             line.set_xalign(0.0);
@@ -737,10 +734,10 @@ impl App {
         half.set_visible(hour12);
         row.append(&half);
         root.append(&row);
-        let also = label("", &["muted", "small"]);
-        also.set_xalign(0.0);
-        also.set_visible(false);
-        root.append(&also);
+        let local_times_box = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        local_times_box.set_margin_top(6);
+        local_times_box.set_visible(false);
+        root.append(&local_times_box);
         let error = label("", &["error"]);
         error.set_wrap(true);
         error.set_xalign(0.0);
@@ -762,17 +759,59 @@ impl App {
                 (day, hour, minutes.value_as_int() as i8)
             })
         };
-        // The recipient's (or your) time beside the choice, as the menu shows.
+        // Local delivery times for everyone else in another time zone.
         let changed: Rc<dyn Fn()> = {
-            let (read, picker, also, error) =
-                (read.clone(), picker.clone(), also.clone(), error.clone());
+            let (read, picker, local_times_box, error) = (
+                read.clone(),
+                picker.clone(),
+                local_times_box.clone(),
+                error.clone(),
+            );
             Rc::new(move || {
                 error.set_label("");
+                while let Some(child) = local_times_box.first_child() {
+                    local_times_box.remove(&child);
+                }
                 let (day, hour, minute) = read();
-                let other = scheduled::wall_to_utc(picker.zone(), day, hour, minute)
-                    .and_then(|at| picker.also(at, hour12));
-                also.set_visible(other.is_some());
-                also.set_label(other.as_deref().unwrap_or_default());
+                let rows = scheduled::wall_to_utc(picker.zone(), day, hour, minute)
+                    .map(|at| picker.local_times(at, hour12))
+                    .unwrap_or_default();
+                if rows.is_empty() {
+                    if let Some(notice) = &picker.notice {
+                        let line = label(notice, &["muted", "small"]);
+                        line.set_xalign(0.0);
+                        local_times_box.append(&line);
+                        local_times_box.set_visible(true);
+                    } else {
+                        local_times_box.set_visible(false);
+                    }
+                    return;
+                }
+                let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+                let title = label("Local time for others", &["muted", "small"]);
+                title.set_xalign(0.0);
+                title.set_hexpand(true);
+                header.append(&title);
+                if picker.other_zone_count >= 2 {
+                    let count = label(
+                        &format!("{} other time zones", picker.other_zone_count),
+                        &["muted", "small"],
+                    );
+                    header.append(&count);
+                }
+                local_times_box.append(&header);
+                for (who, when) in rows {
+                    let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+                    let name = label(&who, &["small"]);
+                    name.set_xalign(0.0);
+                    name.set_hexpand(true);
+                    name.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                    let time = label(&when, &["muted", "small"]);
+                    row.append(&name);
+                    row.append(&time);
+                    local_times_box.append(&row);
+                }
+                local_times_box.set_visible(true);
             })
         };
         changed();
