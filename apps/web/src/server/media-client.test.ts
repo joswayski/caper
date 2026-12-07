@@ -3575,7 +3575,7 @@ for (const refusal of [{ status: 409, code: "warm_unavailable" }, { status: 422 
     assert.equal(states.at(-1)?.phase, "connected");
   });
 
-test("switching channels while a warm pair is being created warms the new channel", async (t) => {
+test("switching channels while a warm pair is being created keeps that pair for the new channel", async (t) => {
   setup(t);
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   let answer!: () => void;
@@ -3583,16 +3583,34 @@ test("switching channels while a warm pair is being created warms the new channe
   keepVoiceWarm("/api/channels/next00000000/media");
   answer();
   await tick();
-  assert.equal(hasWarmVoice(), false, "the old channel's pair is closed");
   vi.advanceTimersByTime(0);
   await tick();
+  assert.equal(hasWarmVoice(), true, "the account's ticket works in any channel");
   assert.deepEqual(
     requests.map((request) => request.channelId),
-    ["warm00000000", "next00000000"],
+    ["warm00000000"],
   );
-  answer();
+  assert.ok(
+    Peer.all.every((peer) => peer.connectionState !== "closed"),
+    "no connection was thrown away",
+  );
+});
+
+test("a failing warm request is retried on its backoff, not on every channel switch", async (t) => {
+  setup(t);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const requests = await warmed(t, async () => {
+    throw Object.assign(new Error("unavailable"), { status: 503 });
+  });
+  for (const id of ["a", "b", "c"]) {
+    keepVoiceWarm(`/api/channels/${id}0000000000/media`);
+    await tick();
+  }
+  assert.equal(requests.length, 1, "switching channels does not skip the backoff");
+  assert.equal(Peer.all.length, 2);
+  vi.advanceTimersByTime(2_000);
   await tick();
-  assert.equal(hasWarmVoice(), true);
+  assert.equal(requests.length, 2, "retried once the backoff elapses");
 });
 
 test("a warm connection that fails is replaced; an API without warm sessions is not asked again", async (t) => {

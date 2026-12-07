@@ -66,6 +66,8 @@ function validHost(host: string, www: boolean) {
 
 /** Splits plain text into text runs and `http(s)://` / `www.` links. */
 export function linkSegments(text: string): LinkSegment[] {
+  // Every link starts with `http(s)://` or `www.`: most text has neither.
+  if (!text.includes("://") && !/www\./i.test(text)) return text ? [{ text }] : [];
   const segments: LinkSegment[] = [];
   let plainStart = 0;
   let index = 0;

@@ -179,7 +179,9 @@ export function ScheduleButton({
   const [custom, setCustom] = useState(false);
   const [theirs, setTheirs] = useState(false);
   const audience = useAudience(channelId, open || custom);
-  const zone = theirs && audience.recipient ? audience.recipient.timeZone : myZone();
+  // Read only while the menu is open: the composer re-renders this on every
+  // keystroke, and asking for the device zone builds an Intl formatter.
+  const zone = () => (theirs && audience.recipient ? audience.recipient.timeZone : myZone());
   const { refs, floatingStyles, context } = useFloating({
     open,
     onOpenChange: setOpen,
@@ -192,10 +194,10 @@ export function ScheduleButton({
     useDismiss(context),
     useRole(context, { role: "menu" }),
   ]);
-  const presets = open ? schedulePresets(Date.now(), zone) : [];
+  const presets = open ? schedulePresets(Date.now(), zone()) : [];
   const pick = (at: number) => {
     setOpen(false);
-    void onSchedule(at, zone).catch(() => undefined);
+    void onSchedule(at, zone()).catch(() => undefined);
   };
   return (
     <>

@@ -102,7 +102,10 @@ export function keepVoiceWarm(apiRoot: string) {
       if (root && document.visibilityState === "visible") void refresh();
     });
   }
-  void refresh();
+  // Every channel switch lands here. A scheduled replacement or retry already
+  // covers this account (a pair works in any channel), so only an unhealthy
+  // pair or nothing scheduled needs work now; this keeps failures on backoff.
+  if (!timer || (current && !healthy(current))) void refresh();
 }
 
 /** Closes the warm pair and stops replacing it (sign-out, leaving the page, or a call). */
@@ -142,10 +145,10 @@ async function refresh() {
   creating = true;
   try {
     const warm = await create(apiRoot, controller.signal);
-    if (controller.signal.aborted || root !== apiRoot) {
+    // A channel switch while creating keeps the pair: its ticket is the
+    // account's, adoptable in any channel. Only stopping discards it.
+    if (controller.signal.aborted) {
       closeWarmVoice(warm);
-      // keepVoiceWarm for the new channel was skipped while this was creating.
-      if (root) schedule(0);
       return;
     }
     discard();

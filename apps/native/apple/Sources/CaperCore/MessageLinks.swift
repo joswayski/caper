@@ -20,6 +20,12 @@ struct LinkSegment: Equatable {
 enum MessageLinks {
     /// Splits plain text into text runs and `http(s)://` / `www.` links.
     static func segments(in text: String) -> [LinkSegment] {
+        // Every link starts with `http(s)://` or `www.`: most text has neither,
+        // and needs no call into Rust.
+        if text.range(of: "://", options: .literal) == nil,
+           text.range(of: "www.", options: [.literal, .caseInsensitive]) == nil {
+            return text.isEmpty ? [] : [LinkSegment(text: text)]
+        }
         var source = text
         return source.withUTF8 { bytes in
             let spans = caper_mobile_link_spans(bytes.baseAddress, bytes.count)
