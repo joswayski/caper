@@ -2362,6 +2362,8 @@ private final class SpaceGlowDriver: @unchecked Sendable {
     private let spill: CAMetalLayer
     private var link: CADisplayLink?
     private var fast = false
+    /// Frees the layers' drawables once the glow has rested for a moment.
+    private var releaseTimer: Timer?
 
     init(layer: CAMetalLayer, spill: CAMetalLayer) { self.layer = layer; self.spill = spill }
 
@@ -2393,6 +2395,7 @@ private final class SpaceGlowDriver: @unchecked Sendable {
                 $0.lastTick = nil
                 $0.slowMode = false
             }
+            scheduleRelease()
         }
     }
 
@@ -2416,7 +2419,10 @@ private final class SpaceGlowDriver: @unchecked Sendable {
     }
 
     func drawStill() {
-        SpaceGlowRenderer.shared?.perform { [self] in draw(CACurrentMediaTime(), advance: false) }
+        SpaceGlowRenderer.shared?.perform { [self] in
+            draw(CACurrentMediaTime(), advance: false)
+            scheduleRelease()
+        }
     }
 
     /// One display frame on the glow thread. `now` is when it will show (the
@@ -2440,7 +2446,31 @@ private final class SpaceGlowDriver: @unchecked Sendable {
             link.isPaused = false
         } else {
             link.isPaused = true
+            scheduleRelease()
         }
+    }
+
+    /// A resting glow shows its last frame and draws nothing, so the layers'
+    /// spare drawables (two of each layer's three, each the layer's full
+    /// size) are only held memory. A second after the last frame, long enough
+    /// for it to be on screen, the layers shrink to one pixel, which frees
+    /// them; the frame on screen stays, and `draw` restores the size before
+    /// the next one.
+    private func scheduleRelease() {
+        #if os(macOS)
+        releaseTimer?.invalidate()
+        let timer = Timer(timeInterval: 1, repeats: false) { [weak self] _ in self?.releaseDrawables() }
+        RunLoop.current.add(timer, forMode: .default)
+        releaseTimer = timer
+        #endif
+    }
+
+    private func releaseDrawables() {
+        releaseTimer = nil
+        // Frames are running again: the pause that follows them schedules the next release.
+        guard link?.isPaused ?? true else { return }
+        let resting = CGSize(width: 1, height: 1)
+        for metal in [layer, spill] where metal.drawableSize != resting { metal.drawableSize = resting }
     }
 
     private func draw(_ now: CFTimeInterval, advance: Bool) {
