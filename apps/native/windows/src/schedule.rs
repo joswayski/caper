@@ -207,7 +207,7 @@ impl Dialog {
             },
             Part::Note => match &v.mode {
                 Mode::Confirm { notice, .. } | Mode::SendNow { notice, .. } => notice.clone(),
-                _ => v.picker.subtitle(now),
+                _ => String::new(),
             },
             Part::Close => "Close".into(),
             Part::Cancel => "Cancel".into(),
@@ -227,7 +227,26 @@ impl Dialog {
                     THEIRS => v.picker.switch().map(|s| s.1).unwrap_or_default(),
                     CUSTOM => "Custom time\u{2026}".into(),
                     ALSO => scheduled::wall_to_utc(v.picker.zone(), day, hour, minute)
-                        .and_then(|at| v.picker.also(at, hour12))
+                        .map(|at| {
+                            let rows = v.picker.local_times(at, hour12);
+                            if rows.is_empty() {
+                                return v.picker.notice.clone().unwrap_or_default();
+                            }
+                            let mut lines = Vec::with_capacity(rows.len() + 1);
+                            let heading = if v.picker.other_zone_count >= 2 {
+                                format!(
+                                    "Local time for others ({} other time zones)",
+                                    v.picker.other_zone_count
+                                )
+                            } else {
+                                "Local time for others".into()
+                            };
+                            lines.push(heading);
+                            for (who, when) in rows {
+                                lines.push(format!("{who}: {when}"));
+                            }
+                            lines.join("\n")
+                        })
                         .unwrap_or_default(),
                     DATE_LABEL => "Date".into(),
                     DATE => scheduled::date_label(day, v.days[0]),
@@ -321,7 +340,6 @@ impl Dialog {
                     parts.push((Part::Schedule(THEIRS), (half + 8.0, y, half, STEP)));
                     y += STEP + 10.0;
                 }
-                text(&mut parts, &mut y, Part::Schedule(NOTICE))?;
                 for k in 0..v.presets.len().min(3) as u16 {
                     let p = Part::Schedule(PRESET + k);
                     let th = text_h(p, &g.formats.menu_item)?;
@@ -332,11 +350,14 @@ impl Dialog {
                 y += 6.0;
                 parts.push((Part::Schedule(CUSTOM), (0.0, y, inner, BUTTON_H)));
                 y += BUTTON_H;
+                if !self.schedule_name(Part::Schedule(NOTICE)).is_empty() {
+                    y += 8.0;
+                    text(&mut parts, &mut y, Part::Schedule(NOTICE))?;
+                }
             }
             Mode::Custom => {
-                text(&mut parts, &mut y, Part::Note)?;
                 text(&mut parts, &mut y, Part::Schedule(THEIR_NOW))?;
-                y += 6.0;
+                y += 4.0;
                 parts.push((Part::Schedule(DATE_LABEL), (0.0, y, inner, 20.0)));
                 y += 24.0;
                 parts.push((Part::Schedule(DATE_PREV), (0.0, y, STEP, BUTTON_H)));
@@ -360,7 +381,7 @@ impl Dialog {
                 if v.hour12 {
                     parts.push((Part::Schedule(HALF), (x, y, 56.0, BUTTON_H)));
                 }
-                y += BUTTON_H + 8.0;
+                y += BUTTON_H + 12.0;
                 text(&mut parts, &mut y, Part::Schedule(ALSO))?;
             }
             Mode::Confirm { .. } | Mode::SendNow { .. } => text(&mut parts, &mut y, Part::Note)?,

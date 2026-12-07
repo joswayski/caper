@@ -118,9 +118,9 @@ final class ScheduledMessagesTests: XCTestCase {
             #"{"recipient":{"name":"Bob","timeZone":"Europe/London"},"zones":[{"timeZone":"Europe/London","members":1}],"unknown":0}"#.utf8))
         let now = at("2026-11-24T15:12:00Z") // 10:12 AM in New York, 3:12 PM in London
         let mine = ScheduleMenu.build(now: now, viewer: newYork, zones: zones, recipientTime: false, locale: locale)
-        XCTAssertEqual(mine.heading.map(plain), "It's 3:12 PM for Bob")
+        XCTAssertEqual(mine.heading.map(plain), "It’s 3:12 PM for Bob")
         XCTAssertNil(mine.notice, "a one-to-one DM has no spread notice")
-        XCTAssertEqual(mine.recipientTimeLabel, "Bob's time")
+        XCTAssertEqual(mine.recipientTimeLabel, "Bob’s time")
         XCTAssertEqual(mine.zone, newYork)
         XCTAssertEqual(mine.choices.map { plain($0.label) },
                        ["Later today at 1:00 PM · 6:00 PM for Bob", "Tomorrow at 9:00 AM · 2:00 PM for Bob", "Monday at 9:00 AM · 2:00 PM for Bob"])
@@ -129,7 +129,7 @@ final class ScheduledMessagesTests: XCTestCase {
         XCTAssertEqual(theirs.zone, london, "the switch's zone is the one stored")
         XCTAssertTrue(theirs.usesRecipientZone)
         XCTAssertEqual(theirs.choices.first?.date, at("2026-11-24T18:00:00Z"), "6:00 PM in London")
-        XCTAssertEqual(theirs.choices.first.map { plain($0.label) }, "Later today at 6:00 PM · 1:00 PM for you")
+        XCTAssertEqual(theirs.choices.first.map { plain($0.label) }, "Later today at 6:00 PM · 1:00 PM your time")
 
         // A recipient in your offset (or without a zone) gets neither.
         for other in [#""America/Toronto""#, "null"] {
@@ -142,28 +142,37 @@ final class ScheduledMessagesTests: XCTestCase {
         }
     }
 
-    func testSpreadNoticeCountsDistinctOffsetsIncludingYou() throws {
-        func zones(_ names: [String]) throws -> ConversationTimeZones {
-            let list = names.map { #"{"timeZone":"\#($0)","members":1}"# }.joined(separator: ",")
+    func testSpreadNoticeCountsOtherOffsetsExcludingYou() throws {
+        func zones(_ names: [(String, String?)]) throws -> ConversationTimeZones {
+            let list = names.map { zone, ex in
+                let exField = ex.map { #","example":"\#($0)""# } ?? ""
+                return #"{"timeZone":"\#(zone)","members":1\#(exField)}"#
+            }.joined(separator: ",")
             return try JSONDecoder().decode(ConversationTimeZones.self, from: Data(#"{"recipient":null,"zones":[\#(list)],"unknown":2}"#.utf8))
         }
         let now = at("2026-11-24T15:00:00Z")
-        XCTAssertNil(try zones(["America/Toronto", "America/New_York"]).spreadNotice(viewer: newYork, now: now),
-                     "New York and Toronto count once")
-        XCTAssertEqual(try zones(["America/Toronto", "America/Chicago"]).spreadNotice(viewer: newYork, now: now),
-                       "This will notify people across 2 time zones.")
-        XCTAssertEqual(try zones(["America/Chicago", "Europe/London", "Not/AZone"]).offsetCount(viewer: newYork, now: now), 3,
-                       "you, Chicago and London; unknown names are skipped")
+        XCTAssertNil(try zones([("America/Toronto", "Tom"), ("America/New_York", "Ann")]).spreadNotice(viewer: newYork, now: now),
+                     "New York and Toronto match your offset")
+        XCTAssertEqual(try zones([("America/Toronto", "Tom"), ("America/Denver", "Dr. Backwood")]).otherOffsetCount(viewer: newYork, now: now), 1)
+        XCTAssertNil(try zones([("America/Toronto", "Tom"), ("America/Denver", "Dr. Backwood")]).spreadNotice(viewer: newYork, now: now),
+                     "a single named other zone shows the person's local time directly without a banner")
+        XCTAssertEqual(try zones([("America/Chicago", nil), ("Europe/London", nil), ("Not/AZone", nil)]).otherOffsetCount(viewer: newYork, now: now), 2,
+                       "Chicago and London exclude your own offset; unknown names are skipped")
+        XCTAssertEqual(try zones([("America/Chicago", "Bob"), ("Europe/London", "Eve")]).spreadNotice(viewer: newYork, now: now),
+                       "Reaches 2 other time zones")
+        XCTAssertEqual(try zones([("Europe/London", nil)]).spreadNotice(viewer: newYork, now: now),
+                       "Reaches 1 other time zone")
         XCTAssertNil(try zones([]).spreadNotice(viewer: newYork, now: now))
-        let menu = ScheduleMenu.build(now: now, viewer: newYork, zones: try zones(["Europe/London"]), recipientTime: false, locale: locale)
-        XCTAssertEqual(menu.notice, "This will notify people across 2 time zones.")
+        let menu = ScheduleMenu.build(now: now, viewer: newYork, zones: try zones([("Europe/London", "Bob"), ("Asia/Tokyo", "Carol")]), recipientTime: false, locale: locale)
+        XCTAssertEqual(menu.notice, "Reaches 2 other time zones")
+        XCTAssertEqual(menu.otherZoneCount, 2)
         XCTAssertNil(menu.recipientTimeLabel)
     }
 
-    func testChannelNamesOnePersonPerOtherOffsetBusiestFirst() throws {
+    func testChannelKeepsFullDisplayNamesAndMemberCountsPerOtherOffsetBusiestFirst() throws {
         let zones = try JSONDecoder().decode(ConversationTimeZones.self, from: Data(#"""
             {"recipient":null,"unknown":0,"zones":[
-              {"timeZone":"Europe/Madrid","members":3,"example":"Bob Smith"},
+              {"timeZone":"Europe/Madrid","members":3,"example":"Dr. Backwood"},
               {"timeZone":"Asia/Kolkata","members":2,"example":"Raj"},
               {"timeZone":"America/Toronto","members":5,"example":"Tom"},
               {"timeZone":"Europe/Paris","members":2,"example":"Eve"},
@@ -172,17 +181,24 @@ final class ScheduledMessagesTests: XCTestCase {
             """#.utf8))
         let now = at("2026-12-02T12:00:00Z")
         // Toronto shares New York's clock; Madrid and Paris are one offset of
-        // 5, named after Madrid; Auckland names nobody, so it is skipped.
-        XCTAssertEqual(zones.examples(viewer: newYork, now: now, limit: 2).map(\.name), ["Bob", "Raj"])
-        XCTAssertEqual(zones.examples(viewer: newYork, now: now, limit: 3).map(\.name), ["Bob", "Raj", "Carol"])
+        // 5, named after Madrid with its full display name; Auckland names nobody.
+        XCTAssertEqual(zones.examples(viewer: newYork, now: now, limit: 2).map(\.label), ["Dr. Backwood & 4 others", "Raj & 1 other"])
+        XCTAssertEqual(zones.examples(viewer: newYork, now: now, limit: 3).map(\.label), ["Dr. Backwood & 4 others", "Raj & 1 other", "Carol"])
         XCTAssertEqual(zones.examples(viewer: TimeZone(identifier: "Europe/Madrid")!, now: now, limit: 3).map(\.name),
                        ["Tom", "Raj", "Carol"])
         // Wednesday 7:00 AM in New York: Later today at 9:00 AM is 3:00 PM in
-        // Madrid and 7:30 PM in Kolkata; the dialog names a third person.
+        // Madrid and 7:30 PM in Kolkata; 11:00 PM in Tokyo (same calendar date).
         let menu = ScheduleMenu.build(now: now, viewer: newYork, zones: zones, recipientTime: false, locale: locale)
-        XCTAssertEqual(menu.choices.first.map { plain($0.label) }, "Later today at 9:00 AM · 3:00 PM for Bob · 7:30 PM for Raj")
-        XCTAssertEqual(menu.otherSide(at("2026-12-02T14:00:00Z"), viewer: newYork, locale: locale).map(plain),
-                       "3:00 PM for Bob · 7:30 PM for Raj · 11:00 PM for Carol")
+        XCTAssertEqual(menu.choices.first.map { plain($0.label) },
+                       "Later today at 9:00 AM · 3:00 PM for Dr. Backwood & 4 others · 7:30 PM for Raj & 1 other")
+        XCTAssertEqual(menu.localTimes(for: at("2026-12-02T14:00:00Z"), viewer: newYork, locale: locale).map { ($0.label, plain($0.time)) }, [
+            ("Dr. Backwood & 4 others", "3:00 PM"),
+            ("Raj & 1 other", "7:30 PM"),
+            ("Carol", "11:00 PM"),
+        ])
+        // Wednesday 10:00 PM in New York is Thursday 4:00 AM in Madrid: includes short weekday.
+        XCTAssertEqual(plain(ScheduleTime.localTime(at("2026-12-03T03:00:00Z"), in: TimeZone(identifier: "Europe/Madrid")!, relativeTo: newYork, locale: locale)),
+                       "Thu, 4:00 AM")
     }
 
     func testTimeZonesDecode() throws {
@@ -309,9 +325,9 @@ final class ScheduledMessagesTests: XCTestCase {
 
     func testPausedRecipientDecodesAndSendNowAsksFirst() throws {
         let paused = try JSONDecoder().decode(ConversationTimeZones.self, from: Data(
-            #"{"recipient":{"name":"Bob Smith","timeZone":null,"paused":true},"zones":[],"unknown":0}"#.utf8))
+            #"{"recipient":{"name":"Dr. Backwood","timeZone":null,"paused":true},"zones":[],"unknown":0}"#.utf8))
         XCTAssertEqual(paused.recipient?.paused, true)
-        XCTAssertEqual(paused.pausedRecipient, "Bob", "by first name")
+        XCTAssertEqual(paused.pausedRecipient, "Dr. Backwood", "full display name")
         let missing = try JSONDecoder().decode(ConversationTimeZones.self, from: Data(
             #"{"recipient":{"name":"Bob","timeZone":"Europe/London"},"zones":[],"unknown":0}"#.utf8))
         XCTAssertEqual(missing.recipient?.paused, false, "missing is not paused")
@@ -535,7 +551,7 @@ final class ScheduledMessagesTests: XCTestCase {
 
         XCTAssertNil(chat.sendNowNotice(chat.scheduledHere[0]), "before the conversation's time zones load")
         await chat.loadConversationTimeZones()
-        XCTAssertEqual(chat.sendNowNotice(chat.scheduledHere[0])?.hasPrefix("Bob has Do Not Disturb on"), true,
+        XCTAssertEqual(chat.sendNowNotice(chat.scheduledHere[0])?.hasPrefix("Bob Smith has Do Not Disturb on"), true,
                        "Send now asks first while the DM recipient has Do Not Disturb on")
 
         chat.draft = "See you"

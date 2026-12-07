@@ -14,7 +14,7 @@ import {
   useInteractions,
   useRole,
 } from "@floating-ui/react";
-import { CalendarClock, ChevronDown, X } from "lucide-react";
+import { CalendarClock, ChevronDown, ChevronLeft, ChevronRight, X } from "lucide-react";
 import { useBackdropDismiss } from "../components/dialogBackdrop";
 import { dialogKeyDown } from "../components/dialogKeyboard";
 import {
@@ -23,13 +23,17 @@ import {
   getConversationTimeZones,
   rescheduleMessage,
 } from "../spaces/client.ts";
+import { localeTimeFormat, useTimeFormat } from "./dates.ts";
 import {
+  calendarDaysInMonth,
   clockTime,
   deviceTimeZone,
+  exampleLabel,
+  firstWeekdayOfMonth,
   getScheduled,
-  firstName,
-  offsetCount,
+  localTimeForOther,
   offsetMinutes,
+  otherOffsetCount,
   receiveScheduled,
   schedulePresets,
   scheduleWhen,
@@ -42,10 +46,13 @@ import {
   zoneName,
   type ConversationTimeZones,
   type ScheduledMessage,
+  type ZoneExample,
 } from "./scheduled.ts";
 
 const MAX_AHEAD_MS = 120 * 86_400_000;
 const myZone = () => deviceTimeZone() ?? "UTC";
+const WEEKDAYS = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"] as const;
+const MAX_DIALOG_EXAMPLES = 5;
 
 // One lookup per conversation a minute: zones change rarely.
 const zoneLookups = new Map<string, { at: number; value: Promise<ConversationTimeZones> }>();
@@ -59,13 +66,14 @@ function lookupZones(channelId: string) {
 }
 
 /** Who a scheduled message here reaches: a DM recipient on another clock,
- * or how many clocks a channel or group spans (you included). */
+ * or readers on other clocks than yours in a channel or group DM. */
 export interface ScheduleAudience {
-  recipient?: { name: string; first: string; timeZone: string };
-  spread: number;
-  /** In a channel or group DM: a few people on other clocks, to show who a time reaches. */
-  examples: { name: string; timeZone: string }[];
-  /** A DM recipient with Do Not Disturb on, by first name. */
+  recipient?: { name: string; timeZone: string };
+  /** Distinct UTC offsets among other readers that differ from yours. */
+  otherZones: number;
+  /** In a channel or group DM: groups of readers on other clocks, busiest first. */
+  examples: ZoneExample[];
+  /** A DM recipient with Do Not Disturb on, by display name. */
   paused?: string;
 }
 
@@ -83,25 +91,25 @@ function useAudience(channelId: string | undefined, active: boolean): ScheduleAu
   }, [channelId, active]);
   return useMemo(() => {
     const info = zones?.channelId === channelId ? zones?.value : undefined;
-    if (!info) return { spread: 0, examples: [] };
+    if (!info) return { otherZones: 0, examples: [] };
     const now = Date.now();
     const mine = myZone();
     const theirs = info.recipient?.timeZone;
     if (info.recipient) {
-      const first = firstName(info.recipient.name);
-      const paused = info.recipient.paused ? { paused: first } : {};
+      const name = info.recipient.name.trim();
+      const paused = info.recipient.paused && name ? { paused: name } : {};
       return theirs && offsetMinutes(now, theirs) !== offsetMinutes(now, mine)
-        ? { recipient: { name: info.recipient.name, first, timeZone: theirs }, spread: 0, examples: [], ...paused }
-        : { spread: 0, examples: [], ...paused };
+        ? { recipient: { name, timeZone: theirs }, otherZones: 1, examples: [], ...paused }
+        : { otherZones: 0, examples: [], ...paused };
     }
     return {
-      spread: offsetCount([mine, ...info.zones.map((zone) => zone.timeZone)], now),
-      examples: zoneExamples(info.zones, mine, now, 3),
+      otherZones: otherOffsetCount(info.zones, mine, now),
+      examples: zoneExamples(info.zones, mine, now, MAX_DIALOG_EXAMPLES),
     };
   }, [zones, channelId]);
 }
 
-/** "It's 3:12 PM for Bob" and the Your time / Bob's time switch. */
+/** "It’s 3:12 PM for Bob" and the Your time / Bob’s time switch. */
 function RecipientClock({
   audience,
   theirs,
@@ -116,7 +124,7 @@ function RecipientClock({
   return (
     <div className="chat-schedule-recipient">
       <p>
-        It’s {clockTime(Date.now(), recipient.timeZone)} for {recipient.first}
+        It’s {clockTime(Date.now(), recipient.timeZone)} for {recipient.name}
       </p>
       <div className="chat-schedule-switch" role="radiogroup" aria-label="Pick times in">
         {[false, true].map((value) => (
@@ -127,7 +135,7 @@ function RecipientClock({
             aria-checked={theirs === value}
             onClick={() => onTheirs(value)}
           >
-            {value ? `${recipient.first}’s time` : "Your time"}
+            {value ? `${recipient.name}’s time` : "Your time"}
           </button>
         ))}
       </div>
@@ -135,29 +143,96 @@ function RecipientClock({
   );
 }
 
-function SpreadNotice({ audience }: { audience: ScheduleAudience }) {
-  return audience.spread > 1 ? (
-    <p className="chat-schedule-spread">This will notify people across {audience.spread} time zones.</p>
-  ) : null;
+/** Only shown in the menu when 2+ other time zones (excluding yours) are reached,
+ * or when 1 other zone has no named example. */
+function OtherZonesNotice({ audience }: { audience: ScheduleAudience }) {
+  if (audience.recipient) return null;
+  if (audience.otherZones >= 2) {
+    return <p className="chat-schedule-spread">Reaches {audience.otherZones} other time zones</p>;
+  }
+  if (audience.otherZones === 1 && audience.examples.length === 0) {
+    return <p className="chat-schedule-spread">Reaches 1 other time zone</p>;
+  }
+  return null;
 }
 
-/** The moment for a few people elsewhere: "3:00 PM for Bob · 11:00 PM for Carol". */
-function exampleClocks(at: number, audience: ScheduleAudience, limit: number) {
-  return audience.examples.slice(0, limit).map((example) => `${clockTime(at, example.timeZone)} for ${example.name}`);
+/** Preset subline for channels/groups: "7:00 AM for Dr. Backwood · 11:00 PM for Carol". */
+function exampleClocks(at: number, audience: ScheduleAudience, referenceZone: string, limit: number) {
+  return audience.examples
+    .slice(0, limit)
+    .map((example) => `${localTimeForOther(at, example.timeZone, referenceZone)} for ${exampleLabel(example)}`);
 }
 
-/** The same moment on the other clock: "3:00 PM for Bob" or "9:00 AM your time". */
-function otherClock(at: number, audience: ScheduleAudience, theirs: boolean) {
+/** The same moment on the other clock: "7:00 AM for Dr. Backwood" or "9:00 AM your time". */
+function otherClock(at: number, audience: ScheduleAudience, theirs: boolean, referenceZone: string) {
   const recipient = audience.recipient;
   if (!recipient) return;
   return theirs
-    ? `${clockTime(at, myZone())} your time`
-    : `${clockTime(at, recipient.timeZone)} for ${recipient.first}`;
+    ? `${localTimeForOther(at, myZone(), referenceZone)} your time`
+    : `${localTimeForOther(at, recipient.timeZone, referenceZone)} for ${recipient.name}`;
 }
 
-/** "a", "a and b", "a, b and c". */
-const listed = (items: string[]) =>
-  items.length < 2 ? (items[0] ?? "") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
+/** Local delivery times card inside the custom-time dialog. */
+function LocalTimesCard({
+  at,
+  audience,
+  theirs,
+  referenceZone,
+}: {
+  at: number;
+  audience: ScheduleAudience;
+  theirs: boolean;
+  referenceZone: string;
+}) {
+  if (audience.recipient) {
+    const label = theirs ? "Your time" : audience.recipient.name;
+    const targetZone = theirs ? myZone() : audience.recipient.timeZone;
+    return (
+      <div className="chat-schedule-locals">
+        <div className="chat-schedule-locals-head">
+          <span>{theirs ? "Your local time" : "Their local time"}</span>
+        </div>
+        <ul>
+          <li>
+            <span className="chat-schedule-local-name">{label}</span>
+            <span className="chat-schedule-local-time">{localTimeForOther(at, targetZone, referenceZone)}</span>
+          </li>
+        </ul>
+      </div>
+    );
+  }
+  if (audience.examples.length === 0) {
+    return audience.otherZones > 0 ? (
+      <p className="chat-schedule-spread">
+        Reaches {audience.otherZones} other {audience.otherZones === 1 ? "time zone" : "time zones"}
+      </p>
+    ) : null;
+  }
+  const extraZones = Math.max(0, audience.otherZones - audience.examples.length);
+  return (
+    <div className="chat-schedule-locals">
+      <div className="chat-schedule-locals-head">
+        <span>Local time for others</span>
+        {audience.otherZones >= 2 && (
+          <span className="chat-schedule-locals-count">{audience.otherZones} other time zones</span>
+        )}
+      </div>
+      <ul>
+        {audience.examples.map((example) => (
+          <li key={example.timeZone}>
+            <span className="chat-schedule-local-name">{exampleLabel(example)}</span>
+            <span className="chat-schedule-local-time">{localTimeForOther(at, example.timeZone, referenceZone)}</span>
+          </li>
+        ))}
+      </ul>
+      {extraZones > 0 && (
+        <p className="chat-schedule-locals-more">
+          +{extraZones} more {extraZones === 1 ? "time zone" : "time zones"}
+        </p>
+      )}
+    </div>
+  );
+}
 
 /** The clock button beside Send and its menu. */
 export function ScheduleButton({
@@ -238,9 +313,11 @@ export function ScheduleButton({
                 <button key={preset.label} type="button" role="menuitem" onClick={() => pick(preset.at)}>
                   <span>{preset.label}</span>
                   {audience.recipient ? (
-                    <small>{otherClock(preset.at, audience, theirs)}</small>
+                    <small>{otherClock(preset.at, audience, theirs, zone)}</small>
                   ) : (
-                    audience.examples.length > 0 && <small>{exampleClocks(preset.at, audience, 2).join(" · ")}</small>
+                    audience.examples.length > 0 && (
+                      <small>{exampleClocks(preset.at, audience, zone, 2).join(" · ")}</small>
+                    )
                   )}
                 </button>
               ))}
@@ -255,7 +332,7 @@ export function ScheduleButton({
               >
                 <span>Custom time…</span>
               </button>
-              <SpreadNotice audience={audience} />
+              <OtherZonesNotice audience={audience} />
             </div>
           </FloatingFocusManager>
         </FloatingPortal>
@@ -280,17 +357,190 @@ export function ScheduleButton({
   );
 }
 
+interface DayParts {
+  year: number;
+  month: number;
+  day: number;
+}
+
 const pad = (value: number) => String(value).padStart(2, "0");
-const dateValue = (at: number, zone: string) => {
-  const clock = wallClock(at, zone);
-  return `${clock.year}-${pad(clock.month)}-${pad(clock.day)}`;
+const dayKey = (d: DayParts) => d.year * 10000 + d.month * 100 + d.day;
+const monthKey = (year: number, month: number) => year * 12 + (month - 1);
+const shiftMonth = (year: number, month: number, delta: number) => {
+  const total = monthKey(year, month) + delta;
+  return { year: Math.floor(total / 12), month: (total % 12) + 1 };
 };
-const timeValue = (at: number, zone: string) => {
-  const clock = wallClock(at, zone);
-  return `${pad(clock.hour)}:${pad(clock.minute)}`;
+const shiftDay = (d: DayParts, delta: number): DayParts => {
+  const date = new Date(Date.UTC(d.year, d.month - 1, d.day + delta));
+  return { year: date.getUTCFullYear(), month: date.getUTCMonth() + 1, day: date.getUTCDate() };
 };
 
-/** Custom time (and Reschedule): a date and a time on the chosen clock. */
+/** Inline month calendar styled with Caper's Obsidian/Paper tokens. */
+function ScheduleCalendar({
+  selected,
+  minDay,
+  maxDay,
+  today,
+  onSelect,
+}: {
+  selected: DayParts;
+  minDay: DayParts;
+  maxDay: DayParts;
+  today: DayParts;
+  onSelect: (day: DayParts) => void;
+}) {
+  const [view, setView] = useState(() => ({ year: selected.year, month: selected.month }));
+  useEffect(() => {
+    setView((current) =>
+      current.year === selected.year && current.month === selected.month
+        ? current
+        : { year: selected.year, month: selected.month },
+    );
+  }, [selected.year, selected.month]);
+
+  const minMonth = monthKey(minDay.year, minDay.month);
+  const maxMonth = monthKey(maxDay.year, maxDay.month);
+  const currentMonth = monthKey(view.year, view.month);
+  const canPrev = currentMonth > minMonth;
+  const canNext = currentMonth < maxMonth;
+  const viewingTodayMonth = view.year === today.year && view.month === today.month;
+
+  const monthLabel = useMemo(
+    () =>
+      new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric", timeZone: "UTC" }).format(
+        new Date(Date.UTC(view.year, view.month - 1, 15)),
+      ),
+    [view.year, view.month],
+  );
+
+  const cells = useMemo(() => {
+    const startWeekday = firstWeekdayOfMonth(view.year, view.month);
+    const daysInCurrent = calendarDaysInMonth(view.year, view.month);
+    const prev = shiftMonth(view.year, view.month, -1);
+    const daysInPrev = calendarDaysInMonth(prev.year, prev.month);
+    const next = shiftMonth(view.year, view.month, 1);
+    const list: { day: DayParts; outside: boolean }[] = [];
+    for (let i = startWeekday - 1; i >= 0; i--) {
+      list.push({ day: { year: prev.year, month: prev.month, day: daysInPrev - i }, outside: true });
+    }
+    for (let d = 1; d <= daysInCurrent; d++) {
+      list.push({ day: { year: view.year, month: view.month, day: d }, outside: false });
+    }
+    let trailing = 1;
+    while (list.length < 42) {
+      list.push({ day: { year: next.year, month: next.month, day: trailing++ }, outside: true });
+    }
+    return list;
+  }, [view.year, view.month]);
+
+  const minK = dayKey(minDay);
+  const maxK = dayKey(maxDay);
+  const selectedK = dayKey(selected);
+  const todayK = dayKey(today);
+
+  const moveSelection = (delta: number) => {
+    const next = shiftDay(selected, delta);
+    const k = dayKey(next);
+    if (k < minK || k > maxK) return;
+    onSelect(next);
+    setView({ year: next.year, month: next.month });
+  };
+
+  return (
+    <div className="chat-schedule-calendar">
+      <div className="chat-schedule-cal-bar">
+        <span className="chat-schedule-cal-month" aria-live="polite">
+          {monthLabel}
+        </span>
+        <div className="chat-schedule-cal-nav">
+          {!viewingTodayMonth && (
+            <button
+              type="button"
+              className="chat-schedule-cal-today"
+              onClick={() => {
+                setView({ year: today.year, month: today.month });
+                onSelect(today);
+              }}
+            >
+              Today
+            </button>
+          )}
+          <button
+            type="button"
+            className="chat-schedule-cal-step"
+            aria-label="Previous month"
+            disabled={!canPrev}
+            onClick={() => setView((v) => shiftMonth(v.year, v.month, -1))}
+          >
+            <ChevronLeft size={15} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="chat-schedule-cal-step"
+            aria-label="Next month"
+            disabled={!canNext}
+            onClick={() => setView((v) => shiftMonth(v.year, v.month, 1))}
+          >
+            <ChevronRight size={15} aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+      <div className="chat-schedule-cal-weekdays" aria-hidden="true">
+        {WEEKDAYS.map((weekday) => (
+          <span key={weekday}>{weekday}</span>
+        ))}
+      </div>
+      <div
+        className="chat-schedule-cal-grid"
+        role="grid"
+        aria-label="Choose a date"
+        onKeyDown={(event) => {
+          if (event.key === "ArrowLeft") {
+            event.preventDefault();
+            moveSelection(-1);
+          } else if (event.key === "ArrowRight") {
+            event.preventDefault();
+            moveSelection(1);
+          } else if (event.key === "ArrowUp") {
+            event.preventDefault();
+            moveSelection(-7);
+          } else if (event.key === "ArrowDown") {
+            event.preventDefault();
+            moveSelection(7);
+          }
+        }}
+      >
+        {cells.map(({ day, outside }) => {
+          const k = dayKey(day);
+          const disabled = k < minK || k > maxK;
+          const isSelected = k === selectedK;
+          const isToday = k === todayK;
+          return (
+            <button
+              key={k}
+              type="button"
+              className="chat-schedule-cal-day"
+              data-outside={outside || undefined}
+              data-today={isToday || undefined}
+              data-selected={isSelected || undefined}
+              aria-pressed={isSelected}
+              aria-label={`${day.year}-${pad(day.month)}-${pad(day.day)}`}
+              disabled={disabled}
+              onClick={() => {
+                onSelect(day);
+                if (outside) setView({ year: day.year, month: day.month });
+              }}
+            >
+              <span>{day.day}</span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/** Custom time (and Reschedule): an inline calendar and centered time inputs. */
 export function ScheduleDialog({
   audience,
   theirs,
@@ -309,36 +559,97 @@ export function ScheduleDialog({
   onSchedule: (at: number, timeZone: string) => Promise<void>;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const timeFormat = useTimeFormat();
+  const is24h = (timeFormat === "auto" ? localeTimeFormat() : timeFormat) === "24h";
   const zone = theirs && audience.recipient ? audience.recipient.timeZone : myZone();
-  const start = useMemo(() => initial ?? schedulePresets(Date.now(), zone)[0].at, []);
-  const [date, setDate] = useState(() => dateValue(start, zone));
-  const [time, setTime] = useState(() => timeValue(start, zone));
+  const [now] = useState(() => Date.now());
+  const start = useMemo(() => initial ?? schedulePresets(now, zone)[0].at, []);
+  const startClock = useMemo(() => wallClock(start, zone), [start, zone]);
+  const [day, setDay] = useState<DayParts>(() => ({
+    year: startClock.year,
+    month: startClock.month,
+    day: startClock.day,
+  }));
+  const [hour, setHour] = useState(() => startClock.hour);
+  const [minute, setMinute] = useState(() => startClock.minute);
+  const [hourDraft, setHourDraft] = useState<string | null>(null);
+  const [minuteDraft, setMinuteDraft] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
   const backdrop = useBackdropDismiss(onClose, !saving);
   useEffect(() => {
     dialog.current?.showModal();
   }, []);
+
   // Switching clocks keeps the moment and shows it on the new clock.
   const shownZone = useRef(zone);
-  const at = (() => {
-    const [year, month, day] = date.split("-").map(Number);
-    const [hour, minute] = time.split(":").map(Number);
-    if (![year, month, day, hour, minute].every(Number.isFinite)) return undefined;
-    return zonedTime({ year, month, day, hour, minute }, shownZone.current);
-  })();
+  const at = useMemo(
+    () => zonedTime({ year: day.year, month: day.month, day: day.day, hour, minute }, shownZone.current),
+    [day.year, day.month, day.day, hour, minute, zone],
+  );
   useEffect(() => {
     if (shownZone.current === zone) return;
-    const moment = at;
+    const moment = zonedTime({ year: day.year, month: day.month, day: day.day, hour, minute }, shownZone.current);
     shownZone.current = zone;
-    if (moment === undefined) return;
-    setDate(dateValue(moment, zone));
-    setTime(timeValue(moment, zone));
+    const next = wallClock(moment, zone);
+    setDay({ year: next.year, month: next.month, day: next.day });
+    setHour(next.hour);
+    setMinute(next.minute);
+    setHourDraft(null);
+    setMinuteDraft(null);
   }, [zone]);
-  const now = Date.now();
+
+  const today = useMemo(() => {
+    const c = wallClock(now, zone);
+    return { year: c.year, month: c.month, day: c.day };
+  }, [now, zone]);
+  const maxDay = useMemo(() => {
+    const c = wallClock(now + MAX_AHEAD_MS, zone);
+    return { year: c.year, month: c.month, day: c.day };
+  }, [now, zone]);
+
+  const isPm = hour >= 12;
+  const shownHour = is24h ? pad(hour) : String(hour % 12 || 12);
+  const shownMinute = pad(minute);
+
+  const commitHour = (raw: string) => {
+    const digits = raw.replace(/\D/g, "");
+    if (digits) {
+      const parsed = Number(digits);
+      if (is24h) {
+        setHour(Math.min(23, Math.max(0, parsed)));
+      } else {
+        const h12 = Math.min(12, Math.max(1, parsed));
+        setHour((h12 % 12) + (isPm ? 12 : 0));
+      }
+      setError(undefined);
+    }
+    setHourDraft(null);
+  };
+
+  const commitMinute = (raw: string) => {
+    const digits = raw.replace(/\D/g, "");
+    if (digits) {
+      setMinute(Math.min(59, Math.max(0, Number(digits))));
+      setError(undefined);
+    }
+    setMinuteDraft(null);
+  };
+
+  const stepHour = (delta: number) => {
+    setHour((current) => (current + delta + 24) % 24);
+    setHourDraft(null);
+    setError(undefined);
+  };
+
+  const stepMinute = (delta: number) => {
+    setMinute((current) => (current + delta + 60) % 60);
+    setMinuteDraft(null);
+    setError(undefined);
+  };
+
   const submit = async () => {
     if (saving) return;
-    if (at === undefined) return setError("Pick a date and a time.");
     if (at <= Date.now()) return setError("Pick a time in the future.");
     if (at > Date.now() + MAX_AHEAD_MS) return setError("Schedule up to 120 days ahead.");
     setSaving(true);
@@ -351,18 +662,19 @@ export function ScheduleDialog({
       setSaving(false);
     }
   };
+
   const submitOnEnter = (event: KeyboardEvent<HTMLElement>) => {
     if (event.key !== "Enter") return;
     event.preventDefault();
     event.stopPropagation();
     void submit();
   };
+
   return (
     <dialog
       ref={dialog}
       className="chat-edit-dialog chat-schedule-dialog"
       aria-labelledby="chat-schedule-heading"
-      aria-describedby="chat-schedule-zone"
       onKeyDown={dialogKeyDown}
       {...backdrop}
       onCancel={(event) => {
@@ -371,12 +683,7 @@ export function ScheduleDialog({
       }}
     >
       <header>
-        <div>
-          <h2 id="chat-schedule-heading">Schedule message</h2>
-          <p id="chat-schedule-zone" className="chat-edit-notice">
-            Time zone: {zoneName(zone)}
-          </p>
-        </div>
+        <h2 id="chat-schedule-heading">{confirm === "Reschedule" ? "Reschedule message" : "Schedule message"}</h2>
         <button
           type="button"
           className="chat-schedule-close"
@@ -389,41 +696,118 @@ export function ScheduleDialog({
         </button>
       </header>
       <RecipientClock audience={audience} theirs={theirs} onTheirs={onTheirs} />
-      <div className="chat-schedule-fields" onKeyDown={submitOnEnter}>
-        <label>
-          <span>Date</span>
+      <ScheduleCalendar
+        selected={day}
+        minDay={today}
+        maxDay={maxDay}
+        today={today}
+        onSelect={(next) => {
+          setDay(next);
+          setError(undefined);
+        }}
+      />
+      <div className="chat-schedule-time-row" onKeyDown={submitOnEnter}>
+        <span className="chat-schedule-time-label">Time</span>
+        <div className="chat-schedule-time-controls">
           <input
-            type="date"
-            required
-            value={date}
-            min={dateValue(now, zone)}
-            max={dateValue(now + MAX_AHEAD_MS, zone)}
+            type="text"
+            inputMode="numeric"
+            aria-label="Hour"
+            className="chat-schedule-time-input"
+            maxLength={2}
+            value={hourDraft ?? shownHour}
+            onFocus={(event) => {
+              setHourDraft(shownHour);
+              event.currentTarget.select();
+            }}
             onChange={(event) => {
-              setDate(event.target.value);
-              setError(undefined);
+              const digits = event.target.value.replace(/\D/g, "").slice(0, 2);
+              setHourDraft(digits);
+              if (digits.length > 0) {
+                const parsed = Number(digits);
+                if (is24h && parsed >= 0 && parsed <= 23) {
+                  setHour(parsed);
+                  setError(undefined);
+                } else if (!is24h && parsed >= 1 && parsed <= 12) {
+                  setHour((parsed % 12) + (isPm ? 12 : 0));
+                  setError(undefined);
+                }
+              }
+            }}
+            onBlur={() => commitHour(hourDraft ?? shownHour)}
+            onKeyDown={(event) => {
+              if (event.key === "ArrowUp") {
+                event.preventDefault();
+                stepHour(1);
+              } else if (event.key === "ArrowDown") {
+                event.preventDefault();
+                stepHour(-1);
+              }
             }}
           />
-        </label>
-        <label>
-          <span>Time</span>
+          <span className="chat-schedule-time-colon" aria-hidden="true">
+            :
+          </span>
           <input
-            type="time"
-            required
-            value={time}
+            type="text"
+            inputMode="numeric"
+            aria-label="Minute"
+            className="chat-schedule-time-input"
+            maxLength={2}
+            value={minuteDraft ?? shownMinute}
+            onFocus={(event) => {
+              setMinuteDraft(shownMinute);
+              event.currentTarget.select();
+            }}
             onChange={(event) => {
-              setTime(event.target.value);
-              setError(undefined);
+              const digits = event.target.value.replace(/\D/g, "").slice(0, 2);
+              setMinuteDraft(digits);
+              if (digits.length > 0) {
+                const parsed = Number(digits);
+                if (parsed >= 0 && parsed <= 59) {
+                  setMinute(parsed);
+                  setError(undefined);
+                }
+              }
+            }}
+            onBlur={() => commitMinute(minuteDraft ?? shownMinute)}
+            onKeyDown={(event) => {
+              if (event.key === "ArrowUp") {
+                event.preventDefault();
+                stepMinute(1);
+              } else if (event.key === "ArrowDown") {
+                event.preventDefault();
+                stepMinute(-1);
+              }
             }}
           />
-        </label>
+          {!is24h && (
+            <div className="chat-schedule-ampm" role="radiogroup" aria-label="AM or PM">
+              {(["AM", "PM"] as const).map((period) => {
+                const checked = period === "PM" ? isPm : !isPm;
+                return (
+                  <button
+                    key={period}
+                    type="button"
+                    role="radio"
+                    aria-checked={checked}
+                    onClick={() => {
+                      const nextPm = period === "PM";
+                      if (nextPm !== isPm) {
+                        setHour((current) => (current + 12) % 24);
+                        setError(undefined);
+                      }
+                    }}
+                  >
+                    {period}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
       </div>
-      {at !== undefined && audience.recipient && (
-        <p className="chat-schedule-other">That’s {otherClock(at, audience, theirs)}.</p>
-      )}
-      {at !== undefined && !audience.recipient && audience.examples.length > 0 && (
-        <p className="chat-schedule-other">That’s {listed(exampleClocks(at, audience, 3))}.</p>
-      )}
-      <SpreadNotice audience={audience} />
+      <LocalTimesCard at={at} audience={audience} theirs={theirs} referenceZone={zone} />
       {error && (
         <p role="alert" className="chat-action-error">
           {error}

@@ -65,14 +65,28 @@ class ScheduledMessagesTest {
         assertEquals("Scheduled for Jan 4, 2027 at 9:00 AM.", confirm("2027-01-04T14:00:00Z"))
     }
 
-    @Test fun `audience counts distinct offsets including yours, and a DM recipient only across offsets`() {
+    @Test fun `audience counts distinct other offsets excluding yours, and a DM recipient only across offsets`() {
         val now = Instant.parse("2026-12-02T15:00:00Z")
-        // New York and Toronto share an offset: one zone, no notice.
+        // New York and Toronto share an offset: 0 other zones, no notice.
         val same = scheduleAudience(ConversationTimeZones(zones = listOf(TimeZoneMembers("America/Toronto", 3))), newYork, now)
         assertNull(same.notice)
-        val spread = scheduleAudience(ConversationTimeZones(zones = listOf(TimeZoneMembers("America/Toronto", 3), TimeZoneMembers("Europe/Paris", 1),
-            TimeZoneMembers("Europe/Berlin", 1), TimeZoneMembers("Not/AZone", 1)), unknown = 2), newYork, now)
-        assertEquals("This will notify people across 2 time zones.", spread.notice)
+        assertEquals(0, same.otherZoneCount)
+        val oneNamed = scheduleAudience(ConversationTimeZones(zones = listOf(
+            TimeZoneMembers("America/Toronto", 3, "Tom"), TimeZoneMembers("America/Denver", 1, "Dr. Backwood"),
+        )), newYork, now)
+        assertEquals(1, oneNamed.otherZoneCount)
+        assertNull(oneNamed.notice)
+        val oneUnnamed = scheduleAudience(ConversationTimeZones(zones = listOf(
+            TimeZoneMembers("America/Toronto", 3), TimeZoneMembers("Europe/Paris", 1),
+            TimeZoneMembers("Europe/Berlin", 1), TimeZoneMembers("Not/AZone", 1),
+        ), unknown = 2), newYork, now)
+        assertEquals(1, oneUnnamed.otherZoneCount)
+        assertEquals("Reaches 1 other time zone", oneUnnamed.notice)
+        val multi = scheduleAudience(ConversationTimeZones(zones = listOf(
+            TimeZoneMembers("Europe/Paris", 1, "Bob"), TimeZoneMembers("Asia/Tokyo", 1, "Carol"),
+        )), newYork, now)
+        assertEquals(2, multi.otherZoneCount)
+        assertEquals("Reaches 2 other time zones", multi.notice)
         val bob = scheduleAudience(ConversationTimeZones(recipient = TimeZoneRecipient("Bob", "Europe/Paris")), newYork, now)
         assertEquals("Bob", bob.recipientName)
         assertEquals(ZoneId.of("Europe/Paris"), bob.recipientZone)
@@ -81,20 +95,23 @@ class ScheduledMessagesTest {
         assertNull(scheduleAudience(ConversationTimeZones(recipient = TimeZoneRecipient("Bob", null)), newYork, now).recipientZone)
     }
 
-    @Test fun `a channel names one person per other offset, the busiest offsets first`() {
+    @Test fun `a channel keeps full display names and member counts per other offset, busiest first`() {
         val now = Instant.parse("2026-12-02T12:00:00Z")
         val zones = listOf(
-            TimeZoneMembers("Europe/Madrid", 3, "Bob Smith"), TimeZoneMembers("Asia/Kolkata", 2, "Raj"),
+            TimeZoneMembers("Europe/Madrid", 3, "Dr. Backwood"), TimeZoneMembers("Asia/Kolkata", 2, "Raj"),
             // Toronto shares New York's clock, so it is never an example.
             TimeZoneMembers("America/Toronto", 5, "Tom"), TimeZoneMembers("Europe/Paris", 2, "Eve"),
             TimeZoneMembers("Asia/Tokyo", 1, "Carol"), TimeZoneMembers("Pacific/Auckland", 4),
         )
-        // Madrid and Paris are one offset of 5, named after Madrid; Auckland names nobody, so it is skipped.
-        assertEquals(listOf("Bob" to ZoneId.of("Europe/Madrid"), "Raj" to ZoneId.of("Asia/Kolkata")), zoneExamples(zones, newYork, now, 2))
-        assertEquals(listOf("Bob", "Raj", "Carol"), zoneExamples(zones, newYork, now, 3).map { it.first })
-        assertEquals(listOf("Tom", "Raj", "Carol"), zoneExamples(zones, ZoneId.of("Europe/Madrid"), now, 3).map { it.first })
-        assertEquals(listOf("Bob", "Raj", "Carol"),
-            scheduleAudience(ConversationTimeZones(zones = zones), newYork, now).examples.map { it.first })
+        // Madrid and Paris are one offset of 5, named after Madrid with its full display name; Auckland names nobody.
+        assertEquals(listOf(ZoneExample("Dr. Backwood", 5, ZoneId.of("Europe/Madrid")), ZoneExample("Raj", 2, ZoneId.of("Asia/Kolkata"))), zoneExamples(zones, newYork, now, 2))
+        assertEquals(listOf("Dr. Backwood & 4 others", "Raj & 1 other", "Carol"), zoneExamples(zones, newYork, now, 3).map { it.label })
+        assertEquals(listOf("Tom", "Raj", "Carol"), zoneExamples(zones, ZoneId.of("Europe/Madrid"), now, 3).map { it.name })
+        assertEquals(listOf("Dr. Backwood & 4 others", "Raj & 1 other", "Carol"),
+            scheduleAudience(ConversationTimeZones(zones = zones), newYork, now).examples.map { it.label })
+        // Local time includes short weekday when calendar date differs.
+        assertEquals("7:00 AM", localTimeForOther(Instant.parse("2026-12-02T14:00:00Z"), ZoneId.of("America/Denver"), newYork, false, Locale.US))
+        assertEquals("Thu, 3:00 AM", localTimeForOther(Instant.parse("2026-12-03T03:00:00Z"), ZoneId.of("Europe/London"), newYork, false, Locale.US))
     }
 
     @Test fun `device zones are IANA names, never bare offsets`() {
@@ -152,7 +169,7 @@ class ScheduledMessagesTest {
         assertNull(pausedRecipient(null))
         assertNull(pausedRecipient(ConversationTimeZones(recipient = TimeZoneRecipient("Bob Smith", "Europe/Paris"))))
         assertNull(pausedRecipient(ConversationTimeZones(zones = listOf(TimeZoneMembers("Europe/Paris", 2)))))
-        assertEquals("Bob", pausedRecipient(ConversationTimeZones(recipient = TimeZoneRecipient("Bob Smith", null, paused = true))))
+        assertEquals("Dr. Backwood", pausedRecipient(ConversationTimeZones(recipient = TimeZoneRecipient("Dr. Backwood", null, paused = true))))
         val tomorrow = item("aaaaaaaaaaaaaaa", "2026-12-03T14:00:00.000Z")
         assertEquals("Bob has Do Not Disturb on, so they won’t be notified until it ends. It was going to send tomorrow at 9:00 AM.",
             sendNowNotice("Bob", tomorrow, newYork, false, now, Locale.US))

@@ -8299,7 +8299,6 @@ a.chat-draft-preview {
   cursor: pointer;
 }
 .chat-schedule-menu > button small,
-.chat-schedule-other,
 .chat-schedule-spread {
   color: var(--text-muted);
   font-size: 0.76rem;
@@ -8358,19 +8357,21 @@ a.chat-draft-preview {
   color: var(--text);
 }
 .chat-schedule-dialog {
-  width: min(460px, calc(100vw - 28px));
+  width: min(392px, calc(100vw - 28px));
 }
 .chat-schedule-dialog header {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
+  margin-bottom: 16px;
 }
 .chat-schedule-dialog .chat-schedule-close {
   display: grid;
   place-items: center;
   width: 32px;
   height: 32px;
+  min-height: 32px;
   margin: -4px -6px 0 0;
   padding: 0;
   border: 0;
@@ -8379,41 +8380,266 @@ a.chat-draft-preview {
   color: var(--text-muted);
   cursor: pointer;
 }
-.chat-schedule-fields {
+.chat-schedule-dialog .chat-schedule-switch button {
+  min-height: 30px;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  font-weight: 500;
+}
+.chat-schedule-calendar {
   display: grid;
-  grid-template-columns: 3fr 2fr;
-  gap: 10px;
+  gap: 8px;
 }
-.chat-schedule-dialog .chat-schedule-fields label span {
-  display: block;
-  margin-bottom: 6px;
+.chat-schedule-cal-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 2px;
+}
+.chat-schedule-cal-month {
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--text);
+}
+.chat-schedule-cal-nav {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.chat-schedule-dialog .chat-schedule-cal-today {
+  min-height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-item);
+  background: transparent;
   color: var(--text-muted);
-  font-size: 0.76rem;
+  font-size: 0.74rem;
+  font-weight: 600;
 }
-.chat-schedule-fields input {
+.chat-schedule-dialog .chat-schedule-cal-step {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-item);
+  background: transparent;
+  color: var(--text);
+}
+.chat-schedule-dialog .chat-schedule-cal-step:disabled {
+  opacity: 0.3;
+}
+.chat-schedule-cal-weekdays {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 2px;
+  margin-top: 2px;
+}
+.chat-schedule-cal-weekdays span {
+  display: grid;
+  place-items: center;
+  height: 24px;
+  color: var(--text-muted);
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+.chat-schedule-cal-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 2px;
+}
+.chat-schedule-dialog .chat-schedule-cal-day {
+  position: relative;
+  display: grid;
+  place-items: center;
+  height: 34px;
+  min-height: 34px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-item);
+  background: transparent;
+  color: var(--text);
+  font-size: 0.82rem;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.chat-schedule-dialog .chat-schedule-cal-day[data-outside] {
+  color: var(--text-muted);
+  opacity: 0.55;
+}
+.chat-schedule-dialog .chat-schedule-cal-day:disabled {
+  opacity: 0.22;
+  cursor: default;
+}
+.chat-schedule-dialog .chat-schedule-cal-day[data-today]:not([data-selected]) {
+  color: var(--terracotta-bright);
+  font-weight: 700;
+}
+.chat-schedule-dialog .chat-schedule-cal-day[data-today]:not([data-selected])::after {
+  content: "";
+  position: absolute;
+  bottom: 4px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--terracotta-bright);
+}
+.chat-schedule-dialog .chat-schedule-cal-day[data-selected] {
+  background: var(--action);
+  color: var(--on-action);
+  font-weight: 700;
+  opacity: 1;
+}
+@media (hover: hover) {
+  .chat-schedule-dialog .chat-schedule-cal-day:not(:disabled, [data-selected]):hover {
+    background: var(--surface-hover);
+  }
+  .chat-schedule-dialog .chat-schedule-cal-day[data-selected]:hover {
+    background: var(--action);
+  }
+  .chat-schedule-dialog .chat-schedule-cal-today:hover {
+    color: var(--text);
+    background: var(--surface-hover);
+  }
+}
+.chat-schedule-time-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+.chat-schedule-time-label {
+  color: var(--text);
+  font-size: 0.84rem;
+  font-weight: 600;
+}
+.chat-schedule-time-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.chat-schedule-time-input {
   box-sizing: border-box;
-  width: 100%;
-  min-height: 40px;
-  padding: 8px 10px;
+  width: 46px;
+  height: 36px;
+  padding: 0;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--blackout);
   color: var(--text);
   font: inherit;
-  font-size: 0.88rem;
+  font-size: 0.9rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  line-height: 34px;
 }
-.chat-schedule-fields input:focus-visible {
-  outline: 2px solid var(--terracotta);
-  outline-offset: -1px;
+.chat-schedule-time-input:focus-visible {
+  border-color: var(--terracotta);
+  outline: 1px solid var(--terracotta);
+  outline-offset: 0;
 }
-.chat-schedule-other {
-  margin: 10px 0 0;
+.chat-schedule-time-colon {
+  color: var(--text-muted);
+  font-size: 0.95rem;
+  font-weight: 700;
+  line-height: 1;
+  user-select: none;
+}
+.chat-schedule-ampm {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px;
+  height: 36px;
+  box-sizing: border-box;
+  margin-left: 4px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--blackout);
+}
+.chat-schedule-dialog .chat-schedule-ampm button {
+  display: grid;
+  place-items: center;
+  min-width: 34px;
+  height: 100%;
+  min-height: 0;
+  padding: 0 8px;
+  border: 0;
+  border-radius: calc(var(--radius) - 3px);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 0.76rem;
+  font-weight: 600;
+}
+.chat-schedule-dialog .chat-schedule-ampm button[aria-checked="true"] {
+  background: var(--surface-raised);
+  color: var(--text);
+}
+.chat-schedule-locals {
+  margin-top: 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--blackout);
+}
+.chat-schedule-locals-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  color: var(--text-muted);
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+.chat-schedule-locals-count {
+  font-weight: 500;
+}
+.chat-schedule-locals ul {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.chat-schedule-locals li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 0.82rem;
+}
+.chat-schedule-local-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+}
+.chat-schedule-local-time {
+  flex-shrink: 0;
+  color: var(--text);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.chat-schedule-locals-more {
+  margin: 6px 0 0;
+  color: var(--text-muted);
+  font-size: 0.72rem;
 }
 .chat-schedule-dialog .chat-schedule-spread {
-  margin: 10px 0 0;
+  margin: 12px 0 0;
 }
 .chat-schedule-dialog .chat-edit-buttons {
-  margin-top: 20px;
+  margin-top: 18px;
 }
 .chat-scheduled {
   display: grid;

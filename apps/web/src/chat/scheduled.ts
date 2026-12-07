@@ -219,18 +219,37 @@ export function offsetCount(zones: string[], now: number) {
   return new Set(zones.map((zone) => offsetMinutes(now, zone))).size;
 }
 
+/** How many distinct UTC offsets in `zones` differ from `viewer`'s offset at `now`. */
+export function otherOffsetCount(zones: ConversationTimeZones["zones"], viewer: string, now: number) {
+  const mine = offsetMinutes(now, viewer);
+  const others = new Set<number>();
+  for (const zone of zones) {
+    const offset = offsetMinutes(now, zone.timeZone);
+    if (offset !== mine) others.add(offset);
+  }
+  return others.size;
+}
+
+export interface ZoneExample {
+  /** Full display name of one reader in this UTC offset (never chopped at spaces). */
+  name: string;
+  /** Total readers sharing this UTC offset. */
+  members: number;
+  timeZone: string;
+}
+
 /**
- * Up to `limit` people a channel message reaches on other clocks than
- * `viewer`'s, one per UTC offset, the offsets with the most people first:
- * "3:00 PM for Bob" gives a feel for who is asleep. Zones sharing an offset
- * (New York and Toronto) count as one.
+ * Up to `limit` groups of readers on other clocks than `viewer`'s, one per
+ * UTC offset, the offsets with the most people first: "7:00 AM for Dr. Backwood"
+ * gives a feel for who is asleep. Zones sharing an offset (New York and Toronto)
+ * count as one.
  */
 export function zoneExamples(
   zones: ConversationTimeZones["zones"],
   viewer: string,
   now: number,
   limit: number,
-): { name: string; timeZone: string }[] {
+): ZoneExample[] {
   const mine = offsetMinutes(now, viewer);
   const groups = new Map<number, { members: number; example?: { name: string; timeZone: string } }>();
   for (const zone of zones) {
@@ -239,7 +258,8 @@ export function zoneExamples(
     const group = groups.get(offset) ?? { members: 0 };
     group.members += zone.members;
     // Zones arrive largest first, so the first named one represents its offset.
-    if (!group.example && zone.example) group.example = { name: firstName(zone.example), timeZone: zone.timeZone };
+    const trimmed = zone.example?.trim();
+    if (!group.example && trimmed) group.example = { name: trimmed, timeZone: zone.timeZone };
     groups.set(offset, group);
   }
   return [...groups.entries()]
@@ -248,11 +268,36 @@ export function zoneExamples(
     )
     .sort(([a, x], [b, y]) => y.members - x.members || a - b)
     .slice(0, limit)
-    .map(([, group]) => group.example);
+    .map(([, group]) => ({ name: group.example.name, members: group.members, timeZone: group.example.timeZone }));
 }
 
-/** "Bob" for "Bob Smith". */
-export const firstName = (name: string) => name.trim().split(/\s+/)[0];
+/** "Dr. Backwood" for 1 person, "Dr. Backwood & 1 other" for 2, "Dr. Backwood & 3 others" for 4. */
+export function exampleLabel(example: Pick<ZoneExample, "name" | "members">): string {
+  const extra = example.members - 1;
+  if (extra <= 0) return example.name;
+  return `${example.name} & ${extra} ${extra === 1 ? "other" : "others"}`;
+}
+
+/** Local clock time in `targetZone` for `at`, adding its short weekday when the
+ * calendar date differs from `referenceZone` (e.g. "Wed, 3:00 AM"). */
+export function localTimeForOther(at: number, targetZone: string, referenceZone: string): string {
+  const time = clockTime(at, targetZone);
+  const a = parts(at, targetZone);
+  const b = parts(at, referenceZone);
+  if (a.year === b.year && a.month === b.month && a.day === b.day) return time;
+  const weekday = new Intl.DateTimeFormat(undefined, { timeZone: targetZone, weekday: "short" }).format(at);
+  return `${weekday}, ${time}`;
+}
+
+/** Calendar date comparison in days relative to `clock`. */
+export function calendarDaysInMonth(year: number, month: number): number {
+  return new Date(Date.UTC(year, month, 0)).getUTCDate();
+}
+
+/** Weekday (0 = Sun … 6 = Sat) of the first day of `year`/`month` (1–12). */
+export function firstWeekdayOfMonth(year: number, month: number): number {
+  return new Date(Date.UTC(year, month - 1, 1)).getUTCDay();
+}
 
 // --- Words ------------------------------------------------------------------
 
