@@ -1615,13 +1615,11 @@ impl App {
     /// Row `i`'s toolbar rectangle in client DIPs, where it shows on hover.
     pub fn bar_rect_for(&self, i: usize) -> Rect {
         let w = bar_width(self.tools(i).len());
-        let y = ((self.rows.top[i] - self.scroll_top) as f32 + self.row_lead(i) - 12.0).max(0.0);
-        (
-            self.list_x() + self.list_w() - w - 16.0,
-            self.history_y() + y,
-            w,
-            BAR_H,
-        )
+        let max_y = (self.typing_rect().1 - self.history_y() - BAR_H).max(0.0);
+        let y =
+            ((self.rows.top[i] - self.scroll_top) as f32 + self.row_bar_top(i)).clamp(0.0, max_y);
+        let x = (self.chat_width().min(self.list_w()) - w - 16.0).max(0.0);
+        (self.list_x() + x, self.history_y() + y, w, BAR_H)
     }
 
     /// The shown toolbar's rectangle and its row.

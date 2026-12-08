@@ -373,9 +373,10 @@ impl Pane {
 
     fn bar_rect(&self, i: usize, n: usize) -> Option<Rect> {
         let w = actions::bar_width(n);
-        let y =
-            (HEADER_H + self.row_y(i)? - self.scroll + self.rows.row(i)?.lead - 12.0).max(HEADER_H);
-        Some((self.width - w - 16.0, y, w, actions::BAR_H))
+        let grouped = self.c.messages.get(i).is_some_and(|m| m.grouped);
+        let top = list::bar_top(self.rows.row(i)?, grouped);
+        let y = (HEADER_H + self.row_y(i)? - self.scroll + top).max(HEADER_H);
+        Some(((self.width - w - 16.0).max(0.0), y, w, actions::BAR_H))
     }
 
     /// The head's contents: the failed load and Retry, "Load older

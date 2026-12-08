@@ -2058,9 +2058,13 @@ impl App {
         )
     }
 
-    /// The space a row's date divider takes above it.
-    pub fn row_lead(&self, i: usize) -> f32 {
-        self.rows.row(i).map_or(0.0, |r| r.lead)
+    /// Top of row `i`'s hover toolbar in row-local DIPs.
+    pub fn row_bar_top(&self, i: usize) -> f32 {
+        let grouped = self.c.messages.get(i).is_some_and(|m| m.grouped);
+        self.rows.row(i).map_or_else(
+            || list::bar_top_for(0.0, false, grouped),
+            |r| list::bar_top(r, grouped),
+        )
     }
 
     pub fn row_rect(&self, i: usize) -> (f32, f32, f32, f32) {
@@ -3169,7 +3173,9 @@ impl App {
     pub(crate) fn clear_hover_under_modal(&mut self) {
         let pointer = self.pointer.take();
         self.update_hover();
-        if self.history_hover() != self.hover_row {
+        let hover = self.history_hover();
+        if hover != self.hover_row {
+            self.hover_row = hover;
             self.need = true;
         }
         self.track_tool_hover();
@@ -3192,7 +3198,9 @@ impl App {
         self.track_leave();
         self.pointer = Some((x, y));
         self.update_hover();
-        if self.history_hover() != self.hover_row {
+        let hover = self.history_hover();
+        if hover != self.hover_row {
+            self.hover_row = hover;
             self.need = true;
         }
         self.track_tool_hover();
@@ -3910,6 +3918,7 @@ impl App {
             WM_MOUSELEAVE => {
                 self.tracking = false;
                 self.pointer = None;
+                self.hover_row = None;
                 self.empty_squishy_leave();
                 self.update_hover();
                 self.track_jump_hover();
@@ -5629,13 +5638,13 @@ impl App {
         }
         self.recede_drawn = line;
         match self.bar_row() {
-            Some(i) => self.toolbar.offset(
-                ((self.list_w() - actions::bar_width(self.tools(i).len()) - 16.0) * self.scale)
-                    .round(),
-                (((self.rows.top[i] - self.scroll_top) as f32 + self.row_lead(i) - 12.0).max(0.0)
-                    * self.scale)
-                    .round(),
-            )?,
+            Some(i) => {
+                let (x, y, _, _) = self.bar_rect_for(i);
+                self.toolbar.offset(
+                    ((x - self.list_x()) * self.scale).round(),
+                    ((y - self.history_y()) * self.scale).round(),
+                )?;
+            }
             None => self.toolbar.offset(-10_000.0, 0.0)?,
         }
         Ok(())
@@ -7272,6 +7281,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     a.flush_empty_squishy();
                     a.tray.hide();
                 });
+                caper_client::background::dismiss();
                 let _ = RevokeDragDrop(hwnd);
                 // The player's child window goes with ours.
                 with_app(|a| a.web_player = None);

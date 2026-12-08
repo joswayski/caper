@@ -57,7 +57,7 @@ pub fn notice(call: Option<&CallContext>, noticed: bool) -> Option<(String, Stri
 }
 
 /// Shows a notice as a system notification; `clicked` runs, on another
-/// thread, when it is clicked. Windows shows its notices from the tray icon.
+/// thread, when it is clicked.
 #[cfg(target_os = "linux")]
 pub fn show(title: String, body: String, clicked: impl Fn() + Send + 'static) {
     let _ = std::thread::Builder::new()
@@ -88,6 +88,61 @@ pub fn show(title: String, body: String, clicked: impl Fn() + Send + 'static) {
                     })
                     .await;
             });
+        });
+}
+
+#[cfg(target_os = "windows")]
+const APP_ID: &str = "chat.caper.desktop";
+#[cfg(target_os = "windows")]
+const GROUP: &str = "caper";
+#[cfg(target_os = "windows")]
+const TAG: &str = "background";
+
+#[cfg(target_os = "windows")]
+static NOTICE_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Shows a notice as a Windows toast rather than a legacy `NIF_INFO` tray
+/// balloon (which Windows 11's overflow tray can repeat indefinitely).
+/// `clicked` runs on a WinRT callback thread when the user clicks the toast.
+#[cfg(target_os = "windows")]
+pub fn show(title: String, body: String, clicked: impl Fn() + Send + 'static) {
+    use std::sync::atomic::Ordering;
+    let generation = NOTICE_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+    let _ = std::thread::Builder::new()
+        .name("caper-background-notice".into())
+        .spawn(move || {
+            use winrt_toast_reborn::{Toast, ToastManager, register};
+            if NOTICE_GENERATION.load(Ordering::SeqCst) != generation {
+                return;
+            }
+            let _ = register(APP_ID, "Caper", None);
+            let mut toast = Toast::new();
+            toast
+                .text1(&title)
+                .text2(&body)
+                .tag(TAG)
+                .group(GROUP)
+                .launch("open");
+            let manager = ToastManager::new(APP_ID).on_activated(None, move |_| clicked());
+            if NOTICE_GENERATION.load(Ordering::SeqCst) != generation {
+                return;
+            }
+            let _ = manager.show(&toast);
+            if NOTICE_GENERATION.load(Ordering::SeqCst) != generation {
+                let _ = manager.remove_grouped_tag(GROUP, TAG);
+            }
+        });
+}
+
+/// Retracts any background notice once the window is shown again or quits.
+#[cfg(target_os = "windows")]
+pub fn dismiss() {
+    use std::sync::atomic::Ordering;
+    NOTICE_GENERATION.fetch_add(1, Ordering::SeqCst);
+    let _ = std::thread::Builder::new()
+        .name("caper-background-dismiss".into())
+        .spawn(|| {
+            let _ = winrt_toast_reborn::ToastManager::new(APP_ID).remove_grouped_tag(GROUP, TAG);
         });
 }
 

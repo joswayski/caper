@@ -1987,11 +1987,28 @@ pub fn content_top(grouped: bool) -> f32 {
 /// date/unread divider and below the 10-DIP inter-group gap so non-grouped
 /// rows get symmetric 4-DIP top and bottom highlight padding.
 pub fn highlight_top(row: &Row, grouped: bool) -> f32 {
-    if grouped || row.quote.is_some() {
-        row.lead
+    highlight_top_for(row.lead, row.quote.is_some(), grouped)
+}
+
+fn highlight_top_for(lead: f32, has_quote: bool, grouped: bool) -> f32 {
+    if grouped || has_quote {
+        lead
     } else {
-        row.lead + 10.0
+        lead + 10.0
     }
+}
+
+/// Top of a row's hover toolbar in row-local DIPs: sits inside the row's
+/// hover highlight (matching web and macOS), so moving from the message to
+/// the toolbar does not cross into the preceding row or overlap a date
+/// divider.
+pub fn bar_top(row: &Row, grouped: bool) -> f32 {
+    bar_top_for(row.lead, row.quote.is_some(), grouped)
+}
+
+pub(crate) fn bar_top_for(lead: f32, has_quote: bool, grouped: bool) -> f32 {
+    let top = highlight_top_for(lead, has_quote, grouped);
+    if grouped { top - 2.0 } else { top + 2.0 }
 }
 
 /// A grouped row's time ("9:42") in the avatar's column, drawn while the
@@ -3073,5 +3090,29 @@ fn reply_string(g: &Gfx, dc: &ID2D1DeviceContext, dangle: &Dangle, y: f32) {
             1.0,
         );
         unsafe { dc.SetTransform(&base) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DATE_H, bar_top_for, highlight_top_for};
+
+    #[test]
+    fn toolbar_sits_inside_highlight_without_crossing_into_previous_row() {
+        // Non-grouped without divider: sits 2 DIP inside the hover highlight.
+        assert_eq!(bar_top_for(0.0, false, false), 12.0);
+        assert!(bar_top_for(0.0, false, false) > highlight_top_for(0.0, false, false));
+
+        // Non-grouped with date divider: stays below the divider rule and inside the highlight.
+        assert_eq!(bar_top_for(DATE_H, false, false), DATE_H + 12.0);
+        assert!(bar_top_for(DATE_H, false, false) > DATE_H);
+
+        // Non-grouped with reply quote: stays inside the row and highlight.
+        assert_eq!(bar_top_for(0.0, true, false), 2.0);
+
+        // Grouped row: matches web/macOS (-2 DIP) so the 24 DIP controls (+3..+27) stay inside the row.
+        let grouped = bar_top_for(0.0, false, true);
+        assert_eq!(grouped, -2.0);
+        assert!(grouped + 3.0 >= 0.0);
     }
 }

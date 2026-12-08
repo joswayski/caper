@@ -2,14 +2,13 @@
 //! with its window closed (`caper_client::background`). Shown while that
 //! setting is on: a click opens the window, and its menu offers Open Caper,
 //! Mute, Deafen and Leave call during a call, and Quit Caper. The notices
-//! that say where Caper went are its balloons, which Windows shows as toasts.
+//! that say where Caper went are posted as Windows toasts (`background::show`).
 
 use caper_client::background;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::UI::Shell::{
-    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_RESPECT_QUIET_TIME, NIIF_USER,
-    NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NIN_BALLOONUSERCLICK, NIN_SELECT, NINF_KEY,
-    NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW,
+    NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION,
+    NIN_SELECT, NINF_KEY, NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, GetSystemMetrics, HICON, IMAGE_ICON,
@@ -137,24 +136,6 @@ impl Tray {
             }
         }
     }
-
-    /// A balloon from the icon (a toast on Windows 10 and 11); a click on it
-    /// arrives as `NIN_BALLOONUSERCLICK`.
-    pub fn notice(&self, title: &str, body: &str) {
-        if !self.shown {
-            return;
-        }
-        let mut d = self.data();
-        d.uFlags = NIF_INFO;
-        copy(&mut d.szInfoTitle, title);
-        copy(&mut d.szInfo, body);
-        d.dwInfoFlags = NIIF_USER | NIIF_RESPECT_QUIET_TIME;
-        d.hBalloonIcon = self.icon;
-        // SAFETY: `d` outlives the call.
-        unsafe {
-            let _ = Shell_NotifyIconW(NIM_MODIFY, &d);
-        }
-    }
 }
 
 /// The icon's menu at the pointer, for `hwnd`; what was chosen, if anything.
@@ -260,10 +241,21 @@ impl crate::App {
         };
         let noticed = live.preferences.get(background::NOTICE_KEY) == Some("true");
         if let Some((title, body)) = background::notice(call.as_ref(), noticed) {
-            self.tray.notice(&title, &body);
             if call.is_none() {
                 live.preferences.set(background::NOTICE_KEY, "true".into());
             }
+            let hwnd = self.hwnd.0 as isize;
+            background::show(title, body, move || {
+                // SAFETY: posts to our own window; ignored if it already closed.
+                unsafe {
+                    let _ = PostMessageW(
+                        Some(HWND(hwnd as _)),
+                        WM_TRAY,
+                        WPARAM(0),
+                        LPARAM(NIN_SELECT as isize),
+                    );
+                }
+            });
         }
         true
     }
@@ -272,6 +264,7 @@ impl crate::App {
     /// A hidden window keeps its maximized state, which `SW_RESTORE` would
     /// undo.
     pub(crate) fn show_window(&mut self) {
+        background::dismiss();
         // Drawn while still hidden, so it shows no trimmed history.
         self.repaint_released();
         // SAFETY: plain calls on our own window.
@@ -324,7 +317,7 @@ impl crate::App {
 /// the menu for a right-click. Called outside the app borrow.
 pub fn event(hwnd: HWND, lp: LPARAM) -> Option<Choice> {
     match (lp.0 & 0xffff) as u32 {
-        NIN_SELECT | NIN_BALLOONUSERCLICK => Some(Choice::Open),
+        NIN_SELECT => Some(Choice::Open),
         e if e == NIN_SELECT | NINF_KEY => Some(Choice::Open),
         WM_CONTEXTMENU => menu(hwnd, crate::with_app(|a| a.tray_call()).flatten()),
         _ => None,
