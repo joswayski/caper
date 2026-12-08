@@ -220,7 +220,7 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         railFooter.spacing = 8
         railFooter.isLayoutMarginsRelativeArrangement = true
         railFooter.directionalLayoutMargins = .zero
-        railFooter.backgroundColor = UIKitStyle.blackout
+        railFooter.backgroundColor = .clear
         railFooter.translatesAutoresizingMaskIntoConstraints = false
         railFooterRule.backgroundColor = UIKitStyle.border
         railFooterRule.translatesAutoresizingMaskIntoConstraints = false
@@ -238,11 +238,11 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
             glow.topAnchor.constraint(equalTo: railScroll.topAnchor),
             glow.leadingAnchor.constraint(equalTo: railScroll.leadingAnchor),
             glow.trailingAnchor.constraint(equalTo: railScroll.trailingAnchor),
-            glow.bottomAnchor.constraint(equalTo: railScroll.bottomAnchor),
+            glow.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             railFade.leadingAnchor.constraint(equalTo: railScroll.leadingAnchor),
-            railFade.trailingAnchor.constraint(equalTo: railScroll.trailingAnchor, constant: -3),
+            railFade.trailingAnchor.constraint(equalTo: railScroll.trailingAnchor, constant: -10),
             railFade.bottomAnchor.constraint(equalTo: railScroll.bottomAnchor),
-            railFade.heightAnchor.constraint(equalToConstant: 18),
+            railFade.heightAnchor.constraint(equalToConstant: 12),
             railFooter.leadingAnchor.constraint(equalTo: railScroll.leadingAnchor),
             railFooter.trailingAnchor.constraint(equalTo: railScroll.trailingAnchor),
             railFooterRule.widthAnchor.constraint(equalToConstant: 36),
@@ -492,17 +492,19 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        updateGlow()
+        updateGlow(fromScroll: true)
     }
 
     /// Drives the unified rail + sidebar liquid navigation glow on iOS/iPadOS.
-    private func updateGlow() {
-        railScroll.layoutIfNeeded()
-        card.layoutIfNeeded()
+    private func updateGlow(fromScroll: Bool = false) {
+        if !fromScroll {
+            railScroll.layoutIfNeeded()
+            card.layoutIfNeeded()
+        }
         let stageHeight = max(card.bounds.height, railScroll.bounds.height)
         let railTopOffset = glow.convert(CGPoint.zero, to: card).y
         let hasFooter = !railFooterRule.isHidden
-        let railBottom = hasFooter ? glow.convert(CGPoint(x: 0, y: glow.bounds.height), to: card).y : stageHeight
+        let railBottom = hasFooter ? railScroll.convert(CGPoint(x: 0, y: railScroll.bounds.height), to: card).y : stageHeight
         let canScrollDown = railScroll.contentOffset.y + railScroll.bounds.height < railScroll.contentSize.height - 2
         railFade.isHidden = !(hasFooter && canScrollDown)
         let tiles = zip(glowSpaces, rail.arrangedSubviews).map { space, tile in

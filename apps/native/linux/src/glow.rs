@@ -14,12 +14,13 @@ use caper_client::space_glow::{self, Follow, NavFrame, Rgb, Spring};
 use gtk::{gdk, glib, prelude::*};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// How often the glow wants frames.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Pace {
     Still,
+    Slow,
     Fast,
 }
 
@@ -59,6 +60,8 @@ struct Motion {
     space: Option<usize>,
     row_key: Option<String>,
     in_direct: bool,
+    prev_space_y: Option<f32>,
+    prev_row_y: Option<f32>,
     /// When the selection last moved, for the rim's glint.
     selected_at: Option<Instant>,
     /// Per-hop seed drawn at each selection change (drives glint & spring jitter).
@@ -89,6 +92,8 @@ impl Default for Motion {
             space: None,
             row_key: None,
             in_direct: false,
+            prev_space_y: None,
+            prev_row_y: None,
             selected_at: None,
             seed: 0.4,
             last: None,
@@ -105,6 +110,9 @@ impl Motion {
             && let Some(spring) = &mut self.row_y
         {
             spring.shift(delta);
+            if let Some(prev) = &mut self.prev_row_y {
+                *prev += delta;
+            }
         }
     }
 
@@ -121,6 +129,8 @@ impl Motion {
             self.space = None;
             self.row_key = None;
             self.in_direct = false;
+            self.prev_space_y = None;
+            self.prev_row_y = None;
             self.selected_at = None;
             self.last = None;
             self.moving = false;
@@ -194,6 +204,32 @@ impl Motion {
                     14.0,
                 )
             };
+
+        // 1:1 scroll lock when the active space or row moves without a selection change.
+        if !first && !selection_changed && animate {
+            if let (Some(prev_sy), Some((_, new_sy)), Some(sp)) =
+                (self.prev_space_y, target.space, &mut self.space_y)
+                && new_sy != prev_sy
+            {
+                if !self.moving && (sp.y - prev_sy).abs() < 0.5 {
+                    *sp = Spring::at(new_sy);
+                } else {
+                    sp.shift(new_sy - prev_sy);
+                }
+            }
+            if let (Some(prev_ry), Some((_, new_ry, _, _)), Some(rw)) =
+                (self.prev_row_y, row_rect, &mut self.row_y)
+                && new_ry != prev_ry
+            {
+                if !self.moving && (rw.y - prev_ry).abs() < 0.5 {
+                    *rw = Spring::at(new_ry);
+                } else {
+                    rw.shift(new_ry - prev_ry);
+                }
+            }
+        }
+        self.prev_space_y = target.space.map(|(_, sy)| sy);
+        self.prev_row_y = row_rect.map(|(_, cy, _, _)| cy);
 
         if first || !animate {
             let changed = first
@@ -290,12 +326,10 @@ impl Motion {
             .map_or(99.0, |at| at.elapsed().as_secs_f32())
     }
 
-    /// How often the glow wants frames, advancing the drift clock on fast ones.
+    /// How often the glow wants frames, advancing the drift clock while visible and animated.
     fn pace(&mut self, animate: bool) -> Pace {
-        let fast = animate
-            && (self.space_y.is_some() || self.row_y.is_some())
-            && (self.moving || self.last.is_some() || self.since_select() < 1.2);
-        if !fast {
+        let visible = animate && (self.space_y.is_some() || self.row_y.is_some());
+        if !visible {
             self.clock_at = None;
             return Pace::Still;
         }
@@ -305,7 +339,11 @@ impl Motion {
             self.clock = (self.clock + (now - at).as_secs_f32().min(0.1)) % 3600.0;
         }
         self.clock_at = Some(now);
-        Pace::Fast
+        if self.moving || self.last.is_some() || self.since_select() < 1.2 {
+            Pace::Fast
+        } else {
+            Pace::Slow
+        }
     }
 
     /// The clock: frozen with animations off.
@@ -356,6 +394,7 @@ struct State {
     sidebar: Rgb,
     motion: Motion,
     tick: Option<gtk::TickCallbackId>,
+    slow_timer: Option<glib::SourceId>,
     last_channels_scroll: f32,
     last_directs_scroll: f32,
     /// Frames still to render after a change, so the one after the layout
@@ -563,6 +602,9 @@ impl RailGlow {
     fn kick_with_settle(self: &Rc<Self>, settle: u8) {
         let mut state = self.state.borrow_mut();
         state.settle = state.settle.max(settle);
+        if let Some(timer) = state.slow_timer.take() {
+            timer.remove();
+        }
         if state.tick.is_some() {
             return;
         }
@@ -580,6 +622,18 @@ impl RailGlow {
                         return glib::ControlFlow::Continue;
                     }
                     state.tick = None;
+                    if pace == Pace::Slow && glow.host.is_mapped() && state.slow_timer.is_none() {
+                        let slow_weak = Rc::downgrade(&glow);
+                        state.slow_timer = Some(glib::timeout_add_local_once(
+                            Duration::from_millis(66),
+                            move || {
+                                if let Some(glow) = slow_weak.upgrade() {
+                                    glow.state.borrow_mut().slow_timer = None;
+                                    glow.kick_with_settle(0);
+                                }
+                            },
+                        ));
+                    }
                     glib::ControlFlow::Break
                 }
             }
@@ -962,7 +1016,7 @@ mod tests {
             false,
         );
         assert!(m.follow(&t0, 64.0, true, 0));
-        assert_eq!(m.pace(true), Pace::Still);
+        assert_eq!(m.pace(true), Pace::Slow);
         assert_eq!(m.space_pres.value, 1.0);
         assert_eq!(m.row_pres.value, 1.0);
 

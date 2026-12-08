@@ -52,6 +52,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.acos
@@ -148,6 +149,7 @@ internal object SpaceGlow {
     /** One frame's inputs for the unified liquid navigation glow across rail, channels, and DMs. */
     class NavFrame(
         val railWidth: Float,
+        val totalWidth: Float = railWidth + 220f,
         val stageHeight: Float,
         val headerHeight: Float,
         val railTop: Float = 0f,
@@ -715,9 +717,9 @@ internal object SpaceGlow {
         val hasFooter = railBottom < f.stageHeight - 1f
         val spPres = f.spacePresence.coerceIn(0f, 1f)
         val rowPres = f.rowPresence.coerceIn(0f, 1f)
-        val botMargin = if (hasFooter) 56f else 135f
+        val botMargin = if (hasFooter) 95f else 135f
         val spInView = smoothstep(railTop - 135f, railTop + 26f, f.spaceY) *
-            (1f - smoothstep(railBottom - 26f, railBottom + botMargin, f.spaceY))
+            (1f - smoothstep(railBottom - 10f, railBottom + botMargin, f.spaceY))
         val rowInView = smoothstep(f.headerHeight - 125f, f.headerHeight + 22f, f.rowY) *
             (1f - smoothstep(f.stageHeight - 22f, f.stageHeight + 125f, f.rowY))
         var top = Float.POSITIVE_INFINITY
@@ -746,8 +748,7 @@ internal object SpaceGlow {
             val goo = 1f - smoothstep(10f, 105f, vDist)
             val gooSoft = goo * goo * (3f - 2f * goo)
             val pad = mix(VEIN_THICK, 10f, gooSoft) * bridgeVis + NAV_MARGIN
-            val ysMax = if (hasFooter) railBottom - 6f else f.stageHeight + 24f
-            val ysC = f.spaceY.coerceIn(railTop - 24f, ysMax)
+            val ysC = f.spaceY.coerceIn(railTop - 24f, f.stageHeight + 24f)
             val ycC = f.rowY.coerceIn(f.headerHeight - 16f, f.stageHeight + 24f)
             val spHW = mix(6f, f.tileHalf + 2.5f, spPres)
             val rHW = mix(8f, f.rowHalfW, rowPres)
@@ -756,7 +757,7 @@ internal object SpaceGlow {
             include(min(ysC, ycC) - pad, max(ysC, ycC) + pad, min(xLeft, seamX) - pad, max(xRight, seamX) + pad)
         }
         val minY = if (xStart < f.railWidth) min(railTop, 0f) else 0f
-        val maxY = if (xEnd <= f.railWidth) railBottom else f.stageHeight
+        val maxY = f.stageHeight
         val lo = max(top, minY)
         val hi = min(bottom, maxY)
         return if (hi > lo) lo to hi else null
@@ -773,13 +774,13 @@ internal object SpaceGlow {
         val hasFooter = railBottom < f.stageHeight - 1f
         val spPres = f.spacePresence.coerceIn(0f, 1f)
         val rowPres = f.rowPresence.coerceIn(0f, 1f)
-        val botMargin = if (hasFooter) 56f else 135f
+        val botMargin = if (hasFooter) 95f else 135f
         val spInView = smoothstep(railTop - 135f, railTop + 26f, f.spaceY) *
-            (1f - smoothstep(railBottom - 26f, railBottom + botMargin, f.spaceY))
+            (1f - smoothstep(railBottom - 10f, railBottom + botMargin, f.spaceY))
         val rowInView = smoothstep(f.headerHeight - 125f, f.headerHeight + 22f, f.rowY) *
             (1f - smoothstep(f.stageHeight - 22f, f.stageHeight + 125f, f.rowY))
         val spFootVis = if (hasFooter) {
-            1f - smoothstep(railBottom + f.tileHalf * 0.2f, railBottom + f.tileHalf + 24f, f.spaceY)
+            1f - smoothstep(railBottom + f.tileHalf * 0.5f, railBottom + f.tileHalf + 42f, f.spaceY)
         } else 1f
         val spVanish = (1f - spFootVis).let { g -> (NAV_MARGIN + 8f) * g * g * g }
         val rowBelowFoot = if (hasFooter) {
@@ -800,19 +801,27 @@ internal object SpaceGlow {
             deformedBodySDF(px, py, f.rowX, rHW, rHH, f.rowUpper, f.rowLower, f.rowRound, f.rowLean, rRad, 6.5f * rowPres) +
                 (NAV_MARGIN + 8f) * gone * gone * gone
         } else 1e5f
+        var dSpace = 1e5f
         var d = dRow
-        var bridgeMask = 1f
-        val xLeft = f.spaceX + spHW - 4f
+        var hasBridgeHere = false
+        var spOff = 0f; var spOffFrac = 0f
+        var rowOff = 0f; var rowOffFrac = 0f
+        var spAlong = 0f; var rowAlong = 0f
+        val footFade = if (hasFooter) 1f - smoothstep(railBottom - 8f, railBottom, py) else 1f
+        val xLeftRaw = f.spaceX + spHW - 4f
         val xRight = f.rowX - rHW + 5f
-        val seamX = (f.railWidth - 0.5f).coerceIn(min(xLeft, xRight), max(xLeft, xRight))
+        val seamX = (f.railWidth - 0.5f).coerceIn(min(xLeftRaw, xRight), max(xLeftRaw, xRight))
+        val xLeft = if (hasFooter) mix(xLeftRaw, seamX, smoothstep(railBottom - 22f, railBottom - 2f, f.spaceY)) else xLeftRaw
 
         if (spPres > 0.005f) {
-            val dSpace = deformedBodySDF(px, py, f.spaceX, spHW, spHH, f.spaceUpper, f.spaceLower, f.spaceRound, f.spaceLean, spRad, 9f * spPres) + spVanish
+            dSpace = deformedBodySDF(px, py, f.spaceX, spHW, spHH, f.spaceUpper, f.spaceLower, f.spaceRound, f.spaceLean, spRad, 9f * spPres) +
+                spVanish + if (hasFooter) (1f - footFade) * (NAV_MARGIN + 8f) else 0f
             d = dSpace
             val pairVis = spPres * rowPres
             if (pairVis > 0.005f) {
                 val bridgeVis = smoothstep(0.15f, 0.62f, pairVis)
                 if (bridgeVis > 0.005f && (spInView > 0.005f || rowInView > 0.005f)) {
+                    hasBridgeHere = true
                     val ys = f.spaceY; val yc = f.rowY
                     val vDist = abs(ys - yc)
                     val dir = if (yc >= ys) 1f else -1f
@@ -821,13 +830,31 @@ internal object SpaceGlow {
                     val farTight = smoothstep(95f, 230f, vDist)
                     val turn = min(vDist * 0.45f, mix(14f, 5.5f, farTight))
                     val yMidS = ys + dir * turn; val yMidC = yc - dir * turn
-                    val ysMax = if (hasFooter) railBottom - 6f else f.stageHeight + 24f
-                    val ysClamp = ys.coerceIn(railTop - 24f, ysMax)
+                    val ysClamp = ys.coerceIn(railTop - 24f, f.stageHeight + 24f)
                     val ycClamp = yc.coerceIn(f.headerHeight - 16f, f.stageHeight + 24f)
-                    val yVeinA = if (spInView > 0.01f) yMidS else ysClamp
+
+                    val offTop = max(railTop - ys, 0f)
+                    val offBot = max(ys - if (hasFooter) railBottom else f.stageHeight, 0f)
+                    spOff = max(offTop, offBot)
+                    spOffFrac = smoothstep(0f, 140f, spOff)
+                    rowOff = max(max(f.headerHeight - yc, 0f), max(yc - f.stageHeight, 0f))
+                    rowOffFrac = smoothstep(0f, 140f, rowOff)
+
+                    val ySpEdge = if (offBot > offTop) f.stageHeight + 24f else railTop - 24f
+                    val yVeinA = if (spInView > 0.01f) mix(yMidS, ySpEdge, smoothstep(0f, 48f, spOff)) else ysClamp
                     val yVeinB = if (rowInView > 0.01f) yMidC else ycClamp
+                    if (spOffFrac > 0.001f && rowInView > 0.01f) {
+                        val span = max(abs(yVeinA - yMidC), 1f)
+                        spAlong = ((py - yMidC) * (-dir) / span).coerceIn(0f, 1f)
+                    }
+                    if (rowOffFrac > 0.001f && spInView > 0.01f) {
+                        val span = max(abs(yVeinB - yMidS), 1f)
+                        rowAlong = ((py - yMidS) * dir / span).coerceIn(0f, 1f)
+                    }
+                    val spWidthTaper = mix(1f, 1f - 0.68f * smoothstep(0.15f, 1f, spAlong), spOffFrac)
+                    val rowWidthTaper = mix(1f, 1f - 0.68f * smoothstep(0.15f, 1f, rowAlong), rowOffFrac)
                     val drawVein = vDist > turn * 1.98f || spInView <= 0.01f || rowInView <= 0.01f
-                    val conduitThick = mix(VEIN_THICK, 10f, gooSoft) * bridgeVis * mix(0.62f, 1f, spInView * rowInView)
+                    val conduitThick = mix(VEIN_THICK, 10f, gooSoft) * bridgeVis * mix(0.82f, 1f, spInView * rowInView) * spWidthTaper * rowWidthTaper
                     val kJoin = mix(mix(7.5f, 4.2f, farTight), 13.5f, goo) * pairVis + 0.01f
 
                     var dPath = 1e5f
@@ -836,30 +863,6 @@ internal object SpaceGlow {
                     if (drawVein) dPath = min(dPath, sdSeg(px, py, seamX, yVeinA, seamX, yVeinB))
                     val dBridge = dPath - conduitThick
                     d = smin(dRow, smin(dSpace, dBridge, kJoin), kJoin)
-
-                    val offTop = max(railTop - ys, 0f)
-                    val botAnchor = if (hasFooter) railBottom - 14f else f.stageHeight
-                    val offBot = max(ys - botAnchor, 0f)
-                    val rOffTop = max(f.headerHeight - yc, 0f); val rOffBot = max(yc - f.stageHeight, 0f)
-                    val fadeTop = if (offTop > 0f) mix(1f, smoothstep(railTop, railTop + 135f, py) * exp(-offTop / 110f), smoothstep(0f, 35f, offTop)) else 1f
-                    val fadeBot = if (offBot > 0f) {
-                        val span = if (hasFooter) 95f else 135f
-                        val decay = if (hasFooter) 55f else 110f
-                        val ramp = if (hasFooter) 30f else 35f
-                        mix(1f, (1f - smoothstep(railBottom - span, railBottom, py)) * exp(-offBot / decay), smoothstep(0f, ramp, offBot))
-                    } else 1f
-                    val rFadeTop = if (rOffTop > 0f) mix(1f, smoothstep(f.headerHeight, f.headerHeight + 125f, py) * exp(-rOffTop / 100f), smoothstep(0f, 35f, rOffTop)) else 1f
-                    val rFadeBot = if (rOffBot > 0f) mix(1f, (1f - smoothstep(f.stageHeight - 125f, f.stageHeight, py)) * exp(-rOffBot / 100f), smoothstep(0f, 35f, rOffBot)) else 1f
-                    val fadeY = fadeTop * fadeBot * rFadeTop * rFadeBot
-                    if (fadeY < 0.999f) {
-                        val onVein = 1f - smoothstep(3f, 20f, abs(px - seamX))
-                        if (onVein > 0f) {
-                            val nearRow = 1f - smoothstep(4f, 18f, dRow)
-                            val nearSpace = 1f - smoothstep(4f, 18f, dSpace)
-                            val veinOnly = onVein * (1f - max(nearRow * rowInView, nearSpace * spInView))
-                            bridgeMask = mix(1f, fadeY, veinOnly)
-                        }
-                    }
                 } else {
                     d = smin(dRow, dSpace, 6f * pairVis + 0.01f)
                 }
@@ -874,11 +877,41 @@ internal object SpaceGlow {
         val fill = 1f - smoothstep(-0.5f, 0.5f, d)
         val t = f.time
         val n = fbm(px * 0.042f + t * 0.14f, py * 0.042f - t * 0.1f)
+
+        var bridgeMask = 1f
+        if (hasBridgeHere && (spOffFrac > 0.001f || rowOffFrac > 0.001f)) {
+            val spFade = if (spOffFrac > 0.001f) {
+                val farFactor = smoothstep(20f, 480f, spOff)
+                val fadeStart = mix(0.68f, 0.22f, farFactor)
+                val fadeEnd = mix(1.08f, 0.96f, farFactor)
+                val tipFade = 1f - smoothstep(fadeStart, fadeEnd, spAlong + (0.5f - n) * 0.12f * smoothstep(0.1f, 0.7f, spAlong))
+                val farDim = mix(1f, 0.85f, farFactor)
+                mix(1f, tipFade * farDim, spOffFrac)
+            } else 1f
+            val rowFade = if (rowOffFrac > 0.001f) {
+                val farFactor = smoothstep(20f, 480f, rowOff)
+                val fadeStart = mix(0.68f, 0.22f, farFactor)
+                val fadeEnd = mix(1.08f, 0.96f, farFactor)
+                val tipFade = 1f - smoothstep(fadeStart, fadeEnd, rowAlong + (0.5f - n) * 0.12f * smoothstep(0.1f, 0.7f, rowAlong))
+                val farDim = mix(1f, 0.85f, farFactor)
+                mix(1f, tipFade * farDim, rowOffFrac)
+            } else 1f
+            val taper = spFade * rowFade
+            if (taper < 0.999f) {
+                val onVein = 1f - smoothstep(3f, 24f, abs(px - seamX))
+                if (onVein > 0f) {
+                    val nearRow = 1f - smoothstep(4f, 18f, dRow)
+                    val nearSpace = 1f - smoothstep(4f, 18f, dSpace)
+                    val veinOnly = onVein * (1f - max(nearRow * rowInView, nearSpace * spInView))
+                    bridgeMask = mix(1f, taper, veinOnly)
+                }
+            }
+        }
         val pairVis = spPres * rowPres
         val cx = mix(f.rowX, (f.spaceX + f.rowX) * 0.5f, pairVis * 0.5f)
         val cy = mix(f.rowY, (f.spaceY + f.rowY) * 0.5f, pairVis * 0.5f)
         val angle = atan2((py - cy) * 0.9f, (px - cx) * 0.55f)
-        val m = (0.5f + 0.5f * sin(angle + t * 0.52f) + (n - 0.5f) * 1.15f).coerceIn(0f, 1f)
+        val m = (0.5f + 0.5f * sin(angle + t * 0.52f) + (n - 0.5f) * 0.58f).coerceIn(0f, 1f)
         val (a, b) = f.colors
         val c = Rgb(mix(a.r, b.r, m), mix(a.g, b.g, m), mix(a.b, b.b, m))
         val rimColor = if (isLight > 0.5f) {
@@ -907,9 +940,16 @@ internal object SpaceGlow {
         val baseFill = Rgb(mix(f.sidebar.r, f.pillFill.r, baseT), mix(f.sidebar.g, f.pillFill.g, baseT), mix(f.sidebar.b, f.pillFill.b, baseT))
         val breathe = 0.86f + 0.14f * sin(t * 1.3f)
         val leftGlow = exp(-max(px - (f.rowX - f.rowHalfW), 0f) / 100f)
-        val wash = fill * mix(0.10f + 0.09f * n + 0.10f * leftGlow, 0.16f + 0.22f * n, inRail) * breathe * mix(1f, 0.85f, isLight) * shadow
+        val wash = fill * mix(0.122f + 0.045f * n + 0.10f * leftGlow, 0.215f + 0.11f * n, inRail) * breathe * mix(1f, 0.85f, isLight) * shadow
         val rim = if (d < -8.5f) 0f else exp(-soft(d, pixel) / mix(1.2f, 1.35f, isLight)) * mix(0.94f, 1.0f, isLight) * breathe * mix(1f, shadow, 0.5f)
-        val haze = if (d >= 0f) exp(-d / 9f) * mix(0.34f, 0.28f, isLight) * breathe * shadow else 0f
+        val haze = if (d >= 0f) {
+            val nSoft = smoothstep(0.18f, 0.82f, n)
+            val hazeReach = mix(15.5f, 22.0f, nSoft)
+            val hazeWindow = 1f - smoothstep(hazeReach * 0.22f, hazeReach, d)
+            val hazeEdge = smoothstep(0f, 8f, px) * (1f - smoothstep(f.totalWidth - 8f, f.totalWidth, px))
+            exp(-d / mix(6.5f, 8.5f, nSoft)) * hazeWindow * hazeWindow * mix(0.65f, 1.0f, nSoft) *
+                mix(0.36f, 0.30f, isLight) * breathe * shadow * hazeEdge
+        } else 0f
 
         val glintAt = f.seed * 2f * PI.toFloat() + (if (f.seed < 0.5f) -1f else 1f) * (2.4f + 2f * fract(f.seed * 7.31f)) * f.sinceSelect
         val off = atan2(sin(angle - glintAt), cos(angle - glintAt))
@@ -923,15 +963,16 @@ internal object SpaceGlow {
         val white = glint * rim * mix(0.36f, 0.16f, isLight)
         val alpha = (fill * mix(0.95f, 1f, inRail) + light + white).coerceIn(0f, 1f)
         val cover = 1f - min(light, 1f)
-        val footFade = if (hasFooter) 1f - smoothstep(railBottom - 14f, railBottom, py) else 1f
         val footerMask = if (footFade < 0.999f) {
             val onSidebar = smoothstep(f.railWidth - 3f, f.railWidth + 1f, px)
-            val keepRow = if (rowPres > 0.005f) 1f - smoothstep(4f, NAV_MARGIN, dRow) else 0f
+            val keepRow = if (rowPres > 0.005f) (1f - smoothstep(4f, NAV_MARGIN, dRow)) * onSidebar else 0f
+            val onSeam = 1f - smoothstep(4f, 15f, abs(px - seamX))
             val aboveRowFoot = if (rowBelowFoot > 0f) 1f - smoothstep(f.rowY - 2f, f.rowY + 12f, py) else 0f
-            val keepConduit = if (rowBelowFoot > 0f && aboveRowFoot > 0f) {
-                rowBelowFoot * aboveRowFoot * (1f - smoothstep(3f, 20f, abs(px - seamX))) * pairVis
+            val spBelowFoot = smoothstep(railBottom - 14f, railBottom + 4f, f.spaceY)
+            val keepConduit = if (hasBridgeHere) {
+                onSeam * max(rowBelowFoot * aboveRowFoot * onSidebar, spBelowFoot) * pairVis
             } else 0f
-            mix(footFade, 1f, max(keepRow, keepConduit) * onSidebar)
+            mix(footFade, 1f, max(keepRow, keepConduit))
         } else 1f
         val mask = sidebarMask * bridgeMask * footerMask
         if (mask < 0.002f) return FloatArray(4)
@@ -1366,6 +1407,7 @@ uniform float density;
 uniform float leftOffset;
 uniform float topOffset;
 uniform float railWidth;
+uniform float totalWidth;
 uniform float stageHeight;
 uniform float headerHeight;
 uniform float railTop;
@@ -1533,13 +1575,13 @@ half4 main(float2 fragCoord) {
     bool hasFooter = railBot < stageHeight - 1.0;
     float spPres = clamp(spacePresence, 0.0, 1.0);
     float rPres = clamp(rowPresence, 0.0, 1.0);
-    float botMargin = hasFooter ? 56.0 : 135.0;
+    float botMargin = hasFooter ? 95.0 : 135.0;
     float spInView = smoothstepClamped(railTop - 135.0, railTop + 26.0, spaceY)
-        * (1.0 - smoothstepClamped(railBot - 26.0, railBot + botMargin, spaceY));
+        * (1.0 - smoothstepClamped(railBot - 10.0, railBot + botMargin, spaceY));
     float rowInView = smoothstepClamped(headerHeight - 125.0, headerHeight + 22.0, rowY)
         * (1.0 - smoothstepClamped(stageHeight - 22.0, stageHeight + 125.0, rowY));
     float spFootVis = hasFooter
-        ? (1.0 - smoothstepClamped(railBot + tileHalf * 0.2, railBot + tileHalf + 24.0, spaceY))
+        ? (1.0 - smoothstepClamped(railBot + tileHalf * 0.5, railBot + tileHalf + 42.0, spaceY))
         : 1.0;
     float spVanish = (NAV_MARGIN + 8.0) * (1.0 - spFootVis) * (1.0 - spFootVis) * (1.0 - spFootVis);
     float rowBelowFoot = hasFooter
@@ -1558,19 +1600,30 @@ half4 main(float2 fragCoord) {
         ? deformedBody(px, py, rowX, rHW, rHH, rowUpper, rowLower, rowRound, rowLean, rRad, 6.5 * rPres)
             + (NAV_MARGIN + 8.0) * (1.0 - rPres) * (1.0 - rPres) * (1.0 - rPres)
         : 1e5;
+    float dSpace = 1e5;
     float d = dRow;
-    float bridgeMask = 1.0;
-    float xLeft = spaceX + spHW - 4.0;
+    bool hasBridgeHere = false;
+    float spOff = 0.0;
+    float spOffFrac = 0.0;
+    float rowOff = 0.0;
+    float rowOffFrac = 0.0;
+    float spAlong = 0.0;
+    float rowAlong = 0.0;
+    float footFade = hasFooter ? (1.0 - smoothstepClamped(railBot - 8.0, railBot, py)) : 1.0;
+    float xLeftRaw = spaceX + spHW - 4.0;
     float xRight = rowX - rHW + 5.0;
-    float seamX = clamp(railWidth - 0.5, min(xLeft, xRight), max(xLeft, xRight));
+    float seamX = clamp(railWidth - 0.5, min(xLeftRaw, xRight), max(xLeftRaw, xRight));
+    float xLeft = hasFooter ? mix(xLeftRaw, seamX, smoothstepClamped(railBot - 22.0, railBot - 2.0, spaceY)) : xLeftRaw;
 
     if (spPres > 0.005) {
-        float dSpace = deformedBody(px, py, spaceX, spHW, spHH, spaceUpper, spaceLower, spaceRound, spaceLean, spRad, 9.0 * spPres) + spVanish;
+        dSpace = deformedBody(px, py, spaceX, spHW, spHH, spaceUpper, spaceLower, spaceRound, spaceLean, spRad, 9.0 * spPres)
+            + spVanish + (hasFooter ? (1.0 - footFade) * (NAV_MARGIN + 8.0) : 0.0);
         d = dSpace;
         float pairVis = spPres * rPres;
         if (pairVis > 0.005) {
             float bridgeVis = smoothstepClamped(0.15, 0.62, pairVis);
             if (bridgeVis > 0.005 && (spInView > 0.005 || rowInView > 0.005)) {
+                hasBridgeHere = true;
                 float vDist = abs(spaceY - rowY);
                 float dir = rowY >= spaceY ? 1.0 : -1.0;
                 float goo = 1.0 - smoothstepClamped(10.0, 105.0, vDist);
@@ -1579,13 +1632,31 @@ half4 main(float2 fragCoord) {
                 float turn = min(vDist * 0.45, mix(14.0, 5.5, farTight));
                 float yMidS = spaceY + dir * turn;
                 float yMidC = rowY - dir * turn;
-                float ysMax = hasFooter ? (railBot - 6.0) : (stageHeight + 24.0);
-                float ysClamp = clamp(spaceY, railTop - 24.0, ysMax);
+                float ysClamp = clamp(spaceY, railTop - 24.0, stageHeight + 24.0);
                 float ycClamp = clamp(rowY, headerHeight - 16.0, stageHeight + 24.0);
-                float yVeinA = spInView > 0.01 ? yMidS : ysClamp;
+
+                float offTop = max(railTop - spaceY, 0.0);
+                float offBot = max(spaceY - (hasFooter ? railBot : stageHeight), 0.0);
+                spOff = max(offTop, offBot);
+                spOffFrac = smoothstepClamped(0.0, 140.0, spOff);
+                rowOff = max(max(headerHeight - rowY, 0.0), max(rowY - stageHeight, 0.0));
+                rowOffFrac = smoothstepClamped(0.0, 140.0, rowOff);
+
+                float ySpEdge = offBot > offTop ? (stageHeight + 24.0) : (railTop - 24.0);
+                float yVeinA = spInView > 0.01 ? mix(yMidS, ySpEdge, smoothstepClamped(0.0, 48.0, spOff)) : ysClamp;
                 float yVeinB = rowInView > 0.01 ? yMidC : ycClamp;
+                if (spOffFrac > 0.001 && rowInView > 0.01) {
+                    float span = max(abs(yVeinA - yMidC), 1.0);
+                    spAlong = clamp((py - yMidC) * (-dir) / span, 0.0, 1.0);
+                }
+                if (rowOffFrac > 0.001 && spInView > 0.01) {
+                    float span = max(abs(yVeinB - yMidS), 1.0);
+                    rowAlong = clamp((py - yMidS) * dir / span, 0.0, 1.0);
+                }
+                float spWidthTaper = mix(1.0, 1.0 - 0.68 * smoothstepClamped(0.15, 1.0, spAlong), spOffFrac);
+                float rowWidthTaper = mix(1.0, 1.0 - 0.68 * smoothstepClamped(0.15, 1.0, rowAlong), rowOffFrac);
                 bool drawVein = vDist > turn * 1.98 || spInView <= 0.01 || rowInView <= 0.01;
-                float conduitThick = mix(NAV_VEIN_THICK, 10.0, gooSoft) * bridgeVis * mix(0.62, 1.0, spInView * rowInView);
+                float conduitThick = mix(NAV_VEIN_THICK, 10.0, gooSoft) * bridgeVis * mix(0.82, 1.0, spInView * rowInView) * spWidthTaper * rowWidthTaper;
                 float kJoin = mix(mix(7.5, 4.2, farTight), 13.5, goo) * pairVis + 0.01;
 
                 float2 p = float2(px, py);
@@ -1595,26 +1666,6 @@ half4 main(float2 fragCoord) {
                 if (drawVein) dPath = min(dPath, sdSeg(p, float2(seamX, yVeinA), float2(seamX, yVeinB)));
                 float dBridge = dPath - conduitThick;
                 d = smin(dRow, smin(dSpace, dBridge, kJoin), kJoin);
-
-                float offTop = max(railTop - spaceY, 0.0);
-                float botAnchor = hasFooter ? (railBot - 14.0) : stageHeight;
-                float offBot = max(spaceY - botAnchor, 0.0);
-                float rOffTop = max(headerHeight - rowY, 0.0);
-                float rOffBot = max(rowY - stageHeight, 0.0);
-                float fadeTop = offTop > 0.0 ? mix(1.0, smoothstepClamped(railTop, railTop + 135.0, py) * exp(-offTop / 110.0), smoothstepClamped(0.0, 35.0, offTop)) : 1.0;
-                float fadeBot = offBot > 0.0 ? mix(1.0, (1.0 - smoothstepClamped(railBot - (hasFooter ? 95.0 : 135.0), railBot, py)) * exp(-offBot / (hasFooter ? 55.0 : 110.0)), smoothstepClamped(0.0, hasFooter ? 30.0 : 35.0, offBot)) : 1.0;
-                float rFadeTop = rOffTop > 0.0 ? mix(1.0, smoothstepClamped(headerHeight, headerHeight + 125.0, py) * exp(-rOffTop / 100.0), smoothstepClamped(0.0, 35.0, rOffTop)) : 1.0;
-                float rFadeBot = rOffBot > 0.0 ? mix(1.0, (1.0 - smoothstepClamped(stageHeight - 125.0, stageHeight, py)) * exp(-rOffBot / 100.0), smoothstepClamped(0.0, 35.0, rOffBot)) : 1.0;
-                float fadeY = fadeTop * fadeBot * rFadeTop * rFadeBot;
-                if (fadeY < 0.999) {
-                    float onVein = 1.0 - smoothstepClamped(3.0, 20.0, abs(px - seamX));
-                    if (onVein > 0.0) {
-                        float nearRow = 1.0 - smoothstepClamped(4.0, 18.0, dRow);
-                        float nearSpace = 1.0 - smoothstepClamped(4.0, 18.0, dSpace);
-                        float veinOnly = onVein * (1.0 - max(nearRow * rowInView, nearSpace * spInView));
-                        bridgeMask = mix(1.0, fadeY, veinOnly);
-                    }
-                }
             } else {
                 d = smin(dRow, dSpace, 6.0 * pairVis + 0.01);
             }
@@ -1628,11 +1679,43 @@ half4 main(float2 fragCoord) {
     float isLight = lum > 0.55 ? 1.0 : 0.0;
     float fill = 1.0 - smoothstepClamped(-0.5, 0.5, d);
     float n = fbm(px * 0.042 + time * 0.14, py * 0.042 - time * 0.1);
+
+    float bridgeMask = 1.0;
+    if (hasBridgeHere && (spOffFrac > 0.001 || rowOffFrac > 0.001)) {
+        float spFade = 1.0;
+        if (spOffFrac > 0.001) {
+            float farFactor = smoothstepClamped(20.0, 480.0, spOff);
+            float fadeStart = mix(0.68, 0.22, farFactor);
+            float fadeEnd = mix(1.08, 0.96, farFactor);
+            float tipFade = 1.0 - smoothstepClamped(fadeStart, fadeEnd, spAlong + (0.5 - n) * 0.12 * smoothstepClamped(0.1, 0.7, spAlong));
+            float farDim = mix(1.0, 0.85, farFactor);
+            spFade = mix(1.0, tipFade * farDim, spOffFrac);
+        }
+        float rowFade = 1.0;
+        if (rowOffFrac > 0.001) {
+            float farFactor = smoothstepClamped(20.0, 480.0, rowOff);
+            float fadeStart = mix(0.68, 0.22, farFactor);
+            float fadeEnd = mix(1.08, 0.96, farFactor);
+            float tipFade = 1.0 - smoothstepClamped(fadeStart, fadeEnd, rowAlong + (0.5 - n) * 0.12 * smoothstepClamped(0.1, 0.7, rowAlong));
+            float farDim = mix(1.0, 0.85, farFactor);
+            rowFade = mix(1.0, tipFade * farDim, rowOffFrac);
+        }
+        float taper = spFade * rowFade;
+        if (taper < 0.999) {
+            float onVein = 1.0 - smoothstepClamped(3.0, 24.0, abs(px - seamX));
+            if (onVein > 0.0) {
+                float nearRow = 1.0 - smoothstepClamped(4.0, 18.0, dRow);
+                float nearSpace = 1.0 - smoothstepClamped(4.0, 18.0, dSpace);
+                float veinOnly = onVein * (1.0 - max(nearRow * rowInView, nearSpace * spInView));
+                bridgeMask = mix(1.0, taper, veinOnly);
+            }
+        }
+    }
     float pairVis = spPres * rPres;
     float cx = mix(rowX, (spaceX + rowX) * 0.5, pairVis * 0.5);
     float cy = mix(rowY, (spaceY + rowY) * 0.5, pairVis * 0.5);
     float angle = atan((py - cy) * 0.9, (px - cx) * 0.55);
-    float m = clamp(0.5 + 0.5 * sin(angle + time * 0.52) + (n - 0.5) * 1.15, 0.0, 1.0);
+    float m = clamp(0.5 + 0.5 * sin(angle + time * 0.52) + (n - 0.5) * 0.58, 0.0, 1.0);
     float3 c = mix(colorA, colorB, m);
     float3 rimColor = c;
     if (isLight > 0.5) {
@@ -1659,10 +1742,19 @@ half4 main(float2 fragCoord) {
     float3 baseFill = mix(sidebar, pillFill, baseT);
     float breathe = 0.86 + 0.14 * sin(time * 1.3);
     float leftGlow = exp(-max(px - (rowX - rowHalfW), 0.0) / 100.0);
-    float wash = fill * mix(0.10 + 0.09 * n + 0.10 * leftGlow, 0.16 + 0.22 * n, inRail)
+    float wash = fill * mix(0.122 + 0.045 * n + 0.10 * leftGlow, 0.215 + 0.11 * n, inRail)
         * breathe * mix(1.0, 0.85, isLight) * shadow;
     float rim = d < -8.5 ? 0.0 : exp(-soft(d) / mix(1.2, 1.35, isLight)) * mix(0.94, 1.0, isLight) * breathe * mix(1.0, shadow, 0.5);
-    float haze = d >= 0.0 ? exp(-d / 9.0) * mix(0.34, 0.28, isLight) * breathe * shadow : 0.0;
+    float haze = 0.0;
+    if (d >= 0.0) {
+        float nSoft = smoothstepClamped(0.18, 0.82, n);
+        float hazeReach = mix(15.5, 22.0, nSoft);
+        float hazeWindow = 1.0 - smoothstepClamped(hazeReach * 0.22, hazeReach, d);
+        float tw = totalWidth > 0.0 ? totalWidth : (railWidth + 220.0);
+        float hazeEdge = smoothstepClamped(0.0, 8.0, px) * (1.0 - smoothstepClamped(tw - 8.0, tw, px));
+        haze = exp(-d / mix(6.5, 8.5, nSoft)) * hazeWindow * hazeWindow * mix(0.65, 1.0, nSoft)
+            * mix(0.36, 0.30, isLight) * breathe * shadow * hazeEdge;
+    }
 
     float glintAt = seed * 6.2831855 + (seed < 0.5 ? -1.0 : 1.0) * (2.4 + 2.0 * fract(seed * 7.31)) * sinceSelect;
     float off = atan(sin(angle - glintAt), cos(angle - glintAt));
@@ -1677,16 +1769,17 @@ half4 main(float2 fragCoord) {
     float white = glint * rim * mix(0.36, 0.16, isLight);
     float alpha = clamp(fill * mix(0.95, 1.0, inRail) + light + white, 0.0, 1.0);
     float cover = 1.0 - min(light, 1.0);
-    float footFade = hasFooter ? (1.0 - smoothstepClamped(railBot - 14.0, railBot, py)) : 1.0;
     float footerMask = 1.0;
     if (footFade < 0.999) {
         float onSidebar = smoothstepClamped(railWidth - 3.0, railWidth + 1.0, px);
-        float keepRow = rPres > 0.005 ? (1.0 - smoothstepClamped(4.0, NAV_MARGIN, dRow)) : 0.0;
+        float keepRow = rPres > 0.005 ? (1.0 - smoothstepClamped(4.0, NAV_MARGIN, dRow)) * onSidebar : 0.0;
+        float onSeam = 1.0 - smoothstepClamped(4.0, 15.0, abs(px - seamX));
         float aboveRowFoot = rowBelowFoot > 0.0 ? (1.0 - smoothstepClamped(rowY - 2.0, rowY + 12.0, py)) : 0.0;
-        float keepConduit = rowBelowFoot > 0.0 && aboveRowFoot > 0.0
-            ? rowBelowFoot * aboveRowFoot * (1.0 - smoothstepClamped(3.0, 20.0, abs(px - seamX))) * pairVis
+        float spBelowFoot = smoothstepClamped(railBot - 14.0, railBot + 4.0, spaceY);
+        float keepConduit = hasBridgeHere
+            ? onSeam * max(rowBelowFoot * aboveRowFoot * onSidebar, spBelowFoot) * pairVis
             : 0.0;
-        footerMask = mix(footFade, 1.0, max(keepRow, keepConduit) * onSidebar);
+        footerMask = mix(footFade, 1.0, max(keepRow, keepConduit));
     }
     float mask = sidebarMask * bridgeMask * footerMask;
     if (mask < 0.002) return half4(0.0);
@@ -1712,6 +1805,7 @@ private class NavGlowShader {
         shader.setFloatUniform("leftOffset", leftOffset)
         shader.setFloatUniform("topOffset", topOffset)
         shader.setFloatUniform("railWidth", f.railWidth)
+        shader.setFloatUniform("totalWidth", f.totalWidth)
         shader.setFloatUniform("stageHeight", f.stageHeight)
         shader.setFloatUniform("headerHeight", f.headerHeight)
         shader.setFloatUniform("railTop", f.railTop)
@@ -1837,8 +1931,10 @@ internal class NavGlowHostState {
         val lum = 0.299f * sb.r + 0.587f * sb.g + 0.114f * sb.b
         val pillFill = if (lum > 0.55f) SpaceGlow.Rgb(1f, 1f, 1f)
         else SpaceGlow.Rgb(min(sb.r + 0.032f, 1f), min(sb.g + 0.035f, 1f), min(sb.b + 0.050f, 1f))
+        val totalW = if (rootBounds.width > 0f) (rootBounds.width / density).coerceAtLeast(railW + 1f) else (railW + 220f)
         return SpaceGlow.NavFrame(
             railWidth = railW,
+            totalWidth = totalW,
             stageHeight = stageHeight(density),
             headerHeight = headerHeightDp(density),
             railTop = 0f,
@@ -1945,14 +2041,24 @@ internal class NavGlowHostState {
             val first = !active
             val selectionChanged = selSpace != prevSpaceId || rowKey != prevRowKey || inDirect != prevDirect
 
-            // 1:1 scroll lock when the same item moves smoothly without a selection change.
+            // 1:1 scroll lock when the same item moves without a selection change.
             if (!first && !selectionChanged) {
-                if (prevSpaceTargetY != null && spTargetY != null && abs(spTargetY - prevSpaceTargetY!!) > 0.05f) {
-                    spSpring.shift(spTargetY - prevSpaceTargetY!!)
+                val prevSpY = prevSpaceTargetY
+                if (prevSpY != null && spTargetY != null && spTargetY != prevSpY) {
+                    if (abs(spSpring.y - prevSpY) < 0.5f && abs(spSpring.velocity) < 1f) {
+                        spSpring = SpaceGlow.Spring.at(spTargetY)
+                    } else {
+                        spSpring.shift(spTargetY - prevSpY)
+                    }
                 }
+                val prevRY = prevRowTargetY
                 val newRowCY = rowRect?.center?.y
-                if (prevRowTargetY != null && newRowCY != null && abs(newRowCY - prevRowTargetY!!) > 0.05f) {
-                    rSpring.shift(newRowCY - prevRowTargetY!!)
+                if (prevRY != null && newRowCY != null && newRowCY != prevRY) {
+                    if (abs(rSpring.y - prevRY) < 0.5f && abs(rSpring.velocity) < 1f) {
+                        rSpring = SpaceGlow.Spring.at(newRowCY)
+                    } else {
+                        rSpring.shift(newRowCY - prevRY)
+                    }
                 }
             }
             prevSpaceTargetY = spTargetY
@@ -2059,7 +2165,7 @@ internal class NavGlowHostState {
                 wokeFromIdle = false
                 1f / 120f
             } else {
-                (now - last) / 1_000_000_000f
+                ((now - last) / 1_000_000_000f).coerceIn(0f, 0.1f)
             }
             last = now
 
@@ -2109,34 +2215,37 @@ internal class NavGlowHostState {
 
             val glinting = sinceSelect < GLINT_DONE
             if (!moving && !glinting) {
-                // At rest the glow keeps its last frame until selection, scroll, or layout changes, as on Apple and web.
+                // At rest, wake immediately on selection/scroll/layout changes or tick gently
+                // at ~15 fps while visible and resumed so the glow noise drifts softly.
                 val savedSpY = selSpace?.let { spaceCentersInRoot[it] }
                 val savedRoot = rootBounds
                 val savedFooterBot = railViewportBottomInRoot
                 val savedHasFooter = hasRailFooter
-                snapshotFlow {
-                    listOf(
-                        selectedSpaceState.value,
-                        activeRowKeyState.value,
-                        inDirectState.value,
-                        selSpace?.let { spaceCentersInRoot[it] },
-                        rowKey?.let { rowRectsInRoot[it] },
-                        coveredState.value,
-                        rootBounds,
-                        railViewportBottomInRoot,
-                        hasRailFooter,
-                    )
-                }.first {
-                    val nextSp = if (inDirectState.value) null else selectedSpaceState.value
-                    nextSp != selSpace || activeRowKeyState.value != rowKey ||
-                        inDirectState.value != inDirect || coveredState.value != covered ||
-                        (selSpace?.let { spaceCentersInRoot[it] }) != savedSpY ||
-                        (rowKey?.let { rowRectsInRoot[it] }) != rawRowRect ||
-                        rootBounds != savedRoot ||
-                        railViewportBottomInRoot != savedFooterBot ||
-                        hasRailFooter != savedHasFooter
+                val woke = withTimeoutOrNull(66L) {
+                    snapshotFlow {
+                        listOf(
+                            selectedSpaceState.value,
+                            activeRowKeyState.value,
+                            inDirectState.value,
+                            selSpace?.let { spaceCentersInRoot[it] },
+                            rowKey?.let { rowRectsInRoot[it] },
+                            coveredState.value,
+                            rootBounds,
+                            railViewportBottomInRoot,
+                            hasRailFooter,
+                        )
+                    }.first {
+                        val nextSp = if (inDirectState.value) null else selectedSpaceState.value
+                        nextSp != selSpace || activeRowKeyState.value != rowKey ||
+                            inDirectState.value != inDirect || coveredState.value != covered ||
+                            (selSpace?.let { spaceCentersInRoot[it] }) != savedSpY ||
+                            (rowKey?.let { rowRectsInRoot[it] }) != rawRowRect ||
+                            rootBounds != savedRoot ||
+                            railViewportBottomInRoot != savedFooterBot ||
+                            hasRailFooter != savedHasFooter
+                    }
                 }
-                wokeFromIdle = true
+                if (woke != null) wokeFromIdle = true
             }
         }
     }

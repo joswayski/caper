@@ -323,7 +323,7 @@ function sampleIcon(url: string, done: () => void) {
 
 const VERTEX = "attribute vec2 a; void main() { gl_Position = vec4(a, 0., 1.); }";
 const FRAGMENT = `precision highp float;
-uniform float uBuffer, uScale, uTop, uLeft, uRailW, uHeaderH, uStageH, uRailTop, uRailBot, uHalf, uRadius;
+uniform float uBuffer, uScale, uTop, uLeft, uRailW, uTotalW, uHeaderH, uStageH, uRailTop, uRailBot, uHalf, uRadius;
 uniform vec2 uSpacePos, uRowPos, uRowHalf;
 uniform float uSpaceUpper, uSpaceLower, uSpaceRound, uSpaceLean, uSpacePres;
 uniform float uRowUpper, uRowLower, uRowRound, uRowLean, uRowPres, uRowRadius;
@@ -393,12 +393,12 @@ void main() {
   float spPres = clamp(uSpacePres, 0., 1.);
   float rowPres = clamp(uRowPres, 0., 1.);
 
-  // Continuous off-screen visibility ramps; tighten bottom ramp when a pinned rail footer bounds the spaces list.
-  float botMargin = hasFooter ? 56.0 : 135.0;
+  // Continuous off-screen visibility ramps; keep the bottom ramp gradual even with a pinned footer.
+  float botMargin = hasFooter ? 95.0 : 135.0;
   float spInView = ss(uRailTop - 135., uRailTop + 26., uSpacePos.y)
-    * (1. - ss(railBot - 26., railBot + botMargin, uSpacePos.y));
+    * (1. - ss(railBot - 10., railBot + botMargin, uSpacePos.y));
   float rowInView = ss(uHeaderH - 125., uHeaderH + 22., uRowPos.y) * (1. - ss(uStageH - 22., uStageH + 125., uRowPos.y));
-  float spFootVis = hasFooter ? (1. - ss(railBot + uHalf * 0.2, railBot + uHalf + 24.0, uSpacePos.y)) : 1.0;
+  float spFootVis = hasFooter ? (1. - ss(railBot + uHalf * 0.5, railBot + uHalf + 42.0, uSpacePos.y)) : 1.0;
   float spVanish = (NAV_MARGIN + 8.0) * (1. - spFootVis) * (1. - spFootVis) * (1. - spFootVis);
   float rowBelowFoot = hasFooter
     ? ss(railBot - 14.0, railBot + 4.0, uRowPos.y) * (1. - ss(railBot - 22.0, railBot + 16.0, uSpacePos.y))
@@ -416,15 +416,24 @@ void main() {
 
   float dSpace = 1e5;
   float d = dRow;
-  float bridgeMask = 1.0;
+  bool hasBridgeHere = false;
+  float spOff = 0.0;
+  float spOffFrac = 0.0;
+  float rowOff = 0.0;
+  float rowOffFrac = 0.0;
+  float spAlong = 0.0;
+  float rowAlong = 0.0;
+  float footFade = hasFooter ? (1. - ss(railBot - 8.0, railBot, p.y)) : 1.0;
   vec2 spHalf = mix(vec2(6., 6.), vec2(uHalf + 2.5), spPres);
-  float xLeft = uSpacePos.x + spHalf.x - 4.;
+  float xLeftRaw = uSpacePos.x + spHalf.x - 4.;
   float xRight = uRowPos.x - mix(8., uRowHalf.x, rowPres) + 5.;
-  float seamX = clamp(uRailW - 0.5, min(xLeft, xRight), max(xLeft, xRight));
+  float seamX = clamp(uRailW - 0.5, min(xLeftRaw, xRight), max(xLeftRaw, xRight));
+  float xLeft = hasFooter ? mix(xLeftRaw, seamX, ss(railBot - 22.0, railBot - 2.0, uSpacePos.y)) : xLeftRaw;
 
   if (spPres > 0.005) {
     float spRad = mix(5., uRadius + 2.0, spPres);
     dSpace = deformedBox(p, uSpacePos, spHalf, uSpaceUpper, uSpaceLower, uSpaceRound, uSpaceLean, spRad, 9.0 * spPres) + spVanish;
+    if (hasFooter) dSpace += (1.0 - footFade) * (NAV_MARGIN + 8.0);
     d = dSpace;
 
     float pairVis = spPres * rowPres;
@@ -442,13 +451,45 @@ void main() {
       float bothVis = spInView * rowInView;
 
       if (bridgeVis > 0.005 && (spInView > 0.005 || rowInView > 0.005)) {
-        float ySMax = hasFooter ? (railBot - 6.0) : (uStageH + 24.0);
-        float ySClamp = clamp(yS, uRailTop - 24., ySMax);
+        hasBridgeHere = true;
+        float ySClamp = clamp(yS, uRailTop - 24., uStageH + 24.);
         float yCClamp = clamp(yC, uHeaderH - 16., uStageH + 24.);
         float turn = min(vDist * 0.45, mix(14.0, 5.5, farTight));
         float yMidS = yS + dir * turn;
         float yMidC = yC - dir * turn;
-        float conduitThick = mix(VEIN_THICK, 10.0, gooSoft) * bridgeVis * mix(0.62, 1.0, bothVis);
+
+        // When either end scrolls off-screen, keep the conduit reaching all the way toward that
+        // screen edge (including along the seam past the rail footer) while narrowing and
+        // dissolving through the fbm noise proportionally to off-screen distance.
+        float offTop = max(0., uRailTop - yS);
+        float botAnchor = hasFooter ? railBot : uStageH;
+        float offBot = max(0., yS - botAnchor);
+        spOff = max(offTop, offBot);
+        spOffFrac = ss(0., 140., spOff);
+
+        float rowOffTop = max(0., uHeaderH - yC);
+        float rowOffBot = max(0., yC - uStageH);
+        rowOff = max(rowOffTop, rowOffBot);
+        rowOffFrac = ss(0., 140., rowOff);
+
+        float ySpEdge = offBot > offTop ? (uStageH + 24.) : (uRailTop - 24.);
+        float yVeinA = spInView > 0.01
+          ? mix(yMidS, ySpEdge, ss(0., 48., spOff))
+          : ySClamp;
+        float yVeinB = rowInView > 0.01 ? yMidC : yCClamp;
+
+        if (spOffFrac > 0.001 && rowInView > 0.01) {
+          float span = max(abs(yVeinA - yMidC), 1.0);
+          spAlong = clamp((p.y - yMidC) * (-dir) / span, 0.0, 1.0);
+        }
+        if (rowOffFrac > 0.001 && spInView > 0.01) {
+          float span = max(abs(yVeinB - yMidS), 1.0);
+          rowAlong = clamp((p.y - yMidS) * dir / span, 0.0, 1.0);
+        }
+
+        float spWidthTaper = mix(1.0, 1.0 - 0.68 * ss(0.15, 1.0, spAlong), spOffFrac);
+        float rowWidthTaper = mix(1.0, 1.0 - 0.68 * ss(0.15, 1.0, rowAlong), rowOffFrac);
+        float conduitThick = mix(VEIN_THICK, 10.0, gooSoft) * bridgeVis * mix(0.82, 1.0, bothVis) * spWidthTaper * rowWidthTaper;
 
         float dPath = 1e5;
         if (spInView > 0.01) {
@@ -457,8 +498,6 @@ void main() {
         if (rowInView > 0.01) {
           dPath = min(dPath, sdQuadCurve(p, vec2(seamX, yMidC), vec2(seamX, yC), vec2(xRight, yC)));
         }
-        float yVeinA = spInView > 0.01 ? yMidS : ySClamp;
-        float yVeinB = rowInView > 0.01 ? yMidC : yCClamp;
         if (vDist > turn * 1.98 || spInView <= 0.01 || rowInView <= 0.01) {
           dPath = min(dPath, sdSeg(p, vec2(seamX, yVeinA), vec2(seamX, yVeinB)));
         }
@@ -466,22 +505,6 @@ void main() {
         float kJoin = mix(mix(7.5, 4.2, farTight), 13.5, goo) * pairVis + 0.01;
         float dWithSpace = smin(dSpace, dBridge, kJoin);
         d = smin(dRow, dWithSpace, kJoin);
-
-        float offTop = max(0., uRailTop - yS);
-        float botAnchor = hasFooter ? (railBot - 14.0) : uStageH;
-        float offBot = max(0., yS - botAnchor);
-        float rowOffTop = max(0., uHeaderH - yC);
-        float rowOffBot = max(0., yC - uStageH);
-        float fadeTop = offTop > 0. ? mix(1.0, ss(uRailTop, uRailTop + 135., p.y) * exp(-offTop / 110.), ss(0., 35., offTop)) : 1.0;
-        float fadeBot = offBot > 0. ? mix(1.0, (1. - ss(railBot - (hasFooter ? 95.0 : 135.0), railBot, p.y)) * exp(-offBot / (hasFooter ? 55.0 : 110.0)), ss(0., hasFooter ? 30.0 : 35.0, offBot)) : 1.0;
-        float rFadeTop = rowOffTop > 0. ? mix(1.0, ss(uHeaderH, uHeaderH + 125., p.y) * exp(-rowOffTop / 100.), ss(0., 35., rowOffTop)) : 1.0;
-        float rFadeBot = rowOffBot > 0. ? mix(1.0, (1. - ss(uStageH - 125., uStageH, p.y)) * exp(-rowOffBot / 100.), ss(0., 35., rowOffBot)) : 1.0;
-        float onVein = 1. - ss(3., 20., abs(p.x - seamX));
-        float nearRow = 1. - ss(4., 18., dRow);
-        float nearSpace = 1. - ss(4., 18., dSpace);
-        float taper = fadeTop * fadeBot * rFadeTop * rFadeBot;
-        float veinOnly = onVein * (1. - max(nearRow * rowInView, nearSpace * spInView));
-        bridgeMask = mix(1.0, taper, veinOnly);
       } else {
         d = smin(dRow, dSpace, 6.0 * pairVis + 0.01);
       }
@@ -495,10 +518,40 @@ void main() {
   float fill = 1. - ss(-.5, .5, d);
   float n = fbm(vec2(p.x * .042 + uTime * .14, p.y * .042 - uTime * .1));
 
+  float bridgeMask = 1.0;
+  if (hasBridgeHere && (spOffFrac > 0.001 || rowOffFrac > 0.001)) {
+    float spFade = 1.0;
+    if (spOffFrac > 0.001) {
+      float farFactor = ss(20.0, 480.0, spOff);
+      float fadeStart = mix(0.68, 0.22, farFactor);
+      float fadeEnd = mix(1.08, 0.96, farFactor);
+      float tipFade = 1.0 - ss(fadeStart, fadeEnd, spAlong + (0.5 - n) * 0.12 * ss(0.1, 0.7, spAlong));
+      float farDim = mix(1.0, 0.85, farFactor);
+      spFade = mix(1.0, tipFade * farDim, spOffFrac);
+    }
+    float rowFade = 1.0;
+    if (rowOffFrac > 0.001) {
+      float farFactor = ss(20.0, 480.0, rowOff);
+      float fadeStart = mix(0.68, 0.22, farFactor);
+      float fadeEnd = mix(1.08, 0.96, farFactor);
+      float tipFade = 1.0 - ss(fadeStart, fadeEnd, rowAlong + (0.5 - n) * 0.12 * ss(0.1, 0.7, rowAlong));
+      float farDim = mix(1.0, 0.85, farFactor);
+      rowFade = mix(1.0, tipFade * farDim, rowOffFrac);
+    }
+    float taper = spFade * rowFade;
+    if (taper < 0.999) {
+      float onVein = 1. - ss(3., 24., abs(p.x - seamX));
+      float nearRow = 1. - ss(4., 18., dRow);
+      float nearSpace = 1. - ss(4., 18., dSpace);
+      float veinOnly = onVein * (1. - max(nearRow * rowInView, nearSpace * spInView));
+      bridgeMask = mix(1.0, taper, veinOnly);
+    }
+  }
+
   vec2 centerRef = mix(uRowPos, (uSpacePos + uRowPos) * 0.5, spPres * rowPres * 0.5);
   vec2 q = p - centerRef;
   float angle = atan(q.y * 0.9, q.x * 0.55);
-  float m = clamp(.5 + .5 * sin(angle + uTime * .52) + (n - .5) * 1.15, 0., 1.);
+  float m = clamp(.5 + .5 * sin(angle + uTime * .52) + (n - .5) * 0.58, 0., 1.);
   vec3 c = mix(uA, uB, m);
   float breathe = .86 + .14 * sin(uTime * 1.3);
 
@@ -526,10 +579,16 @@ void main() {
   float inRail = 1. - ss(uRailW - 6., uRailW + 8., p.x);
   vec3 baseFill = mix(uSidebar, uPillFill, ss(uRailW - 4., uRailW + 10., p.x));
   float leftGlow = exp(-max(p.x - (uRowPos.x - uRowHalf.x), 0.) / 100.);
-  float wash = fill * mix(.10 + .09 * n + .10 * leftGlow, .16 + .22 * n, inRail) * breathe * mix(1.0, 0.85, isLight) * shadow;
+  float wash = fill * mix(.122 + .045 * n + .10 * leftGlow, .215 + .11 * n, inRail) * breathe * mix(1.0, 0.85, isLight) * shadow;
 
   float rim = exp(-soft(d) / mix(1.2, 1.35, isLight)) * mix(.94, 1.0, isLight) * breathe * mix(1., shadow, .5);
-  float haze = d >= 0. ? exp(-d / 9.0) * mix(.34, .28, isLight) * breathe * shadow : 0.;
+  float nSoft = ss(0.18, 0.82, n);
+  float hazeReach = mix(15.5, 22.0, nSoft);
+  float hazeWindow = 1.0 - ss(hazeReach * 0.22, hazeReach, d);
+  float hazeEdge = ss(0.0, 8.0, p.x) * (1.0 - ss(uTotalW - 8.0, uTotalW, p.x));
+  float haze = d >= 0.
+    ? exp(-d / mix(6.5, 8.5, nSoft)) * hazeWindow * hazeWindow * mix(0.65, 1.0, nSoft) * mix(.36, .30, isLight) * breathe * shadow * hazeEdge
+    : 0.;
 
   float glintAt = uSeed * 6.2831855 + (uSeed < .5 ? -1. : 1.) * (2.6 + 2. * fract(uSeed * 7.31)) * uSince;
   float off = atan(sin(angle - glintAt), cos(angle - glintAt));
@@ -541,16 +600,17 @@ void main() {
   float white = glint * rim * mix(.36, .16, isLight);
   float alpha = clamp(fill * mix(0.95, 1.0, inRail) + light + white, 0., 1.);
   float cover = 1. - min(light, 1.);
-  float footFade = hasFooter ? (1. - ss(railBot - 14.0, railBot, p.y)) : 1.0;
   float footerMask = 1.0;
   if (footFade < 0.999) {
     float onSidebar = ss(uRailW - 3.0, uRailW + 1.0, p.x);
-    float keepRow = rowPres > 0.005 ? (1. - ss(4.0, NAV_MARGIN, dRow)) : 0.0;
+    float keepRow = rowPres > 0.005 ? (1. - ss(4.0, NAV_MARGIN, dRow)) * onSidebar : 0.0;
+    float onSeam = 1. - ss(4.0, 15.0, abs(p.x - seamX));
     float aboveRowFoot = rowBelowFoot > 0.0 ? (1. - ss(uRowPos.y - 2.0, uRowPos.y + 12.0, p.y)) : 0.0;
-    float keepConduit = rowBelowFoot > 0.0 && aboveRowFoot > 0.0
-      ? rowBelowFoot * aboveRowFoot * (1. - ss(3.0, 20.0, abs(p.x - seamX))) * spPres * rowPres
+    float spBelowFoot = ss(railBot - 14.0, railBot + 4.0, uSpacePos.y);
+    float keepConduit = hasBridgeHere
+      ? onSeam * max(rowBelowFoot * aboveRowFoot * onSidebar, spBelowFoot) * spPres * rowPres
       : 0.0;
-    footerMask = mix(footFade, 1.0, max(keepRow, keepConduit) * onSidebar);
+    footerMask = mix(footFade, 1.0, max(keepRow, keepConduit));
   }
   float mask = sidebarMask * bridgeMask * footerMask;
   if (mask < 0.002) { gl_FragColor = vec4(0.); return; }
@@ -564,6 +624,7 @@ const UNIFORMS = [
   "uTop",
   "uLeft",
   "uRailW",
+  "uTotalW",
   "uHeaderH",
   "uStageH",
   "uRailTop",
@@ -660,7 +721,7 @@ const SpaceGlow = memo(function SpaceGlow({
     const railList = rail?.querySelector<HTMLElement>(":scope > .space-rail-list") ?? rail;
     const room = rail?.closest<HTMLElement>(".call-room.spaces-room");
     const panel = room?.querySelector<HTMLElement>(":scope > .people-panel");
-    const sideHost = panel?.querySelector<HTMLElement>(":scope > .sidebar-channels") ?? panel;
+    const sideHost = panel ?? null;
     const sideCanvas = sideHost?.querySelector<HTMLCanvasElement>(":scope > .nav-glow-sidebar") ?? null;
     if (!railCanvas || !rail || !railList) return;
 
@@ -702,14 +763,17 @@ const SpaceGlow = memo(function SpaceGlow({
     let prevSpaceId: string | undefined;
     let prevRowKey: string | undefined;
     let prevInDirect: boolean | undefined;
+    let prevSpaceTargetY: number | undefined;
+    let prevRowTargetY: number | undefined;
     let since = 99;
     let seed = 0.4;
     let fast = false;
     let primed = false;
     let frame = 0;
+    let ambientTimer = 0;
     let last = 0;
-    // The drift and breathing clock, in seconds: it runs only on animated frames, so a
-    // resting glow that redraws (a scroll, a theme change) shows the same phase.
+    // The drift and breathing clock, in seconds: advances at 60–120 fps during transitions
+    // and gently at ~15 fps while visible and focused so the glow noise stays softly alive.
     let clock = 0;
     let sidebarColor: Rgb = [13 / 255, 14 / 255, 17 / 255];
     let pillFillColor: Rgb = [21 / 255, 23 / 255, 30 / 255];
@@ -744,6 +808,10 @@ const SpaceGlow = memo(function SpaceGlow({
       if (frame) {
         cancelAnimationFrame(frame);
         frame = 0;
+      }
+      if (ambientTimer) {
+        window.clearTimeout(ambientTimer);
+        ambientTimer = 0;
       }
     };
 
@@ -865,6 +933,8 @@ const SpaceGlow = memo(function SpaceGlow({
         prevSpaceId = undefined;
         prevRowKey = undefined;
         prevInDirect = undefined;
+        prevSpaceTargetY = undefined;
+        prevRowTargetY = undefined;
         return;
       }
       if (lastHidden !== false) {
@@ -915,6 +985,20 @@ const SpaceGlow = memo(function SpaceGlow({
       const targetRowHH = targetRowPres > 0.5 && activeRowRect ? activeRowRect.hh : 14;
       const targetRowY = activeRowRect ? activeRowRect.cy : rowY ? rowY.y : targetSpY;
 
+      // 1:1 scroll lock when the active space or channel/DM moves without a selection change.
+      if (!firstFrame && !selectionChanged && !reduced.matches && !covered) {
+        if (spaceY && prevSpaceTargetY !== undefined && targetSpY !== prevSpaceTargetY) {
+          if (!fast && Math.abs(spaceY.y - prevSpaceTargetY) < 0.5) spaceY = new Glide(targetSpY);
+          else spaceY.shift(targetSpY - prevSpaceTargetY);
+        }
+        if (rowY && activeRowRect && prevRowTargetY !== undefined && targetRowY !== prevRowTargetY) {
+          if (!fast && Math.abs(rowY.y - prevRowTargetY) < 0.5) rowY = new Glide(targetRowY);
+          else rowY.shift(targetRowY - prevRowTargetY);
+        }
+      }
+      prevSpaceTargetY = targetSpY;
+      prevRowTargetY = activeRowRect ? targetRowY : undefined;
+
       if (firstFrame || reduced.matches || covered || !spaceY || !rowY) {
         if (covered) since = 99;
         spaceY = new Glide(targetSpY);
@@ -962,7 +1046,8 @@ const SpaceGlow = memo(function SpaceGlow({
           moving = colB[i].step(targetCols[1][i], stepDt) || moving;
         }
         since += stepDt;
-        clock = (clock + stepDt) % 3600;
+        const clockDt = fast ? stepDt : active() ? dt : 0;
+        clock = (clock + clockDt) % 3600;
       }
 
       fast = moving || since < 1.2;
@@ -1031,6 +1116,7 @@ const SpaceGlow = memo(function SpaceGlow({
         gl.uniform1f(u.uTop, top);
         gl.uniform1f(u.uLeft, left);
         gl.uniform1f(u.uRailW, railW);
+        gl.uniform1f(u.uTotalW, sideLeft + panelW);
         gl.uniform1f(u.uHeaderH, headerH);
         gl.uniform1f(u.uStageH, stageH);
         gl.uniform1f(u.uRailTop, railTop);
@@ -1066,7 +1152,7 @@ const SpaceGlow = memo(function SpaceGlow({
       };
 
       // Both canvases are stationary viewport-aligned slices, so rail & sidebar stay locked at the seam during scroll.
-      const railMax = Math.min(clampedMax, railBottom);
+      const railMax = clampedMax;
       const railDrawH = Math.max(0, railMax - clampedMin);
       const railTransform = `translateY(${clampedMin}px)`;
       if (railTransform !== lastRailTransform) {
@@ -1094,13 +1180,24 @@ const SpaceGlow = memo(function SpaceGlow({
         paintSlice(sideCanvas, sideSetup, sideLeft, panelW, sideMin, sideDrawH, true);
       }
 
-      // At rest the canvases keep their last frame and nothing redraws until something
-      // changes, as on Apple: no GPU work while Caper sits open.
-      if (fast && !reduced.matches && !covered && active()) schedule();
+      // Run at display refresh during hops/glints, and drift gently at ~15 fps while visible
+      // and focused so the glow noise stays softly alive without burning idle GPU.
+      if (!reduced.matches && !covered && active()) {
+        if (fast) schedule();
+        else scheduleAmbient();
+      }
     };
 
     const schedule = () => {
       if (!frame && !railLost && railSetup) frame = requestAnimationFrame(draw);
+    };
+    const scheduleAmbient = () => {
+      if (!frame && !ambientTimer && !railLost && railSetup) {
+        ambientTimer = window.setTimeout(() => {
+          ambientTimer = 0;
+          schedule();
+        }, 66);
+      }
     };
     kick.current = (prime = false) => {
       layoutDirty = true;
@@ -1114,27 +1211,12 @@ const SpaceGlow = memo(function SpaceGlow({
     };
     const wake = () => kick.current();
 
-    // 1:1 scroll lock on rail & sidebar scrollers so scrolling never rubber-bands the glow.
-    let lastRailScroll = railList.scrollTop;
-    const onRailScroll = () => {
-      const next = railList.scrollTop;
-      const dy = lastRailScroll - next;
-      lastRailScroll = next;
-      if (spaceY && !propsRef.current.inDirect) spaceY.shift(dy);
-      kick.current();
-    };
-    const scrollPositions = new WeakMap<Element, number>();
-    const onSidebarScroll = (event: Event) => {
-      const target = event.target;
-      if (!(target instanceof HTMLElement)) return;
-      const prev = scrollPositions.get(target) ?? target.scrollTop;
-      const dy = prev - target.scrollTop;
-      scrollPositions.set(target, target.scrollTop);
-      if (dy !== 0) {
-        if (rowY && rowPres.to > 0.5) rowY.shift(dy);
-        if (spaceY && propsRef.current.inDirect) spaceY.shift(dy);
-      }
-      kick.current();
+    // 1:1 scroll lock on rail & sidebar scrollers: redraw synchronously in the scroll turn
+    // so the WebGL slices land on the same paint as the scrolled DOM without a 1-frame rAF lag.
+    const onScrollSync = () => {
+      layoutDirty = true;
+      cancelScheduled();
+      if (!railLost && railSetup) draw(performance.now());
     };
 
     const onBlur = () => {
@@ -1154,8 +1236,8 @@ const SpaceGlow = memo(function SpaceGlow({
     resize.observe(rail);
     if (railList !== rail) resize.observe(railList);
     if (sideHost) resize.observe(sideHost);
-    railList.addEventListener("scroll", onRailScroll, { passive: true });
-    sideHost?.addEventListener("scroll", onSidebarScroll, { passive: true, capture: true });
+    railList.addEventListener("scroll", onScrollSync, { passive: true });
+    sideHost?.addEventListener("scroll", onScrollSync, { passive: true, capture: true });
     window.addEventListener("resize", wake);
     document.addEventListener("visibilitychange", wake);
     window.addEventListener("focus", wake);
@@ -1205,8 +1287,8 @@ const SpaceGlow = memo(function SpaceGlow({
       cancelScheduled();
       themeObserver.disconnect();
       resize.disconnect();
-      railList.removeEventListener("scroll", onRailScroll);
-      sideHost?.removeEventListener("scroll", onSidebarScroll, true);
+      railList.removeEventListener("scroll", onScrollSync);
+      sideHost?.removeEventListener("scroll", onScrollSync, true);
       window.removeEventListener("resize", wake);
       document.removeEventListener("visibilitychange", wake);
       window.removeEventListener("focus", wake);

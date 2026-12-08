@@ -48,14 +48,11 @@
   width: 100%;
   pointer-events: none;
 }
-/* The sidebar half of the unified liquid glow, painted behind channels and DMs inside the sidebar card. */
+/* The sidebar half of the unified liquid glow, painted behind channels, DMs, and the voice dock. */
 .people-panel {
   position: relative;
 }
-.sidebar-channels {
-  position: relative;
-}
-.sidebar-channels > .nav-glow-sidebar {
+.people-panel > .nav-glow-sidebar {
   position: absolute;
   top: 0;
   left: 0;
@@ -63,9 +60,12 @@
   width: 100%;
   pointer-events: none;
 }
-.sidebar-channels > :not(.nav-glow-sidebar) {
+.people-panel > :not(.nav-glow-sidebar, .channel-sidebar-resize) {
   position: relative;
   z-index: 1;
+}
+.sidebar-channels {
+  position: relative;
 }
 /* When WebGL unified nav glow is active, active channels and DMs use the liquid pill
    behind them instead of the flat static green fill, and the header leaves the seam clear. */
@@ -4202,9 +4202,9 @@ html[data-resizing-sections] * {
   content: "";
   position: absolute;
   left: 0;
-  right: 3px;
+  right: 10px;
   bottom: 100%;
-  height: 18px;
+  height: 12px;
   background: linear-gradient(to bottom, transparent, var(--blackout));
   pointer-events: none;
 }

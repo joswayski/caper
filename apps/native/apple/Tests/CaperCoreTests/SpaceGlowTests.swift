@@ -251,11 +251,21 @@ final class SpaceGlowTests: XCTestCase {
             colors: SpaceGlow.defaultColors, sidebar: sidebar, pillFill: SpaceGlow.Rgb(21, 23, 30) / 255
         )
         XCTAssertEqual(SpaceGlow.shadeNav(underFooter, 30, 500, 0.5)[3], 0)
-        XCTAssertEqual(SpaceGlow.shadeNav(underFooter, 59.5, 480, 0.5)[3], 0)
-        XCTAssertEqual(SpaceGlow.shadeNav(underFooter, 64, 500, 0.5)[3], 0)
+        XCTAssertEqual(SpaceGlow.shadeNav(underFooter, 78, 500, 0.5)[3], 0)
+        XCTAssertGreaterThan(SpaceGlow.shadeNav(underFooter, 59.5, 480, 0.5)[3], 0.3)
         XCTAssertGreaterThan(SpaceGlow.shadeNav(underFooter, 168, 140, 0.5)[3], 0.85)
+        // Off-screen space keeps reaching proportionally down toward the bottom edge while fading smoothly.
+        let nearRow = SpaceGlow.shadeNav(underFooter, 59.5, 220, 0.5)[3]
+        let nearBottom = SpaceGlow.shadeNav(underFooter, 59.5, 580, 0.5)[3]
+        XCTAssertGreaterThan(nearRow, 0.5)
+        XCTAssertGreaterThan(nearBottom, 0.15)
+        XCTAssertGreaterThan(nearRow, nearBottom)
+        // Outer haze drops to zero before NAV_MARGIN and at the outer edge (no hard box cutoff).
+        XCTAssertLessThan(SpaceGlow.shadeNav(underFooter, 168, 140 + 16 + 24, 0.5)[3], 1e-4)
+        XCTAssertLessThan(SpaceGlow.shadeNav(underFooter, underFooter.totalWidth - 0.1, 140, 0.5)[3], 1e-3)
         if let (_, bot) = SpaceGlow.navBand(underFooter, xStart: 0, xEnd: 60) {
-            XCTAssertLessThanOrEqual(bot, 470)
+            XCTAssertGreaterThan(bot, 470)
+            XCTAssertLessThanOrEqual(bot, 600)
         }
 
         let dmBesideFooter = SpaceGlow.NavFrame(

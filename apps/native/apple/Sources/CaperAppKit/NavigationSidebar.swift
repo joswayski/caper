@@ -21,7 +21,7 @@ import CaperCore
     private let speakingObservation = NativeObservation()
     private let rail = NativeView()
     private let railScroll = NSScrollView()
-    private let railFooter = NativeView(NativeStyle.blackout)
+    private let railFooter = NativeView()
     private let railFooterRule = NativeView(NativeStyle.border)
     /// Soft bottom scroll-edge fade above the pinned rail footer when tiles extend beneath it.
     private let railFade = NativeRailBottomFade()
@@ -335,8 +335,8 @@ import CaperCore
                 + CGFloat(max(0, footerButtons.count - 1)) * 6 + 12
         railFooter.isHidden = footerButtons.isEmpty
         railScroll.frame = NSRect(x: 0, y: 0, width: Self.railWidth, height: max(0, bounds.height - footerHeight))
-        glow.frame = railScroll.frame
-        railFade.frame = NSRect(x: 0, y: max(0, railScroll.frame.maxY - 18), width: max(0, Self.railWidth - 3), height: min(18, railScroll.frame.height))
+        glow.frame = NSRect(x: 0, y: 0, width: Self.railWidth, height: bounds.height)
+        railFade.frame = NSRect(x: 0, y: max(0, railScroll.frame.maxY - 12), width: max(0, Self.railWidth - 10), height: min(12, railScroll.frame.height))
         railFooter.frame = NSRect(x: 0, y: railScroll.frame.maxY, width: Self.railWidth, height: footerHeight)
         railFooterRule.frame = NSRect(x: 12, y: 0, width: Self.railWidth - 24, height: 1)
         for (index, child) in footerButtons.enumerated() {
@@ -465,7 +465,7 @@ import CaperCore
         let railScrollOffset = rail.convert(NSPoint.zero, to: sidebar).y
         let railTopOffset = glow.convert(NSPoint.zero, to: sidebar).y
         let hasFooter = !railFooter.isHidden
-        let railBottom = hasFooter ? glow.convert(NSPoint(x: 0, y: glow.bounds.height), to: sidebar).y : stageHeight
+        let railBottom = hasFooter ? railScroll.convert(NSPoint(x: 0, y: railScroll.bounds.height), to: sidebar).y : stageHeight
         let canScrollDown = railScroll.contentView.bounds.maxY < rail.bounds.height - 2
         railFade.isHidden = !(hasFooter && canScrollDown)
         let tiles = zip(railSpaceIDs, tops).map { id, top in
@@ -521,7 +521,7 @@ import CaperCore
             let rowView: NSView? = browsing ? browseRows[chID] : (channelCards[chID]?.heading ?? channelCards[chID])
             if let rowView {
                 let rect = rowView.convert(rowView.bounds, to: sidebar)
-                if rect.width > 0 && rect.height > 0 && rect.maxY > channels.frame.minY - 125 && rect.minY < channels.frame.maxY + 125 {
+                if rect.width > 0 && rect.height > 0 {
                     activeRow = SpaceGlowRow(key: "ch:\(chID)", rect: rect, radius: CaperTheme.Radius.control)
                 }
             }

@@ -212,7 +212,7 @@ class SpaceGlowTest {
     @Test
     fun navFooterBlocksSpaceBleedAndKeepsSidebarRowsBelow() {
         val underFooter = SpaceGlow.NavFrame(
-            railWidth = 60f, stageHeight = 600f, headerHeight = 56f, railTop = 0f, railBottom = 470f,
+            railWidth = 60f, totalWidth = 290f, stageHeight = 600f, headerHeight = 56f, railTop = 0f, railBottom = 470f,
             tileHalf = 24f, tileRadius = 14.4f,
             tiles = floatArrayOf(440f, 515f), spaceX = 30f, spaceY = 515f, spaceUpper = 515f, spaceLower = 515f,
             spaceRound = 0f, spaceLean = 0f, spacePresence = 1f, rowX = 180f, rowY = 140f,
@@ -221,11 +221,20 @@ class SpaceGlowTest {
             colors = SpaceGlow.DEFAULT_COLORS, sidebar = sidebar, pillFill = Rgb(21f / 255f, 23f / 255f, 30f / 255f),
         )
         assertEquals(0f, SpaceGlow.shadeNav(underFooter, 30f, 500f, 0.5f)[3], 1e-4f)
-        assertEquals(0f, SpaceGlow.shadeNav(underFooter, 59.5f, 480f, 0.5f)[3], 1e-4f)
-        assertEquals(0f, SpaceGlow.shadeNav(underFooter, 64f, 500f, 0.5f)[3], 1e-4f)
+        assertEquals(0f, SpaceGlow.shadeNav(underFooter, 78f, 500f, 0.5f)[3], 1e-4f)
+        assertTrue(SpaceGlow.shadeNav(underFooter, 59.5f, 480f, 0.5f)[3] > 0.3f)
         assertTrue(SpaceGlow.shadeNav(underFooter, 180f, 140f, 0.5f)[3] > 0.85f)
+        // Off-screen space keeps reaching proportionally down toward the bottom edge while fading smoothly.
+        val nearRow = SpaceGlow.shadeNav(underFooter, 59.5f, 220f, 0.5f)[3]
+        val nearBottom = SpaceGlow.shadeNav(underFooter, 59.5f, 580f, 0.5f)[3]
+        assertTrue("expected conduit near row > 0.5, got $nearRow", nearRow > 0.5f)
+        assertTrue("expected conduit near bottom > 0.15, got $nearBottom", nearBottom > 0.15f)
+        assertTrue("expected gradual fade ($nearRow > $nearBottom)", nearRow > nearBottom)
+        // Outer haze drops to zero before NAV_MARGIN and at the outer edge (no hard box cutoff).
+        assertTrue(SpaceGlow.shadeNav(underFooter, 180f, 140f + 22f + 24f, 0.5f)[3] < 1e-4f)
+        assertTrue(SpaceGlow.shadeNav(underFooter, underFooter.totalWidth - 0.1f, 140f, 0.5f)[3] < 1e-3f)
         SpaceGlow.navBand(underFooter, 0f, 60f)?.let { (_, bot) ->
-            assertTrue("rail band exceeded footer: $bot", bot <= 470f)
+            assertTrue("expected rail band to extend into footer seam ($bot)", bot > 470f && bot <= 600f)
         }
 
         val dmBesideFooter = SpaceGlow.NavFrame(

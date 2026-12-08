@@ -165,6 +165,8 @@ pub(crate) const TIMER_EMPTY_SQUISHY: usize = 60;
 /// Frees what a minimized or hidden window can draw again
 /// (`App::release_hidden`).
 const TIMER_RELEASE_HIDDEN: usize = 64;
+/// Gentle ~15 fps ambient noise drift for the navigation glow while focused.
+const TIMER_GLOW: usize = 65;
 pub(crate) const WHEEL_STEP: f64 = 48.0;
 pub(crate) const WM_MOUSELEAVE: u32 = 0x02A3;
 
@@ -2012,11 +2014,21 @@ impl App {
         let (rd, sd) = self.glow.follow_nav(&target, RAIL_W, animate);
         self.dirty.rail |= rd;
         self.dirty.sidebar |= sd;
-        let pace = self.glow.pace(animate);
-        if pace == glow::Pace::Fast {
-            self.dirty.rail |= self.glow.rail_active();
-            self.dirty.sidebar |= self.glow.sidebar_active();
-            self.need = true;
+        match self.glow.pace(animate) {
+            glow::Pace::Fast => {
+                unsafe {
+                    let _ = KillTimer(Some(self.hwnd), TIMER_GLOW);
+                }
+                self.dirty.rail |= self.glow.rail_active();
+                self.dirty.sidebar |= self.glow.sidebar_active();
+                self.need = true;
+            }
+            glow::Pace::Slow => unsafe {
+                SetTimer(Some(self.hwnd), TIMER_GLOW, 66, None);
+            },
+            glow::Pace::Still => unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_GLOW);
+            },
         }
     }
 
@@ -3560,6 +3572,9 @@ impl App {
             } else {
                 files::release_fine_timers_now();
                 self.pause_clicker_timer();
+                unsafe {
+                    let _ = KillTimer(Some(self.hwnd), TIMER_GLOW);
+                }
             }
         }
         if let Some(r) = self.autoscroll_input(msg, wp, x, y) {
@@ -3859,6 +3874,11 @@ impl App {
                     }
                 }
                 TIMER_TYPING => self.typing_tick(),
+                TIMER_GLOW => {
+                    self.dirty.rail |= self.glow.rail_active();
+                    self.dirty.sidebar |= self.glow.sidebar_active();
+                    self.need = true;
+                }
                 member_search::TIMER_MEMBER_SEARCH => self.member_search_tick(),
                 TIMER_DRAFT_SYNC => self.sync_drafts(),
                 schedule::TIMER_SCHEDULE_NOTE => self.schedule_note_done(),

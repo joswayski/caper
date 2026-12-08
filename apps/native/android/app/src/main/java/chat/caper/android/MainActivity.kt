@@ -1325,7 +1325,7 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
                     .align(Alignment.BottomStart)
                     .fillMaxWidth()
                     .padding(end = 3.dp)
-                    .height(18.dp)
+                    .height(12.dp)
                     .background(Brush.verticalGradient(listOf(Color.Transparent, Blackout)))
             )
         }
