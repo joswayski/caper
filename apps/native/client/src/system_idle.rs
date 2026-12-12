@@ -7,7 +7,10 @@
 
 use std::time::Duration;
 
+// SAFETY: GetLastInputInfo only writes the LASTINPUTINFO we own, whose cbSize
+// is set as it requires; GetTickCount takes nothing.
 #[cfg(target_os = "windows")]
+#[allow(unsafe_code)]
 pub fn idle() -> Option<Duration> {
     use windows::Win32::System::SystemInformation::GetTickCount;
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};

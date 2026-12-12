@@ -75,7 +75,8 @@ winreg = "0.55"
 winrt-toast-reborn = "0.3.8"
 
 [lints.rust]
-unsafe_code = "forbid"
+# Only Windows' system idle time needs it (see system_idle.rs).
+unsafe_code = "deny"
 
 [lints.clippy]
 all = "deny"
