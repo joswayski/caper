@@ -901,6 +901,8 @@ public final class AppModel {
             if let channelID { self?.voicePresence.revoke(channelID: channelID); self?.directCallPresence.revoke(channelID: channelID) }
             if let channelID { self?.invalidateNavigation(spaceID: nil, channelID: channelID) }
             else { self?.clearNavigationCache() }
+            // Move off a channel deleted or closed to you now, not at the next membership check.
+            self?.refreshMembership()
         }
     }
 
@@ -942,7 +944,7 @@ public final class AppModel {
         pendingVoiceChannelID = nil
         voiceAvailability.removeAll()
         await voicePresence.stop()
-        clearNavigationCache()
+        clearNavigationCache(); lastChannelBySpace = [:]
         let attempt = generation
         // The space and DM lists need only the stored session: they are asked
         // for beside the account, and used only once it is known and ready.
@@ -994,7 +996,7 @@ public final class AppModel {
         pendingVoiceChannelID = nil
         voiceAvailability.removeAll()
         await voicePresence.stop()
-        clearNavigationCache()
+        clearNavigationCache(); lastChannelBySpace = [:]
         let attempt = generation
         await work(generation: attempt) {
             let account: Account
@@ -1023,7 +1025,7 @@ public final class AppModel {
         let onboarding = phase != .ready
         if onboarding {
             generation += 1
-            clearNavigationCache()
+            clearNavigationCache(); lastChannelBySpace = [:]
         }
         let attempt = generation
         await work(generation: attempt) {
@@ -1333,7 +1335,7 @@ public final class AppModel {
         voiceJoinGeneration += 1
         pendingVoiceChannelID = nil
         voiceAvailability.removeAll()
-        clearNavigationCache()
+        clearNavigationCache(); lastChannelBySpace = [:]
         voice.leaveImmediately()
         directMessageRefreshTask?.cancel(); directMessageRefreshTask = nil
         profileMessageDrafts.values.forEach { $0.discard() }
@@ -1623,7 +1625,8 @@ public final class AppModel {
 
     public func select(channel: Channel) async {
         guard let space = detail?.space else { return }
-        if selectedSpaceID == space.id, selectedChannelID == channel.id,
+        // Chat that closed under it (deleted, or access removed) opens it again.
+        if selectedSpaceID == space.id, selectedChannelID == channel.id, chat.channelID == channel.id,
            selectedDirectMessageID == nil, chat.isPreview == !channel.joined {
             // The displayed conversation remains usable while another target
             // opens. Clicking it cancels that transition, not the live chat.
@@ -2700,6 +2703,8 @@ public final class AppModel {
         prefetches[key]?.task.cancel()
         let cacheGeneration = generation
         let previous = visitedNavigation(spaceID: space.id, channelID: channelID)
+        // The channel you last had open here, after its history left the cache.
+        let remembered = channelID == nil ? lastChannelBySpace[space.id] : nil
         let api = self.api
         let task = Task<PreparedNavigation, Error> {
             let detail = try await api.space(space.id)
@@ -2707,7 +2712,7 @@ public final class AppModel {
             if let previousID = previous?.channelID, !detail.channels.contains(where: { $0.id == previousID }) {
                 throw APIError(status: 404, message: "This channel is no longer accessible.")
             }
-            let wanted = channelID ?? previous?.channelID
+            let wanted = channelID ?? previous?.channelID ?? remembered
             let matched = wanted.flatMap { id in detail.channels.first { $0.id == id } }
             let channel = channelID == nil
                 ? (matched?.joined == true ? matched : detail.channels.first { $0.joined })
@@ -2903,7 +2908,6 @@ public final class AppModel {
         let key = navigationKey(spaceID: value.detail?.space.id ?? "", channelID: value.channelID)
         visited[key] = value; visitedOrder.removeAll { $0 == key }; visitedOrder.append(key)
         while visitedOrder.count > 20 { visited.removeValue(forKey: visitedOrder.removeFirst()) }
-        lastChannelBySpace = lastChannelBySpace.filter { visited[navigationKey(spaceID: $0.key, channelID: $0.value)] != nil }
     }
     private func rememberCurrentNavigation() {
         // A visited conversation is never a space's or the DM list's to restore.
@@ -2917,12 +2921,15 @@ public final class AppModel {
         lastChannelBySpace[detail.space.id] = snapshot.channel?.id
         remember(PreparedNavigation(detail: detail, channelID: snapshot.channel?.id, history: snapshot))
     }
+    /// Drops cached spaces and histories. Each space's last channel stays (as
+    /// web's does) until the account changes: it is only an ID, and opening
+    /// the space reopens it only while you are still in it.
     private func clearNavigationCache() {
         navigationCacheEpoch += 1
         spaceCacheEpoch.removeAll()
         directHistoryTask?.cancel(); directHistoryTask = nil; openingDirectID = nil
         prefetches.values.forEach { $0.task.cancel() }
-        prefetches.removeAll(); prefetchOrder.removeAll(); visited.removeAll(); visitedOrder.removeAll(); lastChannelBySpace.removeAll()
+        prefetches.removeAll(); prefetchOrder.removeAll(); visited.removeAll(); visitedOrder.removeAll()
     }
     private func invalidateNavigation(spaceID: String? = nil, channelID: String? = nil) {
         if let spaceID, channelID == nil {

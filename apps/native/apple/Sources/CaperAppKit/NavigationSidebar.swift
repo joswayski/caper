@@ -475,7 +475,8 @@ import CaperCore
                 picture: model.spaces.first { $0.id == id }?.iconPicture
             )
         }
-        let inDirect = selectedOverride == nil && model.selectedDirectMessageID != nil
+        // A space opening from a DM holds the glow on its tile, not the DM still shown.
+        let inDirect = selectedOverride == nil && model.openingSpaceID == nil && model.selectedDirectMessageID != nil
         let selectedSpace = inDirect ? nil : (selectedOverride ?? model.openingSpaceID ?? model.selectedSpaceID)
 
         var activeRow: SpaceGlowRow?
