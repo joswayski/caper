@@ -5167,6 +5167,74 @@ export default function Spaces({
     </LazyBoundary>
   );
 
+  // Every hook runs before the early returns below, or the hook count changes once loading ends.
+  const hasAccount = !!account;
+  const railFooter = useMemo(
+    () =>
+      hasAccount && !embedded ? (
+        <>
+          <button
+            className="space-rail-utility"
+            type="button"
+            title={
+              doNotDisturb.on
+                ? `Notifications · Do Not Disturb (${doNotDisturb.until})`
+                : badgeCount > 0
+                  ? `Notifications (${badgeCount} unread)`
+                  : "Notifications"
+            }
+            aria-label={badgeCount > 0 ? `Notifications, ${badgeCount} unread` : "Notifications"}
+            aria-haspopup="dialog"
+            data-dnd={doNotDisturb.on ? "" : undefined}
+            onClick={() => setInboxOpen(true)}
+          >
+            {doNotDisturb.on ? <BellOff aria-hidden="true" /> : <Bell aria-hidden="true" />}
+            {badgeCount > 0 && (
+              <span className="space-rail-badge" data-muted={doNotDisturb.on ? "" : undefined} aria-hidden="true">
+                {badgeCount > 99 ? "99+" : badgeCount}
+              </span>
+            )}
+          </button>
+          {feedbackTeam && (
+            <button
+              className="space-rail-utility"
+              type="button"
+              title={feedbackWaiting > 0 ? `Feedback (${feedbackWaiting} waiting)` : "Feedback"}
+              aria-label={
+                feedbackWaiting > 0
+                  ? `Feedback, ${feedbackWaiting} ${feedbackWaiting === 1 ? "conversation" : "conversations"} waiting for a reply`
+                  : "Feedback"
+              }
+              aria-haspopup="dialog"
+              onClick={() => {
+                setFeedbackOpen(true);
+                void refreshFeedback();
+              }}
+            >
+              <LifeBuoy aria-hidden="true" />
+              {feedbackWaiting > 0 && (
+                <span className="space-rail-badge" data-muted="" aria-hidden="true">
+                  {feedbackWaiting > 99 ? "99+" : feedbackWaiting}
+                </span>
+              )}
+            </button>
+          )}
+        </>
+      ) : (
+        false
+      ),
+    [
+      hasAccount,
+      embedded,
+      doNotDisturb.on,
+      doNotDisturb.until,
+      badgeCount,
+      feedbackTeam,
+      feedbackWaiting,
+      refreshFeedback,
+    ],
+  );
+
   shortcutKeys.current = () => undefined;
   if (loading) return <SpacesLoading />;
   if (invitation)
@@ -5558,73 +5626,6 @@ export default function Spaces({
         }
       })}
     </details>
-  );
-
-  const hasAccount = !!account;
-  const railFooter = useMemo(
-    () =>
-      hasAccount && !embedded ? (
-        <>
-          <button
-            className="space-rail-utility"
-            type="button"
-            title={
-              doNotDisturb.on
-                ? `Notifications · Do Not Disturb (${doNotDisturb.until})`
-                : badgeCount > 0
-                  ? `Notifications (${badgeCount} unread)`
-                  : "Notifications"
-            }
-            aria-label={badgeCount > 0 ? `Notifications, ${badgeCount} unread` : "Notifications"}
-            aria-haspopup="dialog"
-            data-dnd={doNotDisturb.on ? "" : undefined}
-            onClick={() => setInboxOpen(true)}
-          >
-            {doNotDisturb.on ? <BellOff aria-hidden="true" /> : <Bell aria-hidden="true" />}
-            {badgeCount > 0 && (
-              <span className="space-rail-badge" data-muted={doNotDisturb.on ? "" : undefined} aria-hidden="true">
-                {badgeCount > 99 ? "99+" : badgeCount}
-              </span>
-            )}
-          </button>
-          {feedbackTeam && (
-            <button
-              className="space-rail-utility"
-              type="button"
-              title={feedbackWaiting > 0 ? `Feedback (${feedbackWaiting} waiting)` : "Feedback"}
-              aria-label={
-                feedbackWaiting > 0
-                  ? `Feedback, ${feedbackWaiting} ${feedbackWaiting === 1 ? "conversation" : "conversations"} waiting for a reply`
-                  : "Feedback"
-              }
-              aria-haspopup="dialog"
-              onClick={() => {
-                setFeedbackOpen(true);
-                void refreshFeedback();
-              }}
-            >
-              <LifeBuoy aria-hidden="true" />
-              {feedbackWaiting > 0 && (
-                <span className="space-rail-badge" data-muted="" aria-hidden="true">
-                  {feedbackWaiting > 99 ? "99+" : feedbackWaiting}
-                </span>
-              )}
-            </button>
-          )}
-        </>
-      ) : (
-        false
-      ),
-    [
-      hasAccount,
-      embedded,
-      doNotDisturb.on,
-      doNotDisturb.until,
-      badgeCount,
-      feedbackTeam,
-      feedbackWaiting,
-      refreshFeedback,
-    ],
   );
 
   const railSpaceId =
