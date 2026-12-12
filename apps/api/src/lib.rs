@@ -2058,7 +2058,7 @@ async fn event_stream(
                             }
                             Ok((r.revision, public_snapshot(r)))
                         } else {
-                            Ok((r.revision, presence_snapshot(r)))
+                            Ok((r.revision, presence_snapshot(r, None)))
                         }
                     })
                     .await
@@ -3436,12 +3436,18 @@ struct PresenceView<'a> {
     /// Sharing their screen: channel lists show who is live.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     sharing: bool,
+    /// The viewer's own account on one of its devices, so a device that is not
+    /// in the call can say so. Only set for that viewer; account IDs stay private.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    own: bool,
 }
 async fn presence(State(s): State<AppState>) -> Result<Json<Value>, ApiError> {
     ensure_enabled(&s)?;
-    s.read(|r| Ok(Json(presence_snapshot(r)))).await
+    s.read(|r| Ok(Json(presence_snapshot(r, None)))).await
 }
-fn presence_snapshot(r: &Registry) -> Value {
+/// Who is in the room, as anyone with access sees it; `viewer` marks that
+/// account's own seats.
+fn presence_snapshot(r: &Registry, viewer: Option<i64>) -> Value {
     let mut participants: Vec<_> = r
         .participants
         .values()
@@ -3455,6 +3461,7 @@ fn presence_snapshot(r: &Registry) -> Value {
             deafened: p.deafened,
             listening: p.listening,
             sharing: p.share.is_some(),
+            own: viewer.is_some() && p.user_id == viewer,
         })
         .collect();
     participants.sort_by_key(|p| p.id);

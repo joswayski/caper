@@ -1266,7 +1266,7 @@ async fn media_subscription(
                     }
                     Ok(crate::public_snapshot(registry))
                 } else {
-                    Ok(crate::presence_snapshot(registry))
+                    Ok(crate::presence_snapshot(registry, identity.user))
                 }
             })
             .await?;

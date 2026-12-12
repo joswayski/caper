@@ -93,6 +93,13 @@ final class VoicePresenceTests: XCTestCase {
         let decoder = JSONDecoder()
         XCTAssertEqual(try decoder.decode(VoiceSpectator.self, from: Data(#"{"id":"a","name":"A","muted":false,"deafened":false,"sharing":true}"#.utf8)).sharing, true)
         XCTAssertNil(try decoder.decode(VoiceSpectator.self, from: Data(#"{"id":"a","name":"A","muted":false,"deafened":false}"#.utf8)).sharing)
+        // Your account's seat on another device; absent on everyone else's.
+        let mine = try decoder.decode(VoiceSpectator.self, from: Data(#"{"id":"a","name":"A","muted":false,"deafened":false,"listening":false,"own":true}"#.utf8))
+        let theirs = try decoder.decode(VoiceSpectator.self, from: Data(#"{"id":"b","name":"B","muted":false,"deafened":false}"#.utf8))
+        XCTAssertEqual(mine.own, true)
+        XCTAssertNil(theirs.own)
+        XCTAssertEqual(LiveNow.roomNames([theirs]), "B")
+        XCTAssertEqual(LiveNow.roomNames([theirs, mine]), "In this call on another device")
 
         // The server's limit and switch wording reach the sharer; other refusals use Caper's.
         XCTAssertEqual(VoiceClient.shareRefusal(APIError(status: 409, message: "Someone is already sharing their screen.", code: "share_limit")),

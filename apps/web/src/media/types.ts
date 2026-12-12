@@ -20,6 +20,8 @@ export interface Participant extends PersonPicture {
   listening?: boolean;
   /** Sharing their screen; rosters without tracks (presence) carry this instead. */
   sharing?: boolean;
+  /** In presence only: your own account, on this or another device. */
+  own?: boolean;
   tracks: CallTrack[];
 }
 

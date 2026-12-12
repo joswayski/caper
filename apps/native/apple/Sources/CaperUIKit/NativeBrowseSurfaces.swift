@@ -462,7 +462,7 @@ private final class NativeChannelPresenceRow: UIView {
                 summary.textColor = UIKitStyle.muted
             }
         } else {
-            summary.text = LiveNow.names(occupants.map(\.name))
+            summary.text = LiveNow.roomNames(occupants)
             summary.textColor = UIKitStyle.muted
         }
     }
@@ -1145,7 +1145,7 @@ final class NativeVoiceStripController: UIViewController {
             // A DM's call reads "2 in call", beside its Join.
             let summary = channel?.spaceId.isEmpty == true ? DirectCall.inCall(occupants.count) : "\(occupants.count) talking"
             open.setTitle(summary, for: .normal); open.accessibilityLabel = summary; open.accessibilityValue = nil; open.accessibilityIdentifier = "voice-strip-count"
-            detail.text = LiveNow.names(occupants.map(\.name)); detail.textColor = UIKitStyle.muted
+            detail.text = LiveNow.roomNames(occupants); detail.textColor = UIKitStyle.muted
             if let channel { let action = ChannelVoiceAction(model: model, channel: channel); join.setTitle(action.title); join.isEnabled = action.enabled; join.accessibilityLabel = action.description; join.accessibilityHint = action.help }
         }
         let controlFill = UIColor(VoicePresentation.callControlFill)

@@ -3724,6 +3724,11 @@ button.voice-strip-open {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* "In this call on another device" is the whole message: wrap it rather than cut it. */
+.channel-voice-sub-names[data-wrap],
+.voice-strip-detail[data-wrap] {
+  white-space: normal;
+}
 .channel-voice-sub[data-own] .channel-voice-sub-names {
   color: var(--voice-session-green);
   font-weight: 600;

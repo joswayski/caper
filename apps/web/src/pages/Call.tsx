@@ -97,6 +97,7 @@ const initialState: CallViewState = {
 };
 type PublicPresence = { participants: Array<Omit<Participant, "tracks">>; sessionStartedAt?: number | null };
 const MAX_WATCHED_CHANNELS = 24;
+const ANOTHER_DEVICE = "In this call on another device";
 const EMPTY_PUBLIC_PRESENCE: PublicPresence = { participants: [] };
 
 function samePublicPresence(previous: PublicPresence | undefined, next: PublicPresence): boolean {
@@ -2320,6 +2321,9 @@ export default function Call({
    * avatars out of the channel line guarantees hovering `#general` never shifts
    * them sideways.
    */
+  /** Your account is in this room from another device (joining here is still allowed). */
+  const onAnotherDevice = (people: Array<{ id: string; own?: boolean }>) =>
+    people.some((person) => person.own && person.id !== state.selfId);
   const channelSubRow = (
     item: { id?: string; name: string; private?: boolean },
     people: typeof roster,
@@ -2328,7 +2332,8 @@ export default function Call({
     line?: ReactNode,
   ) => {
     const names = people.map((person) => (isOwn && person.id === state.selfId ? "You" : personName(person)));
-    const summary = isOwn && people.length <= 1 ? "In voice" : liveNames(names);
+    const summary =
+      isOwn && people.length <= 1 ? "In voice" : !isOwn && onAnotherDevice(people) ? ANOTHER_DEVICE : liveNames(names);
     const others = isOwn ? people.filter((person) => person.id !== state.selfId) : [];
     return (
       <div className={`channel-card${isOwn ? " channel-card-own" : " channel-card-live"}`}>
@@ -2370,7 +2375,9 @@ export default function Call({
             {people.length > 3 && <span className="live-chip">+{people.length - 3}</span>}
           </span>
           <span className="channel-voice-sub-label">
-            <span className="channel-voice-sub-names">{summary}</span>
+            <span className="channel-voice-sub-names" data-wrap={summary === ANOTHER_DEVICE ? "" : undefined}>
+              {summary}
+            </span>
             {startedAt != null && (isOwn ? people.length <= 1 : true) && <VoiceSessionTimer startedAt={startedAt} />}
           </span>
           {!isOwn && voiceAction(item.id, "card")}
@@ -2552,15 +2559,19 @@ export default function Call({
     if (voiceless || !channelJoined) return null;
     const { people } = rosterFor(channel?.id);
     if (!people.length) return null;
+    const elsewhere = onAnotherDevice(people);
     return (
       <div key="room" className="voice-strip">
         <p className="voice-strip-open">
           <AudioLines className="live-wave" aria-hidden="true" />
-          <strong>{people.length} talking</strong>
+          {/* Your other device's call: the message replaces the count and names. */}
+          {!elsewhere && <strong>{people.length} talking</strong>}
           <span className="live-stack" aria-hidden="true">
             {people.slice(0, 3).map(liveFace)}
           </span>
-          <span className="voice-strip-detail">{liveNames(people.map((person) => person.name))}</span>
+          <span className="voice-strip-detail" data-wrap={elsewhere ? "" : undefined}>
+            {elsewhere ? ANOTHER_DEVICE : liveNames(people.map((person) => person.name))}
+          </span>
         </p>
         {voiceAction(channel?.id, "strip")}
       </div>

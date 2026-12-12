@@ -600,8 +600,11 @@ impl App {
                 caper_client::voice::room_names(&names)
             }
         } else {
-            let names: Vec<&str> = people.iter().map(|p| p.name.as_str()).collect();
-            caper_client::voice::room_names(&names)
+            // Your account in this call on another device: said instead of names.
+            caper_client::voice::room_line(
+                &people,
+                matches!(live.voice_action(id), VoiceAction::Joining),
+            )
         };
         let label_w = (label_right - label_x).max(0.0);
         if label_w >= 16.0 {

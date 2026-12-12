@@ -158,6 +158,13 @@ internal fun liveRoomNames(names: List<String>): String = when {
     else -> names.firstOrNull().orEmpty()
 }
 
+/**
+ * A live room this device is not in: "In this call on another device" when one of its seats is
+ * your account's ([Participant.own]), otherwise [names]. This device's own call uses its call UI instead.
+ */
+internal fun liveRoomLabel(people: List<Participant>, names: () -> String): String =
+    if (people.any { it.own }) "In this call on another device" else names()
+
 /** Your call's faces: you first, then everyone else in join order. Speaking never reorders them. */
 internal fun callFaceOrder(people: List<Participant>, selfId: String?): List<Participant> {
     val self = people.firstOrNull { it.id == selfId } ?: return people
@@ -179,7 +186,7 @@ internal fun voiceDrawerOtherSpaceName(voice: VoiceState, currentSpaceId: String
  * Concise label for [ChannelVoiceSubRow]:
  * - Own call alone: "In voice" (paired with the session timer when known)
  * - Own call with others: "You" first, then others via [liveRoomNames]
- * - Other live rooms: [liveRoomNames]
+ * - Other live rooms: [liveRoomLabel]
  */
 internal fun channelVoiceSubRowLabel(people: List<Participant>, isOwnCall: Boolean, selfId: String?): String {
     if (isOwnCall) {
@@ -187,7 +194,7 @@ internal fun channelVoiceSubRowLabel(people: List<Participant>, isOwnCall: Boole
         if (ordered.size <= 1) return "In voice"
         return liveRoomNames(ordered.map { if (it.id == selfId) "You" else it.name })
     }
-    return liveRoomNames(people.map { it.name })
+    return liveRoomLabel(people) { liveRoomNames(people.map { it.name }) }
 }
 
 /**
@@ -460,7 +467,7 @@ private fun Modifier.keepsTaps(): Modifier = pointerInput(Unit) { detectTapGestu
                 ) { Text("+${room.people.size - 3}", color = Text, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1, style = TabularNumbers) }
             }
             Spacer(Modifier.width(6.dp))
-            Text(liveRoomNames(room.people.map { it.name }), Modifier.weight(1f), color = TextMuted, fontSize = 12.sp,
+            Text(liveRoomLabel(room.people) { liveRoomNames(room.people.map { it.name }) }, Modifier.weight(1f), color = TextMuted, fontSize = 12.sp,
                 maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.width(8.dp))
             VoiceJoinButton(room.channel.name, action, join, prepare)
@@ -1203,7 +1210,9 @@ private val StripFaceSize = 20.dp
     VoiceStripFrame(modifier, onClick = null, onClickLabel = null) {
         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Icon(painterResource(if (action.direct) R.drawable.lucide_phone else R.drawable.lucide_audio_lines), null, Modifier.size(16.dp), tint = VoiceSessionGreen)
-            Text(label, color = Text, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, style = TabularNumbers)
+            // Measured after the faces, so the longer "In this call on another device" ends in an ellipsis instead of hiding them.
+            Text(liveRoomLabel(people) { label }, Modifier.weight(1f, fill = false), color = Text, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, style = TabularNumbers)
             VoiceFaces(people, 3, 24.dp, VoiceStripSurface)
         }
         VoiceJoinButton(channelName, action, join, prepare)

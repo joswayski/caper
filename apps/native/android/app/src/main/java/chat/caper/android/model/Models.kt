@@ -736,6 +736,8 @@ object IceUrlsSerializer : JsonTransformingSerializer<List<String>>(ListSerializ
     val avatarUrl: String? = null,
     /** Sharing their screen; rosters without tracks (presence) carry this instead. */
     val sharing: Boolean = false,
+    /** Presence only: this seat is your account's, on any of your devices. */
+    val own: Boolean = false,
 ) {
     val sharingScreen: Boolean get() = sharing || tracks.any { it.kind == "screen" }
 }
@@ -749,8 +751,10 @@ object IceUrlsSerializer : JsonTransformingSerializer<List<String>>(ListSerializ
     val muted: Boolean, val deafened: Boolean, val avatarId: Int? = null,
     val avatarAsset: String? = null, val avatarUrl: String? = null,
     val sharing: Boolean = false,
+    /** This seat is your account's, on any of your devices. */
+    val own: Boolean = false,
 ) {
-    fun asParticipant() = Participant(id, name, muted, deafened, emptyList(), avatarId, avatarAsset, avatarUrl, sharing)
+    fun asParticipant() = Participant(id, name, muted, deafened, emptyList(), avatarId, avatarAsset, avatarUrl, sharing, own)
 }
 @Serializable data class SpectatorSnapshot(
     val participants: List<SpectatorParticipant>,

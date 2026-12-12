@@ -199,7 +199,10 @@ drawer (green, amber while connecting): a live dot, the channel and its timer
 over overlapping faces (the rest fold into "+N") and "You, Maya and Alex"
 (or the connection or ringing state), with Mute, Deafen and a solid red End
 call; the rest opens Browse. Out of a call it shows the open channel's live
-room with Join. Mic, deafen and device settings
+room with Join. An account may be in one call on up to four devices; when yours
+is in a room from another device, that room reads "In this call on another
+device" in place of names (channel presence marks the viewer's own seats with
+`own`), and Join still works here. Mic, deafen and device settings
 stay in the account bar, including before joining. Speaking rings appear only for
 your own call. Browsing other chats, spaces or DMs does not leave voice; voice
 ends when its own channel is left, deleted or revoked. Leave channel lives in the

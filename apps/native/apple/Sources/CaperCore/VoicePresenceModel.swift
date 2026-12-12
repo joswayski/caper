@@ -11,6 +11,9 @@ public struct VoiceSpectator: Decodable, Identifiable, Equatable, Sendable {
     public var avatarUrl: String? = nil
     /// Sharing their screen. Absent from older servers and when not sharing.
     public var sharing: Bool? = nil
+    /// A seat of your own account, on any device. Only channel presence
+    /// rosters carry it; absent means not yours.
+    public var own: Bool? = nil
 }
 
 extension VoiceSpectator: AvatarPictureCarrying {}

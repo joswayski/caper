@@ -693,6 +693,7 @@ impl App {
                         muted: participant.muted,
                         deafened: participant.deafened,
                         sharing: participant.sharing(),
+                        own: false,
                     }
                 })
                 .collect();
@@ -849,9 +850,10 @@ impl App {
             return Some((list, people.len(), own));
         }
 
-        let names: Vec<&str> = people.iter().map(|person| person.name.as_str()).collect();
+        let action = self.action(state, id);
+        // Your account in this call on another device: said instead of names.
         let names_label = label(
-            &voice::room_names(&names),
+            &voice::room_line(&people, action == Action::Joining),
             &["small", "muted", "room-names"],
         );
         names_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
@@ -862,7 +864,7 @@ impl App {
         if let Some(clock) = timer {
             list.append(&clock);
         }
-        let action = match self.action(state, id) {
+        let action = match action {
             Action::Join { switching, enabled } => {
                 let button: gtk::Button = crate::app::named(
                     "GtkButton",

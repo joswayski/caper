@@ -1842,9 +1842,22 @@ impl App {
     }
 
     /// Who is in voice in joined channel `i`: their count and one line of
-    /// names, as egui's room cards word it.
+    /// names, as egui's room cards word it (or that you're in it on another
+    /// device, as its sub-row says).
     pub fn channel_voice(&self, i: usize) -> Option<(usize, String)> {
-        let names = self.live.as_ref()?.voice_names(self.ids.channels.get(i)?);
+        let live = self.live.as_ref()?;
+        let id = self.ids.channels.get(i)?;
+        if live.voice.state.active_channel() != Some(id.as_str()) {
+            let people = live.voice_people(id);
+            let joining = matches!(live.voice_action(id), crate::live::VoiceAction::Joining);
+            return (!people.is_empty()).then(|| {
+                (
+                    people.len(),
+                    caper_client::voice::room_line(&people, joining),
+                )
+            });
+        }
+        let names = live.voice_names(id);
         (!names.is_empty()).then(|| (names.len(), caper_client::voice::room_names(&names)))
     }
 

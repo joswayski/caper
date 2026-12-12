@@ -855,6 +855,10 @@ pub struct VoiceOccupant {
     /// Sharing their screen; rosters without screen sharing omit it.
     #[serde(default)]
     pub sharing: bool,
+    /// Your own account's seat, on any of your devices. Only the per-channel
+    /// spectator roster sends it; others omit it.
+    #[serde(default)]
+    pub own: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -4151,6 +4155,7 @@ mod tests {
             muted: true,
             deafened: false,
             sharing: false,
+            own: false,
         };
         occupant.apply_person(&update);
         assert_eq!((occupant.name.as_str(), occupant.muted), ("Maya R", true));

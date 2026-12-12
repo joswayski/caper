@@ -60,6 +60,20 @@ pub fn room_names(names: &[&str]) -> String {
     }
 }
 
+/// A live room's line while your account is in its call on another device.
+pub const ON_ANOTHER_DEVICE: &str = "In this call on another device";
+
+/// A live room's line on a device that isn't in its call: who's there, or
+/// `ON_ANOTHER_DEVICE` when your account is there from another device and
+/// this one isn't `joining` it.
+pub fn room_line(people: &[crate::model::VoiceOccupant], joining: bool) -> String {
+    if !joining && people.iter().any(|person| person.own) {
+        return ON_ANOTHER_DEVICE.to_owned();
+    }
+    let names: Vec<&str> = people.iter().map(|person| person.name.as_str()).collect();
+    room_names(&names)
+}
+
 /// Web keeps a voice lit this long after its last loud 32 ms window.
 pub const SPEAKING_RELEASE: Duration = Duration::from_millis(180);
 
@@ -2454,6 +2468,23 @@ mod tests {
         ] {
             assert_eq!(super::room_names(names), expected);
         }
+    }
+
+    #[test]
+    fn a_room_you_are_in_elsewhere_says_so_instead_of_names() {
+        let people: Vec<crate::model::VoiceOccupant> = serde_json::from_value(serde_json::json!([
+            {"id": "a", "name": "Maya", "muted": false, "deafened": false},
+            {"id": "b", "name": "Grok", "muted": false, "deafened": false, "own": true}
+        ]))
+        .unwrap();
+        assert!(!people[0].own, "absent reads as false");
+        assert_eq!(super::room_line(&people, false), super::ON_ANOTHER_DEVICE);
+        assert_eq!(
+            super::room_line(&people, true),
+            "Maya and Grok",
+            "joining from here lists the room"
+        );
+        assert_eq!(super::room_line(&people[..1], false), "Maya");
     }
 
     use super::*;

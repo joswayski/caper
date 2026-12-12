@@ -46,8 +46,10 @@ class ScreenShareTest {
         assertEquals(listOf("me", "ana"), starting.copy(screenShare = OwnScreenShare(published = true)).sharers().map { it.id })
         // People outside the call see presence, which has no tracks.
         val presence = json.decodeFromString<SpectatorSnapshot>(
-            """{"revision":3,"participants":[{"id":"ana","name":"Ana","muted":false,"deafened":false,"sharing":true},{"id":"bo","name":"Bo","muted":false,"deafened":false}]}""",
+            """{"revision":3,"participants":[{"id":"ana","name":"Ana","muted":false,"deafened":false,"sharing":true},{"id":"bo","name":"Bo","muted":false,"deafened":false,"own":true}]}""",
         )
         assertEquals(listOf(true, false), presence.participants.map { it.asParticipant().sharingScreen })
+        // Your account's seats (on any device) are marked; absent means someone else's.
+        assertEquals(listOf(false, true), presence.participants.map { it.asParticipant().own })
     }
 }

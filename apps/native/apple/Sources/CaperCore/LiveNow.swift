@@ -22,6 +22,12 @@ public enum LiveNow {
         }
     }
 
+    /// A live room you are not in on this device: its names, or "In this call
+    /// on another device" when one of its seats is your account's.
+    public static func roomNames(_ people: [VoiceSpectator]) -> String {
+        people.contains { $0.own == true } ? "In this call on another device" : names(people.map(\.name))
+    }
+
     /// "1 person", "12 people".
     public static func people(_ count: Int) -> String { count == 1 ? "1 person" : "\(count) people" }
 

@@ -5164,6 +5164,7 @@ impl Live {
                         p.deafened
                     },
                     sharing: p.sharing(),
+                    own: false,
                 }
             })
             .collect()

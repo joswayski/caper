@@ -1253,6 +1253,36 @@ async fn one_account_cannot_hold_the_room_or_spend_its_join_budget() {
     );
     // Others can still join the room.
     assert!(joined(&s, "Someone else").await["token"].is_string());
+    // Presence marks the account's own seats for that account only.
+    s.read(|r| {
+        let user = r.participants.values().find_map(|p| p.user_id).unwrap();
+        let own = |viewer| {
+            presence_snapshot(r, viewer)["participants"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| {
+                    p["name"].as_str().unwrap().to_owned()
+                        + if p["own"] == json!(true) { "*" } else { "" }
+                })
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        assert_eq!(
+            own(Some(user)),
+            ["Someone else".to_owned(), "Test User*".to_owned()].into()
+        );
+        assert_eq!(
+            own(Some(user + 1)),
+            ["Someone else".to_owned(), "Test User".to_owned()].into()
+        );
+        assert_eq!(
+            own(None),
+            ["Someone else".to_owned(), "Test User".to_owned()].into()
+        );
+        Ok(())
+    })
+    .await
+    .unwrap();
     // Joining and leaving can't spend the whole room's join budget either.
     for token in tokens {
         let (status, _) = call(
@@ -1298,7 +1328,7 @@ async fn stored_participant_without_avatar_id_decodes_and_omits_avatar() {
     participant.remove("avatar_id");
     let decoded: Registry = serde_json::from_value(stored).unwrap();
 
-    for snapshot in [public_snapshot(&decoded), presence_snapshot(&decoded)] {
+    for snapshot in [public_snapshot(&decoded), presence_snapshot(&decoded, None)] {
         let participant = snapshot["participants"][0].as_object().unwrap();
         assert!(participant.get("avatarId").is_none());
         assert!(participant.get("token").is_none());
@@ -1393,7 +1423,7 @@ async fn snapshots_ignore_location_headers_and_old_stored_country() {
         participant["country_code"] = json!("US");
     }
     let decoded: Registry = serde_json::from_value(stored).unwrap();
-    for projection in [public_snapshot(&decoded), presence_snapshot(&decoded)] {
+    for projection in [public_snapshot(&decoded), presence_snapshot(&decoded, None)] {
         assert_eq!(projection["participants"].as_array().unwrap().len(), 2);
         assert!(
             projection["participants"]
@@ -1436,7 +1466,9 @@ async fn public_presence_shows_voice_participants_without_tracks_or_authenticati
 }
 
 async fn exercise_voice_session_duration(a: &AppState, b: &AppState) {
-    assert!(a.read(|r| Ok(presence_snapshot(r))).await.unwrap()["sessionStartedAt"].is_null());
+    assert!(
+        a.read(|r| Ok(presence_snapshot(r, None))).await.unwrap()["sessionStartedAt"].is_null()
+    );
     let clicked = Timestamp::now() - Duration::from_millis(2_345);
     let mut updates = b.room_updates();
     let (status, first) = call(
@@ -1453,7 +1485,7 @@ async fn exercise_voice_session_duration(a: &AppState, b: &AppState) {
         .unwrap()
         .unwrap();
     b.read(|r| {
-        for snapshot in [public_snapshot(r), presence_snapshot(r)] {
+        for snapshot in [public_snapshot(r), presence_snapshot(r, None)] {
             assert_eq!(snapshot["sessionStartedAt"], json!(clicked));
         }
         Ok(())
@@ -1480,7 +1512,7 @@ async fn exercise_voice_session_duration(a: &AppState, b: &AppState) {
         StatusCode::OK
     );
     for snapshot in a
-        .read(|r| Ok([public_snapshot(r), presence_snapshot(r)]))
+        .read(|r| Ok([public_snapshot(r), presence_snapshot(r, None)]))
         .await
         .unwrap()
     {
@@ -1494,7 +1526,10 @@ async fn exercise_voice_session_duration(a: &AppState, b: &AppState) {
     .await
     .unwrap();
     b.read(|r| {
-        assert_eq!(presence_snapshot(r)["sessionStartedAt"], json!(started));
+        assert_eq!(
+            presence_snapshot(r, None)["sessionStartedAt"],
+            json!(started)
+        );
         let restored: Registry = serde_json::from_value(serde_json::to_value(r).unwrap()).unwrap();
         assert_eq!(
             public_snapshot(&restored)["sessionStartedAt"],
@@ -1513,13 +1548,13 @@ async fn exercise_voice_session_duration(a: &AppState, b: &AppState) {
     a.read(|r| {
         assert!(r.session_started_at.is_none());
         assert!(public_snapshot(r)["sessionStartedAt"].is_null());
-        assert!(presence_snapshot(r)["sessionStartedAt"].is_null());
+        assert!(presence_snapshot(r, None)["sessionStartedAt"].is_null());
         Ok(())
     })
     .await
     .unwrap();
     joined(a, "new session").await;
-    let restarted = b.read(|r| Ok(presence_snapshot(r))).await.unwrap();
+    let restarted = b.read(|r| Ok(presence_snapshot(r, None))).await.unwrap();
     assert!(
         restarted["sessionStartedAt"].as_u64().unwrap()
             > serde_json::to_value(started).unwrap().as_u64().unwrap()
@@ -1544,7 +1579,9 @@ async fn voice_session_start_precedes_slow_provisioning_without_client_timestamp
         tokio::task::yield_now().await;
     }
     let provisioning = Timestamp::now();
-    assert!(s.read(|r| Ok(presence_snapshot(r))).await.unwrap()["sessionStartedAt"].is_null());
+    assert!(
+        s.read(|r| Ok(presence_snapshot(r, None))).await.unwrap()["sessionStartedAt"].is_null()
+    );
     tokio::time::sleep(Duration::from_millis(20)).await;
     mock.block_provision.store(false, Ordering::SeqCst);
     joining.await.unwrap();

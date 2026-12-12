@@ -2134,7 +2134,7 @@ mod tests {
             assert!(!subscriptions.contains_key("channel24"));
             let snapshot = |id: &Value, revision, name| {
                 json!({"type":"event","id":id,"event":{
-                    "type":"snapshot", "revision":revision, "participants":[{"id":"speaker", "name":name, "muted":false, "deafened":true}]
+                    "type":"snapshot", "revision":revision, "participants":[{"id":"speaker", "name":name, "muted":false, "deafened":true, "own":name == "current"}]
                 }})
             };
             for frame in [
@@ -2185,7 +2185,7 @@ mod tests {
                     session_started_at: _,
                 } => {
                     assert_eq!(generation, 91);
-                    rosters.push((channel, participants[0].name.clone()));
+                    rosters.push((channel, participants[0].name.clone(), participants[0].own));
                 }
                 GatewayEvent::VoiceUnavailable {
                     generation,
@@ -2203,8 +2203,8 @@ mod tests {
         assert_eq!(
             rosters,
             vec![
-                ("channel1".into(), "current".into()),
-                ("channel0".into(), "public".into())
+                ("channel1".into(), "current".into(), true),
+                ("channel0".into(), "public".into(), false)
             ]
         );
         assert_eq!(denied, vec!["channel1"]);

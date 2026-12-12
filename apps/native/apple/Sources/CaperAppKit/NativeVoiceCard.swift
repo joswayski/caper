@@ -584,7 +584,7 @@ import CaperCore
                 state.textColor = NativeStyle.muted
             }
         } else {
-            state.stringValue = LiveNow.names(occupants.map(\.name))
+            state.stringValue = LiveNow.roomNames(occupants)
             state.textColor = NativeStyle.muted
         }
         state.toolTip = state.stringValue.isEmpty ? nil : state.stringValue
