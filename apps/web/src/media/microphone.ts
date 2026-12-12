@@ -74,8 +74,9 @@ export async function captureMicrophone(
 ): Promise<Microphone> {
   signal.throwIfAborted();
   // DPDFNet's model compiles in a worker prepared before Join. If it is not
-  // ready yet, start with the browser's suppression (never raw audio) and swap
-  // DPDFNet in when it is, instead of holding the join for the compile.
+  // ready yet, join with a silent track and connect DPDFNet when it is, instead
+  // of holding the join for the compile. Browser suppression is requested as the
+  // fallback should DPDFNet fail to start (never raw audio).
   const interim = mode === "dpdfnet8" && !dpdfnet.isReady();
   const started = performance.now();
   // The default session (play-and-record while capturing), never "ambient".
@@ -470,19 +471,18 @@ export async function captureMicrophone(
     if (engine === "dpdfnet8") {
       prepared = dpdfnet.take();
     }
-    // Only when the browser confirms its suppression is on: otherwise this would
-    // publish raw audio, so wait for DPDFNet as before.
+    // Only when the browser confirms its suppression is on, as the fallback if
+    // DPDFNet fails to load: without it, wait for DPDFNet as before.
     if (interim && prepared && raw.getSettings().noiseSuppression === true) {
       if (context.state !== "running") throw new Error("Audio context did not start");
       const loading = prepared;
       const loadingNode = node;
-      // Browser suppression was requested with the capture; route it through
-      // the same processed track that DPDFNet will feed.
+      // The published track stays silent until DPDFNet is ready: the browser's
+      // suppression lets too much room noise through to open a call with. It
+      // stays requested as the fallback if DPDFNet cannot start.
       source.connect(gain);
-      gain.connect(naturalDestination);
-      gain.connect(voiceInput);
       connectVoicePath(voiceProcessingStrength);
-      microphone.status = `${engineName} loading · browser suppression active`;
+      microphone.status = `${engineName} loading · microphone silent until ready`;
       microphone.startup.interim = true;
       loadingNode.onprocessorerror = () => {
         if (node === loadingNode) bypass(true);

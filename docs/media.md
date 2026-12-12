@@ -4139,10 +4139,11 @@ page loads.
 
 Join opens the microphone and initializes a dedicated worklet, taking exclusive
 ownership of the prepared worker. If that worker is still compiling, Join does not
-wait: when the browser confirms its own noise suppression is active, audio flows
-through the same processed track with browser suppression and DPDFNet is swapped
-in when ready (browser suppression is released first); otherwise Join waits for
-DPDFNet. A cold join never publishes raw audio. The connection panel splits
+wait: when the browser confirms its own noise suppression is available, the
+processed track is published silent and DPDFNet is connected when ready
+(browser suppression is released first, and carries audio only if DPDFNet fails
+to load); otherwise Join waits for DPDFNet. A cold join never publishes raw audio
+or browser-suppressed room noise while the model loads. The connection panel splits
 Microphone into device and processing time, or notes that the model was still
 loading.
 

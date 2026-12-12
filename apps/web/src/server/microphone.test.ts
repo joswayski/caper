@@ -1261,7 +1261,7 @@ function honourSuppression(raw: Track) {
   }) as typeof navigator.mediaDevices.getUserMedia;
 }
 
-test("a compiling DPDFNet model does not hold Join: browser suppression carries audio until it swaps in", async (t) => {
+test("a compiling DPDFNet model does not hold Join: the track stays silent until it swaps in", async (t) => {
   const { preparation, workers, raw } = preparedDpdfnet(t);
   honourSuppression(raw);
   void preparation.prepare(); // Still compiling, as right after page load or a leave.
@@ -1279,15 +1279,12 @@ test("a compiling DPDFNet model does not hold Join: browser suppression carries 
   );
   const context = Context.latest!;
   const node = WorkletNode.latest!;
-  assert.match(microphone.status, /DPDFNet-8 HR loading · browser suppression active/);
+  assert.match(microphone.status, /DPDFNet-8 HR loading · microphone silent until ready/);
   assert.equal(microphone.startup.interim, true);
-  assert.equal(raw.getSettings().noiseSuppression, true, "never raw: the browser suppresses until DPDFNet is ready");
+  assert.equal(raw.getSettings().noiseSuppression, true, "browser suppression stands by in case DPDFNet fails");
   assert.equal(microphone.track, context.processed);
   assert.deepEqual(context.source.connections, [context.gain]);
-  assert.ok(
-    context.gain.connections.includes(context.naturalDestination) &&
-      context.gain.connections.includes(context.voiceInput),
-  );
+  assert.deepEqual(context.gain.connections, [], "silence, not room noise, until DPDFNet is ready");
   assert.equal(node.connections.length, 0, "the model is not in the path yet");
   assert.equal(workers.length, 1, "the prepared worker is taken, not duplicated");
 
