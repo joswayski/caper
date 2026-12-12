@@ -2673,6 +2673,27 @@ final class APIClientTests: XCTestCase {
     }
 
     @MainActor
+    func testMissingSpaceLeavesTheShownSpaceWithAPassingNotice() async {
+        let model = AppModel(api: client())
+        let shown = Space(id: "space0000001", name: "Shown", ownerId: "owner0000001", demo: nil)
+        let gone = Space(id: "space0000002", name: "Gone", ownerId: "owner0000002", demo: nil)
+        model.spaces = [shown, gone]
+        MockURLProtocol.handler = { request in
+            if request.url!.path == "/api/spaces/space0000001" {
+                return (200, Data(#"{"space":{"id":"space0000001","name":"Shown","ownerId":"owner0000001"},"channels":[],"members":[]}"#.utf8))
+            }
+            return (404, Data(#"{"error":"resource not found"}"#.utf8))
+        }
+        await model.select(space: shown)
+        await model.select(space: gone)
+
+        XCTAssertEqual(model.detail?.space.id, shown.id, "the space shown meanwhile stays open")
+        XCTAssertEqual(model.spaces.map(\.id), [shown.id])
+        XCTAssertNil(model.navigationError, "no lasting error under another space's conversation")
+        XCTAssertEqual(model.spaceNotice, "This space is no longer available.")
+    }
+
+    @MainActor
     func testFailedHoverPrefetchDoesNotBlockSelectingSpace() async {
         let model = AppModel(api: client())
         let space = Space(id: "space0000001", name: "S", ownerId: "owner0000001", demo: nil)
