@@ -1940,6 +1940,7 @@ impl App {
     /// drift timer, still in the background, minimized or with animations off.
     fn glow_tick(&mut self) {
         let animate = files::motion()
+            && self.navigation_shown()
             && unsafe { GetForegroundWindow() == self.hwnd && !IsIconic(self.hwnd).as_bool() };
         // Tiles stepping aside for a dragged one draw every frame; the
         // plate follows its tile wherever the drag has it.

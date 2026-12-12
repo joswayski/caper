@@ -720,9 +720,12 @@ const SpaceGlow = memo(function SpaceGlow({
     const rail = railCanvas?.parentElement;
     const railList = rail?.querySelector<HTMLElement>(":scope > .space-rail-list") ?? rail;
     const room = rail?.closest<HTMLElement>(".call-room.spaces-room");
-    const panel = room?.querySelector<HTMLElement>(":scope > .people-panel");
-    const sideHost = panel ?? null;
-    const sideCanvas = sideHost?.querySelector<HTMLCanvasElement>(":scope > .nav-glow-sidebar") ?? null;
+    const panel = room?.querySelector<HTMLElement>(":scope > .people-panel") ?? null;
+    const channelsBox = panel?.querySelector<HTMLElement>(":scope > .sidebar-channels") ?? null;
+    // On narrow viewports `.people-panel` uses `display: contents`, so mount and measure
+    // the sidebar canvas inside `.sidebar-channels` (its rounded card) instead of a 0x0 box.
+    const resolveSideHost = () => (panel && panel.clientWidth > 0 ? panel : (channelsBox ?? panel));
+    let sideHost = resolveSideHost();
     if (!railCanvas || !rail || !railList) return;
 
     let railSetup = setUp(railCanvas);
@@ -731,7 +734,19 @@ const SpaceGlow = memo(function SpaceGlow({
       if (room) room.dataset.navGlow = "off";
       return;
     }
-    let sideSetup = sideCanvas ? setUp(sideCanvas) : undefined;
+    let sideCanvas: HTMLCanvasElement | null = null;
+    let sideSetup: ReturnType<typeof setUp>;
+    if (sideHost) {
+      sideCanvas = document.createElement("canvas");
+      sideCanvas.className = "nav-glow-sidebar";
+      sideCanvas.setAttribute("aria-hidden", "true");
+      sideHost.prepend(sideCanvas);
+      sideSetup = setUp(sideCanvas);
+      if (!sideSetup) {
+        sideCanvas.remove();
+        sideCanvas = null;
+      }
+    }
     if (room) room.dataset.navGlow = sideSetup ? "on" : "off";
     let railLost = false;
     let sideLost = false;
@@ -848,6 +863,13 @@ const SpaceGlow = memo(function SpaceGlow({
         if (item.dataset.active === "true") {
           activeSpaceRect = { cx: railW * 0.5, cy, colors: cols };
         }
+      }
+
+      sideHost = resolveSideHost();
+      if (sideCanvas && sideHost && sideCanvas.parentElement !== sideHost) {
+        sideHost.prepend(sideCanvas);
+        lastSideHeight = "";
+        lastSideTransform = "";
       }
 
       if (sideHost && sideSetup) {
@@ -1235,14 +1257,16 @@ const SpaceGlow = memo(function SpaceGlow({
     const resize = new ResizeObserver(wake);
     resize.observe(rail);
     if (railList !== rail) resize.observe(railList);
-    if (sideHost) resize.observe(sideHost);
+    if (panel) resize.observe(panel);
+    if (channelsBox) resize.observe(channelsBox);
     railList.addEventListener("scroll", onScrollSync, { passive: true });
-    sideHost?.addEventListener("scroll", onScrollSync, { passive: true, capture: true });
+    panel?.addEventListener("scroll", onScrollSync, { passive: true, capture: true });
     window.addEventListener("resize", wake);
     document.addEventListener("visibilitychange", wake);
     window.addEventListener("focus", wake);
     window.addEventListener("blur", onBlur);
     reduced.addEventListener("change", wake);
+    narrow.addEventListener("change", wake);
     colorScheme.addEventListener("change", onTheme);
     const onRailLost = (event: Event) => {
       event.preventDefault();
@@ -1288,17 +1312,19 @@ const SpaceGlow = memo(function SpaceGlow({
       themeObserver.disconnect();
       resize.disconnect();
       railList.removeEventListener("scroll", onScrollSync);
-      sideHost?.removeEventListener("scroll", onScrollSync, true);
+      panel?.removeEventListener("scroll", onScrollSync, true);
       window.removeEventListener("resize", wake);
       document.removeEventListener("visibilitychange", wake);
       window.removeEventListener("focus", wake);
       window.removeEventListener("blur", onBlur);
       reduced.removeEventListener("change", wake);
+      narrow.removeEventListener("change", wake);
       colorScheme.removeEventListener("change", onTheme);
       railCanvas.removeEventListener("webglcontextlost", onRailLost);
       railCanvas.removeEventListener("webglcontextrestored", onRailRestored);
       sideCanvas?.removeEventListener("webglcontextlost", onSideLost);
       sideCanvas?.removeEventListener("webglcontextrestored", onSideRestored);
+      sideCanvas?.remove();
       setTimeout(() => {
         if (!railCanvas.isConnected) railSetup?.gl.getExtension("WEBGL_lose_context")?.loseContext();
         if (sideCanvas && !sideCanvas.isConnected) sideSetup?.gl.getExtension("WEBGL_lose_context")?.loseContext();

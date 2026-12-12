@@ -52,7 +52,7 @@
 .people-panel {
   position: relative;
 }
-.people-panel > .nav-glow-sidebar {
+:is(.people-panel, .sidebar-channels) > .nav-glow-sidebar {
   position: absolute;
   top: 0;
   left: 0;
@@ -60,7 +60,7 @@
   width: 100%;
   pointer-events: none;
 }
-.people-panel > :not(.nav-glow-sidebar, .channel-sidebar-resize) {
+:is(.people-panel, .sidebar-channels) > :not(.nav-glow-sidebar, .channel-sidebar-resize) {
   position: relative;
   z-index: 1;
 }

@@ -1765,6 +1765,7 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
             // "Hide muted channels" leaves channels with their own mute out of the joined list, except the open
             // channel and your call's; Browse still lists every channel.
             val keptChannels = setOf(state.selectedChannel?.id, callRowId)
+            val shownChannelIds = HashSet<String>()
             if (detail != null) sections.forEach { section ->
                 val category = section.category
                 val open = channelsExpanded && (category == null || category.id !in collapsedCategories)
@@ -1783,7 +1784,9 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
                         edit = { show(Overlay.EditCategory(category)) },
                     )
                 }
-                rows.forEach { channel -> key(channel.id) {
+                rows.forEach { channel ->
+                    shownChannelIds.add(channel.id)
+                    key(channel.id) {
                     val kind = voiceOf(channel)
                     ChannelListRow(
                         channel, detail.space.id, detail.space.demo,
@@ -1804,6 +1807,10 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
                     )
                 } }
             }
+            val selectedChannel = state.selectedChannel
+            val activeChannelVisible = state.selectedDirectId != null || selectedChannel == null ||
+                detail == null || selectedChannel.spaceId != detail.space.id || selectedChannel.id in shownChannelIds
+            SideEffect { navGlow?.activeRowShown = activeChannelVisible }
             detail?.channelInvitations?.forEach { invitation ->
                 Surface(Modifier.fillMaxWidth().padding(top = 8.dp), color = SurfaceRaised, border = BorderStroke(1.dp, TerracottaBorder), shape = CardShape) {
                     Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {

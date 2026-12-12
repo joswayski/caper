@@ -2374,7 +2374,7 @@ impl App {
                 }
                 return;
             }
-            if state.detail.is_some() && state.direct.is_none() {
+            if state.detail.is_some() || state.direct.is_some() {
                 if state.pending_space.as_deref() == Some(&id) {
                     return;
                 }
@@ -2393,8 +2393,10 @@ impl App {
                     });
                 }
                 self.prepare(&mut state, Some(id.clone()), None);
-                self.sync_rail_selection(Some(&id));
-                self.sync_rail_glow(&state, Some(&id));
+                if state.direct.is_none() {
+                    self.sync_rail_selection(Some(&id));
+                    self.sync_rail_glow(&state, Some(&id));
+                }
                 true
             } else {
                 self.navigate(&mut state, Some(id), None);

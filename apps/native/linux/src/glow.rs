@@ -765,8 +765,8 @@ impl RailGlow {
                     bounds.width(),
                     bounds.height(),
                 ))
-            } else if row.is_mapped() {
-                // Newly built row has not been allocated yet: wait one frame.
+            } else if row.is_mapped() || (row.is_visible() && row.parent().is_some()) {
+                // Newly built row has not been mapped/allocated yet: wait one frame.
                 return None;
             } else {
                 None

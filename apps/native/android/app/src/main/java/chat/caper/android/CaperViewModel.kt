@@ -1193,12 +1193,16 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                 openingConversationId = null
                 conversationHistoryJob = null
                 val committed = ++generation
-                closeChannel(clearPending = true)
                 if (!channel.direct) lastChannelBySpace[channel.spaceId] = channel.id
                 if (!channel.direct && channel.joined) mutable.value.account?.id?.let {
                     SpaceLandings.save(getApplication(), it, SpaceLanding(channel.spaceId, channel.id))
                 }
-                mutable.value = mutable.value.copy(selectedChannel = channel, selectedDirectId = null, channelVisitUnread = visitUnread)
+                closeChannel(
+                    clearPending = true,
+                    nextChannel = channel,
+                    nextDirectId = null,
+                    nextVisitUnread = visitUnread,
+                )
                 renewDraftUploads(channel.id)
                 installHistoryPins(history)
                 if (mutable.value.restoring) {
@@ -1248,9 +1252,12 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                 openingConversationId = null
                 conversationHistoryJob = null
                 val committed = ++generation
-                closeChannel(clearPending = true)
                 val channel = Channel(conversation.id, "", (mutable.value.directConversations.firstOrNull { it.id == conversation.id } ?: conversation).title, private = true, direct = true)
-                mutable.value = mutable.value.copy(selectedChannel = channel, selectedDirectId = conversation.id)
+                closeChannel(
+                    clearPending = true,
+                    nextChannel = channel,
+                    nextDirectId = conversation.id,
+                )
                 renewDraftUploads(channel.id)
                 installHistoryPins(history)
                 if (mutable.value.restoring) {
@@ -5867,7 +5874,12 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         mutable.value = mutable.value.copy(error = "You no longer have access to this channel.", feedbackShown = visiting)
     }
 
-    private fun closeChannel(clearPending: Boolean) {
+    private fun closeChannel(
+        clearPending: Boolean,
+        nextChannel: Channel? = null,
+        nextDirectId: String? = null,
+        nextVisitUnread: UnreadChannel? = null,
+    ) {
         if (clearPending) {
             sendRetry?.cancel()
             restoreQueued(queuedSends)
@@ -5913,8 +5925,8 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         pinSnapshotCursor = null
         presenceTimeout?.cancel(); presenceTimeout = null
         mutable.value = mutable.value.copy(
-            selectedChannel = null, selectedDirectId = null, messages = emptyList(), typingAuthors = emptyList(), presence = emptyMap(), presenceLoading = false, presenceLive = false,
-            channelVisitUnread = null,
+            selectedChannel = nextChannel, selectedDirectId = nextDirectId, messages = emptyList(), typingAuthors = emptyList(), presence = emptyMap(), presenceLoading = false, presenceLive = false,
+            channelVisitUnread = nextVisitUnread,
             visit = null, feedbackShown = false,
             thread = null, threadOnlyRows = emptySet(), replyTargets = emptyMap(), composerFocusRequest = null, editLastRequest = null,
             contextStart = null, contextEnd = null, hasNewerMessages = false, loadingNewer = false,

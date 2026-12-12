@@ -2667,7 +2667,6 @@ export default function Call({
         {!embedded && account && <RoomResize room={roomRef} />}
         {typeof spaceRail === "function" ? spaceRail(connected ? voiceChannel?.spaceId : undefined) : spaceRail}
         <ChannelSidebar>
-          <canvas className="nav-glow-sidebar" aria-hidden="true" />
           <div className="sidebar-channels">{navigation}</div>
           <div className="voice-panel" data-voice={inCall ? state.phase : undefined}>
             {voiceDrawer}

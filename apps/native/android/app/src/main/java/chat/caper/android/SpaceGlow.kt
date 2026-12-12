@@ -1854,6 +1854,8 @@ internal class NavGlowHostState {
     var headerBottomInRoot by mutableFloatStateOf(0f)
     var railViewportBottomInRoot by mutableFloatStateOf(0f)
     var hasRailFooter by mutableStateOf(false)
+    /** False while the active channel row is hidden (collapsed section/category or filtered out). */
+    var activeRowShown by mutableStateOf(true)
     val spaceCentersInRoot = mutableStateMapOf<String, Float>()
     val rowRectsInRoot = mutableStateMapOf<String, Rect>()
     val dmCentersInRoot = mutableStateMapOf<String, Pair<Float, String?>>()
@@ -2005,7 +2007,8 @@ internal class NavGlowHostState {
             spaces = spacesState.value
             val inDirect = inDirectState.value
             val selSpace = if (inDirect) null else selectedSpaceState.value
-            val rowKey = activeRowKeyState.value
+            val rowShown = inDirect || activeRowShown
+            val rowKey = if (rowShown) activeRowKeyState.value else null
             // The phone's conversation slides over Browse faster than a glide lands, so a covered
             // glow lands at once and rests rather than being cut off mid-flight (Apple's `covered`).
             val covered = coveredState.value
@@ -2137,6 +2140,7 @@ internal class NavGlowHostState {
                             selectedSpaceState.value,
                             activeRowKeyState.value,
                             inDirectState.value,
+                            activeRowShown,
                             selSpace?.let { spaceCentersInRoot[it] },
                             rowKey?.let { rowRectsInRoot[it] },
                             activeDirectAssetState.value,
@@ -2147,10 +2151,11 @@ internal class NavGlowHostState {
                         )
                     }.first {
                         val nextSp = if (inDirectState.value) null else selectedSpaceState.value
-                        nextSp != selSpace || activeRowKeyState.value != rowKey ||
+                        val nextRowKey = if (inDirectState.value || activeRowShown) activeRowKeyState.value else null
+                        nextSp != selSpace || nextRowKey != rowKey ||
                             inDirectState.value != inDirect || coveredState.value != covered ||
                             (selSpace?.let { spaceCentersInRoot[it] }) != savedSpY ||
-                            (rowKey?.let { rowRectsInRoot[it] }) != rawRowRect ||
+                            (nextRowKey?.let { rowRectsInRoot[it] }) != rawRowRect ||
                             rootBounds != savedRoot ||
                             railViewportBottomInRoot != savedFooterBot ||
                             hasRailFooter != savedHasFooter
@@ -2227,6 +2232,7 @@ internal class NavGlowHostState {
                             selectedSpaceState.value,
                             activeRowKeyState.value,
                             inDirectState.value,
+                            activeRowShown,
                             selSpace?.let { spaceCentersInRoot[it] },
                             rowKey?.let { rowRectsInRoot[it] },
                             coveredState.value,
@@ -2236,10 +2242,11 @@ internal class NavGlowHostState {
                         )
                     }.first {
                         val nextSp = if (inDirectState.value) null else selectedSpaceState.value
-                        nextSp != selSpace || activeRowKeyState.value != rowKey ||
+                        val nextRowKey = if (inDirectState.value || activeRowShown) activeRowKeyState.value else null
+                        nextSp != selSpace || nextRowKey != rowKey ||
                             inDirectState.value != inDirect || coveredState.value != covered ||
                             (selSpace?.let { spaceCentersInRoot[it] }) != savedSpY ||
-                            (rowKey?.let { rowRectsInRoot[it] }) != rawRowRect ||
+                            (nextRowKey?.let { rowRectsInRoot[it] }) != rawRowRect ||
                             rootBounds != savedRoot ||
                             railViewportBottomInRoot != savedFooterBot ||
                             hasRailFooter != savedHasFooter
