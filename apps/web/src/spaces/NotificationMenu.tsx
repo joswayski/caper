@@ -2,7 +2,14 @@ import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { Bell, BellMinus, BellOff, BellRing, Check, ChevronRight } from "lucide-react";
 import { useDateFormat, useTimeFormat } from "../chat/dates.ts";
 import type { MutedUntil, NotificationChange, NotificationLevel } from "./client.ts";
-import { levelLabels, muteLabel, mutePresets, muteUntil, refreshNotificationSettings } from "./notifications.ts";
+import {
+  isMuted,
+  levelLabels,
+  muteLabel,
+  mutePresets,
+  muteUntil,
+  refreshNotificationSettings,
+} from "./notifications.ts";
 
 type Submenu = "level" | "mute" | "voice";
 
@@ -200,7 +207,9 @@ export function LevelNotificationItems({
   );
 }
 
-/** A DM row's items: notifications on or off, then mute. */
+/** A DM row's items: notifications on or off, then mute. A mute already
+ * silences everything but @mentions, so a muted DM shows only "Turn on
+ * notifications", and only when they are off. */
 export function DirectNotificationItems({
   loaded,
   off,
@@ -215,17 +224,19 @@ export function DirectNotificationItems({
   const { ref, open, toggle } = useSubmenu();
   return (
     <div ref={ref} className="notification-actions">
-      <button
-        type="button"
-        disabled={!loaded}
-        onClick={(event) => {
-          closeMenu(event);
-          onChange({ level: off ? null : "nothing" });
-        }}
-      >
-        {off ? <BellRing aria-hidden="true" /> : <BellMinus aria-hidden="true" />}
-        <span className="notification-item">{off ? "Turn on notifications" : "Turn off notifications"}</span>
-      </button>
+      {(off || !isMuted(mutedUntil)) && (
+        <button
+          type="button"
+          disabled={!loaded}
+          onClick={(event) => {
+            closeMenu(event);
+            onChange({ level: off ? null : "nothing" });
+          }}
+        >
+          {off ? <BellRing aria-hidden="true" /> : <BellMinus aria-hidden="true" />}
+          <span className="notification-item">{off ? "Turn on notifications" : "Turn off notifications"}</span>
+        </button>
+      )}
       <MuteItems
         noun="conversation"
         mutedUntil={mutedUntil}

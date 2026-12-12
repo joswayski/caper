@@ -234,12 +234,13 @@ internal enum class NotificationMenuPage { Main, Level, Mute }
             page = NotificationMenuPage.Main
         } else {
             val off = override?.level == LEVEL_NOTHING
-            DropdownMenuItem(
+            val muted = muteLabel(override?.mutedUntil, Instant.now())
+            // A mute already silences all but @mentions, so a muted DM only offers turning notifications back on.
+            if (off || muted == null) DropdownMenuItem(
                 text = { Text(if (off) "Turn on notifications" else "Turn off notifications", fontSize = 13.sp) },
                 onClick = { choose(OverrideChange.Level(if (off) null else LEVEL_NOTHING)) }, enabled = loaded,
                 leadingIcon = { MenuItemIcon(if (off) R.drawable.lucide_bell else R.drawable.lucide_bell_off) },
             )
-            val muted = muteLabel(override?.mutedUntil, Instant.now())
             if (muted != null) DropdownMenuItem(
                 text = { MenuLabel("Unmute conversation", muted, 13.sp) }, onClick = { choose(OverrideChange.Mute(null)) }, enabled = loaded,
                 leadingIcon = { MenuItemIcon(R.drawable.lucide_bell) },

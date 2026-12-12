@@ -81,7 +81,9 @@ A muted space mutes all its channels; a channel override cannot unmute it. Only
 direct @mentions and `feedback` break through a mute. Clients treat an unknown
 future level as `mentions`. Every client offers Notifications and Mute in the
 space, channel and DM menus, plus the account settings and the per-space
-voice-start Default/On/Off choice.
+voice-start Default/On/Off choice. A muted DM's menu leaves out **Turn off
+notifications**, since the mute already silences all but @mentions; it still
+shows **Turn on notifications** when they are off.
 
 The space menu's **Hide muted channels** checkbox (`hideMutedChannels`, synced
 across devices) leaves channels with their own active mute out of that space's

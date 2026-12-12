@@ -128,15 +128,18 @@ struct DirectMessageNotificationItems: View {
     private var off: Bool { model.notificationSettings?.notificationsOff(scope) ?? false }
 
     var body: some View {
-        Button {
-            let level: NotificationLevel? = off ? nil : .nothing
-            Task { await model.setNotificationLevel(level, for: scope) }
-        } label: {
-            Label(NotificationLabels.directNotificationsTitle(off: off), systemImage: off ? "bell" : "bell.slash")
+        // A mute already silences all but @mentions, so a muted DM only offers turning notifications back on.
+        if off || model.notificationMute(scope) == nil {
+            Button {
+                let level: NotificationLevel? = off ? nil : .nothing
+                Task { await model.setNotificationLevel(level, for: scope) }
+            } label: {
+                Label(NotificationLabels.directNotificationsTitle(off: off), systemImage: off ? "bell" : "bell.slash")
+            }
+            .disabled(model.notificationSettings == nil || model.notificationScopesSaving.contains(scope))
         }
-        .disabled(model.notificationSettings == nil || model.notificationScopesSaving.contains(scope))
-        .onAppear { model.refreshNotificationSettingsIfStale() }
         NotificationMuteMenu(model: model, scope: scope)
+            .onAppear { model.refreshNotificationSettingsIfStale() }
     }
 }
 

@@ -36,6 +36,8 @@ import UIKit
     static func direct(_ model: AppModel, conversationID: String) -> [UIMenuElement] {
         let scope = NotificationScope.direct(conversationID)
         let off = model.notificationSettings?.notificationsOff(scope) ?? false
+        // A mute already silences all but @mentions, so a muted DM only offers turning notifications back on.
+        guard off || model.notificationMute(scope) == nil else { return [mute(model, scope)] }
         return [UIAction(title: NotificationLabels.directNotificationsTitle(off: off), image: UIImage(systemName: off ? "bell" : "bell.slash"),
                          attributes: saving(model, scope) ? .disabled : []) { _ in
             Task { await model.setNotificationLevel(off ? nil : .nothing, for: scope) }

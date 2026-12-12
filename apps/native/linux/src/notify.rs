@@ -274,18 +274,22 @@ impl App {
         }
         if let Scope::Direct(_) = scope {
             let off = level == Some(NotificationLevel::Nothing);
-            let toggle = item(
-                if off {
-                    "Turn on notifications"
-                } else {
-                    "Turn off notifications"
-                },
-                "level",
-                if off { "default" } else { "nothing" },
-                false,
-            );
-            crate::images::set_menu_icon(&toggle, if off { Icon::Bell } else { Icon::BellOff });
-            top.append_item(&toggle);
+            // A mute already silences all but @mentions, so a muted DM only
+            // offers turning notifications back on.
+            if off || settings.mute(scope, now).is_none() {
+                let toggle = item(
+                    if off {
+                        "Turn on notifications"
+                    } else {
+                        "Turn off notifications"
+                    },
+                    "level",
+                    if off { "default" } else { "nothing" },
+                    false,
+                );
+                crate::images::set_menu_icon(&toggle, if off { Icon::Bell } else { Icon::BellOff });
+                top.append_item(&toggle);
+            }
         } else {
             let levels = gio::Menu::new();
             let inherited = settings.inherited(scope);

@@ -71,6 +71,8 @@ final class NavigationMenuItem: NSMenuItem, NSMenuItemValidation {
     static func direct(_ model: AppModel, id: String) -> [NSMenuItem] {
         let scope = NotificationScope.direct(id)
         let off = model.notificationSettings?.notificationsOff(scope) ?? false
+        // A mute already silences all but @mentions, so a muted DM only offers turning notifications back on.
+        guard off || model.notificationMute(scope) == nil else { return mute(model, scope) }
         return [NavigationMenuItem(NotificationLabels.directNotificationsTitle(off: off), symbol: off ? "bell" : "bell.slash",
                                    enabled: !saving(model, scope)) {
             Task { await model.setNotificationLevel(off ? nil : .nothing, for: scope) }

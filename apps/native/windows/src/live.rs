@@ -1465,7 +1465,12 @@ impl Live {
             items.extend([None, Some(true), Some(false)].map(|v| MenuItem::Voice(v, voice == v)));
         }
         if let Scope::Direct(_) = scope {
-            items.push(MenuItem::Toggle(level != Some(Level::Nothing)));
+            // A mute already silences all but @mentions, so a muted DM only
+            // offers turning notifications back on.
+            let off = level == Some(Level::Nothing);
+            if off || n.mute(scope, utc).is_none() {
+                items.push(MenuItem::Toggle(!off));
+            }
         } else {
             let inherited = n.inherited(scope);
             items.push(MenuItem::LevelHeading);
