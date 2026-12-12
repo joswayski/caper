@@ -7,8 +7,9 @@
 //! Two non-measuring `gtk::Picture` overlays sit behind `rail` (`host`) and
 //! behind `sidebar` (`sidebar_host`), each rendering only its tight vertical
 //! band on the CPU as a premultiplied texture. Frames come every display frame
-//! while moving or glinting; at rest the glow keeps its last frame and draws
-//! nothing until something changes, as on Apple and web.
+//! while moving or glinting, and about 15 a second for the drift at rest while
+//! the window is active; reduced motion and power saver keep the last frame
+//! until something changes.
 
 use caper_client::space_glow::{self, Follow, NavFrame, Rgb, Spring};
 use gtk::{gdk, gio, glib, prelude::*};

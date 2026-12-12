@@ -501,6 +501,32 @@ impl State {
         self.layout += 1;
     }
 
+    /// You read the DM `direct` through `seq`. The sidebar is rebuilt only
+    /// when it showed the DM unread (a count, or your notes' dot).
+    fn direct_read(&mut self, direct: &str, seq: &str) {
+        if let Some(entry) = self.directs.iter_mut().find(|entry| entry.id == direct) {
+            if entry.unread_count.unwrap_or(0) > 0 || entry.has_unread() {
+                self.layout += 1;
+            }
+            entry.unread_count = Some(0);
+            seq.clone_into(&mut entry.read_seq);
+        }
+    }
+
+    /// The server stored a channel's read: its badge clears, rebuilding
+    /// the sidebar only when it showed one.
+    fn channel_read(&mut self, space: &str, channel: &str) {
+        if let Some(entry) = self
+            .unread
+            .get_mut(space)
+            .and_then(|channels| channels.get_mut(channel))
+            && *entry != (0, 0)
+        {
+            *entry = (0, 0);
+            self.layout += 1;
+        }
+    }
+
     fn page(&self) -> Page {
         self.page.unwrap_or(Page::Loading)
     }
@@ -3629,6 +3655,15 @@ impl App {
         }
     }
 
+    /// [`Self::mark_read`] for what opens or arrives on its own: only while
+    /// the window is active, as web and Windows read only in front. Coming
+    /// back to the window reads it then (`admin.rs`).
+    fn mark_seen(&self, state: &mut State) {
+        if self.ui.window.is_active() {
+            self.mark_read(state);
+        }
+    }
+
     /// Marks the open conversation read through its newest message.
     fn mark_read(&self, state: &mut State) {
         // Reading a request must not look like engaging with it.
@@ -3657,11 +3692,7 @@ impl App {
         }
         state.read_through.insert(channel.clone(), through);
         if let Some(direct) = state.direct.clone() {
-            if let Some(entry) = state.directs.iter_mut().find(|entry| entry.id == direct) {
-                entry.unread_count = Some(0);
-                entry.read_seq.clone_from(&seq);
-                state.layout += 1;
-            }
+            state.direct_read(&direct, &seq);
             self.worker.send(Command::ReadDirect {
                 token,
                 id: direct,
@@ -5861,7 +5892,7 @@ impl App {
                         state.unread_boundary = unread.boundary(channel);
                     }
                     if state.joined() {
-                        self.mark_read(state);
+                        self.mark_seen(state);
                     }
                 }
             }
@@ -5982,16 +6013,7 @@ impl App {
                 channel,
                 result: Ok(()),
                 ..
-            } if epoch == state.epoch => {
-                if let Some(entry) = state
-                    .unread
-                    .get_mut(&space)
-                    .and_then(|channels| channels.get_mut(&channel))
-                {
-                    *entry = (0, 0);
-                    state.layout += 1;
-                }
-            }
+            } if epoch == state.epoch => state.channel_read(&space, &channel),
             Event::NavigationPrepared {
                 generation,
                 navigation,
@@ -6587,7 +6609,7 @@ impl App {
                             }
                         }
                         if state.joined() {
-                            self.mark_read(state);
+                            self.mark_seen(state);
                         }
                         self.clear_open_unread(state);
                         if let Some((navigation, channel, message, root)) = state.arrival.take()
@@ -7064,7 +7086,7 @@ impl App {
                         }
                     }
                     if self.follow.get() {
-                        self.mark_read(state);
+                        self.mark_seen(state);
                     }
                 }
                 applied
@@ -8947,5 +8969,49 @@ mod tests {
         assert_eq!(id("maya", None), Some("theirs"));
         assert_eq!(id("maya", Some("root")), None);
         assert_eq!(id("me", Some("other")), None);
+    }
+
+    #[test]
+    fn reading_rebuilds_the_sidebar_only_when_it_showed_unread() {
+        let direct = |id: &str, read: &str, count: Option<u64>| {
+            serde_json::from_value::<DirectConversation>(serde_json::json!({
+                "id": id, "lastSeq": "9", "readSeq": read, "unreadCount": count
+            }))
+            .unwrap()
+        };
+        let mut state = State {
+            directs: vec![
+                direct("counted", "4", Some(3)),
+                direct("notes", "4", None),
+                direct("read", "9", Some(0)),
+            ],
+            unread: HashMap::from([(
+                "space".into(),
+                HashMap::from([("shown".into(), (2, 1)), ("clear".into(), (0, 0))]),
+            )]),
+            ..State::default()
+        };
+        // A count, or your notes' dot (no count, cursor behind), clears.
+        for id in ["counted", "notes"] {
+            let layout = state.layout;
+            state.direct_read(id, "9");
+            assert_eq!(state.layout, layout + 1, "{id} showed unread");
+            let entry = state.directs.iter().find(|entry| entry.id == id).unwrap();
+            assert!(!entry.has_unread());
+            assert_eq!(
+                (entry.unread_count, entry.read_seq.as_str()),
+                (Some(0), "9")
+            );
+        }
+        // Already read: each new message read in front leaves the sidebar be.
+        let layout = state.layout;
+        state.direct_read("counted", "10");
+        state.direct_read("read", "9");
+        state.channel_read("space", "clear");
+        state.channel_read("space", "missing");
+        assert_eq!(state.layout, layout);
+        state.channel_read("space", "shown");
+        assert_eq!(state.layout, layout + 1);
+        assert_eq!(state.unread["space"]["shown"], (0, 0));
     }
 }

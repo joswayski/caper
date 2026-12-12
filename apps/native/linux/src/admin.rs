@@ -707,7 +707,8 @@ impl App {
                 app.channel_options_menu(button.upcast_ref());
             }
         });
-        // Web reconciles membership when the window regains focus.
+        // Web reconciles membership when the window regains focus, and
+        // reads what arrived meanwhile when you were at the newest message.
         let weak = Rc::downgrade(self);
         self.ui.window.connect_is_active_notify(move |window| {
             if window.is_active()
@@ -715,6 +716,18 @@ impl App {
             {
                 app.load_voice_activity();
                 app.refresh_membership();
+                if app.follow.get()
+                    && let Ok(mut state) = app.state.try_borrow_mut()
+                    && state.joined()
+                {
+                    let layout = state.layout;
+                    app.mark_read(&mut state);
+                    let changed = state.layout != layout;
+                    drop(state);
+                    if changed {
+                        app.render();
+                    }
+                }
             }
         });
     }

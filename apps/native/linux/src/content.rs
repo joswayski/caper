@@ -502,7 +502,7 @@ fn tile(
         return tile.upcast();
     }
     if let Some(url) = inline_source(attachment).filter(|_| !attachment.unavailable) {
-        images.media.bind(&shown, &attachment.id, url);
+        images.media.bind_tile(&shown, &attachment.id, url, size);
     }
     if let Some(notice) = tile_notice(attachment) {
         let text = label(notice, &["pill"]);
@@ -1127,9 +1127,12 @@ fn images_view(
         let tile = button(&format!("View {heading}"), &["tile"]);
         tile.set_size_request(size.0, size.1);
         let shown = picture(size);
-        images
-            .media
-            .bind(&shown, &caper_client::embeds::key(&item.url), &item.url);
+        images.media.bind_tile(
+            &shown,
+            &caper_client::embeds::key(&item.url),
+            &item.url,
+            size,
+        );
         tile.set_child(Some(&shown));
         let (handler, files) = (handler.clone(), files.clone());
         tile.connect_clicked(move |_| handler(Action::View(files.clone(), index, None)));
@@ -1170,7 +1173,7 @@ fn poster_view(
     if let Some(poster) = poster {
         images
             .media
-            .bind(&shown, &caper_client::embeds::key(poster), poster);
+            .bind_tile(&shown, &caper_client::embeds::key(poster), poster, size);
     }
     overlay.set_child(Some(&shown));
     let play = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -1222,7 +1225,7 @@ fn gif_view(images: &Images, gif: &caper_client::klipy::Gif, handler: &Handler) 
     {
         images
             .media
-            .bind(&shown, &caper_client::klipy::media_key(url), url);
+            .bind_tile(&shown, &caper_client::klipy::media_key(url), url, size);
     }
     tile.set_child(Some(&shown));
     let (handler, file) = (handler.clone(), caper_client::klipy::viewer_file(gif));

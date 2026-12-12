@@ -9,6 +9,10 @@
 //!
 //! Pictures wait for their key: once it loads they are filled in place, so
 //! a picture arriving never rebuilds its message row.
+//!
+//! Message tiles decode no larger than they show, under keys carrying their
+//! size ([`Media::bind_tile`]); the viewer, the thumbnails beside text and
+//! the GIF picker keep the key's own copy.
 
 use crate::host::Signal;
 use caper_client::Rgba;
@@ -35,6 +39,11 @@ const KEPT_BYTES: usize = 128 * 1024 * 1024;
 const FULL_EDGE: u32 = 4_096;
 /// Viewer keys: the attachment id after this prefix.
 const FULL_KEY: &str = "full:";
+/// Message tile keys: this, the tile's `{width}x{height}@{scale}` (DIPs and
+/// its widget's scale), `:`, then the key it shows ([`Media::bind_tile`]).
+const TILE_KEY: &str = "tile:";
+/// Inline animations keep every frame together within this many bytes.
+const ANIMATION_BYTES: usize = 32 * 1024 * 1024;
 
 /// A decoded picture: one still, or every frame of an animation with its
 /// delay.
@@ -86,7 +95,93 @@ fn unsigned(key: &str) -> bool {
 
 /// The attachment id a key's URL is refreshed by.
 fn refresh_id(key: &str) -> &str {
+    let key = tile(key).map_or(key, |(_, shown)| shown);
     key.strip_prefix(FULL_KEY).unwrap_or(key)
+}
+
+/// A message tile: its size in DIPs and the scale it shows at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Tile {
+    size: [u32; 2],
+    scale: u32,
+}
+
+fn tile_key(key: &str, Tile { size, scale }: Tile) -> String {
+    format!("{TILE_KEY}{}x{}@{scale}:{key}", size[0], size[1])
+}
+
+/// A tile key's tile and the key it shows.
+fn tile(key: &str) -> Option<(Tile, &str)> {
+    let (tile, shown) = key.strip_prefix(TILE_KEY)?.split_once(':')?;
+    let (size, scale) = tile.split_once('@')?;
+    let (width, height) = size.split_once('x')?;
+    let size = [width.parse().ok()?, height.parse().ok()?];
+    Some((
+        Tile {
+            size,
+            scale: scale.parse().ok()?,
+        },
+        shown,
+    ))
+}
+
+/// The size `decode_image` gives a `width` × `height` still at `edge` (the
+/// image crate's thumbnail rounding).
+fn still_size(width: u32, height: u32, edge: u32) -> (u32, u32) {
+    if width <= edge && height <= edge {
+        return (width, height);
+    }
+    let ratio = (f64::from(edge) / f64::from(width)).min(f64::from(edge) / f64::from(height));
+    let side = |side: u32| ((f64::from(side) * ratio).round() as u32).max(1);
+    (side(width), side(height))
+}
+
+/// The size `decode_animation_at` gives an animation's frames at `edge`.
+fn animation_size(width: u32, height: u32, edge: u32) -> (u32, u32) {
+    let (edge, denominator) = (u64::from(edge), u64::from(width.max(height).max(edge)));
+    let side = |side: u32| (u64::from(side) * edge / denominator).max(1) as u32;
+    (side(width), side(height))
+}
+
+/// How wide GTK lays out a message row's `tile` (DIPs) showing a `texture`:
+/// as wide as its picture's natural width at the tile's height when that
+/// is wider, so a texture's shape can widen it (measured on GTK 4.18).
+fn laid_out(tile: [u32; 2], (width, height): (u32, u32)) -> u64 {
+    let natural = (u64::from(tile[1]) * u64::from(width)).div_ceil(u64::from(height));
+    natural.max(u64::from(tile[0]))
+}
+
+/// The long side a `width` × `height` picture decodes at for `tile`: the
+/// smallest that covers its pixels (tiles crop) and lays out exactly as the
+/// `THUMBNAIL_EDGE` decode inline media always used, decoded as a still or
+/// an animation. That edge when the size is unknown.
+fn tile_edge(size: Option<(u32, u32)>, tile: Tile) -> u32 {
+    use caper_client::attachments::THUMBNAIL_EDGE;
+    let Some((width, height)) = size.filter(|(width, height)| *width > 0 && *height > 0) else {
+        return THUMBNAIL_EDGE;
+    };
+    let long = u64::from(width.max(height));
+    let [pixels_wide, pixels_high] = tile.size.map(|side| u64::from(side * tile.scale));
+    let cover = (long * pixels_wide)
+        .div_ceil(u64::from(width))
+        .max((long * pixels_high).div_ceil(u64::from(height)))
+        .clamp(1, u64::from(THUMBNAIL_EDGE)) as u32;
+    let same = |decoded: fn(u32, u32, u32) -> (u32, u32), edge: u32| {
+        laid_out(tile.size, decoded(width, height, edge))
+            == laid_out(tile.size, decoded(width, height, THUMBNAIL_EDGE))
+    };
+    (cover..THUMBNAIL_EDGE)
+        .find(|&edge| same(still_size, edge) && same(animation_size, edge))
+        .unwrap_or(THUMBNAIL_EDGE)
+}
+
+/// A picture's size from its header, without decoding it.
+fn dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()
 }
 
 impl Media {
@@ -164,6 +259,43 @@ impl Media {
         caper_client::attachments::resolve(attachment, self.fresh.borrow().get(&attachment.id))
     }
 
+    /// Fills a message tile `size` DIPs large, decoded no larger than it shows
+    /// at `picture`'s scale: GTK guesses one until the tile is in a window,
+    /// so it loads again when that or another monitor's differs. The viewer
+    /// binds the unsized key instead.
+    pub fn bind_tile(
+        self: &Rc<Self>,
+        picture: &gtk::Picture,
+        key: &str,
+        url: &str,
+        size: (i32, i32),
+    ) {
+        let size = [size.0, size.1].map(|side| side.max(1) as u32);
+        let at = move |picture: &gtk::Picture, key: &str| {
+            let scale = picture.scale_factor().max(1) as u32;
+            tile_key(key, Tile { size, scale })
+        };
+        let bound = RefCell::new(at(picture, key));
+        self.bind(picture, &bound.borrow(), url);
+        let (media, key, url) = (Rc::downgrade(self), key.to_owned(), url.to_owned());
+        picture.connect_scale_factor_notify(move |picture| {
+            let next = at(picture, &key);
+            // A tile taken out of its row (recycled) keeps what it has.
+            let Some(media) = media.upgrade().filter(|_| picture.root().is_some()) else {
+                return;
+            };
+            let previous = bound.replace(next.clone());
+            if previous == next {
+                return;
+            }
+            // The copy for the old scale must not replace the new one.
+            if let Some(list) = media.waiters.borrow_mut().get_mut(&previous) {
+                list.retain(|weak| weak.upgrade().as_ref() != Some(picture));
+            }
+            media.bind(picture, &next, &url);
+        });
+    }
+
     /// Fills `picture` with the picture for `key` from `url` now or once it
     /// loads. A full-size viewer picture uses [`Self::full_key`].
     pub fn bind(&self, picture: &gtk::Picture, key: &str, url: &str) {
@@ -221,6 +353,15 @@ impl Media {
 
     /// The loaded frames for `key`, starting its load when needed.
     fn frames(&self, key: &str, url: &str) -> Option<Rc<Frames>> {
+        // A tile shows its key's copy when one is here (your upload's own,
+        // or the viewer's) rather than downloading again; the viewer never
+        // shows a tile's smaller one.
+        if let Some((_, shown)) = tile(key)
+            && !self.entries.borrow().contains_key(key)
+            && matches!(self.entries.borrow().get(shown), Some(Entry::Ready { .. }))
+        {
+            return self.frames(shown, url);
+        }
         match self.entries.borrow_mut().get_mut(key) {
             Some(Entry::Ready { frames, used }) => {
                 *used = self.next_use();
@@ -366,15 +507,18 @@ impl Media {
             );
             let cairo_format = gtk::check_version(4, 14, 0).is_none();
             std::thread::spawn(move || {
+                use caper_client::attachments::{decode_animation_at, decode_image};
                 let full = key.starts_with(FULL_KEY);
                 let result = api.fetch_media(&url).and_then(|bytes| {
                     let mut decoded = if full {
-                        caper_client::attachments::decode_image(&bytes, FULL_EDGE)
-                            .map(|image| vec![(image, Duration::ZERO)])
+                        decode_image(&bytes, FULL_EDGE).map(|image| vec![(image, Duration::ZERO)])
                     } else {
-                        caper_client::attachments::decode_animation(&bytes).or_else(|| {
-                            caper_client::attachments::decode_thumbnail(&bytes)
-                                .map(|image| vec![(image, Duration::ZERO)])
+                        let edge = tile(&key)
+                            .map_or(caper_client::attachments::THUMBNAIL_EDGE, |(tile, _)| {
+                                tile_edge(dimensions(&bytes), tile)
+                            });
+                        decode_animation_at(&bytes, edge, ANIMATION_BYTES).or_else(|| {
+                            decode_image(&bytes, edge).map(|image| vec![(image, Duration::ZERO)])
                         })
                     }
                     .ok_or(None)?;
@@ -511,32 +655,29 @@ impl Media {
                 !list.is_empty()
             });
         }
-        {
-            let mut entries = self.entries.borrow_mut();
-            for id in requested {
-                for key in [id.clone(), Self::full_key(id)] {
-                    if let Some(Entry::Failed {
-                        url,
-                        awaiting_refresh,
-                    }) = entries.get_mut(&key)
-                        && *awaiting_refresh
-                    {
-                        *awaiting_refresh = false;
-                        // Missing/failed refreshes are terminal. An expired
-                        // source stays failed until the caller supplies a newer
-                        // resolved URL; removing it would queue refresh forever.
-                        // A 403 on an unexpired URL may retry it once on success.
-                        if urls
-                            .get(id)
-                            .is_some_and(|fresh| fresh.url.is_some() || fresh.preview_url.is_some())
-                            && !needs_refresh(url, chrono::Utc::now().timestamp())
-                        {
-                            entries.remove(&key);
-                        }
-                    }
-                }
+        // Each requested id's keys: its tiles, the viewer's and the full size.
+        self.entries.borrow_mut().retain(|key, entry| {
+            let id = refresh_id(key);
+            let Entry::Failed {
+                url,
+                awaiting_refresh,
+            } = entry
+            else {
+                return true;
+            };
+            if !*awaiting_refresh || !requested.iter().any(|requested| requested == id) {
+                return true;
             }
-        }
+            *awaiting_refresh = false;
+            // Missing/failed refreshes are terminal. An expired
+            // source stays failed until the caller supplies a newer
+            // resolved URL; removing it would queue refresh forever.
+            // A 403 on an unexpired URL may retry it once on success.
+            !(urls
+                .get(id)
+                .is_some_and(|fresh| fresh.url.is_some() || fresh.preview_url.is_some())
+                && !needs_refresh(url, chrono::Utc::now().timestamp()))
+        });
         let (id, fallback) = self
             .open_after_refresh
             .borrow_mut()
@@ -691,6 +832,58 @@ mod tests {
         }
         assert!((9..41).all(kept));
         drop(shown);
+    }
+
+    #[test]
+    fn tiles_decode_at_the_size_they_show_and_never_serve_the_viewer() {
+        let at = |size, scale| Tile { size, scale };
+        // A tile fitted to its picture decodes at its pixels; a cropped
+        // gallery slot is covered; never past the 720px inline media always
+        // decoded at, which stays the edge when the size is unknown.
+        assert_eq!(tile_edge(Some((1600, 1200)), at([360, 270], 1)), 360);
+        assert_eq!(tile_edge(Some((1600, 1200)), at([360, 270], 2)), 720);
+        assert_eq!(tile_edge(Some((1600, 900)), at([238, 320], 1)), 569);
+        assert_eq!(tile_edge(None, at([52, 52], 1)), 720);
+        // GTK widens a tile to its texture's shape at its height: a smaller
+        // decode's rounding must not change that. 361px would show this
+        // panorama a pixel wider than the 720px decode; a thin one by 15.
+        for (photo, tile, edge) in [((1000, 333), [360, 120], 362), ((6000, 80), [360, 5], 639)] {
+            assert_eq!(tile_edge(Some(photo), at(tile, 1)), edge);
+            for size in [still_size, animation_size] {
+                assert_eq!(
+                    laid_out(tile, size(photo.0, photo.1, edge)),
+                    laid_out(tile, size(photo.0, photo.1, 720)),
+                );
+            }
+        }
+        assert_eq!(laid_out([360, 120], still_size(1000, 333, 361)), 361);
+        assert_eq!(laid_out([360, 5], still_size(6000, 80, 375)), 375);
+
+        let key = tile_key("attachment", at([360, 270], 2));
+        assert_eq!(tile(&key), Some((at([360, 270], 2), "attachment")));
+        assert_eq!(refresh_id(&key), "attachment");
+        let embed = caper_client::embeds::key("https://example.com/a@2x3:4.png");
+        assert_eq!(tile(&embed), None);
+        assert!(unsigned(&tile_key(&embed, at([36, 27], 1))));
+
+        let (sender, _) = async_channel::unbounded();
+        let media = Media::new(Api::new("http://127.0.0.1:9").unwrap(), sender);
+        let url = "http://127.0.0.1:9/image?exp=4102444800";
+        let image = Rgba {
+            size: [4, 3],
+            pixels: vec![0; 4 * 3 * 4],
+        };
+        // Your upload's own copy fills its tiles without a download.
+        media.insert_local("upload", &image);
+        assert!(
+            media
+                .first_frame(&tile_key("upload", at([36, 27], 1)), url)
+                .unwrap()
+                .is_some()
+        );
+        // The viewer's copy never comes from a smaller tile.
+        media.insert_local(&tile_key("shown", at([36, 27], 1)), &image);
+        assert!(matches!(media.first_frame("shown", url), Ok(None)));
     }
 
     #[test]

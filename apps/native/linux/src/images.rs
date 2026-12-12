@@ -288,7 +288,7 @@ type DecodedSheet = (usize, Vec<u8>);
 
 pub struct Images {
     /// Message media: attachments, link previews and GIFs.
-    pub media: crate::media::Media,
+    pub media: Rc<crate::media::Media>,
     /// Loopback media routes for FFmpeg, shared by voice and video.
     pub streams: std::rc::Rc<crate::playback::Streams>,
     /// The one voice message playing, app-wide (`crate::playback`).
@@ -322,7 +322,7 @@ impl Images {
     pub fn new(api: Api, signals: async_channel::Sender<Signal>) -> Self {
         let streams = std::rc::Rc::new(crate::playback::Streams::default());
         Self {
-            media: crate::media::Media::new(api.clone(), signals.clone()),
+            media: Rc::new(crate::media::Media::new(api.clone(), signals.clone())),
             streams: streams.clone(),
             voice: std::rc::Rc::new(crate::playback::Voice::new(streams)),
             api,
