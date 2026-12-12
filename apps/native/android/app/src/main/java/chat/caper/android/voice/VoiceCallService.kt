@@ -366,8 +366,10 @@ class VoiceCallService : Service() {
                             }
                             continue
                         }
-                        val levels = if (call.phase == VoiceState.Phase.CONNECTED) runCatching { withTimeout(1_000) { current.audioLevels() } }.getOrNull() ?: continue else emptyMap()
                         val muted = call.participants.filter { if (it.id == call.selfId) call.muted else it.muted }.map { it.id }.toSet()
+                        // Nobody can light up while everyone is muted, so skip the stats read.
+                        val anyoneAudible = call.participants.any { it.id !in muted }
+                        val levels = if (call.phase == VoiceState.Phase.CONNECTED && anyoneAudible) runCatching { withTimeout(1_000) { current.audioLevels() } }.getOrNull() ?: continue else emptyMap()
                         val next = SpeakingActivity.update(levels, muted, lastLoud, android.os.SystemClock.elapsedRealtime())
                         if (next != mutableSpeaking.value) applyCurrentCallResult(current, engine, attempt, attempts) { mutableSpeaking.value = next }
                     }

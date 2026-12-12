@@ -1659,6 +1659,11 @@ public final class VoiceClient {
             if !rosterPreview { clearSpeaking() }
             return
         }
+        // Nobody can light up while everyone is muted, so skip the stats read.
+        guard participants.contains(where: { $0.id == selfID ? !muted : !$0.muted }) else {
+            clearSpeaking()
+            return
+        }
         let attempt = generation
         let report: RTCStatisticsReport = await withCheckedContinuation { continuation in
             peer.statistics { continuation.resume(returning: $0) }
