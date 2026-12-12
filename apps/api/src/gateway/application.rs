@@ -41,12 +41,115 @@ pub(super) struct ChannelEvent {
     /// Pre-signed (attachments + pictures) JSON for the `event` field, shared
     /// across all subscribers on this pod.
     json: Arc<str>,
+    /// For a durable event, the access check all of this pod's subscribers
+    /// share. Whichever receives the event first runs it; `None` if it failed.
+    access: Arc<tokio::sync::OnceCell<Option<SharedCheck>>>,
+}
+
+/// A subscribed account: its session hash and user.
+type Subscriber = (Option<Vec<u8>>, Option<i64>);
+
+/// Every subscriber's access for one durable event, from one query.
+struct SharedCheck {
+    /// When the query started.
+    at: tokio::time::Instant,
+    results: HashMap<Subscriber, (bool, Option<crate::spaces::ChannelAccess>)>,
 }
 
 pub(super) struct ChannelFeed {
     events: broadcast::Sender<ChannelEvent>,
     head: watch::Sender<i64>,
     registered: watch::Sender<bool>,
+    /// Accounts subscribed on this pod, with how many subscriptions each
+    /// holds, so a durable event rechecks all of them in one query.
+    subscribers: Mutex<HashMap<Subscriber, usize>>,
+}
+
+impl ChannelFeed {
+    /// Counts `identity` among this feed's subscribers until the guard drops.
+    fn enroll(&self, identity: &Identity) -> Enrolled<'_> {
+        let key = (identity.hash.clone(), identity.user);
+        *self
+            .subscribers
+            .lock()
+            .unwrap()
+            .entry(key.clone())
+            .or_default() += 1;
+        Enrolled { feed: self, key }
+    }
+}
+
+/// One subscription counted in its feed's shared durable-event checks.
+struct Enrolled<'a> {
+    feed: &'a ChannelFeed,
+    key: Subscriber,
+}
+
+impl Enrolled<'_> {
+    /// `Identity::check_channel` for a durable event, called as it arrives.
+    /// The first subscriber to receive the event checks every account
+    /// subscribed on this pod in one query, and the rest reuse its answer.
+    /// That query starts after the event was sent, so it sees any access
+    /// revoked before then. A subscriber that reaches the event a second or
+    /// more after the query started checks alone, as does every subscriber
+    /// if the shared query failed. Returns the access and when its check
+    /// started.
+    async fn check_durable(
+        &self,
+        check: &tokio::sync::OnceCell<Option<SharedCheck>>,
+        state: &Gateway,
+        identity: &Identity,
+        channel: &str,
+    ) -> Result<(crate::spaces::ChannelAccess, tokio::time::Instant), ApiError> {
+        let arrived = tokio::time::Instant::now();
+        let shared = check
+            .get_or_init(|| async {
+                let subscribers: Vec<Subscriber> = self
+                    .feed
+                    .subscribers
+                    .lock()
+                    .unwrap()
+                    .keys()
+                    .cloned()
+                    .collect();
+                let at = tokio::time::Instant::now();
+                let results = crate::spaces::subscribers_channel_access_info(
+                    &state.chat.pool,
+                    channel,
+                    &subscribers,
+                )
+                .await
+                .ok()?;
+                Some(SharedCheck {
+                    at,
+                    results: subscribers.into_iter().zip(results).collect(),
+                })
+            })
+            .await;
+        // Every subscription enrolls before it can receive an event, so its
+        // account is always among the results.
+        if let Some(shared) = shared
+            && arrived.saturating_duration_since(shared.at) < EPHEMERAL_RECHECK
+            && let Some((session, access)) = shared.results.get(&self.key)
+        {
+            return standing(*session, access.clone()).map(|access| (access, shared.at));
+        }
+        let at = tokio::time::Instant::now();
+        let access = identity.check_channel(state, channel).await?;
+        Ok((access, at))
+    }
+}
+
+impl Drop for Enrolled<'_> {
+    fn drop(&mut self) {
+        let mut subscribers = self.feed.subscribers.lock().unwrap();
+        if let Some(count) = subscribers.get_mut(&self.key) {
+            *count -= 1;
+            if *count == 0 {
+                subscribers.remove(&self.key);
+            }
+        }
+    }
 }
 
 struct PersonFeed {
@@ -133,6 +236,7 @@ impl Application {
                     events: broadcast::channel(256).0,
                     head: watch::channel(-1).0,
                     registered: watch::channel(false).0,
+                    subscribers: Mutex::default(),
                 })
             })
             .clone();
@@ -280,6 +384,7 @@ impl Application {
             is_embeds,
             seq,
             json: event.to_string().into(),
+            access: Arc::default(),
         });
     }
 
@@ -445,8 +550,9 @@ impl Identity {
         }
     }
 
-    /// `check` then `channel_access`, in one round trip: chat subscribers run
-    /// this for every delivered event, so it is the gateway's hottest query.
+    /// `check` then `channel_access`, in one round trip. Chat subscribers run
+    /// this for typing, gaps and periodic rechecks; durable events share one
+    /// query per pod (`Enrolled::check_durable`).
     async fn check_channel(
         &self,
         state: &Gateway,
@@ -459,11 +565,20 @@ impl Identity {
             channel,
         )
         .await?;
-        if !session {
-            return Err(unauthorized());
-        }
-        access.ok_or_else(crate::spaces::not_found)
+        standing(session, access)
     }
+}
+
+/// A combined session and channel check's answer: signed out, no access, or
+/// the channel.
+fn standing(
+    session: bool,
+    access: Option<crate::spaces::ChannelAccess>,
+) -> Result<crate::spaces::ChannelAccess, ApiError> {
+    if !session {
+        return Err(unauthorized());
+    }
+    access.ok_or_else(crate::spaces::not_found)
 }
 
 fn unauthorized() -> ApiError {
@@ -1053,6 +1168,7 @@ async fn chat_subscription(
     let channel = sub.channel_id.as_deref().ok_or_else(invalid)?;
     identity.check_channel(state, channel).await?;
     let feed = state.application.channel(channel);
+    let enrolled = feed.enroll(identity);
     let mut events = feed.events.subscribe();
     let mut heads = feed.head.subscribe();
     let mut registered = feed.registered.subscribe();
@@ -1071,10 +1187,17 @@ async fn chat_subscription(
         tokio::select! {
             incoming = events.recv() => match incoming {
                 Ok(payload) => {
-                    // Durable events always recheck access. Typing and upload
-                    // progress can arrive many times a second per subscriber,
-                    // so they reuse a check from the last second.
-                    let access = if !payload.ephemeral || checked.elapsed() >= EPHEMERAL_RECHECK {
+                    // Durable events always recheck access, in one query for
+                    // all of this pod's subscribers. Typing and upload progress
+                    // can arrive many times a second per subscriber, so they
+                    // reuse a check from the last second.
+                    let access = if !payload.ephemeral {
+                        let (access, at) = enrolled
+                            .check_durable(&payload.access, state, identity, channel)
+                            .await?;
+                        checked = at;
+                        Some(access)
+                    } else if checked.elapsed() >= EPHEMERAL_RECHECK {
                         let access = identity.check_channel(state, channel).await?;
                         checked = tokio::time::Instant::now();
                         Some(access)

@@ -3115,6 +3115,120 @@ async fn account_channels_isolate_sequences_and_gateway_revokes_live_access() {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires disposable loopback DATABASE_URL and CHAT_TEST_VALKEY_URL"]
+async fn durable_events_recheck_each_subscriber_and_stop_at_lost_access(pool: PgPool) {
+    // Each account's session token is its name.
+    let mut accounts = Vec::new();
+    for name in ["sender", "keeper", "removed", "signed_out"] {
+        let user: i64 = sqlx::query_scalar("INSERT INTO public.users(external_id,username,display_name) VALUES($1,$2,$2) RETURNING id")
+            .bind(random_id(12)).bind(name).fetch_one(&pool).await.unwrap();
+        sqlx::query("INSERT INTO public.account_sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval '1 day')")
+            .bind(Sha256::digest(name.as_bytes()).as_slice()).bind(user).execute(&pool).await.unwrap();
+        accounts.push(user);
+    }
+    let [sender, keeper, removed, signed_out] = accounts[..] else {
+        unreachable!()
+    };
+    let space: i64 = sqlx::query_scalar(
+        "INSERT INTO public.spaces(external_id,name,owner_id) VALUES($1,'Recheck',$2) RETURNING id",
+    )
+    .bind(random_id(12))
+    .bind(sender)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let channel = random_id(12);
+    let channel_id: i64 = sqlx::query_scalar("INSERT INTO public.channels(external_id,space_id,name,private) VALUES($1,$2,'private',true) RETURNING id")
+        .bind(&channel).bind(space).fetch_one(&pool).await.unwrap();
+    for user in &accounts {
+        sqlx::query("INSERT INTO public.space_members(space_id,user_id) VALUES($1,$2)")
+            .bind(space)
+            .bind(user)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO public.channel_members(channel_id,user_id) VALUES($1,$2)")
+            .bind(channel_id)
+            .bind(user)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query("INSERT INTO public.channel_joins(channel_id,user_id) VALUES($1,$2)")
+        .bind(channel_id)
+        .bind(sender)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO public.chat_sessions(external_id,token_hash,user_id,name,account_session_hash) VALUES($1,$2,$3,'Sender',$4)")
+        .bind(random_id(12)).bind(Sha256::digest(b"sender-chat").as_slice()).bind(sender)
+        .bind(Sha256::digest(b"sender").as_slice()).execute(&pool).await.unwrap();
+    let revoke_grant = |user: i64| {
+        sqlx::query("UPDATE public.channel_members SET deleted_at=now() WHERE channel_id=$1 AND user_id=$2 AND deleted_at IS NULL")
+            .bind(channel_id).bind(user).execute(&pool)
+    };
+
+    let broker = redis::Client::open(std::env::var("CHAT_TEST_VALKEY_URL").unwrap()).unwrap();
+    let chat = Chat::new(pool.clone(), broker);
+    let send = async |text: &str| {
+        let message = persist(&pool, &channel, "sender-chat", Uuid::new_v4(), text)
+            .await
+            .unwrap();
+        assert!(publish_pending(&chat).await.unwrap());
+        message
+    };
+    let gateway = crate::gateway::Gateway::new(chat.clone());
+    gateway.start();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(axum::serve(listener, crate::gateway::router(gateway)).into_future());
+    // Five subscribers on one gateway, the keeper on two sockets, so each
+    // durable event checks a batch of every outcome at once.
+    let mut sockets = Vec::new();
+    for name in ["sender", "keeper", "keeper", "removed", "signed_out"] {
+        let mut socket = chat_socket(address, name, &channel, "0").await.unwrap();
+        assert_eq!(
+            event(&mut socket).await,
+            json!({"type":"ready","cursor":"0"})
+        );
+        sockets.push(socket);
+    }
+    let first = send("everyone can read this").await;
+    for socket in &mut sockets {
+        assert_eq!(event(socket).await["message"], first);
+    }
+
+    // Revoked moments before the next message, long before the ten-second
+    // periodic check: that message's own recheck must refuse it.
+    revoke_grant(removed).await.unwrap();
+    sqlx::query("UPDATE public.account_sessions SET revoked_at=now() WHERE user_id=$1")
+        .bind(signed_out)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let second = send("only the sender and keeper").await;
+    let mut lost = sockets.split_off(3);
+    for socket in &mut sockets {
+        assert_eq!(event(socket).await["message"], second);
+    }
+    assert_eq!(chat_revoked(&mut lost[0]).await["status"], 404);
+    assert_eq!(chat_revoked(&mut lost[1]).await["status"], 401);
+
+    // With one of the keeper's sockets gone, the other still receives, until
+    // the keeper loses access too.
+    drop(sockets.remove(2));
+    let third = send("after a socket closed").await;
+    for socket in &mut sockets {
+        assert_eq!(event(socket).await["message"], third);
+    }
+    revoke_grant(keeper).await.unwrap();
+    let fourth = send("only the sender").await;
+    assert_eq!(event(&mut sockets[0]).await["message"], fourth);
+    assert_eq!(chat_revoked(&mut sockets[1]).await["status"], 404);
+    server.abort();
+}
+
+#[sqlx::test(migrations = "./migrations")]
 #[ignore = "requires disposable loopback DATABASE_URL"]
 async fn mentions_tag_existing_accounts_with_specials_only_in_spaces(pool: PgPool) {
     let mut users = Vec::new();

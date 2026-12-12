@@ -81,7 +81,7 @@ fn limit(value: Option<String>, default: i64, name: &str) -> Result<i64, String>
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct ChannelAccess {
     pub(crate) id: i64,
     pub(crate) last_seq: i64,
@@ -230,6 +230,55 @@ pub(crate) async fn session_channel_access_info(
         space_id: row.3,
     });
     Ok((row.0, access))
+}
+
+/// `session_channel_access_info` for many (session, user) pairs at once, in
+/// one round trip: a durable chat event rechecks every subscriber on a pod.
+/// The results follow the order of `subscribers`.
+pub(crate) async fn subscribers_channel_access_info(
+    pool: &PgPool,
+    channel: &str,
+    subscribers: &[(Option<Vec<u8>>, Option<i64>)],
+) -> Result<Vec<(bool, Option<ChannelAccess>)>, ApiError> {
+    // The same session check and shared predicate, evaluated per pair
+    // ($2 in the predicate becomes the pair's user).
+    static SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "SELECT t.token IS NULL OR EXISTS (
+                 SELECT 1 FROM public.account_sessions a JOIN public.users u ON u.id = a.user_id
+                 WHERE a.token_hash = t.token AND a.user_id = t.user_id AND a.revoked_at IS NULL AND a.expires_at > now()
+                   AND u.deleted_at IS NULL AND u.username IS NOT NULL AND u.display_name IS NOT NULL),
+             access.id, access.last_seq, access.space_id
+             FROM unnest($2::bytea[], $4::bigint[]) WITH ORDINALITY AS t(token, user_id, i)
+             LEFT JOIN LATERAL ({}) AS access(id, last_seq, space_id) ON true
+             ORDER BY t.i",
+            channel_access_sql!().replace("$2", "t.user_id")
+        )
+    });
+    let (sessions, users): (Vec<Option<&[u8]>>, Vec<Option<i64>>) = subscribers
+        .iter()
+        .map(|(session, user)| (session.as_deref(), *user))
+        .unzip();
+    Ok(
+        sqlx::query_as::<_, (bool, Option<i64>, Option<i64>, Option<i64>)>(&SQL)
+            .bind(channel)
+            .bind(sessions)
+            .bind(false)
+            .bind(users)
+            .fetch_all(pool)
+            .await
+            .map_err(database_error)?
+            .into_iter()
+            .map(|(session, id, last_seq, space_id)| {
+                let access = id.zip(last_seq).map(|(id, last_seq)| ChannelAccess {
+                    id,
+                    last_seq,
+                    space_id,
+                });
+                (session, access)
+            })
+            .collect(),
+    )
 }
 
 #[cfg(test)]
@@ -3522,5 +3571,120 @@ mod tests {
             .execute(format!("DROP DATABASE {database} WITH (FORCE)").as_str())
             .await
             .unwrap();
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    #[ignore = "requires disposable loopback DATABASE_URL"]
+    async fn batched_subscriber_checks_match_each_check_alone(pool: PgPool) {
+        use sha2::{Digest, Sha256};
+        let mut accounts = Vec::new();
+        for name in ["allowed", "ungranted", "removed", "signed_out"] {
+            let user: i64 = sqlx::query_scalar("INSERT INTO public.users(external_id,username,display_name) VALUES($1,$2,$2) RETURNING id")
+                .bind(random_id(12)).bind(name).fetch_one(&pool).await.unwrap();
+            let hash = Sha256::digest(name.as_bytes()).to_vec();
+            sqlx::query("INSERT INTO public.account_sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval '1 day')")
+                .bind(&hash).bind(user).execute(&pool).await.unwrap();
+            accounts.push((Some(hash), Some(user)));
+        }
+        let [allowed, ungranted, removed, signed_out] = accounts.clone().try_into().unwrap();
+        let space: i64 = sqlx::query_scalar("INSERT INTO public.spaces(external_id,name,owner_id) VALUES($1,'Batch',$2) RETURNING id")
+            .bind(random_id(12)).bind(allowed.1).fetch_one(&pool).await.unwrap();
+        let private = random_id(12);
+        let channel: i64 = sqlx::query_scalar("INSERT INTO public.channels(external_id,space_id,name,private) VALUES($1,$2,'private',true) RETURNING id")
+            .bind(&private).bind(space).fetch_one(&pool).await.unwrap();
+        for (_, user) in &accounts {
+            sqlx::query("INSERT INTO public.space_members(space_id,user_id) VALUES($1,$2)")
+                .bind(space)
+                .bind(user)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        for (_, user) in [&allowed, &removed, &signed_out] {
+            sqlx::query("INSERT INTO public.channel_members(channel_id,user_id) VALUES($1,$2)")
+                .bind(channel)
+                .bind(user)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        sqlx::query("UPDATE public.channel_members SET deleted_at=now() WHERE user_id=$1")
+            .bind(removed.1)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE public.account_sessions SET revoked_at=now() WHERE user_id=$1")
+            .bind(signed_out.1)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let direct = random_id(12);
+        let dm: i64 = sqlx::query_scalar("INSERT INTO public.channels(external_id,name,private) VALUES($1,'direct',true) RETURNING id")
+            .bind(&direct).fetch_one(&pool).await.unwrap();
+        let (low, high) = (allowed.1.min(ungranted.1), allowed.1.max(ungranted.1));
+        sqlx::query("INSERT INTO public.direct_conversations(channel_id,low_user_id,high_user_id) VALUES($1,$2,$3)")
+            .bind(dm).bind(low).bind(high).execute(&pool).await.unwrap();
+
+        // One batch mixing every outcome, including one session claimed by
+        // another account, missing halves and a repeat, in a deliberate order.
+        let subscribers = vec![
+            removed.clone(),
+            allowed.clone(),
+            signed_out.clone(),
+            (allowed.0.clone(), ungranted.1),
+            ungranted.clone(),
+            (None, allowed.1),
+            (allowed.0.clone(), None),
+            allowed.clone(),
+        ];
+        // (session still valid, can read): private channel, then the DM.
+        let expected = [
+            [(true, false), (true, false)],
+            [(true, true), (true, true)],
+            [(false, true), (false, false)],
+            [(false, false), (false, true)],
+            [(true, false), (true, true)],
+            [(true, true), (true, true)],
+            [(false, false), (false, false)],
+            [(true, true), (true, true)],
+        ];
+        for (index, (external, space_id)) in [(&private, Some(space)), (&direct, None)]
+            .into_iter()
+            .enumerate()
+        {
+            let batch = subscribers_channel_access_info(&pool, external, &subscribers)
+                .await
+                .unwrap();
+            assert_eq!(batch.len(), subscribers.len());
+            for ((subscriber, (session, access)), expected) in
+                subscribers.iter().zip(&batch).zip(&expected)
+            {
+                let (alone_session, alone) = session_channel_access_info(
+                    &pool,
+                    subscriber.0.as_deref(),
+                    subscriber.1,
+                    external,
+                )
+                .await
+                .unwrap();
+                assert_eq!(
+                    (*session, access.is_some()),
+                    expected[index],
+                    "{subscriber:?} in {external}"
+                );
+                assert_eq!(*session, alone_session, "{subscriber:?} in {external}");
+                assert_eq!(
+                    access
+                        .as_ref()
+                        .map(|access| (access.id, access.last_seq, access.space_id)),
+                    alone.map(|access| (access.id, access.last_seq, access.space_id)),
+                    "{subscriber:?} in {external}"
+                );
+                if let Some(access) = access {
+                    assert_eq!(access.id, if index == 0 { channel } else { dm });
+                    assert_eq!(access.space_id, space_id);
+                }
+            }
+        }
     }
 }

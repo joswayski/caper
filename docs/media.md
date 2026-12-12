@@ -727,7 +727,10 @@ Typing uses channel-scoped `caper:chat:v1:typing:{channelId}` Pub/Sub topics and
 never enters the outbox, history or sequence. Each chat subscription rechecks the
 sign-in session and channel access before every durable event and every ten
 seconds while idle; typing and upload progress reuse a check from the last
-second. Losing access ends the subscription with an `error` frame. Typing is
+second. A durable event's check is one query for all of a gateway's subscribers
+to its channel, started after the event arrives; a subscriber that reaches the
+event a second or more later, or finds that query failed, checks alone. Losing
+access ends the subscription with an `error` frame. Typing is
 limited across replicas to four per author/channel per second and 120 per
 channel per second. Clients pulse at most every 500ms while editing, stop on
 clear/blur/send or 500ms of inactivity, and expire peer indicators after six
