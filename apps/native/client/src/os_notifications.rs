@@ -568,58 +568,114 @@ fn attachment(alert: &Alert, directory: &std::path::Path) -> Option<std::path::P
     Some(output)
 }
 
-/// Shows `alert` until it is clicked, dismissed or ends. Reply and Mark as
-/// read (on messages, where the notification service allows them) close it
-/// and run `act`; a failure is reported in a notification of its own.
+/// Shows `alert` until it is clicked, dismissed or ends, and returns once it
+/// is up. Reply and Mark as read (on messages, where the notification
+/// service allows them) close it and run `act`; a failure is reported in a
+/// notification of its own.
 pub fn show(
     alert: Alert,
     lifetime: Lifetime,
     suppressed: impl Fn() -> bool,
     clicked: impl Fn() + Send + 'static,
-    act: impl FnOnce(Action) -> Result<(), String>,
+    act: impl FnOnce(Action) -> Result<(), String> + Send + 'static,
 ) -> Result<(), String> {
     if lifetime.ended() || suppressed() {
         return Ok(());
     }
-    let directory =
-        std::env::temp_dir().join(format!("caper-notification-{}", uuid::Uuid::new_v4()));
+    let artwork =
+        Artwork(std::env::temp_dir().join(format!("caper-notification-{}", uuid::Uuid::new_v4())));
     #[cfg(unix)]
     let created = {
         use std::os::unix::fs::DirBuilderExt;
-        std::fs::DirBuilder::new().mode(0o700).create(&directory)
+        std::fs::DirBuilder::new().mode(0o700).create(&artwork.0)
     };
     #[cfg(not(unix))]
-    let created = std::fs::create_dir(&directory);
+    let created = std::fs::create_dir(&artwork.0);
     created.map_err(|_| "Couldn’t prepare a notification.".to_owned())?;
-    let image = avatar(alert.sender_avatar_id, &directory);
-    let media = attachment(&alert, &directory);
+    let image = avatar(alert.sender_avatar_id, &artwork.0);
+    let media = attachment(&alert, &artwork.0);
     // Retracted while its artwork downloaded: never shown.
-    let result = if lifetime.ended() || suppressed() {
-        Ok(None)
-    } else {
-        platform_show(
-            &alert,
-            image.as_deref(),
-            media.as_deref(),
-            lifetime.clone(),
-            clicked,
-        )
-    };
-    // Keep artwork and activation handlers until dismissal, expiry or logout.
-    let _ = std::fs::remove_dir_all(directory);
-    // Outside the platform's runtime: `act` makes blocking requests.
-    if let Some(action) = result?
-        && !lifetime.stopped.load(Ordering::Relaxed)
-        && let Err(error) = act(action)
-    {
-        platform_notice(&alert.title, &error);
+    if lifetime.ended() || suppressed() {
+        return Ok(());
     }
-    Ok(())
+    let stopped = lifetime.stopped.clone();
+    let title = alert.title.clone();
+    platform_show(
+        &alert,
+        image.as_deref(),
+        media.as_deref(),
+        lifetime,
+        clicked,
+        move |chosen| {
+            // The notification is gone: its artwork may go too.
+            drop(artwork);
+            // Off the waiting thread: `act` makes blocking requests.
+            if let Some(action) = chosen
+                && !stopped.load(Ordering::Relaxed)
+            {
+                std::thread::spawn(move || {
+                    if let Err(error) = act(action) {
+                        platform_notice(&title, &error);
+                    }
+                });
+            }
+        },
+    )
+}
+
+/// A shown notification's artwork directory, removed once it is gone: the
+/// notification service may read the files again while it shows.
+struct Artwork(std::path::PathBuf);
+impl Drop for Artwork {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The one thread every shown notification waits on, until it is clicked,
+/// dismissed or ends, instead of a thread of its own each (and, on Linux, a
+/// D-Bus connection with its own executor thread) for up to [`SHOWN_FOR`].
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+fn waiting() -> Result<&'static tokio::runtime::Handle, String> {
+    static RUNTIME: std::sync::OnceLock<Option<tokio::runtime::Handle>> =
+        std::sync::OnceLock::new();
+    RUNTIME
+        .get_or_init(|| {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .ok()?;
+            let handle = runtime.handle().clone();
+            std::thread::Builder::new()
+                .name("caper-notifications".into())
+                .spawn(move || runtime.block_on(std::future::pending::<()>()))
+                .ok()?;
+            Some(handle)
+        })
+        .as_ref()
+        .ok_or_else(|| "Couldn’t prepare desktop notifications.".to_owned())
+}
+
+#[cfg(target_os = "linux")]
+const NOTIFICATIONS: &str = "org.freedesktop.Notifications";
+#[cfg(target_os = "linux")]
+const NOTIFICATIONS_PATH: &str = "/org/freedesktop/Notifications";
+
+/// The session bus connection every notification shares.
+#[cfg(target_os = "linux")]
+async fn session() -> zbus::Result<zbus::Connection> {
+    static SESSION: tokio::sync::OnceCell<zbus::Connection> = tokio::sync::OnceCell::const_new();
+    SESSION
+        .get_or_try_init(zbus::Connection::session)
+        .await
+        .cloned()
 }
 
 /// Servers that offer `inline-reply` (KDE Plasma) take a typed reply in the
 /// notification and answer with `NotificationReplied`; elsewhere a message
 /// offers Mark as read beside the default action, which opens Caper.
+/// Returns once the server has it; `finish` runs with the chosen action, if
+/// any, once it closes.
 #[cfg(target_os = "linux")]
 fn platform_show(
     alert: &Alert,
@@ -627,63 +683,125 @@ fn platform_show(
     media: Option<&std::path::Path>,
     lifetime: Lifetime,
     clicked: impl Fn() + Send + 'static,
-) -> Result<Option<Action>, String> {
+    finish: impl FnOnce(Option<Action>) + Send + 'static,
+) -> Result<(), String> {
+    use futures_util::StreamExt;
+    use zbus::zvariant::Value;
     let inline = alert.actionable() && inline_reply();
-    let mut notification = notify_rust::Notification::new();
-    notification
-        .appname("Caper")
-        .summary(&alert.title)
-        .body(
-            &alert
-                .body
-                .replace('&', "&amp;")
-                .replace('<', "&lt;")
-                .replace('>', "&gt;"),
-        )
-        .action("default", "Open Caper")
-        .timeout(10_000);
+    let mut actions = vec!["default", "Open Caper"];
+    let mut hints: HashMap<&str, Value<'static>> = HashMap::new();
     if inline {
-        notification
-            .action("inline-reply", "Reply")
-            .hint(notify_rust::Hint::Custom(
-                "x-kde-reply-placeholder-text".into(),
-                "Reply".into(),
-            ))
-            .hint(notify_rust::Hint::Custom(
-                "x-kde-reply-submit-button-text".into(),
-                "Send".into(),
-            ));
+        actions.extend(["inline-reply", "Reply"]);
+        hints.insert("x-kde-reply-placeholder-text", Value::from("Reply"));
+        hints.insert("x-kde-reply-submit-button-text", Value::from("Send"));
     }
     if alert.actionable() {
-        notification.action("read", "Mark as read");
+        actions.extend(["read", "Mark as read"]);
     }
-    if let Some(path) = image.and_then(|path| path.to_str()) {
-        notification.icon(path);
-    }
+    let icon = image
+        .and_then(|path| path.to_str())
+        .unwrap_or_default()
+        .to_owned();
     if let Some(path) = media.or(image).and_then(|path| path.to_str()) {
-        notification.image_path(path);
+        hints.insert("image-path", Value::from(path.to_owned()));
     }
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|_| "Couldn’t prepare desktop notifications.".to_owned())?;
-    runtime.block_on(async {
-        let handle = notification.show_async().await.map_err(|_| {
-            "Desktop notifications are unavailable. Check your notification service.".to_owned()
-        })?;
+    let summary = alert.title.clone();
+    let body = alert
+        .body
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    let (shown, outcome) = std::sync::mpsc::sync_channel(1);
+    waiting()?.spawn(async move {
+        let showing = async {
+            let connection = session().await?;
+            // Listening before it shows, so no answer goes unheard.
+            let rule = zbus::MatchRule::builder()
+                .msg_type(zbus::message::Type::Signal)
+                .interface(NOTIFICATIONS)?
+                .build();
+            let signals = zbus::MessageStream::for_match_rule(rule, &connection, None).await?;
+            let id: u32 = connection
+                .call_method(
+                    Some(NOTIFICATIONS),
+                    NOTIFICATIONS_PATH,
+                    Some(NOTIFICATIONS),
+                    "Notify",
+                    &(
+                        "Caper", 0_u32, icon, summary, body, actions, hints, 10_000_i32,
+                    ),
+                )
+                .await?
+                .body()
+                .deserialize()?;
+            Ok::<_, zbus::Error>((connection, signals, id))
+        };
+        let Ok((connection, mut signals, id)) = showing.await else {
+            let _ = shown.send(false);
+            return;
+        };
+        let _ = shown.send(true);
         let mut chosen = None;
-        tokio::select! {
-            _ = handle.wait_for_action_async(|action| match action {
-                notify_rust::NotificationResponse::Default if !lifetime.ended() => clicked(),
-                notify_rust::NotificationResponse::Action(key) if key == "read" => chosen = Some(Action::MarkRead),
+        let ended = lifetime.until(SHOWN_FOR, || false);
+        tokio::pin!(ended);
+        loop {
+            let signal = tokio::select! {
+                signal = signals.next() => signal,
+                () = &mut ended => break,
+            };
+            let Some(Ok(signal)) = signal else {
+                break;
+            };
+            let body = signal.body();
+            match signal.header().member().map(|member| member.as_str()) {
+                Some("ActionInvoked") => {
+                    if let Ok((shown, key)) = body.deserialize::<(u32, String)>()
+                        && shown == id
+                    {
+                        if key == "default" && !lifetime.ended() {
+                            clicked();
+                        } else if key == "read" {
+                            chosen = Some(Action::MarkRead);
+                        }
+                        break;
+                    }
+                }
+                Some("NotificationClosed") => {
+                    if body
+                        .deserialize::<(u32, u32)>()
+                        .is_ok_and(|(shown, _)| shown == id)
+                    {
+                        break;
+                    }
+                }
+                Some("NotificationReplied") if inline => {
+                    if let Ok((shown, text)) = body.deserialize::<(u32, String)>()
+                        && shown == id
+                    {
+                        chosen = Action::reply(&text);
+                        break;
+                    }
+                }
                 _ => {}
-            }) => {},
-            Some(text) = replied(handle.id(), inline) => chosen = Action::reply(&text),
-            () = lifetime.until(SHOWN_FOR, || false) => {},
+            }
         }
-        handle.close_async().await;
-        Ok(chosen.filter(|_| !lifetime.ended()))
-    })
+        let _ = connection
+            .call_method(
+                Some(NOTIFICATIONS),
+                NOTIFICATIONS_PATH,
+                Some(NOTIFICATIONS),
+                "CloseNotification",
+                &(id,),
+            )
+            .await;
+        finish(chosen.filter(|_| !lifetime.ended()));
+    });
+    match outcome.recv() {
+        Ok(true) => Ok(()),
+        _ => Err(
+            "Desktop notifications are unavailable. Check your notification service.".to_owned(),
+        ),
+    }
 }
 
 /// Whether the notification server takes inline replies, asked once over
@@ -697,41 +815,6 @@ fn inline_reply() -> bool {
     notify_rust::get_capabilities().is_ok_and(|capabilities| {
         *INLINE.get_or_init(|| capabilities.iter().any(|c| c == "inline-reply"))
     })
-}
-
-/// The text of KDE's `NotificationReplied` for notification `id`; never
-/// resolves where the server has no inline replies or the bus is unavailable.
-#[cfg(target_os = "linux")]
-async fn replied(id: u32, inline: bool) -> Option<String> {
-    use futures_util::StreamExt;
-    let stream = async {
-        let connection = zbus::Connection::session().await.ok()?;
-        let rule = zbus::MatchRule::builder()
-            .msg_type(zbus::message::Type::Signal)
-            .interface("org.freedesktop.Notifications")
-            .ok()?
-            .member("NotificationReplied")
-            .ok()?
-            .build();
-        zbus::MessageStream::for_match_rule(rule, &connection, None)
-            .await
-            .ok()
-    };
-    let mut stream = match inline {
-        true => stream.await,
-        false => None,
-    };
-    while let Some(stream) = stream.as_mut() {
-        let Some(Ok(message)) = stream.next().await else {
-            break;
-        };
-        if let Ok((replied, text)) = message.body().deserialize::<(u32, String)>()
-            && replied == id
-        {
-            return Some(text);
-        }
-    }
-    std::future::pending().await
 }
 
 #[cfg(target_os = "linux")]
@@ -751,7 +834,8 @@ fn platform_show(
     media: Option<&std::path::Path>,
     lifetime: Lifetime,
     clicked: impl Fn() + Send + 'static,
-) -> Result<Option<Action>, String> {
+    finish: impl FnOnce(Option<Action>) + Send + 'static,
+) -> Result<(), String> {
     use winrt_toast_reborn::{
         Action as Button, DismissalReason, Image, Toast, ToastManager,
         content::image::{ImageHintCrop, ImagePlacement},
@@ -842,18 +926,21 @@ fn platform_show(
                 wake();
             }
         });
+    let waiting = waiting()?;
     manager.show(&toast).map_err(|_| {
         "Couldn’t show desktop notification. Check Windows notification settings.".to_owned()
     })?;
-    tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .build()
-        .map_err(|_| "Couldn’t prepare desktop notifications.".to_owned())?
-        .block_on(lifetime.until(SHOWN_FOR, || activated.load(Ordering::Relaxed)));
-    // Removing the toast also clears it from Action Center.
-    let _ = manager.remove_grouped_tag(GROUP, &tag);
-    let chosen = chosen.lock().ok().and_then(|mut chosen| chosen.take());
-    Ok(chosen.filter(|_| !lifetime.ended()))
+    // The toast holds its own handlers; the manager isn't needed to wait.
+    waiting.spawn(async move {
+        lifetime
+            .until(SHOWN_FOR, || activated.load(Ordering::Relaxed))
+            .await;
+        // Removing the toast also clears it from Action Center.
+        let _ = ToastManager::new(APP_ID).remove_grouped_tag(GROUP, &tag);
+        let chosen = chosen.lock().ok().and_then(|mut chosen| chosen.take());
+        finish(chosen.filter(|_| !lifetime.ended()));
+    });
+    Ok(())
 }
 
 #[cfg(target_os = "windows")]
@@ -871,7 +958,8 @@ fn platform_show(
     _: Option<&std::path::Path>,
     _: Lifetime,
     _: impl Fn() + Send + 'static,
-) -> Result<Option<Action>, String> {
+    _: impl FnOnce(Option<Action>) + Send + 'static,
+) -> Result<(), String> {
     Err("Use the native Mac app for desktop notifications.".into())
 }
 
