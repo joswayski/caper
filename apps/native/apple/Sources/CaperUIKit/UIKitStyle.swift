@@ -94,6 +94,10 @@ enum UIKitStyle {
 
     /// A hovered or pressed row (macOS's hoverWash).
     static let hoverWash = CaperTheme.hoverWash
+    static let composerTopSheen = CaperTheme.composerTopSheen
+    static let composerTopShine = CaperTheme.composerTopShine
+    static let composerBottomShade = CaperTheme.composerBottomShade
+    static let composerShadow = CaperTheme.composerShadow
     static let pinGold = CaperTheme.UI.pinGold
     static let sidebarRaised = CaperTheme.UI.sidebarRaised
 

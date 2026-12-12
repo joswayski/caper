@@ -17,13 +17,22 @@ import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.material3.Typography
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import chat.caper.android.R
@@ -454,3 +463,51 @@ val TabularNumbers: TextStyle
 /** [neutralTextButtonColors] for bordered secondary actions. */
 @Composable fun neutralOutlinedButtonColors(): ButtonColors =
     ButtonDefaults.outlinedButtonColors(contentColor = CaperThemeStore.active.text)
+
+/**
+ * Sculpted floating 3D capsule matching web's composer and account panel:
+ * soft outer drop shadow, overhead top sheen, curved 1dp inner top specular
+ * highlight, and subtle bottom inner shade.
+ */
+fun Modifier.elevatedCapsule(light: Boolean, radius: Dp = RadiusComposer): Modifier {
+    val shape = RoundedCornerShape(radius)
+    val shadowColor = if (light) Color(0xFF0F172A).copy(alpha = 0.22f) else Color.Black.copy(alpha = 0.72f)
+    return this
+        .shadow(elevation = if (light) 4.dp else 8.dp, shape = shape, clip = false, ambientColor = shadowColor, spotColor = shadowColor)
+        .drawWithContent {
+            drawContent()
+            val h = size.height
+            val r = minOf(radius.toPx(), size.width / 2f, h / 2f)
+            if (h > 0f && size.width > 0f) {
+                val sheenAlpha = if (light) 0.65f else 0.045f
+                drawRoundRect(
+                    brush = Brush.verticalGradient(
+                        0f to Color.White.copy(alpha = sheenAlpha),
+                        1f to Color.Transparent,
+                        startY = 0f,
+                        endY = h * 0.30f,
+                    ),
+                    cornerRadius = CornerRadius(r, r),
+                )
+                val stroke = 1.dp.toPx()
+                val half = stroke / 2f
+                val innerR = (r - half).coerceAtLeast(0f)
+                val topRim = Color.White.copy(alpha = if (light) 0.92f else 0.08f)
+                val bottomShade = if (light) Color(0xFF0F172A).copy(alpha = 0.07f) else Color.Black.copy(alpha = 0.36f)
+                drawRoundRect(
+                    brush = Brush.verticalGradient(
+                        0f to topRim,
+                        0.24f to Color.Transparent,
+                        0.78f to Color.Transparent,
+                        1f to bottomShade,
+                        startY = 0f,
+                        endY = h,
+                    ),
+                    topLeft = Offset(half, half),
+                    size = Size((size.width - stroke).coerceAtLeast(0f), (h - stroke).coerceAtLeast(0f)),
+                    cornerRadius = CornerRadius(innerR, innerR),
+                    style = Stroke(stroke),
+                )
+            }
+        }
+}

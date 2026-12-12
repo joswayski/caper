@@ -89,6 +89,8 @@ private val FORMAT_STYLE_BITS = intArrayOf(
     colors: TextFieldColors = OutlinedTextFieldDefaults.colors(),
     /** The frame's corners; floating conversation composers use the 20dp composer radius. */
     shape: androidx.compose.ui.graphics.Shape = MaterialTheme.shapes.small,
+    /** Floating conversation composers get web's sculpted 3D capsule sheen, inner rim, and drop shadow. */
+    floating: Boolean = false,
     keyboardAttachment: ((android.net.Uri) -> Job?)? = null,
     /** Drawn under the text row inside the same frame (the draft's link preview), growing it. */
     below: (@Composable () -> Unit)? = null,
@@ -227,7 +229,8 @@ private val FORMAT_STYLE_BITS = intArrayOf(
             }
             // Box and Column measure children from zero width, so pass the field's width on explicitly;
             // otherwise the frame shrinks to the placeholder until the text is long.
-            Box(Modifier.fillMaxWidth()) {
+            val frameModifier = if (floating) Modifier.fillMaxWidth().elevatedCapsule(CaperThemeStore.active.isLight) else Modifier.fillMaxWidth()
+            Box(frameModifier) {
                 if (below != null) Box(Modifier.matchParentSize()) { container() }
                 Column(Modifier.fillMaxWidth()) {
                     Box(Modifier.fillMaxWidth(), propagateMinConstraints = true) { OutlinedTextFieldDefaults.DecorationBox(

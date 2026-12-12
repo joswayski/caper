@@ -155,9 +155,9 @@ import CaperCore
     /// (another conversation's draft, a send): Undo never edits text it didn't type.
     private let composerUndo = UndoManager()
     private let composerScroll = NSScrollView()
-    /// Web's message field: one top-lit box, without a border or ring, holding
+    /// Web's message field: one sculpted floating 3D capsule holding
     /// attach, the editor, and the GIF, emoji, microphone and send tools.
-    private let composerField = AppKitComposerField()
+    private let composerField = AppKitElevatedCapsule(fill: NativeStyle.composer, passthrough: true)
     private var laidOutEditorHeight: CGFloat = 0
     private let attachmentScroll = NSScrollView()
     private var attachmentTray: AppKitAttachmentSurface?
@@ -408,7 +408,7 @@ import CaperCore
         }
         composer.updateDragTypeRegistration()
         // One line sits centred in the field's 40-point inner row.
-        composer.textContainerInset = NSSize(width: 0, height: max(4, floor((40 - draftLineHeight) / 2)))
+        composer.textContainerInset = NSSize(width: 0, height: max(4, floor((42 - draftLineHeight) / 2)))
         composer.composerGlyphs.fixedLine = draftLine
         composer.isHorizontallyResizable = false
         composer.isVerticallyResizable = true
@@ -843,8 +843,8 @@ import CaperCore
         composerScroll.frame = NSRect(x: editorX, y: composerScroll.frame.minY, width: max(0, editorRight - editorX), height: max(1, composerScroll.frame.height))
         composer.frame.size.width = composerScroll.contentSize.width
         laidOutEditorHeight = editorContentHeight()
-        let editorHeight = min(laidOutEditorHeight, max(40, min(318, height * 0.4) - toolRows))
-        let fieldHeight = max(42, editorHeight + 2 + toolRows)
+        let editorHeight = min(laidOutEditorHeight, max(42, min(318, height * 0.4) - toolRows))
+        let fieldHeight = max(44, editorHeight + 2 + toolRows)
         composerField.frame = NSRect(x: fieldX, y: fieldBottom - fieldHeight, width: fieldWidth, height: fieldHeight)
         // The 4 points the field's ring used to take still separate it from what stacks above.
         let fieldTop = composerField.frame.minY - 4
@@ -1849,46 +1849,6 @@ import CaperCore
         image.size = NSSize(width: 17, height: 17)
         image.isTemplate = true
         return image
-    }
-}
-
-/// Web's message field: the composer fill, its 20-point radius and a soft top
-/// sheen. No border, ring or focus color: it sits on `AppKitComposerBackdrop`.
-private final class AppKitComposerField: NSView {
-    private let sheen = CAGradientLayer()
-
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        wantsLayer = true
-        layer?.cornerRadius = CaperTheme.Radius.composer
-        layer?.cornerCurve = .continuous
-        layer?.masksToBounds = true
-        // Unflipped: (0.5, 1) is top and (0.5, 0) is bottom.
-        sheen.startPoint = CGPoint(x: 0.5, y: 1)
-        sheen.endPoint = CGPoint(x: 0.5, y: 0)
-        sheen.locations = [0, 0.28]
-        layer?.addSublayer(sheen)
-        setAccessibilityElement(false)
-        applyTheme()
-    }
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-    override func layout() {
-        super.layout()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        sheen.frame = bounds
-        CATransaction.commit()
-    }
-
-    func applyTheme() {
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        layer?.backgroundColor = NativeStyle.composer.cgColor
-        let topSheen = NativeStyle.composerTopSheen
-        sheen.colors = [topSheen.cgColor, topSheen.withAlphaComponent(0).cgColor]
-        CATransaction.commit()
     }
 }
 

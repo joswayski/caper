@@ -96,8 +96,14 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         guard let self, self.live else { return }
         self.model.showingFeedback = true
     }
-    /// A2 account panel container: holds the attached voice drawer above the 52pt user row.
+    /// A2 account panel container: holds the attached voice drawer above the user row.
+    private let accountShadow = UIView()
     private let accountBox = UIStackView()
+    private let accountSheen = CAGradientLayer()
+    private let accountTopRim = CAGradientLayer()
+    private let accountTopRimMask = CAShapeLayer()
+    private let accountBottomShade = CAGradientLayer()
+    private let accountBottomShadeMask = CAShapeLayer()
     private lazy var voiceDrawer = NativeVoiceDrawer(model: model) { [weak self] controller in self?.present(controller, animated: false) }
     private let voiceRule = UIView()
     private let accountAvatar = AvatarView(side: 30)
@@ -491,6 +497,32 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         super.viewDidLayoutSubviews()
         layoutSplit()
         updateGlow()
+        layoutAccountCapsule()
+    }
+
+    private func layoutAccountCapsule() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let b = accountBox.bounds
+        accountShadow.layer.shadowPath = b.width > 0 && b.height > 0
+            ? UIBezierPath(roundedRect: b, cornerRadius: CaperTheme.Radius.composer).cgPath
+            : nil
+        accountSheen.frame = b
+        accountTopRim.frame = b
+        accountTopRimMask.frame = b
+        accountBottomShade.frame = b
+        accountBottomShadeMask.frame = b
+        let inset = b.insetBy(dx: 0.5, dy: 0.5)
+        if inset.width > 0, inset.height > 0 {
+            let radius = min(CaperTheme.Radius.composer - 0.5, inset.width / 2, inset.height / 2)
+            let path = UIBezierPath(roundedRect: inset, cornerRadius: radius).cgPath
+            accountTopRimMask.path = path
+            accountBottomShadeMask.path = path
+        } else {
+            accountTopRimMask.path = nil
+            accountBottomShadeMask.path = nil
+        }
+        CATransaction.commit()
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
@@ -662,8 +694,22 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
     /// drawer above the 52pt user row (tapping opens Profile & Status menu) and Settings.
     private func buildAccountBar() {
         let box = accountBox
+        accountShadow.translatesAutoresizingMaskIntoConstraints = false
+        accountShadow.backgroundColor = .clear
+        accountShadow.layer.shadowColor = UIKitStyle.composerShadow.cgColor
+        accountShadow.layer.shadowOpacity = 1
+        accountShadow.layer.shadowRadius = CaperThemeStore.isLightTheme ? 4 : 5
+        accountShadow.layer.shadowOffset = CGSize(width: 0, height: 2)
+        box.translatesAutoresizingMaskIntoConstraints = false
+        accountShadow.addSubview(box)
+        NSLayoutConstraint.activate([
+            box.leadingAnchor.constraint(equalTo: accountShadow.leadingAnchor),
+            box.trailingAnchor.constraint(equalTo: accountShadow.trailingAnchor),
+            box.topAnchor.constraint(equalTo: accountShadow.topAnchor),
+            box.bottomAnchor.constraint(equalTo: accountShadow.bottomAnchor),
+        ])
         // "Update available" sits above the account bar, as on desktop.
-        let column = UIStackView(arrangedSubviews: [updateButton, box])
+        let column = UIStackView(arrangedSubviews: [updateButton, accountShadow])
         column.axis = .vertical
         column.spacing = 8
         column.translatesAutoresizingMaskIntoConstraints = false
@@ -677,11 +723,41 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
             column.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
         ]
         box.axis = .vertical
-        box.backgroundColor = UIKitStyle.raised
-        box.layer.cornerRadius = CaperTheme.Radius.card
-        box.layer.borderWidth = 1
-        box.layer.borderColor = UIKitStyle.border.cgColor
+        box.backgroundColor = UIKitStyle.composer
+        box.layer.cornerRadius = CaperTheme.Radius.composer
+        box.layer.cornerCurve = .continuous
+        box.layer.borderWidth = 0
+        box.layer.borderColor = nil
         box.clipsToBounds = true
+        let sheenColor = UIKitStyle.composerTopSheen
+        accountSheen.colors = [sheenColor.cgColor, sheenColor.withAlphaComponent(0).cgColor]
+        accountSheen.startPoint = CGPoint(x: 0.5, y: 0)
+        accountSheen.endPoint = CGPoint(x: 0.5, y: 1)
+        accountSheen.locations = [0, 0.30]
+        accountSheen.zPosition = 10
+        box.layer.addSublayer(accountSheen)
+        let topShine = UIKitStyle.composerTopShine
+        accountTopRim.colors = [topShine.cgColor, topShine.withAlphaComponent(0).cgColor]
+        accountTopRim.startPoint = CGPoint(x: 0.5, y: 0)
+        accountTopRim.endPoint = CGPoint(x: 0.5, y: 1)
+        accountTopRim.locations = [0, 0.24]
+        accountTopRim.zPosition = 11
+        accountTopRimMask.fillColor = nil
+        accountTopRimMask.strokeColor = UIColor.black.cgColor
+        accountTopRimMask.lineWidth = 1
+        accountTopRim.mask = accountTopRimMask
+        box.layer.addSublayer(accountTopRim)
+        let bottomShade = UIKitStyle.composerBottomShade
+        accountBottomShade.colors = [bottomShade.cgColor, bottomShade.withAlphaComponent(0).cgColor]
+        accountBottomShade.startPoint = CGPoint(x: 0.5, y: 1)
+        accountBottomShade.endPoint = CGPoint(x: 0.5, y: 0)
+        accountBottomShade.locations = [0, 0.22]
+        accountBottomShade.zPosition = 11
+        accountBottomShadeMask.fillColor = nil
+        accountBottomShadeMask.strokeColor = UIColor.black.cgColor
+        accountBottomShadeMask.lineWidth = 1
+        accountBottomShade.mask = accountBottomShadeMask
+        box.layer.addSublayer(accountBottomShade)
         view.addSubview(column)
 
         voiceRule.backgroundColor = UIColor(VoicePresentation.callTrayBorder)
@@ -713,7 +789,7 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         // the avatar's corner; outside the avatar, which clips to its circle.
         presenceDot.layer.cornerRadius = 5.5
         presenceDot.layer.borderWidth = 2
-        presenceDot.layer.borderColor = UIKitStyle.raised.cgColor
+        presenceDot.layer.borderColor = UIKitStyle.composer.cgColor
         presenceDot.translatesAutoresizingMaskIntoConstraints = false
         accountStatus.text = DoNotDisturbLabels.title
         accountStatus.isHidden = true
@@ -721,7 +797,7 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         names.axis = .vertical
         names.spacing = 1
         moonBadge.tintColor = UIKitStyle.muted
-        moonBadge.backgroundColor = UIKitStyle.raised
+        moonBadge.backgroundColor = UIKitStyle.composer
         moonBadge.contentMode = .center
         moonBadge.layer.cornerRadius = 6.5
         moonBadge.isHidden = true
@@ -789,9 +865,10 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
 
     private func updateAccountBoxBorder(active: Bool, pending: Bool) {
         voiceRule.isHidden = !active
+        accountBox.layer.borderWidth = active ? 1 : 0
         accountBox.layer.borderColor = active
             ? UIColor(pending ? VoicePresentation.callAmberBorder : VoicePresentation.callBorder).cgColor
-            : UIKitStyle.border.cgColor
+            : nil
     }
 
     private func renderSpeaking() {

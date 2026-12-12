@@ -778,14 +778,14 @@ impl App {
         unsafe { dc.Clear(Some(&D2D1_COLOR_F::default())) };
         let words = self.words_layout(bw);
         let top = words.as_ref().map_or(0.0, |(_, h)| *h);
-        let body = rect(0.5, 0.5, bw - 0.5, top + BAR_H - 0.5);
-        fill_round(
+        let body = rect(0.0, 0.0, bw, top + BAR_H);
+        crate::composer::draw_capsule(
             dc,
+            g,
             body,
             crate::theme::RADIUS_COMPOSER,
-            &g.solid(crate::theme::surface_composer())?,
-        );
-        stroke_round(dc, body, crate::theme::RADIUS_COMPOSER, &g.brushes.border);
+            crate::theme::surface_composer(),
+        )?;
         // The words so far in muted italics, the newest line at the bottom
         // and older ones clipped at the top; they fade in (at once when
         // animations are off).

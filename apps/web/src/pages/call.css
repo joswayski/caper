@@ -4,13 +4,16 @@
   background: var(--blackout);
 }
 .voice-panel {
-  --presence-ring: var(--surface-raised);
+  --presence-ring: var(--surface-composer);
   flex: 0 0 auto;
   margin: auto 12px var(--workspace-bottom-inset);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-card);
-  background: var(--card-bg);
-  box-shadow: var(--card-shadow);
+  border: 1px solid transparent;
+  border-radius: var(--radius-composer);
+  background-color: var(--surface-composer);
+  background-image: linear-gradient(180deg, var(--composer-top-sheen) 0%, transparent 30%);
+  background-origin: border-box;
+  background-repeat: no-repeat;
+  box-shadow: var(--composer-floating-shadow);
 }
 .voice-dock {
   display: grid;
@@ -109,7 +112,7 @@
 }
 .voice-panel:has(.connected-channel[data-phase="connected"]) {
   border-color: color-mix(in srgb, var(--voice-session-green) 32%, var(--border));
-  background: color-mix(in srgb, var(--voice-session-green) 7%, var(--card-bg));
+  background-color: color-mix(in srgb, var(--voice-session-green) 7%, var(--surface-composer));
 }
 .connected-channel[data-phase="connected"] .voice-dock-channel :is(svg, strong) {
   color: var(--voice-session-green);
@@ -157,9 +160,9 @@
   flex: 0 0 auto;
   align-items: center;
   gap: 2px;
-  /* The voice panel adds two border pixels: match the single-line message field. */
-  height: 44px;
-  padding: 6px;
+  /* The voice panel adds two border pixels: 42 + 2 = 44px, matching the single-line message field. */
+  height: 42px;
+  padding: 5px 6px;
   container: account / inline-size;
 }
 .account-profile {

@@ -1149,9 +1149,13 @@ button.chat-reply-source {
 .chat-composer-shell[data-reply="true"] {
   display: flex;
   flex-direction: column;
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   border-radius: var(--radius-composer);
-  background: var(--surface-composer);
+  background-color: var(--surface-composer);
+  background-image: linear-gradient(180deg, var(--composer-top-sheen) 0%, transparent 30%);
+  background-origin: border-box;
+  background-repeat: no-repeat;
+  box-shadow: var(--composer-floating-shadow);
 }
 .chat-composer-shell[data-reply="true"] > .chat-draft-attachments {
   margin: 8px 8px 0;
@@ -2466,7 +2470,7 @@ button.chat-mention-card-avatar {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin: 5px 6px 5px 0;
+  margin: 6px 6px 6px 0;
 }
 .chat-composer-send {
   display: grid;
@@ -2791,15 +2795,16 @@ button.chat-mention-card-avatar {
   position: relative;
   z-index: 1;
   padding: 2px 18px var(--workspace-bottom-inset);
-  /* No border or ring: the input sits on the fading backdrop below. */
+  /* Floating sculpted capsule: top sheen, subtle inner rim, and soft drop shadow on the fading backdrop. */
   --composer-border: transparent;
   --composer-focus-border: transparent;
-  --composer-shadow: 0 0 transparent;
+  --composer-shadow: var(--composer-floating-shadow);
   --composer-shell-bg: transparent;
   --composer-shell-border: transparent;
+  --composer-outer-shadow: 0 0 transparent;
   /* Where the backdrop turns solid, below the composer's top edge: the
      single-line input's midline. */
-  --composer-sink: 23px;
+  --composer-sink: 24px;
 }
 .chat-thread-composer {
   padding-top: 12px;
@@ -3039,14 +3044,16 @@ button.chat-mention-card-avatar {
   width: 100%;
   resize: none;
   overflow-y: auto;
-  min-height: 42px;
+  min-height: 44px;
   max-height: min(320px, 40vh);
-  padding: 10px 14px;
+  padding: 11px 14px;
   border: 1px solid var(--composer-border);
   border-radius: var(--radius-composer);
   color: var(--text);
   background-color: var(--surface-composer);
-  background-image: linear-gradient(180deg, var(--composer-top-sheen) 0%, transparent 28%);
+  background-image: linear-gradient(180deg, var(--composer-top-sheen) 0%, transparent 30%);
+  background-origin: border-box;
+  background-repeat: no-repeat;
   box-shadow:
     var(--composer-shadow),
     0 0 0 4px var(--composer-shell-bg),
@@ -3054,7 +3061,7 @@ button.chat-mention-card-avatar {
     var(--composer-outer-shadow);
   font: inherit;
   font-size: 0.875rem;
-  line-height: 1.45;
+  line-height: 20px;
   transition:
     border-color var(--motion-hover) var(--ease-hover),
     box-shadow var(--motion-hover) var(--ease-hover);
@@ -3533,7 +3540,7 @@ button.chat-mention-card-avatar {
   z-index: 1;
   width: 34px;
   height: 34px;
-  margin: 4px 0 4px 5px;
+  margin: 5px 0 5px 5px;
   display: grid;
   place-items: center;
   border: 1px solid transparent;

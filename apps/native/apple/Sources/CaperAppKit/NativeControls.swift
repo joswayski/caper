@@ -157,6 +157,132 @@ extension NativeView: HoverSyncing {
     }
 }
 
+/// Sculpted floating 3D capsule matching web's composer and account panel:
+/// soft outer drop shadow, 20pt continuous surface fill, overhead top sheen,
+/// curved 1pt inner top specular highlight, and subtle bottom inner shade.
+final class AppKitElevatedCapsule: NativeView {
+    /// Clipped inner container (`masksToBounds = true`, 20pt continuous corners)
+    /// for child views such as the attached voice drawer.
+    let contentView = NativeView()
+    private let sheen = CAGradientLayer()
+    private let topRim = CAGradientLayer()
+    private let topRimMask = CAShapeLayer()
+    private let bottomShade = CAGradientLayer()
+    private let bottomShadeMask = CAShapeLayer()
+    private let fillProvider: () -> NSColor
+    private let passthrough: Bool
+
+    init(fill: @autoclosure @escaping () -> NSColor = NativeStyle.composer, passthrough: Bool = false) {
+        self.fillProvider = fill
+        self.passthrough = passthrough
+        super.init(.clear)
+        layer?.masksToBounds = false
+        contentView.wantsLayer = true
+        contentView.layer?.cornerRadius = CaperTheme.Radius.composer
+        contentView.layer?.cornerCurve = .continuous
+        contentView.layer?.masksToBounds = true
+        addSubview(contentView)
+
+        // Flipped NativeView: (0.5, 0) is top and (0.5, 1) is bottom.
+        sheen.startPoint = CGPoint(x: 0.5, y: 0)
+        sheen.endPoint = CGPoint(x: 0.5, y: 1)
+        sheen.locations = [0, 0.30]
+        sheen.zPosition = 10
+        contentView.layer?.addSublayer(sheen)
+
+        topRim.startPoint = CGPoint(x: 0.5, y: 0)
+        topRim.endPoint = CGPoint(x: 0.5, y: 1)
+        topRim.locations = [0, 0.24]
+        topRim.zPosition = 11
+        topRimMask.fillColor = nil
+        topRimMask.strokeColor = NSColor.black.cgColor
+        topRimMask.lineWidth = 1
+        topRim.mask = topRimMask
+        contentView.layer?.addSublayer(topRim)
+
+        bottomShade.startPoint = CGPoint(x: 0.5, y: 1)
+        bottomShade.endPoint = CGPoint(x: 0.5, y: 0)
+        bottomShade.locations = [0, 0.22]
+        bottomShade.zPosition = 11
+        bottomShadeMask.fillColor = nil
+        bottomShadeMask.strokeColor = NSColor.black.cgColor
+        bottomShadeMask.lineWidth = 1
+        bottomShade.mask = bottomShadeMask
+        contentView.layer?.addSublayer(bottomShade)
+
+        if passthrough { setAccessibilityElement(false) }
+        applyTheme()
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        passthrough ? nil : super.hitTest(point)
+    }
+
+    func setBorder(width: CGFloat, color: NSColor?) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        contentView.layer?.borderWidth = width
+        contentView.layer?.borderColor = color?.cgColor
+        CATransaction.commit()
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        syncGeometry()
+    }
+
+    override func layout() {
+        super.layout()
+        syncGeometry()
+    }
+
+    private func syncGeometry() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        contentView.frame = bounds
+        sheen.frame = bounds
+        topRim.frame = bounds
+        topRimMask.frame = bounds
+        bottomShade.frame = bounds
+        bottomShadeMask.frame = bounds
+        let inset = bounds.insetBy(dx: 0.5, dy: 0.5)
+        if inset.width > 0, inset.height > 0 {
+            let radius = min(CaperTheme.Radius.composer - 0.5, inset.width / 2, inset.height / 2)
+            let path = CGPath(roundedRect: inset, cornerWidth: radius, cornerHeight: radius, transform: nil)
+            topRimMask.path = path
+            bottomShadeMask.path = path
+        } else {
+            topRimMask.path = nil
+            bottomShadeMask.path = nil
+        }
+        CATransaction.commit()
+    }
+
+    override func applyTheme() {
+        super.applyTheme()
+        let light = CaperThemeStore.isLightTheme
+        let lift = NSShadow()
+        lift.shadowColor = light
+            ? NSColor(srgbRed: 15 / 255, green: 23 / 255, blue: 42 / 255, alpha: 0.08)
+            : NSColor.black.withAlphaComponent(0.36)
+        lift.shadowBlurRadius = light ? 8 : 10
+        lift.shadowOffset = NSSize(width: 0, height: -2)
+        shadow = lift
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        contentView.layer?.backgroundColor = fillProvider().cgColor
+        let topSheen = NativeStyle.composerTopSheen
+        sheen.colors = [topSheen.cgColor, topSheen.withAlphaComponent(0).cgColor]
+        let topShine = NativeStyle.composerTopShine
+        topRim.colors = [topShine.cgColor, topShine.withAlphaComponent(0).cgColor]
+        let shade = NativeStyle.composerBottomShade
+        bottomShade.colors = [shade.cgColor, shade.withAlphaComponent(0).cgColor]
+        CATransaction.commit()
+    }
+}
+
 /// Draws the title and image `leading`/`trailing` points inside the bounds, so
 /// a hover wash pads its content instead of touching it.
 private final class NativeButtonCell: NSButtonCell {

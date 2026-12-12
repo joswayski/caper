@@ -40,6 +40,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     private let placeholder = UIKitStyle.label(size: 14, color: UIKitStyle.muted)
     /// Over the box without Send messages: the channel's muted line instead of a composer.
     private let blockedNote = UIKitStyle.label(size: 13, color: UIKitStyle.muted)
+    private let fieldShadow = UIView()
     private let field = UIView()
     private let fieldSheen = CAGradientLayer()
     private let fieldTopRim = CAGradientLayer()
@@ -138,13 +139,52 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         super.init(frame: .zero)
         _ = SoftwareKeyboard.observer
         translatesAutoresizingMaskIntoConstraints = false
-        // No border or ring, as on web: the box sits on the conversation's
-        // backdrop (`ComposerBackdropView`) with only its fill and radius.
+        // Sculpted floating 3D capsule matching web's composer: outer shadow behind
+        // the clipped 20pt surface, overhead top sheen, curved inner top rim, and bottom shade.
+        fieldShadow.translatesAutoresizingMaskIntoConstraints = false
+        fieldShadow.isUserInteractionEnabled = false
+        fieldShadow.backgroundColor = .clear
+        fieldShadow.layer.shadowColor = UIKitStyle.composerShadow.cgColor
+        fieldShadow.layer.shadowOpacity = 1
+        fieldShadow.layer.shadowRadius = CaperThemeStore.isLightTheme ? 4 : 5
+        fieldShadow.layer.shadowOffset = CGSize(width: 0, height: 2)
+        addSubview(fieldShadow)
+
         field.translatesAutoresizingMaskIntoConstraints = false
         field.backgroundColor = UIKitStyle.composer
         field.layer.cornerRadius = CaperTheme.Radius.composer
         field.layer.cornerCurve = .continuous
         field.clipsToBounds = true
+        let sheenColor = UIKitStyle.composerTopSheen
+        fieldSheen.colors = [sheenColor.cgColor, sheenColor.withAlphaComponent(0).cgColor]
+        fieldSheen.startPoint = CGPoint(x: 0.5, y: 0)
+        fieldSheen.endPoint = CGPoint(x: 0.5, y: 1)
+        fieldSheen.locations = [0, 0.30]
+        field.layer.addSublayer(fieldSheen)
+
+        let topShine = UIKitStyle.composerTopShine
+        fieldTopRim.colors = [topShine.cgColor, topShine.withAlphaComponent(0).cgColor]
+        fieldTopRim.startPoint = CGPoint(x: 0.5, y: 0)
+        fieldTopRim.endPoint = CGPoint(x: 0.5, y: 1)
+        fieldTopRim.locations = [0, 0.24]
+        fieldTopRim.zPosition = 10
+        fieldTopRimMask.fillColor = nil
+        fieldTopRimMask.strokeColor = UIColor.black.cgColor
+        fieldTopRimMask.lineWidth = 1
+        fieldTopRim.mask = fieldTopRimMask
+        field.layer.addSublayer(fieldTopRim)
+
+        let bottomShade = UIKitStyle.composerBottomShade
+        fieldBottomShade.colors = [bottomShade.cgColor, bottomShade.withAlphaComponent(0).cgColor]
+        fieldBottomShade.startPoint = CGPoint(x: 0.5, y: 1)
+        fieldBottomShade.endPoint = CGPoint(x: 0.5, y: 0)
+        fieldBottomShade.locations = [0, 0.22]
+        fieldBottomShade.zPosition = 10
+        fieldBottomShadeMask.fillColor = nil
+        fieldBottomShadeMask.strokeColor = UIColor.black.cgColor
+        fieldBottomShadeMask.lineWidth = 1
+        fieldBottomShade.mask = fieldBottomShadeMask
+        field.layer.addSublayer(fieldBottomShade)
         addSubview(field)
 
         textView.translatesAutoresizingMaskIntoConstraints = false
@@ -272,6 +312,10 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             recordingBar.topAnchor.constraint(equalTo: formatBar.bottomAnchor, constant: 3),
             recordingBar.leadingAnchor.constraint(equalTo: field.leadingAnchor),
             recordingBar.trailingAnchor.constraint(equalTo: field.trailingAnchor),
+            fieldShadow.leadingAnchor.constraint(equalTo: field.leadingAnchor),
+            fieldShadow.trailingAnchor.constraint(equalTo: field.trailingAnchor),
+            fieldShadow.topAnchor.constraint(equalTo: field.topAnchor),
+            fieldShadow.bottomAnchor.constraint(equalTo: field.bottomAnchor),
             field.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
             send.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -18),
             send.bottomAnchor.constraint(equalTo: field.bottomAnchor),
@@ -866,14 +910,17 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         let b = field.bounds
+        fieldShadow.layer.shadowPath = b.width > 0 && b.height > 0
+            ? UIBezierPath(roundedRect: b, cornerRadius: CaperTheme.Radius.composer).cgPath
+            : nil
         fieldSheen.frame = b
         fieldTopRim.frame = b
         fieldTopRimMask.frame = b
         fieldBottomShade.frame = b
         fieldBottomShadeMask.frame = b
-        let inset = b.insetBy(dx: 1.5, dy: 1.5)
+        let inset = b.insetBy(dx: 0.5, dy: 0.5)
         if inset.width > 0, inset.height > 0 {
-            let radius = min(CaperTheme.Radius.composer - 1.5, inset.width / 2, inset.height / 2)
+            let radius = min(CaperTheme.Radius.composer - 0.5, inset.width / 2, inset.height / 2)
             let path = UIBezierPath(roundedRect: inset, cornerRadius: radius).cgPath
             fieldTopRimMask.path = path
             fieldBottomShadeMask.path = path

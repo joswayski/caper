@@ -382,16 +382,16 @@ private final class ThemeSnapshotBox: @unchecked Sendable {
                     : NSColor.white.withAlphaComponent(0.075)
     }
     public nonisolated static let composerTopShineColor = dynamicNSColor { doc in
-        doc.isLight ? NSColor.white.withAlphaComponent(0.96)
-                    : NSColor.white.withAlphaComponent(0.14)
+        doc.isLight ? NSColor.white.withAlphaComponent(0.92)
+                    : NSColor.white.withAlphaComponent(0.08)
     }
     public nonisolated static let composerTopSheenColor = dynamicNSColor { doc in
         doc.isLight ? NSColor.white.withAlphaComponent(0.65)
-                    : NSColor.white.withAlphaComponent(0.035)
+                    : NSColor.white.withAlphaComponent(0.045)
     }
     public nonisolated static let composerBottomShadeColor = dynamicNSColor { doc in
-        doc.isLight ? NSColor(srgbRed: 15/255, green: 23/255, blue: 42/255, alpha: 0.08)
-                    : NSColor.black.withAlphaComponent(0.42)
+        doc.isLight ? NSColor(srgbRed: 15/255, green: 23/255, blue: 42/255, alpha: 0.07)
+                    : NSColor.black.withAlphaComponent(0.36)
     }
     public nonisolated static let composerFocusBorderColor = dynamicNSColor { doc in
         let accent = nsColor(fromHex: doc.accent.bright) ?? NSColor(srgbRed: 119/255, green: 166/255, blue: 89/255, alpha: 1)
@@ -541,6 +541,10 @@ extension CaperTheme {
 
     /// A hovered or pressed row or control (macOS's hoverWashColor).
     public static let hoverWash = themed(UIColor.white.withAlphaComponent(0.08), UIColor(red: 11 / 255, green: 11 / 255, blue: 12 / 255, alpha: 0.07))
+    public static let composerTopSheen = themed(UIColor.white.withAlphaComponent(0.045), UIColor.white.withAlphaComponent(0.65))
+    public static let composerTopShine = themed(UIColor.white.withAlphaComponent(0.08), UIColor.white.withAlphaComponent(0.92))
+    public static let composerBottomShade = themed(UIColor.black.withAlphaComponent(0.36), UIColor(red: 15 / 255, green: 23 / 255, blue: 42 / 255, alpha: 0.07))
+    public static let composerShadow = themed(UIColor.black.withAlphaComponent(0.36), UIColor(red: 15 / 255, green: 23 / 255, blue: 42 / 255, alpha: 0.08))
 
     /// System controls (menus, alerts, the keyboard) follow the active theme.
     public static var interfaceStyle: UIUserInterfaceStyle { CaperThemeStore.isLightTheme ? .light : .dark }

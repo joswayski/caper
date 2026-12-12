@@ -138,10 +138,10 @@ import CaperCore
     /// search, as on Android; the x (or Escape) goes back to the joined list.
     private lazy var exitBrowse = NativeButton.icon("Done browsing", symbol: "xmark") { [weak self] in self?.setBrowsing(false) }
     private lazy var browseHeading = NativeSidebarHeading(title: NativeStyle.label("Browse channels", size: 13, bold: true), actions: [exitBrowse])
-    /// Web's voice panel: the account row floats in its own bordered card,
-    /// 42 points tall and 16 above the bottom like the message field beside it.
+    /// Web's voice panel: the account row floats in its own sculpted 3D capsule,
+    /// 44 points tall and 16 above the bottom like the message field beside it.
     /// An active voice call attaches directly inside the top of the card.
-    private let accountPanel = NativeView(NativeStyle.raised)
+    private let accountPanel = AppKitElevatedCapsule(fill: NativeStyle.composer)
     private lazy var voiceDrawer = NativeVoiceDrawer(model: model, panels: voicePanels)
     private let accountAvatar = NativeAvatar()
     private let accountSpeakingRing = CALayer()
@@ -188,7 +188,7 @@ import CaperCore
         railFade.isHidden = true
         [railFooterRule, activity, feedback].forEach { railFooter.addSubview($0) }
         railFooterRule.setAccessibilityElement(false)
-        [voiceDrawer, panelDivider].forEach { accountPanel.addSubview($0) }
+        [voiceDrawer, panelDivider].forEach { accountPanel.contentView.addSubview($0) }
         sidebar.addSubview(glow.sidebarView)
         [space, close, channels, sectionsDivider, directs, feedbackList, updateButton, accountPanel,
          accountAvatar, accountName, accountStatus, account, mute, inputOptions, deafen, outputOptions, settings,
@@ -208,10 +208,7 @@ import CaperCore
         moonBadge.layer?.cornerRadius = 6
         moonBadge.setAccessibilityElement(false)
         moonBadge.isHidden = true
-        accountPanel.layer?.cornerRadius = CaperTheme.Radius.card
-        accountPanel.layer?.masksToBounds = true
-        accountPanel.layer?.borderWidth = 1
-        accountPanel.layer?.borderColor = NativeStyle.border.cgColor
+        accountPanel.setBorder(width: 0, color: nil)
         voiceDrawer.changed = { [weak self] in
             self?.updateAccountPanelBorder()
             self?.needsLayout = true
@@ -229,7 +226,7 @@ import CaperCore
         sidebar.layer?.addSublayer(accountSpeakingRing)
         sidebar.layer?.addSublayer(accountPresence)
         accountPresence.cornerRadius = 5; accountPresence.borderWidth = 2
-        accountPresence.borderColor = NativeStyle.raised.cgColor
+        accountPresence.borderColor = NativeStyle.composer.cgColor
         accountName.setAccessibilityElement(false)
         accountName.usesSingleLineMode = true
         accountName.maximumNumberOfLines = 1
@@ -290,19 +287,23 @@ import CaperCore
 
     override func applyTheme() {
         super.applyTheme()
+        accountPanel.applyTheme()
         updateAccountPanelBorder()
         accountSpeakingRing.borderColor = NativeStyle.voiceSessionGreen.cgColor
-        accountPresence.borderColor = NativeStyle.raised.cgColor
-        moonBadge.layer?.backgroundColor = NativeStyle.raised.cgColor
+        accountPresence.borderColor = NativeStyle.composer.cgColor
+        moonBadge.layer?.backgroundColor = NativeStyle.composer.cgColor
         render(); renderPresence(model.ownPresence); renderSpeaking(model.voice.isSelfSpeaking)
     }
 
     private func updateAccountPanelBorder() {
         if voiceDrawer.isActive {
-            accountPanel.layer?.borderColor = (voiceDrawer.isPending ? CaperThemeStore.callAmberBorderColor : CaperThemeStore.callBorderColor).cgColor
+            accountPanel.setBorder(
+                width: 1,
+                color: voiceDrawer.isPending ? CaperThemeStore.callAmberBorderColor : CaperThemeStore.callBorderColor
+            )
             panelDivider.layer?.backgroundColor = CaperThemeStore.callTrayBorderColor.cgColor
         } else {
-            accountPanel.layer?.borderColor = NativeStyle.border.cgColor
+            accountPanel.setBorder(width: 0, color: nil)
             panelDivider.layer?.backgroundColor = NativeStyle.border.cgColor
         }
     }
@@ -353,11 +354,11 @@ import CaperCore
         close.isHidden = !narrow
         close.frame = NSRect(x: width - 44, y: 8, width: 28, height: 34)
         space.frame = NSRect(x: 16, y: 8, width: width - (narrow ? 64 : 32), height: 34)
-        // Bottom up: the account panel (with attached voice drawer above the 42pt
+        // Bottom up: the account panel (with attached voice drawer above the 44pt
         // account row), the update button, then an open feedback list.
         let panelWidth = max(0, width - 24)
         let drawerHeight = voiceDrawer.isActive ? voiceDrawer.height(width: panelWidth) : 0
-        let panelHeight = 42 + (drawerHeight > 0 ? drawerHeight + 1 : 0)
+        let panelHeight = 44 + (drawerHeight > 0 ? drawerHeight + 1 : 0)
         let panelTop = bounds.height - 16 - panelHeight
         var stackTop = panelTop - 8
         if !updateButton.isHidden {
@@ -385,8 +386,8 @@ import CaperCore
         voiceDrawer.frame = NSRect(x: 0, y: 0, width: panelWidth, height: drawerHeight)
         panelDivider.isHidden = drawerHeight == 0
         panelDivider.frame = NSRect(x: 1, y: drawerHeight, width: max(0, panelWidth - 2), height: 1)
-        // Controls sit 4 points inside the panel's 1-point border, as web's call-account.
-        let row = accountPanel.frame.maxY - 42 + 5, right = accountPanel.frame.maxX - 5
+        // Controls sit centered inside the 44pt account row, matching web's call-account.
+        let row = accountPanel.frame.maxY - 44 + 6, right = accountPanel.frame.maxX - 5
         settings.frame = NSRect(x: right - 28, y: row, width: 28, height: 32)
         outputOptions.frame = NSRect(x: settings.frame.minX - 18, y: row, width: 16, height: 32)
         deafen.frame = NSRect(x: outputOptions.frame.minX - 28, y: row, width: 28, height: 32)
@@ -863,7 +864,7 @@ import CaperCore
         accountPresence.isHidden = paused
         moonBadge.isHidden = !paused
         moonBadge.contentTintColor = NativeStyle.muted
-        moonBadge.layer?.backgroundColor = NativeStyle.raised.cgColor
+        moonBadge.layer?.backgroundColor = NativeStyle.composer.cgColor
         account.toolTip = end.map { "\(DoNotDisturbLabels.title) · \($0)" } ?? "Status, Do Not Disturb & Profile"
         account.setAccessibilityHelp(end.map { "\(DoNotDisturbLabels.title), \($0)" })
         updateAccountPanelBorder()

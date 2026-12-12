@@ -3851,57 +3851,27 @@ impl App {
             );
         }
         let card = rect(12.0, card_top, width - 12.0, top + FOOT_CARD_H);
-        // Web's card: its drop shadow (0 8px 24px) as stacked translucent
-        // layers inside the panel's band, a fill between raised and the
-        // sidebar, and a faint highlight along the inside of its top edge.
-        let light = crate::theme::is_light();
-        let shade = unsafe {
-            dc.CreateSolidColorBrush(
-                &gfx::color(0x000000, if light { 0.06 } else { 0.26 } / 8.0),
-                None,
-            )?
-        };
+        // Sculpted floating capsule matching web's voice panel and composer:
+        // soft outer drop shadow, surface fill, overhead top sheen, and curved
+        // inner top specular rim / bottom shade.
         unsafe {
-            dc.PushAxisAlignedClip(&rect(0.0, card_top, width, h), D2D1_ANTIALIAS_MODE_ALIASED);
-        }
-        for k in (1..=8u8).rev() {
-            let s = f32::from(k) * 2.0;
-            let r = rect(
-                card.left - s,
-                card.top + 8.0 - s,
-                card.right + s,
-                card.bottom + 8.0 + s,
+            dc.PushAxisAlignedClip(
+                &rect(0.0, (card_top - 10.0).max(0.0), width, h),
+                D2D1_ANTIALIAS_MODE_ALIASED,
             );
-            fill_round(dc, r, RADIUS_CARD + s, &shade);
         }
+        crate::composer::draw_capsule_shadow(dc, card, RADIUS_COMPOSER)?;
         unsafe { dc.PopAxisAlignedClip() };
         let fill = if call_pending.is_some() {
             crate::call::live_card()
         } else {
-            mix(
-                crate::theme::surface_sidebar(),
-                crate::theme::surface_raised(),
-                0.86,
-            )
+            crate::theme::surface_composer()
         };
-        fill_round(dc, card, RADIUS_CARD, &g.solid(fill)?);
+        fill_round(dc, card, RADIUS_COMPOSER, &g.solid(fill)?);
         if let Some(pending) = call_pending {
             crate::call::draw_live_wash(dc, card, pending)?;
         }
-        if !light {
-            let shine = unsafe { dc.CreateSolidColorBrush(&gfx::color(0xFFFFFF, 0.06), None)? };
-            unsafe {
-                dc.FillRectangle(
-                    &rect(
-                        card.left + RADIUS_CARD,
-                        card.top + 1.0,
-                        card.right - RADIUS_CARD,
-                        card.top + 2.0,
-                    ),
-                    &shine,
-                );
-            }
-        }
+        crate::composer::draw_capsule_highlights(dc, card, RADIUS_COMPOSER)?;
         if drawer_h > 0.0 {
             self.draw_call_drawer(g, dc, dx)?;
             unsafe {
@@ -3961,7 +3931,7 @@ impl App {
                 radiusX: 7.5,
                 radiusY: 7.5,
             };
-            unsafe { dc.FillEllipse(&badge, &g.brushes.raised) };
+            unsafe { dc.FillEllipse(&badge, &g.brushes.composer) };
             icons::draw(
                 dc,
                 Icon::Moon,
@@ -4136,15 +4106,14 @@ impl App {
             (icon_motion::Surface::Sidebar, icon_motion::Kind::Gear, 0),
             lit,
         );
-        // Stroke the unified outer card border last so the emerald/amber tint
-        // wraps both the attached voice drawer and the account row seamlessly.
+        // Stroke the unified outer card border only while in a voice call so
+        // the emerald/amber tint wraps the voice drawer and account row; when
+        // idle the floating capsule's specular rim and shadow define its edge.
         if let Some(pending) = call_pending {
             let (border_hex, border_alpha) = crate::call::live_card_border(pending);
             let border_brush =
                 unsafe { dc.CreateSolidColorBrush(&gfx::color(border_hex, border_alpha), None)? };
-            stroke_round(dc, card, RADIUS_CARD, &border_brush);
-        } else {
-            stroke_round(dc, card, RADIUS_CARD, &g.brushes.border);
+            stroke_round(dc, card, RADIUS_COMPOSER, &border_brush);
         }
         Ok(())
     }

@@ -5309,9 +5309,12 @@ impl App {
         let bw = lw - 36.0;
         self.box_h = self.box_height(bw)?;
         let (bx, by, _, _) = self.box_rect();
-        self.composer_p.ensure(&self.g, px(bw), px(self.box_h))?;
+        let pad = composer::SHADOW_PAD;
+        self.composer_p
+            .ensure(&self.g, px(bw + 2.0 * pad), px(self.box_h + 2.0 * pad))?;
         if self.c.has_conversation() {
-            self.composer_p.offset((bx * s).round(), (by * s).round())?;
+            self.composer_p
+                .offset(((bx - pad) * s).round(), ((by - pad) * s).round())?;
         } else {
             self.composer_p.offset(-10_000.0, 0.0)?;
         }
@@ -6954,41 +6957,54 @@ impl App {
                     .draw(s, |dc| Self::draw_note(g, dc, note, bw, bar))?;
             }
             self.composer_p.draw(s, |dc| {
-                if let Some(bar) = &bar {
-                    return bar.draw(g, dc, bw, bar_hover, bar_pressed);
+                let mut before = Matrix3x2::default();
+                unsafe {
+                    dc.Clear(Some(&gfx::color(0, 0.0)));
+                    dc.GetTransform(&mut before);
+                    dc.SetTransform(
+                        &(Matrix3x2::translation(composer::SHADOW_PAD, composer::SHADOW_PAD)
+                            * before),
+                    );
                 }
-                if rec {
-                    return self.draw_rec(g, dc, bw);
-                }
-                comp.draw(g, dc, bw, bh, &placeholder)?;
-                if let Some(live) = live {
-                    uploads::draw(
-                        g,
-                        dc,
-                        &drafts,
-                        &tiles,
-                        top,
-                        notice.as_deref().map(|n| (n, n == uploads::UPLOAD_WAIT)),
-                        live.can_attach(),
-                        gif,
-                        emoji,
-                        schedule,
-                        mic,
-                        voice.as_ref(),
-                        box_hover,
-                    )?;
-                }
-                if let Some(embed) = &card {
-                    preview::draw(
-                        g,
-                        dc,
-                        embed,
-                        preview_thumb.as_ref(),
-                        preview::card_rect(bw, bh),
-                        false,
-                    )?;
-                }
-                Ok(())
+                let res = (|| -> Result<()> {
+                    if let Some(bar) = &bar {
+                        return bar.draw(g, dc, bw, bar_hover, bar_pressed);
+                    }
+                    if rec {
+                        return self.draw_rec(g, dc, bw);
+                    }
+                    comp.draw(g, dc, bw, bh, &placeholder)?;
+                    if let Some(live) = live {
+                        uploads::draw(
+                            g,
+                            dc,
+                            &drafts,
+                            &tiles,
+                            top,
+                            notice.as_deref().map(|n| (n, n == uploads::UPLOAD_WAIT)),
+                            live.can_attach(),
+                            gif,
+                            emoji,
+                            schedule,
+                            mic,
+                            voice.as_ref(),
+                            box_hover,
+                        )?;
+                    }
+                    if let Some(embed) = &card {
+                        preview::draw(
+                            g,
+                            dc,
+                            embed,
+                            preview_thumb.as_ref(),
+                            preview::card_rect(bw, bh),
+                            false,
+                        )?;
+                    }
+                    Ok(())
+                })();
+                unsafe { dc.SetTransform(&before) };
+                res
             })?;
         }
         self.avatars_animated(animated, avatar_next);
