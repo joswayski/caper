@@ -298,13 +298,9 @@ import CaperCore
     }
 
     private func updateAccountPanelBorder() {
-        if voiceDrawer.isActive {
-            accountPanel.layer?.borderColor = (voiceDrawer.isPending ? CaperThemeStore.callAmberBorderColor : CaperThemeStore.callBorderColor).cgColor
-            panelDivider.layer?.backgroundColor = CaperThemeStore.callTrayBorderColor.cgColor
-        } else {
-            accountPanel.layer?.borderColor = NativeStyle.border.cgColor
-            panelDivider.layer?.backgroundColor = NativeStyle.border.cgColor
-        }
+        // The call's dot and wash carry its state; the panel keeps its neutral edge.
+        accountPanel.layer?.borderColor = NativeStyle.border.cgColor
+        panelDivider.layer?.backgroundColor = (voiceDrawer.isActive ? CaperThemeStore.callTrayBorderColor : NativeStyle.border).cgColor
     }
 
     private func renderSpeaking(_ speaking: Bool) {
@@ -372,10 +368,13 @@ import CaperCore
         }
         let footer = max(50, stackTop)
         let available = max(0, footer - 50 - 12)
-        sectionsDivider.update(available: available, share: draggedChannelsShare ?? preferredChannelsShare)
+        // Split as though no call were open, so joining or leaving one covers the
+        // bottom of Direct Messages instead of moving both lists.
+        let splitSpace = available + (drawerHeight > 0 ? drawerHeight + 1 : 0)
+        sectionsDivider.update(available: splitSpace, share: draggedChannelsShare ?? preferredChannelsShare)
         // Whole points: a fractional split makes NSScrollView snap its clip view
         // to the pixel grid and shift the lists' scroll origins to compensate.
-        let channelHeight = (available * CGFloat(sectionsDivider.share)).rounded()
+        let channelHeight = min(available, (splitSpace * CGFloat(sectionsDivider.share)).rounded())
         channels.frame = NSRect(x: 0, y: 50, width: width, height: channelHeight)
         sectionsDivider.frame = NSRect(x: 0, y: channels.frame.maxY, width: width, height: 12)
         directs.frame = NSRect(x: 0, y: sectionsDivider.frame.maxY, width: width, height: max(0, available - channelHeight))

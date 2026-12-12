@@ -798,9 +798,8 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
 
     private func updateAccountBoxBorder(active: Bool, pending: Bool) {
         voiceRule.isHidden = !active
-        accountBox.layer.borderColor = active
-            ? UIColor(pending ? VoicePresentation.callAmberBorder : VoicePresentation.callBorder).cgColor
-            : UIKitStyle.border.cgColor
+        // The call's dot and wash carry its state; the panel keeps its neutral edge.
+        accountBox.layer.borderColor = UIKitStyle.border.cgColor
     }
 
     private func renderSpeaking() {

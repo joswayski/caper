@@ -2980,7 +2980,7 @@ button.voice-strip-open {
   min-height: 60px;
   gap: 8px;
   padding: 6px 10px 6px 4px;
-  border-bottom: 1px solid var(--live-call-border);
+  border-bottom: 1px solid var(--border);
   background:
     radial-gradient(120% 110% at 8% 0%, var(--live-call-glow) 0%, transparent 62%),
     linear-gradient(180deg, var(--live-call-top) 0%, var(--live-call) 72%);
@@ -3482,12 +3482,6 @@ button.voice-strip-open {
 .voice-panel {
   overflow: hidden;
 }
-.voice-panel[data-voice="connected"] {
-  border-color: color-mix(in srgb, var(--voice-session-green) 34%, var(--border));
-}
-.voice-panel[data-voice]:not([data-voice="connected"]) {
-  border-color: color-mix(in srgb, #d8a64f 34%, var(--border));
-}
 /* The call drawer's colours, shared with the phone voice strip. */
 .voice-drawer,
 .voice-strip-call {
@@ -3510,7 +3504,7 @@ button.voice-strip-open {
   display: grid;
   gap: 6px;
   padding: 9px 10px;
-  border-bottom: 1px solid var(--live-call-border);
+  border-bottom: 1px solid var(--border);
   background:
     radial-gradient(120% 110% at 8% 0%, var(--live-call-glow) 0%, transparent 62%),
     linear-gradient(180deg, var(--live-call-top) 0%, var(--live-call) 72%);
@@ -3531,7 +3525,6 @@ button.voice-strip-open {
   --live-leave-border: rgb(214 59 78 / 22%);
 }
 .voice-drawer:not([data-phase="connected"]) {
-  border-bottom-color: var(--live-call-border-amber);
   background:
     radial-gradient(120% 110% at 8% 0%, var(--live-call-glow-amber) 0%, transparent 62%),
     linear-gradient(180deg, var(--live-call-top-amber) 0%, var(--live-call) 72%);
