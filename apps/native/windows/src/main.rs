@@ -933,7 +933,10 @@ impl App {
             let narrow_menu_p = Panel::new(&g)?.entering(&g, motion::Kind::Menu);
             let members_backdrop = Panel::new(&g)?;
             let split_p = Panel::new(&g)?;
-            split_p.visual.cast::<IDCompositionVisual3>()?.SetOpacity2(0.0)?;
+            split_p
+                .visual
+                .cast::<IDCompositionVisual3>()?
+                .SetOpacity2(0.0)?;
             let navigation_layer = g.visual()?;
             let conversation_layer = g.visual()?;
             let thread_layer = g.visual()?;
