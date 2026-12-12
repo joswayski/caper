@@ -7,7 +7,9 @@ internal const val CHANNEL_MESSAGES_CHANNEL = "channel_messages"
 internal const val MENTIONS_CHANNEL = "mentions"
 internal const val INVITATIONS_CHANNEL = "invitations"
 internal const val MESSAGE_REQUESTS_CHANNEL = "message_requests"
-internal const val CALLS_CHANNEL = "calls"
+/** Rings with the phone's ringtone. A channel's sound can't change once created, so it replaced [LEGACY_CALLS_CHANNEL]. */
+internal const val CALLS_CHANNEL = "incoming_calls"
+internal const val LEGACY_CALLS_CHANNEL = "calls"
 
 /** Android notification channels, in the order Settings lists them. */
 internal val pushChannels = listOf(

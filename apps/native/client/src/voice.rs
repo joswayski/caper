@@ -208,7 +208,8 @@ enum MicCommand {
 
 /// A voice chime (`shared/sounds`): yours as you join or leave, distinct
 /// quieter cues as others come and go while you are in and not deafened,
-/// subtle mute/deafen toggle foley, plus DM call ring and no-answer cues.
+/// subtle mute/deafen toggle foley, plus the DM call ring (while you call),
+/// ringtone (while someone calls you) and no-answer cues.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VoiceSound {
     Join,
@@ -220,6 +221,7 @@ pub enum VoiceSound {
     Deafen,
     Undeafen,
     Ring,
+    Ringtone,
     NoAnswer,
 }
 
@@ -237,6 +239,7 @@ impl VoiceSound {
             Self::Deafen => include_bytes!("../../../../shared/sounds/voice-deafen.wav"),
             Self::Undeafen => include_bytes!("../../../../shared/sounds/voice-undeafen.wav"),
             Self::Ring => include_bytes!("../../../../shared/sounds/voice-ring.wav"),
+            Self::Ringtone => include_bytes!("../../../../shared/sounds/voice-ringtone.wav"),
             Self::NoAnswer => include_bytes!("../../../../shared/sounds/voice-no-answer.wav"),
         };
         std::thread::spawn(move || {

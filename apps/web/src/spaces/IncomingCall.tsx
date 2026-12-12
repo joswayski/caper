@@ -78,7 +78,7 @@ export default function IncomingCall({
   const decline = useRef(onDecline);
   decline.current = onDecline;
   useEffect(() => {
-    const stopRing = startVoiceRing({ initialDelayMs: 0, intervalMs: 3_000 });
+    const stopRing = startVoiceRing({ sound: "ringtone", initialDelayMs: 0, intervalMs: 3_000 });
     const timer = setTimeout(() => decline.current(), Math.max(0, call.at + RING_MS - Date.now()));
     // Stop ringing when everyone has left. The caller joined before it rang,
     // so an empty room right away is a call that already ended.

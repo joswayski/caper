@@ -2,7 +2,8 @@ import AVFoundation
 
 /// The voice chimes (shared/sounds): yours as you join or leave, distinct
 /// quieter cues as others come and go while you are in and not deafened,
-/// subtle mute/deafen toggle foley, plus DM call ring and no-answer cues.
+/// subtle mute/deafen toggle foley, plus the DM call ring, ringtone and
+/// no-answer cues.
 @MainActor
 final class VoiceSounds {
     enum Sound: String {
@@ -15,6 +16,7 @@ final class VoiceSounds {
         case deafen = "voice-deafen"
         case undeafen = "voice-undeafen"
         case ring = "voice-ring"
+        case ringtone = "voice-ringtone"
         case noAnswer = "voice-no-answer"
     }
 
@@ -31,8 +33,9 @@ final class VoiceSounds {
         if player.play() { playing.append(player) }
     }
 
-    /// Repeats the gentle ring pulse until `stopRing()` is called.
-    func startRing(initialDelay: TimeInterval = 0, interval: TimeInterval = 3.0, gain: @escaping @MainActor () -> Int) {
+    /// Repeats `sound` (the gentle pulse while you call someone, the ringtone
+    /// while someone calls you) until `stopRing()` is called.
+    func startRing(_ sound: Sound = .ring, initialDelay: TimeInterval = 0, interval: TimeInterval = 3.0, gain: @escaping @MainActor () -> Int) {
         stopRing()
         ringTask = Task { @MainActor [weak self] in
             if initialDelay > 0 {
@@ -41,7 +44,7 @@ final class VoiceSounds {
             while !Task.isCancelled, let self {
                 self.ringPlayer?.stop()
                 self.ringPlayer = nil
-                if let player = self.makePlayer(.ring, gain: gain()), player.play() {
+                if let player = self.makePlayer(sound, gain: gain()), player.play() {
                     self.ringPlayer = player
                 }
                 try? await Task.sleep(for: .seconds(interval))

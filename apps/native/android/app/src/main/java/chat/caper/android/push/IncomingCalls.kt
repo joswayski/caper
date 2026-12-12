@@ -1,6 +1,7 @@
 package chat.caper.android.push
 
 import android.Manifest
+import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
@@ -26,8 +27,8 @@ import kotlinx.coroutines.flow.SharedFlow
 /**
  * DM calls ringing you ([IncomingCall]). The live `notification.created` event and the FCM push
  * carry the same call; whichever arrives first rings it once. With the app open it rings in the
- * app ([ringing]); otherwise as a high-priority notification with Decline and Accept. Neither
- * rings for a call you are already in.
+ * app ([ringing]); otherwise as a high-priority notification with Decline and Accept that keeps
+ * playing the phone's ringtone. Neither rings for a call you are already in.
  */
 internal object IncomingCalls {
     const val EXTRA_ACCEPT_CALL = "chat.caper.android.acceptCall"
@@ -86,6 +87,8 @@ internal object IncomingCalls {
             .addAction(R.drawable.lucide_phone_off, "Decline", PendingIntent.getBroadcast(context, 0, decline, flags))
             .addAction(R.drawable.lucide_phone, "Accept", PendingIntent.getActivity(context, 0, accept, flags))
             .build()
+            // The ringtone repeats until it is answered, declined or swiped away, or the ring ends.
+            .apply { this.flags = this.flags or Notification.FLAG_INSISTENT }
         context.getSystemService(NotificationManager::class.java).notify(tag(id), NOTIFICATION_ID, notification)
     }
 

@@ -7124,7 +7124,7 @@ impl Live {
         match ring.remaining(now) {
             Some(left) if self.token.is_some() && ring.wanted(active.as_deref()) && !ended => {
                 if ring.take_ring_sound(now) {
-                    caper_client::voice::VoiceSound::Ring
+                    caper_client::voice::VoiceSound::Ringtone
                         .play(self.voice.preferences.master_percent);
                 }
                 let wake = ring

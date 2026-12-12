@@ -2466,7 +2466,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         incomingRingJob?.cancel()
         incomingRingJob = null
         if (hadJob || incomingRingStream != 0) {
-            VoiceCallService.existingSounds()?.stop(incomingRingStream, chat.caper.android.voice.VoiceSound.RING)
+            VoiceCallService.existingSounds()?.stop(incomingRingStream, chat.caper.android.voice.VoiceSound.RINGTONE)
             incomingRingStream = 0
         }
     }
@@ -2489,9 +2489,9 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         incomingRingJob = viewModelScope.launch {
             val soundPlayer = VoiceCallService.sharedSounds(getApplication())
             while (isActive && mutable.value.incomingCall == call) {
-                soundPlayer?.stop(incomingRingStream, chat.caper.android.voice.VoiceSound.RING)
+                soundPlayer?.stop(incomingRingStream, chat.caper.android.voice.VoiceSound.RINGTONE)
                 incomingRingStream = soundPlayer?.playStream(
-                    chat.caper.android.voice.VoiceSound.RING,
+                    chat.caper.android.voice.VoiceSound.RINGTONE,
                     VoiceCallService.state.value.outputVolume,
                 ) ?: 0
                 delay(3_000L)

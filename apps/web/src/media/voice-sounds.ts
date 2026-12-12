@@ -6,6 +6,7 @@ import noAnswerSound from "../../../../shared/sounds/voice-no-answer.wav";
 import peerJoinSound from "../../../../shared/sounds/voice-peer-join.wav";
 import peerLeaveSound from "../../../../shared/sounds/voice-peer-leave.wav";
 import ringSound from "../../../../shared/sounds/voice-ring.wav";
+import ringtoneSound from "../../../../shared/sounds/voice-ringtone.wav";
 import undeafenSound from "../../../../shared/sounds/voice-undeafen.wav";
 import unmuteSound from "../../../../shared/sounds/voice-unmute.wav";
 import type { CallPhase, Participant } from "./types.ts";
@@ -20,6 +21,7 @@ export type VoiceSound =
   | "deafen"
   | "undeafen"
   | "ring"
+  | "ringtone"
   | "no-answer";
 
 const sounds: Record<VoiceSound, string> = {
@@ -32,6 +34,7 @@ const sounds: Record<VoiceSound, string> = {
   deafen: deafenSound,
   undeafen: undeafenSound,
   ring: ringSound,
+  ringtone: ringtoneSound,
   "no-answer": noAnswerSound,
 };
 
@@ -55,15 +58,18 @@ export function playVoiceSound(sound: VoiceSound, output = "", volume = 100): ()
 }
 
 /**
- * Repeats the gentle ring pulse until the returned stopper is called (accept,
- * decline, someone joining, hangup or timeout).
+ * Repeats a ring until the returned stopper is called (accept, decline, someone
+ * joining, hangup or timeout): the gentle pulse while you call someone, or the
+ * ringtone while someone calls you.
  */
 export function startVoiceRing({
+  sound = "ring",
   output = "",
   volume = 100,
   initialDelayMs = 0,
   intervalMs = 3_000,
 }: {
+  sound?: "ring" | "ringtone";
   output?: string;
   volume?: number;
   initialDelayMs?: number;
@@ -76,7 +82,7 @@ export function startVoiceRing({
   const ring = () => {
     if (stopped) return;
     stopPulse();
-    stopPulse = playVoiceSound("ring", output, volume);
+    stopPulse = playVoiceSound(sound, output, volume);
     timer = setTimeout(ring, intervalMs);
   };
   if (initialDelayMs > 0) timer = setTimeout(ring, initialDelayMs);

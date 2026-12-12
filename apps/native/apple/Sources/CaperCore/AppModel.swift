@@ -4735,7 +4735,7 @@ extension AppModel {
         guard !voice.isActive(channelID: call.conversationID), pendingVoiceChannelID != call.conversationID else { return }
         incomingCall = call
         incomingCallTimeout?.cancel()
-        incomingSounds.startRing(initialDelay: 0, interval: 3.0) { [weak self] in
+        incomingSounds.startRing(.ringtone, initialDelay: 0, interval: 3.0) { [weak self] in
             self?.voice.outputGain ?? 100
         }
         let id = call.notificationID

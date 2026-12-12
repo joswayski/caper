@@ -1813,10 +1813,10 @@ impl App {
         });
         card.append(&accept);
         card.set_visible(true);
-        // Play the gentle ring chime immediately and repeat while this card stays up.
+        // Play the ringtone immediately and repeat it while this card stays up.
         let shown_at = ring.at;
         let master = self.voice.borrow().preferences.master_percent;
-        VoiceSound::Ring.play(master);
+        VoiceSound::Ringtone.play(master);
         let weak_ring = Rc::downgrade(self);
         glib::timeout_add_local(calls::INCOMING_RING_INTERVAL, move || {
             let Some(app) = weak_ring.upgrade() else {
@@ -1834,7 +1834,7 @@ impl App {
             if !active {
                 return glib::ControlFlow::Break;
             }
-            VoiceSound::Ring.play(app.voice.borrow().preferences.master_percent);
+            VoiceSound::Ringtone.play(app.voice.borrow().preferences.master_percent);
             glib::ControlFlow::Continue
         });
         // It goes on its own once it has rung long enough.

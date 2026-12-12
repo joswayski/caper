@@ -15,6 +15,7 @@ internal enum class VoiceSound(val asset: String) {
     DEAFEN("voice-deafen.wav"),
     UNDEAFEN("voice-undeafen.wav"),
     RING("voice-ring.wav"),
+    RINGTONE("voice-ringtone.wav"),
     NO_ANSWER("voice-no-answer.wav"),
 }
 

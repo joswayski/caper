@@ -286,6 +286,8 @@ final class DesktopNotifications: NSObject, UNUserNotificationCenterDelegate {
         }
         if model.notificationFeedLive || model.doNotDisturb != nil { return [] }
         model.receiveIncomingCall(userInfo)
+        // The incoming-call card rings instead of the push's own ringtone.
+        if let call = IncomingCall(userInfo: userInfo) { return model.incomingCall?.id == call.id ? [.list] : [] }
         if case .feedback? = NotificationRoute(userInfo: userInfo) { model.feedbackNotificationArrived() }
         if let route = NotificationRoute(userInfo: userInfo), model.foreground && !model.navigationOpen && model.isShowing(route) { return [] }
         return [.banner, .list, .sound]

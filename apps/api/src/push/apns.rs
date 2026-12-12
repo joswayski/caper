@@ -235,6 +235,10 @@ pub(super) fn payload(alert: &Alert) -> Value {
     if let Some(count) = alert.badge_count {
         payload["aps"]["badge"] = json!(count);
     }
+    // A DM call rings with the app's ringtone; builds without it play the default sound.
+    if alert.kind == "voice.started" && matches!(alert.conversation, Conversation::Direct { .. }) {
+        payload["aps"]["sound"] = json!("call-ringtone.wav");
+    }
     if let Some(root) = &alert.thread_root_id {
         payload["threadRootId"] = json!(root);
     }

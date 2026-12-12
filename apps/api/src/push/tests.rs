@@ -141,6 +141,25 @@ fn channel_alert(text: &str) -> Alert {
     )
 }
 
+#[test]
+fn dm_calls_ring_with_the_ringtone_on_apple_devices() {
+    let call = |kind: &str| {
+        apns::payload(&Alert::new(
+            kind,
+            "m",
+            Conversation::Direct {
+                id: "dm0000000001".into(),
+            },
+            "Alice",
+            "alice0000001",
+            None,
+            "Calling you",
+        ))
+    };
+    assert_eq!(call("voice.started")["aps"]["sound"], "call-ringtone.wav");
+    assert_eq!(call("direct.message")["aps"]["sound"], "default");
+}
+
 const APNS_TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 // ---- Content and configuration ---------------------------------------------
@@ -4802,6 +4821,8 @@ async fn voice_alerts_recheck_preferences_access_and_deliver_without_a_message(p
         }
         if let Some(sent) = apns.first() {
             assert_eq!(sent.body["kind"], "voice.started");
+            // Space voice is not a call, so it keeps the plain sound.
+            assert_eq!(sent.body["aps"]["sound"], "default");
             assert_eq!(sent.body["notificationId"], notification.to_string());
             assert!(sent.body.get("messageId").is_none());
             let expiration: i64 = sent.headers["apns-expiration"]

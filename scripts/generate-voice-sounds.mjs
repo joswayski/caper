@@ -110,7 +110,46 @@ function foley(f0, f1, length, peak) {
   return finishBuffer(samples, peak, 0.04, 0.038);
 }
 
-function wav(samples) {
+/** One cycle of the incoming-call ringtone. */
+function ringtone() {
+  const motif = (start, gain) =>
+    [587.33, 880.0, 739.99, 1174.66].map((f, i) => ({
+      f,
+      start: start + i * 0.13,
+      gain: gain * (i === 3 ? 0.8 : 1),
+      decay: 0.16,
+      attack: 0.006,
+    }));
+  return wood(
+    [
+      ...motif(0, 1),
+      ...motif(0.62, 0.95),
+      { f: 880.0, start: 1.24, gain: 0.9, decay: 0.22, attack: 0.006 },
+      { f: 1174.66, start: 1.24, gain: 0.55, decay: 0.24, attack: 0.006 },
+    ],
+    2.2,
+    0.62,
+    1.0,
+    0.3,
+  );
+}
+
+/**
+ * The ringtone an iPhone or Mac plays for a call push while Caper is closed:
+ * the in-app cycle every 3 seconds for 27 seconds (Apple plays at most 30),
+ * at 24 kHz to keep the app small.
+ */
+function pushRingtone() {
+  const cycle = ringtone();
+  const period = 3 * RATE;
+  const long = new Float64Array(9 * period);
+  for (let start = 0; start < long.length; start += period) long.set(cycle, start);
+  const half = new Float64Array(long.length / 2);
+  for (let i = 0; i < half.length; i++) half[i] = (long[2 * i] + long[2 * i + 1]) / 2;
+  return half;
+}
+
+function wav(samples, rate = RATE) {
   const data = samples.length * 2;
   const file = Buffer.alloc(44 + data);
   file.write("RIFF", 0, "ascii");
@@ -119,8 +158,8 @@ function wav(samples) {
   file.writeUInt32LE(16, 16);
   file.writeUInt16LE(1, 20); // PCM
   file.writeUInt16LE(1, 22); // mono
-  file.writeUInt32LE(RATE, 24);
-  file.writeUInt32LE(RATE * 2, 28);
+  file.writeUInt32LE(rate, 24);
+  file.writeUInt32LE(rate * 2, 28);
   file.writeUInt16LE(2, 32);
   file.writeUInt16LE(16, 34);
   file.write("data", 36, "ascii");
@@ -213,6 +252,9 @@ const sounds = {
     0.84,
     0.11,
   ),
+  // Someone calling you: a bright rosewood-marimba phrase (D5 A5 F#5 D6, twice,
+  // landing on A5 / D6) that clients repeat every 3 seconds while it rings.
+  "voice-ringtone.wav": ringtone(),
   // Unanswered DM call: soft, calm descending settle (E5 -> D5 -> A4) when "Calling…" becomes "No answer".
   "voice-no-answer.wav": wood(
     [
@@ -227,9 +269,15 @@ const sounds = {
   ),
 };
 
+const files = Object.entries(sounds).map(([name, samples]) => [directory + name, wav(samples)]);
+// Apple only finds a push's sound in the app's own bundle, which ships apps/native/apple/Resources.
+files.push([
+  fileURLToPath(new URL("../apps/native/apple/Resources/call-ringtone.wav", import.meta.url)),
+  wav(pushRingtone(), RATE / 2),
+]);
+
 mkdirSync(directory, { recursive: true });
-for (const [name, samples] of Object.entries(sounds)) {
-  const bytes = wav(samples);
-  if (checkOnly) assert.ok(bytes.equals(readFileSync(directory + name)), `${name} is out of date`);
-  else writeFileSync(directory + name, bytes);
+for (const [path, bytes] of files) {
+  if (checkOnly) assert.ok(bytes.equals(readFileSync(path)), `${path} is out of date`);
+  else writeFileSync(path, bytes);
 }

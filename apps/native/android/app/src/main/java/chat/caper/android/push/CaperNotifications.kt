@@ -9,9 +9,11 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
@@ -119,10 +121,22 @@ internal object CaperNotifications {
     }
 
     fun createChannels(context: Context) {
-        context.getSystemService(NotificationManager::class.java).createNotificationChannels(pushChannels.map { (id, name) ->
+        val manager = context.getSystemService(NotificationManager::class.java)
+        val legacyCalls = manager.getNotificationChannel(LEGACY_CALLS_CHANNEL)
+        manager.createNotificationChannels(pushChannels.map { (id, name) ->
             NotificationChannel(id, name, if (id == CHANNEL_MESSAGES_CHANNEL) NotificationManager.IMPORTANCE_DEFAULT else NotificationManager.IMPORTANCE_HIGH)
-                .apply { setShowBadge(true) }
+                .apply {
+                    setShowBadge(true)
+                    if (id == CALLS_CHANNEL) {
+                        setSound(Settings.System.DEFAULT_RINGTONE_URI, AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
+                        // Calls someone turned off stay off on the ringing channel.
+                        if (legacyCalls?.importance == NotificationManager.IMPORTANCE_NONE) importance = NotificationManager.IMPORTANCE_NONE
+                    }
+                }
         })
+        if (legacyCalls != null) manager.deleteNotificationChannel(LEGACY_CALLS_CHANNEL)
     }
 
     fun show(context: Context, payload: PushPayload) {
