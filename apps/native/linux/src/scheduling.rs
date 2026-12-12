@@ -9,7 +9,8 @@
 //! `caper_client::scheduled`'s. A child of `app`, so it reads and changes
 //! the app's state.
 
-use super::{App, Compose, State, close_on_escape, named, popup};
+use super::{App, Compose, State, close_on_escape, named, popup, rename};
+use crate::images::Icon;
 use crate::ui::label;
 use caper_client::gateway::ProfileEvent;
 use caper_client::scheduled::{
@@ -17,7 +18,7 @@ use caper_client::scheduled::{
 };
 use caper_client::worker::{Command, Event};
 use gtk::{gio, glib, prelude::*};
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 
 /// The open menu and list, and what they wait for.
@@ -494,8 +495,9 @@ impl App {
             note(&line);
         }
         if let Some((yours, theirs)) = picker.switch() {
-            let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-            row.add_css_class("linked");
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+            row.add_css_class("schedule-switch");
+            row.set_homogeneous(true);
             row.set_margin_start(12);
             row.set_margin_end(12);
             row.set_margin_bottom(6);
@@ -523,8 +525,27 @@ impl App {
             }
             items.append(&row);
         }
-        for preset in picker.presets(now, hour12) {
-            let button = menu_item(&preset.label);
+        for preset in picker.preset_items(now, hour12) {
+            let button = gtk::Button::new();
+            button.add_css_class("flat");
+            button.add_css_class("menu-item");
+            let stack = gtk::Box::new(gtk::Orientation::Vertical, 2);
+            let title = label(&preset.title, &[]);
+            title.set_xalign(0.0);
+            title.set_wrap(true);
+            stack.append(&title);
+            if let Some(detail) = &preset.detail {
+                let sub = label(detail, &["muted", "small"]);
+                sub.set_xalign(0.0);
+                sub.set_wrap(true);
+                stack.append(&sub);
+            }
+            button.set_child(Some(&stack));
+            let accessible = match &preset.detail {
+                Some(detail) => format!("{} · {detail}", preset.title),
+                None => preset.title.clone(),
+            };
+            rename(button.upcast_ref(), &accessible);
             let (app, menu, zone, target) = (
                 Rc::downgrade(self),
                 popover.downgrade(),
@@ -549,7 +570,7 @@ impl App {
                 menu.popdown();
             }
             if let Some(app) = app.upgrade() {
-                app.open_schedule_dialog(target.clone(), custom_picker.clone());
+                app.open_schedule_dialog(target.clone(), custom_picker.clone(), None);
             }
         });
         items.append(&custom);
@@ -645,225 +666,821 @@ impl App {
         self.render();
     }
 
-    /// Custom time…'s dialog (and Reschedule's): a date from today to 120
-    /// days ahead and a time, in the picked zone. A past time is refused
-    /// in place.
-    fn open_schedule_dialog(self: &Rc<Self>, target: Target, picker: Picker) {
+    /// Custom time…'s dialog (and Reschedule's): an inline 7×6 month calendar
+    /// (today through 120 days ahead), centered editable Hour : Minute inputs
+    /// (plus an AM | PM segmented pill in 12-hour mode), optional DM zone
+    /// switch, and a recessed Local time for others card. A past time is
+    /// refused in place.
+    fn open_schedule_dialog(
+        self: &Rc<Self>,
+        target: Target,
+        picker: Picker,
+        existing: Option<Timestamp>,
+    ) {
+        struct DialogState {
+            picker: Picker,
+            today: Date,
+            min_day: Date,
+            max_day: Date,
+            view_year: i16,
+            view_month: i8,
+            selected: Date,
+            hour: i8,
+            minute: i8,
+        }
+
         let (now, hour12) = (Timestamp::now(), hour12());
         let reschedule = matches!(target, Target::Reschedule(..));
+        let (today, max_day) = picker.days(now);
+        let (start_day, start_hour, start_minute) = picker.initial_for(existing, now);
+        let state = Rc::new(RefCell::new(DialogState {
+            picker,
+            today,
+            min_day: today,
+            max_day,
+            view_year: start_day.year(),
+            view_month: start_day.month(),
+            selected: start_day,
+            hour: start_hour,
+            minute: start_minute,
+        }));
+        let syncing = Rc::new(Cell::new(false));
+
         // Over the forward picker when it asked.
         let parent = match target {
             Target::Forward => self.forward_picker_window(),
             _ => None,
         }
         .unwrap_or_else(|| self.ui.window.clone().upcast());
+        let title_text = if reschedule {
+            "Reschedule message"
+        } else {
+            "Schedule message"
+        };
         let window = gtk::Window::builder()
             .transient_for(&parent)
             .modal(true)
-            .title("Schedule message")
-            .default_width(380)
+            .title(title_text)
+            .default_width(396)
             .resizable(false)
             .build();
         close_on_escape(&window);
         window.add_css_class("caper");
         window.add_css_class("dialog");
-        let root = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        window.add_css_class("schedule-dialog");
+
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 14);
         root.add_css_class("dialog-body");
-        root.append(&label(
-            if reschedule {
-                "Reschedule message"
-            } else {
-                "Schedule message"
-            },
-            &["dialog-title"],
-        ));
-        if let Some(line) = picker.their_now(now, hour12) {
-            let line = label(&line, &["muted", "small"]);
-            line.set_xalign(0.0);
-            root.append(&line);
-        }
-        let (today, last) = picker.days(now);
-        let mut days: Vec<Date> = vec![today];
-        while let Some(next) = days
-            .last()
-            .and_then(|day| day.tomorrow().ok())
-            .filter(|day| *day <= last)
+
+        // Header: title + close button.
+        let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let heading = label(title_text, &["dialog-title"]);
+        heading.set_hexpand(true);
+        header.append(&heading);
+        let close: gtk::Button = named("GtkButton", "Close");
+        close.set_tooltip_text(Some("Close"));
+        close.set_child(Some(&self.images.icon_image(Icon::Close, "#b9bcbe", 16)));
+        close.add_css_class("flat");
+        close.add_css_class("tool");
         {
-            days.push(next);
+            let weak = window.downgrade();
+            close.connect_clicked(move |_| {
+                if let Some(window) = weak.upgrade() {
+                    window.close();
+                }
+            });
         }
-        let names: Vec<String> = days
-            .iter()
-            .map(|day| scheduled::date_label(*day, today))
-            .collect();
-        let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        root.append(&label("Date", &["field"]));
-        let date: gtk::DropDown = named("GtkDropDown", "Date");
-        date.set_model(Some(&gtk::StringList::new(&names)));
-        let (start, hour, minute) = picker.initial(now);
-        date.set_selected(days.iter().position(|day| *day == start).unwrap_or(0) as u32);
-        root.append(&date);
-        root.append(&label("Time", &["field"]));
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        let hours: gtk::SpinButton = named("GtkSpinButton", "Hour");
-        if hour12 {
-            hours.set_range(1.0, 12.0);
-            hours.set_value(f64::from(match hour % 12 {
-                0 => 12,
-                h => h,
-            }));
+        header.append(&close);
+        root.append(&header);
+
+        // Optional 1:1 DM recipient clock + Your time / <Name>'s time segmented switch.
+        let switch_buttons: Option<(gtk::ToggleButton, gtk::ToggleButton)> = {
+            let st = state.borrow();
+            if let Some((yours, theirs)) = st.picker.switch() {
+                let block = gtk::Box::new(gtk::Orientation::Vertical, 8);
+                if let Some(line) = st.picker.their_now(now, hour12) {
+                    let status = label(&line, &["muted", "small"]);
+                    status.set_xalign(0.0);
+                    block.append(&status);
+                }
+                let row = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+                row.add_css_class("schedule-switch");
+                row.set_homogeneous(true);
+                let first = gtk::ToggleButton::with_label(&yours);
+                let second = gtk::ToggleButton::with_label(&theirs);
+                second.set_group(Some(&first));
+                first.set_active(!st.picker.theirs);
+                second.set_active(st.picker.theirs);
+                row.append(&first);
+                row.append(&second);
+                block.append(&row);
+                root.append(&block);
+                Some((first, second))
+            } else {
+                None
+            }
+        };
+
+        // Inline 7×6 month calendar.
+        let calendar = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        calendar.add_css_class("schedule-calendar");
+        let cal_bar = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        let month_label = label("", &["schedule-cal-month"]);
+        month_label.set_xalign(0.0);
+        month_label.set_hexpand(true);
+        let today_btn = gtk::Button::with_label("Today");
+        today_btn.add_css_class("schedule-cal-today");
+        let prev_btn: gtk::Button = named("GtkButton", "Previous month");
+        prev_btn.set_tooltip_text(Some("Previous month"));
+        prev_btn.add_css_class("schedule-cal-step");
+        prev_btn.set_child(Some(&self.images.icon_image(
+            Icon::ChevronLeft,
+            "#b9bcbe",
+            15,
+        )));
+        let next_btn: gtk::Button = named("GtkButton", "Next month");
+        next_btn.set_tooltip_text(Some("Next month"));
+        next_btn.add_css_class("schedule-cal-step");
+        next_btn.set_child(Some(&self.images.icon_image(
+            Icon::ChevronRight,
+            "#b9bcbe",
+            15,
+        )));
+        cal_bar.append(&month_label);
+        cal_bar.append(&today_btn);
+        cal_bar.append(&prev_btn);
+        cal_bar.append(&next_btn);
+        calendar.append(&cal_bar);
+
+        let weekdays = gtk::Grid::new();
+        weekdays.add_css_class("schedule-cal-weekdays");
+        weekdays.set_column_homogeneous(true);
+        weekdays.set_column_spacing(2);
+        for (col, day) in scheduled::WEEKDAY_SHORT.iter().enumerate() {
+            let lbl = label(day, &["schedule-cal-weekday"]);
+            lbl.set_halign(gtk::Align::Center);
+            weekdays.attach(&lbl, col as i32, 0, 1, 1);
+        }
+        calendar.append(&weekdays);
+
+        let grid = gtk::Grid::new();
+        grid.add_css_class("schedule-cal-grid");
+        grid.set_column_homogeneous(true);
+        grid.set_row_homogeneous(true);
+        grid.set_column_spacing(2);
+        grid.set_row_spacing(2);
+        let mut cell_widgets: Vec<(gtk::Button, gtk::Label, gtk::Box)> = Vec::with_capacity(42);
+        for i in 0..42usize {
+            let btn = gtk::Button::new();
+            btn.add_css_class("schedule-cal-day");
+            let inner = gtk::Box::new(gtk::Orientation::Vertical, 1);
+            inner.set_halign(gtk::Align::Center);
+            inner.set_valign(gtk::Align::Center);
+            let num = label("", &["schedule-cal-num"]);
+            num.set_halign(gtk::Align::Center);
+            let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            dot.add_css_class("schedule-cal-dot");
+            dot.set_halign(gtk::Align::Center);
+            dot.set_visible(false);
+            inner.append(&num);
+            inner.append(&dot);
+            btn.set_child(Some(&inner));
+            grid.attach(&btn, (i % 7) as i32, (i / 7) as i32, 1, 1);
+            cell_widgets.push((btn, num, dot));
+        }
+        let cell_widgets = Rc::new(cell_widgets);
+        calendar.append(&grid);
+        root.append(&calendar);
+
+        // Hairline divider between calendar and Time row.
+        root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+
+        // Single horizontal Time row: "Time" on left, [HH] : [MM] [AM | PM] on right.
+        let time_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        time_row.add_css_class("schedule-time-row");
+        let time_label = label("Time", &["schedule-time-label"]);
+        time_label.set_xalign(0.0);
+        time_label.set_hexpand(true);
+        let hour_entry: gtk::Entry = named("GtkEntry", "Hour");
+        hour_entry.add_css_class("schedule-time-input");
+        gtk::prelude::EntryExt::set_alignment(&hour_entry, 0.5);
+        hour_entry.set_max_length(2);
+        hour_entry.set_width_chars(2);
+        hour_entry.set_max_width_chars(2);
+        hour_entry.set_input_purpose(gtk::InputPurpose::Digits);
+        let colon = label(":", &["schedule-time-colon"]);
+        let minute_entry: gtk::Entry = named("GtkEntry", "Minute");
+        minute_entry.add_css_class("schedule-time-input");
+        gtk::prelude::EntryExt::set_alignment(&minute_entry, 0.5);
+        minute_entry.set_max_length(2);
+        minute_entry.set_width_chars(2);
+        minute_entry.set_max_width_chars(2);
+        minute_entry.set_input_purpose(gtk::InputPurpose::Digits);
+        time_row.append(&time_label);
+        time_row.append(&hour_entry);
+        time_row.append(&colon);
+        time_row.append(&minute_entry);
+        let ampm_buttons = if hour12 {
+            let track = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+            track.add_css_class("schedule-ampm");
+            track.set_homogeneous(true);
+            let am = gtk::ToggleButton::with_label("AM");
+            let pm = gtk::ToggleButton::with_label("PM");
+            pm.set_group(Some(&am));
+            track.append(&am);
+            track.append(&pm);
+            time_row.append(&track);
+            Some((am, pm))
         } else {
-            hours.set_range(0.0, 23.0);
-            hours.set_value(f64::from(hour));
-        }
-        hours.set_increments(1.0, 1.0);
-        hours.set_wrap(true);
-        hours.set_numeric(true);
-        let minutes: gtk::SpinButton = named("GtkSpinButton", "Minute");
-        minutes.set_range(0.0, 59.0);
-        minutes.set_increments(5.0, 15.0);
-        minutes.set_wrap(true);
-        minutes.set_numeric(true);
-        minutes.set_value(f64::from(minute));
-        // Two digits, as a clock shows minutes.
-        minutes.connect_output(|spin| {
-            spin.set_text(&format!("{:02}", spin.value() as i32));
-            glib::Propagation::Stop
-        });
-        row.append(&hours);
-        row.append(&label(":", &[]));
-        row.append(&minutes);
-        let half: gtk::DropDown = named("GtkDropDown", "AM or PM");
-        half.set_model(Some(&gtk::StringList::new(&["AM", "PM"])));
-        half.set_selected(u32::from(hour >= 12));
-        half.set_visible(hour12);
-        row.append(&half);
-        root.append(&row);
-        let local_times_box = gtk::Box::new(gtk::Orientation::Vertical, 4);
-        local_times_box.set_margin_top(6);
-        local_times_box.set_visible(false);
-        root.append(&local_times_box);
+            None
+        };
+        root.append(&time_row);
+
+        // Recessed Local time for others card + optional quiet fallback notice.
+        let locals_card = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        locals_card.add_css_class("schedule-locals");
+        locals_card.set_visible(false);
+        root.append(&locals_card);
+        let fallback_notice = label("", &["muted", "small"]);
+        fallback_notice.set_xalign(0.0);
+        fallback_notice.set_wrap(true);
+        fallback_notice.set_visible(false);
+        root.append(&fallback_notice);
+
         let error = label("", &["error"]);
         error.set_wrap(true);
         error.set_xalign(0.0);
+        error.set_visible(false);
         root.append(&error);
-        let read: Rc<dyn Fn() -> (Date, i8, i8)> = {
-            let (date, hours, minutes, half, days) = (
-                date.clone(),
-                hours.clone(),
-                minutes.clone(),
-                half.clone(),
-                days.clone(),
-            );
-            Rc::new(move || {
-                let day = days[(date.selected() as usize).min(days.len() - 1)];
-                let mut hour = hours.value_as_int() as i8;
-                if hour12 {
-                    hour = hour % 12 + if half.selected() == 1 { 12 } else { 0 };
-                }
-                (day, hour, minutes.value_as_int() as i8)
-            })
-        };
-        // Local delivery times for everyone else in another time zone.
-        let changed: Rc<dyn Fn()> = {
-            let (read, picker, local_times_box, error) = (
-                read.clone(),
-                picker.clone(),
-                local_times_box.clone(),
+
+        let render_locals: Rc<dyn Fn()> = {
+            let (state, locals_card, fallback_notice, error) = (
+                state.clone(),
+                locals_card.clone(),
+                fallback_notice.clone(),
                 error.clone(),
             );
             Rc::new(move || {
                 error.set_label("");
-                while let Some(child) = local_times_box.first_child() {
-                    local_times_box.remove(&child);
+                error.set_visible(false);
+                while let Some(child) = locals_card.first_child() {
+                    locals_card.remove(&child);
                 }
-                let (day, hour, minute) = read();
-                let rows = scheduled::wall_to_utc(picker.zone(), day, hour, minute)
-                    .map(|at| picker.local_times(at, hour12))
-                    .unwrap_or_default();
-                if rows.is_empty() {
-                    if let Some(notice) = &picker.notice {
-                        let line = label(notice, &["muted", "small"]);
-                        line.set_xalign(0.0);
-                        local_times_box.append(&line);
-                        local_times_box.set_visible(true);
+                let st = state.borrow();
+                let card =
+                    scheduled::wall_to_utc(st.picker.zone(), st.selected, st.hour, st.minute)
+                        .and_then(|at| st.picker.local_times_card(at, hour12));
+                let Some(card) = card else {
+                    locals_card.set_visible(false);
+                    if let Some(notice) = &st.picker.notice {
+                        fallback_notice.set_label(notice);
+                        fallback_notice.set_visible(true);
                     } else {
-                        local_times_box.set_visible(false);
+                        fallback_notice.set_visible(false);
                     }
                     return;
-                }
-                let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-                let title = label("Local time for others", &["muted", "small"]);
+                };
+                fallback_notice.set_visible(false);
+                let head = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+                head.add_css_class("schedule-locals-head");
+                let title = label(&card.title, &["schedule-locals-title"]);
                 title.set_xalign(0.0);
                 title.set_hexpand(true);
-                header.append(&title);
-                if picker.other_zone_count >= 2 {
-                    let count = label(
-                        &format!("{} other time zones", picker.other_zone_count),
-                        &["muted", "small"],
-                    );
-                    header.append(&count);
+                head.append(&title);
+                if let Some(badge) = &card.count_badge {
+                    let count = label(badge, &["schedule-locals-count"]);
+                    head.append(&count);
                 }
-                local_times_box.append(&header);
-                for (who, when) in rows {
+                locals_card.append(&head);
+                for (who, when) in &card.rows {
                     let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-                    let name = label(&who, &["small"]);
+                    let name = label(who, &["schedule-local-name"]);
                     name.set_xalign(0.0);
                     name.set_hexpand(true);
                     name.set_ellipsize(gtk::pango::EllipsizeMode::End);
-                    let time = label(&when, &["muted", "small"]);
+                    let time = label(when, &["schedule-local-time"]);
                     row.append(&name);
                     row.append(&time);
-                    local_times_box.append(&row);
+                    locals_card.append(&row);
                 }
-                local_times_box.set_visible(true);
+                if let Some(extra) = card.overflow_label() {
+                    let more = label(&extra, &["schedule-locals-more"]);
+                    more.set_xalign(0.0);
+                    locals_card.append(&more);
+                }
+                locals_card.set_visible(true);
             })
         };
-        changed();
-        let on = changed.clone();
-        date.connect_selected_notify(move |_| on());
-        let on = changed.clone();
-        half.connect_selected_notify(move |_| on());
-        for spin in [&hours, &minutes] {
-            let on = changed.clone();
-            spin.connect_value_changed(move |_| on());
+
+        let sync_time_widgets: Rc<dyn Fn()> = {
+            let (state, syncing, hour_entry, minute_entry, ampm_buttons) = (
+                state.clone(),
+                syncing.clone(),
+                hour_entry.clone(),
+                minute_entry.clone(),
+                ampm_buttons.clone(),
+            );
+            Rc::new(move || {
+                syncing.set(true);
+                let st = state.borrow();
+                hour_entry.set_text(&scheduled::format_hour_input(st.hour, hour12));
+                minute_entry.set_text(&scheduled::format_minute_input(st.minute));
+                if let Some((am, pm)) = &ampm_buttons {
+                    am.set_active(st.hour < 12);
+                    pm.set_active(st.hour >= 12);
+                }
+                syncing.set(false);
+            })
+        };
+
+        let render_calendar: Rc<dyn Fn()> = {
+            let (state, month_label, today_btn, prev_btn, next_btn, cell_widgets) = (
+                state.clone(),
+                month_label.clone(),
+                today_btn.clone(),
+                prev_btn.clone(),
+                next_btn.clone(),
+                cell_widgets.clone(),
+            );
+            Rc::new(move || {
+                let st = state.borrow();
+                month_label.set_label(&scheduled::month_year_label(st.view_year, st.view_month));
+                today_btn.set_visible(
+                    st.view_year != st.today.year() || st.view_month != st.today.month(),
+                );
+                prev_btn.set_sensitive(scheduled::can_step_month(
+                    st.view_year,
+                    st.view_month,
+                    -1,
+                    st.min_day,
+                    st.max_day,
+                ));
+                next_btn.set_sensitive(scheduled::can_step_month(
+                    st.view_year,
+                    st.view_month,
+                    1,
+                    st.min_day,
+                    st.max_day,
+                ));
+                let cells = scheduled::calendar_cells(
+                    st.view_year,
+                    st.view_month,
+                    st.today,
+                    st.min_day,
+                    st.max_day,
+                );
+                for (i, cell) in cells.iter().enumerate() {
+                    let (btn, num, dot) = &cell_widgets[i];
+                    let selected = cell.date == st.selected;
+                    num.set_label(&cell.date.day().to_string());
+                    btn.set_sensitive(cell.selectable);
+                    rename(
+                        btn.upcast_ref(),
+                        &scheduled::date_label(cell.date, st.today),
+                    );
+                    if cell.outside {
+                        btn.add_css_class("outside");
+                    } else {
+                        btn.remove_css_class("outside");
+                    }
+                    if cell.is_today {
+                        btn.add_css_class("today");
+                    } else {
+                        btn.remove_css_class("today");
+                    }
+                    if selected {
+                        btn.add_css_class("selected");
+                    } else {
+                        btn.remove_css_class("selected");
+                    }
+                    dot.set_visible(cell.is_today && !selected);
+                }
+            })
+        };
+
+        let commit_entries: Rc<dyn Fn()> = {
+            let (state, hour_entry, minute_entry, sync_time_widgets, render_locals) = (
+                state.clone(),
+                hour_entry.clone(),
+                minute_entry.clone(),
+                sync_time_widgets.clone(),
+                render_locals.clone(),
+            );
+            Rc::new(move || {
+                {
+                    let mut st = state.borrow_mut();
+                    let h = hour_entry.text();
+                    st.hour = scheduled::commit_hour_input(&h, hour12, st.hour >= 12, st.hour);
+                    let m = minute_entry.text();
+                    st.minute = scheduled::commit_minute_input(&m, st.minute);
+                }
+                sync_time_widgets();
+                render_locals();
+            })
+        };
+
+        // Wire DM zone switch.
+        if let Some((first, second)) = switch_buttons {
+            for (button, side) in [(first, false), (second, true)] {
+                let (state, commit_entries, render_calendar, sync_time_widgets, render_locals) = (
+                    state.clone(),
+                    commit_entries.clone(),
+                    render_calendar.clone(),
+                    sync_time_widgets.clone(),
+                    render_locals.clone(),
+                );
+                button.connect_toggled(move |button| {
+                    if !button.is_active() {
+                        return;
+                    }
+                    if state.borrow().picker.theirs == side {
+                        return;
+                    }
+                    commit_entries();
+                    {
+                        let mut st = state.borrow_mut();
+                        let now = Timestamp::now();
+                        let (sel, hr, min) = (st.selected, st.hour, st.minute);
+                        let (day, hour, minute) = st
+                            .picker
+                            .switch_zone_keeping_instant(side, sel, hr, min, now);
+                        let (today, max_day) = st.picker.days(now);
+                        st.today = today;
+                        st.min_day = today;
+                        st.max_day = max_day;
+                        st.selected = day;
+                        st.view_year = day.year();
+                        st.view_month = day.month();
+                        st.hour = hour;
+                        st.minute = minute;
+                    }
+                    render_calendar();
+                    sync_time_widgets();
+                    render_locals();
+                });
+            }
         }
+
+        // Wire calendar navigation buttons.
+        {
+            let (state, render_calendar, render_locals) = (
+                state.clone(),
+                render_calendar.clone(),
+                render_locals.clone(),
+            );
+            today_btn.connect_clicked(move |_| {
+                {
+                    let mut st = state.borrow_mut();
+                    st.selected = st.today;
+                    st.view_year = st.today.year();
+                    st.view_month = st.today.month();
+                }
+                render_calendar();
+                render_locals();
+            });
+        }
+        for (btn, delta) in [(&prev_btn, -1), (&next_btn, 1)] {
+            let (state, render_calendar) = (state.clone(), render_calendar.clone());
+            btn.connect_clicked(move |_| {
+                {
+                    let mut st = state.borrow_mut();
+                    if scheduled::can_step_month(
+                        st.view_year,
+                        st.view_month,
+                        delta,
+                        st.min_day,
+                        st.max_day,
+                    ) {
+                        (st.view_year, st.view_month) =
+                            scheduled::shift_month(st.view_year, st.view_month, delta);
+                    }
+                }
+                render_calendar();
+            });
+        }
+
+        // Wire day cell clicks.
+        for i in 0..42usize {
+            let (state, render_calendar, render_locals) = (
+                state.clone(),
+                render_calendar.clone(),
+                render_locals.clone(),
+            );
+            cell_widgets[i].0.connect_clicked(move |_| {
+                {
+                    let mut st = state.borrow_mut();
+                    let cells = scheduled::calendar_cells(
+                        st.view_year,
+                        st.view_month,
+                        st.today,
+                        st.min_day,
+                        st.max_day,
+                    );
+                    let cell = cells[i];
+                    if !cell.selectable {
+                        return;
+                    }
+                    st.selected = cell.date;
+                    st.view_year = cell.date.year();
+                    st.view_month = cell.date.month();
+                }
+                render_calendar();
+                render_locals();
+            });
+        }
+
+        // Wire keyboard arrow navigation across the calendar grid.
+        {
+            let keys = gtk::EventControllerKey::new();
+            let (state, cell_widgets, render_calendar, render_locals) = (
+                state.clone(),
+                cell_widgets.clone(),
+                render_calendar.clone(),
+                render_locals.clone(),
+            );
+            keys.connect_key_pressed(move |_, key, _, _| {
+                let delta = match key {
+                    gtk::gdk::Key::Left | gtk::gdk::Key::KP_Left => -1,
+                    gtk::gdk::Key::Right | gtk::gdk::Key::KP_Right => 1,
+                    gtk::gdk::Key::Up | gtk::gdk::Key::KP_Up => -7,
+                    gtk::gdk::Key::Down | gtk::gdk::Key::KP_Down => 7,
+                    _ => return glib::Propagation::Proceed,
+                };
+                let focus_idx = {
+                    let mut st = state.borrow_mut();
+                    let Some(next) =
+                        scheduled::shift_day_clamped(st.selected, delta, st.min_day, st.max_day)
+                    else {
+                        return glib::Propagation::Stop;
+                    };
+                    st.selected = next;
+                    st.view_year = next.year();
+                    st.view_month = next.month();
+                    let cells = scheduled::calendar_cells(
+                        st.view_year,
+                        st.view_month,
+                        st.today,
+                        st.min_day,
+                        st.max_day,
+                    );
+                    cells.iter().position(|c| c.date == next)
+                };
+                render_calendar();
+                render_locals();
+                if let Some(idx) = focus_idx {
+                    cell_widgets[idx].0.grab_focus();
+                }
+                glib::Propagation::Stop
+            });
+            grid.add_controller(keys);
+        }
+
+        // Wire Hour & Minute numeric entries (digit filter, select-all, blur clamp, arrows, wheel).
+        {
+            let (state, syncing, render_locals) =
+                (state.clone(), syncing.clone(), render_locals.clone());
+            hour_entry.connect_changed(move |entry| {
+                if syncing.get() {
+                    return;
+                }
+                let raw = entry.text();
+                let digits: String = raw.chars().filter(char::is_ascii_digit).take(2).collect();
+                if digits != raw.as_str() {
+                    syncing.set(true);
+                    entry.set_text(&digits);
+                    entry.set_position(digits.len() as i32);
+                    syncing.set(false);
+                }
+                let updated = {
+                    let mut st = state.borrow_mut();
+                    if let Some(h24) = scheduled::parse_hour_live(&digits, hour12, st.hour >= 12) {
+                        st.hour = h24;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if updated {
+                    render_locals();
+                }
+            });
+        }
+        {
+            let (state, syncing, render_locals) =
+                (state.clone(), syncing.clone(), render_locals.clone());
+            minute_entry.connect_changed(move |entry| {
+                if syncing.get() {
+                    return;
+                }
+                let raw = entry.text();
+                let digits: String = raw.chars().filter(char::is_ascii_digit).take(2).collect();
+                if digits != raw.as_str() {
+                    syncing.set(true);
+                    entry.set_text(&digits);
+                    entry.set_position(digits.len() as i32);
+                    syncing.set(false);
+                }
+                let updated = {
+                    let mut st = state.borrow_mut();
+                    if let Some(m) = scheduled::parse_minute_live(&digits) {
+                        st.minute = m;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if updated {
+                    render_locals();
+                }
+            });
+        }
+        for (entry, is_hour) in [(&hour_entry, true), (&minute_entry, false)] {
+            let focus = gtk::EventControllerFocus::new();
+            let weak = entry.downgrade();
+            focus.connect_enter(move |_| {
+                let weak = weak.clone();
+                glib::idle_add_local_once(move || {
+                    if let Some(entry) = weak.upgrade() {
+                        entry.select_region(0, -1);
+                    }
+                });
+            });
+            let on_leave = commit_entries.clone();
+            focus.connect_leave(move |_| on_leave());
+            entry.add_controller(focus);
+
+            {
+                let keys = gtk::EventControllerKey::new();
+                let (state, sync_time_widgets, render_locals, minute_weak) = (
+                    state.clone(),
+                    sync_time_widgets.clone(),
+                    render_locals.clone(),
+                    minute_entry.downgrade(),
+                );
+                keys.connect_key_pressed(move |_, key, _, _| match key {
+                    gtk::gdk::Key::Up
+                    | gtk::gdk::Key::KP_Up
+                    | gtk::gdk::Key::Down
+                    | gtk::gdk::Key::KP_Down => {
+                        let delta = if matches!(key, gtk::gdk::Key::Up | gtk::gdk::Key::KP_Up) {
+                            1
+                        } else {
+                            -1
+                        };
+                        {
+                            let mut st = state.borrow_mut();
+                            if is_hour {
+                                st.hour = scheduled::step_hour(st.hour, delta);
+                            } else {
+                                st.minute = scheduled::step_minute(st.minute, delta);
+                            }
+                        }
+                        sync_time_widgets();
+                        render_locals();
+                        glib::Propagation::Stop
+                    }
+                    gtk::gdk::Key::colon if is_hour => {
+                        if let Some(min) = minute_weak.upgrade() {
+                            min.grab_focus();
+                        }
+                        glib::Propagation::Stop
+                    }
+                    gtk::gdk::Key::a | gtk::gdk::Key::A | gtk::gdk::Key::p | gtk::gdk::Key::P
+                        if hour12 =>
+                    {
+                        let pm = matches!(key, gtk::gdk::Key::p | gtk::gdk::Key::P);
+                        {
+                            let mut st = state.borrow_mut();
+                            st.hour = scheduled::set_hour_pm(st.hour, pm);
+                        }
+                        sync_time_widgets();
+                        render_locals();
+                        glib::Propagation::Stop
+                    }
+                    _ => glib::Propagation::Proceed,
+                });
+                entry.add_controller(keys);
+            }
+
+            {
+                let scroll =
+                    gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+                let (state, sync_time_widgets, render_locals) = (
+                    state.clone(),
+                    sync_time_widgets.clone(),
+                    render_locals.clone(),
+                );
+                scroll.connect_scroll(move |_, _, dy| {
+                    if dy.abs() < 0.01 {
+                        return glib::Propagation::Proceed;
+                    }
+                    let delta = if dy < 0.0 { 1 } else { -1 };
+                    {
+                        let mut st = state.borrow_mut();
+                        if is_hour {
+                            st.hour = scheduled::step_hour(st.hour, delta);
+                        } else {
+                            st.minute = scheduled::step_minute(st.minute, delta);
+                        }
+                    }
+                    sync_time_widgets();
+                    render_locals();
+                    glib::Propagation::Stop
+                });
+                entry.add_controller(scroll);
+            }
+        }
+
+        // Wire AM | PM segmented toggle.
+        if let Some((am, pm)) = &ampm_buttons {
+            for (button, want_pm) in [(am, false), (pm, true)] {
+                let (state, syncing, render_locals) =
+                    (state.clone(), syncing.clone(), render_locals.clone());
+                button.connect_toggled(move |button| {
+                    if syncing.get() || !button.is_active() {
+                        return;
+                    }
+                    {
+                        let mut st = state.borrow_mut();
+                        st.hour = scheduled::set_hour_pm(st.hour, want_pm);
+                    }
+                    render_locals();
+                });
+            }
+        }
+
+        let submit: Rc<dyn Fn()> = {
+            let (app, weak, state, target, error, commit_entries) = (
+                Rc::downgrade(self),
+                window.downgrade(),
+                state.clone(),
+                target.clone(),
+                error.clone(),
+                commit_entries.clone(),
+            );
+            Rc::new(move || {
+                commit_entries();
+                let st = state.borrow();
+                match st
+                    .picker
+                    .custom(st.selected, st.hour, st.minute, Timestamp::now())
+                {
+                    Ok(at) => {
+                        let zone = st.picker.zone().to_owned();
+                        drop(st);
+                        if let Some(window) = weak.upgrade() {
+                            window.close();
+                        }
+                        if let Some(app) = app.upgrade() {
+                            app.picked(&target, at, zone);
+                        }
+                    }
+                    Err(why) => {
+                        error.set_label(why);
+                        error.set_visible(true);
+                    }
+                }
+            })
+        };
+        for entry in [&hour_entry, &minute_entry] {
+            let run = submit.clone();
+            entry.connect_activate(move |_| run());
+        }
+
+        // Initial render.
+        render_calendar();
+        sync_time_widgets();
+        render_locals();
+
         let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        buttons.set_margin_top(12);
+        buttons.set_margin_top(4);
         buttons.set_halign(gtk::Align::End);
         let cancel = gtk::Button::with_label("Cancel");
-        let weak = window.downgrade();
-        cancel.connect_clicked(move |_| {
-            if let Some(window) = weak.upgrade() {
-                window.close();
-            }
-        });
+        {
+            let weak = window.downgrade();
+            cancel.connect_clicked(move |_| {
+                if let Some(window) = weak.upgrade() {
+                    window.close();
+                }
+            });
+        }
         let primary = gtk::Button::with_label(if reschedule {
             "Reschedule"
         } else {
             "Schedule message"
         });
         primary.add_css_class("primary");
-        let (app, weak) = (Rc::downgrade(self), window.downgrade());
-        primary.connect_clicked(move |_| {
-            let (day, hour, minute) = read();
-            match picker.custom(day, hour, minute, Timestamp::now()) {
-                Ok(at) => {
-                    if let Some(window) = weak.upgrade() {
-                        window.close();
-                    }
-                    let Some(app) = app.upgrade() else { return };
-                    app.picked(&target, at, picker.zone().to_owned());
-                }
-                Err(why) => error.set_label(why),
-            }
-        });
+        {
+            let run = submit.clone();
+            primary.connect_clicked(move |_| run());
+        }
         buttons.append(&cancel);
         buttons.append(&primary);
         root.append(&buttons);
         window.set_child(Some(&root));
         window.set_default_widget(Some(&primary));
         window.present();
-        date.grab_focus();
+        hour_entry.grab_focus();
     }
 
     /// One row of the list: a reply's or forward's context, the text's
@@ -1017,7 +1634,11 @@ impl App {
                         .other
                         .as_ref()
                         .is_some_and(|(_, zone)| *zone == moved.time_zone);
-                    app.open_schedule_dialog(Target::Reschedule(moved.id.clone()), picker);
+                    app.open_schedule_dialog(
+                        Target::Reschedule(moved.id.clone()),
+                        picker,
+                        moved.at(),
+                    );
                 }),
             );
             let (id, text) = (item.id.clone(), item.text.clone());

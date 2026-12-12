@@ -2247,6 +2247,9 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
                 UIA_ControlTypePropertyId if matches!(id, Id::Dialog(DPart::Schedule(k)) if crate::schedule::is_text(k)) => {
                     VARIANT::from(UIA_TextControlTypeId.0)
                 }
+                UIA_ControlTypePropertyId if matches!(id, Id::Dialog(DPart::Schedule(k)) if crate::schedule::is_input(k)) => {
+                    VARIANT::from(UIA_EditControlTypeId.0)
+                }
                 UIA_ControlTypePropertyId => VARIANT::from(control_type(id).0),
                 UIA_AutomationIdPropertyId => VARIANT::from(BSTR::from(match id {
                     Id::Row(i) => format!("message-{}", a.c.messages[i].id),

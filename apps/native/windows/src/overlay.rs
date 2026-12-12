@@ -3481,6 +3481,8 @@ impl App {
                     self.dialog_changed();
                 } else if part.is_none() && !d.on_card(x, y) && !d.busy && !d.unsaved() {
                     self.dismiss_dialog();
+                } else if d.schedule.is_some() && part.is_none() && d.on_card(x, y) {
+                    self.schedule_commit_inputs();
                 } else {
                     self.dirty.overlay = true;
                     self.need = true;
@@ -3498,6 +3500,15 @@ impl App {
                 self.need = true;
                 if let Some(p) = pressed.filter(|p| Some(*p) == released && *p != Part::Field) {
                     self.dialog_activate(p);
+                }
+                done
+            }
+            WM_MOUSEWHEEL if d.schedule.is_some() => {
+                let notches = (wp.0 >> 16) as u16 as i16;
+                if notches != 0 {
+                    let delta = if notches > 0 { 1 } else { -1 };
+                    let hit = self.pointer.and_then(|(px, py)| d.hit(px, py));
+                    self.schedule_wheel(hit, delta);
                 }
                 done
             }
@@ -3534,6 +3545,7 @@ impl App {
                 let at = self.pointer;
                 let cursor = match at.and_then(|(x, y)| d.hit(x, y)) {
                     Some(Part::Field | Part::Number(_)) => IDC_IBEAM,
+                    Some(Part::Schedule(k)) if crate::schedule::is_input(k) => IDC_IBEAM,
                     Some(p) if d.enabled(p) => IDC_HAND,
                     None if at.is_some_and(|(x, y)| d.on_notes(x, y)) => IDC_IBEAM,
                     _ => IDC_ARROW,
@@ -3722,6 +3734,10 @@ impl App {
             }
             WM_CHAR => {
                 let c = wp.0 as u16;
+                if d.schedule.is_some() && !ctrl && c >= 0x20 && c != 0x7f {
+                    self.schedule_char(c);
+                    return done;
+                }
                 if d.switcher() {
                     d.selected = 0;
                     d.scroll = 0.0;

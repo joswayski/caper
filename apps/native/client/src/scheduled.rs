@@ -35,6 +35,182 @@ const WEEKDAYS: [&str; 7] = [
 const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
+const MONTHS_LONG: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+/// Short Sunday-first weekday column headings for the inline month calendar.
+pub const WEEKDAY_SHORT: [&str; 7] = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
+
+/// One cell of the inline 7×6 month calendar (Sunday-first).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CalendarCell {
+    pub date: Date,
+    /// Leading previous-month or trailing next-month day.
+    pub outside: bool,
+    /// Falls within `[min_day, max_day]` (today through 120 days ahead).
+    pub selectable: bool,
+    /// Matches `today` in the active time zone.
+    pub is_today: bool,
+}
+
+/// `December 2026` for the inline calendar's header bar.
+pub fn month_year_label(year: i16, month: i8) -> String {
+    let idx = usize::from((month - 1).clamp(0, 11) as u8);
+    format!("{} {year}", MONTHS_LONG[idx])
+}
+
+/// Linear month index for bounds comparisons.
+pub fn month_key(year: i16, month: i8) -> i32 {
+    i32::from(year) * 12 + i32::from(month - 1)
+}
+
+/// Shifts `(year, month)` by `delta` months, rolling across year boundaries.
+pub fn shift_month(year: i16, month: i8, delta: i32) -> (i16, i8) {
+    let total = month_key(year, month) + delta;
+    (
+        total.div_euclid(12) as i16,
+        (total.rem_euclid(12) + 1) as i8,
+    )
+}
+
+/// Whether stepping the calendar month by `delta` stays within `[min_day, max_day]`.
+pub fn can_step_month(year: i16, month: i8, delta: i32, min_day: Date, max_day: Date) -> bool {
+    let cur = month_key(year, month);
+    if delta < 0 {
+        cur > month_key(min_day.year(), min_day.month())
+    } else if delta > 0 {
+        cur < month_key(max_day.year(), max_day.month())
+    } else {
+        true
+    }
+}
+
+/// Builds the fixed 7×6 (42-cell) Sunday-first calendar grid for `(year, month)`.
+pub fn calendar_cells(
+    year: i16,
+    month: i8,
+    today: Date,
+    min_day: Date,
+    max_day: Date,
+) -> [CalendarCell; 42] {
+    let first = Date::new(year, month, 1).unwrap_or(today);
+    let offset = i64::from(first.weekday().to_sunday_zero_offset());
+    let start = first
+        .checked_sub(jiff::Span::new().days(offset))
+        .unwrap_or(first);
+    std::array::from_fn(|i| {
+        let date = start
+            .checked_add(jiff::Span::new().days(i as i64))
+            .unwrap_or(start);
+        CalendarCell {
+            date,
+            outside: date.year() != year || date.month() != month,
+            selectable: date >= min_day && date <= max_day,
+            is_today: date == today,
+        }
+    })
+}
+
+/// Moves `day` by `delta` days when the target remains within `[min_day, max_day]`.
+pub fn shift_day_clamped(day: Date, delta: i64, min_day: Date, max_day: Date) -> Option<Date> {
+    let next = day.checked_add(jiff::Span::new().days(delta)).ok()?;
+    (next >= min_day && next <= max_day).then_some(next)
+}
+
+/// Formats a 24-hour value for the centered Hour input (`"9"` in 12h, `"09"` in 24h).
+pub fn format_hour_input(hour24: i8, hour12: bool) -> String {
+    let hour24 = hour24.rem_euclid(24);
+    if hour12 {
+        match hour24 % 12 {
+            0 => "12".into(),
+            h => h.to_string(),
+        }
+    } else {
+        format!("{hour24:02}")
+    }
+}
+
+/// Formats a minute value for the centered Minute input (`"00"`–`"59"`).
+pub fn format_minute_input(minute: i8) -> String {
+    format!("{:02}", minute.clamp(0, 59))
+}
+
+/// Parses typed digits into a 24-hour value while editing, returning `None` if
+/// the partial text is not yet in range.
+pub fn parse_hour_live(raw: &str, hour12: bool, is_pm: bool) -> Option<i8> {
+    let digits: String = raw.chars().filter(char::is_ascii_digit).take(2).collect();
+    if digits.is_empty() {
+        return None;
+    }
+    let parsed: i32 = digits.parse().ok()?;
+    if hour12 {
+        (1..=12)
+            .contains(&parsed)
+            .then_some((parsed % 12) as i8 + if is_pm { 12 } else { 0 })
+    } else {
+        (0..=23).contains(&parsed).then_some(parsed as i8)
+    }
+}
+
+/// Commits and clamps typed digits for the Hour input on blur or submit.
+pub fn commit_hour_input(raw: &str, hour12: bool, is_pm: bool, fallback: i8) -> i8 {
+    let digits: String = raw.chars().filter(char::is_ascii_digit).take(2).collect();
+    let Ok(parsed) = digits.parse::<i32>() else {
+        return fallback;
+    };
+    if hour12 {
+        let clamped = parsed.clamp(1, 12) as i8;
+        (clamped % 12) + if is_pm { 12 } else { 0 }
+    } else {
+        parsed.clamp(0, 23) as i8
+    }
+}
+
+/// Parses typed digits into a minute value while editing.
+pub fn parse_minute_live(raw: &str) -> Option<i8> {
+    let digits: String = raw.chars().filter(char::is_ascii_digit).take(2).collect();
+    if digits.is_empty() {
+        return None;
+    }
+    let parsed: i32 = digits.parse().ok()?;
+    (0..=59).contains(&parsed).then_some(parsed as i8)
+}
+
+/// Commits and clamps typed digits for the Minute input on blur or submit.
+pub fn commit_minute_input(raw: &str, fallback: i8) -> i8 {
+    let digits: String = raw.chars().filter(char::is_ascii_digit).take(2).collect();
+    match digits.parse::<i32>() {
+        Ok(parsed) => parsed.clamp(0, 59) as i8,
+        Err(_) => fallback,
+    }
+}
+
+/// Steps a 24-hour value by `delta`, wrapping around midnight.
+pub fn step_hour(hour24: i8, delta: i8) -> i8 {
+    (hour24 + delta).rem_euclid(24)
+}
+
+/// Steps a minute value by `delta`, wrapping modulo 60.
+pub fn step_minute(minute: i8, delta: i8) -> i8 {
+    (minute + delta).rem_euclid(60)
+}
+
+/// Moves `hour24` to AM (`pm = false`) or PM (`pm = true`), preserving the 12-hour numeral.
+pub fn set_hour_pm(hour24: i8, pm: bool) -> i8 {
+    let h12 = hour24.rem_euclid(12);
+    if pm { h12 + 12 } else { h12 }
+}
 
 /// A scheduled message as the API returns it.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -837,6 +1013,42 @@ pub fn presets(now: Timestamp, zone: &str, hour12: bool) -> Vec<Preset> {
     presets
 }
 
+/// One preset in the Schedule message menu, split into its primary label and
+/// optional secondary local-time line for two-line menu rows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PresetItem {
+    pub title: String,
+    pub detail: Option<String>,
+    pub at: Timestamp,
+}
+
+/// Content of the custom-time dialog's recessed local-times preview card.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalTimesCard {
+    pub title: String,
+    pub count_badge: Option<String>,
+    pub rows: Vec<(String, String)>,
+    pub extra_zones: usize,
+}
+
+impl LocalTimesCard {
+    /// `"+2 more time zones"` (or `"+1 more time zone"`) when more distinct
+    /// offsets exist than the up to five rows shown.
+    pub fn overflow_label(&self) -> Option<String> {
+        (self.extra_zones > 0).then(|| {
+            format!(
+                "+{} more {}",
+                self.extra_zones,
+                if self.extra_zones == 1 {
+                    "time zone"
+                } else {
+                    "time zones"
+                }
+            )
+        })
+    }
+}
+
 /// The schedule menu's and dialog's state for one conversation: your zone,
 /// a one-to-one DM recipient on another offset with the Your time /
 /// Bob's time switch, or a channel's other time zones.
@@ -929,6 +1141,39 @@ impl Picker {
             .collect()
     }
 
+    /// Recessed local-times preview card for the custom-time dialog, matching
+    /// Web and macOS (`Their local time`, `Your local time`, or `Local time for
+    /// others` with optional zone count and overflow note). Returns `None` when
+    /// no named other-zone rows exist.
+    pub fn local_times_card(&self, at: Timestamp, hour12: bool) -> Option<LocalTimesCard> {
+        let rows = self.local_times(at, hour12);
+        if rows.is_empty() {
+            return None;
+        }
+        if self.other.is_some() {
+            return Some(LocalTimesCard {
+                title: if self.theirs {
+                    "Your local time"
+                } else {
+                    "Their local time"
+                }
+                .into(),
+                count_badge: None,
+                rows,
+                extra_zones: 0,
+            });
+        }
+        let count_badge = (self.other_zone_count >= 2)
+            .then(|| format!("{} other time zones", self.other_zone_count));
+        let extra_zones = self.other_zone_count.saturating_sub(rows.len());
+        Some(LocalTimesCard {
+            title: "Local time for others".into(),
+            count_badge,
+            rows,
+            extra_zones,
+        })
+    }
+
     /// The other side's time for `at`: `7:00 AM for Dr. Backwood` beside your
     /// time, or `9:00 AM your time` beside theirs; in a channel, up to three
     /// groups elsewhere.
@@ -970,13 +1215,26 @@ impl Picker {
     /// a recipient on another offset (`Tomorrow at 9:00 AM · 3:00 PM for Bob`),
     /// or with two people elsewhere in a channel.
     pub fn presets(&self, now: Timestamp, hour12: bool) -> Vec<Preset> {
+        self.preset_items(now, hour12)
+            .into_iter()
+            .map(|item| Preset {
+                label: match item.detail {
+                    Some(also) => format!("{} · {also}", item.title),
+                    None => item.title,
+                },
+                at: item.at,
+            })
+            .collect()
+    }
+
+    /// The menu's presets split into primary title and optional secondary
+    /// local-time line for two-line desktop menu rows.
+    pub fn preset_items(&self, now: Timestamp, hour12: bool) -> Vec<PresetItem> {
         presets(now, self.zone(), hour12)
             .into_iter()
-            .map(|preset| Preset {
-                label: match self.other_side(preset.at, hour12, 2) {
-                    Some(also) => format!("{} · {also}", preset.label),
-                    None => preset.label,
-                },
+            .map(|preset| PresetItem {
+                detail: self.other_side(preset.at, hour12, 2),
+                title: preset.label,
                 at: preset.at,
             })
             .collect()
@@ -1000,6 +1258,43 @@ impl Picker {
     pub fn initial(&self, now: Timestamp) -> (Date, i8, i8) {
         let (date, hour, _) = wall(now + SignedDuration::from_hours(2), self.zone());
         (date, hour, 0)
+    }
+
+    /// Initial wall-clock `(date, hour, minute)` for the custom-time dialog:
+    /// preserves a still-future `existing` scheduled instant (Reschedule),
+    /// otherwise starts at the first preset (matching Web and macOS) or falls
+    /// back to `initial`.
+    pub fn initial_for(&self, existing: Option<Timestamp>, now: Timestamp) -> (Date, i8, i8) {
+        if let Some(at) = existing.filter(|&at| at > now) {
+            return wall(at, self.zone());
+        }
+        if let Some(first) = presets(now, self.zone(), true).first() {
+            return wall(first.at, self.zone());
+        }
+        self.initial(now)
+    }
+
+    /// Toggles `Your time` / `<Name>'s time` in the custom-time dialog while
+    /// preserving the chosen UTC instant and converting `(date, hour, minute)`
+    /// into the newly selected zone.
+    pub fn switch_zone_keeping_instant(
+        &mut self,
+        theirs: bool,
+        date: Date,
+        hour: i8,
+        minute: i8,
+        now: Timestamp,
+    ) -> (Date, i8, i8) {
+        let want_theirs = theirs && self.other.is_some();
+        if self.theirs == want_theirs {
+            return (date, hour, minute);
+        }
+        let moment = wall_to_utc(self.zone(), date, hour, minute);
+        self.theirs = want_theirs;
+        match moment {
+            Some(at) => wall(at, self.zone()),
+            None => self.initial_for(None, now),
+        }
     }
 
     /// The dialog's choice as an instant, or why it is refused in place.
@@ -1698,5 +1993,172 @@ mod tests {
             item("a", "c1", "2026-12-02T14:00:00Z", "failed").delete_notice(NY, now, true),
             "This can\u{2019}t be undone."
         );
+    }
+
+    #[test]
+    fn calendar_grid_bounds_year_rollover_and_day_stepping() {
+        // Dec 2026 starts on Tuesday: two leading Nov days (29, 30), 31 Dec days,
+        // and nine trailing Jan 2027 days.
+        let today = date(2026, 12, 12);
+        let max_day = date(2027, 4, 11);
+        let cells = calendar_cells(2026, 12, today, today, max_day);
+        assert_eq!(cells[0].date, date(2026, 11, 29));
+        assert!(cells[0].outside);
+        assert!(!cells[0].selectable);
+        assert_eq!(cells[2].date, date(2026, 12, 1));
+        assert!(!cells[2].outside);
+        assert!(!cells[2].selectable);
+        // Dec 12 is at index 2 + 11 = 13.
+        assert_eq!(cells[13].date, today);
+        assert!(cells[13].is_today);
+        assert!(cells[13].selectable);
+        assert!(!cells[13].outside);
+        // Jan 1, 2027 is outside December but selectable (within 120 days).
+        assert_eq!(cells[33].date, date(2027, 1, 1));
+        assert!(cells[33].outside);
+        assert!(cells[33].selectable);
+        assert_eq!(cells[41].date, date(2027, 1, 9));
+
+        assert_eq!(month_year_label(2026, 12), "December 2026");
+        assert_eq!(shift_month(2026, 12, 1), (2027, 1));
+        assert_eq!(shift_month(2027, 1, -1), (2026, 12));
+        assert!(!can_step_month(2026, 12, -1, today, max_day));
+        assert!(can_step_month(2026, 12, 1, today, max_day));
+        assert!(can_step_month(2027, 4, -1, today, max_day));
+        assert!(!can_step_month(2027, 4, 1, today, max_day));
+
+        // Clamped arrow stepping stays within [today, max_day].
+        assert_eq!(shift_day_clamped(today, -1, today, max_day), None);
+        assert_eq!(
+            shift_day_clamped(today, 1, today, max_day),
+            Some(date(2026, 12, 13))
+        );
+        assert_eq!(
+            shift_day_clamped(today, 7, today, max_day),
+            Some(date(2026, 12, 19))
+        );
+        assert_eq!(shift_day_clamped(max_day, 1, today, max_day), None);
+    }
+
+    #[test]
+    fn time_inputs_format_parse_clamp_and_step() {
+        assert_eq!(format_hour_input(0, true), "12");
+        assert_eq!(format_hour_input(0, false), "00");
+        assert_eq!(format_hour_input(9, true), "9");
+        assert_eq!(format_hour_input(9, false), "09");
+        assert_eq!(format_hour_input(12, true), "12");
+        assert_eq!(format_hour_input(13, true), "1");
+        assert_eq!(format_hour_input(23, false), "23");
+        assert_eq!(format_minute_input(5), "05");
+
+        // Live parsing accepts valid numbers and rejects incomplete out-of-range ones.
+        assert_eq!(parse_hour_live("0", true, false), None);
+        assert_eq!(parse_hour_live("12", true, false), Some(0));
+        assert_eq!(parse_hour_live("12", true, true), Some(12));
+        assert_eq!(parse_hour_live("9", true, true), Some(21));
+        assert_eq!(parse_hour_live("13", true, false), None);
+        assert_eq!(parse_hour_live("0", false, false), Some(0));
+        assert_eq!(parse_hour_live("23", false, false), Some(23));
+        assert_eq!(parse_hour_live("24", false, false), None);
+
+        // Commit clamps out-of-range inputs and keeps fallback on empty input.
+        assert_eq!(commit_hour_input("0", true, false, 9), 1);
+        assert_eq!(commit_hour_input("19", true, true, 9), 12);
+        assert_eq!(commit_hour_input("", true, false, 9), 9);
+        assert_eq!(commit_hour_input("29", false, false, 9), 23);
+        assert_eq!(parse_minute_live("59"), Some(59));
+        assert_eq!(parse_minute_live("60"), None);
+        assert_eq!(commit_minute_input("85", 15), 59);
+        assert_eq!(commit_minute_input("", 15), 15);
+
+        // Stepping wraps cleanly across midnight and flips AM/PM.
+        assert_eq!(step_hour(0, -1), 23);
+        assert_eq!(step_hour(23, 1), 0);
+        assert_eq!(step_minute(0, -1), 59);
+        assert_eq!(step_minute(59, 1), 0);
+        assert_eq!(set_hour_pm(9, true), 21);
+        assert_eq!(set_hour_pm(12, false), 0);
+        assert_eq!(set_hour_pm(0, true), 12);
+    }
+
+    #[test]
+    fn zone_switch_preserves_instant_and_local_times_card_matches_spec() {
+        let now = ts("2026-12-01T15:30:00Z");
+        let dm = ConversationZones {
+            recipient: Some(Recipient {
+                name: "Dr. Backwood".into(),
+                time_zone: Some("Europe/Berlin".into()),
+                paused: false,
+            }),
+            zones: vec![ZoneCount {
+                time_zone: "Europe/Berlin".into(),
+                members: 1,
+                example: None,
+            }],
+            unknown: 0,
+        };
+        let mut picker = Picker::new(Some(NY.into()), Some(&dm), now);
+        // 20:00 in New York on Dec 1 = 01:00 UTC on Dec 2 = 02:00 in Berlin on Dec 2.
+        let switched = picker.switch_zone_keeping_instant(true, date(2026, 12, 1), 20, 0, now);
+        assert!(picker.theirs);
+        assert_eq!(switched, (date(2026, 12, 2), 2, 0));
+        let at = wall_to_utc(picker.zone(), switched.0, switched.1, switched.2).unwrap();
+        assert_eq!(at, ts("2026-12-02T01:00:00Z"));
+        let card = picker.local_times_card(at, true).unwrap();
+        assert_eq!(card.title, "Your local time");
+        assert_eq!(card.count_badge, None);
+        assert_eq!(
+            card.rows,
+            vec![("Your time".into(), "Tue, Dec 1, 8:00 PM".into())]
+        );
+        assert_eq!(card.overflow_label(), None);
+
+        // Switching back returns to Dec 1 at 20:00.
+        let back =
+            picker.switch_zone_keeping_instant(false, switched.0, switched.1, switched.2, now);
+        assert!(!picker.theirs);
+        assert_eq!(back, (date(2026, 12, 1), 20, 0));
+        let card = picker.local_times_card(at, true).unwrap();
+        assert_eq!(card.title, "Their local time");
+        assert_eq!(
+            card.rows,
+            vec![("Dr. Backwood".into(), "Wed, Dec 2, 2:00 AM".into())]
+        );
+
+        // Channel with 6 distinct other offsets shows 5 rows + "+1 more time zone".
+        let make = |tz: &str, members, who: &str| ZoneCount {
+            time_zone: tz.into(),
+            members,
+            example: Some(who.into()),
+        };
+        let channel = ConversationZones {
+            recipient: None,
+            zones: vec![
+                make("Europe/London", 5, "Dr. Backwood"),
+                make("Europe/Berlin", 4, "Elena Rossi"),
+                make("Asia/Kolkata", 3, "Raj Patel"),
+                make("Asia/Tokyo", 2, "Kenji Sato"),
+                make("Australia/Sydney", 2, "Sam Lee"),
+                make("America/Los_Angeles", 1, "Maya Lin"),
+            ],
+            unknown: 0,
+        };
+        let ch_picker = Picker::new(Some(NY.into()), Some(&channel), now);
+        let ch_card = ch_picker
+            .local_times_card(ts("2026-12-02T14:00:00Z"), true)
+            .unwrap();
+        assert_eq!(ch_card.title, "Local time for others");
+        assert_eq!(ch_card.count_badge.as_deref(), Some("6 other time zones"));
+        assert_eq!(ch_card.rows.len(), 5);
+        assert_eq!(ch_card.extra_zones, 1);
+        assert_eq!(
+            ch_card.overflow_label().as_deref(),
+            Some("+1 more time zone")
+        );
+
+        // Split presets separate title and detail cleanly.
+        let split = ch_picker.preset_items(now, true);
+        assert_eq!(split[0].title, "Later today at 1:00 PM");
+        assert!(split[0].detail.as_deref().unwrap().contains("Dr. Backwood"));
     }
 }

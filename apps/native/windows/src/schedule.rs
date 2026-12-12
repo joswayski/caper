@@ -2,13 +2,15 @@
 //! other cards over the conversation:
 //!
 //! - the composer's clock (and the forward picker's, beside Forward) opens
-//!   **Schedule message**: up to three presets and Custom time…, with a
-//!   one-to-one DM recipient's time and the Your time / Bob's time switch,
-//!   or a channel's time-zone notice. From the forward picker the picker
-//!   waits behind the card and comes back when it closes;
-//! - Custom time… (and Reschedule) turns the card into a date and time
-//!   picker (steppers) subtitled with the zone's long name; a past time is
-//!   refused in place;
+//!   **Schedule message**: up to three two-line presets and Custom time…, with
+//!   a one-to-one DM recipient's time and a Your time / Bob's time segmented
+//!   pill switch, or a channel's quiet other-time-zones footer. From the
+//!   forward picker the picker waits behind the card and comes back when it
+//!   closes;
+//! - Custom time… (and Reschedule) turns the card into an inline 7×6 month
+//!   calendar, centered editable Hour : Minute numeric inputs (plus an AM | PM
+//!   segmented pill in 12-hour mode), and a recessed Local time for others
+//!   card; a past time is refused in place;
 //! - the bar above the composer (`App::layout_note`) has the
 //!   conversation's pending and failed messages under it (`Inline`), open
 //!   when the conversation opens and collapsed or reopened by the bar,
@@ -16,22 +18,25 @@
 //!   recipient has Do Not Disturb on), Reschedule, Edit (the row's text
 //!   becomes a field with Cancel and Save) and Delete (which asks first).
 //!
-//! The list, presets and zone arithmetic are `caper_client::scheduled`'s;
-//! `Live` keeps the list and sends the requests.
+//! The list, presets, calendar grid and zone arithmetic are
+//! `caper_client::scheduled`'s; `Live` keeps the list and sends the requests.
 use crate::composer::{self, Composer};
 use crate::gfx::{self, Gfx, fill_round, rect, stroke_round};
 use crate::icons::{self, Icon};
 use crate::overlay::{Dialog, Kind, Part, Rect, Tone, draw_button, height, layout, width};
 use crate::{App, EV_FOCUS, EV_SCREEN};
 use caper_client::scheduled::{
-    self, Change, ConversationZones, Date, Picker, Preset, ScheduledMessage, Timestamp,
+    self, CalendarCell, Change, ConversationZones, Date, LocalTimesCard, Picker, PresetItem,
+    ScheduledMessage, Timestamp,
 };
 use windows::Win32::Foundation::HWND;
+use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::{GetCaretBlinkTime, KillTimer, SetTimer};
 use windows::core::Result;
+use windows_numerics::Vector2;
 
 /// Hides `Scheduled for <when>.` above the composer.
 pub const TIMER_SCHEDULE_NOTE: usize = 59;
@@ -42,34 +47,40 @@ const NOTICE: u16 = 1;
 const YOURS: u16 = 2;
 const THEIRS: u16 = 3;
 const CUSTOM: u16 = 4;
-const ALSO: u16 = 5;
-const DATE_LABEL: u16 = 6;
-const DATE: u16 = 7;
-const DATE_PREV: u16 = 8;
-const DATE_NEXT: u16 = 9;
-const TIME_LABEL: u16 = 10;
-const HOUR: u16 = 11;
-const HOUR_DOWN: u16 = 12;
-const HOUR_UP: u16 = 13;
-const MINUTE: u16 = 14;
-const MINUTE_DOWN: u16 = 15;
-const MINUTE_UP: u16 = 16;
-const HALF: u16 = 17;
+const CAL_MONTH: u16 = 5;
+const CAL_TODAY: u16 = 6;
+const CAL_PREV: u16 = 7;
+const CAL_NEXT: u16 = 8;
+const TIME_LABEL: u16 = 9;
+const HOUR: u16 = 10;
+const COLON: u16 = 11;
+const MINUTE: u16 = 12;
+const AM: u16 = 13;
+const PM: u16 = 14;
+const LOCALS_CARD: u16 = 15;
 /// Preset `k` (at most three).
 const PRESET: u16 = 20;
+/// Calendar day cell `0..42` (7 columns × 6 rows).
+const CAL_DAY: u16 = 30;
+const CAL_DAY_END: u16 = CAL_DAY + 42;
 
 const PAD: f32 = 20.0;
 const BUTTON_H: f32 = 36.0;
-const STEP: f32 = 32.0;
-/// The minutes' step.
-const MINUTES: i8 = 5;
+const SWITCH_H: f32 = 32.0;
+const CAL_NAV_H: f32 = 28.0;
+const CAL_WEEKDAY_H: f32 = 22.0;
+const CAL_CELL_H: f32 = 32.0;
+const CAL_GAP: f32 = 2.0;
+const TIME_INPUT_W: f32 = 48.0;
+const TIME_INPUT_H: f32 = 36.0;
+const AMPM_W: f32 = 84.0;
 
 /// What the card shows.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Mode {
     /// Schedule message's presets and Custom time….
     Menu,
-    /// The date and time picker.
+    /// Inline month calendar, centered time inputs, and Local time for others.
     Custom,
     /// "Delete scheduled message?" for this one, and what it says.
     Confirm { id: String, notice: String },
@@ -100,77 +111,236 @@ pub struct View {
     behind: Option<Box<Dialog>>,
     picker: Picker,
     hour12: bool,
-    presets: Vec<Preset>,
-    days: Vec<Date>,
-    day: usize,
+    presets: Vec<PresetItem>,
+    today: Date,
+    min_day: Date,
+    max_day: Date,
+    view_year: i16,
+    view_month: i8,
+    selected_day: Date,
+    cells: [CalendarCell; 42],
     hour: i8,
     minute: i8,
+    /// Uncommitted typed digits for Hour or Minute while editing.
+    hour_draft: Option<String>,
+    minute_draft: Option<String>,
+    /// Select-all state when freshly focusing Hour or Minute: next digit replaces.
+    input_selected: bool,
+    /// Laid-out decorative geometry (window coordinates).
+    switch_track: Option<Rect>,
+    menu_divider_y: Option<f32>,
+    weekdays_rect: Option<Rect>,
+    time_divider_y: Option<f32>,
+    ampm_track: Option<Rect>,
+    locals_card: Option<LocalTimesCard>,
     pub focus: Part,
+    /// Only draw the keyboard focus outline after keyboard navigation, so
+    /// pointer clicks never leave a stuck focus ring.
+    focus_visible: bool,
 }
 
 impl View {
-    fn new(mode: Mode, channel: Option<String>, picker: Picker) -> Self {
-        let mut v = Self {
+    fn new(
+        mode: Mode,
+        channel: Option<String>,
+        picker: Picker,
+        existing: Option<Timestamp>,
+    ) -> Self {
+        let now = Timestamp::now();
+        let hour12 = scheduled::device_hour12();
+        let (today, max_day) = picker.days(now);
+        let (date, hour, minute) = picker.initial_for(existing, now);
+        let cells = scheduled::calendar_cells(date.year(), date.month(), today, today, max_day);
+        let presets = picker.preset_items(now, hour12);
+        let is_custom = mode == Mode::Custom;
+        Self {
             mode,
             target: Target::Compose,
             channel,
             behind: None,
             picker,
-            hour12: scheduled::device_hour12(),
-            presets: Vec::new(),
-            days: Vec::new(),
-            day: 0,
-            hour: 9,
-            minute: 0,
-            focus: Part::Close,
-        };
-        v.rebuild(false);
-        v
+            hour12,
+            presets,
+            today,
+            min_day: today,
+            max_day,
+            view_year: date.year(),
+            view_month: date.month(),
+            selected_day: date,
+            cells,
+            hour,
+            minute,
+            hour_draft: None,
+            minute_draft: None,
+            input_selected: is_custom,
+            switch_track: None,
+            menu_divider_y: None,
+            weekdays_rect: None,
+            time_divider_y: None,
+            ampm_track: None,
+            locals_card: None,
+            focus: if is_custom {
+                Part::Schedule(HOUR)
+            } else {
+                Part::Close
+            },
+            focus_visible: false,
+        }
     }
 
-    /// The presets and days for the picker's zone; `reset` puts the custom
-    /// choice back at its start (the next whole hour at least an hour away).
-    fn rebuild(&mut self, reset: bool) {
+    fn sync_cells(&mut self) {
+        self.cells = scheduled::calendar_cells(
+            self.view_year,
+            self.view_month,
+            self.today,
+            self.min_day,
+            self.max_day,
+        );
+    }
+
+    /// Rebuilds presets and calendar bounds for the active zone. When `reset`
+    /// is true (e.g. entering Custom from Menu), picks the initial date/time.
+    fn rebuild(&mut self, reset: bool, existing: Option<Timestamp>) {
         let now = Timestamp::now();
-        self.presets = self.picker.presets(now, self.hour12);
-        let (first, last) = self.picker.days(now);
-        let chosen = self.days.get(self.day).copied();
-        self.days = vec![first];
-        while let Some(next) = self
-            .days
-            .last()
-            .and_then(|day| day.tomorrow().ok())
-            .filter(|day| *day <= last)
-        {
-            self.days.push(next);
-        }
-        if reset || chosen.is_none() {
-            let (date, hour, minute) = self.picker.initial(now);
-            self.day = self.days.iter().position(|d| *d == date).unwrap_or(0);
+        self.presets = self.picker.preset_items(now, self.hour12);
+        let (today, max_day) = self.picker.days(now);
+        self.today = today;
+        self.min_day = today;
+        self.max_day = max_day;
+        if reset {
+            let (date, hour, minute) = self.picker.initial_for(existing, now);
+            self.selected_day = date;
+            self.view_year = date.year();
+            self.view_month = date.month();
             self.hour = hour;
             self.minute = minute;
-        } else {
-            self.day = chosen
-                .and_then(|c| self.days.iter().position(|d| *d == c))
-                .unwrap_or(0);
+            self.hour_draft = None;
+            self.minute_draft = None;
         }
+        self.sync_cells();
+    }
+
+    fn commit_drafts(&mut self) {
+        if let Some(draft) = self.hour_draft.take() {
+            self.hour =
+                scheduled::commit_hour_input(&draft, self.hour12, self.hour >= 12, self.hour);
+        }
+        if let Some(draft) = self.minute_draft.take() {
+            self.minute = scheduled::commit_minute_input(&draft, self.minute);
+        }
+        self.input_selected = false;
+    }
+
+    fn switch_zone(&mut self, theirs: bool) {
+        self.commit_drafts();
+        let now = Timestamp::now();
+        if self.mode == Mode::Custom {
+            let (date, hour, minute) = self.picker.switch_zone_keeping_instant(
+                theirs,
+                self.selected_day,
+                self.hour,
+                self.minute,
+                now,
+            );
+            let (today, max_day) = self.picker.days(now);
+            self.today = today;
+            self.min_day = today;
+            self.max_day = max_day;
+            self.selected_day = date;
+            self.view_year = date.year();
+            self.view_month = date.month();
+            self.hour = hour;
+            self.minute = minute;
+            self.presets = self.picker.preset_items(now, self.hour12);
+            self.sync_cells();
+        } else {
+            self.picker.theirs = theirs && self.picker.other.is_some();
+            self.rebuild(true, None);
+        }
+    }
+
+    fn select_day(&mut self, day: Date) {
+        self.selected_day = day;
+        if day.year() != self.view_year || day.month() != self.view_month {
+            self.view_year = day.year();
+            self.view_month = day.month();
+            self.sync_cells();
+        }
+    }
+
+    fn step_month(&mut self, delta: i32) {
+        if scheduled::can_step_month(
+            self.view_year,
+            self.view_month,
+            delta,
+            self.min_day,
+            self.max_day,
+        ) {
+            (self.view_year, self.view_month) =
+                scheduled::shift_month(self.view_year, self.view_month, delta);
+            self.sync_cells();
+        }
+    }
+
+    fn go_today(&mut self) {
+        self.selected_day = self.today;
+        self.view_year = self.today.year();
+        self.view_month = self.today.month();
+        self.sync_cells();
+    }
+
+    fn can_prev(&self) -> bool {
+        scheduled::can_step_month(
+            self.view_year,
+            self.view_month,
+            -1,
+            self.min_day,
+            self.max_day,
+        )
+    }
+
+    fn can_next(&self) -> bool {
+        scheduled::can_step_month(
+            self.view_year,
+            self.view_month,
+            1,
+            self.min_day,
+            self.max_day,
+        )
+    }
+
+    fn viewing_today_month(&self) -> bool {
+        self.view_year == self.today.year() && self.view_month == self.today.month()
+    }
+
+    fn selected_cell_slot(&self) -> Option<Part> {
+        self.cells
+            .iter()
+            .position(|c| c.date == self.selected_day && c.selectable)
+            .or_else(|| self.cells.iter().position(|c| c.selectable))
+            .map(|i| Part::Schedule(CAL_DAY + i as u16))
     }
 
     fn chosen(&self) -> (Date, i8, i8) {
-        (
-            self.days[self.day.min(self.days.len() - 1)],
-            self.hour,
-            self.minute,
-        )
+        (self.selected_day, self.hour, self.minute)
     }
 }
 
-/// Whether a slot is text rather than a button (for drawing and UIA).
+/// Whether a slot is static text rather than an interactive control (for drawing and UIA).
 pub fn is_text(k: u16) -> bool {
     matches!(
         k,
-        THEIR_NOW | NOTICE | ALSO | DATE_LABEL | DATE | TIME_LABEL | HOUR | MINUTE
+        THEIR_NOW | NOTICE | CAL_MONTH | TIME_LABEL | COLON | LOCALS_CARD
     )
+}
+
+/// Whether a slot is a direct-typing numeric input (Hour or Minute).
+pub fn is_input(k: u16) -> bool {
+    matches!(k, HOUR | MINUTE)
+}
+
+fn is_cal_day(k: u16) -> bool {
+    (CAL_DAY..CAL_DAY_END).contains(&k)
 }
 
 fn button(p: Part) -> bool {
@@ -181,11 +351,48 @@ fn button(p: Part) -> bool {
     }
 }
 
-fn stepper(k: u16) -> Option<Icon> {
-    match k {
-        DATE_PREV | HOUR_DOWN | MINUTE_DOWN => Some(Icon::ChevronLeft),
-        DATE_NEXT | HOUR_UP | MINUTE_UP => Some(Icon::ChevronRight),
-        _ => None,
+fn single_line_layout(
+    g: &Gfx,
+    text: &str,
+    format: &IDWriteTextFormat,
+    max_w: f32,
+) -> Result<IDWriteTextLayout> {
+    let l = layout(g, text, format, max_w.max(1.0))?;
+    unsafe {
+        l.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+        let sign = DWRITE_TRIMMING {
+            granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+            delimiter: 0,
+            delimiterCount: 0,
+        };
+        let ellipsis = g.dwrite.CreateEllipsisTrimmingSign(format)?;
+        l.SetTrimming(&sign, &ellipsis)?;
+    }
+    Ok(l)
+}
+
+fn stroke_round_w(
+    dc: &ID2D1DeviceContext,
+    r: D2D_RECT_F,
+    radius: f32,
+    brush: &ID2D1SolidColorBrush,
+    stroke: f32,
+) {
+    let half = stroke * 0.5;
+    let r = rect(r.left + half, r.top + half, r.right - half, r.bottom - half);
+    let max_r = ((r.right - r.left).min(r.bottom - r.top) * 0.5).max(0.0);
+    let radius = radius.min(max_r);
+    unsafe {
+        dc.DrawRoundedRectangle(
+            &D2D1_ROUNDED_RECT {
+                rect: r,
+                radiusX: radius,
+                radiusY: radius,
+            },
+            brush,
+            stroke,
+            None,
+        );
     }
 }
 
@@ -218,215 +425,381 @@ impl Dialog {
                 _ => "Schedule message".into(),
             },
             Part::Error => self.error.clone().unwrap_or_default(),
-            Part::Schedule(k) => {
-                let (day, hour, minute) = v.chosen();
-                match k {
-                    THEIR_NOW => v.picker.their_now(now, hour12).unwrap_or_default(),
-                    NOTICE => v.picker.notice.clone().unwrap_or_default(),
-                    YOURS => v.picker.switch().map(|s| s.0).unwrap_or_default(),
-                    THEIRS => v.picker.switch().map(|s| s.1).unwrap_or_default(),
-                    CUSTOM => "Custom time\u{2026}".into(),
-                    ALSO => scheduled::wall_to_utc(v.picker.zone(), day, hour, minute)
-                        .map(|at| {
-                            let rows = v.picker.local_times(at, hour12);
-                            if rows.is_empty() {
-                                return v.picker.notice.clone().unwrap_or_default();
-                            }
-                            let mut lines = Vec::with_capacity(rows.len() + 1);
-                            let heading = if v.picker.other_zone_count >= 2 {
-                                format!(
-                                    "Local time for others ({} other time zones)",
-                                    v.picker.other_zone_count
-                                )
-                            } else {
-                                "Local time for others".into()
-                            };
-                            lines.push(heading);
-                            for (who, when) in rows {
-                                lines.push(format!("{who}: {when}"));
-                            }
-                            lines.join("\n")
-                        })
-                        .unwrap_or_default(),
-                    DATE_LABEL => "Date".into(),
-                    DATE => scheduled::date_label(day, v.days[0]),
-                    DATE_PREV => "Previous day".into(),
-                    DATE_NEXT => "Next day".into(),
-                    TIME_LABEL => "Time".into(),
-                    HOUR if hour12 => match hour % 12 {
-                        0 => "12".into(),
-                        h => h.to_string(),
-                    },
-                    HOUR => format!("{hour:02}"),
-                    HOUR_DOWN => "Earlier hour".into(),
-                    HOUR_UP => "Later hour".into(),
-                    MINUTE => format!("{minute:02}"),
-                    MINUTE_DOWN => "Earlier minute".into(),
-                    MINUTE_UP => "Later minute".into(),
-                    HALF => if hour < 12 { "AM" } else { "PM" }.into(),
-                    k if (PRESET..PRESET + 3).contains(&k) => v
-                        .presets
-                        .get(usize::from(k - PRESET))
-                        .map(|p| p.label.clone())
-                        .unwrap_or_default(),
-                    _ => String::new(),
+            Part::Schedule(k) => match k {
+                THEIR_NOW => v.picker.their_now(now, hour12).unwrap_or_default(),
+                NOTICE => v.picker.notice.clone().unwrap_or_default(),
+                YOURS => v.picker.switch().map(|s| s.0).unwrap_or_default(),
+                THEIRS => v.picker.switch().map(|s| s.1).unwrap_or_default(),
+                CUSTOM => "Custom time\u{2026}".into(),
+                CAL_MONTH => scheduled::month_year_label(v.view_year, v.view_month),
+                CAL_TODAY => "Today".into(),
+                CAL_PREV => "Previous month".into(),
+                CAL_NEXT => "Next month".into(),
+                TIME_LABEL => "Time".into(),
+                HOUR => v
+                    .hour_draft
+                    .clone()
+                    .unwrap_or_else(|| scheduled::format_hour_input(v.hour, hour12)),
+                COLON => ":".into(),
+                MINUTE => v
+                    .minute_draft
+                    .clone()
+                    .unwrap_or_else(|| scheduled::format_minute_input(v.minute)),
+                AM => "AM".into(),
+                PM => "PM".into(),
+                LOCALS_CARD => v
+                    .locals_card
+                    .as_ref()
+                    .map(|card| {
+                        let mut lines = Vec::with_capacity(card.rows.len() + 2);
+                        match &card.count_badge {
+                            Some(badge) => lines.push(format!("{} ({badge})", card.title)),
+                            None => lines.push(card.title.clone()),
+                        }
+                        for (who, when) in &card.rows {
+                            lines.push(format!("{who}: {when}"));
+                        }
+                        if let Some(extra) = card.overflow_label() {
+                            lines.push(extra);
+                        }
+                        lines.join("\n")
+                    })
+                    .unwrap_or_default(),
+                k if (PRESET..PRESET + 3).contains(&k) => v
+                    .presets
+                    .get(usize::from(k - PRESET))
+                    .map(|p| match &p.detail {
+                        Some(detail) => format!("{} · {detail}", p.title),
+                        None => p.title.clone(),
+                    })
+                    .unwrap_or_default(),
+                CAL_DAY..CAL_DAY_END => {
+                    let i = usize::from(k - CAL_DAY);
+                    scheduled::date_label(v.cells[i].date, v.today)
                 }
-            }
+                _ => String::new(),
+            },
             _ => String::new(),
         }
     }
 
     pub fn schedule_enabled(&self, p: Part) -> bool {
-        button(p) && self.part_rect(p).is_some()
+        if !button(p) || self.part_rect(p).is_none() {
+            return false;
+        }
+        let v = self.view();
+        match p {
+            Part::Schedule(CAL_PREV) => v.can_prev(),
+            Part::Schedule(CAL_NEXT) => v.can_next(),
+            Part::Schedule(k @ CAL_DAY..CAL_DAY_END) => {
+                v.cells[usize::from(k - CAL_DAY)].selectable
+            }
+            _ => true,
+        }
     }
 
     pub fn schedule_hit(&self, x: f32, y: f32) -> Option<Part> {
         let inside = |(rx, ry, rw, rh): Rect| x >= rx && x < rx + rw && y >= ry && y < ry + rh;
         self.parts
             .iter()
-            .find(|(p, r)| button(*p) && inside(*r))
+            .find(|(p, r)| self.schedule_enabled(*p) && inside(*r))
             .map(|(p, _)| *p)
     }
 
     /// Moves the keyboard focus to `p`.
     pub fn schedule_focus(&mut self, p: Part) {
-        if !button(p) || self.part_rect(p).is_none() {
+        if !self.schedule_enabled(p) {
             return;
         }
         if let Some(v) = &mut self.schedule {
+            if v.focus != p && matches!(v.focus, Part::Schedule(k) if is_input(k)) {
+                v.commit_drafts();
+            }
             v.focus = p;
+            v.input_selected = matches!(p, Part::Schedule(k) if is_input(k));
         }
     }
 
     pub fn relayout_schedule(&mut self, g: &Gfx, w: f32, h: f32) -> Result<()> {
-        let v = self.view();
-        let mode = v.mode.clone();
-        let cw = (w - 32.0).clamp(300.0, 400.0);
+        let mode = self.view().mode.clone();
+        let cw = match mode {
+            Mode::Menu => (w - 32.0).clamp(300.0, 344.0),
+            Mode::Custom => (w - 32.0).clamp(320.0, 396.0),
+            Mode::Confirm { .. } | Mode::SendNow { .. } => (w - 32.0).clamp(300.0, 384.0),
+        };
         let inner = cw - 2.0 * PAD;
         let mut parts: Vec<(Part, Rect)> = Vec::new();
         let mut y = 0.0;
-        let text_h = |p: Part, format: &IDWriteTextFormat| -> Result<f32> {
-            Ok(height(&layout(g, &self.schedule_name(p), format, inner)?))
+        let mut switch_track: Option<Rect> = None;
+        let mut menu_divider_y: Option<f32> = None;
+        let mut weekdays_rect: Option<Rect> = None;
+        let mut time_divider_y: Option<f32> = None;
+        let mut ampm_track: Option<Rect> = None;
+        let mut locals_card: Option<LocalTimesCard> = None;
+
+        let text_h = |p: Part, format: &IDWriteTextFormat, max_w: f32| -> Result<f32> {
+            Ok(height(&layout(g, &self.schedule_name(p), format, max_w)?))
         };
-        let closable = mode == Mode::Menu;
-        let title_w = if closable { inner - 40.0 } else { inner };
+        let closable = matches!(mode, Mode::Menu | Mode::Custom);
+        let title_w = if closable { inner - 36.0 } else { inner };
         parts.push((Part::Title, (0.0, y, title_w, 28.0)));
-        y += 34.0;
-        let text = |parts: &mut Vec<(Part, Rect)>, y: &mut f32, p: Part| -> Result<()> {
+        y += if mode == Mode::Custom { 38.0 } else { 34.0 };
+
+        let place_text = |parts: &mut Vec<(Part, Rect)>, y: &mut f32, p: Part| -> Result<()> {
             if self.schedule_name(p).is_empty() {
                 return Ok(());
             }
-            let th = text_h(p, &g.formats.dialog_note)?;
+            let th = text_h(p, &g.formats.dialog_note, inner)?;
             parts.push((p, (0.0, *y, inner, th)));
             *y += th + 6.0;
             Ok(())
         };
+
+        let place_switch =
+            |parts: &mut Vec<(Part, Rect)>, y: &mut f32, track: &mut Option<Rect>| {
+                *track = Some((0.0, *y, inner, SWITCH_H));
+                let seg_w = (inner - 6.0 - 2.0) / 2.0;
+                let seg_h = SWITCH_H - 6.0;
+                parts.push((Part::Schedule(YOURS), (3.0, *y + 3.0, seg_w, seg_h)));
+                parts.push((
+                    Part::Schedule(THEIRS),
+                    (3.0 + seg_w + 2.0, *y + 3.0, seg_w, seg_h),
+                ));
+                *y += SWITCH_H;
+            };
+
         let error = self.error.clone().filter(|e| !e.is_empty());
         let place_error = |parts: &mut Vec<(Part, Rect)>, y: &mut f32| -> Result<()> {
             if let Some(e) = &error {
-                *y += 6.0;
+                *y += 10.0;
                 let eh = height(&layout(g, e, &g.formats.error, inner)?);
                 parts.push((Part::Error, (0.0, *y, inner, eh)));
-                *y += eh + 6.0;
+                *y += eh;
             }
             Ok(())
         };
+
         match &mode {
             Mode::Menu => {
-                text(&mut parts, &mut y, Part::Schedule(THEIR_NOW))?;
-                if v.picker.switch().is_some() {
-                    let half = (inner - 8.0) / 2.0;
-                    parts.push((Part::Schedule(YOURS), (0.0, y, half, STEP)));
-                    parts.push((Part::Schedule(THEIRS), (half + 8.0, y, half, STEP)));
-                    y += STEP + 10.0;
+                place_text(&mut parts, &mut y, Part::Schedule(THEIR_NOW))?;
+                if self.view().picker.switch().is_some() {
+                    y += 2.0;
+                    place_switch(&mut parts, &mut y, &mut switch_track);
+                    y += 10.0;
                 }
-                for k in 0..v.presets.len().min(3) as u16 {
-                    let p = Part::Schedule(PRESET + k);
-                    let th = text_h(p, &g.formats.menu_item)?;
-                    let rh = (th + 16.0).max(BUTTON_H);
+                let presets = self.view().presets.clone();
+                for (k, preset) in presets.iter().take(3).enumerate() {
+                    let p = Part::Schedule(PRESET + k as u16);
+                    let title_h = height(&layout(
+                        g,
+                        &preset.title,
+                        &g.formats.direct_name,
+                        inner - 20.0,
+                    )?);
+                    let detail_h = match &preset.detail {
+                        Some(detail) => {
+                            2.0 + height(&layout(g, detail, &g.formats.direct_note, inner - 20.0)?)
+                        }
+                        None => 0.0,
+                    };
+                    let rh = (title_h + detail_h + 16.0).max(BUTTON_H);
                     parts.push((p, (0.0, y, inner, rh)));
                     y += rh + 2.0;
                 }
-                y += 6.0;
+                y += 4.0;
+                menu_divider_y = Some(y);
+                y += 7.0;
                 parts.push((Part::Schedule(CUSTOM), (0.0, y, inner, BUTTON_H)));
                 y += BUTTON_H;
                 if !self.schedule_name(Part::Schedule(NOTICE)).is_empty() {
                     y += 8.0;
-                    text(&mut parts, &mut y, Part::Schedule(NOTICE))?;
+                    place_text(&mut parts, &mut y, Part::Schedule(NOTICE))?;
+                    y -= 6.0;
                 }
             }
             Mode::Custom => {
-                text(&mut parts, &mut y, Part::Schedule(THEIR_NOW))?;
-                y += 4.0;
-                parts.push((Part::Schedule(DATE_LABEL), (0.0, y, inner, 20.0)));
-                y += 24.0;
-                parts.push((Part::Schedule(DATE_PREV), (0.0, y, STEP, BUTTON_H)));
+                let has_switch = self.view().picker.switch().is_some();
+                if !self.schedule_name(Part::Schedule(THEIR_NOW)).is_empty() {
+                    place_text(&mut parts, &mut y, Part::Schedule(THEIR_NOW))?;
+                }
+                if has_switch {
+                    y += 2.0;
+                    place_switch(&mut parts, &mut y, &mut switch_track);
+                    y += 14.0;
+                }
+                // Calendar navigation bar: Month Year on left, [Today] [<] [>] on right.
+                let next_x = inner - CAL_NAV_H;
+                let prev_x = next_x - 4.0 - CAL_NAV_H;
+                let mut nav_left = prev_x;
+                let show_today = !self.view().viewing_today_month();
+                let mut today_rect: Option<Rect> = None;
+                if show_today {
+                    let tw =
+                        (width(&layout(g, "Today", &g.formats.tile_pill, 120.0)?) + 18.0).ceil();
+                    let tx = nav_left - 4.0 - tw;
+                    today_rect = Some((tx, y, tw, CAL_NAV_H));
+                    nav_left = tx;
+                }
                 parts.push((
-                    Part::Schedule(DATE),
-                    (STEP + 8.0, y, inner - 2.0 * (STEP + 8.0), BUTTON_H),
+                    Part::Schedule(CAL_MONTH),
+                    (2.0, y, (nav_left - 8.0).max(40.0), CAL_NAV_H),
                 ));
-                parts.push((Part::Schedule(DATE_NEXT), (inner - STEP, y, STEP, BUTTON_H)));
-                y += BUTTON_H + 12.0;
-                parts.push((Part::Schedule(TIME_LABEL), (0.0, y, inner, 20.0)));
-                y += 24.0;
-                let mut x = 0.0;
-                for (down, value, up) in
-                    [(HOUR_DOWN, HOUR, HOUR_UP), (MINUTE_DOWN, MINUTE, MINUTE_UP)]
-                {
-                    parts.push((Part::Schedule(down), (x, y, STEP, BUTTON_H)));
-                    parts.push((Part::Schedule(value), (x + STEP, y, 40.0, BUTTON_H)));
-                    parts.push((Part::Schedule(up), (x + STEP + 40.0, y, STEP, BUTTON_H)));
-                    x += 2.0 * STEP + 40.0 + 12.0;
+                if let Some(tr) = today_rect {
+                    parts.push((Part::Schedule(CAL_TODAY), tr));
                 }
-                if v.hour12 {
-                    parts.push((Part::Schedule(HALF), (x, y, 56.0, BUTTON_H)));
+                parts.push((Part::Schedule(CAL_PREV), (prev_x, y, CAL_NAV_H, CAL_NAV_H)));
+                parts.push((Part::Schedule(CAL_NEXT), (next_x, y, CAL_NAV_H, CAL_NAV_H)));
+                y += CAL_NAV_H + 8.0;
+
+                // Weekday headings row (Su..Sa).
+                weekdays_rect = Some((0.0, y, inner, CAL_WEEKDAY_H));
+                y += CAL_WEEKDAY_H + CAL_GAP;
+
+                // 7×6 calendar day grid.
+                let cell_w = (inner - 6.0 * CAL_GAP) / 7.0;
+                for row in 0..6usize {
+                    for col in 0..7usize {
+                        let idx = (row * 7 + col) as u16;
+                        let cx = col as f32 * (cell_w + CAL_GAP);
+                        let cy = y + row as f32 * (CAL_CELL_H + CAL_GAP);
+                        parts.push((Part::Schedule(CAL_DAY + idx), (cx, cy, cell_w, CAL_CELL_H)));
+                    }
                 }
-                y += BUTTON_H + 12.0;
-                text(&mut parts, &mut y, Part::Schedule(ALSO))?;
+                y += 6.0 * CAL_CELL_H + 5.0 * CAL_GAP;
+
+                // Hairline divider above Time row.
+                y += 12.0;
+                time_divider_y = Some(y);
+                y += 13.0;
+
+                // Single horizontal Time row: "Time" on left, [HH] : [MM] [AM | PM] on right.
+                let hour12 = self.view().hour12;
+                let mut right = inner;
+                let (am_rect, pm_rect) = if hour12 {
+                    let ax = right - AMPM_W;
+                    ampm_track = Some((ax, y, AMPM_W, TIME_INPUT_H));
+                    let seg_w = (AMPM_W - 6.0 - 2.0) / 2.0;
+                    let seg_h = TIME_INPUT_H - 6.0;
+                    right = ax - 10.0;
+                    (
+                        Some((ax + 3.0, y + 3.0, seg_w, seg_h)),
+                        Some((ax + 3.0 + seg_w + 2.0, y + 3.0, seg_w, seg_h)),
+                    )
+                } else {
+                    (None, None)
+                };
+                let min_x = right - TIME_INPUT_W;
+                let colon_w = 14.0;
+                let colon_x = min_x - colon_w;
+                let hour_x = colon_x - TIME_INPUT_W;
+                parts.push((
+                    Part::Schedule(TIME_LABEL),
+                    (0.0, y, (hour_x - 12.0).max(40.0), TIME_INPUT_H),
+                ));
+                parts.push((
+                    Part::Schedule(HOUR),
+                    (hour_x, y, TIME_INPUT_W, TIME_INPUT_H),
+                ));
+                parts.push((Part::Schedule(COLON), (colon_x, y, colon_w, TIME_INPUT_H)));
+                parts.push((
+                    Part::Schedule(MINUTE),
+                    (min_x, y, TIME_INPUT_W, TIME_INPUT_H),
+                ));
+                if let (Some(am_r), Some(pm_r)) = (am_rect, pm_rect) {
+                    parts.push((Part::Schedule(AM), am_r));
+                    parts.push((Part::Schedule(PM), pm_r));
+                }
+                y += TIME_INPUT_H;
+
+                // Recessed Local time for others card (or fallback quiet notice).
+                let v = self.view();
+                let (day, hour, minute) = v.chosen();
+                locals_card = scheduled::wall_to_utc(v.picker.zone(), day, hour, minute)
+                    .and_then(|at| v.picker.local_times_card(at, v.hour12));
+                if let Some(card) = &locals_card {
+                    y += 14.0;
+                    let row_h = 19.0;
+                    let row_gap = 5.0;
+                    let rows_h = card.rows.len() as f32 * row_h
+                        + card.rows.len().saturating_sub(1) as f32 * row_gap;
+                    let overflow_h = if card.overflow_label().is_some() {
+                        6.0 + 15.0
+                    } else {
+                        0.0
+                    };
+                    let card_h = 10.0 + 16.0 + 8.0 + rows_h + overflow_h + 10.0;
+                    parts.push((Part::Schedule(LOCALS_CARD), (0.0, y, inner, card_h)));
+                    y += card_h;
+                } else if !self.schedule_name(Part::Schedule(NOTICE)).is_empty() {
+                    y += 12.0;
+                    place_text(&mut parts, &mut y, Part::Schedule(NOTICE))?;
+                    y -= 6.0;
+                }
             }
-            Mode::Confirm { .. } | Mode::SendNow { .. } => text(&mut parts, &mut y, Part::Note)?,
+            Mode::Confirm { .. } | Mode::SendNow { .. } => {
+                place_text(&mut parts, &mut y, Part::Note)?;
+            }
         }
         place_error(&mut parts, &mut y)?;
         if mode != Mode::Menu {
-            y += 20.0;
+            y += 18.0;
             let pw = (width(&layout(
                 g,
                 &self.schedule_name(Part::Primary),
                 &g.formats.button,
                 1e6,
-            )?) + 24.0)
+            )?) + 28.0)
                 .max(112.0);
-            let cw = width(&layout(g, "Cancel", &g.formats.button, 1e6)?) + 24.0;
-            parts.push((Part::Cancel, (inner - pw - 8.0 - cw, y, cw, BUTTON_H)));
+            let cw_btn = width(&layout(g, "Cancel", &g.formats.button, 1e6)?) + 24.0;
+            parts.push((
+                Part::Cancel,
+                (inner - pw - 8.0 - cw_btn, y, cw_btn, BUTTON_H),
+            ));
             parts.push((Part::Primary, (inner - pw, y, pw, BUTTON_H)));
             y += BUTTON_H;
         }
         let card_h = y + 2.0 * PAD;
         let (cx, cy) = (
             ((w - cw) / 2.0).round(),
-            ((h - card_h) / 2.0).max(24.0).round(),
+            ((h - card_h) / 2.0).max(16.0).round(),
         );
         self.card = (cx, cy, cw, card_h);
         self.body = self.card;
         self.scroll = 0.0;
+        let (ox, oy) = (cx + PAD, cy + PAD);
         for (_, r) in &mut parts {
-            r.0 += cx + PAD;
-            r.1 += cy + PAD;
+            r.0 += ox;
+            r.1 += oy;
         }
+        let shift_rect = |r: Rect| (r.0 + ox, r.1 + oy, r.2, r.3);
         if closable {
-            parts.push((Part::Close, (cx + cw - 48.0, cy + 14.0, 32.0, 32.0)));
+            parts.push((
+                Part::Close,
+                (cx + cw - PAD - 28.0, cy + PAD - 2.0, 32.0, 32.0),
+            ));
+        }
+        if let Some(v) = &mut self.schedule {
+            v.switch_track = switch_track.map(shift_rect);
+            v.menu_divider_y = menu_divider_y.map(|dy| dy + oy);
+            v.weekdays_rect = weekdays_rect.map(shift_rect);
+            v.time_divider_y = time_divider_y.map(|dy| dy + oy);
+            v.ampm_track = ampm_track.map(shift_rect);
+            v.locals_card = locals_card;
         }
         self.parts = parts;
         let focus = self.view().focus;
-        if self.part_rect(focus).is_none() || !button(focus) {
-            let first = self
-                .parts
-                .iter()
-                .map(|(p, _)| *p)
-                .find(|p| button(*p) && *p != Part::Close)
-                .unwrap_or(Part::Close);
+        if !self.schedule_enabled(focus) {
+            let fallback = if mode == Mode::Custom {
+                Part::Schedule(HOUR)
+            } else {
+                self.parts
+                    .iter()
+                    .map(|(p, _)| *p)
+                    .find(|p| self.schedule_enabled(*p) && *p != Part::Close)
+                    .unwrap_or(Part::Close)
+            };
             if let Some(v) = &mut self.schedule {
-                v.focus = first;
+                v.focus = fallback;
             }
         }
         Ok(())
@@ -434,16 +807,75 @@ impl Dialog {
 
     pub fn draw_schedule(&self, g: &Gfx, dc: &ID2D1DeviceContext) -> Result<()> {
         let v = self.view();
-        for &(p, (x, y, w, h)) in &self.parts {
-            let state = if self.pressed == Some(p) {
+        let (cx, _, cw, _) = self.card;
+        let p = crate::theme::palette();
+
+        // Draw segmented tracks, dividers and weekday header row underneath parts.
+        if let Some((tx, ty, tw, th)) = v.switch_track {
+            let tr = rect(tx, ty, tx + tw, ty + th);
+            fill_round(dc, tr, crate::theme::RADIUS_PILL, &g.brushes.blackout);
+            stroke_round(dc, tr, crate::theme::RADIUS_PILL, &g.brushes.border);
+        }
+        if let Some(dy) = v.menu_divider_y {
+            unsafe {
+                dc.DrawLine(
+                    Vector2 { X: cx + PAD, Y: dy },
+                    Vector2 {
+                        X: cx + cw - PAD,
+                        Y: dy,
+                    },
+                    &g.brushes.border,
+                    1.0,
+                    None,
+                );
+            }
+        }
+        if let Some((wx, wy, ww, wh)) = v.weekdays_rect {
+            let cell_w = (ww - 6.0 * CAL_GAP) / 7.0;
+            for (col, label) in scheduled::WEEKDAY_SHORT.iter().enumerate() {
+                let l = layout(g, label, &g.formats.direct_note, cell_w)?;
+                let cell_x = wx + col as f32 * (cell_w + CAL_GAP);
+                let tx = cell_x + (cell_w - width(&l)) / 2.0;
+                let ty = wy + (wh - height(&l)) / 2.0;
+                crate::text::draw(dc, &l, tx, ty, &g.brushes.muted);
+            }
+        }
+        if let Some(dy) = v.time_divider_y {
+            unsafe {
+                dc.DrawLine(
+                    Vector2 { X: cx + PAD, Y: dy },
+                    Vector2 {
+                        X: cx + cw - PAD,
+                        Y: dy,
+                    },
+                    &g.brushes.border,
+                    1.0,
+                    None,
+                );
+            }
+        }
+        if let Some((tx, ty, tw, th)) = v.ampm_track {
+            let tr = rect(tx, ty, tx + tw, ty + th);
+            fill_round(dc, tr, crate::theme::RADIUS, &g.brushes.blackout);
+            stroke_round(dc, tr, crate::theme::RADIUS, &g.brushes.border);
+        }
+
+        let muted_outside =
+            unsafe { dc.CreateSolidColorBrush(&gfx::color(p.text_muted, 0.55), None)? };
+        let muted_disabled =
+            unsafe { dc.CreateSolidColorBrush(&gfx::color(p.text_muted, 0.24), None)? };
+
+        for &(part, (x, y, w, h)) in &self.parts {
+            let state = if self.pressed == Some(part) {
                 3
-            } else if self.hover == Some(p) {
+            } else if self.hover == Some(part) {
                 2
             } else {
                 1
             };
-            let name = self.schedule_name(p);
-            match p {
+            let focused_ring = v.focus_visible && v.focus == part;
+            let name = self.schedule_name(part);
+            match part {
                 Part::Title => {
                     let l = layout(g, &name, &g.formats.dialog_title, w)?;
                     crate::text::draw(dc, &l, x, y, &g.brushes.text);
@@ -453,35 +885,62 @@ impl Dialog {
                         fill_round(
                             dc,
                             rect(x, y, x + w, y + h),
-                            crate::theme::RADIUS,
+                            crate::theme::RADIUS_ITEM,
                             &g.brushes.hover,
+                        );
+                    }
+                    if focused_ring {
+                        stroke_round_w(
+                            dc,
+                            rect(x, y, x + w, y + h),
+                            crate::theme::RADIUS_ITEM,
+                            &g.brushes.terracotta,
+                            1.5,
                         );
                     }
                     icons::draw(
                         dc,
                         Icon::Close,
                         rect(x + 8.0, y + 8.0, x + w - 8.0, y + h - 8.0),
-                        if state > 1 {
-                            crate::theme::text()
-                        } else {
-                            crate::theme::text_muted()
-                        },
+                        if state > 1 { p.text } else { p.text_muted },
                         1.0,
                     );
                 }
-                Part::Cancel => draw_button(g, dc, &name, (x, y, w, h), Tone::Secondary, state)?,
-                Part::Primary => draw_button(
-                    g,
-                    dc,
-                    &name,
-                    (x, y, w, h),
-                    if matches!(v.mode, Mode::Confirm { .. }) {
-                        Tone::Danger
-                    } else {
-                        Tone::Primary
-                    },
-                    state,
-                )?,
+                Part::Cancel => {
+                    draw_button(g, dc, &name, (x, y, w, h), Tone::Secondary, state)?;
+                    if focused_ring {
+                        stroke_round_w(
+                            dc,
+                            rect(x - 2.0, y - 2.0, x + w + 2.0, y + h + 2.0),
+                            crate::theme::RADIUS + 2.0,
+                            &g.brushes.terracotta,
+                            1.5,
+                        );
+                    }
+                }
+                Part::Primary => {
+                    draw_button(
+                        g,
+                        dc,
+                        &name,
+                        (x, y, w, h),
+                        if matches!(v.mode, Mode::Confirm { .. }) {
+                            Tone::Danger
+                        } else {
+                            Tone::Primary
+                        },
+                        state,
+                    )?;
+                    if focused_ring {
+                        stroke_round_w(
+                            dc,
+                            rect(x - 2.0, y - 2.0, x + w + 2.0, y + h + 2.0),
+                            (h / 2.0).min(16.0) + 2.0,
+                            &g.brushes.terracotta,
+                            1.5,
+                        );
+                    }
+                }
                 Part::Error => {
                     let l = layout(g, &name, &g.formats.error, w)?;
                     crate::text::draw(dc, &l, x, y, &g.brushes.error);
@@ -490,77 +949,342 @@ impl Dialog {
                     let l = layout(g, &name, &g.formats.dialog_note, w)?;
                     crate::text::draw(dc, &l, x, y, &g.brushes.muted);
                 }
-                Part::Schedule(k) if is_text(k) => {
-                    let (format, brush) = match k {
-                        DATE | HOUR | MINUTE => (&g.formats.button, &g.brushes.text),
-                        _ => (&g.formats.dialog_note, &g.brushes.muted),
-                    };
-                    let l = layout(g, &name, format, w)?;
-                    let centred = matches!(k, DATE | HOUR | MINUTE);
-                    let (tx, ty) = if centred {
-                        (x + (w - width(&l)) / 2.0, y + (h - height(&l)) / 2.0)
-                    } else {
-                        (x, y)
-                    };
-                    if centred {
-                        let field = rect(x, y, x + w, y + h);
-                        stroke_round(dc, field, crate::theme::RADIUS, &g.brushes.border);
-                    }
-                    crate::text::draw(dc, &l, tx, ty, brush);
+                Part::Schedule(THEIR_NOW | NOTICE) => {
+                    let l = layout(g, &name, &g.formats.dialog_note, w)?;
+                    crate::text::draw(dc, &l, x, y, &g.brushes.muted);
                 }
-                Part::Schedule(k) => {
+                Part::Schedule(CAL_MONTH) => {
+                    let l = single_line_layout(g, &name, &g.formats.tip, w)?;
+                    crate::text::draw(dc, &l, x, y + (h - height(&l)) / 2.0, &g.brushes.text);
+                }
+                Part::Schedule(CAL_TODAY) => {
                     let r = rect(x, y, x + w, y + h);
-                    let selected =
-                        (k == YOURS && !v.picker.theirs) || (k == THEIRS && v.picker.theirs);
-                    let menu_row = k == CUSTOM || (PRESET..PRESET + 3).contains(&k);
                     if state > 1 {
-                        fill_round(dc, r, crate::theme::RADIUS, &g.brushes.hover);
-                    } else if !menu_row {
-                        fill_round(dc, r, crate::theme::RADIUS, &g.brushes.surface);
+                        fill_round(dc, r, crate::theme::RADIUS_ITEM, &g.brushes.hover);
                     }
-                    if !menu_row {
-                        stroke_round(
+                    stroke_round(
+                        dc,
+                        r,
+                        crate::theme::RADIUS_ITEM,
+                        if focused_ring {
+                            &g.brushes.terracotta
+                        } else {
+                            &g.brushes.border
+                        },
+                    );
+                    let l = layout(g, &name, &g.formats.tile_pill, w)?;
+                    crate::text::draw(
+                        dc,
+                        &l,
+                        x + (w - width(&l)) / 2.0,
+                        y + (h - height(&l)) / 2.0,
+                        if state > 1 {
+                            &g.brushes.text
+                        } else {
+                            &g.brushes.muted
+                        },
+                    );
+                }
+                Part::Schedule(k @ (CAL_PREV | CAL_NEXT)) => {
+                    let enabled = self.schedule_enabled(part);
+                    let r = rect(x, y, x + w, y + h);
+                    if enabled && state > 1 {
+                        fill_round(dc, r, crate::theme::RADIUS_ITEM, &g.brushes.hover);
+                    }
+                    let border = if focused_ring {
+                        &g.brushes.terracotta
+                    } else if enabled {
+                        &g.brushes.border
+                    } else {
+                        &g.brushes.border_soft
+                    };
+                    stroke_round(dc, r, crate::theme::RADIUS_ITEM, border);
+                    let icon = if k == CAL_PREV {
+                        Icon::ChevronLeft
+                    } else {
+                        Icon::ChevronRight
+                    };
+                    let (icx, icy) = (x + w / 2.0, y + h / 2.0);
+                    icons::draw(
+                        dc,
+                        icon,
+                        rect(icx - 7.0, icy - 7.0, icx + 7.0, icy + 7.0),
+                        p.text,
+                        if enabled { 1.0 } else { 0.3 },
+                    );
+                }
+                Part::Schedule(k @ CAL_DAY..CAL_DAY_END) => {
+                    let cell = v.cells[usize::from(k - CAL_DAY)];
+                    let selected = cell.date == v.selected_day;
+                    let pill = rect(x + 3.0, y + 1.0, x + w - 3.0, y + h - 1.0);
+                    if selected {
+                        fill_round(dc, pill, crate::theme::RADIUS_ITEM, &g.brushes.eggshell);
+                    } else if cell.selectable && state > 1 {
+                        fill_round(dc, pill, crate::theme::RADIUS_ITEM, &g.brushes.hover);
+                    }
+                    if focused_ring {
+                        stroke_round_w(
+                            dc,
+                            rect(
+                                pill.left - 1.5,
+                                pill.top - 1.5,
+                                pill.right + 1.5,
+                                pill.bottom + 1.5,
+                            ),
+                            crate::theme::RADIUS_ITEM + 1.5,
+                            &g.brushes.terracotta,
+                            1.5,
+                        );
+                    }
+                    let day_text = cell.date.day().to_string();
+                    let fmt = if selected || cell.is_today {
+                        &g.formats.direct_unread
+                    } else {
+                        &g.formats.direct_name
+                    };
+                    let brush = if selected {
+                        &g.brushes.on_action
+                    } else if !cell.selectable {
+                        &muted_disabled
+                    } else if cell.is_today {
+                        &g.brushes.terracotta_bright
+                    } else if cell.outside {
+                        &muted_outside
+                    } else {
+                        &g.brushes.text
+                    };
+                    let l = layout(g, &day_text, fmt, w)?;
+                    let ty = y + (h - height(&l)) / 2.0
+                        - if cell.is_today && !selected { 1.5 } else { 0.0 };
+                    crate::text::draw(dc, &l, x + (w - width(&l)) / 2.0, ty, brush);
+                    if cell.is_today && !selected {
+                        let dot = D2D1_ELLIPSE {
+                            point: Vector2 {
+                                X: x + w / 2.0,
+                                Y: pill.bottom - 4.5,
+                            },
+                            radiusX: 2.0,
+                            radiusY: 2.0,
+                        };
+                        unsafe { dc.FillEllipse(&dot, &g.brushes.terracotta_bright) };
+                    }
+                }
+                Part::Schedule(TIME_LABEL) => {
+                    let l = layout(g, &name, &g.formats.toast, w)?;
+                    crate::text::draw(dc, &l, x, y + (h - height(&l)) / 2.0, &g.brushes.text);
+                }
+                Part::Schedule(COLON) => {
+                    let l = layout(g, ":", &g.formats.tip, w)?;
+                    crate::text::draw(
+                        dc,
+                        &l,
+                        x + (w - width(&l)) / 2.0,
+                        y + (h - height(&l)) / 2.0 - 1.0,
+                        &g.brushes.muted,
+                    );
+                }
+                Part::Schedule(HOUR | MINUTE) => {
+                    let active = v.focus == part;
+                    let r = rect(x, y, x + w, y + h);
+                    fill_round(dc, r, crate::theme::RADIUS, &g.brushes.blackout);
+                    if active {
+                        stroke_round_w(dc, r, crate::theme::RADIUS, &g.brushes.terracotta, 1.5);
+                    } else {
+                        stroke_round(dc, r, crate::theme::RADIUS, &g.brushes.border);
+                    }
+                    let l = layout(g, &name, &g.formats.tip, w)?;
+                    let tw = width(&l);
+                    let th = height(&l);
+                    let tx = x + (w - tw) / 2.0;
+                    let ty = y + (h - th) / 2.0;
+                    if active && v.input_selected && !name.is_empty() {
+                        fill_round(
+                            dc,
+                            rect(tx - 4.0, ty - 1.0, tx + tw + 4.0, ty + th + 1.0),
+                            crate::theme::RADIUS_SMALL,
+                            &g.brushes.selection,
+                        );
+                    }
+                    crate::text::draw(dc, &l, tx, ty, &g.brushes.text);
+                }
+                Part::Schedule(k @ (AM | PM)) => {
+                    let selected = (k == PM) == (v.hour >= 12);
+                    let r = rect(x, y, x + w, y + h);
+                    let inner_r = (crate::theme::RADIUS - 3.0).max(4.0);
+                    if selected {
+                        fill_round(dc, r, inner_r, &g.brushes.raised);
+                    } else if state > 1 {
+                        fill_round(dc, r, inner_r, &g.brushes.hover);
+                    }
+                    if focused_ring {
+                        stroke_round_w(dc, r, inner_r, &g.brushes.terracotta, 1.5);
+                    }
+                    let fmt = if selected {
+                        &g.formats.tile_pill
+                    } else {
+                        &g.formats.direct_note
+                    };
+                    let l = layout(g, &name, fmt, w)?;
+                    crate::text::draw(
+                        dc,
+                        &l,
+                        x + (w - width(&l)) / 2.0,
+                        y + (h - height(&l)) / 2.0,
+                        if selected {
+                            &g.brushes.text
+                        } else {
+                            &g.brushes.muted
+                        },
+                    );
+                }
+                Part::Schedule(k @ (YOURS | THEIRS)) => {
+                    let selected = (k == THEIRS) == v.picker.theirs;
+                    let r = rect(x, y, x + w, y + h);
+                    if selected {
+                        fill_round(dc, r, crate::theme::RADIUS_PILL, &g.brushes.raised);
+                    } else if state > 1 {
+                        fill_round(dc, r, crate::theme::RADIUS_PILL, &g.brushes.hover);
+                    }
+                    if focused_ring {
+                        stroke_round_w(
                             dc,
                             r,
-                            crate::theme::RADIUS,
-                            if selected {
-                                &g.brushes.terracotta
-                            } else {
-                                &g.brushes.border
-                            },
-                        );
-                    }
-                    if v.focus == p {
-                        stroke_round(
-                            dc,
-                            rect(x - 2.0, y - 2.0, x + w + 2.0, y + h + 2.0),
-                            crate::theme::RADIUS + 2.0,
+                            crate::theme::RADIUS_PILL,
                             &g.brushes.terracotta,
+                            1.5,
                         );
                     }
-                    if let Some(icon) = stepper(k) {
-                        let (cx, cy) = (x + w / 2.0, y + h / 2.0);
-                        icons::draw(
+                    let fmt = if selected {
+                        &g.formats.tile_pill
+                    } else {
+                        &g.formats.direct_note
+                    };
+                    let l = single_line_layout(g, &name, fmt, (w - 16.0).max(20.0))?;
+                    let tw = width(&l).min((w - 16.0).max(20.0));
+                    crate::text::draw(
+                        dc,
+                        &l,
+                        x + (w - tw) / 2.0,
+                        y + (h - height(&l)) / 2.0,
+                        if selected {
+                            &g.brushes.text
+                        } else {
+                            &g.brushes.muted
+                        },
+                    );
+                }
+                Part::Schedule(LOCALS_CARD) => {
+                    let Some(card) = &v.locals_card else { continue };
+                    let r = rect(x, y, x + w, y + h);
+                    fill_round(dc, r, crate::theme::RADIUS, &g.brushes.blackout);
+                    stroke_round(dc, r, crate::theme::RADIUS, &g.brushes.border);
+                    let card_x = x + 12.0;
+                    let card_w = (w - 24.0).max(40.0);
+                    let mut ry = y + 10.0;
+
+                    // Header row: left title, optional right count badge.
+                    let head_l = layout(g, &card.title, &g.formats.head_button, card_w)?;
+                    crate::text::draw(dc, &head_l, card_x, ry, &g.brushes.muted);
+                    if let Some(badge) = &card.count_badge {
+                        let badge_l = layout(g, badge, &g.formats.head, card_w)?;
+                        let bw = width(&badge_l);
+                        crate::text::draw(dc, &badge_l, card_x + card_w - bw, ry, &g.brushes.muted);
+                    }
+                    ry += 16.0 + 8.0;
+
+                    // Member rows: ellipsized name on left, bold tabular time on right.
+                    for (who, when) in &card.rows {
+                        let time_l = layout(g, when, &g.formats.tile_pill, card_w)?;
+                        let time_w = width(&time_l);
+                        let name_max = (card_w - time_w - 12.0).max(24.0);
+                        let name_l = single_line_layout(g, who, &g.formats.picker, name_max)?;
+                        let row_h = 19.0;
+                        crate::text::draw(
                             dc,
-                            icon,
-                            rect(cx - 8.0, cy - 8.0, cx + 8.0, cy + 8.0),
-                            crate::theme::text(),
-                            1.0,
+                            &name_l,
+                            card_x,
+                            ry + (row_h - height(&name_l)) / 2.0,
+                            &g.brushes.muted,
+                        );
+                        crate::text::draw(
+                            dc,
+                            &time_l,
+                            card_x + card_w - time_w,
+                            ry + (row_h - height(&time_l)) / 2.0,
+                            &g.brushes.text,
+                        );
+                        ry += row_h + 5.0;
+                    }
+                    if let Some(extra) = card.overflow_label() {
+                        ry += 1.0;
+                        let extra_l = layout(g, &extra, &g.formats.head, card_w)?;
+                        crate::text::draw(dc, &extra_l, card_x, ry, &g.brushes.muted);
+                    }
+                }
+                Part::Schedule(k) if (PRESET..PRESET + 3).contains(&k) => {
+                    let Some(preset) = v.presets.get(usize::from(k - PRESET)) else {
+                        continue;
+                    };
+                    let r = rect(x, y, x + w, y + h);
+                    if state > 1 {
+                        fill_round(dc, r, crate::theme::RADIUS_ITEM, &g.brushes.hover);
+                    }
+                    if focused_ring {
+                        stroke_round_w(
+                            dc,
+                            r,
+                            crate::theme::RADIUS_ITEM,
+                            &g.brushes.terracotta,
+                            1.5,
+                        );
+                    }
+                    let tw = (w - 20.0).max(40.0);
+                    let title_l = layout(g, &preset.title, &g.formats.direct_name, tw)?;
+                    let title_h = height(&title_l);
+                    if let Some(detail) = &preset.detail {
+                        let detail_l = layout(g, detail, &g.formats.direct_note, tw)?;
+                        let total = title_h + 2.0 + height(&detail_l);
+                        let ty = y + (h - total) / 2.0;
+                        crate::text::draw(dc, &title_l, x + 10.0, ty, &g.brushes.text);
+                        crate::text::draw(
+                            dc,
+                            &detail_l,
+                            x + 10.0,
+                            ty + title_h + 2.0,
+                            &g.brushes.muted,
                         );
                     } else {
-                        let format = if menu_row {
-                            &g.formats.menu_item
-                        } else {
-                            &g.formats.button
-                        };
-                        let l = layout(g, &name, format, w - 24.0)?;
-                        let tx = if menu_row {
-                            x + 12.0
-                        } else {
-                            x + (w - width(&l)) / 2.0
-                        };
-                        crate::text::draw(dc, &l, tx, y + (h - height(&l)) / 2.0, &g.brushes.text);
+                        crate::text::draw(
+                            dc,
+                            &title_l,
+                            x + 10.0,
+                            y + (h - title_h) / 2.0,
+                            &g.brushes.text,
+                        );
                     }
+                }
+                Part::Schedule(CUSTOM) => {
+                    let r = rect(x, y, x + w, y + h);
+                    if state > 1 {
+                        fill_round(dc, r, crate::theme::RADIUS_ITEM, &g.brushes.hover);
+                    }
+                    if focused_ring {
+                        stroke_round_w(
+                            dc,
+                            r,
+                            crate::theme::RADIUS_ITEM,
+                            &g.brushes.terracotta,
+                            1.5,
+                        );
+                    }
+                    let l = layout(g, &name, &g.formats.direct_name, (w - 20.0).max(40.0))?;
+                    crate::text::draw(
+                        dc,
+                        &l,
+                        x + 10.0,
+                        y + (h - height(&l)) / 2.0,
+                        &g.brushes.text,
+                    );
                 }
                 _ => {}
             }
@@ -615,7 +1339,7 @@ impl App {
         live.load_time_zones(&channel);
         let picker = live.schedule_picker(Some(&channel));
         let mut d = Dialog::new(Kind::Schedule, None, Default::default());
-        d.schedule = Some(Box::new(View::new(Mode::Menu, Some(channel), picker)));
+        d.schedule = Some(Box::new(View::new(Mode::Menu, Some(channel), picker, None)));
         self.open_dialog(d);
         self.dialog_changed();
         self.events |= EV_FOCUS;
@@ -634,7 +1358,7 @@ impl App {
             live.load_time_zones(channel);
         }
         let picker = live.schedule_picker(channel.as_deref());
-        let mut v = View::new(Mode::Menu, channel, picker);
+        let mut v = View::new(Mode::Menu, channel, picker, None);
         v.target = Target::Forward;
         v.behind = Some(Box::new(behind));
         let mut d = Dialog::new(Kind::Schedule, None, Default::default());
@@ -672,7 +1396,7 @@ impl App {
         if picker != v.picker {
             let zone_changed = picker.zone() != v.picker.zone();
             v.picker = picker;
-            v.rebuild(zone_changed);
+            v.rebuild(zone_changed, None);
         }
         // A question about a message sent or deleted meanwhile goes.
         let asked = match &v.mode {
@@ -724,8 +1448,24 @@ impl App {
         self.need = true;
     }
 
+    /// Commits any partial numeric edit when clicking empty card space.
+    pub fn schedule_commit_inputs(&mut self) {
+        let Some(v) = self.dialog.as_mut().and_then(|d| d.schedule.as_mut()) else {
+            return;
+        };
+        if v.hour_draft.is_some() || v.minute_draft.is_some() || v.input_selected {
+            v.commit_drafts();
+            v.focus_visible = false;
+            self.dialog_changed();
+        }
+    }
+
     /// Clicks, Enter and UIA Invoke on the card's parts.
     pub fn schedule_activate(&mut self, p: Part) {
+        self.schedule_activate_inner(p, false);
+    }
+
+    fn schedule_activate_inner(&mut self, p: Part, from_keyboard: bool) {
         let Some(d) = &mut self.dialog else { return };
         if !d.schedule_enabled(p) {
             return;
@@ -733,6 +1473,9 @@ impl App {
         d.schedule_focus(p);
         d.error = None;
         let Some(v) = d.schedule.as_mut() else { return };
+        if !from_keyboard {
+            v.focus_visible = false;
+        }
         match (p, v.mode.clone()) {
             (Part::Close | Part::Cancel, _) => return self.dismiss_dialog(),
             (Part::Primary, Mode::Confirm { id, .. }) => {
@@ -744,6 +1487,7 @@ impl App {
                 return self.send_scheduled_now(&id);
             }
             (Part::Primary, Mode::Custom) => {
+                v.commit_drafts();
                 let (day, hour, minute) = v.chosen();
                 match v.picker.custom(day, hour, minute, Timestamp::now()) {
                     Ok(at) => {
@@ -757,12 +1501,14 @@ impl App {
                 }
             }
             (Part::Schedule(k @ (YOURS | THEIRS)), _) => {
-                v.picker.theirs = k == THEIRS;
-                v.rebuild(true);
+                v.switch_zone(k == THEIRS);
             }
             (Part::Schedule(CUSTOM), _) => {
                 v.mode = Mode::Custom;
-                v.rebuild(true);
+                v.rebuild(true, None);
+                v.focus = Part::Schedule(HOUR);
+                v.input_selected = true;
+                v.focus_visible = from_keyboard;
             }
             (Part::Schedule(k), _) if (PRESET..PRESET + 3).contains(&k) => {
                 let Some(preset) = v.presets.get(usize::from(k - PRESET)).cloned() else {
@@ -773,41 +1519,263 @@ impl App {
                 self.dismiss_dialog();
                 return self.schedule_picked(target, preset.at, zone);
             }
-            (Part::Schedule(DATE_PREV), _) => v.day = v.day.saturating_sub(1),
-            (Part::Schedule(DATE_NEXT), _) => v.day = (v.day + 1).min(v.days.len() - 1),
-            (Part::Schedule(HOUR_DOWN), _) => v.hour = (v.hour + 23) % 24,
-            (Part::Schedule(HOUR_UP), _) => v.hour = (v.hour + 1) % 24,
-            (Part::Schedule(MINUTE_DOWN), _) => {
-                v.minute = (v.minute - v.minute % MINUTES + 60 - MINUTES) % 60;
+            (Part::Schedule(CAL_TODAY), Mode::Custom) => {
+                v.go_today();
+                if from_keyboard && let Some(slot) = v.selected_cell_slot() {
+                    v.focus = slot;
+                }
             }
-            (Part::Schedule(MINUTE_UP), _) => {
-                v.minute = (v.minute - v.minute % MINUTES + MINUTES) % 60;
+            (Part::Schedule(CAL_PREV), Mode::Custom) => v.step_month(-1),
+            (Part::Schedule(CAL_NEXT), Mode::Custom) => v.step_month(1),
+            (Part::Schedule(k @ CAL_DAY..CAL_DAY_END), Mode::Custom) => {
+                let day = v.cells[usize::from(k - CAL_DAY)].date;
+                v.select_day(day);
+                if let Some(slot) = v.selected_cell_slot() {
+                    v.focus = slot;
+                }
             }
-            (Part::Schedule(HALF), _) => v.hour = (v.hour + 12) % 24,
+            (Part::Schedule(HOUR | MINUTE), Mode::Custom) => {
+                v.input_selected = true;
+            }
+            (Part::Schedule(k @ (AM | PM)), Mode::Custom) => {
+                v.commit_drafts();
+                v.hour = scheduled::set_hour_pm(v.hour, k == PM);
+            }
             _ => return,
         }
         self.dialog_changed();
         self.events |= EV_FOCUS;
     }
 
-    /// Keys on the card: Tab (and the arrows) move between its buttons,
-    /// Enter and Space press the focused one, Escape closes.
+    /// Direct numeric entry and shortcuts on the Custom time inputs.
+    pub fn schedule_char(&mut self, c: u16) {
+        let Some(ch) = char::from_u32(u32::from(c)) else {
+            return;
+        };
+        let Some(d) = &mut self.dialog else { return };
+        let Some(v) = d.schedule.as_mut() else { return };
+        if v.mode != Mode::Custom {
+            return;
+        }
+        match ch {
+            ':' if v.focus == Part::Schedule(HOUR) => {
+                v.commit_drafts();
+                v.focus = Part::Schedule(MINUTE);
+                v.input_selected = true;
+                self.dialog_changed();
+                self.events |= EV_FOCUS;
+            }
+            'a' | 'A' | 'p' | 'P'
+                if v.hour12 && matches!(v.focus, Part::Schedule(HOUR | MINUTE | AM | PM)) =>
+            {
+                v.commit_drafts();
+                v.hour = scheduled::set_hour_pm(v.hour, matches!(ch, 'p' | 'P'));
+                d.error = None;
+                self.dialog_changed();
+            }
+            '0'..='9' if v.focus == Part::Schedule(HOUR) => {
+                let draft = if v.input_selected {
+                    v.input_selected = false;
+                    v.hour_draft.insert(String::new())
+                } else {
+                    v.hour_draft.get_or_insert_with(String::new)
+                };
+                if draft.len() < 2 {
+                    draft.push(ch);
+                }
+                if let Some(h24) = scheduled::parse_hour_live(draft, v.hour12, v.hour >= 12) {
+                    v.hour = h24;
+                    d.error = None;
+                }
+                self.dialog_changed();
+            }
+            '0'..='9' if v.focus == Part::Schedule(MINUTE) => {
+                let draft = if v.input_selected {
+                    v.input_selected = false;
+                    v.minute_draft.insert(String::new())
+                } else {
+                    v.minute_draft.get_or_insert_with(String::new)
+                };
+                if draft.len() < 2 {
+                    draft.push(ch);
+                }
+                if let Some(m) = scheduled::parse_minute_live(draft) {
+                    v.minute = m;
+                    d.error = None;
+                }
+                self.dialog_changed();
+            }
+            _ => {}
+        }
+    }
+
+    /// Scroll wheel stepping when hovering the Hour or Minute input.
+    pub fn schedule_wheel(&mut self, hit: Option<Part>, delta: i8) {
+        let Some(d) = &mut self.dialog else { return };
+        let Some(v) = d.schedule.as_mut() else { return };
+        if v.mode != Mode::Custom {
+            return;
+        }
+        match hit {
+            Some(Part::Schedule(HOUR)) => {
+                v.commit_drafts();
+                v.hour = scheduled::step_hour(v.hour, delta);
+                v.focus = Part::Schedule(HOUR);
+                v.input_selected = true;
+                d.error = None;
+            }
+            Some(Part::Schedule(MINUTE)) => {
+                v.commit_drafts();
+                v.minute = scheduled::step_minute(v.minute, delta);
+                v.focus = Part::Schedule(MINUTE);
+                v.input_selected = true;
+                d.error = None;
+            }
+            _ => return,
+        }
+        self.dialog_changed();
+    }
+
+    /// Keys on the card: Tab moves between controls (calendar grid counts as
+    /// one roving stop), arrows navigate calendar days or step time fields,
+    /// Enter submits from time/calendar controls, Escape closes.
     pub fn schedule_key(&mut self, vk: VIRTUAL_KEY, shift: bool) {
         let Some(d) = &mut self.dialog else { return };
         let Some(v) = &d.schedule else { return };
         let focus = v.focus;
+        let mode = v.mode.clone();
         match vk {
             VK_ESCAPE => return self.dismiss_dialog(),
-            VK_RETURN | VK_SPACE => return self.schedule_activate(focus),
+            VK_RETURN => {
+                if mode == Mode::Custom
+                    && matches!(focus, Part::Schedule(k) if is_input(k) || is_cal_day(k))
+                {
+                    return self.schedule_activate_inner(Part::Primary, true);
+                }
+                return self.schedule_activate_inner(focus, true);
+            }
+            VK_BACK if mode == Mode::Custom && matches!(focus, Part::Schedule(HOUR | MINUTE)) => {
+                if let Some(v) = d.schedule.as_mut() {
+                    let is_hour = focus == Part::Schedule(HOUR);
+                    if v.input_selected {
+                        v.input_selected = false;
+                        if is_hour {
+                            v.hour_draft = Some(String::new());
+                        } else {
+                            v.minute_draft = Some(String::new());
+                        }
+                    } else if is_hour {
+                        let draft = v
+                            .hour_draft
+                            .get_or_insert_with(|| scheduled::format_hour_input(v.hour, v.hour12));
+                        draft.pop();
+                        if let Some(h24) = scheduled::parse_hour_live(draft, v.hour12, v.hour >= 12)
+                        {
+                            v.hour = h24;
+                            d.error = None;
+                        }
+                    } else {
+                        let draft = v
+                            .minute_draft
+                            .get_or_insert_with(|| scheduled::format_minute_input(v.minute));
+                        draft.pop();
+                        if let Some(m) = scheduled::parse_minute_live(draft) {
+                            v.minute = m;
+                            d.error = None;
+                        }
+                    }
+                }
+            }
+            VK_UP | VK_DOWN
+                if mode == Mode::Custom && matches!(focus, Part::Schedule(HOUR | MINUTE)) =>
+            {
+                let delta = if vk == VK_UP { 1 } else { -1 };
+                if let Some(v) = d.schedule.as_mut() {
+                    v.commit_drafts();
+                    if focus == Part::Schedule(HOUR) {
+                        v.hour = scheduled::step_hour(v.hour, delta);
+                    } else {
+                        v.minute = scheduled::step_minute(v.minute, delta);
+                    }
+                    v.input_selected = true;
+                }
+                d.error = None;
+            }
+            VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN
+                if mode == Mode::Custom && matches!(focus, Part::Schedule(k) if is_cal_day(k)) =>
+            {
+                let delta = match vk {
+                    VK_LEFT => -1,
+                    VK_RIGHT => 1,
+                    VK_UP => -7,
+                    _ => 7,
+                };
+                if let Some(v) = d.schedule.as_mut() {
+                    if let Some(next) =
+                        scheduled::shift_day_clamped(v.selected_day, delta, v.min_day, v.max_day)
+                    {
+                        v.select_day(next);
+                        if let Some(slot) = v.selected_cell_slot() {
+                            v.focus = slot;
+                        }
+                        d.error = None;
+                    }
+                    v.focus_visible = true;
+                }
+            }
+            VK_LEFT | VK_RIGHT | VK_SPACE
+                if matches!(focus, Part::Schedule(YOURS | THEIRS | AM | PM)) =>
+            {
+                let next = match focus {
+                    Part::Schedule(YOURS) => Part::Schedule(THEIRS),
+                    Part::Schedule(THEIRS) => Part::Schedule(YOURS),
+                    Part::Schedule(AM) => Part::Schedule(PM),
+                    _ => Part::Schedule(AM),
+                };
+                if let Some(v) = d.schedule.as_mut() {
+                    v.focus_visible = true;
+                }
+                return self.schedule_activate_inner(next, true);
+            }
+            VK_SPACE => {
+                if matches!(focus, Part::Schedule(k) if is_input(k)) {
+                    return;
+                }
+                return self.schedule_activate_inner(focus, true);
+            }
             VK_TAB | VK_UP | VK_DOWN | VK_LEFT | VK_RIGHT => {
                 let back = shift && vk == VK_TAB || vk == VK_UP || vk == VK_LEFT;
-                let choices: Vec<_> = d.parts().filter(|p| button(*p)).collect();
+                let selected_day_slot = d.view().selected_cell_slot();
+                let mut seen_cal = false;
+                let choices: Vec<_> = d
+                    .parts()
+                    .filter(|p| {
+                        if !d.schedule_enabled(*p) {
+                            return false;
+                        }
+                        if matches!(p, Part::Schedule(k) if is_cal_day(*k)) {
+                            if seen_cal {
+                                return false;
+                            }
+                            if Some(*p) == selected_day_slot {
+                                seen_cal = true;
+                                return true;
+                            }
+                            return false;
+                        }
+                        true
+                    })
+                    .collect();
                 if choices.is_empty() {
                     return;
                 }
                 let i = choices.iter().position(|p| *p == focus).unwrap_or(0);
                 let n = choices.len();
-                d.schedule_focus(choices[(i + if back { n - 1 } else { 1 }) % n]);
+                let target = choices[(i + if back { n - 1 } else { 1 }) % n];
+                d.schedule_focus(target);
+                if let Some(v) = d.schedule.as_mut() {
+                    v.focus_visible = true;
+                }
             }
             _ => return,
         }
@@ -1700,10 +2668,14 @@ impl App {
                 .as_ref()
                 .is_some_and(|(_, zone)| *zone == item.time_zone);
         }
-        let mut v = View::new(mode, Some(item.channel_id.clone()), picker);
+        let mut v = View::new(
+            mode,
+            Some(item.channel_id.clone()),
+            picker,
+            if reschedule { item.at() } else { None },
+        );
         if reschedule {
             v.target = Target::Reschedule(item.id.clone());
-            v.rebuild(true);
         }
         let mut d = Dialog::new(Kind::Schedule, None, Default::default());
         d.schedule = Some(Box::new(v));

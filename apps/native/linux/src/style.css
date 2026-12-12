@@ -1539,6 +1539,238 @@ button.scheduled-bar.open .scheduled-chevron {
   background: @caper_surface_conversation;
 }
 
+.schedule-switch {
+  padding: 2px;
+  border: 1px solid @caper_border;
+  border-radius: 10px;
+  background: @caper_blackout;
+}
+
+.schedule-switch button {
+  min-height: 28px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: @caper_text_muted;
+  font-size: 13px;
+  font-weight: 500;
+  box-shadow: none;
+}
+
+.schedule-switch button:hover {
+  color: @caper_text;
+}
+
+.schedule-switch button:checked {
+  background: @caper_surface_raised;
+  color: @caper_text;
+  font-weight: 600;
+}
+
+.schedule-dialog separator {
+  background: @caper_border;
+  min-height: 1px;
+}
+
+.schedule-cal-month {
+  font-size: 14px;
+  font-weight: 600;
+  color: @caper_text;
+}
+
+button.schedule-cal-today {
+  min-height: 26px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: @caper_text_muted;
+  font-size: 12px;
+  font-weight: 500;
+  box-shadow: none;
+}
+
+button.schedule-cal-today:hover {
+  background: @caper_surface_hover;
+  color: @caper_text;
+}
+
+button.schedule-cal-step {
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  box-shadow: none;
+}
+
+button.schedule-cal-step:hover:not(:disabled) {
+  background: @caper_surface_hover;
+}
+
+button.schedule-cal-step:disabled {
+  opacity: 0.35;
+}
+
+.schedule-cal-weekday {
+  color: @caper_text_muted;
+  font-size: 11px;
+  font-weight: 500;
+  padding: 2px 0;
+}
+
+button.schedule-cal-day {
+  min-width: 0;
+  min-height: 36px;
+  padding: 0;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: @caper_text;
+  font-size: 13px;
+  font-weight: 500;
+  font-feature-settings: "tnum";
+  box-shadow: none;
+}
+
+button.schedule-cal-day:hover:not(:disabled):not(.selected) {
+  background: @caper_surface_hover;
+}
+
+button.schedule-cal-day.outside {
+  color: alpha(@caper_text_muted, 0.72);
+}
+
+button.schedule-cal-day.today:not(.selected) {
+  color: @caper_terracotta_bright;
+  font-weight: 600;
+}
+
+button.schedule-cal-day.selected {
+  background: @caper_action;
+  color: @caper_on_action;
+  font-weight: 600;
+}
+
+button.schedule-cal-day.selected:hover {
+  background: @caper_action_hover;
+  color: @caper_on_action;
+}
+
+button.schedule-cal-day:disabled {
+  color: alpha(@caper_text_muted, 0.38);
+}
+
+.schedule-cal-dot {
+  min-width: 4px;
+  min-height: 4px;
+  border-radius: 999px;
+  background: @caper_terracotta_bright;
+}
+
+.schedule-time-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: @caper_text_muted;
+}
+
+.schedule-time-colon {
+  font-size: 15px;
+  font-weight: 600;
+  color: @caper_text_muted;
+}
+
+entry.schedule-time-input {
+  min-width: 48px;
+  min-height: 36px;
+  padding: 0 6px;
+  border: 1px solid @caper_border;
+  border-radius: 10px;
+  background: @caper_blackout;
+  color: @caper_text;
+  font-size: 15px;
+  font-weight: 600;
+  font-feature-settings: "tnum";
+  box-shadow: none;
+}
+
+entry.schedule-time-input:focus-within {
+  border-color: @caper_terracotta_bright;
+}
+
+.schedule-ampm {
+  margin-left: 4px;
+  padding: 2px;
+  border: 1px solid @caper_border;
+  border-radius: 10px;
+  background: @caper_blackout;
+}
+
+.schedule-ampm button {
+  min-width: 34px;
+  min-height: 30px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: @caper_text_muted;
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: none;
+}
+
+.schedule-ampm button:hover {
+  color: @caper_text;
+}
+
+.schedule-ampm button:checked {
+  background: @caper_surface_raised;
+  color: @caper_text;
+}
+
+.schedule-locals {
+  padding: 10px 12px;
+  border: 1px solid @caper_border;
+  border-radius: 12px;
+  background: @caper_blackout;
+}
+
+.schedule-locals-head {
+  margin-bottom: 2px;
+}
+
+.schedule-locals-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: @caper_text_muted;
+}
+
+.schedule-locals-count {
+  font-size: 12px;
+  color: @caper_text_muted;
+  font-feature-settings: "tnum";
+}
+
+.schedule-local-name {
+  font-size: 13px;
+  color: @caper_text_muted;
+}
+
+.schedule-local-time {
+  font-size: 13px;
+  font-weight: 600;
+  color: @caper_text;
+  font-feature-settings: "tnum";
+}
+
+.schedule-locals-more {
+  font-size: 12px;
+  color: @caper_text_muted;
+  margin-top: 2px;
+}
+
 /* Members */
 .members {
   background: @caper_surface_sidebar;
