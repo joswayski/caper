@@ -143,6 +143,9 @@ pub enum Id {
     /// bottom (`jump`): its label (text) and its Jump to latest button.
     JumpLabel,
     Jump,
+    /// The empty stage's "Message <owner>" button, when the space has no
+    /// channels to browse.
+    EmptyMessage,
     /// View original on row `i`'s quote.
     Original(usize),
     /// Row `i`'s "(edited)" marker, which opens its message history.
@@ -592,6 +595,7 @@ fn children(a: &App, id: Id) -> Vec<Id> {
             .chain(a.visible_rows().map(Id::Row).filter(|&id| exists(a, id)))
             .chain(a.foot_rect().map(|_| Id::Newer))
             .chain(a.jump_rect().into_iter().flat_map(|_| [Id::JumpLabel, Id::Jump]))
+            .chain(a.empty_message_rect().map(|_| Id::EmptyMessage))
             .collect(),
         Id::Members => [SPartM::Open, SPartM::Field, SPartM::Close]
             .into_iter()
@@ -671,7 +675,7 @@ fn parent(id: Id) -> Option<Id> {
         Id::DmItem(_) => Id::DmMenu,
         Id::Row(_) => Id::History,
         Id::Control(i, _) | Id::Tool(i, _) | Id::ReactionError(i) => Id::Row(i),
-        Id::Older | Id::Newer | Id::JumpLabel | Id::Jump => Id::History,
+        Id::Older | Id::Newer | Id::JumpLabel | Id::Jump | Id::EmptyMessage => Id::History,
         Id::Original(i)
         | Id::Edited(i)
         | Id::Joiner(i, _)
@@ -843,6 +847,7 @@ fn exists(a: &App, id: Id) -> bool {
         Id::Older => a.dialog.is_none() && a.head_rect().is_some(),
         Id::Newer => a.dialog.is_none() && a.foot_rect().is_some(),
         Id::JumpLabel | Id::Jump => a.dialog.is_none() && a.jump_rect().is_some(),
+        Id::EmptyMessage => a.dialog.is_none() && a.empty_message_rect().is_some(),
         Id::Original(i) => a.dialog.is_none() && a.quote_link_rect(i).is_some(),
         Id::Forward(i, p) => {
             a.dialog.is_none() && a.forward_parts(false, i).iter().any(|(q, _, _)| *q == p)
@@ -1106,6 +1111,7 @@ fn name(a: &App, id: Id) -> String {
         Id::Newer => a.foot_head().label.into(),
         Id::JumpLabel => a.jump.text(),
         Id::Jump => a.jump.name(),
+        Id::EmptyMessage => a.empty_message_name(),
         Id::Original(_) => "View original".into(),
         Id::Forward(i, p) => a
             .forward_parts(false, i)
@@ -1365,7 +1371,9 @@ fn control_type(id: Id) -> UIA_CONTROLTYPE_ID {
         Id::Gif(GPart::Search) => UIA_EditControlTypeId,
         Id::Gif(_) => UIA_ButtonControlTypeId,
         Id::Reply => UIA_TextControlTypeId,
-        Id::Older | Id::Newer | Id::Jump | Id::MemberMore => UIA_ButtonControlTypeId,
+        Id::Older | Id::Newer | Id::Jump | Id::EmptyMessage | Id::MemberMore => {
+            UIA_ButtonControlTypeId
+        }
         Id::JumpLabel => UIA_TextControlTypeId,
         Id::Original(_) | Id::Embed(..) => UIA_HyperlinkControlTypeId,
         Id::Forward(_, ForwardPart::Body)
@@ -1608,6 +1616,7 @@ fn runtime_id(id: Id) -> [i32; 3] {
         Id::MemberMore => (11, 0),
         Id::Newer => (26, 0),
         Id::Jump => (97, 0),
+        Id::EmptyMessage => (101, 0),
         Id::JumpLabel => (97, 1),
         Id::Original(i) => (27, i),
         Id::Forward(i, p) => {
@@ -1874,6 +1883,7 @@ fn node_rect(a: &App, id: Id) -> (f32, f32, f32, f32) {
         Id::Newer => a.foot_rect().unwrap_or((0.0, 0.0, 0.0, 0.0)),
         Id::JumpLabel => a.jump_label_rect().unwrap_or((0.0, 0.0, 0.0, 0.0)),
         Id::Jump => a.jump_button_rect().unwrap_or((0.0, 0.0, 0.0, 0.0)),
+        Id::EmptyMessage => a.empty_message_rect().unwrap_or((0.0, 0.0, 0.0, 0.0)),
         Id::Original(i) => a.quote_link_rect(i).unwrap_or((0.0, 0.0, 0.0, 0.0)),
         Id::Forward(i, p) => a
             .forward_parts(false, i)
@@ -2096,6 +2106,7 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
             | Id::MemberMore
             | Id::Newer
             | Id::Jump
+            | Id::EmptyMessage
             | Id::Original(_)
             | Id::Edited(_)
             | Id::Joiner(..)
@@ -2796,6 +2807,7 @@ impl IInvokeProvider_Impl for Node_Impl {
                 Id::MemberMore => a.load_more_members(),
                 Id::Newer => a.foot_activate(),
                 Id::Jump => a.jump_activate(),
+                Id::EmptyMessage => a.message_space_owner(),
                 Id::Original(i) => a.view_original_of(i),
                 Id::Forward(i, p) => a.forward_activate(false, i, p),
                 Id::Edited(i) => a.open_history_of(i),

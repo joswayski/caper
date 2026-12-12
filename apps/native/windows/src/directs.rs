@@ -1935,7 +1935,43 @@ impl App {
         x >= bx && x <= bx + bw && y >= by && y <= by + bh
     }
 
+    /// The empty stage's "Message <owner>" button is under (`x`, `y`).
+    pub fn empty_message_hit(&self, x: f32, y: f32) -> bool {
+        self.empty_message_bounds
+            .is_some_and(|(bx, by, bw, bh)| x >= bx && x < bx + bw && y >= by && y < by + bh)
+    }
+
+    /// Where the empty stage's "Message <owner>" button is drawn, if shown.
+    pub fn empty_message_rect(&self) -> Option<Rect> {
+        self.empty_message_bounds
+    }
+
+    /// Its label, as drawn.
+    pub fn empty_message_name(&self) -> String {
+        self.live
+            .as_ref()
+            .and_then(Live::space_owner_to_message)
+            .map_or_else(String::new, |owner| {
+                format!("Message {}", owner.display_name)
+            })
+    }
+
+    /// The empty stage's Message button: your DM with the space's owner.
+    pub fn message_space_owner(&mut self) {
+        self.set_browsing(false);
+        if let Some(live) = &mut self.live {
+            live.message_space_owner();
+        }
+        self.need = true;
+    }
+
     pub fn empty_squishy_move(&mut self, x: f32, y: f32) -> bool {
+        let hover = self.empty_message_hit(x, y);
+        if hover != self.empty_message_hover {
+            self.empty_message_hover = hover;
+            self.empty_drawn = None;
+            self.need = true;
+        }
         let Some(bounds) = self.empty_squishy_bounds else {
             return false;
         };
@@ -1954,6 +1990,10 @@ impl App {
     }
 
     pub fn empty_squishy_leave(&mut self) {
+        if std::mem::take(&mut self.empty_message_hover) {
+            self.empty_drawn = None;
+            self.need = true;
+        }
         if self.empty_squishy.hovering {
             self.empty_squishy.leave_pointer();
             self.empty_drawn = None;
@@ -2005,6 +2045,7 @@ impl App {
             self.set_empty_squishy_timer(false);
             self.flush_empty_squishy();
             self.empty_drawn = None;
+            self.empty_message_bounds = None;
             // Bounds mark a panel on screen. `empty_drawn` only caches its
             // last frame, and the caper's animation clears it, so it can't
             // say whether the panel still needs moving away.
@@ -2029,6 +2070,13 @@ impl App {
             unsafe { IsIconic(self.hwnd).as_bool() || GetForegroundWindow() != self.hwnd };
         self.set_empty_squishy_timer(!inactive && !self.empty_squishy.is_idle_at_rest());
         let (title, note) = self.c.empty_text();
+        // No channels to browse: "Message <owner>" under the note (web).
+        let message = self
+            .live
+            .as_ref()
+            .filter(|_| !self.c.has_conversation())
+            .and_then(Live::space_owner_to_message)
+            .map(|owner| format!("Message {}", owner.display_name));
         let lw = self.list_w();
         let vh = self.vh();
         // Unchanged text, place and scale, and a caper that hasn't moved
@@ -2036,11 +2084,15 @@ impl App {
         let key = (
             (title, note),
             [lw, self.list_x(), vh, self.history_y(), self.scale],
+            message,
+            self.empty_message_hover,
         );
         if self.empty_drawn.as_ref() == Some(&key) {
             return Ok(());
         }
         let note = key.0.1.clone();
+        let message = key.2.clone();
+        let hover = key.3;
         self.empty_drawn = Some(key);
         let s = self.scale;
         let g = &self.g;
@@ -2055,12 +2107,39 @@ impl App {
         const CAPER_SIZE: f32 = 144.0;
         let caper_h = CAPER_SIZE + 4.0;
         let th = t.as_ref().map_or(0.0, |l| gfx::metrics(l).height + 4.0);
-        let h = caper_h + th + gfx::metrics(&n).height;
+        let text_h = caper_h + th + gfx::metrics(&n).height;
+        const BUTTON_H: f32 = 38.0;
+        const BUTTON_GAP: f32 = 18.0;
+        let button_w = match &message {
+            Some(label) => {
+                let l = crate::overlay::layout(g, label, &g.formats.button, w)?;
+                (crate::overlay::width(&l) + crate::overlay::BUTTON_ICON_W + 32.0).min(w)
+            }
+            None => 0.0,
+        };
+        let h = text_h
+            + if message.is_some() {
+                BUTTON_GAP + BUTTON_H
+            } else {
+                0.0
+            };
         let px = |v: f32| (v * s).ceil().max(1.0) as u32;
         let panel_x = self.list_x() + 24.0;
         let panel_y = self.history_y() + (vh - h) / 2.0;
         let left = ((w - CAPER_SIZE) / 2.0).max(0.0);
         self.empty_squishy_bounds = Some((panel_x + left, panel_y, CAPER_SIZE, CAPER_SIZE));
+        let button = (
+            (w - button_w) / 2.0,
+            text_h + BUTTON_GAP,
+            button_w,
+            BUTTON_H,
+        );
+        self.empty_message_bounds = message.is_some().then_some((
+            panel_x + button.0,
+            panel_y + button.1,
+            button.2,
+            button.3,
+        ));
         self.empty_p.ensure(g, px(w), px(h))?;
         self.empty_p
             .offset((panel_x * s).round(), (panel_y * s).round())?;
@@ -2072,6 +2151,17 @@ impl App {
                 text::draw(dc, t, 0.0, caper_h, &g.brushes.text);
             }
             text::draw(dc, &n, 0.0, caper_h + th, &g.brushes.muted);
+            if let Some(label) = &message {
+                crate::overlay::draw_icon_button(
+                    g,
+                    dc,
+                    Icon::MessageCircle,
+                    label,
+                    button,
+                    Tone::Primary,
+                    if hover { 2 } else { 1 },
+                )?;
+            }
             Ok(())
         })
     }

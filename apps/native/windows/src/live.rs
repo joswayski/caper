@@ -2207,6 +2207,36 @@ impl Live {
         }
     }
 
+    /// Whom the empty stage's Message button reaches: the open space's
+    /// owner, when it has no channel to browse or invitation to accept and
+    /// you can't create a channel.
+    pub fn space_owner_to_message(&self) -> Option<&core::Member> {
+        let d = self.detail.as_ref()?;
+        if !d.has_no_channels() || self.can(caper_client::permissions::MANAGE_CHANNELS) {
+            return None;
+        }
+        d.owner_other_than(self.account_id.as_deref())
+    }
+
+    /// The empty stage's Message button: opens your DM with the space's
+    /// owner as it is (a pending request is previewed, not accepted), or
+    /// starts it.
+    pub fn message_space_owner(&mut self) {
+        let Some(owner) = self.space_owner_to_message() else {
+            return;
+        };
+        let (id, username) = (owner.id.clone(), owner.username.clone());
+        let existing = self
+            .directs
+            .iter()
+            .find(|d| d.group.is_none() && d.peer.as_ref().is_some_and(|p| p.id == id))
+            .map(|d| d.id.clone());
+        match existing {
+            Some(direct) => self.open_direct(direct),
+            None => self.create_direct(username),
+        }
+    }
+
     /// Starts a group with `usernames` (two or more), or reopens the one
     /// with exactly them unless `separate`; it opens like a created DM.
     pub fn create_group(&mut self, usernames: Vec<String>, separate: bool) {

@@ -650,11 +650,20 @@ pub struct App {
     /// What it last drew: its text, then the list's width and left, the
     /// history's height and top, and the scale. The squishy's handlers clear
     /// it when the caper moves.
-    empty_drawn: Option<((Option<&'static str>, String), [f32; 5])>,
+    empty_drawn: Option<(
+        (Option<&'static str>, String),
+        [f32; 5],
+        Option<String>,
+        bool,
+    )>,
     empty_squishy: caper_client::squishy::SquishyCaper,
     empty_squishy_batcher: caper_client::squishy::SquishBatcher,
     empty_squishy_last: Option<std::time::Instant>,
     empty_squishy_bounds: Option<(f32, f32, f32, f32)>,
+    /// The empty stage's "Message <owner>" button, when the space has no
+    /// channels to browse, and whether the pointer is over it.
+    empty_message_bounds: Option<(f32, f32, f32, f32)>,
+    empty_message_hover: bool,
     empty_squishy_key: Option<String>,
     empty_squishy_timer: bool,
     pub reply: Option<actions::ReplyBar>,
@@ -1175,6 +1184,8 @@ impl App {
                 empty_squishy_batcher: Default::default(),
                 empty_squishy_last: None,
                 empty_squishy_bounds: None,
+                empty_message_bounds: None,
+                empty_message_hover: false,
                 empty_squishy_key: None,
                 empty_squishy_timer: false,
                 reply: None,
@@ -4091,6 +4102,10 @@ impl App {
                 if self.empty_squishy_down(x, y) {
                     return None;
                 }
+                if self.empty_message_hit(x, y) {
+                    self.message_space_owner();
+                    return None;
+                }
                 if !self.jump_button_at(x, y) {
                     self.set_jump_kb(false);
                 }
@@ -4381,6 +4396,7 @@ impl App {
                             || self.spoiler_at(x, y).is_some()
                             || self.person_at(x, y).is_some()
                             || self.empty_squishy_hit(x, y)
+                            || self.empty_message_hit(x, y)
                             || self.reply_cancel_rect().is_some_and(|(l, t, w, h)| {
                                 x >= l && x < l + w && y >= t && y < t + h
                             })
