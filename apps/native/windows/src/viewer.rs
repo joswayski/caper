@@ -1000,7 +1000,7 @@ const BITMAPV5HEADER_SIZE: u32 = 124;
 /// clipboard was busy.
 fn set_clipboard_image(hwnd: HWND, copied: &Copied) -> bool {
     unsafe {
-        if OpenClipboard(Some(hwnd)).is_err() {
+        if !crate::open_clipboard(hwnd) {
             return false;
         }
         let _ = EmptyClipboard();

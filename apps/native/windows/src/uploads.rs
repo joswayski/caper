@@ -1015,7 +1015,7 @@ pub(crate) fn clipboard_files(hwnd: HWND) -> Vec<(PathBuf, Option<Arc<Scratch>>)
     // Only copies while the clipboard is open: other apps wait for it, so a
     // large picture's PNG encoding happens after it closes.
     let (files, png, dib) = unsafe {
-        if OpenClipboard(Some(hwnd)).is_err() {
+        if !crate::open_clipboard(hwnd) {
             return Vec::new();
         }
         let copied = if IsClipboardFormatAvailable(CF_HDROP.0 as u32).is_ok() {

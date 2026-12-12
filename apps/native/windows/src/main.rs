@@ -7216,9 +7216,21 @@ fn side_layouts(
     Ok((channels, members))
 }
 
+/// Opens the clipboard, waiting briefly while another app holds it.
+/// Clipboard history and clipboard managers open it right after every copy,
+/// so a single try now and then loses a copy or paste (Chromium retries too).
+pub(crate) fn open_clipboard(hwnd: HWND) -> bool {
+    (0..5).any(|attempt| {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        unsafe { OpenClipboard(Some(hwnd)) }.is_ok()
+    })
+}
+
 fn set_clipboard(hwnd: HWND, text: &[u16]) {
     unsafe {
-        if OpenClipboard(Some(hwnd)).is_err() {
+        if !open_clipboard(hwnd) {
             return;
         }
         let _ = EmptyClipboard();
@@ -7238,7 +7250,7 @@ fn set_clipboard(hwnd: HWND, text: &[u16]) {
 fn get_clipboard(hwnd: HWND) -> Vec<u16> {
     let mut out = Vec::new();
     unsafe {
-        if OpenClipboard(Some(hwnd)).is_err() {
+        if !open_clipboard(hwnd) {
             return out;
         }
         if let Ok(h) = GetClipboardData(CF_UNICODETEXT.0 as u32) {
