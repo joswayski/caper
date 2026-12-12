@@ -4170,6 +4170,17 @@ button.history-button {
   box-shadow: 0 0 0 2px @caper_voice_green;
 }
 
+/* Others' faces in your call open their audio: bare avatars, not chips. */
+.room-faces button.room-face {
+  padding: 0;
+  min-width: 0;
+  min-height: 0;
+  border: none;
+  border-radius: 999px;
+  background: none;
+  box-shadow: none;
+}
+
 .room-more {
   min-width: 19px;
   min-height: 19px;

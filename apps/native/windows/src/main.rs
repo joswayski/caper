@@ -4205,7 +4205,7 @@ impl App {
                         }
                     } else if let Some(p) = self.voice_at(x, y) {
                         self.voice_activate(p);
-                    } else if self.on_call(x, y) {
+                    } else if self.on_call(x, y) || self.open_call_people_at(x, y) {
                     } else if let Some(spot) = self.hover_invite {
                         self.invite_activate(spot);
                     } else if self.space_options_hover {
@@ -4258,6 +4258,7 @@ impl App {
                     && let Some(thread::Part::Row(i)) = self.thread_hit(x, y)
                 {
                     self.open_thread_context_menu(i, x, y);
+                } else if self.open_call_people_at(x, y) {
                 } else if let Some(i) = self.hover_space {
                     // Right-click, or press and hold on a touch screen: the
                     // space name's menu, out from the tile.

@@ -734,6 +734,7 @@ impl App {
         let shown = people.len().min(3);
         let faces = gtk::Fixed::new();
         faces.add_css_class("room-faces");
+        let me = self.voice.borrow().self_id.clone();
         {
             let voice = self.voice.borrow();
             let now = Instant::now();
@@ -758,7 +759,25 @@ impl App {
                         person.muted,
                     ));
                 }
-                faces.put(&avatar.root, index as f64 * 14.0, 0.0);
+                // In your call, someone else's face opens their audio, as
+                // the drawer's person buttons do.
+                if own && person.id != me {
+                    let button: gtk::Button =
+                        crate::app::named("GtkButton", &format!("{} audio", person.name));
+                    button.add_css_class("flat");
+                    button.add_css_class("room-face");
+                    button.set_child(Some(&avatar.root));
+                    button.set_tooltip_text(Some("User volume"));
+                    let (weak, id) = (Rc::downgrade(self), person.id.clone());
+                    button.connect_clicked(move |button| {
+                        if let Some(app) = weak.upgrade() {
+                            app.participant_audio(&id, button.upcast_ref());
+                        }
+                    });
+                    faces.put(&button, index as f64 * 14.0, 0.0);
+                } else {
+                    faces.put(&avatar.root, index as f64 * 14.0, 0.0);
+                }
             }
         }
         faces.set_size_request(19 + (shown.saturating_sub(1) as i32) * 14, 19);
@@ -782,7 +801,23 @@ impl App {
         });
 
         if own {
-            let me = self.voice.borrow().self_id.clone();
+            // Anywhere else on the row, or a right click, opens the first
+            // other person's audio. On release, as buttons and the list's
+            // row activation: a face button claims its own click first, and
+            // claiming here keeps the channel row from activating too.
+            // Alone, the click stays the channel row's.
+            if let Some(first) = people.iter().find(|person| person.id != me) {
+                let click = gtk::GestureClick::new();
+                click.set_button(0);
+                let (weak, id, anchor) = (Rc::downgrade(self), first.id.clone(), list.clone());
+                click.connect_released(move |gesture, _, _, _| {
+                    gesture.set_state(gtk::EventSequenceState::Claimed);
+                    if let Some(app) = weak.upgrade() {
+                        app.participant_audio(&id, anchor.upcast_ref());
+                    }
+                });
+                list.add_controller(click);
+            }
             let label_text = if people.len() <= 1 {
                 "In voice".to_owned()
             } else {
@@ -1535,7 +1570,7 @@ impl App {
                     let (weak, id) = (Rc::downgrade(self), person.id.clone());
                     button.connect_clicked(move |button| {
                         if let Some(app) = weak.upgrade() {
-                            app.participant_audio(&id, button);
+                            app.participant_audio(&id, button.upcast_ref());
                         }
                     });
                     roster.append(&button);
@@ -1581,7 +1616,7 @@ impl App {
     }
 
     /// A participant's volume and Mute for me, as the desktop's call list.
-    fn participant_audio(self: &Rc<Self>, id: &str, anchor: &gtk::Button) {
+    fn participant_audio(self: &Rc<Self>, id: &str, anchor: &gtk::Widget) {
         let playback = self.voice.borrow().playback(id);
         let popover = gtk::Popover::new();
         popover.add_css_class("menu");
@@ -1621,7 +1656,7 @@ impl App {
         let on_volume = apply.clone();
         volume.connect_value_changed(move |_| on_volume());
         mute.connect_toggled(move |_| apply());
-        super::popup(&popover, anchor.upcast_ref());
+        super::popup(&popover, anchor);
     }
 
     /// A live `voice.started` for one of your DMs: it rings, unless you

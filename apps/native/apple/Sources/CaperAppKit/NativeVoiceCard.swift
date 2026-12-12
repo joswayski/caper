@@ -519,6 +519,11 @@ import CaperCore
         CATransaction.commit()
 
         setAccessibilityIdentifier(own ? "own-voice-channel-\(channelID)" : live ? "live-room-\(channelID)" : "")
+        setAccessibilityHelp(own ? "Open volume controls" : nil)
+        setAccessibilityCustomActions(own ? [NSAccessibilityCustomAction(name: "Open volume controls", handler: { [weak self] in
+            guard let self else { return false }
+            self.panels.volume(from: self.subRow); return true
+        })] : [])
         if let channel {
             let action = ChannelVoiceAction(model: model, channel: channel)
             join.isHidden = own
@@ -670,18 +675,29 @@ import CaperCore
         return x
     }
 
+    /// In your own call a face opens that person's audio controls (your own
+    /// face, everyone's volume); another room's face opens its chat.
     private func makeFace(id: String?) -> NativeVoiceFace {
-        let face = NativeVoiceFace(open: openChat)
+        let face = NativeVoiceFace { [weak self] sender in
+            guard let self else { return }
+            if self.own { self.panels.volume(from: sender, person: id) } else { self.openChat() }
+        }
         face.showList = { [weak self, weak face] in
             guard let self, let face, self.own else { return }
-            self.panels.participants(from: face, expanding: id)
+            self.panels.volume(from: face, person: id)
         }
         return face
     }
 
-    override func mouseDown(with event: NSEvent) { if live { openChat() } else { super.mouseDown(with: event) } }
+    /// Your own call's sub-row opens everyone's volume; its channel row and
+    /// other rooms still open the chat.
+    override func mouseDown(with event: NSEvent) {
+        guard live else { super.mouseDown(with: event); return }
+        if own && subRow.frame.contains(convert(event.locationInWindow, from: nil)) { panels.volume(from: subRow) }
+        else { openChat() }
+    }
     override func rightMouseDown(with event: NSEvent) {
-        if own && live { panels.participants(from: subRow, expanding: nil) }
+        if own && live { panels.volume(from: subRow) }
         else { super.rightMouseDown(with: event) }
     }
     override func hitTest(_ point: NSPoint) -> NSView? {
@@ -728,11 +744,11 @@ import CaperCore
     private let avatar = NativeAvatar()
     private let screenBadge = NSImageView()
     private let ring = CALayer()
-    private let open: () -> Void
+    private let open: (NativeVoiceFace) -> Void
     var showList: (() -> Void)?
     private var rounded = false
 
-    init(open: @escaping () -> Void) {
+    init(open: @escaping (NativeVoiceFace) -> Void) {
         self.open = open
         super.init(frame: .zero)
         title = ""; isBordered = false; wantsLayer = true
@@ -749,7 +765,7 @@ import CaperCore
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override func resetCursorRects() { if isEnabled { addCursorRect(bounds, cursor: .pointingHand) } }
-    @objc private func opened() { open() }
+    @objc private func opened() { open(self) }
 
     func update(_ person: CallPerson) {
         title = ""; avatar.isHidden = false; rounded = person.picture != nil
@@ -759,7 +775,8 @@ import CaperCore
         setAccessibilityLabel(person.name + (person.isSelf ? " (you)" : ""))
         setAccessibilityValue(VoicePresentation.state(person))
         setAccessibilityIdentifier("voice-face-\(person.id)")
-        toolTip = person.isSelf ? "\(person.name) (you): right-click for everyone" : "\(person.name): right-click for volume"
+        toolTip = person.isSelf ? "Everyone's volume" : "\(person.name)'s volume"
+        setAccessibilityHelp("Open volume controls")
         setAccessibilityCustomActions([NSAccessibilityCustomAction(name: person.isSelf ? "Show everyone" : "Volume", handler: { [weak self] in self?.showList?(); return true })])
         needsLayout = true
     }
@@ -769,7 +786,7 @@ import CaperCore
         screenBadge.isHidden = person.sharing != true
         avatar.update(name: person.name, avatarId: person.avatarId, picture: person.avatarPicture)
         setAccessibilityLabel(person.name); setAccessibilityValue(""); setAccessibilityCustomActions([])
-        setAccessibilityIdentifier("room-face-\(person.id)"); toolTip = nil
+        setAccessibilityIdentifier("room-face-\(person.id)"); toolTip = nil; setAccessibilityHelp(nil)
         needsLayout = true
     }
 

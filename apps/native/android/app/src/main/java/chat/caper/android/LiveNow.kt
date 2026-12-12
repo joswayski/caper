@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -474,6 +475,8 @@ private val SubRowFaceSize = 20.dp
  * indented 16dp with a 2dp vertical start bar (emerald + subtle wash for your call, amber while
  * connecting/reconnecting, subtle border for other rooms), 20dp avatars with speaking rings,
  * concise label + timer, and a right-aligned Join/Switch pill for other rooms.
+ * In your call, once someone else is there, a tap on another person's face opens their audio in
+ * [VoiceCallListSheet]; a tap or long press elsewhere opens the sheet (straight to the only other person's audio).
  */
 @Composable internal fun ChannelVoiceSubRow(
     channelName: String,
@@ -502,6 +505,14 @@ private val SubRowFaceSize = 20.dp
     }
     val label = channelVoiceSubRowLabel(ordered, isOwnCall, voice?.selfId)
     val subShape = RoundedCornerShape(topEnd = RadiusItem, bottomEnd = RadiusItem)
+    // Your call's row opens everyone's audio, like the drawer's strip: only once someone else is there.
+    val others = if (isOwnCall && voice != null) otherCallParticipants(voice.participants, voice.selfId) else emptyList()
+    val volumeControls = voice != null && voice.phase != VoiceState.Phase.CONNECTING && others.isNotEmpty()
+    var listOpen by remember { mutableStateOf(false) }
+    var listOpenId by remember { mutableStateOf<String?>(null) }
+    val openList: (String?) -> Unit = { id -> listOpenId = id; listOpen = true }
+    val openOthers = { openList(others.singleOrNull()?.id) }
+    LaunchedEffect(voice?.phase) { if (voice == null || !inVoice(voice)) listOpen = false }
     Row(
         modifier.entrance(MOTION_BASE, dy = 4.dp)
             .fillMaxWidth()
@@ -512,7 +523,12 @@ private val SubRowFaceSize = 20.dp
                 val barWidth = 2.dp.toPx()
                 drawRect(barColor, topLeft = Offset.Zero, size = Size(barWidth, size.height))
             }
-            .clickable(onClickLabel = "Open chat", role = Role.Button, onClick = open)
+            .then(
+                if (volumeControls) Modifier.combinedClickable(
+                    onClickLabel = "Open volume controls", role = Role.Button,
+                    onLongClickLabel = "Open volume controls", onLongClick = openOthers, onClick = openOthers,
+                ) else Modifier.clickable(onClickLabel = "Open chat", role = Role.Button, onClick = open),
+            )
             .semantics {
                 contentDescription = "Voice in #$channelName, ${peopleCount(ordered.size)}"
             }
@@ -521,7 +537,8 @@ private val SubRowFaceSize = 20.dp
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         if (ordered.isNotEmpty()) {
-            SubRowFaces(ordered, isOwnCall = isOwnCall, voice = voice, account = account, ring = SurfaceSidebar)
+            SubRowFaces(ordered, isOwnCall = isOwnCall, voice = voice, account = account, ring = SurfaceSidebar,
+                openPerson = if (volumeControls) openList else null)
         }
         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
             if (isOwnCall && ordered.size <= 1) {
@@ -566,14 +583,18 @@ private val SubRowFaceSize = 20.dp
             VoiceJoinPill(channelName, joinAction, join, prepare)
         }
     }
+    if (listOpen && voice != null) {
+        VoiceCallListSheet(voice, account, listOpenId) { listOpen = false }
+    }
 }
 
-@Composable private fun SubRowFaces(people: List<Participant>, isOwnCall: Boolean, voice: VoiceState?, account: Account?, ring: Color) {
+/** [openPerson], when set, makes each other person's face open their audio controls; your own face is left to the row. */
+@Composable private fun SubRowFaces(people: List<Participant>, isOwnCall: Boolean, voice: VoiceState?, account: Account?, ring: Color, openPerson: ((String) -> Unit)? = null) {
     val shown = people.take(3)
     val overflow = people.size - shown.size
     if (shown.isEmpty()) return
     val step = SubRowFaceSize - 5.dp
-    Row(Modifier.clearAndSetSemantics {}, verticalAlignment = Alignment.CenterVertically) {
+    Row(if (openPerson == null) Modifier.clearAndSetSemantics {} else Modifier, verticalAlignment = Alignment.CenterVertically) {
         if (isOwnCall && voice != null) {
             val liveSpeaking by VoiceCallService.speakingParticipants.collectAsStateWithLifecycle()
             Box(Modifier.size(width = step * (shown.size - 1) + SubRowFaceSize, height = SubRowFaceSize)) {
@@ -582,9 +603,18 @@ private val SubRowFaceSize = 20.dp
                         val name = callName(person, voice, account)
                         val (asset, url) = callPicture(person, voice, account)
                         val speaking = person.id in liveSpeaking || person.id in voice.speakingParticipants
+                        val opens = openPerson != null && person.id != voice.selfId
                         Avatar(
                             name, SubRowFaceSize,
-                            Modifier.offset(x = step * index).zIndex(if (speaking) 1f else 0f),
+                            Modifier.offset(x = step * index).zIndex(if (speaking) 1f else 0f).then(
+                                // Unclipped, so the speaking ring drawn outside the face still shows.
+                                if (opens) Modifier.clickable(
+                                    interactionSource = null, indication = ripple(bounded = false, radius = SubRowFaceSize / 2 + 2.dp),
+                                    onClickLabel = "Open volume controls", role = Role.Button,
+                                ) { openPerson?.invoke(person.id) }
+                                    .semantics { contentDescription = if (voice.isSharing(person)) "$name, sharing their screen" else name }
+                                else Modifier.clearAndSetSemantics {},
+                            ),
                             avatarId = person.avatarId, speaking = speaking, avatarAsset = asset, avatarUrl = url,
                             outline = BorderStroke(1.5.dp, ring), voiceRing = true,
                         )
@@ -598,7 +628,7 @@ private val SubRowFaceSize = 20.dp
             if (overflow > 0) {
                 val foldedSpeaking = people.drop(3).any { it.id in liveSpeaking || it.id in voice.speakingParticipants }
                 Box(
-                    Modifier.padding(start = 4.dp).height(SubRowFaceSize).clip(PillShape).background(LiveRoomBorder)
+                    Modifier.clearAndSetSemantics {}.padding(start = 4.dp).height(SubRowFaceSize).clip(PillShape).background(LiveRoomBorder)
                         .then(if (foldedSpeaking) Modifier.border(1.5.dp, VoiceSessionGreen, PillShape) else Modifier)
                         .padding(horizontal = 5.dp),
                     contentAlignment = Alignment.Center,

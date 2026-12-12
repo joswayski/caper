@@ -2217,7 +2217,12 @@ export default function Call({
     </Tooltip>
   );
   const liveAvatar = (participant: (typeof roster)[number], speaking: boolean) => (
-    <span className="live-avatar" key={participant.id} data-speaking={speaking ? "" : undefined}>
+    <span
+      className="live-avatar"
+      key={participant.id}
+      data-person={participant.id}
+      data-speaking={speaking ? "" : undefined}
+    >
       <Avatar person={voicePicture(participant)} name={personName(participant)} />
     </span>
   );
@@ -2324,6 +2329,7 @@ export default function Call({
   ) => {
     const names = people.map((person) => (isOwn && person.id === state.selfId ? "You" : personName(person)));
     const summary = isOwn && people.length <= 1 ? "In voice" : liveNames(names);
+    const others = isOwn ? people.filter((person) => person.id !== state.selfId) : [];
     return (
       <div className={`channel-card${isOwn ? " channel-card-own" : " channel-card-live"}`}>
         {line ?? (
@@ -2343,9 +2349,15 @@ export default function Call({
           role="group"
           className="channel-voice-sub"
           data-own={isOwn ? "" : undefined}
-          aria-label={`Voice in #${item.name}, ${people.length} in voice`}
+          aria-label={`Voice in #${item.name}, ${people.length} in voice${others.length > 0 ? ". Open volume controls" : ""}`}
           onClick={(event) => {
-            if (!cardControl(event.target) && item.id && item.id !== channel?.id) onOpenChannel?.(spaceId, item.id);
+            if (cardControl(event.target)) return;
+            // In your call, a face opens that person's volume; the rest of the row lists
+            // everyone, or opens the only other person's volume.
+            if (others.length > 0) {
+              const face = (event.target as Element).closest<HTMLElement>("[data-person]")?.dataset.person;
+              openEveryone(face && face !== state.selfId ? face : others.length === 1 ? others[0].id : undefined);
+            } else if (item.id && item.id !== channel?.id) onOpenChannel?.(spaceId, item.id);
           }}
           onContextMenu={(event) => {
             if (!isOwn) return;

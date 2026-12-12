@@ -1595,6 +1595,56 @@ impl App {
             .map(VPart::Join)
     }
 
+    /// A press on your own call's presence sub-row opens the drawer's list of
+    /// everyone else: a face opens that person's volume, as does the row when
+    /// only one other person is there. Returns whether it handled the press.
+    pub fn open_call_people_at(&mut self, x: f32, y: f32) -> bool {
+        if !self.navigation_shown() || self.on_account_panel(x, y) {
+            return false;
+        }
+        let Some(live) = self.live.as_ref() else {
+            return false;
+        };
+        let Some(active) = live.voice.state.active_channel() else {
+            return false;
+        };
+        let Some(i) = self.ids.channels.iter().position(|id| id == active) else {
+            return false;
+        };
+        let Some((cx, _, _, _)) = self
+            .channel_presence_rect(i)
+            .filter(|&r| self.channel_shown(i) && contains(r, x, y))
+        else {
+            return false;
+        };
+        let others = self.call_people();
+        if others.is_empty() {
+            return false;
+        }
+        // The faces as `draw_channel_presence` lays them out: 19px, 22px apart.
+        let face = ((x - cx - 8.0) / 22.0).floor();
+        let pressed = if (0.0..3.0).contains(&face) && x - cx - 8.0 - face * 22.0 <= 19.0 {
+            live.voice_people(active)
+                .into_iter()
+                .nth(face as usize)
+                .filter(|p| p.id != live.voice.self_id)
+                .map(|p| p.id)
+        } else {
+            None
+        };
+        let audio = pressed.or_else(|| (others.len() == 1).then(|| others[0].id.clone()));
+        if let Some(k) = audio
+            .as_ref()
+            .and_then(|id| others.iter().position(|p| &p.id == id))
+        {
+            self.call_ui.start = k;
+        }
+        self.call_ui.open = true;
+        self.call_ui.audio = audio;
+        self.voice_changed();
+        true
+    }
+
     /// Whether the pointer is on the voice drawer (or inline error card).
     pub fn on_call(&self, x: f32, y: f32) -> bool {
         self.call_rect().is_some_and(|r| contains(r, x, y))

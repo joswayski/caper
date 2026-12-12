@@ -244,6 +244,7 @@ private final class NativeChannelPresenceRow: UIView {
     private var occupants: [VoiceSpectator] = []
     private var startedAt: Double?
     private var faceKey: [String] = []
+    private var faceIDs: [String] = []
     private var channel: Channel? {
         model.detail?.channels.first { $0.id == channelID } ?? (model.visitChannel?.id == channelID ? model.visitChannel : nil)
             ?? (model.directCallChannel?.id == channelID ? model.directCallChannel : nil)
@@ -286,7 +287,7 @@ private final class NativeChannelPresenceRow: UIView {
         content.translatesAutoresizingMaskIntoConstraints = false
         surface.addSubview(content)
 
-        let tap = UITapGestureRecognizer(target: self, action: #selector(opened))
+        let tap = UITapGestureRecognizer(target: self, action: #selector(opened(_:)))
         tap.delegate = self
         addGestureRecognizer(tap)
         addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(held)))
@@ -346,10 +347,26 @@ private final class NativeChannelPresenceRow: UIView {
         }
     }
 
-    @objc private func opened() { if !SwipeTapGuard.swiping { open() } }
+    /// In your own call a tap on another person's face opens their audio
+    /// controls; anywhere else, everyone's volume. Other rooms open their chat.
+    @objc private func opened(_ gesture: UITapGestureRecognizer) {
+        guard !SwipeTapGuard.swiping else { return }
+        guard own else { open(); return }
+        let point = gesture.location(in: facesStack)
+        // Faces overlap; the later one draws on top.
+        let hit = zip(facesStack.arrangedSubviews, faceIDs).reversed().first { $0.0.frame.insetBy(dx: -2, dy: -8).contains(point) }
+        showVolume(person: hit?.1)
+    }
     @objc private func held(_ gesture: UILongPressGestureRecognizer) {
         guard gesture.state == .began, own else { return }
-        present(NativeVoiceParticipants(model: model, channelID: channelID, expanded: nil))
+        showVolume(person: nil)
+    }
+    /// The drawer's volume sheet, opened on `id` when that is someone else, or
+    /// on the only other person when there is just one.
+    private func showVolume(person id: String?) {
+        let others = people.filter { !$0.isSelf }.map(\.id)
+        let target = id.flatMap { others.contains($0) ? $0 : nil } ?? (others.count == 1 ? others.first : nil)
+        present(NativeVoiceParticipants(model: model, channelID: channelID, expanded: target))
     }
 
     private func render() {
@@ -383,14 +400,23 @@ private final class NativeChannelPresenceRow: UIView {
             shown = []
             total = 0
         }
-        let key = shown.map { "\($0.id)|\($0.name)|\($0.avatarID ?? -1)|\($0.picture?.asset ?? "")|\($0.speaking)" }
+        let key = shown.map { "\(own)|\($0.id)|\($0.name)|\($0.avatarID ?? -1)|\($0.picture?.asset ?? "")|\($0.speaking)" }
         if key != faceKey {
             faceKey = key
+            faceIDs = shown.map { $0.id }
             facesStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
             for item in shown {
                 let face = NativeCompactAvatar(side: 22)
                 face.update(name: item.name, avatarID: item.avatarID, picture: item.picture, speaking: item.speaking)
                 face.accessibilityIdentifier = own ? "voice-face-\(item.id)" : "room-face-\(item.id)"
+                if own {
+                    // VoiceOver activation taps the face's centre, which the row's tap reads.
+                    let isSelf = people.first { $0.id == item.id }?.isSelf == true
+                    face.isAccessibilityElement = true
+                    face.accessibilityLabel = item.name + (isSelf ? " (you)" : "")
+                    face.accessibilityTraits = .button
+                    face.accessibilityHint = "Opens volume controls"
+                }
                 facesStack.addArrangedSubview(face)
             }
         }
@@ -399,6 +425,8 @@ private final class NativeChannelPresenceRow: UIView {
         overflowLabel.isHidden = extra == 0
         overflowLabel.text = "+\(extra)"
         overflowLabel.accessibilityIdentifier = own ? "voice-faces-more" : "room-faces-more"
+        summary.accessibilityTraits = own ? .button : .staticText
+        summary.accessibilityHint = own ? "Opens volume controls" : nil
 
         join.isHidden = own || channel == nil
         if let channel, !own {

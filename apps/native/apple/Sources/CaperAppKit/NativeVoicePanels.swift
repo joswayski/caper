@@ -15,6 +15,13 @@ import CaperCore
         let list = NativeVoiceParticipants(model: model, channelID: context.channelID, expanding: id) { [weak self] in self?.close() }
         show(list, from: view)
     }
+    /// Another person's audio controls, else everyone's volume list, opened
+    /// straight on the only other person when there is just one.
+    func volume(from view: NSView, person id: String? = nil) {
+        let others = VoicePresentation.people(model).filter { !$0.isSelf }.map(\.id)
+        let target = id.flatMap { others.contains($0) ? $0 : nil } ?? (others.count == 1 ? others.first : nil)
+        participants(from: view, expanding: target)
+    }
     func audio(input: Bool, from view: NSView) {
         show(NativeAudioOptions(voice: model.voice, input: input), from: view)
     }
