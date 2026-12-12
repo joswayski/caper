@@ -1619,12 +1619,12 @@ private struct ChannelSidebar: View {
                 }
             }.frame(height: 44)
 
-            // Collapsed, Channels still lists its live rows (your call's
-            // card and rooms with people in voice), so voice never hides.
+            // Collapsed, Channels still lists the open channel and its live
+            // rows (your call's card and rooms with people in voice).
             // "Hide muted channels" leaves rows out through channelGroups; keep the space's order.
             let shown = Set(model.channelGroups.flatMap(\.channels).map(\.id))
             let rows = LiveNow.listed(model.detail?.channels.filter { $0.joined && shown.contains($0.id) } ?? [], expanded: channelsExpanded) {
-                channelIsLive(model, $0)
+                channelStaysListed(model, $0)
             }
             if !rows.isEmpty {
                 VStack(spacing: 3) {
@@ -2203,6 +2203,12 @@ struct SidebarIconButton: ButtonStyle {
 /// a card, and stays listed while Channels is collapsed.
 @MainActor func channelIsLive(_ model: AppModel, _ channel: Channel) -> Bool {
     model.voice.isActive(channelID: channel.id) || !voiceOccupants(model, channelID: channel.id).isEmpty
+}
+
+/// Rows a collapsed Channels section or category keeps: live ones and the open
+/// channel, so collapsing never hides voice or where you are (web's `data-open`).
+@MainActor func channelStaysListed(_ model: AppModel, _ channel: Channel) -> Bool {
+    channelIsLive(model, channel) || (model.selectedDirectMessageID == nil && model.selectedChannelID == channel.id)
 }
 
 /// Web's voiceAction for one channel: join, switch, or a join under way. Rows

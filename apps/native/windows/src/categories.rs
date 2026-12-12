@@ -4,8 +4,8 @@
 //! Channels outside any category stay under Channels; each category
 //! follows as a collapsible heading with its count, and an owner's Create
 //! channel in it and Edit category. Collapsed headings are remembered on
-//! this device (`Live::set_category_collapsed`) and keep their live voice
-//! rows. "Create a category" and "Edit category" take a name and an emoji
+//! this device (`Live::set_category_collapsed`) and keep the open channel
+//! and their live voice rows. "Create a category" and "Edit category" take a name and an emoji
 //! from the reaction picker; editing offers Delete category, whose channels
 //! stay, listed without one. Create a channel and Channel settings choose a
 //! channel's category once the space has any.
@@ -122,7 +122,10 @@ impl App {
             let end = (c.start + c.count).min(n);
             for (i, row) in rows.iter_mut().enumerate().take(end).skip(c.start) {
                 let live = self.channel_live(i);
-                if !collapsed || live {
+                // The open channel stays too, so collapsing never hides where
+                // you are (web's `data-open`).
+                let open = i == self.c.channel && self.c.direct.is_none();
+                if !collapsed || live || open {
                     *row = Some(y);
                     y += CHANNEL_H;
                     if live {

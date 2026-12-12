@@ -5790,6 +5790,7 @@ export default function Spaces({
           key={item.id}
           data-voice={voice ? "" : undefined}
           data-live={voice?.card ? "" : undefined}
+          data-open={item.id === channel?.id ? "" : undefined}
           data-muted={itemMuted || spaceMuted ? "" : undefined}
         >
           {/* A live channel's row grows into its card: your call, or a room to join. */}

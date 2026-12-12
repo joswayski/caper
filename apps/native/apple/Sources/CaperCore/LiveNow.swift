@@ -61,10 +61,10 @@ public enum LiveNow {
     }
 
     /// The channel rows listed: all of them, or while Channels is collapsed only
-    /// the live ones (your call's and rooms with people in voice), in list order,
-    /// so collapsing never hides voice.
-    public static func listed<Row>(_ rows: [Row], expanded: Bool, live: (Row) -> Bool) -> [Row] {
-        expanded ? rows : rows.filter(live)
+    /// the ones `kept` (live rooms and the open channel), in list order, so
+    /// collapsing never hides voice or where you are.
+    public static func listed<Row>(_ rows: [Row], expanded: Bool, kept: (Row) -> Bool) -> [Row] {
+        expanded ? rows : rows.filter(kept)
     }
 
     /// Whether a call's channel has a row in the listed space, where its card

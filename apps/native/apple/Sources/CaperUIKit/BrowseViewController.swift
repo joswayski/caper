@@ -57,7 +57,7 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
     private var channelsShare = UserDefaults.standard.object(forKey: shareKey) == nil ? 0.5 : UserDefaults.standard.double(forKey: shareKey)
     private var dragShare: Double?
     private var dragStart: Double?
-    /// SwiftUI's Channels toggle: collapsed keeps only live rows.
+    /// SwiftUI's Channels toggle: collapsed keeps only the open and live rows.
     private var channelsExpanded = true
     private var channelRows: [String: Channel] = [:]
     /// Each listed category and its joined-channel count, for its header.

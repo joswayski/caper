@@ -712,11 +712,13 @@ import CaperCore
             channelCards = channelCards.filter { id, _ in joined.contains { $0.id == id } }
             // Read every row's liveness even while expanded: collapsing renders
             // outside observation, so the tracked render must already depend on it.
-            let live = Set(joined.filter { VoicePresentation.isLive(model, $0) }.map(\.id))
+            // The open channel stays too, so collapsing never hides where you are.
+            let openID = model.selectedDirectMessageID == nil ? model.selectedChannelID : nil
+            let kept = Set(joined.filter { VoicePresentation.isLive(model, $0) || $0.id == openID }.map(\.id))
             // Uncategorized channels under Channels, then each category under its
-            // own heading; collapsing Channels or a category keeps live rows.
+            // own heading; collapsing Channels or a category keeps live and open rows.
             let groups = model.channelGroups
-            LiveNow.listed(groups.first?.channels ?? [], expanded: expanded) { live.contains($0.id) }.forEach { addChannel($0) }
+            LiveNow.listed(groups.first?.channels ?? [], expanded: expanded) { kept.contains($0.id) }.forEach { addChannel($0) }
             var nextHeadings: [String: NativeCategoryHeading] = [:]
             for group in groups.dropFirst() {
                 guard let category = group.category else { continue }
@@ -738,7 +740,7 @@ import CaperCore
                                limit: model.limits?.channelsPerSpace ?? 100)
                 nextHeadings[category.id] = heading
                 channels.append(heading.view, height: 36)
-                LiveNow.listed(group.channels, expanded: open) { live.contains($0.id) }.forEach { addChannel($0) }
+                LiveNow.listed(group.channels, expanded: open) { kept.contains($0.id) }.forEach { addChannel($0) }
             }
             categoryHeadings = nextHeadings
         }

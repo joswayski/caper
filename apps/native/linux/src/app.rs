@@ -410,7 +410,7 @@ struct State {
     voice_activity_loading: bool,
     /// The space your call was in at the last voice render, to notice you leaving it.
     voice_space_was: Option<String>,
-    /// "Toggle channels": only channels with live voice show.
+    /// "Toggle channels": only the open channel and channels with live voice show.
     channels_collapsed: bool,
     /// What the error banner's button tries again.
     retry: Option<Retry>,
@@ -8402,8 +8402,9 @@ impl App {
                 let open = is_open(channel);
                 let roster = self.channel_voice(&state, &channel.id);
                 // As web's `joinedChannels`: Browse finds the rest. A folded
-                // category or section keeps its live voice rooms.
-                if !channel.joined && !open || category_folded && roster.is_none() {
+                // category or section keeps the open channel and its live
+                // voice rooms.
+                if !channel.joined && !open || category_folded && !open && roster.is_none() {
                     continue;
                 }
                 let (count, mentions) = unread

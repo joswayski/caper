@@ -834,9 +834,10 @@ html[data-resizing-sections] * {
   padding: 0;
   list-style: none;
 }
-/* Collapsed, the list keeps its live channels (your call, rooms to join): collapsing never hides voice. */
-.spaces-room .channel-navigation ul[data-collapsed]:not(:has(> li[data-live])),
-.spaces-room .channel-navigation ul[data-collapsed] > li:not([data-live]) {
+/* Collapsed, the list keeps the open channel and its live channels (your call, rooms to join),
+   so collapsing never hides where you are or voice. */
+.spaces-room .channel-navigation ul[data-collapsed]:not(:has(> li:is([data-live], [data-open]))),
+.spaces-room .channel-navigation ul[data-collapsed] > li:not([data-live], [data-open]) {
   display: none;
 }
 .spaces-room .channel-navigation[data-demo] > ul {

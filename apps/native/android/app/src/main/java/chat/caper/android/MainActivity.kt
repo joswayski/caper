@@ -1753,6 +1753,8 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
                 if (BuildConfig.ENABLE_NATIVE_VOICE && detail != null) rowVoice(channel, detail.space.demo, state.voiceRosters, callRowId) else RowVoice.QUIET
             }
             // Rows with voice stay listed, in list order, while collapsing or searching hides quiet rows.
+            // Collapsing also keeps the open channel, so it never hides where you are (web's `data-open`).
+            val openChannelId = state.selectedChannel?.takeIf { !it.direct }?.id
             val listed = detail?.channels?.let { channels ->
                 listedChannels(channels, { channelsExpanded && (browsing || it.joined) && it.name.contains(channelSearch, ignoreCase = true) }, voiceOf)
             }
@@ -1774,7 +1776,7 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
                 val open = channelsExpanded && (category == null || category.id !in collapsedCategories)
                 val visible = if (browsing) section.channels else section.channels.filterNot { settings.hidesChannel(detail.space.id, it.id, now, keptChannels) }
                 val rows = if (category == null && browsing) section.channels
-                    else listedChannels(visible, { open && it.joined }, voiceOf)
+                    else listedChannels(visible, { (open || it.id == openChannelId) && it.joined }, voiceOf)
                 // Members see the categories that hold their (shown) channels; channel managers also see empty ones to fill.
                 if (category != null && (manageChannels || rows.isNotEmpty() || visible.any { it.joined })) key("category:${category.id}") {
                     CategoryHeading(

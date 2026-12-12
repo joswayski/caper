@@ -466,18 +466,18 @@ private final class WeakController {
 }
 
 /// Browse's Channels section, as SwiftUI lists it: collapsed, it keeps only
-/// live rows (your call's card and rooms with people in voice).
+/// the open channel and live rows (your call's card and rooms with people in voice).
 @MainActor public enum UIKitBrowse {
     public static func listedChannels(_ model: AppModel, expanded: Bool) -> [Channel] {
-        LiveNow.listed(model.detail?.channels.filter(\.joined) ?? [], expanded: expanded) { channelIsLive(model, $0) }
+        LiveNow.listed(model.detail?.channels.filter(\.joined) ?? [], expanded: expanded) { channelStaysListed(model, $0) }
     }
 
     /// The sidebar's groups (uncategorized first, then each category) with the
-    /// rows each lists: a collapsed Channels section or category keeps only live rows.
+    /// rows each lists: a collapsed Channels section or category keeps only the open and live rows.
     public static func listedGroups(_ model: AppModel, expanded: Bool) -> [ChannelGroup] {
         model.channelGroups.map { group in
             let open = expanded && (group.category.map { !model.collapsedCategoryIDs.contains($0.id) } ?? true)
-            return ChannelGroup(category: group.category, channels: LiveNow.listed(group.channels, expanded: open) { channelIsLive(model, $0) })
+            return ChannelGroup(category: group.category, channels: LiveNow.listed(group.channels, expanded: open) { channelStaysListed(model, $0) })
         }
     }
 }

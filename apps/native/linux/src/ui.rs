@@ -1218,7 +1218,7 @@ pub struct Ui {
     pub new_channel: gtk::Button,
     /// Owners: egui's "Channel options" (…): Create channel, Collapse channels.
     pub channel_options: gtk::Button,
-    /// "Toggle channels": collapsed, only channels with live voice show.
+    /// "Toggle channels": collapsed, only the open channel and channels with live voice show.
     pub channels_toggle: gtk::Button,
     pub channels_count: gtk::Label,
     pub channel_invites: gtk::Box,
