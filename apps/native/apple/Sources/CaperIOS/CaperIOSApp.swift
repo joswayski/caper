@@ -6,6 +6,8 @@ struct CaperIOSApp: App {
     @UIApplicationDelegateAdaptor(PushNotifications.self) private var push
     @State private var model = CaperRuntime.makeModel()
 
+    init() { BackgroundMemoryTrim.start() }
+
     var body: some Scene {
         WindowGroup {
             CaperRootView(model: model)

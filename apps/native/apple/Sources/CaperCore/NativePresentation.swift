@@ -439,7 +439,7 @@ private final class MessageTextCache: @unchecked Sendable {
 
     init() {
         cache.countLimit = 512
-        #if os(macOS)
+        #if os(macOS) || os(iOS)
         trimObserver = NotificationCenter.default.addObserver(forName: BackgroundMemoryTrim.notification, object: nil, queue: nil) { [weak self] _ in
             self?.cache.removeAllObjects()
         }

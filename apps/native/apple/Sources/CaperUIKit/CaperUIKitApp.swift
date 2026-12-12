@@ -11,6 +11,7 @@ final class CaperUIKitAppDelegate: UIResponder, UIApplicationDelegate {
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         // Inrond is registered by UIAppFonts before launch; nothing to load here.
+        BackgroundMemoryTrim.start()
         Self.push.application(application, didFinishLaunchingWithOptions: launchOptions)
     }
 

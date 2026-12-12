@@ -138,7 +138,7 @@ final class AttachmentImageLoader: @unchecked Sendable {
         cache.totalCostLimit = 160 * 1024 * 1024
         animationFiles.totalCostLimit = 64 * 1024 * 1024
         #endif
-        #if os(macOS)
+        #if os(macOS) || os(iOS)
         // Full-size viewer stills decode again when a viewer opens; inline previews stay.
         trimObserver = NotificationCenter.default.addObserver(forName: BackgroundMemoryTrim.notification, object: nil, queue: nil) { [weak self] _ in
             self?.evictOriginals()

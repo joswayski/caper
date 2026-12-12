@@ -255,13 +255,12 @@ public enum FeedbackInbox {
     }
 
     /// RFC 3339, with or without fractional seconds (Postgres sends microseconds).
+    /// Every row renders through this, so it reuses the shared formatters.
     static func parseDate(_ value: String) -> Date? {
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = fractional.date(from: value) ?? ISO8601DateFormatter().date(from: value) { return date }
+        if let date = CaperDates.parseISO8601(value) { return date }
         // Drop the fraction and keep whole seconds.
         guard let dot = value.firstIndex(of: "."), let end = value[dot...].dropFirst().firstIndex(where: { !$0.isNumber }) else { return nil }
-        return ISO8601DateFormatter().date(from: String(value[..<dot]) + String(value[end...]))
+        return CaperDates.parseISO8601(String(value[..<dot]) + String(value[end...]))
     }
 
     /// The row's VoiceOver label; archived rows have no status.

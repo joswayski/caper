@@ -1,14 +1,21 @@
+#if os(macOS) || os(iOS)
 #if os(macOS)
 import AppKit
+#else
+import UIKit
+#endif
 import Darwin
 
-/// A Mac app stays open behind other apps for hours, and what it holds there
-/// counts against it in Activity Monitor. Once Caper has been in the
-/// background for `delay` seconds this posts `notification`, on which the
-/// caches that can rebuild without the network (decoded profile pictures,
-/// emoji bitmaps, laid-out message text, spoiler blurs) empty themselves, and
-/// then hands the allocator's freed pages back to the system. Views keep what
-/// they are showing, so nothing on screen changes.
+/// What Caper holds while it isn't in use counts against it: in Activity
+/// Monitor for a Mac app left open behind others for hours, and on iPhone as
+/// the chance the system ends a suspended app to free memory. This posts
+/// `notification`, on which the caches that can rebuild without the network
+/// (decoded profile pictures, emoji bitmaps, laid-out message text, spoiler
+/// blurs, full-size viewer stills) empty themselves, and then hands the
+/// allocator's freed pages back to the system. A Mac posts it once Caper has
+/// been in the background for `delay` seconds; an iPhone as Caper leaves the
+/// screen (a suspended app runs no timer) and on a memory warning. Views keep
+/// what they are showing, so nothing on screen changes.
 public enum BackgroundMemoryTrim {
     public static let notification = Notification.Name("chat.caper.backgroundMemoryTrim")
     static let delay: TimeInterval = 30
@@ -20,6 +27,13 @@ public enum BackgroundMemoryTrim {
     @MainActor public static func start() {
         guard observers.isEmpty else { return }
         let center = NotificationCenter.default
+        #if os(iOS)
+        observers = [UIApplication.didEnterBackgroundNotification, UIApplication.didReceiveMemoryWarningNotification].map {
+            center.addObserver(forName: $0, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { trim() }
+            }
+        }
+        #else
         observers = [
             center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { _ in
                 MainActor.assumeIsolated { schedule() }
@@ -28,16 +42,19 @@ public enum BackgroundMemoryTrim {
                 MainActor.assumeIsolated { pending?.cancel(); pending = nil }
             },
         ]
+        #endif
     }
 
     @MainActor private static func schedule() {
         pending?.cancel()
-        let work = DispatchWorkItem {
-            NotificationCenter.default.post(name: notification, object: nil)
-            _ = malloc_zone_pressure_relief(nil, 0)
-        }
+        let work = DispatchWorkItem { trim() }
         pending = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private static func trim() {
+        NotificationCenter.default.post(name: notification, object: nil)
+        _ = malloc_zone_pressure_relief(nil, 0)
     }
 }
 #endif
