@@ -6,11 +6,52 @@
 //!
 //! Pacing: every display frame while moving or glinting, then ~15 fps ambient
 //! noise drift while visible and focused; pauses completely in the background,
-//! minimized, or with Windows animations off.
+//! minimized, with the navigation off screen or covered by the viewer or
+//! Settings, with Windows animations off, or in battery saver.
 use caper_client::space_glow::{self, Follow, NavFrame, Rgb, Spring};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Instant;
+use windows::Win32::Foundation::{HANDLE, HWND};
 use windows::Win32::Graphics::Direct2D::*;
 use windows::core::Result;
+
+/// Battery saver: 0 unknown, 1 off, 2 on (`battery_saver`).
+static SAVER: AtomicU8 = AtomicU8::new(0);
+
+/// Asks Windows to tell `hwnd` (`WM_POWERBROADCAST`) when battery saver
+/// turns on or off.
+pub fn watch_battery_saver(hwnd: HWND) {
+    use windows::Win32::System::Power::RegisterPowerSettingNotification;
+    use windows::Win32::System::SystemServices::GUID_POWER_SAVING_STATUS;
+    use windows::Win32::UI::WindowsAndMessaging::DEVICE_NOTIFY_WINDOW_HANDLE;
+    // For the window's lifetime, which is the process's.
+    let _ = unsafe {
+        RegisterPowerSettingNotification(
+            HANDLE(hwnd.0),
+            &GUID_POWER_SAVING_STATUS,
+            DEVICE_NOTIFY_WINDOW_HANDLE,
+        )
+    };
+}
+
+/// The power status changed: `battery_saver` asks Windows again.
+pub fn invalidate_power() {
+    SAVER.store(0, Ordering::Relaxed);
+}
+
+/// Whether Windows' battery saver is on, so the drift rests.
+pub fn battery_saver() -> bool {
+    match SAVER.load(Ordering::Relaxed) {
+        1 => return false,
+        2 => return true,
+        _ => {}
+    }
+    use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    let mut status = SYSTEM_POWER_STATUS::default();
+    let on = unsafe { GetSystemPowerStatus(&mut status) }.is_ok() && status.SystemStatusFlag == 1;
+    SAVER.store(if on { 2 } else { 1 }, Ordering::Relaxed);
+    on
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Pace {
@@ -59,10 +100,13 @@ pub struct Glow {
     selected_at: Option<Instant>,
     seed: f32,
     last: Option<Instant>,
-    /// The drift and breathing clock in seconds. It runs only on fast frames,
-    /// so a resting glow that redraws (a scroll, a resize) keeps its phase.
+    /// The drift and breathing clock in seconds. It runs only on fast frames
+    /// and drift ticks, so a resting glow that redraws for something else (a
+    /// hover, the call clock, a badge) keeps its phase and cached bitmap.
     clock: f32,
     clock_at: Option<Instant>,
+    /// The drift timer fired: the next `pace` steps the clock.
+    drift_due: bool,
     moving: bool,
 }
 
@@ -90,6 +134,7 @@ impl Default for Glow {
             last: None,
             clock: 0.0,
             clock_at: None,
+            drift_due: false,
             moving: false,
         }
     }
@@ -354,24 +399,31 @@ impl Glow {
             .map_or(99.0, |at| at.elapsed().as_secs_f32())
     }
 
-    /// How often the glow wants frames, advancing the drift clock while visible and animated.
+    /// The drift timer fired: the next frame's `pace` steps the drift clock.
+    pub fn drift(&mut self) {
+        self.drift_due = true;
+    }
+
+    /// How often the glow wants frames. The drift clock advances only on the
+    /// frames the glow asked for (every frame while moving or glinting, else
+    /// a drift tick), so other repaints draw the cached glow.
     pub fn pace(&mut self, animate: bool) -> Pace {
+        let drift = std::mem::take(&mut self.drift_due);
         let visible = animate && (self.space_y.is_some() || self.row_y.is_some());
         if !visible {
             self.clock_at = None;
             return Pace::Still;
         }
-        let now = Instant::now();
-        if let Some(at) = self.clock_at {
-            // At most a tenth of a second, so a stalled frame doesn't jump.
-            self.clock = (self.clock + (now - at).as_secs_f32().min(0.1)) % 3600.0;
+        let fast = self.moving || self.last.is_some() || self.since_select() < 1.2;
+        if fast || drift {
+            let now = Instant::now();
+            if let Some(at) = self.clock_at {
+                // At most a tenth of a second, so a stalled frame doesn't jump.
+                self.clock = (self.clock + (now - at).as_secs_f32().min(0.1)) % 3600.0;
+            }
+            self.clock_at = Some(now);
         }
-        self.clock_at = Some(now);
-        if self.moving || self.last.is_some() || self.since_select() < 1.2 {
-            Pace::Fast
-        } else {
-            Pace::Slow
-        }
+        if fast { Pace::Fast } else { Pace::Slow }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -695,6 +747,38 @@ mod tests {
         assert_eq!(g.pace(false), Pace::Still);
         assert!(!g.rail_active());
         assert!(g.sidebar_active());
+    }
+
+    #[test]
+    fn drift_clock_steps_only_on_drift_ticks_and_fast_frames() {
+        let pause = || std::thread::sleep(std::time::Duration::from_millis(5));
+        let mut g = Glow::default();
+        let t0 = sample_target(Some((0, 27.0)), Some((0, (72.0, 80.0, 196.0, 32.0))), false);
+        g.follow_nav(&t0, 60.0, true);
+        g.drift();
+        assert_eq!(g.pace(true), Pace::Slow);
+        pause();
+        // A repaint for something else (a hover, a badge) keeps the phase,
+        // so the cached bitmap stays valid.
+        assert_eq!(g.pace(true), Pace::Slow);
+        assert_eq!(g.clock, 0.0);
+        g.drift();
+        assert_eq!(g.pace(true), Pace::Slow);
+        let drifted = g.clock;
+        assert!(drifted > 0.0);
+        pause();
+        // Out of sight the clock holds, and a pending tick is dropped.
+        g.drift();
+        assert_eq!(g.pace(false), Pace::Still);
+        assert_eq!(g.clock, drifted);
+        // A switch steps it on every frame.
+        let dm = sample_target(None, Some((100, (72.0, 220.0, 196.0, 32.0))), true);
+        g.follow_nav(&dm, 60.0, true);
+        assert_eq!(g.pace(true), Pace::Fast);
+        pause();
+        g.follow_nav(&dm, 60.0, true);
+        assert_eq!(g.pace(true), Pace::Fast);
+        assert!(g.clock > drifted);
     }
 
     #[test]

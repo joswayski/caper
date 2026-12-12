@@ -1213,6 +1213,12 @@ impl App {
     }
 
     pub fn direct_at(&self, x: f32, y: f32) -> Option<Spot> {
+        // Above the section (over the channels) nothing here is hit: no
+        // rows to build on every pointer move.
+        let top = self.directs_top() + GAP;
+        if y < top {
+            return None;
+        }
         let rows = self.direct_rows();
         let n = rows.len();
         let inside = |(l, t, w, h): Rect| x >= l && x < l + w && y >= t && y < t + h;
@@ -1222,7 +1228,6 @@ impl App {
         if inside(self.new_direct_rect()) {
             return Some(Spot::New);
         }
-        let top = self.directs_top() + GAP;
         if inside((RAIL_W, top, self.sidebar_w(), LABEL_H)) {
             return Some(Spot::Heading);
         }
@@ -1908,6 +1913,9 @@ impl App {
         if self.empty_squishy.is_idle_at_rest() {
             self.flush_empty_squishy();
             self.set_empty_squishy_timer(false);
+            // Reduced motion may have just settled its pose: drawn once more.
+            self.empty_drawn = None;
+            self.need = true;
             return;
         }
         self.empty_squishy.step(dt);
@@ -2013,6 +2021,7 @@ impl App {
             self.flush_empty_squishy();
             self.empty_squishy = caper_client::squishy::SquishyCaper::new(!crate::files::motion());
             self.empty_squishy_key = Some(scene_key);
+            self.empty_drawn = None;
         }
         let inactive =
             unsafe { IsIconic(self.hwnd).as_bool() || GetForegroundWindow() != self.hwnd };
@@ -2020,7 +2029,17 @@ impl App {
         let (title, note) = self.c.empty_text();
         let lw = self.list_w();
         let vh = self.vh();
-        self.empty_drawn = Some(((title, note.clone()), Some(0), lw, vh));
+        // Unchanged text, place and scale, and a caper that hasn't moved
+        // (its handlers clear `empty_drawn`): the last frame stands.
+        let key = (
+            (title, note),
+            [lw, self.list_x(), vh, self.history_y(), self.scale],
+        );
+        if self.empty_drawn.as_ref() == Some(&key) {
+            return Ok(());
+        }
+        let note = key.0.1.clone();
+        self.empty_drawn = Some(key);
         let s = self.scale;
         let g = &self.g;
         let w = (lw - 48.0).max(40.0);

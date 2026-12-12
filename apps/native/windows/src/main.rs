@@ -474,6 +474,8 @@ pub struct App {
     hover_space: Option<usize>,
     /// The selected space's glow behind the rail's tiles.
     glow: glow::Glow,
+    /// Whether the glow's drift timer (`TIMER_GLOW`) is armed.
+    glow_timer: bool,
     /// Whether `icon_motion`'s step timer is armed.
     icon_timer: bool,
     /// The account bar's audio control under a held button.
@@ -640,7 +642,10 @@ pub struct App {
     pub rec_hover: Option<recording::RPart>,
     /// An empty conversation's "No messages yet." and interactive Squishy Caper.
     empty_p: Panel,
-    empty_drawn: Option<((Option<&'static str>, String), Option<usize>, f32, f32)>,
+    /// What it last drew: its text, then the list's width and left, the
+    /// history's height and top, and the scale. The squishy's handlers clear
+    /// it when the caper moves.
+    empty_drawn: Option<((Option<&'static str>, String), [f32; 5])>,
     empty_squishy: caper_client::squishy::SquishyCaper,
     empty_squishy_batcher: caper_client::squishy::SquishBatcher,
     empty_squishy_last: Option<std::time::Instant>,
@@ -1054,6 +1059,7 @@ impl App {
                 hover_space: None,
                 rail_drag: None,
                 glow: glow::Glow::default(),
+                glow_timer: false,
                 icon_timer: false,
                 audio_pressed: None,
                 hover_channel: None,
@@ -1937,11 +1943,15 @@ impl App {
 
     /// Moves the unified navigation glow toward the selected space/channel or DM
     /// and paces its frames: every display frame while moving or glinting, then the
-    /// drift timer, still in the background, minimized or with animations off.
+    /// drift timer; still in the background, minimized, with the navigation off
+    /// screen or under the viewer or Settings, with animations off or in battery
+    /// saver.
     fn glow_tick(&mut self) {
+        // `gifs_watched`: in front, not minimized, nor under the viewer or Settings.
         let animate = files::motion()
+            && !glow::battery_saver()
             && self.navigation_shown()
-            && unsafe { GetForegroundWindow() == self.hwnd && !IsIconic(self.hwnd).as_bool() };
+            && self.gifs_watched();
         // Tiles stepping aside for a dragged one draw every frame; the
         // plate follows its tile wherever the drag has it.
         if self.space_drag_animating() {
@@ -1967,12 +1977,22 @@ impl App {
             (i, cy)
         });
 
-        let drows = self.direct_rows();
+        // The DM rows only matter in a DM: its pill, and the colours it
+        // passes on the way.
+        let drows = if in_direct {
+            self.direct_rows()
+        } else {
+            Vec::new()
+        };
         let mut dm_rows = Vec::with_capacity(drows.len());
         let mut dm_colors = Vec::with_capacity(drows.len());
         let mut active_dm = None;
         // `direct_rect` lays out every channel above the DMs each call.
-        let first_dm = self.direct_rect(0);
+        let first_dm = if drows.is_empty() {
+            Default::default()
+        } else {
+            self.direct_rect(0)
+        };
         for (k, row) in drows.iter().enumerate() {
             let r = (
                 first_dm.0,
@@ -2021,21 +2041,29 @@ impl App {
         let (rd, sd) = self.glow.follow_nav(&target, RAIL_W, animate);
         self.dirty.rail |= rd;
         self.dirty.sidebar |= sd;
-        match self.glow.pace(animate) {
-            glow::Pace::Fast => {
-                unsafe {
-                    let _ = KillTimer(Some(self.hwnd), TIMER_GLOW);
-                }
-                self.dirty.rail |= self.glow.rail_active();
-                self.dirty.sidebar |= self.glow.sidebar_active();
-                self.need = true;
-            }
-            glow::Pace::Slow => unsafe {
-                SetTimer(Some(self.hwnd), TIMER_GLOW, 66, None);
-            },
-            glow::Pace::Still => unsafe {
+        let pace = self.glow.pace(animate);
+        self.set_glow_timer(pace == glow::Pace::Slow);
+        if pace == glow::Pace::Fast {
+            self.dirty.rail |= self.glow.rail_active();
+            self.dirty.sidebar |= self.glow.sidebar_active();
+            self.need = true;
+        }
+    }
+
+    /// Arms or stops the drift timer. Armed only when it isn't, as
+    /// `SetTimer` restarts a running timer and frames drawn for anything
+    /// else would keep the drift from ever ticking.
+    fn set_glow_timer(&mut self, on: bool) {
+        if self.glow_timer == on {
+            return;
+        }
+        unsafe {
+            if on {
+                self.glow_timer = SetTimer(Some(self.hwnd), TIMER_GLOW, 66, None) != 0;
+            } else {
+                self.glow_timer = false;
                 let _ = KillTimer(Some(self.hwnd), TIMER_GLOW);
-            },
+            }
         }
     }
 
@@ -3582,10 +3610,19 @@ impl App {
             } else {
                 files::release_fine_timers_now();
                 self.pause_clicker_timer();
-                unsafe {
-                    let _ = KillTimer(Some(self.hwnd), TIMER_GLOW);
-                }
+                self.set_glow_timer(false);
             }
+        }
+        // Battery saver turned on or off (`glow::watch_battery_saver`), or the
+        // power source changed: the glow's drift stops or resumes.
+        if msg == WM_POWERBROADCAST
+            && matches!(
+                wp.0 as u32,
+                PBT_POWERSETTINGCHANGE | PBT_APMPOWERSTATUSCHANGE
+            )
+        {
+            glow::invalidate_power();
+            self.need = true;
         }
         if let Some(r) = self.autoscroll_input(msg, wp, x, y) {
             return Some(r);
@@ -3884,7 +3921,11 @@ impl App {
                     }
                 }
                 TIMER_TYPING => self.typing_tick(),
+                // The sign-in screen covers the glow and its frames skip
+                // `glow_tick`, which arms the drift again once it closes.
+                TIMER_GLOW if self.signin.is_some() => self.set_glow_timer(false),
                 TIMER_GLOW => {
+                    self.glow.drift();
                     self.dirty.rail |= self.glow.rail_active();
                     self.dirty.sidebar |= self.glow.sidebar_active();
                     self.need = true;
@@ -7678,6 +7719,7 @@ fn main() -> Result<()> {
         resize_window(hwnd, 1440.0, 900.0);
         // Files dropped from Explorer attach to the composer.
         windows::Win32::UI::Shell::DragAcceptFiles(hwnd, true);
+        glow::watch_battery_saver(hwnd);
         let messages = std::env::var("MESSAGES")
             .ok()
             .and_then(|v| v.parse().ok())

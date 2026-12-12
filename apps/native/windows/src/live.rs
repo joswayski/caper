@@ -527,6 +527,58 @@ pub struct ProfileDraft {
     pub error: Option<String>,
 }
 
+/// What the call bar, the voice rows and the Audio test show
+/// (`Live::receive_voice`), compared field by field rather than formatted.
+#[derive(PartialEq)]
+struct VoiceSeen {
+    phase: Phase,
+    audio: caper_client::state::AudioIntent,
+    participants: Vec<(String, String, bool, bool)>,
+    error: Option<String>,
+    pending_join: Option<(String, u64, u64)>,
+    microphone: caper_client::voice::MicrophoneState,
+    microphone_error: Option<String>,
+    speaker_testing: bool,
+    speaker_failed: bool,
+    inputs: Vec<(String, String)>,
+    outputs: Vec<(String, String)>,
+    preferences: caper_client::voice::Preferences,
+    default_input: Option<String>,
+    default_output: Option<String>,
+    device_error: Option<String>,
+    refreshing_devices: bool,
+    microphone_lost: bool,
+}
+
+impl VoiceSeen {
+    fn of(live: &Live) -> Self {
+        let v = &live.voice;
+        Self {
+            phase: v.state.phase.clone(),
+            audio: v.state.audio,
+            participants: v
+                .participants
+                .iter()
+                .map(|p| (p.id.clone(), p.name.clone(), p.muted, p.deafened))
+                .collect(),
+            error: v.error.clone(),
+            pending_join: live.pending_join.clone(),
+            microphone: v.microphone.clone(),
+            microphone_error: v.microphone_error.clone(),
+            speaker_testing: v.speaker_testing,
+            speaker_failed: v.speaker_failed,
+            inputs: v.inputs.clone(),
+            outputs: v.outputs.clone(),
+            preferences: v.preferences.clone(),
+            default_input: v.default_input.clone(),
+            default_output: v.default_output.clone(),
+            device_error: v.device_error.clone(),
+            refreshing_devices: v.refreshing_devices,
+            microphone_lost: v.microphone_lost,
+        }
+    }
+}
+
 pub struct Live {
     worker: Worker<WinHost>,
     /// When input last reported activity, so the server's phone push hold
@@ -552,7 +604,11 @@ pub struct Live {
     pub typing: crate::typing::Typing,
     /// The open channel's history as the core keeps it: gateway messages,
     /// reactions and edits apply here in sequence, then reach the rows.
+    /// Changed only through `timeline_mut`.
     timeline: core::Timeline,
+    /// When `request_link_cards` last looked through the timeline; None
+    /// once it changed.
+    links_scanned: Option<Instant>,
     /// Your reactions not yet acknowledged, drawn over the server's counts
     /// (the shared queue: one request per message in flight).
     pub reactions: Reactions,
@@ -766,7 +822,7 @@ pub struct Live {
     /// Joins prepared ahead of a click, by channel (at most every 4 s).
     prepared: HashMap<String, Instant>,
     /// What voice last showed, so only changes redraw.
-    voice_seen: String,
+    voice_seen: Option<VoiceSeen>,
     /// A previewed channel's Join in flight, and why the last one failed.
     pub joining: bool,
     pub join_error: Option<String>,
@@ -998,6 +1054,7 @@ impl Live {
             me: None,
             typing: crate::typing::Typing::default(),
             timeline: core::Timeline::default(),
+            links_scanned: None,
             reactions: Reactions::default(),
             queued: Vec::new(),
             ring: None,
@@ -1109,7 +1166,7 @@ impl Live {
             join_request: 0,
             pending_join: None,
             prepared: HashMap::new(),
-            voice_seen: String::new(),
+            voice_seen: None,
             joining: false,
             join_error: None,
             invitations: Vec::new(),
@@ -1996,7 +2053,7 @@ impl Live {
                 pin.author.apply_person(&update);
             }
         }
-        self.timeline.apply_person(&update);
+        self.timeline_mut().apply_person(&update);
         self.queued.push(Update::Badges);
     }
 
@@ -3953,7 +4010,7 @@ impl Live {
         if self.channel.as_deref() != Some(&message.channel_id) {
             return;
         }
-        if self.timeline.merge_sent(message.clone()).is_err() || self.has_newer() {
+        if self.timeline_mut().merge_sent(message.clone()).is_err() || self.has_newer() {
             self.reload();
         } else if self.in_channel(&message) {
             self.queued.push(Update::Message(Box::new(message)));
@@ -4062,17 +4119,31 @@ impl Live {
         });
     }
 
+    /// The open history to change: its message links are looked through
+    /// again on the next drain.
+    fn timeline_mut(&mut self) -> &mut core::Timeline {
+        self.links_scanned = None;
+        &mut self.timeline
+    }
+
     /// Asks about the message links in loaded messages whose cards are due
-    /// (never asked, or older than `link_cards::REFRESH`). Minimized or in
+    /// (never asked, or older than `link_cards::REFRESH`): at once when the
+    /// timeline changed, else at most once a second, so refreshes stay on
+    /// time without searching every message on every drain. Minimized or in
     /// the tray they wait, as on web, and catch up at the next poll shown.
     fn request_link_cards(&mut self) {
-        if self.hidden {
+        let now = Instant::now();
+        if self.hidden
+            || self
+                .links_scanned
+                .is_some_and(|at| now.duration_since(at) < Duration::from_secs(1))
+        {
             return;
         }
         let Some(token) = self.token.clone() else {
             return;
         };
-        let now = Instant::now();
+        self.links_scanned = Some(now);
         let due: Vec<(String, String)> = LINK_CARDS.with(|cards| {
             let mut cards = cards.borrow_mut();
             self.timeline
@@ -6181,7 +6252,7 @@ impl Live {
                 self.channel = None;
                 self.direct = None;
                 self.chat_token = None;
-                self.timeline = core::Timeline::default();
+                *self.timeline_mut() = core::Timeline::default();
                 self.thread = None;
                 self.thread_only.clear();
                 self.window = None;
@@ -6780,25 +6851,7 @@ impl Live {
             self.pending_join = None;
         }
         // And what the Audio test shows.
-        let v = &self.voice;
-        let seen = format!(
-            "{:?}{:?}{:?}{:?}{:?}{:?}",
-            self.voice.state.phase,
-            self.voice.state.audio,
-            self.voice
-                .participants
-                .iter()
-                .map(|p| (&p.id, &p.name, p.muted, p.deafened))
-                .collect::<Vec<_>>(),
-            self.voice.error,
-            self.pending_join,
-            (
-                (&v.microphone, &v.microphone_error, v.speaker_testing),
-                (v.speaker_failed, &v.inputs, &v.outputs, &v.preferences),
-                (&v.default_input, &v.default_output, &v.device_error),
-                (v.refreshing_devices, v.microphone_lost),
-            ),
-        );
+        let seen = Some(VoiceSeen::of(self));
         if seen == self.voice_seen {
             return false;
         }
@@ -7164,7 +7217,7 @@ impl Live {
                         self.typing.clear();
                         out.push(Update::Typing);
                         self.chat_token = None;
-                        self.timeline = core::Timeline::default();
+                        *self.timeline_mut() = core::Timeline::default();
                         self.rosters.clear();
                         self.visit_channel = None;
                         self.unread = None;
@@ -7287,7 +7340,7 @@ impl Live {
                     self.direct_name.clone_from(&history.channel.name);
                     let messages: Vec<core::Message> = timeline.messages().cloned().collect();
                     let cursor = timeline.cursor();
-                    self.timeline = timeline;
+                    *self.timeline_mut() = timeline;
                     if self.visit_channel.as_ref() != self.channel.as_ref() {
                         self.begin_visit();
                     }
@@ -7417,7 +7470,7 @@ impl Live {
                         {
                             *start = core::sequence(&first.seq).unwrap_or(*start).min(*start);
                         }
-                        if self.timeline.prepend(page.messages).is_err() {
+                        if self.timeline_mut().prepend(page.messages).is_err() {
                             return self.reload();
                         }
                         match self.rebuilt() {
@@ -7475,7 +7528,7 @@ impl Live {
                 for m in &page.messages {
                     self.thread_only.remove(&m.id);
                 }
-                if self.timeline.prepend(page.messages).is_err() {
+                if self.timeline_mut().prepend(page.messages).is_err() {
                     return self.reload();
                 }
                 if newer {
@@ -7526,7 +7579,7 @@ impl Live {
                                 .filter(|m| m.is_channel_message() && !loaded.contains(&m.id))
                                 .map(|m| m.id.clone()),
                         );
-                        let merged = self.timeline.prepend(rows);
+                        let merged = self.timeline_mut().prepend(rows);
                         if let Some(t) = &mut self.thread {
                             t.loading = false;
                             t.has_more = page.has_more;
@@ -7622,7 +7675,7 @@ impl Live {
                         if let Some(share) = self.shares.remove(&client_id) {
                             share.send();
                         }
-                        if self.timeline.merge_sent(m.clone()).is_err() {
+                        if self.timeline_mut().merge_sent(m.clone()).is_err() {
                             self.reload();
                         }
                         let thread = m
@@ -7655,7 +7708,7 @@ impl Live {
                     out.push(Update::Typing);
                 }
                 let old = self.seq();
-                let applied = self.timeline.apply(*message);
+                let applied = self.timeline_mut().apply(*message);
                 self.publish(old, applied, &id, out);
                 self.mark_read();
             }
@@ -7869,7 +7922,7 @@ impl Live {
                     .reacted(&channel, &message, &emoji, active, result)
                 {
                     Reacted::Acknowledged(update) => {
-                        if self.timeline.merge_reaction_ack(update).is_err() {
+                        if self.timeline_mut().merge_reaction_ack(update).is_err() {
                             self.reload();
                         }
                         self.send_next_reaction(&message);
@@ -7894,7 +7947,10 @@ impl Live {
             } if generation == current && self.channel.as_deref() == Some(channel.as_str()) => {
                 self.mutations.edits.remove(&message);
                 if let Ok(snapshot) = &result
-                    && self.timeline.merge_edit_ack((**snapshot).clone()).is_err()
+                    && self
+                        .timeline_mut()
+                        .merge_edit_ack((**snapshot).clone())
+                        .is_err()
                 {
                     self.reload();
                 }
@@ -7914,7 +7970,10 @@ impl Live {
                 result,
             } if generation == current && self.channel.as_deref() == Some(channel.as_str()) => {
                 if let Ok(tombstone) = &result
-                    && self.timeline.merge_edit_ack((**tombstone).clone()).is_err()
+                    && self
+                        .timeline_mut()
+                        .merge_edit_ack((**tombstone).clone())
+                        .is_err()
                 {
                     self.reload();
                 }
@@ -7946,7 +8005,7 @@ impl Live {
                 self.mutations.pins.remove(&message);
                 match result {
                     Ok(update) if update.channel_id == channel && update.message.id == message => {
-                        if self.timeline.merge_pin_ack(update).is_err() {
+                        if self.timeline_mut().merge_pin_ack(update).is_err() {
                             self.reload();
                         }
                     }
@@ -7970,7 +8029,7 @@ impl Live {
             }) if generation == current && self.channel.as_deref() == Some(channel.as_str()) => {
                 let id = update.message_id.clone();
                 let old = self.seq();
-                let applied = self.timeline.apply_reactions(update);
+                let applied = self.timeline_mut().apply_reactions(update);
                 self.publish(old, applied, &id, out);
             }
             // Link cards arrive after the send, unsequenced; a file's
@@ -7981,7 +8040,7 @@ impl Live {
                 update,
             }) if generation == current && self.channel.as_deref() == Some(channel.as_str()) => {
                 let id = update.message_id.clone();
-                if self.timeline.apply_embeds(*update) {
+                if self.timeline_mut().apply_embeds(*update) {
                     let old = self.seq();
                     self.publish(old, Ok(core::Apply::Applied), &id, out);
                 }
@@ -7993,7 +8052,7 @@ impl Live {
             }) if generation == current && self.channel.as_deref() == Some(channel.as_str()) => {
                 let id = update.message_id.clone();
                 let old = self.seq();
-                let applied = self.timeline.apply_attachments(update);
+                let applied = self.timeline_mut().apply_attachments(update);
                 self.publish(old, applied, &id, out);
             }
             Event::Gateway(gateway::GatewayEvent::Call {
@@ -8003,7 +8062,7 @@ impl Live {
             }) if generation == current && self.channel.as_deref() == Some(channel.as_str()) => {
                 let id = update.message_id.clone();
                 let old = self.seq();
-                let applied = self.timeline.apply_call(update);
+                let applied = self.timeline_mut().apply_call(update);
                 self.publish(old, applied, &id, out);
             }
             Event::Gateway(gateway::GatewayEvent::Pin {
@@ -8013,7 +8072,7 @@ impl Live {
             }) if generation == current && self.channel.as_deref() == Some(channel.as_str()) => {
                 let id = update.message.id.clone();
                 let old = self.seq();
-                let applied = self.timeline.apply_pin(*update);
+                let applied = self.timeline_mut().apply_pin(*update);
                 self.publish(old, applied, &id, out);
             }
             Event::Gateway(gateway::GatewayEvent::Edit {
@@ -8023,7 +8082,7 @@ impl Live {
             }) if generation == current && self.channel.as_deref() == Some(channel.as_str()) => {
                 let id = update.message.id.clone();
                 let old = self.seq();
-                let applied = self.timeline.apply_edit(*update);
+                let applied = self.timeline_mut().apply_edit(*update);
                 self.publish(old, applied, &id, out);
             }
             Event::Gateway(gateway::GatewayEvent::VoiceRoster {
