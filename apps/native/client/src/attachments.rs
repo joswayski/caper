@@ -9,7 +9,8 @@
 use crate::Rgba;
 use crate::model::{Attachment, AttachmentKind, AttachmentStatus};
 use serde::Deserialize;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// A profile picture as a viewer image, keyed by its stable asset. Its type
 /// and size are unknown until it loads (a re-encoded WebP, or a GIF, animated
@@ -143,6 +144,67 @@ pub const EMBED_KEY: &str = "embed:";
 /// Cache keys for media Caper never signs (KLIPY GIFs): a failed load is
 /// final instead of asking `POST /api/assets/urls` to re-sign it.
 pub const EXTERNAL_KEY: &str = "external:";
+
+/// What [`AnimationFiles`] keeps in all; a single file over a quarter of it
+/// is not kept, so one large GIF never pushes out the rest.
+pub const ANIMATION_FILES_BYTES: usize = 32 * 1024 * 1024;
+
+/// Downloaded animation files (GIF, animated WebP), by the attachment or
+/// external key they show. Their decoded frames are many times the file and
+/// are released once a tile leaves view, so a tile that comes back, a resized
+/// tile and the viewer decode again from the file instead of downloading it
+/// again. Shared with fetch threads; the least recently used go first.
+#[derive(Clone, Default)]
+pub struct AnimationFiles(Arc<Mutex<KeptFiles>>);
+
+#[derive(Default)]
+struct KeptFiles {
+    /// Least recently used first.
+    files: VecDeque<(String, Arc<Vec<u8>>)>,
+    bytes: usize,
+}
+
+impl AnimationFiles {
+    /// `key`'s file, kept or else downloaded from `url`.
+    pub fn fetch(
+        &self,
+        api: &crate::api::Api,
+        key: &str,
+        url: &str,
+    ) -> Result<Arc<Vec<u8>>, Option<u16>> {
+        {
+            let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(at) = kept.files.iter().position(|(file, _)| file == key)
+                && let Some(entry) = kept.files.remove(at)
+            {
+                let bytes = entry.1.clone();
+                kept.files.push_back(entry);
+                return Ok(bytes);
+            }
+        }
+        api.fetch_media(url).map(Arc::new)
+    }
+
+    /// Keeps `bytes`, which decoded as an animation, as `key`'s file.
+    pub fn keep(&self, key: &str, bytes: Arc<Vec<u8>>) {
+        if bytes.len() > ANIMATION_FILES_BYTES / 4 {
+            return;
+        }
+        let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(at) = kept.files.iter().position(|(file, _)| file == key)
+            && let Some((_, old)) = kept.files.remove(at)
+        {
+            kept.bytes -= old.len();
+        }
+        kept.bytes += bytes.len();
+        kept.files.push_back((key.to_owned(), bytes));
+        while kept.bytes > ANIMATION_FILES_BYTES
+            && let Some((_, old)) = kept.files.pop_front()
+        {
+            kept.bytes -= old.len();
+        }
+    }
+}
 
 /// Display size that reserves layout space before an image loads.
 pub fn frame_size(attachment: &Attachment) -> [f32; 2] {
@@ -412,6 +474,30 @@ pub fn gallery(count: usize, width: f32) -> Vec<[f32; 4]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn animation_files_are_reused_and_give_way_least_recently_used_first() {
+        let api = crate::api::Api::new("http://127.0.0.1:9").unwrap();
+        let files = AnimationFiles::default();
+        // Only a file it keeps comes back: this URL can't be downloaded.
+        let fetch = |key: &str| files.fetch(&api, key, "not a url").map(|bytes| bytes[0]);
+        assert_eq!(fetch("a"), Err(None));
+        let file = |n: u8| Arc::new(vec![n; ANIMATION_FILES_BYTES / 4]);
+        for (key, n) in [("a", 1), ("b", 2), ("c", 3), ("d", 4)] {
+            files.keep(key, file(n));
+        }
+        // All four fit; showing "a" again leaves "b" the least recently used.
+        assert_eq!(fetch("a"), Ok(1));
+        files.keep("e", file(5));
+        assert_eq!(fetch("b"), Err(None));
+        for (key, n) in [("a", 1), ("c", 3), ("d", 4), ("e", 5)] {
+            assert_eq!(fetch(key), Ok(n), "{key}");
+        }
+        // One file over a quarter of the budget is never kept.
+        files.keep("big", Arc::new(vec![9; ANIMATION_FILES_BYTES / 4 + 1]));
+        assert_eq!(fetch("big"), Err(None));
+        assert_eq!(fetch("e"), Ok(5));
+    }
 
     fn attachment(url: Option<&str>) -> Attachment {
         Attachment {

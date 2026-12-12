@@ -18,7 +18,8 @@ use crate::host::Signal;
 use caper_client::Rgba;
 use caper_client::api::Api;
 use caper_client::attachments::{
-    EMBED_KEY, EXTERNAL_KEY, FailureAction, FreshUrl, Refresher, needs_refresh, on_fetch_failure,
+    AnimationFiles, EMBED_KEY, EXTERNAL_KEY, FailureAction, FreshUrl, Refresher, needs_refresh,
+    on_fetch_failure,
 };
 use caper_client::model::Attachment;
 use gtk::{gdk, glib, prelude::*};
@@ -81,6 +82,9 @@ pub struct Media {
     in_flight: Cell<usize>,
     /// Fences fetches started before a sign-out.
     generation: Cell<u64>,
+    /// GIF files by attachment, so a tile shown again after its frames
+    /// were released, or at another size, needs no download.
+    files: RefCell<AnimationFiles>,
     /// Opens the full file once its URL was refreshed.
     open_after_refresh: RefCell<Option<(String, String)>>,
     /// Revealing a forwarded copy must not expose another message's copy.
@@ -204,6 +208,7 @@ impl Media {
             waiting: RefCell::default(),
             in_flight: Cell::new(0),
             generation: Cell::new(0),
+            files: RefCell::default(),
             open_after_refresh: RefCell::default(),
             revealed: RefCell::default(),
             revealed_order: RefCell::default(),
@@ -212,6 +217,8 @@ impl Media {
 
     pub fn clear(&self) {
         self.generation.set(self.generation.get() + 1);
+        // Fetches still running keep the old one.
+        self.files.replace(AnimationFiles::default());
         self.entries.borrow_mut().clear();
         self.waiters.borrow_mut().clear();
         self.fresh.borrow_mut().clear();
@@ -506,10 +513,11 @@ impl Media {
                 self.generation.get(),
             );
             let cairo_format = gtk::check_version(4, 14, 0).is_none();
+            let (files, file) = (self.files.borrow().clone(), refresh_id(&key).to_owned());
             std::thread::spawn(move || {
                 use caper_client::attachments::{decode_animation_at, decode_image};
                 let full = key.starts_with(FULL_KEY);
-                let result = api.fetch_media(&url).and_then(|bytes| {
+                let result = files.fetch(&api, &file, &url).and_then(|bytes| {
                     let mut decoded = if full {
                         decode_image(&bytes, FULL_EDGE).map(|image| vec![(image, Duration::ZERO)])
                     } else {
@@ -522,6 +530,10 @@ impl Media {
                         })
                     }
                     .ok_or(None)?;
+                    // An animation's file is kept for its next decode.
+                    if decoded.len() > 1 {
+                        files.keep(&file, bytes);
+                    }
                     if cairo_format {
                         for (image, _) in &mut decoded {
                             for pixel in image.pixels.as_chunks_mut::<4>().0 {

@@ -13,8 +13,8 @@
 
 use crate::Rgba;
 use crate::attachments::{
-    EXTERNAL_KEY, FULL_EDGE, FailureAction, FreshUrl, Refresher, decode_animation_at, decode_image,
-    inline_source, needs_refresh, on_fetch_failure, resolve,
+    AnimationFiles, EXTERNAL_KEY, FULL_EDGE, FailureAction, FreshUrl, Refresher,
+    decode_animation_at, decode_image, inline_source, needs_refresh, on_fetch_failure, resolve,
 };
 use crate::model::{Attachment, AttachmentKind, AttachmentStatus};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -168,6 +168,9 @@ pub struct Media<T: Textures> {
     /// to: [`crate::attachments::THUMBNAIL_EDGE`] unless the client sets the
     /// size it draws them at ([`Media::set_inline_edge`]).
     edge: u32,
+    /// GIF files by attachment, so one that scrolls back after its frames
+    /// were released, or opens in the viewer, needs no download.
+    files: AnimationFiles,
 }
 
 impl<T: Textures> Media<T> {
@@ -207,6 +210,7 @@ impl<T: Textures> Media<T> {
             generation: 0,
             frame: 0,
             edge: crate::attachments::THUMBNAIL_EDGE,
+            files: AnimationFiles::default(),
         }
     }
 
@@ -220,6 +224,8 @@ impl<T: Textures> Media<T> {
         self.waiting.clear();
         self.in_flight = 0;
         self.open_after_refresh = None;
+        // Fetches still running keep the old one.
+        self.files = AnimationFiles::default();
     }
 
     pub fn resolve(&self, attachment: &Attachment) -> Attachment {
@@ -586,12 +592,14 @@ impl<T: Textures> Media<T> {
             let wake = self.wake.clone();
             let generation = self.generation;
             let edge = self.edge;
+            let files = self.files.clone();
             std::thread::spawn(move || {
                 // GIF and WebP keep every composited frame and its delay,
                 // never the uploaded poster; stills decode for display
                 // only, within memory limits.
-                let result = api.fetch_media(&url).and_then(|bytes| {
-                    if id.starts_with(FULL_KEY) {
+                let file = owner(&id);
+                let result = files.fetch(&api, file, &url).and_then(|bytes| {
+                    let frames = if id.starts_with(FULL_KEY) {
                         if gif {
                             decode_animation_at(&bytes, FULL_EDGE, FULL_ANIMATION_BYTES)
                         } else {
@@ -609,8 +617,12 @@ impl<T: Textures> Media<T> {
                             };
                             Some(vec![(image, Duration::ZERO)])
                         })
+                    };
+                    // An animation's file is kept for its next decode.
+                    if frames.as_ref().is_some_and(|frames| frames.len() > 1) {
+                        files.keep(file, bytes);
                     }
-                    .ok_or(None)
+                    frames.ok_or(None)
                 });
                 let _ = sender.send(Fetched {
                     generation,
