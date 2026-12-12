@@ -131,8 +131,8 @@ pub(crate) fn draw_live_wash(
         dc.FillRoundedRectangle(
             &D2D1_ROUNDED_RECT {
                 rect: card,
-                radiusX: RADIUS_CARD,
-                radiusY: RADIUS_CARD,
+                radiusX: RADIUS_COMPOSER,
+                radiusY: RADIUS_COMPOSER,
             },
             &wash,
         )

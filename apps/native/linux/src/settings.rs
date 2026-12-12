@@ -27,9 +27,17 @@ pub(super) fn theme_css(doc: &caper_client::themes::ThemeDocument) -> String {
     if doc.is_light() {
         css.push_str(
             ".composer.floating,\n\
+             .composer.floating:focus-within,\n\
+             .account-panel {\n\
+               background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.65) 0%, transparent 30%);\n\
+               box-shadow:\n\
+                 inset 0 1px 0 rgba(255, 255, 255, 0.92),\n\
+                 inset 0 -1px 0 rgba(15, 23, 42, 0.07),\n\
+                 0 2px 8px rgba(15, 23, 42, 0.08);\n\
+             }\n\
+             .composer.floating,\n\
              .composer.floating:focus-within {\n\
                border-color: transparent;\n\
-               box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);\n\
              }\n",
         );
     }

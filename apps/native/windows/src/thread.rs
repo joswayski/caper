@@ -2688,9 +2688,12 @@ impl App {
         let Some(t) = &self.thread else {
             return Ok(());
         };
-        let fresh = self.thread_box_p.ensure(g, px(bw), px(bh))?;
+        let pad = composer::SHADOW_PAD;
+        let fresh = self
+            .thread_box_p
+            .ensure(g, px(bw + 2.0 * pad), px(bh + 2.0 * pad))?;
         self.thread_box_p
-            .offset((bx * s).round(), (by * s).round())?;
+            .offset(((bx - pad) * s).round(), ((by - pad) * s).round())?;
         if fresh || std::mem::take(&mut self.dirty.thread_box) {
             let (drafts, tiles, top, notice) = self.thread_uploads();
             // Without Send messages the box says why it takes nothing.
@@ -2711,100 +2714,102 @@ impl App {
                 _ => None,
             };
             self.thread_box_p.draw(s, |dc| {
-                t.composer.draw(g, dc, bw, bh, placeholder)?;
-                for (k, (draft, tile)) in drafts.iter().zip(&tiles).enumerate() {
-                    crate::uploads::tile(g, dc, draft, *tile, k, upload_hover)?;
+                let mut before = windows_numerics::Matrix3x2::default();
+                unsafe {
+                    dc.Clear(Some(&gfx::color(0, 0.0)));
+                    dc.GetTransform(&mut before);
+                    dc.SetTransform(&(windows_numerics::Matrix3x2::translation(pad, pad) * before));
                 }
-                if let Some(notice) = &notice {
-                    let l = g.layout(
-                        &gfx::wide(notice),
-                        &g.formats.file_detail,
-                        bw - 2.0 * composer::PAD,
-                    )?;
-                    crate::text::draw(
-                        dc,
-                        &l,
-                        composer::PAD,
-                        top - gfx::metrics(&l).height,
-                        if notice == crate::uploads::UPLOAD_WAIT {
-                            &g.brushes.muted
-                        } else {
-                            &g.brushes.error
-                        },
-                    );
-                }
-                if t.gif {
-                    let (x, y, w, h) = gif_local(t.width, t.has_content());
-                    let y = y + t.composer.inset.1;
-                    let r = rect(x, y, x + w, y + h);
-                    if t.hover == Some(Part::Gif) {
-                        fill_round(dc, r, RADIUS_PILL, &g.brushes.hover);
+                let res = (|| -> Result<()> {
+                    t.composer.draw(g, dc, bw, bh, placeholder)?;
+                    for (k, (draft, tile)) in drafts.iter().zip(&tiles).enumerate() {
+                        crate::uploads::tile(g, dc, draft, *tile, k, upload_hover)?;
                     }
-                    let color = if lit {
-                        crate::theme::text()
-                    } else {
-                        crate::theme::text_muted()
-                    };
+                    if let Some(notice) = &notice {
+                        let l = g.layout(
+                            &gfx::wide(notice),
+                            &g.formats.file_detail,
+                            bw - 2.0 * composer::PAD,
+                        )?;
+                        crate::text::draw(
+                            dc,
+                            &l,
+                            composer::PAD,
+                            top - gfx::metrics(&l).height,
+                            if notice == crate::uploads::UPLOAD_WAIT {
+                                &g.brushes.muted
+                            } else {
+                                &g.brushes.error
+                            },
+                        );
+                    }
+                    if t.gif {
+                        let (x, y, w, h) = gif_local(t.width, t.has_content());
+                        let y = y + t.composer.inset.1;
+                        let r = rect(x, y, x + w, y + h);
+                        if t.hover == Some(Part::Gif) {
+                            fill_round(dc, r, RADIUS_PILL, &g.brushes.hover);
+                        }
+                        let color = if lit {
+                            crate::theme::text()
+                        } else {
+                            crate::theme::text_muted()
+                        };
+                        crate::icon_motion::draw(
+                            dc,
+                            Icon::Gif,
+                            rect(
+                                (r.left + r.right) / 2.0 - 8.0,
+                                (r.top + r.bottom) / 2.0 - 8.0,
+                                (r.left + r.right) / 2.0 + 8.0,
+                                (r.top + r.bottom) / 2.0 + 8.0,
+                            ),
+                            color,
+                            1.0,
+                            (
+                                crate::icon_motion::Surface::ThreadBox,
+                                crate::icon_motion::Kind::Gif,
+                                0,
+                            ),
+                            t.hover == Some(Part::Gif),
+                        );
+                    }
+                    let (x, y, w, h) = emoji_local(t.width, t.has_content());
+                    let y = y + t.composer.inset.1;
+                    if t.hover == Some(Part::Emoji) {
+                        fill_round(dc, rect(x, y, x + w, y + h), RADIUS_PILL, &g.brushes.hover);
+                    }
                     crate::icon_motion::draw(
                         dc,
-                        Icon::Gif,
-                        rect(
-                            (r.left + r.right) / 2.0 - 8.0,
-                            (r.top + r.bottom) / 2.0 - 8.0,
-                            (r.left + r.right) / 2.0 + 8.0,
-                            (r.top + r.bottom) / 2.0 + 8.0,
-                        ),
-                        color,
+                        Icon::Smile,
+                        rect(x + 6.0, y + 6.0, x + w - 6.0, y + h - 6.0),
+                        if emoji {
+                            crate::theme::text()
+                        } else {
+                            crate::theme::text_muted()
+                        },
                         1.0,
                         (
                             crate::icon_motion::Surface::ThreadBox,
-                            crate::icon_motion::Kind::Gif,
+                            crate::icon_motion::Kind::Emoji,
                             0,
                         ),
-                        t.hover == Some(Part::Gif),
+                        t.hover == Some(Part::Emoji),
                     );
-                }
-                let (x, y, w, h) = emoji_local(t.width, t.has_content());
-                let y = y + t.composer.inset.1;
-                if t.hover == Some(Part::Emoji) {
-                    fill_round(dc, rect(x, y, x + w, y + h), RADIUS_PILL, &g.brushes.hover);
-                }
-                crate::icon_motion::draw(
-                    dc,
-                    Icon::Smile,
-                    rect(x + 6.0, y + 6.0, x + w - 6.0, y + h - 6.0),
-                    if emoji {
-                        crate::theme::text()
-                    } else {
-                        crate::theme::text_muted()
-                    },
-                    1.0,
-                    (
-                        crate::icon_motion::Surface::ThreadBox,
-                        crate::icon_motion::Kind::Emoji,
-                        0,
-                    ),
-                    t.hover == Some(Part::Emoji),
-                );
-                if let Some(embed) = &card {
-                    crate::preview::draw(
-                        g,
-                        dc,
-                        embed,
-                        thumb.as_ref(),
-                        crate::preview::card_rect(bw, bh),
-                        t.hover == Some(Part::RemovePreview),
-                    )?;
-                }
-                let r = rect(0.5, 0.5, bw - 0.5, bh - 0.5);
-                // Concentric with the box's fill, 4 DIPs inside.
-                let radius = composer::box_radius(bh) + 4.0;
-                if t.composer.focused {
-                    stroke_round(dc, r, radius, &g.brushes.terracotta);
-                } else {
-                    stroke_round(dc, r, radius, &g.brushes.border);
-                }
-                Ok(())
+                    if let Some(embed) = &card {
+                        crate::preview::draw(
+                            g,
+                            dc,
+                            embed,
+                            thumb.as_ref(),
+                            crate::preview::card_rect(bw, bh),
+                            t.hover == Some(Part::RemovePreview),
+                        )?;
+                    }
+                    Ok(())
+                })();
+                unsafe { dc.SetTransform(&before) };
+                res
             })?;
         }
         Ok(())

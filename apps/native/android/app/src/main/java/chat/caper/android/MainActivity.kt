@@ -2242,9 +2242,9 @@ internal fun headerSubtitle(members: Int?, inVoice: Int): String = listOfNotNull
             voiceRing = speaking,
         )
         PresenceDot(if (accountPresence) state.presence[state.account?.id] else local,
-            live = !accountPresence || state.presenceLive, SurfaceRaised, Modifier.align(Alignment.BottomEnd))
+            live = !accountPresence || state.presenceLive, SurfaceComposer, Modifier.align(Alignment.BottomEnd))
         // Do Not Disturb: a moon on the avatar's top corner (the account bar names it).
-        if (dnd) Box(Modifier.align(Alignment.TopEnd).offset(x = 3.dp, y = (-3).dp).size(14.dp).clip(CircleShape).background(SurfaceRaised).padding(1.5.dp)
+        if (dnd) Box(Modifier.align(Alignment.TopEnd).offset(x = 3.dp, y = (-3).dp).size(14.dp).clip(CircleShape).background(SurfaceComposer).padding(1.5.dp)
             .clip(CircleShape).background(Border).clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
             Icon(painterResource(R.drawable.lucide_moon), null, Modifier.size(8.dp), tint = Text)
         }
@@ -2285,12 +2285,14 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
     // "Update available" above the account bar, as on desktop.
     val updateAvailable by viewModel.phoneUpdate.available.collectAsStateWithLifecycle()
     if (updateAvailable) UpdateAvailableButton(Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp))
-    // Match the one-line Material composer and its bottom inset, retaining touch targets.
+    // Match the one-line Material composer, its 3D floating capsule styling, and its bottom inset, retaining touch targets.
     Surface(
-        Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = if (updateAvailable) 8.dp else 12.dp, bottom = 16.dp),
-        color = SurfaceRaised,
-        shape = CardShape,
-        border = BorderStroke(1.dp, cardBorder),
+        Modifier.fillMaxWidth()
+            .padding(start = 12.dp, end = 12.dp, top = if (updateAvailable) 8.dp else 12.dp, bottom = 16.dp)
+            .elevatedCapsule(CaperThemeStore.active.isLight),
+        color = SurfaceComposer,
+        shape = ComposerShape,
+        border = if (inCall) BorderStroke(1.dp, cardBorder) else null,
     ) {
         Column {
             if (inCall) {
@@ -2687,7 +2689,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                                                     if (state.uploadsEnabled) VoiceRecordButton(recorder, canAttach, voiceBlocked)
                                                 }
                                             },
-                                            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences), enabled = !thread.loading, colors = composerFieldColors(floating = true), shape = ComposerShape,
+                                            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences), enabled = !thread.loading, colors = composerFieldColors(floating = true), shape = ComposerShape, floating = true,
                                             below = preview.embed?.let { embed -> @Composable { ComposerLinkPreview(embed, preview.remove) } })
                                     }
                                     ComposerSendButton(
@@ -3172,6 +3174,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                                         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                                         colors = composerFieldColors(floating = true),
                                         shape = ComposerShape,
+                                        floating = true,
                                         below = preview.embed?.let { embed -> @Composable { ComposerLinkPreview(embed, preview.remove) } },
                                     )
                                     }

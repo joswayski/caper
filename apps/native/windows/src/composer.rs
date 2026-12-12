@@ -16,17 +16,21 @@
 //! graphemes, Ctrl+B, Ctrl+I and Ctrl+U toggle a selection's style (the
 //! shared `composer::toggle`, as web's toolbar), and Copy and Cut take the
 //! visible text. Other fields edit their text as typed.
-use crate::gfx::{self, Gfx, fill_round, rect, stroke_round};
+use crate::gfx::{self, Gfx, fill_round, rect};
 use crate::icons::{self, Icon};
 use caper_client::formatting::{self, normalized_selection, projection, source_runs};
+use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_GRADIENT_STOP};
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::core::*;
+use windows_numerics::Vector2;
 
 pub const PAD: f32 = 12.0;
 pub const LINE: f32 = 15.0 * 1.35;
 pub const MAX_LINES: f32 = 6.0;
+/// Room around a floating composer on its panel for its soft outer drop shadow.
+pub const SHADOW_PAD: f32 = 12.0;
 /// The longest draft a style toggle may leave, as desktop's.
 const MAX_LENGTH: usize = 4000;
 
@@ -1307,12 +1311,11 @@ impl Composer {
         placeholder: &str,
     ) -> Result<()> {
         unsafe {
-            // The box floats on the conversation's backdrop: its fill alone,
-            // with no border, shell or rim, and focus changes no edge.
-            // It keeps the 4 px inset the shell took, so its parts stay put.
-            dc.Clear(Some(&gfx::color(0, 0.0)));
-            let inner_r = rect(4.0, 4.0, w - 4.0, h - 4.0);
-            fill_round(dc, inner_r, box_radius(h), &g.brushes.composer);
+            // Sculpted floating capsule matching web's composer: full-height fill
+            // (aligning with the bottom-left account panel), overhead top sheen,
+            // delicate inner specular rim, bottom shade, and soft outer drop shadow.
+            let body = rect(0.0, 0.0, w, h);
+            draw_capsule(dc, g, body, box_radius(h), crate::theme::surface_composer())?;
             let (left, top) = self.inset;
             dc.PushAxisAlignedClip(
                 &rect(PAD + left, PAD + top, w - PAD, h - PAD - self.inset_bottom),
@@ -1333,11 +1336,152 @@ impl Composer {
     }
 }
 
-/// The corner of a composer box `h` tall, inside its 4 DIP inset: the
-/// composer step, at most a pill.
+/// The soft outer drop shadow of a floating capsule (web's `--composer-floating-shadow`:
+/// `0 2px 10px` at 36% black in dark, `0 2px 8px` at 8% slate in light).
+pub fn draw_capsule_shadow(dc: &ID2D1DeviceContext, r: D2D_RECT_F, radius: f32) -> Result<()> {
+    const LAYERS: u8 = 6;
+    let light = crate::theme::is_light();
+    let (hex, alpha, spread) = if light {
+        (0x0F172A, 0.08, 8.0_f32)
+    } else {
+        (0x000000, 0.36, 10.0_f32)
+    };
+    let shade =
+        unsafe { dc.CreateSolidColorBrush(&gfx::color(hex, alpha / f32::from(LAYERS)), None)? };
+    for k in (1..=LAYERS).rev() {
+        let s = f32::from(k) * (spread / f32::from(LAYERS));
+        let sr = rect(r.left - s, r.top + 2.0 - s, r.right + s, r.bottom + 2.0 + s);
+        fill_round(dc, sr, radius + s, &shade);
+    }
+    Ok(())
+}
+
+/// The overhead top sheen, curved 1px inner top specular highlight, and subtle
+/// bottom inner shade of a floating capsule, matching web's composer and account panel.
+pub fn draw_capsule_highlights(dc: &ID2D1DeviceContext, r: D2D_RECT_F, radius: f32) -> Result<()> {
+    let h = (r.bottom - r.top).max(1.0);
+    let light = crate::theme::is_light();
+    let sheen_alpha = if light { 0.65 } else { 0.045 };
+    let top_rim_alpha = if light { 0.92 } else { 0.08 };
+    let (bottom_hex, bottom_alpha) = if light {
+        (0x0F172A, 0.07)
+    } else {
+        (0x000000, 0.36)
+    };
+    unsafe {
+        // Soft overhead sheen across the top 30% of the capsule.
+        let sheen_stops = [
+            D2D1_GRADIENT_STOP {
+                position: 0.0,
+                color: gfx::color(0xFFFFFF, sheen_alpha),
+            },
+            D2D1_GRADIENT_STOP {
+                position: 1.0,
+                color: gfx::color(0xFFFFFF, 0.0),
+            },
+        ];
+        let sheen_col = ID2D1RenderTarget::CreateGradientStopCollection(
+            dc,
+            &sheen_stops,
+            D2D1_GAMMA_2_2,
+            D2D1_EXTEND_MODE_CLAMP,
+        )?;
+        let sheen = dc.CreateLinearGradientBrush(
+            &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: Vector2 {
+                    X: r.left,
+                    Y: r.top,
+                },
+                endPoint: Vector2 {
+                    X: r.left,
+                    Y: r.top + h * 0.30,
+                },
+            },
+            None,
+            &sheen_col,
+        )?;
+        dc.FillRoundedRectangle(
+            &D2D1_ROUNDED_RECT {
+                rect: r,
+                radiusX: radius,
+                radiusY: radius,
+            },
+            &sheen,
+        );
+        // Inner 1px specular top catch-light and subtle bottom shade following the curves.
+        let rim_stops = [
+            D2D1_GRADIENT_STOP {
+                position: 0.0,
+                color: gfx::color(0xFFFFFF, top_rim_alpha),
+            },
+            D2D1_GRADIENT_STOP {
+                position: 0.24,
+                color: gfx::color(0xFFFFFF, 0.0),
+            },
+            D2D1_GRADIENT_STOP {
+                position: 0.78,
+                color: gfx::color(bottom_hex, 0.0),
+            },
+            D2D1_GRADIENT_STOP {
+                position: 1.0,
+                color: gfx::color(bottom_hex, bottom_alpha),
+            },
+        ];
+        let rim_col = ID2D1RenderTarget::CreateGradientStopCollection(
+            dc,
+            &rim_stops,
+            D2D1_GAMMA_2_2,
+            D2D1_EXTEND_MODE_CLAMP,
+        )?;
+        let rim = dc.CreateLinearGradientBrush(
+            &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: Vector2 {
+                    X: r.left,
+                    Y: r.top,
+                },
+                endPoint: Vector2 {
+                    X: r.left,
+                    Y: r.bottom,
+                },
+            },
+            None,
+            &rim_col,
+        )?;
+        let inner = rect(r.left + 0.5, r.top + 0.5, r.right - 0.5, r.bottom - 0.5);
+        let ir = (radius - 0.5).max(0.0);
+        dc.DrawRoundedRectangle(
+            &D2D1_ROUNDED_RECT {
+                rect: inner,
+                radiusX: ir,
+                radiusY: ir,
+            },
+            &rim,
+            1.0,
+            None,
+        );
+    }
+    Ok(())
+}
+
+/// Draws a full sculpted floating capsule: soft drop shadow, base fill, and
+/// overhead sheen / inner specular rim.
+pub fn draw_capsule(
+    dc: &ID2D1DeviceContext,
+    g: &Gfx,
+    r: D2D_RECT_F,
+    radius: f32,
+    fill: u32,
+) -> Result<()> {
+    draw_capsule_shadow(dc, r, radius)?;
+    fill_round(dc, r, radius, &g.solid(fill)?);
+    draw_capsule_highlights(dc, r, radius)?;
+    Ok(())
+}
+
+/// The corner of a composer box `h` tall: the shared composer step, at most a pill.
 pub fn box_radius(h: f32) -> f32 {
     crate::theme::RADIUS_COMPOSER
-        .min((h - 8.0) * 0.5)
+        .min(h * 0.5)
         .max(crate::theme::RADIUS)
 }
 
