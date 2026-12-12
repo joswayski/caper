@@ -19,10 +19,15 @@ export default function SidebarSections({
     { y: number; share: number; last: number; frame?: number; cursor: string; userSelect: string } | undefined
   >(undefined);
   const [preference, setPreference] = useState(DEFAULT_SHARE);
-  const [available, setAvailable] = useState(0);
-  const minimum = available > 0 ? Math.min(96 / available, 1 / 3) : 1 / 3;
+  const [metrics, setMetrics] = useState({ available: 0, splitSpace: 0 });
+  const { available, splitSpace } = metrics;
+  const minimum = splitSpace > 0 ? Math.min(96 / splitSpace, 1 / 3) : 1 / 3;
   const clamp = (value: number) => Math.max(minimum, Math.min(1 - minimum, value));
   const share = clamp(preference);
+  const rowsFor = (value: number) =>
+    splitSpace > 0
+      ? `${Math.min(available, Math.round(splitSpace * value))}px auto minmax(0, 1fr)`
+      : `minmax(0, ${value}fr) auto minmax(0, ${1 - value}fr)`;
 
   useLayoutEffect(() => {
     if (!resizable) return;
@@ -32,11 +37,24 @@ export default function SidebarSections({
     } catch {
       /* Optional preference. */
     }
-    const measure = () => setAvailable(Math.max(0, panel.current!.clientHeight - handle.current!.offsetHeight));
+    const voicePanel = panel.current!.closest(".people-panel")?.querySelector<HTMLElement>(".voice-panel");
+    const measure = () => {
+      const nextAvailable = Math.max(0, panel.current!.clientHeight - handle.current!.offsetHeight);
+      // Split as though no call drawer were open, so joining or leaving covers the bottom of DMs
+      // instead of shifting Channels and the divider vertically.
+      const drawerHeight = voicePanel?.querySelector<HTMLElement>(".voice-drawer")?.offsetHeight ?? 0;
+      const nextSplit = nextAvailable + drawerHeight;
+      setMetrics((prev) =>
+        prev.available === nextAvailable && prev.splitSpace === nextSplit
+          ? prev
+          : { available: nextAvailable, splitSpace: nextSplit },
+      );
+    };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(panel.current!);
     observer.observe(handle.current!);
+    if (voicePanel) observer.observe(voicePanel);
     return () => {
       observer.disconnect();
       if (drag.current) {
@@ -65,8 +83,7 @@ export default function SidebarSections({
     const current = drag.current;
     if (!current) return;
     if (current.frame) cancelAnimationFrame(current.frame);
-    if (panel.current)
-      panel.current.style.gridTemplateRows = `minmax(0, ${current.last}fr) auto minmax(0, ${1 - current.last}fr)`;
+    if (panel.current) panel.current.style.gridTemplateRows = rowsFor(current.last);
     resize(current.last);
     document.documentElement.style.cursor = current.cursor;
     document.documentElement.style.userSelect = current.userSelect;
@@ -86,7 +103,7 @@ export default function SidebarSections({
     <div
       ref={panel}
       className="sidebar-sections"
-      style={{ gridTemplateRows: `minmax(0, ${share}fr) auto minmax(0, ${1 - share}fr)` }}
+      style={{ gridTemplateRows: rowsFor(share) }}
       onScrollCapture={(event) => {
         if (!(event.target instanceof HTMLElement) || !event.target.classList.contains("sidebar-section-scroll"))
           return;
@@ -112,7 +129,7 @@ export default function SidebarSections({
         tabIndex={0}
         title="Drag to resize. Arrow keys to adjust. Double-click to reset."
         onPointerDown={(event) => {
-          if (event.button !== 0 || !available) return;
+          if (event.button !== 0 || !splitSpace) return;
           event.preventDefault();
           drag.current = {
             y: event.clientY,
@@ -128,16 +145,13 @@ export default function SidebarSections({
         }}
         onPointerMove={(event) => {
           const current = drag.current;
-          if (!current || !available) return;
-          current.last = clamp(current.share + (event.clientY - current.y) / available);
+          if (!current || !splitSpace) return;
+          current.last = clamp(current.share + (event.clientY - current.y) / splitSpace);
           if (!current.frame) {
             current.frame = requestAnimationFrame(() => {
               if (!drag.current) return;
               drag.current.frame = 0;
-              if (panel.current) {
-                const value = drag.current.last;
-                panel.current.style.gridTemplateRows = `minmax(0, ${value}fr) auto minmax(0, ${1 - value}fr)`;
-              }
+              if (panel.current) panel.current.style.gridTemplateRows = rowsFor(drag.current.last);
             });
           }
         }}
@@ -150,7 +164,7 @@ export default function SidebarSections({
         onLostPointerCapture={endDrag}
         onDoubleClick={() => resize(DEFAULT_SHARE)}
         onKeyDown={(event) => {
-          const step = available > 0 ? 10 / available : 0.02;
+          const step = splitSpace > 0 ? 10 / splitSpace : 0.02;
           const sizes: Record<string, number> = {
             ArrowUp: share - step,
             ArrowDown: share + step,

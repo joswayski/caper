@@ -2974,22 +2974,29 @@ button.voice-strip-open {
   color: var(--error-text);
   background: rgb(var(--accent-bright-rgb) / 0.16);
 }
-/* Your call, as the call drawer draws it: the room and its time over everyone
-   in it, with Mute, Deafen and End call beside them. Amber while connecting. */
+/* Your call on phones: neutral bar with flat emerald/amber dot over everyone
+   in it, with Mute, Deafen and End call beside them. */
 .voice-strip.voice-strip-call {
   min-height: 60px;
   gap: 8px;
   padding: 6px 10px 6px 4px;
   border-bottom: 1px solid var(--border);
-  background:
-    radial-gradient(120% 110% at 8% 0%, var(--live-call-glow) 0%, transparent 62%),
-    linear-gradient(180deg, var(--live-call-top) 0%, var(--live-call) 72%);
+  background: var(--surface-raised);
 }
-.voice-strip.voice-strip-call:not([data-phase="connected"]) {
-  border-bottom-color: var(--live-call-border-amber);
-  background:
-    radial-gradient(120% 110% at 8% 0%, var(--live-call-glow-amber) 0%, transparent 62%),
-    linear-gradient(180deg, var(--live-call-top-amber) 0%, var(--live-call) 72%);
+.voice-strip.voice-strip-call .live-dot {
+  width: 6px;
+  height: 6px;
+  box-shadow: none;
+}
+.voice-strip.voice-strip-call:not([data-phase="connected"]) .live-dot {
+  background: #d8a64f;
+  box-shadow: none;
+  animation: live-dot-pulse 1.3s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .voice-strip.voice-strip-call:not([data-phase="connected"]) .live-dot {
+    animation: none;
+  }
 }
 .voice-strip-call .voice-strip-open {
   flex-direction: column;
@@ -3051,31 +3058,30 @@ button.voice-strip-open {
 .voice-strip-actions :is(.voice-icon-button, .voice-leave) {
   width: 40px;
   height: 40px;
-  border: 1px solid var(--live-ctrl-border);
+  border: 0;
   border-radius: var(--radius);
   color: var(--text);
-  background: var(--live-ctrl-bg);
+  background: var(--surface-hover);
 }
 .voice-strip-actions .voice-icon-button.active {
   color: var(--voice-off);
-  border-color: rgb(235 82 101 / 26%);
   background: var(--voice-off-wash);
 }
-/* End call is the one solid control, so it never reads as another muted toggle. */
 .voice-strip-actions .voice-leave {
   display: inline-grid;
   place-items: center;
-  border-color: var(--danger);
-  color: var(--on-danger);
-  background: var(--danger);
+  color: var(--voice-off);
+  background: rgb(235 82 101 / 15%);
 }
 .voice-strip-actions .voice-leave.live-leave-cancel {
   width: auto;
   display: inline-flex;
   gap: 5px;
   padding: 0 11px;
+  color: var(--text-muted);
+  background: var(--surface-hover);
   font-size: 0.78rem;
-  font-weight: 600;
+  font-weight: 500;
 }
 .voice-strip-actions :is(.voice-icon-button, .voice-leave) svg {
   width: 18px;
@@ -3482,64 +3488,32 @@ button.voice-strip-open {
 .voice-panel {
   overflow: hidden;
 }
-/* The call drawer's colours, shared with the phone voice strip. */
+/* Shared tokens for the voice drawer and phone voice strip (pure neutral surface). */
 .voice-drawer,
 .voice-strip-call {
-  --live-call: #121615;
-  --live-call-top: rgb(76 201 112 / 14%);
-  --live-call-glow: rgb(99 142 70 / 16%);
-  --live-call-border: rgb(76 201 112 / 26%);
-  --live-call-top-amber: rgb(216 166 79 / 13%);
-  --live-call-glow-amber: rgb(216 166 79 / 15%);
-  --live-call-border-amber: rgb(216 166 79 / 28%);
-  --live-ctrl-bg: rgb(255 255 255 / 6.5%);
-  --live-ctrl-bg-hover: rgb(255 255 255 / 11.5%);
-  --live-ctrl-border: rgb(255 255 255 / 7.5%);
-  --live-leave-bg: rgb(235 82 101 / 14%);
-  --live-leave-border: rgb(235 82 101 / 24%);
-  --live-face-gap: var(--live-call);
+  --live-face-gap: var(--surface-raised);
   --live-ring: var(--voice-session-green);
 }
 .voice-drawer {
   display: grid;
   gap: 6px;
-  padding: 9px 10px;
-  border-bottom: 1px solid var(--border);
-  background:
-    radial-gradient(120% 110% at 8% 0%, var(--live-call-glow) 0%, transparent 62%),
-    linear-gradient(180deg, var(--live-call-top) 0%, var(--live-call) 72%);
+  padding: 9px 8px 8px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: transparent;
   animation: live-arrive var(--motion-base) var(--ease-out);
-}
-:root[data-appearance="light"] :is(.voice-drawer, .voice-strip-call) {
-  --live-call: #f5fbf6;
-  --live-call-top: rgb(35 135 66 / 10%);
-  --live-call-glow: rgb(86 125 59 / 10%);
-  --live-call-border: rgb(35 135 66 / 26%);
-  --live-call-top-amber: rgb(180 120 25 / 10%);
-  --live-call-glow-amber: rgb(180 120 25 / 10%);
-  --live-call-border-amber: rgb(180 120 25 / 28%);
-  --live-ctrl-bg: rgb(15 23 42 / 5%);
-  --live-ctrl-bg-hover: rgb(15 23 42 / 9%);
-  --live-ctrl-border: rgb(15 23 42 / 8%);
-  --live-leave-bg: rgb(214 59 78 / 10%);
-  --live-leave-border: rgb(214 59 78 / 22%);
-}
-.voice-drawer:not([data-phase="connected"]) {
-  background:
-    radial-gradient(120% 110% at 8% 0%, var(--live-call-glow-amber) 0%, transparent 62%),
-    linear-gradient(180deg, var(--live-call-top-amber) 0%, var(--live-call) 72%);
 }
 .voice-drawer-head {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   min-width: 0;
 }
 .voice-drawer-target {
   min-width: 0;
   flex: 1 1 auto;
+  overflow: hidden;
   display: grid;
-  gap: 1px;
+  gap: 2px;
   padding: 0;
   border: 0;
   color: var(--text);
@@ -3554,36 +3528,79 @@ button.voice-strip-open {
 .voice-drawer-title {
   display: flex;
   align-items: baseline;
-  gap: 6px;
   min-width: 0;
 }
 .voice-drawer-title strong {
   overflow: hidden;
   font-size: 0.8rem;
-  font-weight: 700;
+  font-weight: 600;
+  line-height: 1.3;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.voice-drawer-title .voice-session-timer {
-  flex: none;
-  color: var(--voice-session-green);
-  opacity: 0.85;
-  font-size: 0.69rem;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-.voice-drawer-title .live-status {
+.voice-drawer-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
   min-width: 0;
-  flex: 0 1 auto;
-  margin-left: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.voice-drawer-space {
   overflow: hidden;
   color: var(--text-muted);
-  font-size: 0.68rem;
-  line-height: 1.25;
+  font-size: 0.7rem;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+}
+.voice-drawer-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--voice-session-green);
+}
+.voice-drawer:is([data-phase="joining"], [data-phase="reconnecting"]) .voice-drawer-dot {
+  background: #d8a64f;
+  animation: live-dot-pulse 1.3s ease-in-out infinite;
+}
+.voice-drawer[data-quiet] .voice-drawer-dot {
+  background: var(--text-muted);
+  animation: none;
+}
+.voice-drawer-meta .voice-session-timer {
+  flex: none;
+  color: var(--voice-session-green);
+  font-size: inherit;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.voice-drawer[data-phase="reconnecting"] .voice-drawer-meta .voice-session-timer {
+  color: var(--text-muted);
+}
+.voice-drawer-meta .live-status {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  margin-left: 0;
+  color: #d8a64f;
+  font-size: inherit;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.voice-drawer-meta .live-status[data-live] {
+  color: var(--voice-session-green);
+}
+.voice-drawer-meta .live-status[data-quiet] {
+  color: var(--text-muted);
+}
+.voice-drawer-sep {
+  flex: none;
+  color: var(--text-muted);
+}
+.voice-drawer-space {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: inherit;
+  line-height: inherit;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -3601,28 +3618,26 @@ button.voice-strip-open {
 .voice-drawer-actions .voice-icon-button {
   width: 28px;
   height: 28px;
-  border: 1px solid var(--live-ctrl-border);
+  border: 0;
   border-radius: var(--radius-item);
-  color: var(--text);
-  background: var(--live-ctrl-bg);
+  color: var(--text-muted);
+  background: transparent;
 }
 .voice-drawer-actions .voice-icon-button.active {
   color: var(--voice-off);
-  border-color: rgb(235 82 101 / 26%);
   background: var(--voice-off-wash);
 }
 .voice-drawer-actions .voice-icon-button.live-sharing {
   color: var(--voice-session-green);
-  border-color: var(--live-call-border);
-  background: rgb(76 201 112 / 14%);
+  background: color-mix(in srgb, var(--voice-session-green) 14%, transparent);
 }
 .voice-drawer-actions .voice-leave {
   width: 28px;
   height: 28px;
-  border: 1px solid var(--live-leave-border);
+  border: 0;
   border-radius: var(--radius-item);
   color: var(--voice-off);
-  background: var(--live-leave-bg);
+  background: var(--voice-off-wash);
 }
 .voice-drawer-actions .voice-leave.live-leave-cancel {
   width: auto;
@@ -3630,8 +3645,10 @@ button.voice-strip-open {
   align-items: center;
   gap: 5px;
   padding: 0 9px;
+  color: var(--text-muted);
+  background: var(--surface-hover);
   font-size: 0.72rem;
-  font-weight: 600;
+  font-weight: 500;
 }
 .voice-drawer-actions :is(.voice-icon-button, .voice-leave) svg {
   width: 15px;
@@ -3640,12 +3657,19 @@ button.voice-strip-open {
 @media (hover: hover) {
   .voice-drawer-actions .voice-icon-button:not([aria-disabled="true"]):hover {
     color: var(--text);
-    background: var(--live-ctrl-bg-hover);
+    background: var(--surface-hover);
+  }
+  .voice-drawer-actions .voice-icon-button.live-sharing:not([aria-disabled="true"]):hover {
+    color: var(--voice-session-green);
+    background: color-mix(in srgb, var(--voice-session-green) 20%, transparent);
   }
   .voice-drawer-actions .voice-leave:hover {
     color: var(--on-danger);
-    border-color: var(--danger);
     background: var(--danger);
+  }
+  .voice-drawer-actions .voice-leave.live-leave-cancel:hover {
+    color: var(--text);
+    background: color-mix(in srgb, var(--text) 10%, transparent);
   }
 }
 .voice-drawer-others {
@@ -3653,25 +3677,26 @@ button.voice-strip-open {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 3px 5px;
-  margin: 0 -5px;
+  padding: 6px 4px 2px;
+  margin: 0;
   border: 0;
-  border-radius: var(--radius-item);
-  color: var(--text);
+  border-top: 1px solid var(--border-subtle);
+  border-radius: 0;
+  color: var(--text-muted);
   background: transparent;
   font: inherit;
   text-align: left;
   cursor: pointer;
-  transition: background-color var(--motion-hover) var(--ease-hover);
+  transition: color var(--motion-hover) var(--ease-hover);
 }
 @media (hover: hover) {
   .voice-drawer-others:hover {
-    background: var(--surface-hover);
+    color: var(--text);
   }
 }
 .voice-drawer-others .live-stack > .live-avatar {
-  width: 20px;
-  height: 20px;
+  width: 18px;
+  height: 18px;
 }
 .voice-drawer-others-names {
   min-width: 0;
@@ -3719,19 +3744,30 @@ button.voice-strip-open {
   min-width: 0;
   margin: 1px 4px 4px 16px;
   padding: 4px 6px 4px 9px;
-  border-left: 2px solid var(--border);
+  border-left: 1.5px solid var(--border);
   border-radius: 0 var(--radius-item) var(--radius-item) 0;
   cursor: pointer;
   transition: background-color var(--motion-hover) var(--ease-hover);
 }
 .channel-voice-sub[data-own] {
-  --live-face-gap: color-mix(in srgb, var(--voice-session-green) 11%, var(--surface-sidebar));
+  --live-face-gap: color-mix(in srgb, var(--voice-session-green) 7%, var(--surface-sidebar));
   border-left-color: var(--voice-session-green);
-  background: color-mix(in srgb, var(--voice-session-green) 11%, transparent);
+  background: color-mix(in srgb, var(--voice-session-green) 7%, transparent);
+}
+.channel-voice-sub[data-own][data-pending] {
+  --live-face-gap: color-mix(in srgb, #d8a64f 7.5%, var(--surface-sidebar));
+  border-left-color: #d8a64f;
+  background: color-mix(in srgb, #d8a64f 7.5%, transparent);
 }
 @media (hover: hover) {
   .channel-voice-sub:not([data-own]):hover {
     background: var(--surface-hover);
+  }
+  .channel-voice-sub[data-own]:hover {
+    background: color-mix(in srgb, var(--voice-session-green) 11%, transparent);
+  }
+  .channel-voice-sub[data-own][data-pending]:hover {
+    background: color-mix(in srgb, #d8a64f 11%, transparent);
   }
 }
 .channel-voice-sub .live-stack > .live-avatar {
@@ -3754,7 +3790,7 @@ button.voice-strip-open {
   min-width: 0;
   overflow: hidden;
   color: var(--text-muted);
-  font-size: 0.7rem;
+  font-size: 0.72rem;
   font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3766,13 +3802,15 @@ button.voice-strip-open {
 }
 .channel-voice-sub[data-own] .channel-voice-sub-names {
   color: var(--voice-session-green);
-  font-weight: 600;
+  font-weight: 500;
+}
+.channel-voice-sub[data-own][data-pending] .channel-voice-sub-names {
+  color: #d8a64f;
 }
 .channel-voice-sub .voice-session-timer {
   flex: none;
-  color: var(--voice-session-green);
-  opacity: 0.8;
-  font-size: 0.67rem;
+  color: var(--text-muted);
+  font-size: 0.68rem;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
@@ -3895,7 +3933,8 @@ button.voice-strip-open {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .voice-drawer {
+  .voice-drawer,
+  .voice-drawer-dot {
     animation: none;
   }
 }

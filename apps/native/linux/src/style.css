@@ -1271,14 +1271,6 @@ popover.emoji-picker .mine {
   margin: 8px 12px 16px;
 }
 
-.account-panel.voice-connected {
-  border-color: alpha(@caper_voice_green, 0.35);
-}
-
-.account-panel.voice-pending {
-  border-color: alpha(#d8a64f, 0.35);
-}
-
 .account-panel.voice-failed {
   border-color: alpha(@caper_danger, 0.35);
 }
@@ -2806,18 +2798,27 @@ button.space-header .space-name {
 .voice-roster {
   margin: 2px 0 2px 16px;
   padding: 4px 6px 4px 9px;
-  border-left: 2px solid @caper_border;
+  border-left: 1.5px solid @caper_border;
   border-radius: 0 8px 8px 0;
 }
 
 .voice-roster.own {
   border-left-color: @caper_voice_green;
-  background: alpha(@caper_voice_green, 0.11);
+  background: alpha(@caper_voice_green, 0.07);
+}
+
+.voice-roster.own.pending {
+  border-left-color: #d8a64f;
+  background: alpha(#d8a64f, 0.075);
 }
 
 .voice-roster.own .room-names {
   color: @caper_voice_green;
-  font-weight: 600;
+  font-weight: 500;
+}
+
+.voice-roster.own.pending .room-names {
+  color: #d8a64f;
 }
 
 .voice-person {
@@ -2829,31 +2830,23 @@ button.space-header .space-name {
   box-shadow: 0 0 0 2px @caper_voice_green;
 }
 
-/* A2 · Attached voice drawer inside the top of `.account-panel`. */
+/* A2 · Attached voice drawer inside the top of `.account-panel` (pure neutral surface). */
 .call-card {
   margin: 0;
   border: none;
   border-bottom: 1px solid @caper_border;
   border-radius: 0;
   padding: 0;
-  background: linear-gradient(180deg, alpha(@caper_voice_green, 0.14) 0%, transparent 100%);
-}
-
-.call-card.pending {
-  background: linear-gradient(180deg, alpha(#d8a64f, 0.14) 0%, transparent 100%);
-}
-
-.call-card.failed {
-  background: linear-gradient(180deg, alpha(@caper_danger, 0.12) 0%, transparent 100%);
+  background: transparent;
 }
 
 .call-card .call-upper {
-  padding: 8px 10px;
+  padding: 8px 8px 8px 12px;
 }
 
 .call-card .call-dot {
-  min-width: 7px;
-  min-height: 7px;
+  min-width: 6px;
+  min-height: 6px;
   border-radius: 9999px;
   background: @caper_voice_green;
 }
@@ -2862,31 +2855,41 @@ button.space-header .space-name {
   background: #d8a64f;
 }
 
+.call-card .call-dot.quiet {
+  background: @caper_text_muted;
+}
+
 .call-card .call-dot.failed {
   background: #ff6e7f;
 }
 
 .call-card .call-channel {
-  font-weight: 700;
-  font-size: 13px;
-  padding: 0 2px;
+  font-weight: 600;
+  font-size: 12.5px;
+  padding: 0;
   min-height: 0;
   min-width: 0;
 }
 
 .call-card .call-space {
   font-size: 11px;
-  padding-left: 2px;
 }
 
 .call-card .call-status {
   color: #d8a64f;
-  font-weight: 600;
-  padding-left: 2px;
+  font-weight: 500;
+}
+
+.call-card .call-status.live {
+  color: @caper_voice_green;
+}
+
+.call-card .call-status.quiet {
+  color: @caper_text_muted;
 }
 
 .call-card .call-timer {
-  color: alpha(@caper_voice_green, 0.78);
+  color: @caper_voice_green;
   font-weight: 500;
   font-feature-settings: "tnum";
 }
@@ -2898,13 +2901,13 @@ button.space-header .space-name {
 .call-card .call-others {
   margin-top: 2px;
   padding-top: 4px;
-  border-top: 1px solid alpha(#ffffff, 0.055);
+  border-top: 1px solid @caper_border;
 }
 
 .call-card .call-deck {
   padding: 8px 10px;
-  background: alpha(#000000, 0.24);
-  border-top: 1px solid alpha(#ffffff, 0.055);
+  background: transparent;
+  border-top: 1px solid @caper_border;
 }
 
 .call-card button.call-toggle {
@@ -2912,12 +2915,12 @@ button.space-header .space-name {
   min-height: 28px;
   padding: 0;
   border-radius: 8px;
-  background: alpha(#ffffff, 0.065);
-  border: 1px solid alpha(#ffffff, 0.075);
+  background: transparent;
+  border: none;
 }
 
 .call-card button.call-toggle:hover {
-  background: alpha(#ffffff, 0.115);
+  background: alpha(#ffffff, 0.08);
 }
 
 .call-card button.call-leave {
@@ -2925,25 +2928,30 @@ button.space-header .space-name {
   min-height: 28px;
   padding: 0;
   border-radius: 8px;
-  background: alpha(#eb5265, 0.14);
-  border: 1px solid alpha(#eb5265, 0.22);
+  background: alpha(#eb5265, 0.15);
+  border: none;
   color: #ff6e7f;
 }
 
 .call-card button.call-leave.call-cancel {
   min-width: 0;
-  padding: 0 8px;
+  padding: 0 9px;
+  background: alpha(#ffffff, 0.06);
+  color: @caper_text_muted;
 }
 
 .call-card button.call-leave:hover {
   background: #cf4254;
-  border-color: #cf4254;
   color: #ffffff;
 }
 
+.call-card button.call-leave.call-cancel:hover {
+  background: alpha(#ffffff, 0.11);
+  color: @caper_text;
+}
+
 .call-card button.call-toggle.sharing {
-  background: alpha(@caper_voice_green, 0.16);
-  border-color: alpha(@caper_voice_green, 0.3);
+  background: alpha(@caper_voice_green, 0.14);
 }
 
 .call-card button.call-toggle.dimmed {

@@ -1109,7 +1109,12 @@ export default function Call({
       // The Join that was pressed is gone; Leave on your call card takes its place,
       // or on a phone reading the conversation (Browse hidden), the call's strip.
       const strip = phoneReading && document.querySelector<HTMLButtonElement>(".voice-strip button.voice-strip-open");
-      (strip || document.querySelector<HTMLButtonElement>(".live-call .voice-hangup"))?.focus();
+      (
+        strip ||
+        document.querySelector<HTMLButtonElement>(
+          ".voice-drawer :is(.voice-leave, .voice-hangup), .live-call .voice-hangup",
+        )
+      )?.focus();
       focusedJoin.current = null;
     }
   }, [connected, voiceChannel?.id, phoneReading]);
@@ -1189,7 +1194,11 @@ export default function Call({
       if (event.key !== "Escape" || event.defaultPrevented || volumeParticipant) return;
       event.preventDefault();
       setEveryoneOpen(false);
-      document.querySelector<HTMLButtonElement>(".live-call :is(.channel-select, .live-channel)")?.focus();
+      document
+        .querySelector<HTMLButtonElement>(
+          ".voice-drawer :is(.voice-drawer-others, .voice-drawer-target), .live-call :is(.channel-select, .live-channel)",
+        )
+        ?.focus();
     };
     document.addEventListener("pointerdown", dismiss);
     document.addEventListener("keydown", escape);
@@ -1277,7 +1286,7 @@ export default function Call({
   // sheet instead (CSS), so only wide layouts are positioned here.
   const placeEveryone = useCallback((panel: HTMLDivElement | null) => {
     everyoneRef.current = panel;
-    const anchor = panel?.closest<HTMLElement>(".live-call");
+    const anchor = panel?.closest<HTMLElement>(".voice-drawer, .live-call");
     if (!panel || !anchor) return;
     if (typeof panel.showPopover === "function" && !panel.matches(":popover-open")) {
       panel.showPopover();
@@ -2331,9 +2340,16 @@ export default function Call({
     isOwn = false,
     line?: ReactNode,
   ) => {
+    const ownPending = isOwn && (state.phase === "joining" || state.phase === "reconnecting");
     const names = people.map((person) => (isOwn && person.id === state.selfId ? "You" : personName(person)));
     const summary =
-      isOwn && people.length <= 1 ? "In voice" : !isOwn && onAnotherDevice(people) ? ANOTHER_DEVICE : liveNames(names);
+      isOwn && people.length <= 1
+        ? state.phase === "joining"
+          ? "Connecting…"
+          : "In voice"
+        : !isOwn && onAnotherDevice(people)
+          ? ANOTHER_DEVICE
+          : liveNames(names);
     const others = isOwn ? people.filter((person) => person.id !== state.selfId) : [];
     return (
       <div className={`channel-card${isOwn ? " channel-card-own" : " channel-card-live"}`}>
@@ -2354,6 +2370,7 @@ export default function Call({
           role="group"
           className="channel-voice-sub"
           data-own={isOwn ? "" : undefined}
+          data-pending={ownPending ? "" : undefined}
           aria-label={`Voice in #${item.name}, ${people.length} in voice${others.length > 0 ? ". Open volume controls" : ""}`}
           onClick={(event) => {
             if (cardControl(event.target)) return;
@@ -2378,7 +2395,7 @@ export default function Call({
             <span className="channel-voice-sub-names" data-wrap={summary === ANOTHER_DEVICE ? "" : undefined}>
               {summary}
             </span>
-            {startedAt != null && (isOwn ? people.length <= 1 : true) && <VoiceSessionTimer startedAt={startedAt} />}
+            {!isOwn && startedAt != null && <VoiceSessionTimer startedAt={startedAt} />}
           </span>
           {!isOwn && voiceAction(item.id, "card")}
         </div>
@@ -2386,10 +2403,10 @@ export default function Call({
     );
   };
   /**
-   * A2 attached voice drawer inside the top of `.voice-panel`: exact same card
-   * container as the user row below, zero duplicate Mute/Deafen on desktop,
-   * space name only when viewing another space, and never duplicates your own
-   * profile above your user row.
+   * A2 attached voice drawer inside the top of `.voice-panel`: neutral surface
+   * matching the user row below, fixed two-line header (`#channel` over status,
+   * timer, and cross-space name), flat Share + soft red-wash Disconnect, and
+   * an others-only participant strip.
    */
   const voiceDrawer = (() => {
     if (!inCall) return null;
@@ -2399,12 +2416,17 @@ export default function Call({
     const place = voiceChannel?.direct ? name : `#${name}`;
     const elsewhere = !!voiceChannel?.spaceId && !voiceHere;
     const joining = state.phase === "joining";
+    const leaving = state.phase === "leaving";
     const statusText = callStatusText();
+    const showTimer = !joining && !leaving && startedAt != null;
+    const quietStatus = leaving || statusText === "No answer";
+    const liveStatus = statusText === "Calling…" || statusText === "Listening only";
     return (
       <div
         role="group"
-        className="voice-drawer live-call"
+        className="voice-drawer"
         data-phase={state.phase}
+        data-quiet={quietStatus ? "" : undefined}
         aria-label={`Your call in ${place}`}
         onContextMenu={(event) => {
           if (!own || (event.target as Element).closest("details, [popover], input")) return;
@@ -2413,7 +2435,6 @@ export default function Call({
         }}
       >
         <div className="voice-drawer-head">
-          <span className="live-dot" aria-hidden="true" />
           <button
             type="button"
             className="voice-drawer-target"
@@ -2422,15 +2443,43 @@ export default function Call({
           >
             <span className="voice-drawer-title">
               <strong>{place}</strong>
-              {joining ? connectingSignal : startedAt != null && <VoiceSessionTimer startedAt={startedAt} />}
-              {/* Status shares the title line, so connecting and leaving keep the drawer's height. */}
-              {statusText && (
-                <span className="live-status" data-quiet={statusText === "No answer" ? "" : undefined}>
+            </span>
+            <span className="voice-drawer-meta">
+              <span className="voice-drawer-dot" aria-hidden="true" />
+              {statusText ? (
+                <span
+                  className="live-status"
+                  data-quiet={quietStatus ? "" : undefined}
+                  data-live={liveStatus ? "" : undefined}
+                >
                   {statusText}
                 </span>
+              ) : (
+                !showTimer && (
+                  <span className="live-status" data-live="">
+                    In voice
+                  </span>
+                )
+              )}
+              {showTimer && (
+                <>
+                  {statusText && (
+                    <span className="voice-drawer-sep" aria-hidden="true">
+                      ·
+                    </span>
+                  )}
+                  <VoiceSessionTimer startedAt={startedAt} />
+                </>
+              )}
+              {elsewhere && voiceSpaceName && (
+                <>
+                  <span className="voice-drawer-sep" aria-hidden="true">
+                    ·
+                  </span>
+                  <small className="voice-drawer-space">{voiceSpaceName}</small>
+                </>
               )}
             </span>
-            {elsewhere && voiceSpaceName && <small className="voice-drawer-space">{voiceSpaceName}</small>}
           </button>
           <div className="voice-drawer-actions">
             {narrow && muteToggle}
@@ -2529,7 +2578,7 @@ export default function Call({
       const detail = callStatusText() ?? (people.length <= 1 ? "Just you" : liveNames(names));
       return (
         // Keyed apart from the Join strip, so its Join never becomes these controls (keeping focus).
-        <div key="call" className="voice-strip voice-strip-call live-call" data-phase={state.phase}>
+        <div key="call" className="voice-strip voice-strip-call" data-phase={state.phase}>
           <button
             type="button"
             className="voice-strip-open"

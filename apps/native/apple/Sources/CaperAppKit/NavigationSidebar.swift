@@ -298,9 +298,9 @@ import CaperCore
     }
 
     private func updateAccountPanelBorder() {
-        // The call's dot and wash carry its state; the panel keeps its neutral edge.
+        // Pure neutral card edges in every call state; the dot and emerald timer carry state.
         accountPanel.layer?.borderColor = NativeStyle.border.cgColor
-        panelDivider.layer?.backgroundColor = (voiceDrawer.isActive ? CaperThemeStore.callTrayBorderColor : NativeStyle.border).cgColor
+        panelDivider.layer?.backgroundColor = NativeStyle.border.cgColor
     }
 
     private func renderSpeaking(_ speaking: Bool) {

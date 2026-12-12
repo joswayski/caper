@@ -2,16 +2,15 @@ import AppKit
 import CaperCore
 
 /// A2 attached voice drawer docked inside the top of the bottom account panel:
-/// emerald/amber tint, clickable `#channel` + timer/status, space subtitle only
-/// when viewing another space, share + disconnect (zero duplicate Mute/Deafen on
-/// macOS), and a compact clickable others-only participant strip (zero duplicate
-/// self-profile).
+/// pure neutral surface matching the account card, fixed two-line header
+/// (`#channel` over flat status dot, emerald timer or amber status, and
+/// cross-space name), flat Share + soft red-wash Disconnect, and a compact
+/// clickable others-only participant strip (zero duplicate self-profile).
 @MainActor final class NativeVoiceDrawer: NativeView {
     var changed: (() -> Void)?
     private let model: AppModel
     private let panels: NativeVoicePanels
     private let observation = NativeObservation()
-    private let washLayer = CAGradientLayer()
     private let dotLayer = CALayer()
     private lazy var channelButton: NativeButton = {
         let button = NativeButton("") { [weak self] in
@@ -23,9 +22,11 @@ import CaperCore
         button.setAccessibilityIdentifier("voice-call-channel")
         return button
     }()
-    private let titleLabel = NativeStyle.label("", size: 12, bold: true)
+    private let titleLabel = NativeStyle.label("", size: 12.5, bold: true)
     private let clockLabel = NativeStyle.label("", size: 11)
-    private let statusLabel = NativeStyle.label("", size: 11, bold: true)
+    private let statusLabel = NativeStyle.label("", size: 11, bold: false)
+    private let timerSepLabel = NativeStyle.label("·", size: 11)
+    private let spaceSepLabel = NativeStyle.label("·", size: 11)
     private let spaceLabel = NativeStyle.label("", size: 11)
     private lazy var share = NativeButton.icon("Share your screen", symbol: "display") { [weak self] in
         guard let self else { return }; ScreenSharePresentation.toggle(self.model)
@@ -55,6 +56,7 @@ import CaperCore
     private var active = false
     private var pending = false
     private var isJoining = false
+    private var isLeaving = false
     private var showSpace = false
     private var hasStatusLine = false
     private var otherPeople: [CallPerson] = []
@@ -67,24 +69,26 @@ import CaperCore
         self.model = model
         self.panels = panels
         super.init()
-        washLayer.startPoint = CGPoint(x: 0.1, y: 0)
-        washLayer.endPoint = CGPoint(x: 0.6, y: 0.8)
-        layer?.addSublayer(washLayer)
-        dotLayer.cornerRadius = 3.5
-        dotLayer.shadowRadius = 4
-        dotLayer.shadowOpacity = 0.8
-        dotLayer.shadowOffset = .zero
+        dotLayer.cornerRadius = 3
         layer?.addSublayer(dotLayer)
         layer?.addSublayer(othersDivider)
-        [channelButton, titleLabel, clockLabel, statusLabel, spaceLabel, share, leave,
+        [channelButton, titleLabel, clockLabel, statusLabel, timerSepLabel, spaceSepLabel, spaceLabel, share, leave,
          othersButton, othersOverflow, othersNames, othersCue].forEach { addSubview($0) }
-        [titleLabel, clockLabel, spaceLabel, othersOverflow, othersNames, othersCue].forEach { $0.setAccessibilityElement(false) }
+        [titleLabel, clockLabel, timerSepLabel, spaceSepLabel, spaceLabel, othersOverflow, othersNames, othersCue].forEach {
+            $0.setAccessibilityElement(false)
+        }
         titleLabel.usesSingleLineMode = true
+        titleLabel.lineBreakMode = .byTruncatingTail
         clockLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
         clockLabel.setAccessibilityLabel("Voice session duration")
+        statusLabel.font = NativeStyle.font(11, bold: false)
         statusLabel.usesSingleLineMode = true
+        statusLabel.lineBreakMode = .byTruncatingTail
         statusLabel.setAccessibilityIdentifier("voice-call-status")
+        timerSepLabel.textColor = NativeStyle.muted
+        spaceSepLabel.textColor = NativeStyle.muted
         spaceLabel.usesSingleLineMode = true
+        spaceLabel.lineBreakMode = .byTruncatingTail
         spaceLabel.textColor = NativeStyle.muted
         othersOverflow.alignment = .center
         othersOverflow.wantsLayer = true
@@ -96,9 +100,10 @@ import CaperCore
         othersCue.textColor = NativeStyle.muted
         othersCue.alignment = .right
         share.setAccessibilityIdentifier("voice-call-share")
+        share.showsDefaultHover = true
         leave.setAccessibilityIdentifier("voice-call-leave")
         leave.mutesAtRest = false
-        leave.font = NativeStyle.font(11, bold: true)
+        leave.font = NativeStyle.font(11, bold: false)
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityIdentifier("voice-call-card")
@@ -135,8 +140,9 @@ import CaperCore
 
     func height(width: CGFloat) -> CGFloat {
         guard active else { return 0 }
-        // Status shares the title line, so connecting, reconnecting and leaving keep one height.
-        let headerHeight: CGFloat = showSpace ? 48 : 38
+        // Fixed two-line header (`#channel` over status, timer, and optional space name)
+        // keeps one constant height across every call phase and space switch.
+        let headerHeight: CGFloat = 50
         let othersHeight: CGFloat = (!isJoining && !otherPeople.isEmpty) ? 32 : 0
         return headerHeight + othersHeight
     }
@@ -147,14 +153,16 @@ import CaperCore
         active = VoicePresentation.active(model.voice)
         let context = model.voice.context
         let pendingText = active ? VoicePresentation.pending(model.voice) : nil
-        pending = pendingText != nil
         isJoining = active && model.voice.phase == .joining
+        isLeaving = active && model.voice.phase == .leaving
+        pending = active && (model.voice.phase == .joining || model.voice.phase == .reconnecting)
         startedAt = active ? VoicePresentation.startedAt(model) : nil
         // ZERO duplicate self-profile: keep only other participants in the drawer strip.
         otherPeople = active ? VoicePresentation.people(model).filter { !$0.isSelf } : []
         let ring = active && pendingText == nil ? model.voice.ring : nil
         let statusText = pendingText ?? ring?.label
         hasStatusLine = statusText != nil
+        let quietStatus = isLeaving || ring == .noAnswer
         let elsewhere = active && context.map { !$0.direct && !$0.spaceID.isEmpty && $0.spaceID != model.detail?.space.id } == true
         showSpace = elsewhere && !(context?.spaceName.isEmpty ?? true)
 
@@ -177,26 +185,29 @@ import CaperCore
         channelButton.setAccessibilityLabel(channelLabel)
         channelButton.toolTip = channelLabel
 
-        statusLabel.isHidden = !hasStatusLine
-        statusLabel.stringValue = statusText ?? ""
-        statusLabel.textColor = pending ? NSColor(VoicePresentation.connecting)
-            : ring == .calling ? NativeStyle.voiceSessionGreen : NativeStyle.muted
+        let showFallbackLive = !hasStatusLine && (isJoining || isLeaving || startedAt == nil)
+        statusLabel.isHidden = !hasStatusLine && !showFallbackLive
+        statusLabel.stringValue = statusText ?? (showFallbackLive ? "In voice" : "")
+        statusLabel.textColor = quietStatus ? NativeStyle.muted
+            : pending ? NSColor(VoicePresentation.connecting)
+            : (ring == .calling || showFallbackLive) ? NativeStyle.voiceSessionGreen : NativeStyle.muted
 
         spaceLabel.isHidden = !showSpace
         spaceLabel.stringValue = showSpace ? context.spaceName : ""
         spaceLabel.textColor = NativeStyle.muted
+        timerSepLabel.textColor = NativeStyle.muted
+        spaceSepLabel.textColor = NativeStyle.muted
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        let washTop = (pending ? CaperThemeStore.callAmberWashColor : CaperThemeStore.callTopWashColor).cgColor
-        washLayer.colors = [washTop, NSColor.clear.cgColor]
-        let dotColor = (pending ? NSColor(VoicePresentation.connecting) : NSColor(CaperTheme.voiceSessionGreen)).cgColor
+        let dotColor = (quietStatus ? NativeStyle.muted
+            : pending ? NSColor(VoicePresentation.connecting)
+            : NSColor(CaperTheme.voiceSessionGreen)).cgColor
         dotLayer.backgroundColor = dotColor
-        dotLayer.shadowColor = dotColor
-        othersDivider.backgroundColor = CaperThemeStore.callTrayBorderColor.cgColor
+        othersDivider.backgroundColor = NativeStyle.border.cgColor
         CATransaction.commit()
 
-        // Pulses only while connecting; a connected call's dot holds a steady green.
+        // Pulses only while connecting or reconnecting; a connected call's dot holds a steady flat green.
         if pending, !CaperAccessibility.reduceMotion {
             if dotLayer.animation(forKey: "pulse") == nil {
                 let pulse = CABasicAnimation(keyPath: "opacity")
@@ -214,18 +225,16 @@ import CaperCore
         }
 
         updateShareButton()
-        leave.title = isJoining ? " Cancel" : ""
-        leave.image = NSImage(systemSymbolName: "phone.down.fill", accessibilityDescription: nil)
-        leave.imagePosition = isJoining ? .imageLeading : .imageOnly
-        leave.imageHugsTitle = true
+        leave.title = isJoining ? "Cancel" : ""
+        leave.image = isJoining ? nil : NSImage(systemSymbolName: "phone.down.fill", accessibilityDescription: nil)
+        leave.imagePosition = isJoining ? .noImage : .imageOnly
         leave.alignment = .center
         leave.setAccessibilityLabel("Disconnect")
         leave.toolTip = isJoining ? "Cancel join" : "Disconnect"
-        leave.contentTintColor = NSColor(VoicePresentation.disconnect)
+        leave.contentTintColor = isJoining ? NativeStyle.muted : NSColor(VoicePresentation.disconnect)
         leave.layer?.cornerRadius = CaperTheme.Radius.item
-        leave.layer?.backgroundColor = NSColor(VoicePresentation.disconnect).withAlphaComponent(0.14).cgColor
-        leave.layer?.borderWidth = 1
-        leave.layer?.borderColor = NSColor(VoicePresentation.disconnect).withAlphaComponent(0.22).cgColor
+        leave.layer?.backgroundColor = (isJoining ? NativeStyle.hoverWash : NSColor(VoicePresentation.disconnect).withAlphaComponent(0.15)).cgColor
+        leave.layer?.borderWidth = 0
 
         let showOthers = !isJoining && !otherPeople.isEmpty
         othersButton.isHidden = !showOthers
@@ -264,11 +273,10 @@ import CaperCore
         share.toolTip = ScreenSharePresentation.toggleHelp(model)
         share.isEnabled = sharing || !full
         let liveGreen = NativeStyle.voiceSessionGreen
-        share.contentTintColor = sharing ? liveGreen : NativeStyle.text
+        share.contentTintColor = sharing ? liveGreen : NativeStyle.muted
         share.layer?.cornerRadius = CaperTheme.Radius.item
-        share.layer?.backgroundColor = (sharing ? liveGreen.withAlphaComponent(0.16) : CaperThemeStore.callControlFillColor).cgColor
-        share.layer?.borderWidth = 1
-        share.layer?.borderColor = (sharing ? liveGreen.withAlphaComponent(0.3) : CaperThemeStore.callControlBorderColor).cgColor
+        share.layer?.backgroundColor = (sharing ? liveGreen.withAlphaComponent(0.14) : NSColor.clear).cgColor
+        share.layer?.borderWidth = 0
     }
 
     private func updateOtherFaces(visible: Bool) {
@@ -288,7 +296,7 @@ import CaperCore
     }
 
     private func updateTimer() {
-        guard visibility.visible, active, startedAt != nil, !isJoining else { timer?.invalidate(); timer = nil; return }
+        guard visibility.visible, active, startedAt != nil, !isJoining, !isLeaving else { timer?.invalidate(); timer = nil; return }
         guard timer == nil else { return }
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.updateClock() }
@@ -298,51 +306,65 @@ import CaperCore
     }
 
     private func updateClock() {
-        let hide = !active || isJoining || startedAt == nil
+        let hide = !active || isJoining || isLeaving || startedAt == nil
         clockLabel.isHidden = hide
         clockLabel.textColor = (active && model.voice.phase == .reconnecting)
-            ? NativeStyle.muted.withAlphaComponent(0.75)
-            : NSColor(CaperTheme.voiceSessionGreen).withAlphaComponent(0.82)
+            ? NativeStyle.muted
+            : NSColor(CaperTheme.voiceSessionGreen)
         clockLabel.stringValue = hide ? "" : (startedAt.map { VoicePresentation.duration(startedAt: $0, now: .now) } ?? "")
         clockLabel.setAccessibilityValue(clockLabel.stringValue)
+        timerSepLabel.isHidden = hide || statusLabel.isHidden
+        spaceSepLabel.isHidden = !showSpace || (hide && statusLabel.isHidden)
+        needsLayout = true
     }
 
     override func layout() {
         super.layout()
         guard active else { return }
-        let headerHeight: CGFloat = showSpace ? 48 : 38
+        let headerHeight: CGFloat = 50
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        washLayer.frame = bounds
-        let leaveWidth: CGFloat = isJoining ? 66 : 26
-        let shareWidth: CGFloat = share.isHidden ? 0 : 26
+        let leaveWidth: CGFloat = isJoining ? 56 : 28
+        let shareWidth: CGFloat = share.isHidden ? 0 : 28
         let actionsWidth = leaveWidth + (shareWidth > 0 ? shareWidth + 4 : 0)
-        let buttonY = ((headerHeight - 26) / 2).rounded()
-        leave.frame = NSRect(x: bounds.width - 8 - leaveWidth, y: buttonY, width: leaveWidth, height: 26)
-        share.frame = NSRect(x: leave.frame.minX - 4 - shareWidth, y: buttonY, width: shareWidth, height: 26)
+        let buttonY = ((headerHeight - 28) / 2).rounded()
+        leave.frame = NSRect(x: bounds.width - 8 - leaveWidth, y: buttonY, width: leaveWidth, height: 28)
+        share.frame = NSRect(x: leave.frame.minX - 4 - shareWidth, y: buttonY, width: shareWidth, height: 28)
 
         let targetWidth = max(0, bounds.width - 12 - actionsWidth - 8)
         channelButton.frame = NSRect(x: 4, y: 4, width: max(0, targetWidth), height: headerHeight - 8)
 
-        let firstRowY: CGFloat = showSpace ? 8 : ((headerHeight - 16) / 2).rounded()
-        dotLayer.frame = NSRect(x: 10, y: firstRowY + 4.5, width: 7, height: 7)
-        let clockWidth: CGFloat = clockLabel.isHidden ? 0 : ceil(clockLabel.cell?.cellSize.width ?? 0) + 4
-        let statusWidth: CGFloat = hasStatusLine ? ceil(statusLabel.cell?.cellSize.width ?? 0) + 2 : 0
-        let textLeft: CGFloat = 23
+        let textLeft: CGFloat = 12
         let textRight = max(textLeft, channelButton.frame.maxX - 4)
-        let titleMaxWidth = max(0, textRight - textLeft - (clockWidth > 0 ? clockWidth + 6 : 0) - (statusWidth > 0 ? statusWidth + 6 : 0))
-        let titleWidth = min(titleMaxWidth, ceil(titleLabel.cell?.cellSize.width ?? 0) + 2)
-        titleLabel.frame = NSRect(x: textLeft, y: firstRowY, width: titleWidth, height: 16)
-        // Labels draw from the top, so line the smaller ones up on the title's baseline.
-        let titleAscender = titleLabel.font?.ascender ?? 0
-        func baselineY(_ label: NSTextField) -> CGFloat { (firstRowY + titleAscender - (label.font?.ascender ?? 0)).rounded() }
-        var x = titleLabel.frame.maxX + 6
-        clockLabel.frame = NSRect(x: x, y: baselineY(clockLabel), width: clockWidth, height: 15)
-        if clockWidth > 0 { x += clockWidth + 6 }
-        statusLabel.frame = NSRect(x: x, y: baselineY(statusLabel), width: max(0, min(statusWidth, textRight - x)), height: 15)
+        titleLabel.frame = NSRect(x: textLeft, y: 8, width: max(0, textRight - textLeft), height: 17)
 
+        let metaY: CGFloat = 27
+        dotLayer.frame = NSRect(x: textLeft, y: metaY + 4.5, width: 6, height: 6)
+        var x = textLeft + 11
+        if !statusLabel.isHidden {
+            let statusW = ceil(statusLabel.cell?.cellSize.width ?? 0) + 2
+            let fit = max(0, min(statusW, textRight - x))
+            statusLabel.frame = NSRect(x: x, y: metaY, width: fit, height: 15)
+            x += fit + 4
+        }
+        if !timerSepLabel.isHidden {
+            let sepW = ceil(timerSepLabel.cell?.cellSize.width ?? 0) + 2
+            timerSepLabel.frame = NSRect(x: x, y: metaY, width: min(sepW, max(0, textRight - x)), height: 15)
+            x += sepW + 4
+        }
+        if !clockLabel.isHidden {
+            let clockW = ceil(clockLabel.cell?.cellSize.width ?? 0) + 4
+            let fit = max(0, min(clockW, textRight - x))
+            clockLabel.frame = NSRect(x: x, y: metaY, width: fit, height: 15)
+            x += fit + 4
+        }
+        if !spaceSepLabel.isHidden {
+            let sepW = ceil(spaceSepLabel.cell?.cellSize.width ?? 0) + 2
+            spaceSepLabel.frame = NSRect(x: x, y: metaY, width: min(sepW, max(0, textRight - x)), height: 15)
+            x += sepW + 4
+        }
         if showSpace {
-            spaceLabel.frame = NSRect(x: textLeft, y: firstRowY + 17, width: max(0, textRight - textLeft), height: 15)
+            spaceLabel.frame = NSRect(x: x, y: metaY, width: max(0, textRight - x), height: 15)
         }
 
         if !othersButton.isHidden {
@@ -572,17 +594,12 @@ import CaperCore
                 state.stringValue = ring.label
                 state.textColor = ring == .calling ? NativeStyle.voiceSessionGreen : NativeStyle.muted
             } else if people.count <= 1 {
-                if let startedAt {
-                    let duration = VoicePresentation.duration(startedAt: startedAt, now: .now)
-                    state.stringValue = "In voice · \(duration)"
-                } else {
-                    state.stringValue = "In voice"
-                }
+                state.stringValue = "In voice"
                 state.textColor = NativeStyle.voiceSessionGreen
             } else {
                 let names = people.map { $0.isSelf ? "You" : $0.name }
                 state.stringValue = LiveNow.names(names)
-                state.textColor = NativeStyle.muted
+                state.textColor = NativeStyle.voiceSessionGreen
             }
         } else {
             state.stringValue = LiveNow.roomNames(occupants)
@@ -608,7 +625,7 @@ import CaperCore
             subRow.frame = NSRect(x: 16, y: 34, width: max(0, bounds.width - 16), height: 30)
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            accentBar.frame = NSRect(x: 0, y: 5, width: 2, height: max(0, subRow.bounds.height - 10))
+            accentBar.frame = NSRect(x: 0, y: 5, width: 1.5, height: max(0, subRow.bounds.height - 10))
             CATransaction.commit()
             updateFaces()
             let joinWidth: CGFloat = (!own && !join.isHidden) ? max(48, min(68, ceil(join.intrinsicContentSize.width) + 16)) : 0
@@ -728,15 +745,9 @@ import CaperCore
         }
     }
     private func updateTimer() {
-        guard visibility.visible, live, own, people.count <= 1, startedAt != nil, !isJoining else {
-            timer?.invalidate(); timer = nil; return
-        }
-        guard timer == nil else { return }
-        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.updateSummary() }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        self.timer = timer
+        // The attached bottom dock owns the call timer; the channel sub-row no longer ticks every second.
+        timer?.invalidate()
+        timer = nil
     }
 }
 

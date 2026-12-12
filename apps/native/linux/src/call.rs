@@ -715,13 +715,22 @@ impl App {
             return None;
         }
         let own = self.voice.borrow().state.active_channel() == Some(id);
+        let own_pending = own
+            && matches!(
+                self.voice.borrow().state.phase,
+                Phase::Joining(_) | Phase::Reconnecting(_)
+            );
+        let own_joining = own && matches!(self.voice.borrow().state.phase, Phase::Joining(_));
         let list = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         list.add_css_class("voice-roster");
         if own {
             list.add_css_class("own");
+            if own_pending {
+                list.add_css_class("pending");
+            }
         }
         let started = if own {
-            self.voice.borrow().session_started_at
+            None
         } else {
             state.calls.starts.get(id).copied()
         };
@@ -820,7 +829,11 @@ impl App {
                 list.add_controller(click);
             }
             let label_text = if people.len() <= 1 {
-                "In voice".to_owned()
+                if own_joining {
+                    "Connecting…".to_owned()
+                } else {
+                    "In voice".to_owned()
+                }
             } else {
                 let mut names = Vec::with_capacity(people.len());
                 if people.iter().any(|person| person.id == me) {
@@ -840,12 +853,6 @@ impl App {
             names_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
             names_label.set_xalign(0.0);
             info.append(&names_label);
-            if let Some(clock) = timer {
-                let dot = label("·", &["small", "voice-timer"]);
-                dot.set_valign(gtk::Align::Center);
-                info.append(&dot);
-                info.append(&clock);
-            }
             list.append(&info);
             return Some((list, people.len(), own));
         }
@@ -1416,23 +1423,13 @@ impl App {
         let upper = gtk::Box::new(gtk::Orientation::Vertical, 6);
         upper.add_css_class("call-upper");
 
-        let header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         header.add_css_class("call-header");
-        let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        dot.add_css_class("call-dot");
-        if failed {
-            dot.add_css_class("failed");
-        } else if pending {
-            dot.add_css_class("pending");
-        }
-        dot.set_valign(gtk::Align::Center);
-        header.append(&dot);
 
-        let meta = gtk::Box::new(gtk::Orientation::Vertical, 1);
+        let meta = gtk::Box::new(gtk::Orientation::Vertical, 2);
         meta.set_hexpand(true);
         meta.set_valign(gtk::Align::Center);
 
-        let title_line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         let direct = self.voice.borrow().direct;
         let name = gtk::Button::with_label(&Voice::call_title(&context, direct));
         if let Some(child) = name.child().and_downcast::<gtk::Label>() {
@@ -1467,27 +1464,7 @@ impl App {
             }
             app.later_render();
         });
-        title_line.append(&name);
-        let clock = label(
-            if joining || failed {
-                ""
-            } else {
-                timer.as_deref().unwrap_or_default()
-            },
-            &["small", "call-timer"],
-        );
-        clock.set_valign(gtk::Align::Center);
-        clock.set_visible(!joining && !failed);
-        title_line.append(&clock);
-        *self.voice_timer.borrow_mut() = if joining || failed { None } else { Some(clock) };
-        meta.append(&title_line);
-
-        if show_space {
-            let space_label = label(&context.space_name, &["small", "muted", "call-space"]);
-            space_label.set_xalign(0.0);
-            space_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            meta.append(&space_label);
-        }
+        meta.append(&name);
 
         let status_text = match phase {
             Phase::Joining(_) => "Connecting…",
@@ -1505,12 +1482,65 @@ impl App {
                 .unwrap_or_default(),
             _ => "",
         };
+        let quiet_status = status_text == voice::NO_ANSWER;
+        let live_status = status_text == voice::CALLING;
+
+        let meta_line = gtk::Box::new(gtk::Orientation::Horizontal, 5);
+        meta_line.set_valign(gtk::Align::Center);
+        let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        dot.add_css_class("call-dot");
+        if failed {
+            dot.add_css_class("failed");
+        } else if quiet_status {
+            dot.add_css_class("quiet");
+        } else if pending {
+            dot.add_css_class("pending");
+        }
+        dot.set_valign(gtk::Align::Center);
+        meta_line.append(&dot);
+
+        let show_clock = !joining && !failed && timer.is_some();
         if !status_text.is_empty() {
-            let status = label(status_text, &["small", "call-status"]);
+            let classes: &[&str] = if quiet_status {
+                &["small", "call-status", "quiet"]
+            } else if live_status {
+                &["small", "call-status", "live"]
+            } else {
+                &["small", "call-status"]
+            };
+            let status = label(status_text, classes);
             status.set_xalign(0.0);
             status.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            meta.append(&status);
+            meta_line.append(&status);
+        } else if !show_clock {
+            let live_label = label("In voice", &["small", "call-status", "live"]);
+            live_label.set_xalign(0.0);
+            meta_line.append(&live_label);
         }
+
+        if show_clock {
+            if !status_text.is_empty() {
+                meta_line.append(&label("·", &["small", "muted"]));
+            }
+            let clock = label(
+                timer.as_deref().unwrap_or_default(),
+                &["small", "call-timer"],
+            );
+            clock.set_valign(gtk::Align::Center);
+            meta_line.append(&clock);
+            *self.voice_timer.borrow_mut() = Some(clock);
+        } else {
+            *self.voice_timer.borrow_mut() = None;
+        }
+
+        if show_space {
+            meta_line.append(&label("·", &["small", "muted"]));
+            let space_label = label(&context.space_name, &["small", "muted", "call-space"]);
+            space_label.set_xalign(0.0);
+            space_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            meta_line.append(&space_label);
+        }
+        meta.append(&meta_line);
         header.append(&meta);
 
         // Compact Share + Disconnect/Cancel live right on the header line;
@@ -1524,12 +1554,7 @@ impl App {
             }
             let leave: gtk::Button = crate::app::named("GtkButton", "Disconnect");
             if joining {
-                let inner = gtk::Box::new(gtk::Orientation::Horizontal, 5);
-                inner.set_halign(gtk::Align::Center);
-                inner.set_valign(gtk::Align::Center);
-                inner.append(&self.images.icon_image(Icon::PhoneOff, "#ff6e7f", 14));
-                inner.append(&label("Cancel", &["small", "strong"]));
-                leave.set_child(Some(&inner));
+                leave.set_child(Some(&label("Cancel", &["small"])));
                 leave.add_css_class("call-cancel");
                 leave.set_tooltip_text(Some("Cancel join"));
             } else {

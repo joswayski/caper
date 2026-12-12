@@ -2275,12 +2275,12 @@ private enum LiveNowPalette {
     static let callFill = CaperTheme.themedColor(0x121615, 0xFFFFFF)
     static let callBorder = Color(UIColorOrNSColor: (red: 76/255, green: 201/255, blue: 112/255, alpha: 0.28),
                                   light: (red: 35/255, green: 135/255, blue: 66/255, alpha: 0.30))
-    static let callTopWash = Color(UIColorOrNSColor: (red: 76/255, green: 201/255, blue: 112/255, alpha: 0.14),
-                                   light: (red: 35/255, green: 135/255, blue: 66/255, alpha: 0.10))
+    static let callTopWash = Color(UIColorOrNSColor: (red: 76/255, green: 201/255, blue: 112/255, alpha: 0.07),
+                                   light: (red: 35/255, green: 135/255, blue: 66/255, alpha: 0.07))
     static let callAmberBorder = Color(UIColorOrNSColor: (red: 216/255, green: 166/255, blue: 79/255, alpha: 0.30),
                                        light: (red: 180/255, green: 120/255, blue: 25/255, alpha: 0.32))
-    static let callAmberWash = Color(UIColorOrNSColor: (red: 216/255, green: 166/255, blue: 79/255, alpha: 0.13),
-                                     light: (red: 180/255, green: 120/255, blue: 25/255, alpha: 0.10))
+    static let callAmberWash = Color(UIColorOrNSColor: (red: 216/255, green: 166/255, blue: 79/255, alpha: 0.075),
+                                     light: (red: 180/255, green: 120/255, blue: 25/255, alpha: 0.075))
     static let callTrayFill = Color(UIColorOrNSColor: (red: 0, green: 0, blue: 0, alpha: 0.28),
                                     light: (red: 15/255, green: 23/255, blue: 42/255, alpha: 0.035))
     static let callTrayBorder = Color(UIColorOrNSColor: (red: 1, green: 1, blue: 1, alpha: 0.055),

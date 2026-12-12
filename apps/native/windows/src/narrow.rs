@@ -799,22 +799,12 @@ impl App {
                 // "Calling…" is connected; only connection progress turns the strip amber.
                 let pending = call.as_ref().is_some_and(|c| c.status.is_some());
                 if calling {
-                    // Your call, as the account card's call drawer draws it.
+                    // Pure neutral raised surface matching the attached call drawer.
                     unsafe {
-                        dc.FillRectangle(&strip, &self.g.solid(crate::call::live_card())?);
-                        dc.PushAxisAlignedClip(&strip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-                    }
-                    crate::call::draw_live_wash(
-                        dc,
-                        rect(-24.0, HEADER_H - 24.0, self.w + 24.0, HEADER_H + STRIP_H),
-                        pending,
-                    )?;
-                    unsafe { dc.PopAxisAlignedClip() };
-                    let (line, alpha) = crate::call::live_card_border(pending);
-                    unsafe {
+                        dc.FillRectangle(&strip, &self.g.solid(crate::theme::surface_raised())?);
                         dc.FillRectangle(
                             &rect(0.0, HEADER_H + STRIP_H - 1.0, self.w, HEADER_H + STRIP_H),
-                            &dc.CreateSolidColorBrush(&gfx::color(line, alpha), None)?,
+                            &self.g.brushes.border,
                         );
                     }
                 } else {

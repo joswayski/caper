@@ -301,7 +301,7 @@ private final class NativeChannelPresenceRow: UIView {
             accentBar.leadingAnchor.constraint(equalTo: surface.leadingAnchor),
             accentBar.topAnchor.constraint(equalTo: surface.topAnchor, constant: 6),
             accentBar.bottomAnchor.constraint(equalTo: surface.bottomAnchor, constant: -6),
-            accentBar.widthAnchor.constraint(equalToConstant: 2),
+            accentBar.widthAnchor.constraint(equalToConstant: 1.5),
             overflowLabel.heightAnchor.constraint(equalToConstant: 18),
             overflowLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 22),
             join.heightAnchor.constraint(equalToConstant: 30),
@@ -381,11 +381,11 @@ private final class NativeChannelPresenceRow: UIView {
         let isJoining = own && model.voice.phase == .joining
 
         if own {
-            // The washes carry their own faint alpha; withAlphaComponent would replace it.
+            // The washes carry their own faint 7% alpha; withAlphaComponent would replace it.
             surface.backgroundColor = UIColor(pending != nil ? VoicePresentation.callAmberWash : VoicePresentation.callTopWash)
             accentBar.backgroundColor = pending != nil ? UIColor(VoicePresentation.connecting) : CaperTheme.UI.voiceSessionGreen
         } else {
-            surface.backgroundColor = UIKitStyle.hoverWash
+            surface.backgroundColor = .clear
             accentBar.backgroundColor = UIKitStyle.border
         }
 
@@ -452,15 +452,11 @@ private final class NativeChannelPresenceRow: UIView {
                 summary.text = ring.label
                 summary.textColor = ring == .calling ? CaperTheme.UI.voiceSessionGreen : UIKitStyle.muted
             } else if people.count <= 1 {
-                if let startedAt {
-                    summary.text = "In voice · \(VoicePresentation.duration(startedAt: startedAt, now: .now))"
-                } else {
-                    summary.text = "In voice"
-                }
+                summary.text = "In voice"
                 summary.textColor = CaperTheme.UI.voiceSessionGreen
             } else {
                 summary.text = LiveNow.names(people.map { $0.isSelf ? "You" : $0.name })
-                summary.textColor = UIKitStyle.muted
+                summary.textColor = CaperTheme.UI.voiceSessionGreen
             }
         } else {
             summary.text = LiveNow.roomNames(occupants)
@@ -478,10 +474,10 @@ extension NativeChannelPresenceRow: UIGestureRecognizerDelegate {
 }
 
 /// A2 attached voice drawer docked inside the top of the bottom account box on iOS:
-/// emerald/amber wash, pulsing dot + clickable `#channel` + duration/status,
-/// space subtitle only when viewing another space, others-only clickable strip
-/// (ZERO duplicate self-profile) opening `NativeVoiceParticipants`, and Mute +
-/// Deafen (+ loudspeaker when built-in) + Disconnect right in the drawer.
+/// pure neutral surface, fixed two-line header (`#channel` over flat dot, emerald
+/// timer or amber status, and optional cross-space name), others-only clickable
+/// strip opening `NativeVoiceParticipants`, and borderless Mute + Deafen (+
+/// loudspeaker when built-in) + soft red-wash Disconnect right in the drawer.
 final class NativeVoiceDrawer: UIView {
     var onStateChange: ((_ active: Bool, _ pending: Bool) -> Void)? {
         didSet { onStateChange?(active, pending) }
@@ -489,13 +485,14 @@ final class NativeVoiceDrawer: UIView {
     private let model: AppModel
     private let present: (UIViewController) -> Void
     private let observer = ModelObserver()
-    private let washLayer = CAGradientLayer()
     private let stack = UIStackView()
     private let dot = UIView()
     private let channelButton = UIButton(type: .custom)
-    private let titleLabel = UIKitStyle.label(size: 13, weight: .bold)
-    private let clockLabel = UIKitStyle.label(size: 11, color: UIColor(CaperTheme.voiceSessionGreen).withAlphaComponent(0.82))
-    private let statusLabel = UIKitStyle.label(size: 11, weight: .bold, color: UIKitStyle.muted)
+    private let titleLabel = UIKitStyle.label(size: 13, weight: .semibold)
+    private let clockLabel = UIKitStyle.label(size: 11, color: CaperTheme.UI.voiceSessionGreen)
+    private let statusLabel = UIKitStyle.label(size: 11, weight: .medium, color: UIKitStyle.muted)
+    private let timerSepLabel = UIKitStyle.label("·", size: 11, color: UIKitStyle.muted)
+    private let spaceSepLabel = UIKitStyle.label("·", size: 11, color: UIKitStyle.muted)
     private let spaceLabel = UIKitStyle.label(size: 11, color: UIKitStyle.muted)
     private let othersDivider = UIView()
     private let othersButton = UIButton(type: .custom)
@@ -514,10 +511,8 @@ final class NativeVoiceDrawer: UIView {
     private lazy var leave: IconButton = {
         let button = IconButton(icon: "phone-off", label: "Disconnect", size: 18, side: 44) { [model] in VoicePresentation.leave(model) }
         button.tintColor = UIKitStyle.voiceOff
-        button.backgroundColor = UIKitStyle.voiceOff.withAlphaComponent(0.14)
+        button.backgroundColor = UIKitStyle.voiceOff.withAlphaComponent(0.15)
         button.layer.cornerRadius = CaperTheme.Radius.control
-        button.layer.borderWidth = 1
-        button.layer.borderColor = UIKitStyle.voiceOff.withAlphaComponent(0.22).cgColor
         return button
     }()
     private var timer: Timer?
@@ -525,6 +520,7 @@ final class NativeVoiceDrawer: UIView {
     private var lifecycleObservers: [NSObjectProtocol] = []
     private var active = false
     private var pending = false
+    private var showSpace = false
     private var startedAt: Double?
     private var otherKey: [String] = []
 
@@ -536,11 +532,7 @@ final class NativeVoiceDrawer: UIView {
         clipsToBounds = true
         accessibilityIdentifier = "voice-call-card"
 
-        washLayer.startPoint = CGPoint(x: 0.1, y: 0)
-        washLayer.endPoint = CGPoint(x: 0.6, y: 0.75)
-        layer.addSublayer(washLayer)
-
-        dot.layer.cornerRadius = 3.5
+        dot.layer.cornerRadius = 3
         dot.translatesAutoresizingMaskIntoConstraints = false
         dot.isAccessibilityElement = false
 
@@ -550,17 +542,20 @@ final class NativeVoiceDrawer: UIView {
         clockLabel.accessibilityLabel = "Voice session duration"
         clockLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         statusLabel.accessibilityIdentifier = "voice-call-status"
-        spaceLabel.lineBreakMode = .byTruncatingTail
-
-        // Status shares the title line, so connecting, reconnecting and leaving keep one height.
         statusLabel.lineBreakMode = .byTruncatingTail
-        statusLabel.setContentCompressionResistancePriority(.defaultLow - 1, for: .horizontal)
-        let topLine = UIStackView(arrangedSubviews: [titleLabel, clockLabel, statusLabel, UIView()])
-        topLine.spacing = 6; topLine.alignment = .firstBaseline
-        let textColumn = UIStackView(arrangedSubviews: [topLine, spaceLabel])
-        textColumn.axis = .vertical; textColumn.spacing = 1
-        let headerInner = UIStackView(arrangedSubviews: [dot, textColumn])
-        headerInner.spacing = 8; headerInner.alignment = .center
+        statusLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        timerSepLabel.isAccessibilityElement = false
+        timerSepLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        spaceSepLabel.isAccessibilityElement = false
+        spaceSepLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        spaceLabel.lineBreakMode = .byTruncatingTail
+        spaceLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        // Fixed two-line header: `#channel` on top, flat dot + status/timer + space below.
+        let metaLine = UIStackView(arrangedSubviews: [dot, statusLabel, timerSepLabel, clockLabel, spaceSepLabel, spaceLabel, UIView()])
+        metaLine.spacing = 5; metaLine.alignment = .center
+        let headerInner = UIStackView(arrangedSubviews: [titleLabel, metaLine])
+        headerInner.axis = .vertical; headerInner.spacing = 2
         headerInner.isUserInteractionEnabled = false
         headerInner.translatesAutoresizingMaskIntoConstraints = false
         channelButton.translatesAutoresizingMaskIntoConstraints = false
@@ -602,7 +597,7 @@ final class NativeVoiceDrawer: UIView {
         leave.accessibilityIdentifier = "voice-call-leave"
         for button in [mute, deafen, speaker] {
             button.layer.cornerRadius = CaperTheme.Radius.control
-            button.layer.borderWidth = 1
+            button.layer.borderWidth = 0
         }
         deck.axis = .horizontal
         deck.spacing = 8
@@ -626,13 +621,13 @@ final class NativeVoiceDrawer: UIView {
             stack.trailingAnchor.constraint(equalTo: trailingAnchor),
             stack.topAnchor.constraint(equalTo: topAnchor),
             stack.bottomAnchor.constraint(equalTo: bottomAnchor),
-            dot.widthAnchor.constraint(equalToConstant: 7),
-            dot.heightAnchor.constraint(equalToConstant: 7),
+            dot.widthAnchor.constraint(equalToConstant: 6),
+            dot.heightAnchor.constraint(equalToConstant: 6),
             headerInner.leadingAnchor.constraint(equalTo: channelButton.leadingAnchor, constant: 12),
             headerInner.trailingAnchor.constraint(equalTo: channelButton.trailingAnchor, constant: -12),
             headerInner.topAnchor.constraint(equalTo: channelButton.topAnchor, constant: 8),
             headerInner.bottomAnchor.constraint(equalTo: channelButton.bottomAnchor, constant: -8),
-            channelButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+            channelButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 48),
             othersDivider.heightAnchor.constraint(equalToConstant: 1),
             othersOverflow.heightAnchor.constraint(equalToConstant: 18),
             othersOverflow.widthAnchor.constraint(greaterThanOrEqualToConstant: 22),
@@ -681,21 +676,15 @@ final class NativeVoiceDrawer: UIView {
         }
     }
 
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        CATransaction.begin(); CATransaction.setDisableActions(true)
-        washLayer.frame = bounds
-        CATransaction.commit()
-    }
-
     private func render() {
         let wasActive = active
         let wasPending = pending
         active = VoicePresentation.active(model.voice)
         let context = model.voice.context
         let pendingText = active ? VoicePresentation.pending(model.voice) : nil
-        pending = pendingText != nil
         let isJoining = active && model.voice.phase == .joining
+        let isLeaving = active && model.voice.phase == .leaving
+        pending = active && (model.voice.phase == .joining || model.voice.phase == .reconnecting)
         startedAt = active ? VoicePresentation.startedAt(model) : nil
         syncTimer()
         isHidden = !active
@@ -709,7 +698,7 @@ final class NativeVoiceDrawer: UIView {
         let place = context.label
         accessibilityLabel = "Your call in \(place)"
         let elsewhere = !context.direct && !context.spaceID.isEmpty && context.spaceID != model.detail?.space.id
-        let showSpace = elsewhere && !context.spaceName.isEmpty
+        showSpace = elsewhere && !context.spaceName.isEmpty
         titleLabel.text = place
         channelButton.accessibilityLabel = showSpace ? "\(place) · \(context.spaceName)" : place
         spaceLabel.text = showSpace ? context.spaceName : nil
@@ -717,18 +706,21 @@ final class NativeVoiceDrawer: UIView {
 
         let ring = pendingText == nil ? model.voice.ring : nil
         let statusText = pendingText ?? ring?.label
-        statusLabel.text = statusText
-        statusLabel.isHidden = statusText == nil
-        statusLabel.textColor = pending ? UIColor(VoicePresentation.connecting)
-            : ring == .calling ? CaperTheme.UI.voiceSessionGreen : UIKitStyle.muted
+        let quietStatus = isLeaving || ring == .noAnswer
+        let showFallbackLive = statusText == nil && (isJoining || isLeaving || startedAt == nil)
+        statusLabel.text = statusText ?? (showFallbackLive ? "In voice" : nil)
+        statusLabel.isHidden = statusText == nil && !showFallbackLive
+        statusLabel.textColor = quietStatus ? UIKitStyle.muted
+            : pending ? UIColor(VoicePresentation.connecting)
+            : (ring == .calling || showFallbackLive) ? CaperTheme.UI.voiceSessionGreen : UIKitStyle.muted
 
-        washLayer.colors = [UIColor(pending ? VoicePresentation.callAmberWash : VoicePresentation.callTopWash).cgColor, UIColor.clear.cgColor]
-        dot.backgroundColor = pending ? UIColor(VoicePresentation.connecting) : CaperTheme.UI.voiceSessionGreen
-        othersDivider.backgroundColor = UIColor(VoicePresentation.callTrayBorder)
-        deckDivider.backgroundColor = UIColor(VoicePresentation.callTrayBorder)
-        deck.backgroundColor = UIColor(VoicePresentation.callTrayFill)
+        dot.backgroundColor = quietStatus ? UIKitStyle.muted
+            : pending ? UIColor(VoicePresentation.connecting) : CaperTheme.UI.voiceSessionGreen
+        othersDivider.backgroundColor = UIKitStyle.border
+        deckDivider.backgroundColor = UIKitStyle.border
+        deck.backgroundColor = .clear
 
-        // Pulses only while connecting; a connected call's dot holds a steady green.
+        // Pulses only while connecting or reconnecting; a connected call's dot holds a steady flat green.
         if pending, !UIKitStyle.reduceMotion {
             if dot.layer.animation(forKey: "pulse") == nil {
                 let pulse = CABasicAnimation(keyPath: "opacity")
@@ -769,22 +761,19 @@ final class NativeVoiceDrawer: UIView {
         }
 
         let controlFill = UIColor(VoicePresentation.callControlFill)
-        let controlBorder = UIColor(VoicePresentation.callTrayBorder).cgColor
         mute.setImage(UIKitStyle.icon(model.voice.muted ? "mic-off" : "mic")?.resized(to: 18), for: .normal)
         mute.accessibilityLabel = model.voice.muted ? "Unmute microphone" : "Mute microphone"
         mute.accessibilityValue = model.voice.muted ? "Muted" : "On"
         mute.isEnabled = !model.voice.speakBlocked
         mute.accessibilityHint = model.voice.speakBlocked ? VoiceClient.speakBlockedHelp : nil
         mute.tintColor = model.voice.muted ? UIKitStyle.voiceOff : UIKitStyle.text
-        mute.backgroundColor = model.voice.muted ? UIKitStyle.voiceOff.withAlphaComponent(0.16) : controlFill
-        mute.layer.borderColor = model.voice.muted ? UIKitStyle.voiceOff.withAlphaComponent(0.28).cgColor : controlBorder
+        mute.backgroundColor = model.voice.muted ? UIKitStyle.voiceOff.withAlphaComponent(0.15) : controlFill
 
         deafen.setImage(UIKitStyle.icon(model.voice.deafened ? "headphone-off" : "headphones")?.resized(to: 18), for: .normal)
         deafen.accessibilityLabel = model.voice.deafened ? "Undeafen audio" : "Deafen audio"
         deafen.accessibilityValue = model.voice.deafened ? "Deafened" : "On"
         deafen.tintColor = model.voice.deafened ? UIKitStyle.voiceOff : UIKitStyle.text
-        deafen.backgroundColor = model.voice.deafened ? UIKitStyle.voiceOff.withAlphaComponent(0.16) : controlFill
-        deafen.layer.borderColor = model.voice.deafened ? UIKitStyle.voiceOff.withAlphaComponent(0.28).cgColor : controlBorder
+        deafen.backgroundColor = model.voice.deafened ? UIKitStyle.voiceOff.withAlphaComponent(0.15) : controlFill
 
         speaker.isHidden = !model.voice.builtInOutput
         let loud = model.voice.speakerOutput
@@ -793,20 +782,21 @@ final class NativeVoiceDrawer: UIView {
         speaker.accessibilityTraits = loud ? [.button, .selected] : .button
         speaker.tintColor = UIKitStyle.text
         speaker.backgroundColor = controlFill
-        speaker.layer.borderColor = controlBorder
 
         updateClock()
         if wasActive != active || wasPending != pending { onStateChange?(active, pending) }
     }
 
     private func updateClock() {
-        let hide = !active || model.voice.phase == .joining || startedAt == nil
+        let hide = !active || model.voice.phase == .joining || model.voice.phase == .leaving || startedAt == nil
         clockLabel.isHidden = hide
         clockLabel.textColor = (active && model.voice.phase == .reconnecting)
-            ? UIKitStyle.muted.withAlphaComponent(0.75)
-            : UIColor(CaperTheme.voiceSessionGreen).withAlphaComponent(0.82)
+            ? UIKitStyle.muted
+            : CaperTheme.UI.voiceSessionGreen
         clockLabel.text = hide ? nil : startedAt.map { VoicePresentation.duration(startedAt: $0, now: .now) }
         clockLabel.accessibilityValue = clockLabel.text
+        timerSepLabel.isHidden = hide || statusLabel.isHidden
+        spaceSepLabel.isHidden = !showSpace || (hide && statusLabel.isHidden)
     }
 }
 
@@ -1130,10 +1120,8 @@ final class NativeVoiceStripController: UIViewController {
         let pending = own ? VoicePresentation.status(model.voice) : nil
         // "Calling…" is connected; only connection progress turns the strip amber.
         let connected = !own || VoicePresentation.pending(model.voice) == nil
-        // The call drawer's wash: green once connected, amber while connecting.
-        view.backgroundColor = own
-            ? (connected ? CaperTheme.themed(0x16241B, 0xE9F5EC) : CaperTheme.themed(0x241F14, 0xF8F0E1))
-            : CaperTheme.themed(0x1A2622, 0xEEF5E9)
+        // Pure neutral raised surface matching the attached dock; the dot and timer carry state.
+        view.backgroundColor = UIKitStyle.raised
         dot.isHidden = !own
         dot.backgroundColor = connected ? UIColor(CaperTheme.voiceSessionGreen) : UIColor(red: 0.85, green: 0.65, blue: 0.31, alpha: 1)
         open.isEnabled = own; [mute, deafen, leave].forEach { $0.isHidden = !own }; join.isHidden = own; clock.isHidden = !own

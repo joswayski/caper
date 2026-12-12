@@ -15,7 +15,6 @@ use crate::{App, EV_FOCUS, EV_ROWS, text};
 use caper_client::model::VoiceOccupant;
 use caper_client::voice_media::screen_share::{ShareChoice, ShareSource};
 use windows::Win32::Foundation::{LRESULT, WPARAM};
-use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_GRADIENT_STOP};
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -25,8 +24,7 @@ use windows_numerics::Vector2;
 
 /// Redraws levels and their 180ms speaking release while in a call.
 pub const TIMER_CALL: usize = 12;
-const HEADER_ONE_H: f32 = 40.0;
-const HEADER_TWO_H: f32 = 50.0;
+const HEADER_H_FIXED: f32 = 50.0;
 const HEADER_BTN: f32 = 28.0;
 const PEOPLE_ROW_H: f32 = 32.0;
 const NARROW_DECK_H: f32 = 42.0;
@@ -46,99 +44,6 @@ const VOICE_AMBER: u32 = 0xD8A64F;
 /// Disconnect's crimson icon & hover fill.
 const LEAVE_ICON: u32 = 0xFF6E7F;
 const LEAVE_HOVER: u32 = 0xCF4254;
-
-pub(crate) fn live_card() -> u32 {
-    if crate::theme::is_light() {
-        0xFFFFFF
-    } else {
-        0x121615
-    }
-}
-
-fn live_card_wash(pending: bool) -> (u32, f32) {
-    if crate::theme::is_light() {
-        if pending {
-            (0xB47819, 0.10)
-        } else {
-            (0x238742, 0.10)
-        }
-    } else if pending {
-        (0xD8A64F, 0.13)
-    } else {
-        (0x4CC970, 0.14)
-    }
-}
-
-pub(crate) fn live_card_border(pending: bool) -> (u32, f32) {
-    if crate::theme::is_light() {
-        if pending {
-            (0xB47819, 0.32)
-        } else {
-            (0x238742, 0.30)
-        }
-    } else if pending {
-        (0xD8A64F, 0.30)
-    } else {
-        (0x4CC970, 0.28)
-    }
-}
-
-/// Ambient top wash for the unified bottom card while in voice (emerald when
-/// connected, amber while connecting or reconnecting).
-pub(crate) fn draw_live_wash(
-    dc: &ID2D1DeviceContext,
-    card: D2D_RECT_F,
-    pending: bool,
-) -> Result<()> {
-    let (wash_hex, wash_alpha) = live_card_wash(pending);
-    let stops = [
-        D2D1_GRADIENT_STOP {
-            position: 0.0,
-            color: gfx::color(wash_hex, wash_alpha),
-        },
-        D2D1_GRADIENT_STOP {
-            position: 0.58,
-            color: gfx::color(wash_hex, 0.0),
-        },
-    ];
-    let collection = unsafe {
-        ID2D1RenderTarget::CreateGradientStopCollection(
-            dc,
-            &stops,
-            D2D1_GAMMA_2_2,
-            D2D1_EXTEND_MODE_CLAMP,
-        )?
-    };
-    let cw = card.right - card.left;
-    let ch = card.bottom - card.top;
-    let wash = unsafe {
-        dc.CreateLinearGradientBrush(
-            &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                startPoint: Vector2 {
-                    X: card.left + cw * 0.1,
-                    Y: card.top,
-                },
-                endPoint: Vector2 {
-                    X: card.left + cw * 0.55,
-                    Y: card.top + ch * 0.6,
-                },
-            },
-            None,
-            &collection,
-        )?
-    };
-    unsafe {
-        dc.FillRoundedRectangle(
-            &D2D1_ROUNDED_RECT {
-                rect: card,
-                radiusX: RADIUS_CARD,
-                radiusY: RADIUS_CARD,
-            },
-            &wash,
-        )
-    };
-    Ok(())
-}
 
 fn call_tray_fill() -> (u32, f32) {
     if crate::theme::is_light() {
@@ -494,28 +399,27 @@ impl App {
         }
         let x = cx - RAIL_W;
         let own_call = live.voice.state.active_channel() == Some(id.as_str());
+        let own_pending =
+            own_call && matches!(self.voice_card(), Some(Card::Call(ref c)) if c.status.is_some());
         if own_call {
-            let wash = unsafe {
-                dc.CreateSolidColorBrush(
-                    &gfx::color(
-                        crate::theme::voice_green(),
-                        if crate::theme::is_light() { 0.10 } else { 0.11 },
-                    ),
-                    None,
-                )?
+            let (bar_hex, wash_alpha) = if own_pending {
+                (VOICE_AMBER, 0.075)
+            } else {
+                (crate::theme::voice_green(), 0.07)
             };
-            fill_round(dc, rect(x + 2.0, y, x + w, y + h), RADIUS_ITEM, &wash);
+            let wash = unsafe { dc.CreateSolidColorBrush(&gfx::color(bar_hex, wash_alpha), None)? };
+            fill_round(dc, rect(x + 1.5, y, x + w, y + h), RADIUS_ITEM, &wash);
             fill_round(
                 dc,
-                rect(x, y + 2.0, x + 2.0, y + h - 2.0),
-                1.0,
-                &g.solid(crate::theme::voice_green())?,
+                rect(x, y + 2.0, x + 1.5, y + h - 2.0),
+                0.75,
+                &g.solid(bar_hex)?,
             );
         } else {
             fill_round(
                 dc,
-                rect(x, y + 2.0, x + 2.0, y + h - 2.0),
-                1.0,
+                rect(x, y + 2.0, x + 1.5, y + h - 2.0),
+                0.75,
                 &g.brushes.border,
             );
         }
@@ -579,10 +483,9 @@ impl App {
         let summary = if own_call {
             if people.len() <= 1 {
                 match self.voice_card() {
-                    Some(Card::Call(c)) => match (c.status, c.timer) {
-                        (Some(s), _) => s.to_owned(),
-                        (None, Some(t)) => format!("In voice \u{b7} {t}"),
-                        (None, None) => "In voice".to_owned(),
+                    Some(Card::Call(c)) => match c.status {
+                        Some(s) => s.to_owned(),
+                        None => "In voice".to_owned(),
                     },
                     _ => "In voice".to_owned(),
                 }
@@ -613,7 +516,9 @@ impl App {
                 dc,
                 &summary,
                 (label_x, y, label_w, h),
-                if own_call {
+                if own_pending {
+                    VOICE_AMBER
+                } else if own_call {
                     crate::theme::voice_green()
                 } else {
                     crate::theme::text_muted()
@@ -941,22 +846,17 @@ impl App {
         if let (Some(sharing), Some((bx, by, bw, bh))) = (call.share, local(VPart::Share)) {
             let b = rect(bx, by, bx + bw, by + bh);
             let hover = self.voice_hover == Some(VPart::Share) && (sharing || !call.shares_full);
-            let (fill_hex, fill_alpha) = if sharing {
-                (crate::theme::voice_green(), if hover { 0.22 } else { 0.16 })
-            } else {
-                call_button_fill(hover)
-            };
-            fill_round(dc, b, RADIUS_ITEM, &unsafe {
-                dc.CreateSolidColorBrush(&gfx::color(fill_hex, fill_alpha), None)?
-            });
-            let (b_hex, b_alpha) = if sharing {
-                (crate::theme::voice_green(), 0.3)
-            } else {
-                call_tray_border()
-            };
-            stroke_round(dc, b, RADIUS_ITEM, &unsafe {
-                dc.CreateSolidColorBrush(&gfx::color(b_hex, b_alpha), None)?
-            });
+            if sharing {
+                let fill = unsafe {
+                    dc.CreateSolidColorBrush(
+                        &gfx::color(crate::theme::voice_green(), if hover { 0.20 } else { 0.14 }),
+                        None,
+                    )?
+                };
+                fill_round(dc, b, RADIUS_ITEM, &fill);
+            } else if hover {
+                fill_round(dc, b, RADIUS_ITEM, &g.brushes.hover);
+            }
             icons::draw(
                 dc,
                 if sharing {
@@ -972,8 +872,10 @@ impl App {
                 ),
                 if sharing {
                     crate::theme::voice_green()
-                } else {
+                } else if hover {
                     crate::theme::text()
+                } else {
+                    crate::theme::text_muted()
                 },
                 if call.shares_full && !sharing {
                     0.45
@@ -1230,12 +1132,8 @@ impl App {
         !(same_id || same_name)
     }
 
-    fn call_header_h(&self, call: &CallView) -> f32 {
-        if self.show_call_space(call) {
-            HEADER_TWO_H
-        } else {
-            HEADER_ONE_H
-        }
+    fn call_header_h(&self, _call: &CallView) -> f32 {
+        HEADER_H_FIXED
     }
 
     /// The open controls' identity must still belong to this call, and
@@ -1265,7 +1163,7 @@ impl App {
         };
         let header_h = match self.voice_card() {
             Some(Card::Call(c)) => self.call_header_h(&c),
-            _ => HEADER_ONE_H,
+            _ => HEADER_H_FIXED,
         };
         let deck_h = if self.is_narrow() { NARROW_DECK_H } else { 0.0 };
         let available = self.h
@@ -2207,62 +2105,11 @@ impl App {
                 let header_h = self.call_header_h(&call);
                 let shares_block_y = cy + header_h + self.call_people_h();
 
-                if let Some((tx, ty, tw, th)) = local(VPart::Status) {
-                    let line1_y = if show_space {
-                        ty + 7.0
-                    } else {
-                        ty + (th - 18.0) / 2.0
-                    };
-                    let dot_color = if pending {
-                        VOICE_AMBER
-                    } else {
-                        crate::theme::voice_green()
-                    };
-                    unsafe {
-                        dc.FillEllipse(
-                            &D2D1_ELLIPSE {
-                                point: Vector2 {
-                                    X: tx + 4.0,
-                                    Y: line1_y + 9.0,
-                                },
-                                radiusX: 3.5,
-                                radiusY: 3.5,
-                            },
-                            &g.solid(dot_color)?,
-                        );
-                    }
-                    let (state, tone, tone_alpha) = match (call.status, call.ring, &call.timer) {
-                        (Some(s), _, _) => (s.to_owned(), VOICE_AMBER, 1.0),
-                        // Nobody picked up: quiet, not live.
-                        (None, Some(r @ caper_client::voice::NO_ANSWER), _) => {
-                            (r.to_owned(), crate::theme::text_muted(), 1.0)
-                        }
-                        (None, Some(r), _) => (r.to_owned(), crate::theme::voice_green(), 1.0),
-                        (None, None, Some(t)) => (t.clone(), crate::theme::voice_green(), 0.78),
-                        (None, None, None) => (String::new(), crate::theme::voice_green(), 0.78),
-                    };
-                    let sl = g.layout(&gfx::wide(&state), &g.formats.direct_note, 1e6)?;
-                    let sm = gfx::metrics(&sl);
-                    let sw = if state.is_empty() {
-                        0.0
-                    } else {
-                        sm.widthIncludingTrailingWhitespace
-                    };
-                    if !state.is_empty() {
-                        let state_brush = unsafe {
-                            dc.CreateSolidColorBrush(&gfx::color(tone, tone_alpha), None)?
-                        };
-                        text::draw(
-                            dc,
-                            &sl,
-                            tx + tw - sw,
-                            line1_y + (18.0 - sm.height) / 2.0,
-                            &state_brush,
-                        );
-                    }
+                if let Some((tx, ty, tw, _th)) = local(VPart::Status) {
+                    let line1_y = ty + 7.0;
+                    let line2_y = ty + 26.0;
                     let name = call.channel.clone();
-                    let name_w = (tw - 14.0 - if sw > 0.0 { sw + 6.0 } else { 0.0 }).max(1.0);
-                    let nl = g.layout(&gfx::wide(&name), &g.formats.direct_unread, name_w)?;
+                    let nl = g.layout(&gfx::wide(&name), &g.formats.direct_unread, tw.max(1.0))?;
                     unsafe {
                         nl.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
                         let sign = DWRITE_TRIMMING {
@@ -2279,26 +2126,77 @@ impl App {
                     let nm = gfx::metrics(&nl);
                     unsafe {
                         dc.PushAxisAlignedClip(
-                            &rect(tx + 14.0, line1_y, tx + 14.0 + name_w, line1_y + 19.0),
+                            &rect(tx, line1_y, tx + tw, line1_y + 19.0),
                             D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                         );
                     }
                     text::draw(
                         dc,
                         &nl,
-                        tx + 14.0,
+                        tx,
                         line1_y + (18.0 - nm.height) / 2.0,
                         &g.brushes.text,
                     );
                     unsafe {
                         dc.PopAxisAlignedClip();
                     }
-                    if show_space {
+
+                    let quiet = matches!(call.ring, Some(caper_client::voice::NO_ANSWER));
+                    let dot_color = if quiet {
+                        crate::theme::text_muted()
+                    } else if pending {
+                        VOICE_AMBER
+                    } else {
+                        crate::theme::voice_green()
+                    };
+                    unsafe {
+                        dc.FillEllipse(
+                            &D2D1_ELLIPSE {
+                                point: Vector2 {
+                                    X: tx + 3.0,
+                                    Y: line2_y + 8.0,
+                                },
+                                radiusX: 3.0,
+                                radiusY: 3.0,
+                            },
+                            &g.solid(dot_color)?,
+                        );
+                    }
+
+                    let (primary, tone) = match (call.status, call.ring, &call.timer) {
+                        (Some(s), _, _) => (s.to_owned(), VOICE_AMBER),
+                        (None, Some(r @ caper_client::voice::NO_ANSWER), _) => {
+                            (r.to_owned(), crate::theme::text_muted())
+                        }
+                        (None, Some(r), _) => (r.to_owned(), crate::theme::voice_green()),
+                        (None, None, Some(t)) => (t.clone(), crate::theme::voice_green()),
+                        (None, None, None) => ("In voice".to_owned(), crate::theme::voice_green()),
+                    };
+                    let mut mx = tx + 11.0;
+                    let max_x = tx + tw;
+                    if !primary.is_empty() && mx < max_x {
+                        let pl = g.layout(
+                            &gfx::wide(&primary),
+                            &g.formats.direct_note,
+                            (max_x - mx).max(1.0),
+                        )?;
+                        let pm = gfx::metrics(&pl);
+                        text::draw(
+                            dc,
+                            &pl,
+                            mx,
+                            line2_y + (16.0 - pm.height) / 2.0,
+                            &g.solid(tone)?,
+                        );
+                        mx += pm.widthIncludingTrailingWhitespace + 5.0;
+                    }
+                    if show_space && mx < max_x - 10.0 {
+                        let suffix = format!("\u{b7} {}", call.space);
                         label(
                             g,
                             dc,
-                            &call.space,
-                            (tx + 14.0, ty + 26.0, (tw - 14.0).max(1.0), 16.0),
+                            &suffix,
+                            (mx, line2_y, (max_x - mx).max(1.0), 16.0),
                             crate::theme::text_muted(),
                         )?;
                     }
@@ -2419,23 +2317,12 @@ impl App {
                             &if hover {
                                 gfx::color(LEAVE_HOVER, 1.0)
                             } else {
-                                gfx::color(0xEB5265, 0.14)
-                            },
-                            None,
-                        )?
-                    };
-                    let leave_border = unsafe {
-                        dc.CreateSolidColorBrush(
-                            &if hover {
-                                gfx::color(LEAVE_HOVER, 1.0)
-                            } else {
-                                gfx::color(0xEB5265, 0.22)
+                                gfx::color(0xEB5265, 0.15)
                             },
                             None,
                         )?
                     };
                     fill_round(dc, b, RADIUS_ITEM, &fill);
-                    stroke_round(dc, b, RADIUS_ITEM, &leave_border);
                     icons::draw(
                         dc,
                         Icon::PhoneOff,

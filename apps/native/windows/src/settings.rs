@@ -3867,14 +3867,6 @@ impl App {
             self.sidebar_w()
         };
         let dx = if self.is_narrow() { 0.0 } else { RAIL_W };
-        let call_pending = if drawer_h > 0.0 {
-            match self.voice_card() {
-                Some(crate::call::Card::Call(c)) => Some(c.status.is_some()),
-                _ => None,
-            }
-        } else {
-            None
-        };
         unsafe {
             dc.FillRectangle(
                 &rect(0.0, card_top, width, h),
@@ -3906,19 +3898,12 @@ impl App {
             fill_round(dc, r, RADIUS_CARD + s, &shade);
         }
         unsafe { dc.PopAxisAlignedClip() };
-        let fill = if call_pending.is_some() {
-            crate::call::live_card()
-        } else {
-            mix(
-                crate::theme::surface_sidebar(),
-                crate::theme::surface_raised(),
-                0.86,
-            )
-        };
+        let fill = mix(
+            crate::theme::surface_sidebar(),
+            crate::theme::surface_raised(),
+            0.86,
+        );
         fill_round(dc, card, RADIUS_CARD, &g.solid(fill)?);
-        if let Some(pending) = call_pending {
-            crate::call::draw_live_wash(dc, card, pending)?;
-        }
         if !light {
             let shine = unsafe { dc.CreateSolidColorBrush(&gfx::color(0xFFFFFF, 0.06), None)? };
             unsafe {
@@ -4167,16 +4152,8 @@ impl App {
             (icon_motion::Surface::Sidebar, icon_motion::Kind::Gear, 0),
             lit,
         );
-        // Stroke the unified outer card border last so the emerald/amber tint
-        // wraps both the attached voice drawer and the account row seamlessly.
-        if let Some(pending) = call_pending {
-            let (border_hex, border_alpha) = crate::call::live_card_border(pending);
-            let border_brush =
-                unsafe { dc.CreateSolidColorBrush(&gfx::color(border_hex, border_alpha), None)? };
-            stroke_round(dc, card, RADIUS_CARD, &border_brush);
-        } else {
-            stroke_round(dc, card, RADIUS_CARD, &g.brushes.border);
-        }
+        // Pure neutral outer card border in every call state.
+        stroke_round(dc, card, RADIUS_CARD, &g.brushes.border);
         Ok(())
     }
 

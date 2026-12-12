@@ -421,16 +421,16 @@ private final class ThemeSnapshotBox: @unchecked Sendable {
                     : NSColor(srgbRed: 76/255, green: 201/255, blue: 112/255, alpha: 0.28)
     }
     public nonisolated static let callTopWashColor = dynamicNSColor { doc in
-        doc.isLight ? NSColor(srgbRed: 35/255, green: 135/255, blue: 66/255, alpha: 0.11)
-                    : NSColor(srgbRed: 76/255, green: 201/255, blue: 112/255, alpha: 0.16)
+        doc.isLight ? NSColor(srgbRed: 35/255, green: 135/255, blue: 66/255, alpha: 0.07)
+                    : NSColor(srgbRed: 76/255, green: 201/255, blue: 112/255, alpha: 0.07)
     }
     public nonisolated static let callAmberBorderColor = dynamicNSColor { doc in
         doc.isLight ? NSColor(srgbRed: 180/255, green: 120/255, blue: 25/255, alpha: 0.32)
                     : NSColor(srgbRed: 216/255, green: 166/255, blue: 79/255, alpha: 0.30)
     }
     public nonisolated static let callAmberWashColor = dynamicNSColor { doc in
-        doc.isLight ? NSColor(srgbRed: 180/255, green: 120/255, blue: 25/255, alpha: 0.11)
-                    : NSColor(srgbRed: 216/255, green: 166/255, blue: 79/255, alpha: 0.14)
+        doc.isLight ? NSColor(srgbRed: 180/255, green: 120/255, blue: 25/255, alpha: 0.075)
+                    : NSColor(srgbRed: 216/255, green: 166/255, blue: 79/255, alpha: 0.075)
     }
     public nonisolated static let callTrayFillColor = dynamicNSColor { doc in
         doc.isLight ? NSColor(srgbRed: 15/255, green: 23/255, blue: 42/255, alpha: 0.035)

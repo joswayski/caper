@@ -22,7 +22,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -506,8 +505,8 @@ private val SubRowFaceSize = 20.dp
         else -> Border
     }
     val washColor = when {
-        pending -> VoiceAmber.copy(alpha = 0.08f)
-        isOwnCall -> VoiceSessionGreen.copy(alpha = 0.08f)
+        pending -> VoiceAmber.copy(alpha = 0.075f)
+        isOwnCall -> VoiceSessionGreen.copy(alpha = 0.07f)
         else -> Color.Transparent
     }
     val label = channelVoiceSubRowLabel(ordered, isOwnCall, voice?.selfId)
@@ -527,7 +526,7 @@ private val SubRowFaceSize = 20.dp
             .clip(subShape)
             .background(washColor)
             .drawBehind {
-                val barWidth = 2.dp.toPx()
+                val barWidth = 1.5.dp.toPx()
                 drawRect(barColor, topLeft = Offset.Zero, size = Size(barWidth, size.height))
             }
             .then(
@@ -559,22 +558,22 @@ private val SubRowFaceSize = 20.dp
                             else -> VoiceAmber
                         },
                         fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 } else {
-                    Text(label, color = VoiceSessionGreen, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                    if (sessionStartedAt != null && voice?.phase != VoiceState.Phase.CONNECTING) {
-                        Text(" · ", color = VoiceSessionGreen.copy(alpha = 0.7f), fontSize = 12.sp, maxLines = 1)
-                        VoiceSessionTimer(sessionStartedAt, color = VoiceSessionGreen.copy(alpha = 0.85f))
-                    }
+                    Text(label, color = VoiceSessionGreen, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
                 }
             } else {
                 Text(
                     label,
                     Modifier.weight(1f, fill = false),
-                    color = if (isOwnCall) Text else TextMuted,
+                    color = when {
+                        pending -> VoiceAmber
+                        isOwnCall -> VoiceSessionGreen
+                        else -> TextMuted
+                    },
                     fontSize = 12.sp,
                     fontWeight = if (isOwnCall) FontWeight.Medium else FontWeight.Normal,
                     maxLines = 1,
@@ -679,78 +678,79 @@ private val SubRowFaceSize = 20.dp
     val joining = voice.phase == VoiceState.Phase.CONNECTING
     val reconnecting = voice.phase == VoiceState.Phase.RECONNECTING
     val pending = joining || reconnecting
-    val dotColor = if (pending) VoiceAmber else VoiceSessionGreen
-    val washTop = if (pending) LiveCallAmberWash else LiveCallTopWash
+    val statusText = callStatusLabel(voice)
+    val quietStatus = statusText == CallRing.NO_ANSWER.label
+    val dotColor = when {
+        quietStatus -> TextMuted
+        pending -> VoiceAmber
+        else -> VoiceSessionGreen
+    }
     val place = if (voice.direct) voice.channelName.orEmpty() else "#${voice.channelName.orEmpty()}"
     val others = otherCallParticipants(voice.participants, voice.selfId)
-    val statusText = callStatusLabel(voice)
+    val showTimer = !joining && sessionStartedAt != null
     var listOpen by remember { mutableStateOf(false) }
     LaunchedEffect(voice.phase) { if (!inVoice(voice)) listOpen = false }
 
-    Column(
-        modifier.fillMaxWidth()
-            .background(LiveCallSurface)
-            .background(Brush.verticalGradient(0f to washTop, 1f to Color.Transparent)),
-    ) {
+    Column(modifier.fillMaxWidth()) {
         Row(
-            Modifier.fillMaxWidth().padding(start = 10.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+            Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Box(
-                Modifier.size(8.dp)
-                    .drawBehind {
-                        drawCircle(dotColor.copy(alpha = 0.28f), radius = size.minDimension / 2 + 3.dp.toPx())
-                    }
-                    .clip(CircleShape)
-                    .background(dotColor),
-            )
             Column(
                 Modifier.weight(1f)
                     .clip(MaterialTheme.shapes.small)
                     .clickable(onClickLabel = "Open chat", role = Role.Button, onClick = open)
-                    .padding(horizontal = 2.dp, vertical = 2.dp),
+                    .padding(vertical = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        place,
-                        Modifier.weight(1f, fill = false),
-                        color = Text,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (!joining && sessionStartedAt != null) {
+                Text(
+                    place,
+                    color = Text,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Box(Modifier.size(6.dp).clip(CircleShape).background(dotColor))
+                    if (statusText != null) {
+                        Text(
+                            statusText,
+                            color = when (statusText) {
+                                CallRing.CALLING.label -> VoiceSessionGreen
+                                CallRing.NO_ANSWER.label -> TextMuted
+                                else -> VoiceAmber
+                            },
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    } else if (!showTimer) {
+                        Text("In voice", color = VoiceSessionGreen, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                    }
+                    if (showTimer) {
+                        if (statusText != null) Text("·", color = TextMuted, fontSize = 11.sp, maxLines = 1)
                         VoiceSessionTimer(
-                            sessionStartedAt,
-                            Modifier.padding(start = 6.dp),
-                            color = if (reconnecting) TextMuted.copy(alpha = 0.75f) else VoiceSessionGreen.copy(alpha = 0.85f),
+                            sessionStartedAt!!,
+                            color = if (reconnecting) TextMuted else VoiceSessionGreen,
                         )
                     }
-                }
-                statusText?.let { status ->
-                    Text(
-                        status,
-                        color = when (status) {
-                            CallRing.CALLING.label -> VoiceSessionGreen
-                            CallRing.NO_ANSWER.label -> TextMuted
-                            else -> VoiceAmber
-                        },
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                otherSpaceName?.let { space ->
-                    Text(
-                        space,
-                        color = TextMuted,
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    otherSpaceName?.let { space ->
+                        Text("·", color = TextMuted, fontSize = 11.sp, maxLines = 1)
+                        Text(
+                            space,
+                            Modifier.weight(1f, fill = false),
+                            color = TextMuted,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -781,23 +781,19 @@ private val SubRowFaceSize = 20.dp
                     if (joining) {
                         Row(
                             Modifier.keepsTaps().height(36.dp).clip(leaveShape)
-                                .background(LeaveRed.copy(alpha = 0.14f), leaveShape)
-                                .border(1.dp, LeaveRed.copy(alpha = 0.22f), leaveShape)
+                                .background(Text.copy(alpha = 0.06f), leaveShape)
                                 .clickable(interactionSource = interactions, indication = null, role = Role.Button, onClick = leave)
                                 .semantics { contentDescription = "Disconnect" }
-                                .padding(horizontal = 8.dp),
+                                .padding(horizontal = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Icon(painterResource(R.drawable.lucide_phone_off), null, Modifier.size(16.dp).iconMotion(IconMotion.Phone, interactions), tint = LeaveRed)
-                            Text("Cancel", color = LeaveRed, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            Text("Cancel", color = TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1)
                         }
                     } else {
                         IconButton(
                             { Haptics.toggle(view, on = false); leave() },
                             Modifier.keepsTaps().size(36.dp)
-                                .background(LeaveRed.copy(alpha = 0.14f), leaveShape)
-                                .border(1.dp, LeaveRed.copy(alpha = 0.22f), leaveShape),
+                                .background(LeaveRed.copy(alpha = 0.15f), leaveShape),
                             interactionSource = interactions,
                         ) {
                             Icon(painterResource(R.drawable.lucide_phone_off), "Disconnect", Modifier.size(16.dp).iconMotion(IconMotion.Phone, interactions), tint = LeaveRed)
@@ -807,7 +803,7 @@ private val SubRowFaceSize = 20.dp
             }
         }
         if (!joining && others.isNotEmpty()) {
-            Box(Modifier.fillMaxWidth().height(1.dp).background(LiveCallTrayBorder))
+            Box(Modifier.fillMaxWidth().height(1.dp).background(Border))
             val otherNames = liveRoomNames(others.map { callName(it, voice, account) })
             Row(
                 Modifier.fillMaxWidth()
@@ -870,11 +866,11 @@ private val DrawerFaceSize = 20.dp
                         Modifier.offset(x = step * index).zIndex(if (speaking) 1f else 0f)
                             .semantics { contentDescription = if (sharing) "$name, sharing their screen" else name },
                         avatarId = person.avatarId, speaking = speaking, avatarAsset = asset, avatarUrl = url,
-                        outline = BorderStroke(1.5.dp, LiveCallSurface), voiceRing = true,
+                        outline = BorderStroke(1.5.dp, SurfaceRaised), voiceRing = true,
                     )
                     if (sharing) ScreenShareBadge(
                         Modifier.offset(x = step * index + DrawerFaceSize - 11.dp, y = (-3).dp).zIndex(2f),
-                        size = 13.dp, ring = LiveCallSurface,
+                        size = 13.dp, ring = SurfaceRaised,
                     )
                 }
             }
@@ -919,8 +915,7 @@ private val DrawerFaceSize = 20.dp
     LabelTooltip(label) { IconButton(
         { Haptics.toggle(view, on = !pressed); onToggle() },
         Modifier.keepsTaps().size(size)
-            .background(if (pressed) LeaveRed.copy(alpha = 0.16f) else LiveCallControlFill, shape)
-            .border(1.dp, if (pressed) LeaveRed.copy(alpha = 0.26f) else LiveCallControlBorder, shape)
+            .background(if (pressed) LeaveRed.copy(alpha = 0.15f) else LiveCallControlFill, shape)
             .semantics { if (monitoring) stateDescription = monitoringLabel },
         enabled = !monitoring,
         interactionSource = interactions,
@@ -948,8 +943,7 @@ private val DrawerFaceSize = 20.dp
             if (sharing) VoiceCallService.stopScreenShare() else start()
         },
         Modifier.keepsTaps().size(size)
-            .background(if (sharing) VoiceSessionGreen.copy(alpha = 0.14f) else LiveCallControlFill, shape)
-            .border(1.dp, if (sharing) VoiceSessionGreen.copy(alpha = 0.32f) else LiveCallControlBorder, shape)
+            .background(if (sharing) VoiceSessionGreen.copy(alpha = 0.14f) else Color.Transparent, shape)
             .semantics {
                 contentDescription = if (sharing) "Stop sharing your screen" else "Share your screen"
                 if (full) { stateDescription = label; disabled() }
@@ -1101,11 +1095,10 @@ private val DrawerFaceSize = 20.dp
     val dot = if (pending) VoiceAmber else VoiceSessionGreen
     Row(
         modifier.entrance(MOTION_BASE, dy = (-4).dp).fillMaxWidth().height(60.dp)
-            .background(LiveCallSurface)
-            .background(Brush.verticalGradient(0f to if (pending) LiveCallAmberWash else LiveCallTopWash, 1f to Color.Transparent))
+            .background(SurfaceRaised)
             .drawBehind {
                 val stroke = 1.dp.toPx()
-                drawLine(if (pending) LiveCallAmberBorder else LiveCallBorder, Offset(0f, size.height - stroke / 2), Offset(size.width, size.height - stroke / 2), strokeWidth = stroke)
+                drawLine(Border, Offset(0f, size.height - stroke / 2), Offset(size.width, size.height - stroke / 2), strokeWidth = stroke)
             }
             .padding(start = 14.dp, end = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1119,9 +1112,9 @@ private val DrawerFaceSize = 20.dp
                 },
             verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                Box(Modifier.size(8.dp).drawBehind { drawCircle(dot.copy(alpha = 0.28f), radius = size.minDimension / 2 + 3.dp.toPx()) }.clip(CircleShape).background(dot))
-                Text(channel, Modifier.weight(1f, fill = false), color = Text, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Box(Modifier.size(6.dp).clip(CircleShape).background(dot))
+                Text(channel, Modifier.weight(1f, fill = false), color = Text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 sessionStartedAt?.takeIf { voice.phase != VoiceState.Phase.CONNECTING }?.let {
                     VoiceSessionTimer(it, color = if (voice.phase == VoiceState.Phase.RECONNECTING) TextMuted else VoiceSessionGreen)
                 }
@@ -1183,7 +1176,7 @@ private val StripFaceSize = 20.dp
                     Avatar(name, StripFaceSize, Modifier.offset(x = step * index).zIndex(if (speaking) 1f else 0f)
                         .semantics { contentDescription = if (person.id == voice.selfId) "$name (you)" else name },
                         avatarId = person.avatarId, speaking = speaking, avatarAsset = asset, avatarUrl = url,
-                        outline = BorderStroke(1.5.dp, LiveCallSurface), voiceRing = true)
+                        outline = BorderStroke(1.5.dp, SurfaceRaised), voiceRing = true)
                 }
             }
         }

@@ -693,7 +693,7 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         box.clipsToBounds = true
         view.addSubview(column)
 
-        voiceRule.backgroundColor = UIColor(VoicePresentation.callTrayBorder)
+        voiceRule.backgroundColor = UIKitStyle.border
         voiceRule.isHidden = true
         voiceDrawer.onStateChange = { [weak self] active, pending in
             self?.updateAccountBoxBorder(active: active, pending: pending)

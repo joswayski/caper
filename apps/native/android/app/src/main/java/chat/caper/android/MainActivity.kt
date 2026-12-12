@@ -2277,12 +2277,6 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
     // Do Not Disturb's end label while it is on (it turns off by itself at the end).
     val dndLabel = state.account?.let { rememberDndLabel(state.notificationSettings?.pausedUntil) }
     val inCall = inVoice(voice)
-    val voicePending = voice.phase == VoiceState.Phase.CONNECTING || voice.phase == VoiceState.Phase.RECONNECTING
-    val cardBorder = when {
-        !inCall -> Border
-        voicePending -> LiveCallAmberBorder
-        else -> LiveCallBorder
-    }
     var profileMenuOpen by remember { mutableStateOf(false) }
     // "Update available" above the account bar, as on desktop.
     val updateAvailable by viewModel.phoneUpdate.available.collectAsStateWithLifecycle()
@@ -2292,7 +2286,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
         Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = if (updateAvailable) 8.dp else 12.dp, bottom = 16.dp),
         color = SurfaceRaised,
         shape = CardShape,
-        border = BorderStroke(1.dp, cardBorder),
+        border = BorderStroke(1.dp, Border),
     ) {
         Column {
             if (inCall) {
@@ -2305,7 +2299,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                     open = { viewModel.openVoiceChannel(voice) { closeNavigation?.invoke() } },
                     leave = leaveVoice,
                 )
-                Box(Modifier.fillMaxWidth().height(1.dp).background(if (voicePending) LiveCallAmberBorder else LiveCallBorder))
+                Box(Modifier.fillMaxWidth().height(1.dp).background(Border))
             }
             Row(Modifier.height(56.dp).padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f).fillMaxHeight()) {
