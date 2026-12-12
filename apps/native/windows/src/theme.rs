@@ -107,7 +107,7 @@ impl Palette {
         action_press: ACTION_PRESS,
         on_action: BLACKOUT,
         caper: CAPER,
-        resize_highlight: 0x3D5431,
+        resize_highlight: 0x2E3430,
         voice_green: VOICE_GREEN,
         voice_off: 0xFF6E7F,
         hover: HOVER,

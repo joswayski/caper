@@ -104,7 +104,7 @@ public struct CaperThemeDocument: Codable, Equatable, Sendable {
         text: .init(primary: "#f4f4f6", message: "#e4e5ea", muted: "#8f919c", link: "#6eb8ff", linkHover: "#a3d3ff"),
         action: .init(primary: "#f4f4f6", primaryHover: "#ffffff", primaryPress: "#e2e3e8", onPrimary: "#090a0c"),
         accent: .init(primary: "#4e7835", bright: "#77a659", softText: "#b9d9a3", surface: "#172314", border: "#3f612c"),
-        brand: .init(caper: "#638e46", caperBright: "#7aa85c", resizeHighlight: "#3d5431"),
+        brand: .init(caper: "#638e46", caperBright: "#7aa85c", resizeHighlight: "#2e3430"),
         status: .init(
             voice: "#4cc970", pin: "#e2c36b", pinWash: "rgb(226 195 107 / 7%)", idle: "#d8a64f",
             errorText: "#ff9685", danger: "#cf4254", dangerHover: "#e45265", dangerWash: "rgb(207 66 84 / 15%)",
@@ -127,7 +127,7 @@ public struct CaperThemeDocument: Codable, Equatable, Sendable {
         text: .init(primary: "#111217", message: "#24262f", muted: "#656876", link: "#1466d6", linkHover: "#0f4fa8"),
         action: .init(primary: "#111217", primaryHover: "#22242d", primaryPress: "#000000", onPrimary: "#ffffff"),
         accent: .init(primary: "#456c2d", bright: "#3a5d24", softText: "#264215", surface: "#eaf1e5", border: "#a1be8d"),
-        brand: .init(caper: "#567d3b", caperBright: "#476b2f", resizeHighlight: "#b4c9a4"),
+        brand: .init(caper: "#567d3b", caperBright: "#476b2f", resizeHighlight: "#cdd3c9"),
         status: .init(
             voice: "#238742", pin: "#b58918", pinWash: "rgb(181 137 24 / 10%)", idle: "#b47819",
             errorText: "#c23244", danger: "#c83c4e", dangerHover: "#ad2b3d", dangerWash: "rgb(200 60 78 / 12%)",
@@ -364,7 +364,7 @@ private final class ThemeSnapshotBox: @unchecked Sendable {
     public nonisolated static let accentBrightColor = dynamicNSColor(\.accent.bright, fallback: NSColor(srgbRed: 135/255, green: 188/255, blue: 92/255, alpha: 1))
     public nonisolated static let accentSurfaceColor = dynamicNSColor(\.accent.surface, fallback: NSColor(srgbRed: 28/255, green: 40/255, blue: 22/255, alpha: 1))
     public nonisolated static let caperColor = dynamicNSColor(\.brand.caper, fallback: NSColor(srgbRed: 111/255, green: 153/255, blue: 72/255, alpha: 1))
-    public nonisolated static let resizeHighlightColor = dynamicNSColor(\.brand.resizeHighlight, fallback: NSColor(srgbRed: 72/255, green: 93/255, blue: 56/255, alpha: 1))
+    public nonisolated static let resizeHighlightColor = dynamicNSColor(\.brand.resizeHighlight, fallback: NSColor(srgbRed: 46/255, green: 52/255, blue: 48/255, alpha: 1))
     public nonisolated static let voiceSessionGreenColor = dynamicNSColor(\.status.voice, fallback: NSColor(srgbRed: 74/255, green: 222/255, blue: 128/255, alpha: 1))
     public nonisolated static let pinGoldColor = dynamicNSColor(\.status.pin, fallback: NSColor(srgbRed: 228/255, green: 199/255, blue: 106/255, alpha: 1))
     public nonisolated static let errorColor = dynamicNSColor(\.status.errorText, fallback: NSColor(srgbRed: 255/255, green: 155/255, blue: 130/255, alpha: 1))

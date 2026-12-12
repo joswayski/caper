@@ -42,7 +42,7 @@ val Action = Color(0xFFF4F4F6)
 val OnAction = Color(0xFF090A0C)
 val CaperGreen = Color(0xFF638E46)
 // Caper green mixed into Border: replaces a panel divider while its resize handle is in use.
-val ResizeHighlight = Color(0xFF3D5431)
+val ResizeHighlight = Color(0xFF2E3430)
 val VoiceSessionGreen = Color(0xFF4CC970)
 val SurfaceSidebar = Color(0xFF0D0E11)
 /** Web's --surface-hover (6% white) over the sidebar, opaque: a private channel's own members in the member list. */
