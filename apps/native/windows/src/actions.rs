@@ -38,6 +38,7 @@ static PENDING: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(No
 
 /// `Live` sets the list when the account loads and after each reaction you add.
 pub fn set_quick(quick: Vec<String>) {
+    crate::emoji::warm(quick.clone());
     *PENDING
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(quick);

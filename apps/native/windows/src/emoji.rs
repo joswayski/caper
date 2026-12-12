@@ -174,11 +174,67 @@ fn batched_cell(wic: &IWICImagingFactory, entry: &Entry) -> Option<Vec<u8>> {
     })
 }
 
+/// The account's quick reactions and their cells (premultiplied BGRA),
+/// decoded ahead on a thread of their own ([`warm`]). The message toolbar
+/// would otherwise decode them on the UI thread on its first hover, and again
+/// after each return from the tray, which frees the atlas. About 200 KiB.
+type Warm = (Vec<String>, Vec<((usize, u32, u32), Vec<u8>)>);
+static WARM: std::sync::Mutex<Warm> = std::sync::Mutex::new((Vec::new(), Vec::new()));
+
+/// Decodes `emoji`'s cells in the background, in place of the last list's.
+pub fn warm(emoji: Vec<String>) {
+    let lock = || {
+        WARM.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    if lock().0 == emoji {
+        return;
+    }
+    std::thread::spawn(move || {
+        if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_err() {
+            return;
+        }
+        let cells = unsafe {
+            CoCreateInstance::<_, IWICImagingFactory>(
+                &CLSID_WICImagingFactory,
+                None,
+                CLSCTX_INPROC_SERVER,
+            )
+        }
+        .map(|wic| {
+            emoji
+                .iter()
+                .filter_map(|text| find(text))
+                .filter_map(|entry| {
+                    Some(((entry.sheet, entry.x, entry.y), sheet_cell(&wic, entry)?))
+                })
+                .collect()
+        });
+        if let Ok(cells) = cells {
+            *lock() = (emoji, cells);
+        }
+        unsafe { CoUninitialize() };
+    });
+}
+
 /// Decodes only `entry`'s cell of its sheet (premultiplied BGRA).
 fn decode_cell(wic: &IWICImagingFactory, entry: &Entry) -> Option<Vec<u8>> {
+    let key = (entry.sheet, entry.x, entry.y);
+    let warm = WARM
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((_, px)) = warm.1.iter().find(|(cell, _)| *cell == key) {
+        return Some(px.clone());
+    }
+    drop(warm);
     if let Some(px) = batched_cell(wic, entry) {
         return Some(px);
     }
+    sheet_cell(wic, entry)
+}
+
+/// `entry`'s cell, decoded from its sheet's rows down to it.
+fn sheet_cell(wic: &IWICImagingFactory, entry: &Entry) -> Option<Vec<u8>> {
     unsafe {
         let converter = sheet_source(wic, entry.sheet)?;
         let mut px = vec![0u8; (CELL * CELL * 4) as usize];
