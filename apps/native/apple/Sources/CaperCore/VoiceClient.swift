@@ -1660,7 +1660,8 @@ public final class VoiceClient {
             return
         }
         // Nobody can light up while everyone is muted, so skip the stats read.
-        guard participants.contains(where: { $0.id == selfID ? !muted : !$0.muted }) else {
+        // `self.`: the `muted` set declared further down shadows the property here.
+        guard participants.contains(where: { $0.id == selfID ? !self.muted : !$0.muted }) else {
             clearSpeaking()
             return
         }
