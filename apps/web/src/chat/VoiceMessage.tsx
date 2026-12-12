@@ -71,13 +71,13 @@ export function VoicePlayer({
   useEffect(() => {
     if (!playing) return;
     let frame = 0;
-    let lastDraw = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     let lastTimeLabel = "";
     let lastSecond = -1;
-    const tick = (now: number) => {
-      frame = requestAnimationFrame(tick);
-      if (now - lastDraw < 32) return;
-      lastDraw = now;
+    // About 30 draws a second, each on a frame: waking for every frame of a 120 Hz
+    // display only to skip three of four would cost more than the drawing.
+    const tick = () => {
+      timer = setTimeout(() => (frame = requestAnimationFrame(tick)), 32);
       const element = audio.current;
       if (!element) return;
       const ms = element.currentTime * 1_000;
@@ -114,7 +114,10 @@ export function VoicePlayer({
       }
     };
     frame = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(frame);
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+    };
   }, [playing, duration, bars.length]);
   useEffect(() => {
     const element = audio.current;
