@@ -2715,12 +2715,10 @@ private final class SpaceGlowDriver: @unchecked Sendable {
     /// them; the frame on screen stays, and `draw` restores the size before
     /// the next one.
     private func scheduleRelease() {
-        #if os(macOS)
         releaseTimer?.invalidate()
         let timer = Timer(timeInterval: 1, repeats: false) { [weak self] _ in self?.releaseDrawables() }
         RunLoop.current.add(timer, forMode: .default)
         releaseTimer = timer
-        #endif
     }
 
     private func releaseDrawables() {
