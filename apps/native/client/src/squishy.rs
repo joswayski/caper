@@ -15,6 +15,10 @@ use std::f32::consts::PI;
 pub const FAST_LOAD_CALM_SEC: f32 = 0.22;
 pub const IDLE_RAMP_DURATION_SEC: f32 = 0.35;
 pub const HINT_DELAY_SEC: f32 = 2.0;
+/// After this long without a touch, hover or reaction, a resting mascot winds
+/// its idle play down and holds still until touched, so empty screens stop
+/// redrawing. Loading indicators keep playing ([`SquishyCaper::loading`]).
+pub const IDLE_REST_SEC: f32 = 8.0;
 pub const QUIP_DELAY_SEC: f32 = 2.6;
 
 pub const WAITING_QUIPS: [&str; 5] = [
@@ -357,6 +361,10 @@ pub struct SquishyCaper {
     pub elapsed: f32,
     pub reduced_motion: bool,
     pub error: bool,
+    /// False for loading indicators, whose idle play never rests.
+    rests: bool,
+    /// `elapsed` at the last touch, hover or reaction.
+    active_at: f32,
 
     pub pressed: bool,
     pub hovering: bool,
@@ -407,16 +415,55 @@ impl Default for SquishyCaper {
 }
 
 impl SquishyCaper {
-    /// True when reduced motion is active and no interaction/mood/particle
-    /// animation is in flight, so native hosts can skip per-frame redraws.
+    /// True when nothing moves, so native hosts can skip per-frame redraws:
+    /// with reduced motion once a reaction ends, and otherwise once a resting
+    /// mascot's idle play has wound down ([`IDLE_REST_SEC`]).
     pub fn is_idle_at_rest(&self) -> bool {
-        self.reduced_motion
-            && !self.pressed
+        !self.pressed
             && self.mood == Mood::Idle
             && self.particles.is_empty()
             && self.callout.is_none()
             && self.squish.abs() < 0.002
             && self.squish_v.abs() < 0.002
+            && (self.reduced_motion || self.wound_down())
+    }
+
+    fn wound_down(&self) -> bool {
+        !self.hovering
+            && self.rest_ramp() == 0.0
+            && self.blink_progress == 0.0
+            && [
+                self.hop_y,
+                self.idle_squish,
+                self.look_x,
+                self.look_y,
+                self.spin,
+                self.spin_v,
+                self.pull_x,
+                self.pull_y,
+                self.pull_vx,
+                self.pull_vy,
+            ]
+            .iter()
+            .all(|value| value.abs() < 0.002)
+    }
+
+    /// 1 while the idle play runs; winds to 0 once a resting mascot has gone
+    /// [`IDLE_REST_SEC`] without interaction.
+    fn rest_ramp(&self) -> f32 {
+        if !self.rests {
+            return 1.0;
+        }
+        1.0 - smoothstep((self.elapsed - self.active_at - IDLE_REST_SEC) / IDLE_RAMP_DURATION_SEC)
+    }
+
+    /// A loading indicator: its idle play never rests, so a slow load never
+    /// looks stuck.
+    pub fn loading(reduced_motion: bool) -> Self {
+        Self {
+            rests: false,
+            ..Self::new(reduced_motion)
+        }
     }
 
     pub fn new(reduced_motion: bool) -> Self {
@@ -424,6 +471,8 @@ impl SquishyCaper {
             elapsed: 0.0,
             reduced_motion,
             error: false,
+            rests: true,
+            active_at: 0.0,
             pressed: false,
             hovering: false,
             drag_target_x: 0.0,
@@ -756,6 +805,10 @@ impl SquishyCaper {
             }
         }
 
+        if self.pressed || self.hovering || self.mood_timer > 0.0 || self.callout.is_some() {
+            self.active_at = self.elapsed;
+        }
+
         if self.reduced_motion {
             self.hop_y = 0.0;
             self.idle_squish = 0.0;
@@ -775,7 +828,8 @@ impl SquishyCaper {
     }
 
     fn step_sub(&mut self, dt: f32) {
-        let ramp = self.idle_ramp();
+        let rest = self.rest_ramp();
+        let ramp = self.idle_ramp() * rest;
 
         let (pull_k, pull_c) = if self.pressed {
             (340.0, 24.0)
@@ -868,9 +922,12 @@ impl SquishyCaper {
         self.look_x += (target_lx - self.look_x) * gaze_blend;
         self.look_y += (target_ly - self.look_y) * gaze_blend;
 
-        self.blink_timer -= dt;
-        if self.blink_timer <= 0.0 {
-            self.blink_timer = 2.6 + (((self.elapsed * 13.0) as u32 % 7) as f32) * 0.28;
+        // Resting eyes stay open: a blink in progress finishes, the next waits.
+        if rest > 0.0 || self.blink_timer < 0.14 {
+            self.blink_timer -= dt;
+            if self.blink_timer <= 0.0 {
+                self.blink_timer = 2.6 + (((self.elapsed * 13.0) as u32 % 7) as f32) * 0.28;
+            }
         }
         self.blink_progress = if self.blink_timer < 0.14 {
             ((self.blink_timer / 0.14) * PI).sin()
@@ -1244,6 +1301,50 @@ mod tests {
         assert!(c.pull_x.abs() < 0.02);
         assert!(c.pull_y.abs() < 0.02);
         assert_eq!(c.mood, Mood::Idle);
+    }
+
+    /// Seconds of 60 Hz frames until the caper rests, giving up at `limit`.
+    fn seconds_until_rest(c: &mut SquishyCaper, limit: f32) -> Option<f32> {
+        let start = c.elapsed;
+        while c.elapsed - start < limit {
+            if c.is_idle_at_rest() {
+                return Some(c.elapsed - start);
+            }
+            c.step(1.0 / 60.0);
+        }
+        None
+    }
+
+    #[test]
+    fn idle_play_rests_after_quiet_seconds_until_touched_but_loaders_keep_playing() {
+        let mut c = SquishyCaper::new(false);
+        let rested = seconds_until_rest(&mut c, 20.0).expect("an idle caper rests");
+        assert!(
+            (IDLE_REST_SEC..IDLE_REST_SEC + 2.0).contains(&rested),
+            "{rested}"
+        );
+
+        // Hovering wakes it before any frame, so hosts start drawing again;
+        // it rests again only after the pointer has been gone a while.
+        c.move_pointer(0.5, -0.2);
+        assert!(!c.is_idle_at_rest());
+        c.step(1.0 / 60.0);
+        c.leave_pointer();
+        assert!(seconds_until_rest(&mut c, 20.0).unwrap() >= IDLE_REST_SEC);
+
+        // So does a squish, counting from when its reaction ends.
+        c.poke(false);
+        assert!(!c.is_idle_at_rest());
+        assert!(seconds_until_rest(&mut c, 30.0).unwrap() > IDLE_REST_SEC);
+
+        let mut loader = SquishyCaper::loading(false);
+        assert_eq!(seconds_until_rest(&mut loader, 30.0), None);
+        let mut lowest = 0.0f32;
+        for _ in 0..60 {
+            loader.step(1.0 / 60.0);
+            lowest = lowest.min(loader.hop_y);
+        }
+        assert!(lowest < -0.1, "the loader still hops: {lowest}");
     }
 
     #[test]

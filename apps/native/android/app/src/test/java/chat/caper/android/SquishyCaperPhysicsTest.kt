@@ -19,6 +19,38 @@ class SquishyCaperPhysicsTest {
         assertNull(engine.subCaption())
     }
 
+    /** Seconds of 60 Hz frames until the caper rests, or null by [limit]. */
+    private fun secondsUntilRest(engine: SquishyCaperEngine, limit: Float): Float? {
+        val start = engine.elapsed
+        while (engine.elapsed - start < limit) {
+            if (engine.isIdleAtRest) return engine.elapsed - start
+            engine.step(1f / 60f)
+        }
+        return null
+    }
+
+    @Test
+    fun idlePlayRestsAfterQuietSecondsUntilTouchedButLoadersKeepPlaying() {
+        val engine = SquishyCaperEngine(reducedMotion = false)
+        val rested = secondsUntilRest(engine, 20f)!!
+        assertTrue("$rested", rested >= SquishyCaperEngine.IDLE_REST_SEC && rested < SquishyCaperEngine.IDLE_REST_SEC + 2f)
+
+        // A squish wakes it before any frame; it rests again only once its reaction has been over a while.
+        engine.press(0.1f, 0.1f)
+        assertFalse(engine.isIdleAtRest)
+        engine.release()
+        assertTrue(secondsUntilRest(engine, 30f)!! > SquishyCaperEngine.IDLE_REST_SEC)
+
+        val loader = SquishyCaperEngine(reducedMotion = false, restsWhenIdle = false)
+        assertNull(secondsUntilRest(loader, 30f))
+        var lowest = 0f
+        repeat(60) {
+            loader.step(1f / 60f)
+            lowest = minOf(lowest, loader.hopY)
+        }
+        assertTrue("the loader still hops: $lowest", lowest < -0.1f)
+    }
+
     @Test
     fun dragAndFlingDeformMalleablyAndSettleCleanly() {
         val engine = SquishyCaperEngine(reducedMotion = false)

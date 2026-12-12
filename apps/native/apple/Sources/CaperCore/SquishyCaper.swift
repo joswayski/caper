@@ -51,6 +51,9 @@ public final class SquishyCaperEngine {
     public static let fastLoadCalmSec: CGFloat = 0.22
     public static let idleRampDurationSec: CGFloat = 0.35
     public static let hintDelaySec: CGFloat = 2.0
+    /// After this long without a touch, hover or reaction, a resting caper
+    /// winds its idle play down and holds still until touched.
+    public static let idleRestSec: CGFloat = 8.0
     public static let quipDelaySec: CGFloat = 2.6
 
     public static let waitingQuips: [String] = [
@@ -140,6 +143,10 @@ public final class SquishyCaperEngine {
     public var elapsed: CGFloat = 0
     public var reducedMotion: Bool
     public var error: Bool = false
+    /// False for loading indicators, whose idle play never rests.
+    public var restsWhenIdle = true
+    /// `elapsed` at the last touch, hover or reaction.
+    private var activeAt: CGFloat = 0
 
     public var pressed = false
     public var hovering = false
@@ -175,9 +182,25 @@ public final class SquishyCaperEngine {
     public var particles: [Particle] = []
     public var callout: Callout?
 
+    /// Nothing moves: with reduced motion once a reaction ends, otherwise
+    /// once a resting caper's idle play has wound down.
     public var isIdleAtRest: Bool {
-        reducedMotion && !pressed && mood == .idle && particles.isEmpty && callout == nil
+        !pressed && mood == .idle && particles.isEmpty && callout == nil
             && abs(squish) < 0.002 && abs(squishVelocity) < 0.002
+            && (reducedMotion || woundDown)
+    }
+
+    private var woundDown: Bool {
+        !hovering && restRamp() == 0 && blinkProgress == 0
+            && [hopY, idleSquish, look.x, look.y, spin, spinVelocity, pull.x, pull.y, pullVelocity.x, pullVelocity.y]
+                .allSatisfy { abs($0) < 0.002 }
+    }
+
+    /// 1 while the idle play runs; winds to 0 once a resting caper has gone
+    /// `idleRestSec` without interaction.
+    private func restRamp() -> CGFloat {
+        guard restsWhenIdle else { return 1 }
+        return 1 - Self.smoothstep((elapsed - activeAt - Self.idleRestSec) / Self.idleRampDurationSec)
     }
 
     public init(reducedMotion: Bool = false) {
@@ -186,6 +209,7 @@ public final class SquishyCaperEngine {
 
     public func reset(error: Bool = false) {
         elapsed = 0
+        activeAt = 0
         self.error = error
         pressed = false
         hovering = false
@@ -415,6 +439,8 @@ public final class SquishyCaperEngine {
             callout = c.age >= c.maxAge ? nil : c
         }
 
+        if pressed || hovering || moodTimer > 0 || callout != nil { activeAt = elapsed }
+
         if reducedMotion {
             hopY = 0; idleSquish = 0; blinkProgress = 0; look = .zero
             return
@@ -430,7 +456,8 @@ public final class SquishyCaperEngine {
     }
 
     private func stepSub(dt: CGFloat) {
-        let ramp = idleRamp()
+        let rest = restRamp()
+        let ramp = idleRamp() * rest
 
         let pullK: CGFloat = pressed ? 340 : 250
         let pullC: CGFloat = pressed ? 24 : 11.2
@@ -497,9 +524,12 @@ public final class SquishyCaperEngine {
         look.x += (targetLook.x - look.x) * gazeBlend
         look.y += (targetLook.y - look.y) * gazeBlend
 
-        blinkTimer -= dt
-        if blinkTimer <= 0 {
-            blinkTimer = 2.6 + CGFloat(Int(elapsed * 13) % 7) * 0.28
+        // Resting eyes stay open: a blink in progress finishes, the next waits.
+        if rest > 0 || blinkTimer < 0.14 {
+            blinkTimer -= dt
+            if blinkTimer <= 0 {
+                blinkTimer = 2.6 + CGFloat(Int(elapsed * 13) % 7) * 0.28
+            }
         }
         blinkProgress = blinkTimer < 0.14 ? sin((blinkTimer / 0.14) * .pi) : 0
 
@@ -1261,7 +1291,10 @@ private final class WeakDisplayLinkProxy: NSObject {
 /// Interactive squishy Caper UIView for iOS loading screens.
 @MainActor public final class UIKitSquishyCaperView: UIView {
     public let engine = SquishyCaperEngine(reducedMotion: CaperAccessibility.reduceMotion)
-    public var onCaptionChange: ((String?, CGFloat) -> Void)?
+    /// Set by loading screens, whose captioned caper keeps playing; others rest when idle.
+    public var onCaptionChange: ((String?, CGFloat) -> Void)? {
+        didSet { engine.restsWhenIdle = onCaptionChange == nil }
+    }
     public var onSquish: ((Bool, Double) -> Void)?
     public var onReportSquishes: ((Int, Int) -> Void)? {
         didSet { reporter.onFlush = onReportSquishes }
@@ -1432,6 +1465,8 @@ private final class WeakDisplayLinkProxy: NSObject {
     public override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         let wasPressed = engine.pressed
         let flung = engine.release()
+        // A lifted finger leaves no pointer to look at.
+        engine.leave()
         let dizzy = flung || engine.mood == .dizzy
         if wasPressed {
             // A squish counts when it is let go, so a press-and-drag is one squish.
@@ -1450,6 +1485,7 @@ private final class WeakDisplayLinkProxy: NSObject {
 
     public override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         engine.release()
+        engine.leave()
         syncLoop()
         setNeedsDisplay()
     }
@@ -1529,7 +1565,10 @@ public struct SquishyCaperView: UIViewRepresentable {
 /// Interactive squishy Caper NSView for macOS loading and empty screens.
 @MainActor public final class AppKitSquishyCaperView: NSView {
     public let engine = SquishyCaperEngine(reducedMotion: CaperAccessibility.reduceMotion)
-    public var onCaptionChange: ((String?, CGFloat) -> Void)?
+    /// Set by loading screens, whose captioned caper keeps playing; others rest when idle.
+    public var onCaptionChange: ((String?, CGFloat) -> Void)? {
+        didSet { engine.restsWhenIdle = onCaptionChange == nil }
+    }
     public var onSquish: ((Bool, Double) -> Void)?
     public var onReportSquishes: ((Int, Int) -> Void)? {
         didSet { reporter.onFlush = onReportSquishes }

@@ -8,13 +8,16 @@ import {
   deformCaperPoint,
   FAST_LOAD_CALM_SEC,
   HINT_DELAY_SEC,
+  IDLE_REST_SEC,
   idleMotionRamp,
+  leaveSquishy,
   moveSquishy,
   pokeSquishy,
   pressSquishy,
   QUIP_DELAY_SEC,
   releaseSquishy,
   setSquishyOptions,
+  squishyAtRest,
   squishyHintOpacity,
   squishySubCaption,
   stepSquishy,
@@ -104,6 +107,44 @@ test("large frame stalls clamp safely and never produce NaN or unbounded springs
   expect(Number.isFinite(state.spin)).toBe(true);
   const path = buildCaperBodyPath(state, 100, 100, 50);
   expect(path).not.toContain("NaN");
+});
+
+/** Seconds of 60 Hz frames until the caper rests, or null by `limit`. */
+function secondsUntilRest(state: ReturnType<typeof createSquishyState>, limit: number): number | null {
+  const start = state.elapsed;
+  while (state.elapsed - start < limit) {
+    if (squishyAtRest(state)) return state.elapsed - start;
+    stepSquishy(state, 1 / 60);
+  }
+  return null;
+}
+
+test("idle play rests after quiet seconds until touched, but loaders keep playing", () => {
+  const state = createSquishyState();
+  const rested = secondsUntilRest(state, 20);
+  expect(rested).toBeGreaterThanOrEqual(IDLE_REST_SEC);
+  expect(rested).toBeLessThan(IDLE_REST_SEC + 2);
+
+  // Hovering wakes it before any frame; it rests again only after the pointer has been gone a while.
+  moveSquishy(state, 0.5, -0.2);
+  expect(squishyAtRest(state)).toBe(false);
+  stepSquishy(state, 1 / 60);
+  leaveSquishy(state);
+  expect(secondsUntilRest(state, 20)).toBeGreaterThanOrEqual(IDLE_REST_SEC);
+
+  // So does a squish, counting from when its reaction ends.
+  pokeSquishy(state);
+  expect(squishyAtRest(state)).toBe(false);
+  expect(secondsUntilRest(state, 30)).toBeGreaterThan(IDLE_REST_SEC);
+
+  const loader = createSquishyState({ restsWhenIdle: false });
+  expect(secondsUntilRest(loader, 30)).toBeNull();
+  let lowest = 0;
+  for (let i = 0; i < 60; i++) {
+    stepSquishy(loader, 1 / 60);
+    lowest = Math.min(lowest, loader.hopY);
+  }
+  expect(lowest).toBeLessThan(-0.1);
 });
 
 test("reduced motion disables bounce and wobble while still swapping faces on poke", () => {

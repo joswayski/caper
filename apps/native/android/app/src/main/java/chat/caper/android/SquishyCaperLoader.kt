@@ -109,10 +109,13 @@ internal data class SquishyCallout(
  * Shared spring-physics and malleable Bezier deformation engine for the
  * interactive Squishy Caper loading screen (parity with web, Apple, Windows and Linux).
  */
-internal class SquishyCaperEngine(var reducedMotion: Boolean = false) {
+/** [restsWhenIdle] is false for loading indicators, whose idle play never rests. */
+internal class SquishyCaperEngine(var reducedMotion: Boolean = false, private val restsWhenIdle: Boolean = true) {
     companion object {
         const val FAST_LOAD_CALM_SEC = 0.22f
         const val IDLE_RAMP_DURATION_SEC = 0.35f
+        /** After this long without a touch or reaction, the idle play winds down until touched. */
+        const val IDLE_REST_SEC = 8f
         const val HINT_DELAY_SEC = 2.0f
         const val QUIP_DELAY_SEC = 2.6f
 
@@ -253,12 +256,23 @@ internal class SquishyCaperEngine(var reducedMotion: Boolean = false) {
     private var nextId = 1
     val particles = mutableListOf<SquishyParticle>()
     var callout: SquishyCallout? = null
+    /** [elapsed] at the last touch or reaction. */
+    private var activeAt = 0f
 
     val totalSquish: Float get() = squish + idleSquish
+    /** Nothing moves: with reduced motion once a reaction ends, otherwise once a resting caper's idle play has wound down. */
     val isIdleAtRest: Boolean
-        get() = reducedMotion && !pressed && mood == SquishyMood.Idle &&
+        get() = !pressed && mood == SquishyMood.Idle &&
             particles.isEmpty() && callout == null &&
-            abs(squish) < 0.002f && abs(squishV) < 0.002f
+            abs(squish) < 0.002f && abs(squishV) < 0.002f &&
+            (reducedMotion || woundDown)
+    private val woundDown: Boolean
+        get() = restRamp() == 0f && blinkProgress == 0f &&
+            floatArrayOf(hopY, idleSquish, lookX, lookY, spin, spinV, pullX, pullY, pullVx, pullVy).all { abs(it) < 0.002f }
+
+    /** 1 while the idle play runs; winds to 0 once a resting caper has gone [IDLE_REST_SEC] without interaction. */
+    private fun restRamp(): Float =
+        if (restsWhenIdle) 1f - smoothstep((elapsed - activeAt - IDLE_REST_SEC) / IDLE_RAMP_DURATION_SEC) else 1f
     val showBlush: Boolean
         get() = mood == SquishyMood.Squished || mood == SquishyMood.Happy || mood == SquishyMood.Blep ||
             mood == SquishyMood.Dizzy || mood == SquishyMood.Love || mood == SquishyMood.Starry ||
@@ -420,6 +434,8 @@ internal class SquishyCaperEngine(var reducedMotion: Boolean = false) {
             if (c.age >= c.maxAge) callout = null
         }
 
+        if (pressed || moodTimer > 0f || callout != null) activeAt = elapsed
+
         if (reducedMotion) {
             hopY = 0f; idleSquish = 0f; blinkProgress = 0f; lookX = 0f; lookY = 0f
             return
@@ -435,7 +451,8 @@ internal class SquishyCaperEngine(var reducedMotion: Boolean = false) {
     }
 
     private fun stepSub(dt: Float) {
-        val ramp = idleRamp()
+        val rest = restRamp()
+        val ramp = idleRamp() * rest
 
         val pullK = if (pressed) 340f else 250f
         val pullC = if (pressed) 24f else 11.2f
@@ -499,9 +516,12 @@ internal class SquishyCaperEngine(var reducedMotion: Boolean = false) {
         lookX += (targetLookX - lookX) * gazeBlend
         lookY += (targetLookY - lookY) * gazeBlend
 
-        blinkTimer -= dt
-        if (blinkTimer <= 0f) {
-            blinkTimer = 2.6f + ((elapsed * 13f).toInt() % 7) * 0.28f
+        // Resting eyes stay open: a blink in progress finishes, the next waits.
+        if (rest > 0f || blinkTimer < 0.14f) {
+            blinkTimer -= dt
+            if (blinkTimer <= 0f) {
+                blinkTimer = 2.6f + ((elapsed * 13f).toInt() % 7) * 0.28f
+            }
         }
         blinkProgress = if (blinkTimer < 0.14f) sin((blinkTimer / 0.14f) * PI.toFloat()) else 0f
 
@@ -960,7 +980,7 @@ internal fun SquishyCaperLoader(
     onReportSquishes: ((Int, Int) -> Unit)? = null,
 ) {
     val reduce = reducedMotion()
-    val engine = remember { SquishyCaperEngine(reducedMotion = reduce) }
+    val engine = remember { SquishyCaperEngine(reducedMotion = reduce, restsWhenIdle = false) }
     var captionTick by remember { mutableIntStateOf(0) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
 

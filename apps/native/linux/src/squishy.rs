@@ -39,7 +39,12 @@ fn build_squishy_area_with_caption(
     on_report: Rc<dyn Fn(u32, u32)>,
     on_squish: Option<Rc<dyn Fn(bool, f64)>>,
 ) -> (gtk::DrawingArea, Rc<RefCell<SquishyCaper>>) {
-    let engine = Rc::new(RefCell::new(SquishyCaper::new(!crate::images::motion())));
+    // The captioned caper is the loading page's, which keeps playing.
+    let engine = Rc::new(RefCell::new(if sub.is_some() {
+        SquishyCaper::loading(!crate::images::motion())
+    } else {
+        SquishyCaper::new(!crate::images::motion())
+    }));
     let batcher = Rc::new(RefCell::new(SquishBatcher::default()));
     let area = gtk::DrawingArea::builder()
         .content_width(size)

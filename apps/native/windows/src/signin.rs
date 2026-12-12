@@ -121,7 +121,7 @@ impl SignIn {
             parts: Vec::new(),
             field_origin: (0.0, 0.0),
             field_scroll: 0.0,
-            squishy: caper_client::squishy::SquishyCaper::new(false),
+            squishy: caper_client::squishy::SquishyCaper::loading(false),
             squishy_last: Instant::now(),
             squish_batcher: caper_client::squishy::SquishBatcher::default(),
             mascot_rect: (0.0, 0.0, 0.0, 0.0),

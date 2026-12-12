@@ -21,6 +21,7 @@ import {
   pressSquishy,
   releaseSquishy,
   setSquishyOptions,
+  squishyAtRest,
   squishyBlushOpacity,
   squishyHintOpacity,
   squishySubCaption,
@@ -66,7 +67,10 @@ export interface SquishyCaperProps {
   error?: boolean;
   /** Mute interaction sound effects (sounds only ever play on explicit interaction). */
   muted?: boolean;
-  /** Show the delayed "psst — squish me" hint and playful sub-caption beneath the mascot. */
+  /**
+   * Show the delayed "psst — squish me" hint and playful sub-caption beneath the mascot, as loading screens do.
+   * A captioned caper keeps playing; one without a caption rests after a few quiet seconds until touched.
+   */
   showCaption?: boolean;
   /** Follow mouse movement anywhere in the window (returning to sneaky left/right peeks when idle). */
   trackWindowPointer?: boolean;
@@ -467,7 +471,11 @@ export default function SquishyCaper({
 
   const stateRef = useRef<SquishyCaperState | null>(null);
   if (stateRef.current === null) {
-    stateRef.current = createSquishyState({ reducedMotion: effectiveReducedMotion, error });
+    stateRef.current = createSquishyState({
+      reducedMotion: effectiveReducedMotion,
+      error,
+      restsWhenIdle: !showCaption,
+    });
   }
   const stageRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
@@ -910,7 +918,11 @@ export default function SquishyCaper({
         wakeLoopRef.current();
       },
       reset: () => {
-        stateRef.current = createSquishyState({ reducedMotion: effectiveReducedMotion, error });
+        stateRef.current = createSquishyState({
+          reducedMotion: effectiveReducedMotion,
+          error,
+          restsWhenIdle: !showCaptionRef.current,
+        });
         syncDomRef.current();
         wakeLoopRef.current();
       },
@@ -955,7 +967,7 @@ export default function SquishyCaper({
           Math.abs(state.spinV) > 0.002
         );
       }
-      if (!state.reducedMotion) return true;
+      if (!state.reducedMotion) return !squishyAtRest(state);
       return (
         state.pressed ||
         state.mood !== "idle" ||

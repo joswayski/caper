@@ -37,6 +37,45 @@ final class SquishyCaperTests: XCTestCase {
         XCTAssertEqual(engine.mood, .idle)
     }
 
+    /// Seconds of 60 Hz frames until the caper rests, or nil by `limit`.
+    private func secondsUntilRest(_ engine: SquishyCaperEngine, limit: CGFloat) -> CGFloat? {
+        let start = engine.elapsed
+        while engine.elapsed - start < limit {
+            if engine.isIdleAtRest { return engine.elapsed - start }
+            engine.step(rawDt: 1.0 / 60.0)
+        }
+        return nil
+    }
+
+    func testIdlePlayRestsAfterQuietSecondsUntilTouchedButLoadersKeepPlaying() throws {
+        let engine = SquishyCaperEngine(reducedMotion: false)
+        let rested = try XCTUnwrap(secondsUntilRest(engine, limit: 20))
+        XCTAssertTrue((SquishyCaperEngine.idleRestSec..<SquishyCaperEngine.idleRestSec + 2).contains(rested), "\(rested)")
+
+        // Hovering wakes it before any frame, so hosts start drawing again;
+        // it rests again only after the pointer has been gone a while.
+        engine.move(nx: 0.5, ny: -0.2)
+        XCTAssertFalse(engine.isIdleAtRest)
+        engine.step(rawDt: 1.0 / 60.0)
+        engine.leave()
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(secondsUntilRest(engine, limit: 20)), SquishyCaperEngine.idleRestSec)
+
+        // So does a squish, counting from when its reaction ends.
+        engine.poke(fling: false)
+        XCTAssertFalse(engine.isIdleAtRest)
+        XCTAssertGreaterThan(try XCTUnwrap(secondsUntilRest(engine, limit: 30)), SquishyCaperEngine.idleRestSec)
+
+        let loader = SquishyCaperEngine(reducedMotion: false)
+        loader.restsWhenIdle = false
+        XCTAssertNil(secondsUntilRest(loader, limit: 30))
+        var lowest: CGFloat = 0
+        for _ in 0..<60 {
+            loader.step(rawDt: 1.0 / 60.0)
+            lowest = min(lowest, loader.hopY)
+        }
+        XCTAssertLessThan(lowest, -0.1, "the loader still hops")
+    }
+
     func testReducedMotionDisablesBounceWhileSwappingFaces() {
         let engine = SquishyCaperEngine(reducedMotion: true)
         for _ in 0..<60 {

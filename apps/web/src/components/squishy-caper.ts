@@ -107,6 +107,11 @@ export const FAST_LOAD_CALM_SEC = 0.22;
 export const IDLE_RAMP_DURATION_SEC = 0.35;
 export const HINT_DELAY_SEC = 2.0;
 export const QUIP_DELAY_SEC = 2.6;
+/**
+ * After this long without a touch, hover or reaction, a resting caper winds its
+ * idle play down and holds still until touched, so empty screens stop drawing.
+ */
+export const IDLE_REST_SEC = 8;
 
 export const WAITING_QUIPS = [
   "waking up the capers…",
@@ -211,6 +216,10 @@ export interface SquishyCaperState {
   elapsed: number;
   reducedMotion: boolean;
   error: boolean;
+  /** False for loading indicators, whose idle play never rests. */
+  restsWhenIdle: boolean;
+  /** `elapsed` at the last touch, hover or reaction. */
+  activeAt: number;
 
   // Pointer & malleable drag
   pressed: boolean;
@@ -256,11 +265,17 @@ export interface SquishyCaperState {
   callout: SquishyCallout | null;
 }
 
-export function createSquishyState(options?: { reducedMotion?: boolean; error?: boolean }): SquishyCaperState {
+export function createSquishyState(options?: {
+  reducedMotion?: boolean;
+  error?: boolean;
+  restsWhenIdle?: boolean;
+}): SquishyCaperState {
   return {
     elapsed: 0,
     reducedMotion: options?.reducedMotion ?? false,
     error: options?.error ?? false,
+    restsWhenIdle: options?.restsWhenIdle ?? true,
+    activeAt: 0,
     pressed: false,
     hovering: false,
     dragTargetX: 0,
@@ -361,6 +376,39 @@ export function rubberBand(value: number, limit = 1.15): number {
  */
 export function idleMotionRamp(elapsed: number): number {
   return smoothstep((elapsed - FAST_LOAD_CALM_SEC) / IDLE_RAMP_DURATION_SEC);
+}
+
+/** 1 while the idle play runs; winds to 0 once a resting caper has gone `IDLE_REST_SEC` without interaction. */
+function restRamp(state: SquishyCaperState): number {
+  if (!state.restsWhenIdle) return 1;
+  return 1 - smoothstep((state.elapsed - state.activeAt - IDLE_REST_SEC) / IDLE_RAMP_DURATION_SEC);
+}
+
+/** A resting caper whose idle play has wound down: nothing moves until it is touched or hovered. */
+export function squishyAtRest(state: SquishyCaperState): boolean {
+  return (
+    !state.pressed &&
+    !state.hovering &&
+    state.mood === "idle" &&
+    state.particles.length === 0 &&
+    state.callout === null &&
+    restRamp(state) === 0 &&
+    state.blinkProgress === 0 &&
+    [
+      state.squish,
+      state.squishV,
+      state.hopY,
+      state.idleSquish,
+      state.lookX,
+      state.lookY,
+      state.spin,
+      state.spinV,
+      state.pullX,
+      state.pullY,
+      state.pullVx,
+      state.pullVy,
+    ].every((value) => Math.abs(value) < 0.002)
+  );
 }
 
 /**
@@ -683,6 +731,8 @@ export function stepSquishy(state: SquishyCaperState, rawDt: number): void {
     }
   }
 
+  if (state.pressed || state.hovering || state.moodTimer > 0 || state.callout) state.activeAt = state.elapsed;
+
   if (state.reducedMotion) {
     state.hopY = 0;
     state.idleSquish = 0;
@@ -703,7 +753,8 @@ export function stepSquishy(state: SquishyCaperState, rawDt: number): void {
 }
 
 function stepSub(state: SquishyCaperState, dt: number): void {
-  const ramp = state.error ? 0 : idleMotionRamp(state.elapsed);
+  const rest = restRamp(state);
+  const ramp = state.error ? 0 : idleMotionRamp(state.elapsed) * rest;
   const sneaky = !state.pressed && !state.hovering && !state.error ? sneakyPeekGaze(state.elapsed) : null;
 
   // Pull spring (stiff & responsive while grabbed, bouncy jelly on release)
@@ -780,10 +831,12 @@ function stepSub(state: SquishyCaperState, dt: number): void {
   state.lookX += (targetLookX - state.lookX) * gazeBlend;
   state.lookY += (targetLookY - state.lookY) * gazeBlend;
 
-  // Natural blinking
-  state.blinkTimer -= dt;
-  if (state.blinkTimer <= 0) {
-    state.blinkTimer = 2.6 + (Math.floor(state.elapsed * 13) % 7) * 0.28;
+  // Natural blinking; resting eyes stay open: a blink in progress finishes, the next waits.
+  if (rest > 0 || state.blinkTimer < 0.14) {
+    state.blinkTimer -= dt;
+    if (state.blinkTimer <= 0) {
+      state.blinkTimer = 2.6 + (Math.floor(state.elapsed * 13) % 7) * 0.28;
+    }
   }
   state.blinkProgress = state.blinkTimer < 0.14 ? Math.sin((state.blinkTimer / 0.14) * Math.PI) : 0;
 
