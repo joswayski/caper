@@ -921,7 +921,15 @@ public final class AppModel {
 
     /// Input anywhere in the app: this device was used just now (see `InputActivity`).
     private func reportInput() {
-        Task { await self.chat.reportActivity(); await self.profileGateway.reportActivity() }
+        Task {
+            await self.chat.reportActivity()
+            await self.profileGateway.reportActivity()
+            await self.presence.reportActivity()
+            await self.voicePresence.reportActivity()
+            await self.visitVoicePresence.reportActivity()
+            await self.directCallPresence.reportActivity()
+            await self.voice.reportActivity()
+        }
         #if os(macOS)
         desktopNotifications.reportActivity()
         #endif

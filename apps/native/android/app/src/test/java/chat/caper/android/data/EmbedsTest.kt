@@ -287,6 +287,7 @@ class EmbedsTest {
         try {
             gateway.start()
             socket = opened.poll(2, TimeUnit.SECONDS) ?: throw AssertionError("socket did not open")
+            assertEquals("heartbeat", Json.parseToJsonElement(incoming.poll(2, TimeUnit.SECONDS)!!).jsonObject["type"]?.jsonPrimitive?.content)
             val subscription = Json.parseToJsonElement(incoming.poll(2, TimeUnit.SECONDS)!!).jsonObject
             assertTrue(subscription.getValue("embeds").jsonPrimitive.boolean)
             val id = subscription.getValue("id").jsonPrimitive.content

@@ -93,6 +93,14 @@ fn activity_age_accumulates_without_subtracting_from_instant() {
 }
 
 #[test]
+fn tick_activity_age_skips_renewal_until_client_reports() {
+    assert_eq!(tick_activity_age_ms(None), None);
+    let now = tokio::time::Instant::now();
+    let age = tick_activity_age_ms(Some((now, 1_500))).expect("reported activity");
+    assert!(age >= 1_500);
+}
+
+#[test]
 fn subscription_limit_allows_replacing_existing_id_at_cap() {
     assert!(can_accept_subscription(
         MAX_SUBSCRIPTIONS - 1,

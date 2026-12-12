@@ -28,9 +28,17 @@ final class InputActivity {
         for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
             scene.windows.forEach(attach)
         }
-        observers.append(NotificationCenter.default.addObserver(forName: UIWindow.didBecomeKeyNotification, object: nil, queue: .main) { [weak self] note in
-            MainActor.assumeIsolated { if let window = note.object as? UIWindow { self?.attach(window) } }
-        })
+        for name in [UIWindow.didBecomeKeyNotification, UIWindow.didBecomeVisibleNotification] {
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                MainActor.assumeIsolated { if let window = note.object as? UIWindow { self?.attach(window) } }
+            })
+        }
+        // Software keyboard taps go to UIRemoteKeyboardWindow, not the app's windows.
+        for name in [UITextField.textDidChangeNotification, UITextView.textDidChangeNotification] {
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.noteInput() }
+            })
+        }
         #endif
     }
 

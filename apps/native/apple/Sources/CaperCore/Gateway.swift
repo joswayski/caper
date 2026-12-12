@@ -114,6 +114,8 @@ public actor Gateway {
     private var stopped = false
     private var generation: UInt64 = 0
     private var lastActivity = ContinuousClock.now
+    private var idleTimeout: Duration = .seconds(600)
+    private var activityTask: Task<Void, Never>?
 
     public init(baseURL: URL, session: URLSession? = nil, token: @escaping @Sendable () async -> String?, state: @escaping StateHandler) {
         let resolvedSession = session ?? SecureSession.make()
@@ -243,7 +245,27 @@ public actor Gateway {
         if let candidate { Task { await self.maybePromote(candidate) } }
     }
 
-    public func reportActivity() { lastActivity = .now }
+    public func reportActivity() {
+        let now = ContinuousClock.now
+        let wasIdle = lastActivity.duration(to: now) >= idleTimeout
+        lastActivity = now
+        guard let stream = active, stream.hello else { return }
+        if wasIdle {
+            activityTask?.cancel()
+            activityTask = nil
+            Task { [weak self, weak stream] in
+                guard let self, let stream else { return }
+                await self.sendActivity(stream)
+            }
+            return
+        }
+        guard activityTask == nil else { return }
+        activityTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled, let self else { return }
+            await self.flushActivity()
+        }
+    }
 
     public func stop() {
         stopped = true; subscriptions.removeAll()
@@ -312,7 +334,15 @@ public actor Gateway {
         guard owns(stream), let type = frame["type"] as? String else { return }
         if type == "hello" {
             guard !stream.hello else { throw URLError(.cannotParseResponse) }
-            stream.hello = true; stream.watchdogTask?.cancel(); startHeartbeat(stream)
+            stream.hello = true; stream.watchdogTask?.cancel()
+            if let seconds = frame["idleTimeoutSeconds"] as? Int, seconds > 0 {
+                idleTimeout = .seconds(seconds)
+            } else if let seconds = frame["idleTimeoutSeconds"] as? Double, seconds > 0 {
+                idleTimeout = .seconds(seconds)
+            }
+            await heartbeat(stream)
+            guard owns(stream), !stream.closed else { return }
+            startHeartbeat(stream)
             for id in subscriptions.keys { try await sendSubscription(id, on: stream) }
             if stream === active {
                 attempts = 0; await state(.connected, nil); await sendPendingCommands(on: stream)
@@ -521,10 +551,25 @@ public actor Gateway {
         }
     }
 
+    private func activityAgeMs(at now: ContinuousClock.Instant = .now) -> Int {
+        let elapsed = lastActivity.duration(to: now).components
+        return max(0, Int(elapsed.seconds * 1_000 + elapsed.attoseconds / 1_000_000_000_000_000))
+    }
+
     private func heartbeat(_ stream: Stream) async {
-        let elapsed = lastActivity.duration(to: .now).components
-        let age = max(0, Int(elapsed.seconds * 1_000 + elapsed.attoseconds / 1_000_000_000_000_000))
-        do { try await send(["type": "heartbeat", "activityAgeMs": age], on: stream) }
+        do { try await send(["type": "heartbeat", "activityAgeMs": activityAgeMs()], on: stream) }
+        catch { await failed(stream) }
+    }
+
+    private func flushActivity() async {
+        activityTask = nil
+        guard let stream = active, stream.hello else { return }
+        await sendActivity(stream)
+    }
+
+    private func sendActivity(_ stream: Stream) async {
+        guard owns(stream), !stream.closed, stream.hello else { return }
+        do { try await send(["type": "activity", "activityAgeMs": activityAgeMs()], on: stream) }
         catch { await failed(stream) }
     }
 
@@ -552,7 +597,8 @@ public actor Gateway {
 
     private func stopSockets(publish: Bool) {
         generation &+= 1; attempts = 0
-        openingTask?.cancel(); reconnectTask?.cancel(); openingTask = nil; reconnectTask = nil
+        openingTask?.cancel(); reconnectTask?.cancel(); activityTask?.cancel()
+        openingTask = nil; reconnectTask = nil; activityTask = nil
         close(active); close(candidate); active = nil; candidate = nil
         if publish { let current = generation; Task { [weak self] in await self?.publishDisconnected(generation: current) } }
     }

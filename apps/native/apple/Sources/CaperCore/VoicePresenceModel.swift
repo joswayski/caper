@@ -24,10 +24,14 @@ public final class VoicePresenceModel {
     public private(set) var unavailableChannels: Set<String> = []
     public private(set) var online = false
     private let api: APIClient
-    @ObservationIgnored private lazy var gateway = Gateway(baseURL: api.baseURL, token: { [api] in await api.authorizationToken() }) { [weak self] state, _ in
-        self?.online = state == .connected && self?.spaceID != nil
-        if state != .connected { self?.rosters = [:]; self?.sessionStartedAt = [:]; self?.revisions = [:] }
-    }
+    @ObservationIgnored private var gatewayCreated = false
+    @ObservationIgnored private lazy var gateway: Gateway = {
+        gatewayCreated = true
+        return Gateway(baseURL: api.baseURL, token: { [api] in await api.authorizationToken() }) { [weak self] state, _ in
+            self?.online = state == .connected && self?.spaceID != nil
+            if state != .connected { self?.rosters = [:]; self?.sessionStartedAt = [:]; self?.revisions = [:] }
+        }
+    }()
     private var subscriptions: [String: String] = [:]
     private var watching: Set<String> = []
     private var revisions: [String: MonotonicRevision] = [:]
@@ -36,6 +40,11 @@ public final class VoicePresenceModel {
     private var spaceID: String?
 
     public init(api: APIClient) { self.api = api }
+
+    public func reportActivity() async {
+        guard gatewayCreated else { return }
+        await gateway.reportActivity()
+    }
 
     public func roster(for channelID: String) -> [VoiceSpectator] { rosters[channelID] ?? [] }
 

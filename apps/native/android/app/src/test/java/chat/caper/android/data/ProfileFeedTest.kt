@@ -4,6 +4,9 @@ import chat.caper.android.model.ProfileEvent
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -31,8 +34,11 @@ class ProfileFeedTest {
         val url get() = server.url("/").toString().trimEnd('/')
         fun socket() = opened.poll(5, TimeUnit.SECONDS) ?: throw AssertionError("socket did not open")
         fun frame() = Json.parseToJsonElement(frames.poll(2, TimeUnit.SECONDS) ?: throw AssertionError("nothing sent"))
-        /** The profiles subscription; the notifications one follows it on every socket. */
-        fun subscription() = frame().also { assertEquals(Json.parseToJsonElement(NOTIFICATIONS_SUBSCRIBE), frame()) }
+        /** The initial heartbeat precedes the profiles and notifications subscriptions on every socket. */
+        fun subscription(): JsonElement {
+            assertEquals("heartbeat", frame().jsonObject["type"]?.jsonPrimitive?.content)
+            return frame().also { assertEquals(Json.parseToJsonElement(NOTIFICATIONS_SUBSCRIBE), frame()) }
+        }
     }
     private fun person(name: String) =
         """{"type":"event","id":"profiles","event":{"type":"profile.updated","person":{"id":"maya00000001","username":"maya","displayName":"$name","avatarId":3}}}"""

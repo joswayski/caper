@@ -6,6 +6,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import chat.caper.android.model.GatewayStatus
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Response
@@ -17,6 +18,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class GatewayClientTest {
+    private fun nextNonHeartbeat(queue: ArrayBlockingQueue<String>): JsonObject {
+        while (true) {
+            val frame = Json.parseToJsonElement(
+                queue.poll(2, TimeUnit.SECONDS) ?: throw AssertionError("expected frame"),
+            ).jsonObject
+            if (frame["type"]?.jsonPrimitive?.content != "heartbeat") return frame
+        }
+    }
+
     @Test fun `whole space presence sends no user ID list and repeated watches do not resubscribe`() {
         val server = MockWebServer()
         val incoming = ArrayBlockingQueue<String>(8)
@@ -30,7 +40,7 @@ class GatewayClientTest {
         try {
             gateway.watchPresence("space", allMembers = true)
             gateway.start()
-            val frames = (0..1).map { Json.parseToJsonElement(incoming.poll(2, TimeUnit.SECONDS)!!).jsonObject }
+            val frames = (0..1).map { nextNonHeartbeat(incoming) }
             val presence = frames.single { it["kind"]?.jsonPrimitive?.content == "presence" }
             assertEquals("true", presence["allMembers"]?.jsonPrimitive?.content)
             assertEquals("space", presence["spaceId"]?.jsonPrimitive?.content)
@@ -53,7 +63,7 @@ class GatewayClientTest {
         }))
         val gateway = GatewayClient(server.url("/").toString().trimEnd('/'), null, "channel", "0",
             onMessage = {}, onAccessDenied = {}, onResync = {})
-        fun frame() = Json.parseToJsonElement(incoming.poll(2, TimeUnit.SECONDS)!!).jsonObject
+        fun frame() = nextNonHeartbeat(incoming)
         try {
             val first = (0 until 100).map { "a$it" }
             gateway.watchExtraPresence("space", listOf(first, listOf("b1")))
@@ -119,7 +129,7 @@ class GatewayClientTest {
         try {
             gateway.start()
             socket = opened.poll(2, TimeUnit.SECONDS) ?: throw AssertionError("socket did not open")
-            val subscription = Json.parseToJsonElement(incoming.poll(2, TimeUnit.SECONDS)!!).jsonObject
+            val subscription = nextNonHeartbeat(incoming)
             val id = subscription.getValue("id").jsonPrimitive.content
             socket.send("""{"type":"event","id":"$id","event":{"type":"message.reactions","schemaVersion":1,"channelId":"channel","seq":"1","messageId":"message","reactions":[{"emoji":"👍","authorIds":["author"]}]}}""")
             socket.send("""{"type":"event","id":"$id","event":{"type":"message.created","seq":"2","message":{"id":"message00000002","channelId":"channel","seq":"2","author":{"id":"author","name":"A","isGuest":false},"content":{"version":1,"type":"text","text":"hi"},"createdAt":"2026-01-01T00:00:00Z","clientMessageId":"00000000-0000-4000-8000-000000000001"}}}""")
@@ -160,7 +170,7 @@ class GatewayClientTest {
             onAccessDenied = { fail("handoff is not revocation") }, onResync = { fail("handoff must not resync") },
         )
         fun subscriptions(after: String): Pair<String, String> {
-            val parsed = (1..2).map { Json.parseToJsonElement(frames.poll(2, TimeUnit.SECONDS)!!).jsonObject }
+            val parsed = (1..2).map { nextNonHeartbeat(frames) }
             val chat = parsed.single { it["kind"]?.jsonPrimitive?.content == "chat" }
             val media = parsed.single { it["kind"]?.jsonPrimitive?.content == "media" }
             assertEquals(after, chat["after"]?.jsonPrimitive?.content)
@@ -225,14 +235,14 @@ class GatewayClientTest {
         try {
             gateway.start()
             val old = sockets.poll(2, TimeUnit.SECONDS)!!
-            val chat = Json.parseToJsonElement(frames.poll(2, TimeUnit.SECONDS)!!).jsonObject.getValue("id").jsonPrimitive.content
+            val chat = nextNonHeartbeat(frames).getValue("id").jsonPrimitive.content
             old.send("""{"type":"subscribed","id":"$chat"}""")
             val deadline = System.currentTimeMillis() + 2_000
             while (gateway.status.value != GatewayStatus.LIVE && System.currentTimeMillis() < deadline) Thread.sleep(10)
             assertEquals(GatewayStatus.LIVE, gateway.status.value)
             old.send("""{"type":"migrating"}""")
             val candidate = sockets.poll(2, TimeUnit.SECONDS)!!
-            assertNotNull(frames.poll(2, TimeUnit.SECONDS))
+            assertEquals("subscribe", nextNonHeartbeat(frames)["type"]?.jsonPrimitive?.content)
             old.close(1001, "draining")
             Thread.sleep(250)
             assertEquals("the candidate is still catching up", 0, resets.get())
@@ -265,7 +275,7 @@ class GatewayClientTest {
             onPresence = { presence.add(it.members.single().status) }, onAccessDenied = {}, onResync = {},
         )
         fun subscriptions(): Pair<String, String> {
-            val parsed = (1..2).map { Json.parseToJsonElement(frames.poll(2, TimeUnit.SECONDS)!!).jsonObject }
+            val parsed = (1..2).map { nextNonHeartbeat(frames) }
             return parsed.single { it["kind"]?.jsonPrimitive?.content == "chat" }.getValue("id").jsonPrimitive.content to
                 parsed.single { it["kind"]?.jsonPrimitive?.content == "presence" }.getValue("id").jsonPrimitive.content
         }
@@ -307,8 +317,8 @@ class GatewayClientTest {
             gateway.watchMedia(listOf("voice000001"), false)
             assertNull("no media subscription before hello", incoming.poll(300, TimeUnit.MILLISECONDS))
             socket.send("""{"type":"hello","serverTime":1}""")
-            val first = Json.parseToJsonElement(incoming.poll(2, TimeUnit.SECONDS)!!).jsonObject
-            val second = Json.parseToJsonElement(incoming.poll(2, TimeUnit.SECONDS)!!).jsonObject
+            val first = nextNonHeartbeat(incoming)
+            val second = nextNonHeartbeat(incoming)
             assertEquals(setOf("chat", "media"), listOf(first, second).map { it["kind"]?.jsonPrimitive?.content }.toSet())
             assertNull("hello must not duplicate the media subscription", incoming.poll(300, TimeUnit.MILLISECONDS))
         } finally {
@@ -336,7 +346,7 @@ class GatewayClientTest {
             gateway.watchMedia(listOf("general"), true)
             gateway.start()
             socket = opened.poll(2, TimeUnit.SECONDS) ?: throw AssertionError("socket did not open")
-            val frames = (1..2).map { Json.parseToJsonElement(incoming.poll(2, TimeUnit.SECONDS)!!).jsonObject }
+            val frames = (1..2).map { nextNonHeartbeat(incoming) }
             val media = frames.single { it["kind"]?.jsonPrimitive?.content == "media" }
             assertFalse(media.containsKey("channelId"))
             assertFalse(media.containsKey("token"))
@@ -372,9 +382,7 @@ class GatewayClientTest {
             gateway.watchMedia(listOf("voice000001", "voice000002"), false)
             gateway.start()
             socket = opened.poll(2, TimeUnit.SECONDS) ?: throw AssertionError("socket did not open")
-            val frames = (1..3).map {
-                Json.parseToJsonElement(incoming.poll(2, TimeUnit.SECONDS) ?: throw AssertionError("missing subscription")).jsonObject
-            }
+            val frames = (1..3).map { nextNonHeartbeat(incoming) }
             val media = frames.filter { it["kind"]?.jsonPrimitive?.content == "media" }
             assertEquals(2, media.size)
             assertTrue(frames.none { it.containsKey("token") })
@@ -420,6 +428,10 @@ class GatewayClientTest {
         try {
             gateway.start()
             val socket = opened.poll(2, TimeUnit.SECONDS) ?: throw AssertionError("socket did not open")
+            val initialHeartbeat = Json.parseToJsonElement(
+                incoming.poll(2, TimeUnit.SECONDS) ?: throw AssertionError("initial heartbeat not sent"),
+            ).jsonObject
+            assertEquals("heartbeat", initialHeartbeat["type"]?.jsonPrimitive?.content)
             val subscription = Json.parseToJsonElement(
                 incoming.poll(2, TimeUnit.SECONDS) ?: throw AssertionError("subscription not sent"),
             ).jsonObject
@@ -436,6 +448,40 @@ class GatewayClientTest {
             val handshake = server.takeRequest(2, TimeUnit.SECONDS)!!
             assertEquals("Bearer account-secret", handshake.headers["Authorization"])
             assertNull(handshake.requestUrl?.query)
+        } finally {
+            gateway.close()
+            server.close()
+        }
+    }
+
+    @Test fun `reportActivity wakes an idle socket immediately with an activity frame`() {
+        val server = MockWebServer()
+        val incoming = ArrayBlockingQueue<String>(8)
+        val opened = ArrayBlockingQueue<WebSocket>(1)
+        server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                opened.add(webSocket)
+                webSocket.send("""{"type":"hello","idleTimeoutSeconds":1,"serverTime":1}""")
+            }
+            override fun onMessage(webSocket: WebSocket, text: String) { incoming.add(text) }
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(code, reason) }
+        }))
+        val gateway = GatewayClient(
+            baseUrl = server.url("/").toString().trimEnd('/'), token = "account-secret",
+            channelId = "channel00001", initialCursor = "0", onMessage = {}, onAccessDenied = {}, onResync = {},
+        )
+        try {
+            gateway.start()
+            assertNotNull(opened.poll(2, TimeUnit.SECONDS))
+            assertEquals("heartbeat", Json.parseToJsonElement(incoming.poll(2, TimeUnit.SECONDS)!!).jsonObject["type"]?.jsonPrimitive?.content)
+            assertEquals("subscribe", Json.parseToJsonElement(incoming.poll(2, TimeUnit.SECONDS)!!).jsonObject["type"]?.jsonPrimitive?.content)
+            Thread.sleep(1_100)
+            gateway.reportActivity()
+            val activity = Json.parseToJsonElement(
+                incoming.poll(400, TimeUnit.MILLISECONDS) ?: throw AssertionError("activity wake frame not sent immediately"),
+            ).jsonObject
+            assertEquals("activity", activity["type"]?.jsonPrimitive?.content)
+            assertEquals("0", activity["activityAgeMs"]?.jsonPrimitive?.content)
         } finally {
             gateway.close()
             server.close()

@@ -85,6 +85,7 @@ class ProfilesGatewayTest {
         try {
             gateway.start()
             val socket = opened.poll(2, TimeUnit.SECONDS)!!
+            assertEquals("heartbeat", Json.parseToJsonElement(frames.poll(2, TimeUnit.SECONDS)!!).jsonObject["type"]?.jsonPrimitive?.content)
             val sent = (1..2).map { Json.parseToJsonElement(frames.poll(2, TimeUnit.SECONDS)!!).jsonObject }
             val chat = sent.single { it["kind"]?.jsonPrimitive?.content == "chat" }.getValue("id").jsonPrimitive.content
             assertEquals(Json.parseToJsonElement(PROFILES_SUBSCRIBE), sent.single { it["kind"]?.jsonPrimitive?.content == "profiles" })
@@ -104,6 +105,7 @@ class ProfilesGatewayTest {
             // After a reconnect the refused kind is not asked for again.
             socket.close(1000, "restart")
             val again = opened.poll(5, TimeUnit.SECONDS)!!
+            assertEquals("heartbeat", Json.parseToJsonElement(frames.poll(2, TimeUnit.SECONDS)!!).jsonObject["type"]?.jsonPrimitive?.content)
             val resent = Json.parseToJsonElement(frames.poll(2, TimeUnit.SECONDS)!!).jsonObject
             assertEquals("chat", resent["kind"]?.jsonPrimitive?.content)
             assertNull(frames.poll(300, TimeUnit.MILLISECONDS)?.takeIf { "profiles" in it })
@@ -126,6 +128,7 @@ class ProfilesGatewayTest {
             onAccessDenied = {}, onResync = {}, profiles = true)
         try {
             gateway.start()
+            assertEquals("heartbeat", Json.parseToJsonElement(frames.poll(2, TimeUnit.SECONDS)!!).jsonObject["type"]?.jsonPrimitive?.content)
             assertEquals("chat", Json.parseToJsonElement(frames.poll(2, TimeUnit.SECONDS)!!).jsonObject["kind"]?.jsonPrimitive?.content)
             assertNull(frames.poll(300, TimeUnit.MILLISECONDS)?.takeIf { "profiles" in it })
         } finally {

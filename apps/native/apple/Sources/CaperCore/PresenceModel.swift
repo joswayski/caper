@@ -17,12 +17,16 @@ public final class PresenceModel {
     @ObservationIgnored private var retries = 0
 
     private let api: APIClient
-    @ObservationIgnored private lazy var gateway = Gateway(baseURL: api.baseURL, token: { [api] in await api.authorizationToken() }) { [weak self] state, message in
-        guard let self, self.spaceID != nil else { return }
-        if state != .connected { self.online = false }
-        if state == .reconnecting { self.loading = false }
-        if state == .connected, let message { self.error = message }
-    }
+    @ObservationIgnored private var gatewayCreated = false
+    @ObservationIgnored private lazy var gateway: Gateway = {
+        gatewayCreated = true
+        return Gateway(baseURL: api.baseURL, token: { [api] in await api.authorizationToken() }) { [weak self] state, message in
+            guard let self, self.spaceID != nil else { return }
+            if state != .connected { self.online = false }
+            if state == .reconnecting { self.loading = false }
+            if state == .connected, let message { self.error = message }
+        }
+    }()
     private var subscriptionID: String?
     private var generation = 0
     private var spaceID: String?
@@ -45,6 +49,11 @@ public final class PresenceModel {
 
     public init(api: APIClient) {
         self.api = api
+    }
+
+    public func reportActivity() async {
+        guard gatewayCreated else { return }
+        await gateway.reportActivity()
     }
 
     public var visibleMembers: [Member] {

@@ -391,6 +391,10 @@ public final class VoiceClient {
         return configuration
     }
 
+    public func reportActivity() async {
+        await gateway.reportActivity()
+    }
+
     public func join(channelID: String?, context: VoiceContext, name: String,
                      joinStartedAt: Int64 = Int64(Date().timeIntervalSince1970 * 1_000), sessionStartedAt: Double? = nil) async {
         guard phase == .idle || phase == .failed else { return }

@@ -1643,6 +1643,7 @@ impl App {
             let Some(app) = weak.upgrade() else {
                 return glib::Propagation::Proceed;
             };
+            app.active();
             if app.navigation_key(key, modifiers) {
                 return glib::Propagation::Stop;
             }
@@ -1686,6 +1687,26 @@ impl App {
             }
         });
         self.ui.window.add_controller(keys);
+        // Pointer clicks and motion anywhere in the window also count as active use.
+        let click = gtk::GestureClick::new();
+        click.set_button(0);
+        click.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(self);
+        click.connect_pressed(move |_, _, _, _| {
+            if let Some(app) = weak.upgrade() {
+                app.active();
+            }
+        });
+        self.ui.window.add_controller(click);
+        let motion = gtk::EventControllerMotion::new();
+        motion.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(self);
+        motion.connect_motion(move |_, _, _| {
+            if let Some(app) = weak.upgrade() {
+                app.active();
+            }
+        });
+        self.ui.window.add_controller(motion);
         // Escape marks the open conversation read once nothing else used
         // it: popovers, suggestions, the thread and dialogs take it first.
         let escape = gtk::EventControllerKey::new();

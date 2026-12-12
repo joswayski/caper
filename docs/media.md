@@ -426,10 +426,13 @@ subscriptions. HTTP keeps durable messages/history and space/account management.
 Temporary typing and media commands use the socket but invoke the same Rust
 handlers and permissions as HTTP.
 
-- `hello {idleTimeoutSeconds,serverTime}` establishes the session. Heartbeats carry
-  `activityAgeMs`; input activity is throttled. Focus, visibility, incoming audio
-  and heartbeat traffic do **not** reset activity. Native clients report their own
-  input activity. Sending audio packets is not treated as speech.
+- `hello {idleTimeoutSeconds,serverTime}` establishes the session. Clients answer
+  with a heartbeat at once, then every ten seconds; the gateway records a socket's
+  presence only after its first heartbeat. Heartbeats carry `activityAgeMs`; input
+  activity is throttled, but input after an idle stretch sends `activity
+  {activityAgeMs}` immediately. Focus, visibility, incoming audio and heartbeat
+  traffic do **not** reset activity. Native clients report their own input
+  activity. Sending audio packets is not treated as speech.
 - `subscribe {id,kind,channelId?,after?,token?,spaceId?,userIds?,allMembers?}`
   opens one logical stream. `event {id,event}` routes updates to it;
   `subscribed {id}` follows its initial snapshot/replay. `unsubscribe {id}`

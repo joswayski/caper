@@ -601,6 +601,13 @@ fn current_activity_age_ms(reported_at: tokio::time::Instant, reported_age_ms: u
     reported_age_ms.saturating_add(reported_at.elapsed().as_millis().min(u64::MAX as u128) as u64)
 }
 
+/// Presence renewal age for periodic server ticks: `None` until the client
+/// sends its first heartbeat or activity frame, so a tick right after connect
+/// never writes a synthetic idle lease before the client reports its state.
+fn tick_activity_age_ms(activity_reported: Option<(tokio::time::Instant, u64)>) -> Option<u64> {
+    activity_reported.map(|(at, age)| current_activity_age_ms(at, age))
+}
+
 fn can_accept_subscription(existing_count: usize, replaces_existing: bool, id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && (replaces_existing || existing_count < MAX_SUBSCRIPTIONS)
 }
@@ -646,8 +653,7 @@ async fn serve(socket: WebSocket, state: Gateway, mut identity: Identity) {
     let mut drain = state.drain.subscribe();
     let mut deadline = None;
     let mut budget = 60u32;
-    let mut activity_reported_at = tokio::time::Instant::now();
-    let mut activity_reported_age_ms = state.application.idle_seconds.max(600).saturating_mul(1000);
+    let mut activity_reported: Option<(tokio::time::Instant, u64)> = None;
     let _ = send(&out, json!({"type":"hello","idleTimeoutSeconds":state.application.idle_seconds.max(1),"serverTime":chrono::Utc::now().timestamp_millis()})).await;
     if *drain.borrow_and_update() {
         let _ = send(&out, json!({"type":"migrating"})).await;
@@ -671,16 +677,11 @@ async fn serve(socket: WebSocket, state: Gateway, mut identity: Identity) {
                 }
                 // A failed renewal is retried next tick inside the 40-second
                 // lease; only a refused session (too many) ends the socket.
-                if let (Some(user), Some(presence)) = (&identity.external_id, &state.application.presence)
-                    && refused(
-                        presence
-                            .renew(
-                                user,
-                                &connection,
-                                current_activity_age_ms(activity_reported_at, activity_reported_age_ms),
-                            )
-                            .await,
-                    )
+                if let (Some(user), Some(presence), Some(age)) = (
+                    &identity.external_id,
+                    &state.application.presence,
+                    tick_activity_age_ms(activity_reported),
+                ) && refused(presence.renew(user, &connection, age).await)
                 {
                     break;
                 }
@@ -702,8 +703,7 @@ async fn serve(socket: WebSocket, state: Gateway, mut identity: Identity) {
                         last_heartbeat = now;
                         // Client activity is a hint, never an account/auth claim.
                         let age = activity_age_ms.min(86_400_000);
-                        activity_reported_at = now;
-                        activity_reported_age_ms = age;
+                        activity_reported = Some((now, age));
                         if let (Some(user), Some(presence)) = (&identity.external_id, &state.application.presence)
                             && refused(presence.renew(user, &connection, age).await) { break; }
                     }

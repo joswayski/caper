@@ -148,6 +148,7 @@ class AttachmentUpdatesTest {
         try {
             gateway.start()
             socket = opened.poll(2, TimeUnit.SECONDS) ?: throw AssertionError("socket did not open")
+            assertEquals("heartbeat", Json.parseToJsonElement(incoming.poll(2, TimeUnit.SECONDS)!!).jsonObject["type"]?.jsonPrimitive?.content)
             val sub = Json.parseToJsonElement(incoming.poll(2, TimeUnit.SECONDS)!!).jsonObject.getValue("id").jsonPrimitive.content
             socket.send("""{"type":"subscribed","id":"$sub"}""")
             socket.send("""{"type":"event","id":"$sub","event":{"type":"message.created","seq":"1","message":{"id":"message00000001","channelId":"channel","seq":"1","author":{"id":"author","name":"A","isGuest":false},"content":{"version":1,"type":"text","text":"","attachments":[{"id":"$id","kind":"image","contentType":"image/heic","name":"a.heic","size":1,"status":"processing"}]},"createdAt":"2026-01-01T00:00:00Z","clientMessageId":"00000000-0000-4000-8000-000000000001"}}}""")

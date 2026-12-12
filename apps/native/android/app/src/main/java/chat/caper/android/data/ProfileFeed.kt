@@ -37,14 +37,39 @@ class ProfileFeedClient(
     /** A `migrating` replacement; takes over once subscribed. */
     private var candidate: Stream? = null
     private var reconnect: Job? = null
+    private var activityJob: Job? = null
     private var closed = false
     private var attempts = 0
     @Volatile private var lastActivityAt = System.currentTimeMillis()
+    @Volatile private var idleTimeoutMs = 600_000L
     private var live = false
 
     fun start() = open(false)
-    /** Heartbeats carry activity age like the conversation socket's, so presence reads the same. */
-    fun reportActivity() { lastActivityAt = System.currentTimeMillis() }
+    /** Heartbeats and activity frames carry activity age like the conversation socket's, so presence reads the same. */
+    fun reportActivity() {
+        val now = System.currentTimeMillis()
+        val wasIdle = now - lastActivityAt >= idleTimeoutMs
+        lastActivityAt = now
+        synchronized(this) {
+            val stream = active?.takeIf { it.hello } ?: return
+            if (wasIdle) {
+                activityJob?.cancel()
+                activityJob = null
+                stream.socket.send("""{"type":"activity","activityAgeMs":0}""")
+                return
+            }
+            if (activityJob?.isActive == true) return
+            activityJob = scope.launch {
+                delay(1_000)
+                synchronized(this@ProfileFeedClient) {
+                    activityJob = null
+                    val current = active?.takeIf { it.hello } ?: return@synchronized
+                    val age = (System.currentTimeMillis() - lastActivityAt).coerceAtLeast(0)
+                    current.socket.send("""{"type":"activity","activityAgeMs":$age}""")
+                }
+            }
+        }
+    }
 
     @Synchronized private fun open(replacement: Boolean) {
         if (closed || (if (replacement) candidate else active) != null) return
@@ -74,6 +99,9 @@ class ProfileFeedClient(
         when (frame["type"]?.jsonPrimitive?.content) {
             "hello" -> {
                 require(!s.hello); s.hello = true
+                frame["idleTimeoutSeconds"]?.jsonPrimitive?.content?.toLongOrNull()?.let { idleTimeoutMs = it * 1_000 }
+                val initialAge = (System.currentTimeMillis() - lastActivityAt).coerceAtLeast(0)
+                s.socket.send("""{"type":"heartbeat","activityAgeMs":$initialAge}""")
                 s.socket.send(PROFILES_SUBSCRIBE)
                 s.socket.send(NOTIFICATIONS_SUBSCRIBE)
                 s.heartbeat = scope.launch { while (true) { delay(heartbeatIntervalMs); val age = (System.currentTimeMillis() - lastActivityAt).coerceAtLeast(0); s.socket.send("""{"type":"heartbeat","activityAgeMs":$age}""") } }
@@ -129,7 +157,7 @@ class ProfileFeedClient(
     }
 
     @Synchronized override fun close() {
-        closed = true; reconnect?.cancel()
+        closed = true; reconnect?.cancel(); activityJob?.cancel(); activityJob = null
         listOfNotNull(active, candidate).forEach { dispose(it, "signed out") }
         active = null; candidate = null; scope.cancel()
         publishLive()

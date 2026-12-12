@@ -108,6 +108,7 @@ class GatewayClient(
     private var active: Stream? = null
     private var candidate: Stream? = null
     private var reconnect: Job? = null
+    private var activityJob: Job? = null
     private var closed = false
     private var attempts = 0
     @Volatile private var lastActivityAt = System.currentTimeMillis()
@@ -120,7 +121,30 @@ class GatewayClient(
     val status: StateFlow<GatewayStatus> = mutableStatus
 
     fun start() = open(false)
-    fun reportActivity() { lastActivityAt = System.currentTimeMillis() }
+    fun reportActivity() {
+        val now = System.currentTimeMillis()
+        val wasIdle = now - lastActivityAt >= idleTimeoutMs
+        lastActivityAt = now
+        synchronized(this) {
+            val stream = active?.takeIf { it.hello } ?: return
+            if (wasIdle) {
+                activityJob?.cancel()
+                activityJob = null
+                stream.socket.send("""{"type":"activity","activityAgeMs":0}""")
+                return
+            }
+            if (activityJob?.isActive == true) return
+            activityJob = scope.launch {
+                delay(1_000)
+                synchronized(this@GatewayClient) {
+                    activityJob = null
+                    val current = active?.takeIf { it.hello } ?: return@synchronized
+                    val age = (System.currentTimeMillis() - lastActivityAt).coerceAtLeast(0)
+                    current.socket.send("""{"type":"activity","activityAgeMs":$age}""")
+                }
+            }
+        }
+    }
     fun localPresence(now: Long = System.currentTimeMillis()) = when {
         mutableStatus.value != GatewayStatus.LIVE -> "offline"
         now - lastActivityAt >= idleTimeoutMs -> "idle"
@@ -224,6 +248,8 @@ class GatewayClient(
                     serverOffsetMs = frame["serverTime"]?.jsonPrimitive?.content?.toLongOrNull()?.minus(System.currentTimeMillis()) ?: 0
                     frame["idleTimeoutSeconds"]?.jsonPrimitive?.content?.toLongOrNull()?.let { idleTimeoutMs = it * 1_000 }
                     s.chatPosition = cursor
+                    val initialAge = (System.currentTimeMillis() - lastActivityAt).coerceAtLeast(0)
+                    s.socket.send("""{"type":"heartbeat","activityAgeMs":$initialAge}""")
                     // `embeds`: this client draws link cards, so the gateway may send `message.embeds`.
                     s.socket.send("""{"type":"subscribe","id":"$subscriptionId","kind":"chat","channelId":"$channelId","after":"$cursor","embeds":true}""")
                     presenceSubscriptionId?.let { sendPresenceSubscription(s.socket) }
@@ -463,6 +489,8 @@ class GatewayClient(
         val notifyMediaDisconnected = synchronized(this) {
             closed = true
             reconnect?.cancel()
+            activityJob?.cancel()
+            activityJob = null
             val had = active != null || candidate != null
             streams().forEach { dispose(it, "channel closed") }
             active = null

@@ -455,6 +455,35 @@ test("pointer movement reports throttled activity without focus state", (t) => {
   assert.equal(typeof activity[0].activityAgeMs, "number");
 });
 
+test("typing wakes an idle tab immediately, but focus alone does not", (t) => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const f = setup(t);
+  let now = 50_000;
+  vi.spyOn(Date, "now").mockImplementation(() => now);
+  f.gateway.reportActivity();
+  const subscription = f.gateway.subscribe(
+    { kind: "presence", spaceId: "space", userIds: [] },
+    { event: () => undefined },
+  );
+  void subscription.ready.catch(() => undefined);
+  t.onTestFinished(() => subscription.unsubscribe());
+  f.sockets[0].frame({ type: "hello", idleTimeoutSeconds: 10, serverTime: now });
+  now += 10_000;
+  assert.equal(f.gateway.localPresence(true), "idle");
+
+  globalThis.window.dispatchEvent(new Event("focus"));
+  assert.equal(f.gateway.localPresence(true), "idle");
+  globalThis.window.dispatchEvent(new Event("keydown"));
+  assert.equal(f.gateway.localPresence(true), "online");
+  assert.equal(f.sockets[0].sent.filter((frame) => frame.type === "activity").length, 1);
+
+  now += 10_000;
+  assert.equal(f.gateway.localPresence(true), "idle");
+  globalThis.window.dispatchEvent(new Event("input"));
+  assert.equal(f.gateway.localPresence(true), "online");
+  assert.equal(f.sockets[0].sent.filter((frame) => frame.type === "activity").length, 2);
+});
+
 test("resubscribing during the idle grace period still closes the socket once idle again", (t) => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const f = setup(t);

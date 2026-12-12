@@ -583,6 +583,7 @@ fn connect_once(
                         stream,
                         replacement,
                         value,
+                        activity,
                         &subscription,
                         presence_subscription.as_deref(),
                         generation,
@@ -666,6 +667,7 @@ fn receive_frame(
     stream: &mut ChatStream,
     replacement: bool,
     value: Value,
+    activity: &Mutex<Instant>,
     subscription: &str,
     presence_subscription: Option<&str>,
     generation: u64,
@@ -682,7 +684,7 @@ fn receive_frame(
         .is_some_and(|id| extras.iter().any(|(extra, _)| extra == id));
     match value["type"].as_str() {
         Some("hello") if !stream.connection.hello => {
-            stream.connection.hello = true;
+            stream.connection.on_hello(activity)?;
             stream.cursor = cursor.clone();
             // `embeds` asks for `message.embeds`, which older desktop builds
             // would treat as a broken stream (docs/media.md "Link embeds").
@@ -1385,6 +1387,9 @@ mod tests {
                 })
                 .unwrap();
             send(&mut socket, json!({"type":"hello"}));
+            let initial: Value =
+                serde_json::from_str(&socket.read().unwrap().into_text().unwrap()).unwrap();
+            assert_eq!(initial["type"], "heartbeat");
             let mut ids = BTreeMap::new();
             for _ in 0..3 {
                 let frame: Value =
@@ -1662,6 +1667,9 @@ mod tests {
                 .unwrap();
             let mut socket = tungstenite::accept(stream).unwrap();
             send(&mut socket, json!({"type":"hello"}));
+            let initial: Value =
+                serde_json::from_str(&socket.read().unwrap().into_text().unwrap()).unwrap();
+            assert_eq!(initial["type"], "heartbeat");
             let frame: Value =
                 serde_json::from_str(&socket.read().unwrap().into_text().unwrap()).unwrap();
             let id = frame["id"].as_str().unwrap().to_owned();
@@ -1729,6 +1737,9 @@ mod tests {
                 socket
                     .send(WsMessage::Text(json!({"type":"hello"}).to_string().into()))
                     .unwrap();
+                let initial: Value =
+                    serde_json::from_str(&socket.read().unwrap().into_text().unwrap()).unwrap();
+                assert_eq!(initial["type"], "heartbeat");
                 let mut presence = String::new();
                 for _ in 0..2 {
                     let frame: Value =
@@ -1933,6 +1944,11 @@ mod tests {
                         .into(),
                 ))
                 .unwrap();
+            let WsMessage::Text(initial) = socket.read().unwrap() else {
+                panic!("expected initial heartbeat")
+            };
+            let initial: Value = serde_json::from_str(&initial).unwrap();
+            assert_eq!(initial["type"], "heartbeat");
             let WsMessage::Text(subscribe) = socket.read().unwrap() else {
                 panic!("expected subscription")
             };
@@ -1991,6 +2007,13 @@ mod tests {
             let (stream, _) = listener.accept().unwrap();
             let mut socket = tungstenite::accept(stream).unwrap();
             send(&mut socket, json!({"type":"hello"}));
+            let WsMessage::Text(initial) = socket.read().unwrap() else {
+                panic!("expected initial heartbeat")
+            };
+            assert_eq!(
+                serde_json::from_str::<Value>(&initial).unwrap()["type"],
+                "heartbeat"
+            );
             let WsMessage::Text(subscribe) = socket.read().unwrap() else {
                 panic!("expected subscription")
             };
@@ -2083,6 +2106,9 @@ mod tests {
             socket
                 .send(WsMessage::Text(json!({"type":"hello"}).to_string().into()))
                 .unwrap();
+            let initial: Value =
+                serde_json::from_str(&socket.read().unwrap().into_text().unwrap()).unwrap();
+            assert_eq!(initial["type"], "heartbeat");
             let mut subscriptions = std::collections::BTreeMap::new();
             let mut chat = String::new();
             for _ in 0..25 {
@@ -2205,6 +2231,9 @@ mod tests {
                 .unwrap();
             let mut socket = tungstenite::accept(stream).unwrap();
             send(&mut socket, json!({"type":"hello"}));
+            let initial: Value =
+                serde_json::from_str(&socket.read().unwrap().into_text().unwrap()).unwrap();
+            assert_eq!(initial["type"], "heartbeat");
             let mut ids = BTreeMap::new();
             for _ in 0..2 {
                 let frame: Value =
@@ -2321,5 +2350,53 @@ mod tests {
             );
         assert_eq!(denied, Some((9, "private".into())));
         server.join().unwrap();
+    }
+
+    #[test]
+    fn activity_sends_prompt_activity_frame_without_waiting_for_heartbeat() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut socket = tungstenite::accept(stream).unwrap();
+            socket
+                .send(WsMessage::Text(
+                    json!({"type":"hello","idleTimeoutSeconds":600,"serverTime":0})
+                        .to_string()
+                        .into(),
+                ))
+                .unwrap();
+            let initial: Value =
+                serde_json::from_str(&socket.read().unwrap().into_text().unwrap()).unwrap();
+            assert_eq!(initial["type"], "heartbeat");
+            let subscribe: Value =
+                serde_json::from_str(&socket.read().unwrap().into_text().unwrap()).unwrap();
+            assert_eq!(subscribe["type"], "subscribe");
+            let _ = ready_tx.send(());
+            let activity: Value =
+                serde_json::from_str(&socket.read().unwrap().into_text().unwrap()).unwrap();
+            assert_eq!(activity["type"], "activity");
+            assert!(activity["activityAgeMs"].as_u64().unwrap() < 2_000);
+        });
+        let (events, _incoming) = mpsc::channel();
+        let base = url::Url::parse(&format!("http://{address}/")).unwrap();
+        let control = spawn(
+            &base,
+            Some("account-secret".into()),
+            1,
+            "general".into(),
+            "0".into(),
+            None,
+            MediaWatch::default(),
+            events,
+        );
+        ready_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        control.activity();
+        server.join().unwrap();
+        control.stop();
     }
 }

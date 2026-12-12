@@ -367,7 +367,7 @@ pub fn watch(
                     match frame["type"].as_str() {
                         Some("heartbeat") => proven = true,
                         Some("hello") => {
-                            connection.hello = true;
+                            connection.on_hello(&activity)?;
                             let mut subscription = json!({"type":"subscribe","id":"notifications","kind":"notifications"});
                             if let Some(cursor) = cursor {
                                 subscription["after"] = json!(cursor.to_string());
@@ -1137,6 +1137,9 @@ mod tests {
                     .unwrap();
             };
             send(json!({"type":"hello","serverTime":0}));
+            let initial: serde_json::Value =
+                serde_json::from_str(socket.read().unwrap().to_text().unwrap()).unwrap();
+            assert_eq!(initial["type"], "heartbeat");
             let mut frames = Vec::new();
             for _ in 0..2 {
                 let frame: serde_json::Value =
@@ -1242,6 +1245,9 @@ mod tests {
                         .unwrap();
                 };
                 send(&mut socket, json!({"type":"hello","serverTime":0}));
+                let initial: serde_json::Value =
+                    serde_json::from_str(socket.read().unwrap().to_text().unwrap()).unwrap();
+                assert_eq!(initial["type"], "heartbeat");
                 let mut frames = Vec::new();
                 for _ in 0..2 {
                     let frame: serde_json::Value =
@@ -1368,6 +1374,9 @@ mod tests {
                         json!({"type":"hello","serverTime":0}).to_string().into(),
                     ))
                     .unwrap();
+                let initial: serde_json::Value =
+                    serde_json::from_str(socket.read().unwrap().to_text().unwrap()).unwrap();
+                assert_eq!(initial["type"], "heartbeat");
                 let subscription: serde_json::Value =
                     serde_json::from_str(socket.read().unwrap().to_text().unwrap()).unwrap();
                 assert_eq!(subscription["kind"], "notifications");

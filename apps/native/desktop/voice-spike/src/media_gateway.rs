@@ -16,6 +16,7 @@ const POLL: Duration = Duration::from_millis(200);
 /// is noticed, so an idle app needn't wake five times a second per socket.
 pub(crate) const IDLE_POLL: Duration = Duration::from_secs(1);
 const HEARTBEAT: Duration = Duration::from_secs(10);
+const ACTIVITY_THROTTLE: Duration = Duration::from_secs(1);
 const WATCHDOG: Duration = Duration::from_secs(30);
 const CONNECT_DEADLINE: Duration = Duration::from_secs(5);
 // Longest a handshake read or write blocks before stop and the deadline are
@@ -118,6 +119,8 @@ pub(crate) struct Connection {
     pub opened: Instant,
     last_server: Instant,
     last_heartbeat: Instant,
+    last_sent_activity: Option<Instant>,
+    last_activity_frame: Option<Instant>,
     poll: Duration,
 }
 
@@ -159,8 +162,27 @@ impl Connection {
             opened,
             last_server: Instant::now(),
             last_heartbeat: Instant::now(),
+            last_sent_activity: None,
+            last_activity_frame: None,
             poll: POLL,
         })
+    }
+
+    fn activity_snapshot(activity: &Mutex<Instant>) -> (Option<Instant>, u64) {
+        activity.lock().map_or((None, 86_400_000), |at| {
+            (Some(*at), at.elapsed().as_millis().min(86_400_000) as u64)
+        })
+    }
+
+    /// Marks `hello` received and sends the initial heartbeat immediately so
+    /// the server records this client's activity before any subscriptions run.
+    pub fn on_hello(&mut self, activity: &Mutex<Instant>) -> Result<(), Failure> {
+        self.hello = true;
+        let (recorded, age) = Self::activity_snapshot(activity);
+        self.send(json!({"type":"heartbeat", "activityAgeMs":age}))?;
+        self.last_heartbeat = Instant::now();
+        self.last_sent_activity = recorded;
+        Ok(())
     }
 
     /// How long a read waits for a frame: [`IDLE_POLL`] while this is the
@@ -182,12 +204,22 @@ impl Connection {
     }
 
     pub fn read(&mut self, activity: &Mutex<Instant>) -> Result<Option<Value>, Failure> {
-        if self.hello && self.last_heartbeat.elapsed() >= HEARTBEAT {
-            let age = activity.lock().map_or(86_400_000, |at| {
-                at.elapsed().as_millis().min(86_400_000) as u64
-            });
-            self.send(json!({"type":"heartbeat", "activityAgeMs":age}))?;
-            self.last_heartbeat = Instant::now();
+        if self.hello {
+            let (recorded, age) = Self::activity_snapshot(activity);
+            if self.last_heartbeat.elapsed() >= HEARTBEAT {
+                self.send(json!({"type":"heartbeat", "activityAgeMs":age}))?;
+                self.last_heartbeat = Instant::now();
+                self.last_sent_activity = recorded;
+            } else if recorded.is_some()
+                && recorded != self.last_sent_activity
+                && self
+                    .last_activity_frame
+                    .is_none_or(|sent| sent.elapsed() >= ACTIVITY_THROTTLE)
+            {
+                self.send(json!({"type":"activity", "activityAgeMs":age}))?;
+                self.last_sent_activity = recorded;
+                self.last_activity_frame = Some(Instant::now());
+            }
         }
         if self.last_server.elapsed() >= WATCHDOG {
             return Err(Failure::Retry("gateway timed out".into()));
@@ -385,7 +417,7 @@ fn connect_once(
                 };
                 match value["type"].as_str() {
                     Some("hello") if !stream.connection.hello => {
-                        stream.connection.hello = true;
+                        stream.connection.on_hello(activity)?;
                         stream.connection.send(json!({"type":"subscribe", "id":subscription, "kind":"media", "token":media_token, "channelId":channel_id}))?;
                     }
                     Some("subscribed") if value["id"] == subscription => {
@@ -668,6 +700,9 @@ mod tests {
                 })
                 .unwrap();
             send(&mut socket, json!({"type":"hello"}));
+            let initial: Value =
+                serde_json::from_str(&socket.read().unwrap().into_text().unwrap()).unwrap();
+            assert_eq!(initial["type"], "heartbeat");
             let frame: Value =
                 serde_json::from_str(&socket.read().unwrap().into_text().unwrap()).unwrap();
             assert_eq!(frame["token"], "stable-capability");
@@ -926,6 +961,11 @@ mod tests {
                         .into(),
                 ))
                 .unwrap();
+            let Message::Text(initial) = socket.read().unwrap() else {
+                panic!("expected initial heartbeat")
+            };
+            let initial: Value = serde_json::from_str(&initial).unwrap();
+            assert_eq!(initial["type"], "heartbeat");
             let Message::Text(subscribe) = socket.read().unwrap() else {
                 panic!("expected media subscription")
             };

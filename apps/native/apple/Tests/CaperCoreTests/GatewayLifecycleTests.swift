@@ -42,6 +42,9 @@ private final class TestSocket: GatewaySocket, @unchecked Sendable {
     func frames(type: String) -> [[String: Any]] {
         lock.lock(); defer { lock.unlock() }; return sent.filter { $0["type"] as? String == type }
     }
+    var allFrames: [[String: Any]] {
+        lock.lock(); defer { lock.unlock() }; return sent
+    }
     private func append(_ value: [String: Any]) { lock.lock(); defer { lock.unlock() }; sent.append(value) }
     private func finish(_ result: Result<GatewaySocketMessage, Error>, markCancelled: Bool) {
         lock.lock()
@@ -426,5 +429,27 @@ final class GatewayLifecycleTests: XCTestCase {
         let id = await subscribeID(old, kind: "media"); old.push(["type": "subscribed", "id": id]); old.push(["type": "event", "id": id, "event": ["type": "snapshot", "revision": 0]]); old.push(["type": "migrating"])
         await eventually { factory.socket(1) != nil }; let candidate = factory.socket(1)!; await subject.stop()
         await eventually { old.cancelled && candidate.cancelled }; XCTAssertEqual(factory.count, 2)
+    }
+
+    func testHelloSendsImmediateHeartbeatBeforeSubscriptionsAndActivityWakesImmediately() async {
+        let factory = SocketFactory(); let subject = gateway(factory)
+        _ = await subject.subscribeSpacePresence(spaceID: "space-1") { _ in }
+        await eventually { factory.socket(0) != nil }
+        let socket = factory.socket(0)!
+        socket.push(["type": "hello", "idleTimeoutSeconds": 1])
+        _ = await subscribeID(socket, kind: "presence")
+        let types = socket.allFrames.compactMap { $0["type"] as? String }
+        XCTAssertEqual(types.first, "heartbeat", "initial heartbeat must precede presence subscribe")
+        let initialHeartbeat = socket.frames(type: "heartbeat").first
+        XCTAssertNotNil(initialHeartbeat?["activityAgeMs"] as? Int)
+
+        try? await Task.sleep(for: .milliseconds(1_100))
+        await subject.reportActivity()
+        await eventually("waking from idle sends an immediate activity frame", timeout: .milliseconds(400)) {
+            !socket.frames(type: "activity").isEmpty
+        }
+        let age = socket.frames(type: "activity").last?["activityAgeMs"] as? Int ?? .max
+        XCTAssertLessThan(age, 1_000)
+        await subject.stop()
     }
 }

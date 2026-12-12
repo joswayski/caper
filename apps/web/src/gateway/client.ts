@@ -166,11 +166,13 @@ export class AppGateway {
   constructor(socketFactory: SocketFactory = (url) => new WebSocket(url), random: () => number = Math.random) {
     this.socketFactory = socketFactory;
     this.random = random;
+    lastActivityAt = Date.now();
     if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
       window.addEventListener("pointerdown", this.activity, { passive: true });
       window.addEventListener("pointermove", this.activity, { passive: true });
       window.addEventListener("keydown", this.activity);
       window.addEventListener("touchstart", this.activity, { passive: true });
+      window.addEventListener("input", this.activity, { passive: true });
     }
   }
 
@@ -337,7 +339,13 @@ export class AppGateway {
     const now = Date.now();
     const wasIdle = now - lastActivityAt >= this.idleTimeoutMs;
     lastActivityAt = now;
-    if (wasIdle) for (const listener of this.activityListeners) listener();
+    if (wasIdle) {
+      for (const listener of this.activityListeners) listener();
+      clearTimeout(this.activityTimer);
+      this.activityTimer = undefined;
+      if (this.active?.hello) this.sendActivity(this.active);
+      return;
+    }
     if (this.activityTimer) return;
     this.activityTimer = setTimeout(() => {
       this.activityTimer = undefined;
@@ -372,6 +380,7 @@ export class AppGateway {
       window.removeEventListener("pointermove", this.activity);
       window.removeEventListener("keydown", this.activity);
       window.removeEventListener("touchstart", this.activity);
+      window.removeEventListener("input", this.activity);
     }
   }
 
@@ -851,8 +860,8 @@ export function appGateway() {
 }
 
 export function reportActivity() {
-  lastActivityAt = Date.now();
-  singleton?.reportActivity();
+  if (singleton) singleton.reportActivity();
+  else lastActivityAt = Date.now();
 }
 
 export function watchPresence(
