@@ -8,14 +8,14 @@
 //! server once typing pauses ("Searching…" until it answers), and loaded
 //! members past those watched live list under "More members".
 
-use super::{App, State, clear_list};
+use super::{App, State};
 use crate::images::{Avatar, AvatarView};
 use crate::ui::label;
 use caper_client::member_pages::{self, MemberPages};
 use caper_client::model::{Member, MemberPage};
 use caper_client::worker::AccountOperation;
 use gtk::prelude::*;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 /// The sections, in order; members past the watched ones have no status.
@@ -27,20 +27,274 @@ const SECTIONS: [&str; 4] = [
 ];
 const UNWATCHED: usize = 3;
 
-/// What the list shows, so it redraws only when this changes.
-#[derive(Default, PartialEq, Eq)]
+/// What the list shows, row by row, so a render changes only the rows that
+/// differ: a status change updates its member's dot and moves that row to
+/// its new section, and every other member row keeps its widgets.
+#[derive(Default)]
 pub(super) struct Shown {
-    groups: Vec<(String, Vec<(Member, usize)>)>,
-    query: String,
-    /// Which members' pictures had loaded: a picture arriving redraws the
-    /// list, which otherwise kept the mascot or initial it first showed.
-    pictures: Vec<bool>,
-    /// A large space's search the server hasn't answered.
-    searching: bool,
+    entries: Vec<Entry>,
+    /// Each entry's row, and a member row's widgets that show their status.
+    rows: Vec<(gtk::ListBoxRow, Option<Presence>)>,
+}
+
+/// One row of the list and everything it shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Entry {
+    /// An empty list's note: no members, none matching, or "Searching…".
+    Note(&'static str),
+    /// A private channel's group heading and its count; the first is louder.
+    Group {
+        title: String,
+        count: usize,
+        first: bool,
+    },
+    /// A section's heading and its count.
+    Section {
+        title: &'static str,
+        count: usize,
+    },
+    Member(MemberEntry),
     /// A large space's "Show more members", and whether a page loads.
+    More(bool),
+}
+
+/// A member's row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct MemberEntry {
+    member: Member,
+    /// Their highest colored role's color.
+    color: Option<u32>,
+    /// Whether their picture had loaded: a picture arriving rebuilds the
+    /// row, which otherwise kept the mascot or initial it first showed.
+    picture: bool,
+    /// Listed under "Others in this space".
+    quiet: bool,
+    /// Their status ("unknown" when none came), `None` for a member nothing
+    /// watches: no presence dot.
+    status: Option<String>,
+    /// Their place in `SECTIONS`.
+    section: usize,
+}
+
+impl MemberEntry {
+    /// Whether a row built for `self` shows `next` once `Presence::show`
+    /// gives it `next`'s status.
+    fn same_but_status(&self, next: &Self) -> bool {
+        self.member == next.member
+            && self.color == next.color
+            && self.picture == next.picture
+            && self.quiet == next.quiet
+            && self.status.is_some() == next.status.is_some()
+    }
+}
+
+/// The widgets of a member's row that show their status.
+struct Presence {
+    line: gtk::Box,
+    name: gtk::Label,
+    view: AvatarView,
+}
+
+impl Presence {
+    /// Shows `member`'s status: the dot, and an offline member's quieter row.
+    fn show(&self, member: &MemberEntry) {
+        if let Some(status) = &member.status {
+            self.view.set_presence(status);
+        }
+        let offline = member.section == 1;
+        let quiet = member.quiet || offline;
+        for (widget, class, on) in [
+            (self.line.upcast_ref::<gtk::Widget>(), "offline", offline),
+            (self.name.upcast_ref(), "member-name-quiet", quiet),
+            (self.name.upcast_ref(), "member-name", !quiet),
+        ] {
+            if on {
+                widget.add_css_class(class);
+            } else {
+                widget.remove_css_class(class);
+            }
+        }
+    }
+}
+
+/// The list's rows: `note` when no group has members, then each group's
+/// heading (when there are two), its sections' headings with their members,
+/// and a large space's "Show more members".
+fn entries(
+    groups: Vec<(String, Vec<MemberEntry>)>,
+    note: &'static str,
     more: Option<bool>,
-    /// Each member's highest colored role's color, in the groups' order.
-    colors: Vec<Option<u32>>,
+) -> Vec<Entry> {
+    let mut entries = Vec::new();
+    if groups.iter().all(|(_, members)| members.is_empty()) {
+        entries.push(Entry::Note(note));
+    }
+    let grouped = groups.len() > 1;
+    for (index, (title, mut members)) in groups.into_iter().enumerate() {
+        if members.is_empty() {
+            continue;
+        }
+        if grouped {
+            entries.push(Entry::Group {
+                title,
+                count: members.len(),
+                first: index == 0,
+            });
+        }
+        let mut counts = [0; SECTIONS.len()];
+        for member in &mut members {
+            counts[member.section] += 1;
+            member.quiet = grouped && index == 1;
+        }
+        // Stable: each section keeps the list's order.
+        members.sort_by_key(|member| member.section);
+        let mut section = None;
+        for member in members {
+            if section != Some(member.section) {
+                section = Some(member.section);
+                entries.push(Entry::Section {
+                    title: SECTIONS[member.section],
+                    count: counts[member.section],
+                });
+            }
+            entries.push(Entry::Member(member));
+        }
+    }
+    if let Some(loading) = more {
+        entries.push(Entry::More(loading));
+    }
+    entries
+}
+
+/// How the rows shown for `old` serve `new`: for each new entry, the old
+/// row that shows it (a member's perhaps with another status) and whether
+/// that row stays where it is, or `None` for a new row. The rows that stay
+/// are the most already in order, so a member whose section changed moves
+/// alone.
+fn plan(old: &[Entry], new: &[Entry]) -> Vec<Option<(usize, bool)>> {
+    let mut members = HashMap::new();
+    let mut others = Vec::new();
+    for (index, entry) in old.iter().enumerate() {
+        match entry {
+            Entry::Member(member) => {
+                members.entry(member.member.id.as_str()).or_insert(index);
+            }
+            _ => others.push(index),
+        }
+    }
+    let mut taken = vec![false; old.len()];
+    let mut reused = Vec::with_capacity(new.len());
+    for entry in new {
+        let found = match entry {
+            Entry::Member(member) => members
+                .get(member.member.id.as_str())
+                .copied()
+                .filter(|&index| {
+                    matches!(&old[index], Entry::Member(shown) if shown.same_but_status(member))
+                }),
+            _ => others
+                .iter()
+                .copied()
+                .find(|&index| !taken[index] && old[index] == *entry),
+        }
+        .filter(|&index| !taken[index]);
+        if let Some(index) = found {
+            taken[index] = true;
+        }
+        reused.push(found);
+    }
+    let order: Vec<usize> = reused.iter().flatten().copied().collect();
+    let mut stays = increasing(&order).into_iter();
+    reused
+        .into_iter()
+        .map(|found| found.map(|index| (index, stays.next().unwrap_or(false))))
+        .collect()
+}
+
+/// Shows `next` in `list`, which shows `shown`: rows whose entry is
+/// unchanged stay, a member's row whose status alone changed is updated and
+/// moved to its place, and `build` makes the rest.
+fn apply(
+    list: &gtk::ListBox,
+    shown: Shown,
+    next: Vec<Entry>,
+    mut build: impl FnMut(&Entry) -> (gtk::ListBoxRow, Option<Presence>),
+) -> Shown {
+    let plan = plan(&shown.entries, &next);
+    // Rows leaving or moving come out first, so the rest are in order.
+    let mut stays = vec![false; shown.rows.len()];
+    for &(index, stay) in plan.iter().flatten() {
+        stays[index] = stay;
+    }
+    let mut focused = None;
+    for ((row, _), stay) in shown.rows.iter().zip(stays) {
+        if !stay && row.parent().as_ref() == Some(list.upcast_ref()) {
+            if row.is_focus() {
+                focused = Some(row.clone());
+            }
+            list.remove(row);
+        }
+    }
+    let mut old: Vec<_> = shown.rows.into_iter().map(Some).collect();
+    let mut rows = Vec::with_capacity(next.len());
+    for (position, (entry, plan)) in next.iter().zip(plan).enumerate() {
+        let kept = plan.and_then(|(index, stay)| Some((index, stay, old[index].take()?)));
+        let row = match kept {
+            Some((index, stay, (row, presence))) => {
+                if let (Entry::Member(member), Some(presence)) = (entry, &presence)
+                    && shown.entries[index] != *entry
+                {
+                    presence.show(member);
+                }
+                if !stay {
+                    list.insert(&row, position as i32);
+                }
+                (row, presence)
+            }
+            None => {
+                let built = build(entry);
+                list.insert(&built.0, position as i32);
+                built
+            }
+        };
+        rows.push(row);
+    }
+    // Rows still there from before `Shown` was last reset.
+    while let Some(row) = list.row_at_index(rows.len() as i32) {
+        list.remove(&row);
+    }
+    // A focused row that moved keeps the focus.
+    if let Some(row) = focused.filter(|row| row.parent().as_ref() == Some(list.upcast_ref())) {
+        row.grab_focus();
+    }
+    Shown {
+        entries: next,
+        rows,
+    }
+}
+
+/// Which of `values` make up a longest increasing run of them, not
+/// necessarily adjacent.
+fn increasing(values: &[usize]) -> Vec<bool> {
+    // `ends[n]`: the index of the least value ending a run of length n + 1.
+    let mut ends: Vec<usize> = Vec::new();
+    let mut before = vec![None; values.len()];
+    for (index, &value) in values.iter().enumerate() {
+        let length = ends.partition_point(|&end| values[end] < value);
+        before[index] = length.checked_sub(1).map(|previous| ends[previous]);
+        if length == ends.len() {
+            ends.push(index);
+        } else {
+            ends[length] = index;
+        }
+    }
+    let mut run = vec![false; values.len()];
+    let mut at = ends.last().copied();
+    while let Some(index) = at {
+        run[index] = true;
+        at = before[index];
+    }
+    run
 }
 
 /// A status's section: online (or idle), offline, or unknown.
@@ -127,12 +381,25 @@ impl App {
                 _ => Some(state.presence.get(&member.id)),
             }
         };
-        let sectioned = |members: Vec<&Member>| -> Vec<(Member, usize)> {
+        let sectioned = |members: Vec<&Member>| -> Vec<MemberEntry> {
             members
                 .into_iter()
                 .map(|member| {
-                    let at = status(member).map_or(UNWATCHED, section);
-                    (member.clone(), at)
+                    let seen = status(member);
+                    MemberEntry {
+                        member: member.clone(),
+                        color: detail.member_color(member),
+                        picture: self.images.picture_ready(&Avatar::new(
+                            &member.display_name,
+                            member.avatar_id,
+                            &member.avatar_asset,
+                            &member.avatar_url,
+                        )),
+                        quiet: false,
+                        status: seen
+                            .map(|status| status.map_or("unknown", String::as_str).to_owned()),
+                        section: seen.map_or(UNWATCHED, section),
+                    }
                 })
                 .collect()
         };
@@ -158,122 +425,74 @@ impl App {
             }
             None => vec![(String::new(), sectioned(visible))],
         };
-        let pictures = groups
-            .iter()
-            .flat_map(|(_, members)| members)
-            .map(|(member, _)| {
-                self.images.picture_ready(&Avatar::new(
-                    &member.display_name,
-                    member.avatar_id,
-                    &member.avatar_asset,
-                    &member.avatar_url,
-                ))
-            })
-            .collect();
-        let colors = groups
-            .iter()
-            .flat_map(|(_, members)| members)
-            .map(|(member, _)| detail.member_color(member))
-            .collect();
-        let next = Shown {
-            colors,
-            groups,
-            more: pages
-                .filter(|pages| pages.next.is_some() && query.is_empty())
-                .map(|pages| pages.loading),
-            query,
-            pictures,
-            searching,
+        let note = if searching {
+            member_pages::SEARCHING
+        } else if query.is_empty() {
+            "No members to show."
+        } else {
+            "No members match your search."
         };
-        if *self.members_shown.borrow() == next {
+        let more = pages
+            .filter(|pages| pages.next.is_some() && query.is_empty())
+            .map(|pages| pages.loading);
+        let next = entries(groups, note, more);
+        if self.members_shown.borrow().entries == next {
             return;
         }
-        clear_list(&ui.members);
-        let empty = next.groups.iter().all(|(_, members)| members.is_empty());
-        if empty {
-            let note = label(
-                if next.searching {
-                    member_pages::SEARCHING
-                } else if next.query.is_empty() {
-                    "No members to show."
-                } else {
-                    "No members match your search."
-                },
-                &["muted", "small", "members-empty"],
-            );
-            let row = gtk::ListBoxRow::new();
-            row.set_child(Some(&note));
-            row.set_activatable(false);
-            ui.members.append(&row);
-        }
-        let grouped = next.groups.len() > 1;
-        for (index, (title, members)) in next.groups.iter().enumerate() {
-            if members.is_empty() {
-                continue;
+        let shown = std::mem::take(&mut *self.members_shown.borrow_mut());
+        let shown = apply(&ui.members, shown, next, |entry| self.entry_row(entry));
+        *self.members_shown.borrow_mut() = shown;
+    }
+
+    /// A new row showing `entry`, and a member row's status widgets.
+    fn entry_row(self: &Rc<Self>, entry: &Entry) -> (gtk::ListBoxRow, Option<Presence>) {
+        match entry {
+            Entry::Note(note) => {
+                let note = label(note, &["muted", "small", "members-empty"]);
+                let row = gtk::ListBoxRow::new();
+                row.set_child(Some(&note));
+                row.set_activatable(false);
+                (row, None)
             }
-            if grouped {
+            Entry::Group {
+                title,
+                count,
+                first,
+            } => {
                 let heading = gtk::Box::new(gtk::Orientation::Horizontal, 6);
                 heading.add_css_class("member-group");
                 heading.append(&label(
                     title,
-                    &[if index == 0 {
+                    &[if *first {
                         "member-heading"
                     } else {
                         "member-heading-quiet"
                     }],
                 ));
-                heading.append(&label(&members.len().to_string(), &["muted", "small"]));
-                ui.members
-                    .append(&heading_row(&heading, title, members.len()));
+                heading.append(&label(&count.to_string(), &["muted", "small"]));
+                (heading_row(&heading, title, *count), None)
             }
-            for (section, title) in SECTIONS.into_iter().enumerate() {
-                let rows: Vec<&Member> = members
-                    .iter()
-                    .filter(|(_, at)| *at == section)
-                    .map(|(member, _)| member)
-                    .collect();
-                if rows.is_empty() {
-                    continue;
-                }
+            Entry::Section { title, count } => {
                 let heading = gtk::Box::new(gtk::Orientation::Horizontal, 6);
                 heading.add_css_class("member-section");
                 heading.append(&label(title, &["member-heading-quiet"]));
-                heading.append(&label(&rows.len().to_string(), &["muted", "small"]));
-                ui.members.append(&heading_row(&heading, title, rows.len()));
-                for member in rows {
-                    let status =
-                        status(member).map(|status| status.map_or("unknown", String::as_str));
-                    ui.members.append(&self.member_row(
-                        member,
-                        detail.member_color(member),
-                        status,
-                        section == 1,
-                        grouped && index == 1,
-                    ));
-                }
+                heading.append(&label(&count.to_string(), &["muted", "small"]));
+                (heading_row(&heading, title, *count), None)
             }
+            Entry::Member(member) => {
+                let (row, presence) = self.member_row(member);
+                (row, Some(presence))
+            }
+            Entry::More(loading) => (self.show_more_row(*loading), None),
         }
-        if let Some(loading) = next.more {
-            ui.members.append(&self.show_more_row(loading));
-        }
-        *self.members_shown.borrow_mut() = next;
     }
 
-    /// `status` is `None` for a member nothing watches: no presence dot.
-    fn member_row(
-        self: &Rc<Self>,
-        member: &Member,
-        color: Option<u32>,
-        status: Option<&str>,
-        offline: bool,
-        quiet: bool,
-    ) -> gtk::ListBoxRow {
+    /// A member's row, its status shown by its `Presence`.
+    fn member_row(&self, entry: &MemberEntry) -> (gtk::ListBoxRow, Presence) {
+        let member = &entry.member;
         let line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         line.add_css_class("member");
-        if offline {
-            line.add_css_class("offline");
-        }
-        let view = AvatarView::new(30, status.is_some());
+        let view = AvatarView::new(30, entry.status.is_some());
         view.set(
             &self.images,
             &Avatar::new(
@@ -283,23 +502,13 @@ impl App {
                 &member.avatar_url,
             ),
         );
-        if let Some(status) = status {
-            view.set_presence(status);
-        }
         // Centred, so the highlight keeps 8px above and below it.
         view.root.set_valign(gtk::Align::Center);
         line.append(&view.root);
-        let name = label(
-            &member.display_name,
-            if quiet || offline {
-                &["member-name-quiet"]
-            } else {
-                &["member-name"]
-            },
-        );
+        let name = label(&member.display_name, &[]);
         name.set_ellipsize(gtk::pango::EllipsizeMode::End);
         name.set_hexpand(true);
-        if let Some(color) = color {
+        if let Some(color) = entry.color {
             name.set_markup(&super::roles::colored(&member.display_name, color));
         }
         line.append(&name);
@@ -314,7 +523,9 @@ impl App {
         let row: gtk::ListBoxRow = super::named("GtkListBoxRow", &action);
         row.set_widget_name(&member.id);
         row.set_child(Some(&line));
-        row
+        let presence = Presence { line, name, view };
+        presence.show(entry);
+        (row, presence)
     }
 
     /// The end of a large space's list: "Show more members", for keyboards
@@ -504,4 +715,174 @@ fn heading_row(heading: &gtk::Box, title: &str, count: usize) -> gtk::ListBoxRow
     row.set_child(Some(heading));
     row.set_activatable(false);
     row
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A watched member with `status`, or one nothing watches.
+    fn member(id: &str, status: Option<&str>) -> MemberEntry {
+        let status = status.map(str::to_owned);
+        MemberEntry {
+            member: Member {
+                admin: false,
+                id: id.to_owned(),
+                avatar_id: None,
+                avatar_asset: None,
+                avatar_url: None,
+                username: id.to_owned(),
+                display_name: id.to_uppercase(),
+                owner: false,
+                role_ids: Vec::new(),
+            },
+            color: None,
+            picture: false,
+            quiet: false,
+            section: status
+                .as_ref()
+                .map_or(UNWATCHED, |status| section(Some(status))),
+            status,
+        }
+    }
+
+    fn one(members: Vec<MemberEntry>) -> Vec<Entry> {
+        entries(vec![(String::new(), members)], "No members to show.", None)
+    }
+
+    /// What `entries` shows, as `Heading, count` and member ids.
+    fn shape(entries: &[Entry]) -> Vec<String> {
+        entries
+            .iter()
+            .map(|entry| match entry {
+                Entry::Note(note) => (*note).to_owned(),
+                Entry::Group { title, count, .. } => format!("{title}, {count}"),
+                Entry::Section { title, count } => format!("{title}, {count}"),
+                Entry::Member(member) => member.member.id.clone(),
+                Entry::More(loading) => format!("More {loading}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn sections_keep_the_lists_order_and_count_their_members() {
+        let shown = entries(
+            vec![(
+                String::new(),
+                vec![
+                    member("a", Some("online")),
+                    member("b", Some("offline")),
+                    member("c", Some("idle")),
+                    member("d", Some("unknown")),
+                    member("e", None),
+                ],
+            )],
+            "No members to show.",
+            Some(false),
+        );
+        assert_eq!(
+            shape(&shown),
+            [
+                "Online, 2",
+                "a",
+                "c",
+                "Offline, 1",
+                "b",
+                "Status unavailable, 1",
+                "d",
+                "More members, 1",
+                "e",
+                "More false",
+            ]
+        );
+        assert_eq!(shape(&one(Vec::new())), ["No members to show."]);
+    }
+
+    #[test]
+    fn a_private_channels_others_are_quiet() {
+        let shown = entries(
+            vec![
+                ("In #team".to_owned(), vec![member("a", Some("online"))]),
+                (
+                    "Others in this space".to_owned(),
+                    vec![member("b", Some("offline"))],
+                ),
+            ],
+            "No members to show.",
+            None,
+        );
+        assert_eq!(
+            shape(&shown),
+            [
+                "In #team, 1",
+                "Online, 1",
+                "a",
+                "Others in this space, 1",
+                "Offline, 1",
+                "b"
+            ]
+        );
+        let quiet: Vec<bool> = shown
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Member(member) => Some(member.quiet),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(quiet, [false, true]);
+        assert!(matches!(shown[0], Entry::Group { first: true, .. }));
+        assert!(matches!(shown[3], Entry::Group { first: false, .. }));
+    }
+
+    #[test]
+    fn going_offline_keeps_every_member_row_and_moves_one() {
+        let old = one(vec![
+            member("a", Some("online")),
+            member("b", Some("online")),
+            member("c", Some("offline")),
+        ]);
+        let new = one(vec![
+            member("a", Some("offline")),
+            member("b", Some("online")),
+            member("c", Some("offline")),
+        ]);
+        assert_eq!(shape(&new), ["Online, 1", "b", "Offline, 2", "a", "c"]);
+        let plan = plan(&old, &new);
+        // Both headings' counts changed: new rows. Every member keeps its row.
+        assert_eq!(plan[0], None);
+        assert_eq!(plan[2], None);
+        let kept: Vec<usize> = [1, 3, 4].map(|at| plan[at].unwrap().0).into();
+        assert_eq!(kept, [2, 1, 4]);
+        // One row moves past the other; the third stays.
+        let moved = [1, 3, 4].iter().filter(|&&at| !plan[at].unwrap().1).count();
+        assert_eq!(moved, 1);
+        assert_eq!(plan[4], Some((4, true)));
+    }
+
+    #[test]
+    fn rows_are_built_again_when_more_than_their_status_changed() {
+        let old = one(vec![
+            member("a", Some("online")),
+            member("b", Some("offline")),
+        ]);
+        let mut renamed = member("a", Some("online"));
+        renamed.member.display_name = "Ada".to_owned();
+        // Its picture loaded; and `b` left the watched members: no dot.
+        renamed.picture = true;
+        let new = one(vec![renamed, member("b", None)]);
+        let plan = plan(&old, &new);
+        assert_eq!(shape(&new), ["Online, 1", "a", "More members, 1", "b"]);
+        assert_eq!(plan, [Some((0, true)), None, None, None]);
+    }
+
+    #[test]
+    fn a_member_listed_twice_gets_a_row_for_each() {
+        let old = one(vec![member("a", Some("online"))]);
+        let new = one(vec![
+            member("a", Some("online")),
+            member("a", Some("online")),
+        ]);
+        let plan = plan(&old, &new);
+        assert_eq!(plan, [None, Some((1, true)), None]);
+    }
 }
