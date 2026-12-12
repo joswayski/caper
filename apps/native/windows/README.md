@@ -56,7 +56,8 @@ fixture's stand-in.
 - The message history is one tall `IDCompositionVirtualSurface`. Scrolling
   moves the visual; only newly exposed strips are drawn, a quarter viewport
   ahead of each edge in half-viewport chunks, and far-off content is trimmed.
-  Hover and selection redraw just the rows they touch.
+  Three seconds after scrolling stops, only the viewport and those margins
+  stay drawn. Hover and selection redraw just the rows they touch.
 - Rows are measured lazily from the newest message upward: startup lays out
   only the rows in the first viewport. A width change rewraps existing
   layouts (`SetMaxWidth`) instead of rebuilding them.

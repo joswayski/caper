@@ -167,6 +167,8 @@ pub(crate) const TIMER_EMPTY_SQUISHY: usize = 60;
 const TIMER_RELEASE_HIDDEN: usize = 64;
 /// Gentle ~15 fps ambient noise drift for the navigation glow while focused.
 const TIMER_GLOW: usize = 65;
+/// Scrolling stopped: the history keeps only the rows it needs at rest.
+const TIMER_SETTLE_HISTORY: usize = 66;
 pub(crate) const WHEEL_STEP: f64 = 48.0;
 pub(crate) const WM_MOUSELEAVE: u32 = 0x02A3;
 
@@ -462,6 +464,9 @@ pub struct App {
     /// `release_hidden` freed the history's rows: the window draws again
     /// before it shows (`repaint_released`).
     released: bool,
+    /// `TIMER_SETTLE_HISTORY` fired: the next history update frees the rows
+    /// scrolling drew ahead.
+    settle_history: bool,
     /// The recede line (`recede_line`) the drawn rows show: scrolling moves
     /// only the composition offset, so rows it carries across the line are
     /// redrawn.
@@ -1051,6 +1056,7 @@ impl App {
                 drawn_scale: scale,
                 drawn: None,
                 released: false,
+                settle_history: false,
                 recede_drawn: f64::INFINITY,
                 scroll_top: 0.0,
                 at_end: true,
@@ -3857,6 +3863,13 @@ impl App {
                 TIMER_MEDIA => self.next_gif_frame(),
                 TIMER_AVATARS => self.next_avatar_frame(),
                 files::TIMER_FINE_RELEASE => files::release_fine_timers(),
+                TIMER_SETTLE_HISTORY => {
+                    unsafe {
+                        let _ = KillTimer(Some(self.hwnd), TIMER_SETTLE_HISTORY);
+                    }
+                    self.settle_history = true;
+                    self.need = true;
+                }
                 TIMER_RELEASE_HIDDEN => unsafe {
                     let _ = KillTimer(Some(self.hwnd), TIMER_RELEASE_HIDDEN);
                     if IsIconic(self.hwnd).as_bool() || !IsWindowVisible(self.hwnd).as_bool() {
@@ -5607,10 +5620,36 @@ impl App {
             .min(lim1)
             .max(n0);
         let chunk = (vh * 0.5 * s) as i64;
+        // Scrolling stopped: the rows drawn ahead and left behind, up to two
+        // viewports beyond this band, give their GPU memory back; scrolling
+        // on draws them again in chunks.
+        if std::mem::take(&mut self.settle_history)
+            && let Some((d0, d1)) = self.drawn
+            && d0 <= n0
+            && n1 <= d1
+            && (d0, d1) != (n0, n1)
+        {
+            unsafe {
+                self.vs.Trim(Some(&[RECT {
+                    left: 0,
+                    top: n0 as i32,
+                    right: self.draw_w as i32,
+                    bottom: n1 as i32,
+                }]))?
+            };
+            self.drawn = Some((n0, n1));
+            self.trim_rows();
+        }
         match self.drawn {
             Some((d0, d1)) if n0 < d1 && n1 > d0 => {
                 let n0 = if n0 < d0 { (n0 - chunk).max(lim0) } else { n0 };
                 let n1 = if n1 > d1 { (n1 + chunk).min(lim1) } else { n1 };
+                if n0 < d0 || n1 > d1 {
+                    // Settles once scrolling has drawn nothing for a while.
+                    unsafe {
+                        SetTimer(Some(self.hwnd), TIMER_SETTLE_HISTORY, 3000, None);
+                    }
+                }
                 if n0 < d0 {
                     self.draw_strip(n0, d0)?;
                 }
