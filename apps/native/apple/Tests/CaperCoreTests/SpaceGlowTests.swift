@@ -292,4 +292,43 @@ final class SpaceGlowTests: XCTestCase {
         a.shift(-32)
         XCTAssertEqual(a.y, before - 32, accuracy: 1e-4)
     }
+
+    func testNavGlowHoldsRowPillSteadyWhileAwaitingMeasurement() {
+        var state = SpaceGlowState()
+        state.navMode = true
+        state.navActive = true
+        state.navSpaceTargetY = 75
+        state.navRowRect = SIMD4<Float>(72, 143, 192, 44)
+        state.navExpectingRow = true
+        state.snapNavToTarget()
+        XCTAssertEqual(state.navRowPres.value, 1, accuracy: 1e-4)
+        XCTAssertEqual(state.navRowX.value, 168, accuracy: 1e-4)
+        XCTAssertEqual(state.navRowHW.value, 96, accuracy: 1e-4)
+        XCTAssertEqual(state.navRowHH.value, 22, accuracy: 1e-4)
+
+        // Switching spaces while the new channel row awaits layout must not shrink the pill.
+        state.navSpaceTargetY = 225
+        state.navRowRect = nil
+        state.navExpectingRow = true
+        for _ in 0..<10 {
+            state.stepNav(dt: 1.0 / 60.0)
+            XCTAssertEqual(state.navRowPres.value, 1, accuracy: 1e-4)
+            XCTAssertEqual(state.navRowX.value, 168, accuracy: 1e-4)
+            XCTAssertEqual(state.navRowHW.value, 96, accuracy: 1e-4)
+            XCTAssertEqual(state.navRowHH.value, 22, accuracy: 1e-4)
+        }
+        state.snapNavToTarget()
+        XCTAssertEqual(state.navRowPres.value, 1, accuracy: 1e-4)
+        XCTAssertEqual(state.navRowX.value, 168, accuracy: 1e-4)
+        XCTAssertEqual(state.navRowHW.value, 96, accuracy: 1e-4)
+        XCTAssertEqual(state.navRowHH.value, 22, accuracy: 1e-4)
+
+        // When no row is expected (empty space or collapsed channels), the pill retracts cleanly.
+        state.navExpectingRow = false
+        for _ in 0..<10 {
+            state.stepNav(dt: 1.0 / 60.0)
+        }
+        XCTAssertLessThan(state.navRowPres.value, 0.5)
+        XCTAssertLessThan(state.navRowHW.value, 50)
+    }
 }

@@ -2086,7 +2086,7 @@ internal class NavGlowHostState {
             val awaitingRowMeasure = !first && rowKey != null && rowRect == null
             val targetRowPres = when {
                 rowRect != null -> 1f
-                awaitingRowMeasure -> if (rPres.value > 0.5f) 1f else 0f
+                awaitingRowMeasure -> if (rPres.to > 0.5f) 1f else 0f
                 else -> 0f
             }
             val targetRowX = when {

@@ -479,6 +479,7 @@ import CaperCore
         let selectedSpace = inDirect ? nil : (selectedOverride ?? model.openingSpaceID ?? model.selectedSpaceID)
 
         var activeRow: SpaceGlowRow?
+        var expectingRow = false
         var activeDirectPicture: CaperPicture?
         var directItems: [SpaceGlowDirectItem] = []
 
@@ -486,6 +487,7 @@ import CaperCore
             let conversation = model.directMessages.first { $0.id == dmID }
             if let conversation {
                 if conversation.isSelf(accountID: model.account?.id) {
+                    expectingRow = true
                     activeDirectPicture = model.account?.avatarPicture
                     let rect = selfNotes.convert(selfNotes.bounds, to: sidebar)
                     if rect.width > 0 && rect.height > 0 {
@@ -496,6 +498,7 @@ import CaperCore
                         ?? conversation.pictured(accountID: model.account?.id).first?.avatarPicture
                     let rowView: NSView? = (directRows[dmID] as NSView?) ?? requestButtons[dmID]
                     if let rowView {
+                        expectingRow = true
                         let rect = rowView.convert(rowView.bounds, to: sidebar)
                         if rect.width > 0 && rect.height > 0 {
                             activeRow = SpaceGlowRow(key: "dm:\(dmID)", rect: rect, radius: CaperTheme.Radius.control)
@@ -520,6 +523,7 @@ import CaperCore
         } else if let chID = model.selectedChannelID {
             let rowView: NSView? = browsing ? browseRows[chID] : (channelCards[chID]?.heading ?? channelCards[chID])
             if let rowView {
+                expectingRow = true
                 let rect = rowView.convert(rowView.bounds, to: sidebar)
                 if rect.width > 0 && rect.height > 0 {
                     activeRow = SpaceGlowRow(key: "ch:\(chID)", rect: rect, radius: CaperTheme.Radius.control)
@@ -537,6 +541,7 @@ import CaperCore
             tiles: tiles,
             selectedSpace: selectedSpace,
             activeRow: activeRow,
+            expectingRow: expectingRow,
             inDirect: inDirect,
             activeDirectPicture: activeDirectPicture,
             directItems: directItems,
@@ -657,7 +662,6 @@ import CaperCore
         railOrder.append(joinInvite)
         for child in rail.subviews where child !== glow && !railOrder.contains(where: { $0 === child }) { child.removeFromSuperview() }
         for child in railOrder where child.superview == nil { rail.addSubview(child) }
-        updateGlow()
         let spaceTitle = model.detail?.space.name ?? "Browse"
         if model.detail?.space.isOfficial == true {
             // The official Caper space: a check seal in the botanical accent beside its name.

@@ -33,6 +33,8 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
     private let glow = SpaceGlowView()
     private var glowSpaces: [Space] = []
     private var glowSelected: String?
+    private var suppressScrollGlow = false
+    private var glowMeasureQueued = false
     /// The phone's conversation covers the rail: its glow holds still.
     var railCovered = false { didSet { glow.covered = railCovered } }
     private let card = UIView()
@@ -492,14 +494,20 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard !suppressScrollGlow else { return }
         updateGlow(fromScroll: true)
     }
 
     /// Drives the unified rail + sidebar liquid navigation glow on iOS/iPadOS.
     private func updateGlow(fromScroll: Bool = false) {
         if !fromScroll {
+            let wasSuppressed = suppressScrollGlow
+            suppressScrollGlow = true
+            defer { suppressScrollGlow = wasSuppressed }
             railScroll.layoutIfNeeded()
             card.layoutIfNeeded()
+            channels.layoutIfNeeded()
+            directs.layoutIfNeeded()
         }
         let stageHeight = max(card.bounds.height, railScroll.bounds.height)
         let railTopOffset = glow.convert(CGPoint.zero, to: card).y
@@ -515,6 +523,7 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         let selectedSpace = inDirect ? nil : (live ? (model.openingSpaceID ?? glowSelected) : glowSelected)
 
         var activeRow: SpaceGlowRow?
+        var expectingRow = false
         var activeDirectPicture: CaperPicture?
         var directItems: [SpaceGlowDirectItem] = []
 
@@ -525,11 +534,13 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
                 ? model.account?.avatarPicture
                 : (conv?.peer?.avatarPicture ?? conv?.pictured(accountID: model.account?.id).first?.avatarPicture)
             let targetItem: Item = isSelf ? .selfDirect : .direct(dmID)
-            if let path = directSource.indexPath(for: targetItem),
-               let attrs = directs.layoutAttributesForItem(at: path) {
-                let rect = directs.convert(attrs.frame.insetBy(dx: 10, dy: 2), to: card)
-                if rect.width > 0 && rect.height > 0 {
-                    activeRow = SpaceGlowRow(key: "dm:\(dmID)", rect: rect, radius: CaperTheme.Radius.control)
+            if let path = directSource.indexPath(for: targetItem) {
+                expectingRow = true
+                if let attrs = directs.layoutAttributesForItem(at: path) {
+                    let rect = directs.convert(attrs.frame.insetBy(dx: 10, dy: 2), to: card)
+                    if rect.width > 0 && rect.height > 0 {
+                        activeRow = SpaceGlowRow(key: "dm:\(dmID)", rect: rect, radius: CaperTheme.Radius.control)
+                    }
                 }
             }
             for cell in directs.visibleCells {
@@ -548,12 +559,14 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
             directItems.sort { $0.center < $1.center }
         } else if let chID = selectedChannelID {
             let targetItem: Item = browsingChannels ? .browseResult(chID) : .channel(chID)
-            if let path = dataSource.indexPath(for: targetItem),
-               let attrs = channels.layoutAttributesForItem(at: path) {
-                let raw = CGRect(x: attrs.frame.minX + 10, y: attrs.frame.minY, width: max(0, attrs.frame.width - 20), height: min(attrs.frame.height, 44))
-                let rect = channels.convert(raw, to: card)
-                if rect.width > 0 && rect.height > 0 {
-                    activeRow = SpaceGlowRow(key: "ch:\(chID)", rect: rect, radius: CaperTheme.Radius.control)
+            if let path = dataSource.indexPath(for: targetItem) {
+                expectingRow = true
+                if let attrs = channels.layoutAttributesForItem(at: path) {
+                    let raw = CGRect(x: attrs.frame.minX + 10, y: attrs.frame.minY, width: max(0, attrs.frame.width - 20), height: min(attrs.frame.height, 44))
+                    let rect = channels.convert(raw, to: card)
+                    if rect.width > 0 && rect.height > 0 {
+                        activeRow = SpaceGlowRow(key: "ch:\(chID)", rect: rect, radius: CaperTheme.Radius.control)
+                    }
                 }
             }
         }
@@ -568,6 +581,7 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
             tiles: tiles,
             selectedSpace: selectedSpace,
             activeRow: activeRow,
+            expectingRow: expectingRow,
             inDirect: inDirect,
             activeDirectPicture: activeDirectPicture,
             directItems: directItems,
@@ -576,6 +590,15 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
             railTop: railTopOffset,
             railBottom: railBottom
         )
+
+        if expectingRow && activeRow == nil && view.window != nil && card.bounds.width > 0 && !glowMeasureQueued {
+            glowMeasureQueued = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.glowMeasureQueued = false
+                self.updateGlow()
+            }
+        }
     }
 
     /// Channels, its count, and Manage channels' Create channel and ⋯ menu.
@@ -791,7 +814,6 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         unread = live ? Set(model.unreadSpaces.flatMap(\.channels).map(\.id)) : []
         renderRail(spaces, selected: selectedSpace, unreadSpaces: live ? Set(model.unreadSpaces.map(\.id)) : [])
         glowSpaces = spaces; glowSelected = selectedSpace
-        updateGlow()
 
         let shownName = detail.map { $0.space.demo == true ? "Caper" : $0.space.name } ?? ""
         if detail?.space.isOfficial == true, let seal = UIImage(systemName: OfficialSpace.symbol,
@@ -864,11 +886,14 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
             snapshot.appendItems([.listError])
             snapshot.reconfigureItems(dataSource.snapshot().indexOfItem(.listError) != nil ? [.listError] : [])
         }
+        let wasSuppressed = suppressScrollGlow
+        suppressScrollGlow = true
         dataSource.apply(snapshot, animatingDifferences: false)
         var directSnapshot = NSDiffableDataSourceSnapshot<Int, Item>()
         appendDirect(to: &directSnapshot, live: live)
         directSource.apply(directSnapshot, animatingDifferences: false)
         layoutSplit()
+        suppressScrollGlow = wasSuppressed
         updateGlow()
         let showingFeedback = live && model.isFeedbackTeam && model.showingFeedback
         render(page: feedback, showing: showingFeedback)

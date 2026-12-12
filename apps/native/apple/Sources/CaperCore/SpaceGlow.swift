@@ -340,7 +340,7 @@ public enum SpaceGlow {
     public struct Follow: Equatable, Sendable {
         public var value: Float
         private var velocity: Float = 0
-        private var to: Float
+        public private(set) var to: Float
 
         public static func at(_ value: Float) -> Follow {
             Follow(value: value, velocity: 0, to: value)
@@ -2043,6 +2043,7 @@ public typealias SpaceGlowColor = UIColor
         tiles: [SpaceGlowTile],
         selectedSpace: String?,
         activeRow: SpaceGlowRow?,
+        expectingRow: Bool = false,
         inDirect: Bool,
         activeDirectPicture: CaperPicture?,
         directItems: [SpaceGlowDirectItem] = [],
@@ -2099,6 +2100,7 @@ public typealias SpaceGlowColor = UIColor
                 s.navActive = false
                 s.navSpaceTargetY = nil
                 s.navRowRect = nil
+                s.navExpectingRow = false
                 s.navSelectedSpace = nil
                 s.navSelectedRowKey = nil
                 s.navInDirect = false
@@ -2109,11 +2111,12 @@ public typealias SpaceGlowColor = UIColor
             }
 
             let first = !s.navActive
+            let awaitingRowMeasure = !first && expectingRow && rowRect == nil
             let prevSpace = s.navSelectedSpace
             let prevRowKey = s.navSelectedRowKey
             let prevDirect = s.navInDirect
             let nextSpace = inDirect ? nil : selectedSpace
-            let nextRowKey = activeRow?.key
+            let nextRowKey = awaitingRowMeasure ? prevRowKey : activeRow?.key
             let selectionChanged = nextSpace != prevSpace || nextRowKey != prevRowKey || inDirect != prevDirect
             let prevRowRect = s.navRowRect
             let prevSpaceTargetY = s.navSpaceTargetY
@@ -2161,7 +2164,8 @@ public typealias SpaceGlowColor = UIColor
             s.navActive = true
             s.navSpaceTargetY = spaceTargetY
             s.navRowRect = rowRect
-            s.navRowRadius = Float(activeRow?.radius ?? 10)
+            s.navExpectingRow = expectingRow
+            if let activeRow { s.navRowRadius = Float(activeRow.radius) }
 
             let samePresence = (prevSpaceTargetY != nil) == (spaceTargetY != nil) && (prevRowRect != nil) == (rowRect != nil)
             let sameRowShape: Bool = {
@@ -2176,33 +2180,13 @@ public typealias SpaceGlowColor = UIColor
             }()
             let scrollOnly = !first && !selectionChanged && !s.navMoving && samePresence && sameRowShape
 
-            if first || reduceMotion {
-                let spPres: Float = (!inDirect && spaceTargetY != nil) ? 1 : 0
-                let rowPres: Float = rowRect != nil ? 1 : 0
-                let rCX = rowRect.map { $0.x + $0.z * 0.5 } ?? (railW + 8)
-                let rCY = rowRect.map { $0.y + $0.w * 0.5 } ?? (first ? (spaceTargetY ?? 26) : s.navRowSpring.y)
-                let rHW = rowRect.map { $0.z * 0.5 } ?? 10
-                let rHH = rowRect.map { $0.w * 0.5 } ?? 14
-                let spY = spaceTargetY ?? rCY
-                s.navSpaceSpring = .at(spY)
-                s.navSpaceX.snap(spPres > 0.5 ? railW * 0.5 : (rCX - rHW + 14))
-                s.navSpacePres.snap(spPres)
-                s.navRowSpring = .at(rCY)
-                s.navRowX.snap(rowPres > 0.5 ? rCX : railW + 8)
-                s.navRowHW.snap(rowPres > 0.5 ? rHW : 10)
-                s.navRowHH.snap(rHH)
-                s.navRowPres.snap(rowPres)
-                s.navColA = (
-                    SpaceGlow.Follow.at(targetColors[0].x),
-                    SpaceGlow.Follow.at(targetColors[0].y),
-                    SpaceGlow.Follow.at(targetColors[0].z)
-                )
-                s.navColB = (
-                    SpaceGlow.Follow.at(targetColors[1].x),
-                    SpaceGlow.Follow.at(targetColors[1].y),
-                    SpaceGlow.Follow.at(targetColors[1].z)
-                )
-                s.navMoving = false
+            if first {
+                if rowRect == nil { s.navRowSpring = .at(spaceTargetY ?? 26) }
+                s.navExpectingRow = false
+                s.snapNavToTarget()
+                s.navExpectingRow = expectingRow
+            } else if reduceMotion {
+                s.snapNavToTarget()
             } else if !scrollOnly {
                 s.navMoving = true
             }
@@ -2467,7 +2451,7 @@ public typealias SpaceGlowColor = UIColor
 
 /// What `SpaceGlowView` publishes for its glow thread to draw. The view writes
 /// it under the driver's lock; the glow thread steps the plate and the clock.
-private struct SpaceGlowState {
+struct SpaceGlowState {
     var navMode = false
     var geometry = SIMD3<Float>(60, 20, 13)
     var sidebarWidth: Float = 220
@@ -2493,6 +2477,7 @@ private struct SpaceGlowState {
     var navInDirect = false
     var navSpaceTargetY: Float?
     var navRowRect: SIMD4<Float>?
+    var navExpectingRow = false
     var navRowRadius: Float = 10
     var navSpaceSpring = SpaceGlow.Spring.at(26)
     var navSpaceX = SpaceGlow.Follow.at(30)
@@ -2545,12 +2530,13 @@ private struct SpaceGlowState {
 
     mutating func snapNavToTarget() {
         let railW = geometry.x
+        let awaitingRowMeasure = navActive && navExpectingRow && navRowRect == nil
         let spPres: Float = (!navInDirect && navSpaceTargetY != nil) ? 1 : 0
-        let rowPres: Float = navRowRect != nil ? 1 : 0
-        let rCX = navRowRect.map { $0.x + $0.z * 0.5 } ?? (railW + 8)
+        let rowPres: Float = navRowRect != nil ? 1 : (awaitingRowMeasure && navRowPres.to > 0.5 ? 1 : 0)
+        let rCX = navRowRect.map { $0.x + $0.z * 0.5 } ?? (awaitingRowMeasure ? navRowX.to : railW + 8)
         let rCY = navRowRect.map { $0.y + $0.w * 0.5 } ?? navRowSpring.y
-        let rHW = navRowRect.map { $0.z * 0.5 } ?? 10
-        let rHH = navRowRect.map { $0.w * 0.5 } ?? 14
+        let rHW = navRowRect.map { $0.z * 0.5 } ?? (awaitingRowMeasure ? navRowHW.to : 10)
+        let rHH = navRowRect.map { $0.w * 0.5 } ?? (awaitingRowMeasure ? navRowHH.to : 14)
         let spY = navSpaceTargetY ?? rCY
         navSpaceSpring = .at(spY)
         navSpaceX.snap(spPres > 0.5 ? railW * 0.5 : (rCX - rHW + 14))
@@ -2558,7 +2544,7 @@ private struct SpaceGlowState {
         navRowSpring = .at(rCY)
         navRowX.snap(rowPres > 0.5 ? rCX : railW + 8)
         navRowHW.snap(rowPres > 0.5 ? rHW : 10)
-        navRowHH.snap(rHH)
+        navRowHH.snap(rowPres > 0.5 ? rHH : 14)
         navRowPres.snap(rowPres)
         navColA.0.snap(navTargetColors[0].x); navColA.1.snap(navTargetColors[0].y); navColA.2.snap(navTargetColors[0].z)
         navColB.0.snap(navTargetColors[1].x); navColB.1.snap(navTargetColors[1].y); navColB.2.snap(navTargetColors[1].z)
@@ -2569,13 +2555,18 @@ private struct SpaceGlowState {
         let railW = geometry.x
 
         let rowRect = navRowRect.map { ($0.x + $0.z * 0.5, $0.y + $0.w * 0.5, $0.z * 0.5, $0.w * 0.5) }
+        let awaitingRowMeasure = navActive && navExpectingRow && rowRect == nil
         let targetSpPres: Float = (!navInDirect && navSpaceTargetY != nil) ? 1 : 0
         let targetSpX: Float = targetSpPres > 0.5 ? railW * 0.5 : (rowRect.map { $0.0 - $0.2 + 14 } ?? railW * 0.5)
         let targetSpY: Float = navSpaceTargetY ?? rowRect?.1 ?? 26
-        let targetRowPres: Float = rowRect != nil ? 1 : 0
+        let targetRowPres: Float = rowRect != nil ? 1 : (awaitingRowMeasure && navRowPres.to > 0.5 ? 1 : 0)
         let (targetRowX, targetRowY, targetRowHW, targetRowHH): (Float, Float, Float, Float)
         if let (cx, cy, hw, hh) = rowRect {
             (targetRowX, targetRowY, targetRowHW, targetRowHH) = (cx, cy, hw, hh)
+        } else if awaitingRowMeasure {
+            // Hold the existing row target while a newly selected row awaits its first
+            // layout measurement so switching spaces never shrinks and re-blooms the pill.
+            (targetRowX, targetRowY, targetRowHW, targetRowHH) = (navRowX.to, navRowSpring.y, navRowHW.to, navRowHH.to)
         } else {
             // Hold the current row y if no row is active so the pill never
             // flies across the sidebar toward the space tile.
