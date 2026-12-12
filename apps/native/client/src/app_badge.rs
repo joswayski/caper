@@ -8,6 +8,10 @@ use std::time::{Duration, Instant};
 
 /// How often the count is read while nothing else reads it.
 const POLL: Duration = Duration::from_secs(15);
+/// How long after the window's own read the badge waits to read for itself.
+/// The window reads on the same 15 s cadence, so without the slack the two
+/// timers race and about every other interval both send the request.
+const AFTER_OBSERVED: Duration = Duration::from_secs(20);
 
 #[derive(Default)]
 struct State {
@@ -18,7 +22,7 @@ struct State {
     /// nothing and leaves the title, launcher and taskbar badge alone.
     shown: Option<u64>,
     /// When the window last read the same count itself (`Badge::observed`):
-    /// the next poll waits a full interval from then.
+    /// the next poll waits `AFTER_OBSERVED` from then.
     observed: Option<Instant>,
 }
 
@@ -50,7 +54,7 @@ impl<H: Host> Badge<H> {
                 if let Some(token) = state.token.clone() {
                     if let Some(left) = state
                         .observed
-                        .and_then(|at| POLL.checked_sub(at.elapsed()))
+                        .and_then(|at| AFTER_OBSERVED.checked_sub(at.elapsed()))
                         .filter(|left| !left.is_zero())
                     {
                         state = wake.wait_timeout(state, left).unwrap().0;
