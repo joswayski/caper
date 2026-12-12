@@ -78,7 +78,7 @@ import VoiceActivity from "./VoiceActivity";
 import { Speaking, SpeakingStore } from "./speaking";
 import ChannelSidebar from "./ChannelSidebar";
 import RoomResize from "./RoomResize";
-import { useBrowseSwipe } from "../spaces/browseTransition";
+import { TAP, useBrowseSwipe } from "../spaces/browseTransition";
 import { haptics } from "../haptics.ts";
 import { useMembersDrawer } from "../spaces/membersDrawer";
 import { RING_MS } from "../spaces/IncomingCall";
@@ -918,7 +918,50 @@ export default function Call({
   // otherwise they float over its right edge below the header.
   const [membersBeside, setMembersBeside] = useState<boolean>();
   const [hideOwnSharePreview, setHideOwnSharePreview] = useState(false);
-  const membersShown = (membersVisible || members.closing) && !!membersPanel;
+  // Wider layouts slide the member column in from the room's right edge with the
+  // phone drawer's timing: a negative right margin hides it, so the conversation
+  // narrows as it arrives instead of jumping, and the list never squeezes.
+  // Closing slides it back out before it unmounts.
+  const [membersLeaving, setMembersLeaving] = useState(false);
+  const [membersBefore, setMembersBefore] = useState(membersVisible);
+  if (membersBefore !== membersVisible) {
+    setMembersBefore(membersVisible);
+    setMembersLeaving(
+      !membersVisible && !narrow && !!membersPanel && !matchMedia("(prefers-reduced-motion: reduce)").matches,
+    );
+  }
+  const membersSlide = useRef<Animation>(undefined);
+  const membersSlid = useRef(membersVisible);
+  useLayoutEffect(() => {
+    if (membersSlid.current === membersVisible) return;
+    membersSlid.current = membersVisible;
+    const panel = roomRef.current?.querySelector<HTMLElement>(":scope > .space-member-presence");
+    const running = membersSlide.current;
+    membersSlide.current = undefined;
+    if (!panel || narrow || matchMedia("(prefers-reduced-motion: reduce)").matches) return running?.cancel();
+    const hidden = -panel.offsetWidth;
+    // A reversal carries on from where the running slide has got to.
+    const from = running ? parseFloat(getComputedStyle(panel).marginRight) : membersVisible ? hidden : 0;
+    running?.cancel();
+    const to = membersVisible ? 0 : hidden;
+    panel.inert = !membersVisible;
+    const slide = panel.animate([{ marginRight: `${from}px` }, { marginRight: `${to}px` }], {
+      ...TAP,
+      duration: Math.max(160, (TAP.duration * Math.abs(to - from)) / -hidden),
+      fill: "forwards",
+    });
+    membersSlide.current = slide;
+    slide.finished.then(
+      () => {
+        if (membersSlide.current !== slide) return;
+        membersSlide.current = undefined;
+        if (membersVisible) slide.cancel();
+        else setMembersLeaving(false);
+      },
+      () => {},
+    );
+  }, [membersVisible]);
+  const membersShown = (membersVisible || members.closing || membersLeaving) && !!membersPanel;
   useLayoutEffect(() => {
     const room = roomRef.current;
     if (!room || !membersShown || narrow) return setMembersBeside(undefined);
@@ -3095,7 +3138,7 @@ export default function Call({
             onClick={onNavigationToggle}
           />
         )}
-        {(membersVisible || members.closing) && membersPanel && (
+        {membersShown && (
           <>
             <button
               type="button"
