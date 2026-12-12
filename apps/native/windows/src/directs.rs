@@ -2004,11 +2004,13 @@ impl App {
         if !shown {
             self.set_empty_squishy_timer(false);
             self.flush_empty_squishy();
-            self.empty_squishy_bounds = None;
-            if self.empty_drawn.is_none() {
+            self.empty_drawn = None;
+            // Bounds mark a panel on screen. `empty_drawn` only caches its
+            // last frame, and the caper's animation clears it, so it can't
+            // say whether the panel still needs moving away.
+            if self.empty_squishy_bounds.take().is_none() {
                 return Ok(());
             }
-            self.empty_drawn = None;
             return self.empty_p.offset(-10_000.0, 0.0);
         }
         let scene_key = self
