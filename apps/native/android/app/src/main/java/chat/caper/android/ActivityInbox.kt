@@ -34,6 +34,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import chat.caper.android.data.ActivityFilter
 import chat.caper.android.data.ActivityItem
 import chat.caper.android.data.feedbackAge
@@ -94,10 +95,13 @@ private data class ActivityInboxAccountSlice(
         // Rows (or "all caught up") loaded ahead, or a load on its way, show at once and refresh in place.
         val loaded = viewModel.activityInbox.value
         viewModel.loadActivity(poll = loaded.loading || loaded.loaded || loaded.items.isNotEmpty())
-        // No requests while Caper is in the background; the next tick after its return polls again.
-        while (true) {
-            delay(15_000)
-            if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && !viewModel.activityInbox.value.loading) viewModel.loadActivity(poll = true)
+        // The 15-second refresh runs only while Caper is in front: in the background
+        // nothing wakes, and the first tick after its return polls again.
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                delay(15_000)
+                if (!viewModel.activityInbox.value.loading) viewModel.loadActivity(poll = true)
+            }
         }
     }
     val closable = picking.isEmpty() && reacting == null

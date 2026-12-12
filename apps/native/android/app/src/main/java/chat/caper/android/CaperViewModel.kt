@@ -3993,6 +3993,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         if (recent.isEmpty()) return
         val app = getApplication<Application>()
         val loader = AttachmentImages.loader(app)
+        val framePx = (360 * app.resources.displayMetrics.density).toInt()
         val requests = LinkedHashMap<String, coil3.request.ImageRequest>()
         fun addEmbed(url: String?) {
             if (url.isNullOrBlank() || !isWebLink(url) || requests.size >= 16) return
@@ -4004,11 +4005,19 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
             for (attachment in message.content.attachments) {
                 if (requests.size >= 16) break
                 if (attachment.unavailable || attachment.spoiler || attachment.state == AttachmentState.FAILED) continue
-                if (attachment.kind != "image" && attachment.kind != "video") continue
-                val url = attachment.previewUrl ?: attachment.url ?: continue
-                val variant = if (attachment.previewUrl != null) "preview" else "full"
-                val key = "${attachment.id}:$variant"
-                requests.putIfAbsent(key, AttachmentImages.request(app, url, key))
+                // The timeline's own request (`AttachmentImage`, key `<id>:display`): a still image's
+                // preview or original, or a video's poster. GIFs load with their own decoder and key.
+                val url = when {
+                    attachment.kind == "image" && attachment.contentType != "image/gif" -> attachment.previewUrl ?: attachment.url
+                    attachment.kind == "video" -> attachment.previewUrl
+                    else -> null
+                } ?: continue
+                val key = "${attachment.id}:display"
+                // Decoded no larger than the biggest frame it shows in (360 dp), not at full resolution.
+                requests.putIfAbsent(
+                    key,
+                    AttachmentImages.request(app, url, key).newBuilder().size(framePx, framePx).scale(coil3.size.Scale.FILL).build(),
+                )
             }
             for (embed in message.content.embeds) {
                 for (block in embed.blocks) {
