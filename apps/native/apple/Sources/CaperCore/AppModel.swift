@@ -2666,7 +2666,7 @@ public final class AppModel {
             // Removed from the open space elsewhere (or it was deleted).
             if voice.isActive(spaceID: current.space.id) { voice.leaveImmediately() }
             await removeCurrentSpace(id: current.space.id)
-            navigationError = "This space is no longer available."
+            showSpaceNotice(Self.spaceGone)
             return
         }
         guard selectedDirectMessageID == nil else { return }
@@ -2898,11 +2898,16 @@ public final class AppModel {
         } catch {
             guard navigationGeneration == navigation, generation == attempt, cacheValid() else { return }
             let missingSpace = (error as? APIError)?.status == 404 && !spaceVerified
-            navigationError = missingSpace ? "This space is no longer available." : FriendlyError.message(for: error)
             if missingSpace {
+                // A passing notice, as web's: the space shown meanwhile may be
+                // another one that works, and there is nothing to retry.
+                navigationTarget = nil
+                showSpaceNotice(Self.spaceGone)
                 spaces.removeAll { $0.id == space.id }
                 invitations.removeAll { $0.id == space.id }
                 invalidateNavigation(spaceID: space.id)
+            } else {
+                navigationError = FriendlyError.message(for: error)
             }
             if let apiError = error as? APIError, [401, 403, 404].contains(apiError.status),
                selectedSpaceID == space.id, !spaceVerified || channelID == nil || selectedChannelID == channelID {
@@ -3616,6 +3621,8 @@ public final class AppModel {
         try await api.dismissOfficialSpace()
         guard generation == attempt else { throw CancellationError() }
     }
+
+    static let spaceGone = "This space is no longer available."
 
     func showSpaceNotice(_ text: String) {
         spaceNotice = text
