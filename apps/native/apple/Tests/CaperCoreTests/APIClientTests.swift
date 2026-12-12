@@ -2763,6 +2763,58 @@ final class APIClientTests: XCTestCase {
     }
 
     @MainActor
+    func testChannelEventsSendEachReadOnceAndLeaveTheDirectMessageListAlone() async throws {
+        let model = AppModel(api: client(), landingDefaults: UserDefaults(suiteName: "caper.tests.\(UUID().uuidString)")!)
+        model.account = Account(id: "owner0000001", username: "owner", displayName: "Owner")
+        let space = Space(id: "Space1234567", name: "S", ownerId: "owner0000001", demo: nil)
+        let channel = Channel(id: "chan00000001", spaceId: space.id, name: "one", private: false)
+        let detail = SpaceDetail(space: space, channels: [channel], members: [])
+        model.detail = detail
+        let read = "/api/spaces/Space1234567/channels/chan00000001/read"
+        let paths = RequestedPaths()
+        let readSent = expectation(description: "read sent")
+        var heldRead: MockURLProtocol?
+        MockURLProtocol.deferred = { request, urlRequest in
+            guard urlRequest.url?.path == read, heldRead == nil else { return false }
+            paths.append(read)
+            heldRead = request; readSent.fulfill(); return true
+        }
+        MockURLProtocol.handler = { request in
+            let path = request.url!.path
+            paths.append(path)
+            switch path {
+            case "/api/spaces/Space1234567": return (200, try JSONEncoder().encode(detail))
+            case "/api/spaces/unread":
+                return (200, Data(#"{"spaces":[{"id":"Space1234567","channels":[{"id":"chan00000001","lastSeq":"3","readSeq":"1"}]}],"feedbackWaiting":0}"#.utf8))
+            case "/api/chat/channels/chan00000001/messages":
+                return (200, chatHistory(channel.id, sequences: [1, 2, 3], cursor: 3, hasMore: false))
+            case "/api/chat/session":
+                return (200, Data(#"{"token":"chat-secret","author":{"id":"owner0000001","name":"Owner","isGuest":false}}"#.utf8))
+            default: return (204, Data())
+            }
+        }
+        await model.select(channel: channel)
+        await waitUntil { model.channelNewMessagesDividerID() != nil }
+        let unread = { paths.all.filter { $0 == "/api/spaces/unread" }.count }
+        let opened = unread()
+        // Coming to the front reads through message 3 and refreshes once.
+        model.applicationActivityChanged(active: true)
+        await fulfillment(of: [readSent], timeout: 2)
+        // More events in the open channel while that read is on its way, and
+        // the front refresh tries the same read again: nothing new to send.
+        model.chat.onReadCursor?()
+        model.chat.onReadCursor?()
+        await waitUntil { unread() == opened + 1 }
+        heldRead?.respond(status: 204)
+        // The read's own refresh, about a second later.
+        for _ in 0..<300 where unread() < opened + 2 { try? await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(unread(), opened + 2)
+        XCTAssertEqual(paths.all.filter { $0 == read }.count, 1, "each cursor is sent once")
+        XCTAssertEqual(paths.all.filter { $0 == "/api/dms" }.count, 1, "only coming to the front refetches the DM list")
+        await model.logout()
+    }
+
+    @MainActor
     func testRepeatChannelSelectionPreservesDraftAndCancelsPendingNavigation() async throws {
         let model = AppModel(api: client())
         let first = Channel(id: "chan00000001", spaceId: "space0000001", name: "one", private: false)

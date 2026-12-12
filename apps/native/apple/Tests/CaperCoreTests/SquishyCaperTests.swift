@@ -76,6 +76,39 @@ final class SquishyCaperTests: XCTestCase {
         XCTAssertLessThan(lowest, -0.1, "the loader still hops")
     }
 
+    func testIdlePlayIsPacedWhileSquishesAndHoverRunEveryFrame() {
+        let engine = SquishyCaperEngine(reducedMotion: false)
+        engine.restsWhenIdle = false
+        var sparkled = false
+        // Twenty seconds of a loader's paced idle: bounce, sneaky peek, blinks and sparkles.
+        for _ in 0..<600 {
+            engine.step(rawDt: 1.0 / 30.0)
+            sparkled = sparkled || !engine.particles.isEmpty
+            XCTAssertFalse(engine.isActiveMotion, "idle at \(engine.elapsed)s")
+        }
+        XCTAssertTrue(sparkled)
+
+        engine.press(nx: 0, ny: 0)
+        XCTAssertTrue(engine.isActiveMotion)
+        engine.release()
+        for _ in 0..<60 {
+            engine.step(rawDt: 1.0 / 60.0)
+            XCTAssertTrue(engine.isActiveMotion, "reacting at \(engine.elapsed)s")
+        }
+        for _ in 0..<300 { engine.step(rawDt: 1.0 / 60.0) }
+        XCTAssertFalse(engine.isActiveMotion)
+
+        // A pointer over it on the Mac follows at full rate.
+        engine.move(nx: 0.4, ny: -0.2)
+        XCTAssertTrue(engine.isActiveMotion)
+        engine.leave()
+        XCTAssertFalse(engine.isActiveMotion)
+
+        engine.reset(error: true)
+        for _ in 0..<60 { engine.step(rawDt: 1.0 / 30.0) }
+        XCTAssertFalse(engine.isActiveMotion, "the error's worried face is its rest")
+    }
+
     func testReducedMotionDisablesBounceWhileSwappingFaces() {
         let engine = SquishyCaperEngine(reducedMotion: true)
         for _ in 0..<60 {

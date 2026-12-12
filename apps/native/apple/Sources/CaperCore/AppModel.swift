@@ -746,7 +746,12 @@ public final class AppModel {
     public func channelUnread(_ id: String) -> Bool { unreadSpaces.contains { $0.channels.contains { $0.id == id } } }
     @ObservationIgnored private var unreadRevision = 0
     @ObservationIgnored private var unreadRefreshScheduled = false
+    /// Whether the scheduled unread refresh also refetches the DM list.
+    @ObservationIgnored private var unreadRefreshDirect = false
     @ObservationIgnored private var channelReads: [String: String] = [:]
+    /// The read cursor being sent for each conversation, so overlapping
+    /// events don't send the same one twice.
+    @ObservationIgnored private var sendingReads: [String: String] = [:]
     public var openingSpaceID: String?
     public var openingChannelID: String?
     /// Voice availability by media root ("general" or a channel id); nil while unchecked.
@@ -856,9 +861,11 @@ public final class AppModel {
         voicePresence = VoicePresenceModel(api: api)
         visitVoicePresence = VoicePresenceModel(api: api)
         directCallPresence = VoicePresenceModel(api: api)
+        // Every sequenced event in the open conversation. A read it sends
+        // refreshes unread state once acknowledged; an event nobody reads
+        // (in the background) leaves that to its notification and the polls.
         chatModel.onReadCursor = { [weak self] in
             self?.markSelectedDirectRead()
-            self?.scheduleUnreadRefresh()
         }
         chatModel.onThreadRead = { [weak self] in
             guard let self else { return }
@@ -2395,9 +2402,11 @@ public final class AppModel {
               selectedDirectMessage?.status != .incoming,
               let history = chat.currentSnapshot(), history.channel?.id == id, history.hasNewer != true,
               let index = directMessages.firstIndex(where: { $0.id == id }),
-              (try? Sequence.compare(history.cursor, directMessages[index].readSeq)) == .orderedDescending else { return }
+              advances(history.cursor, past: directMessages[index].readSeq, of: id) else { return }
         let attempt = generation
+        sendingReads[id] = history.cursor
         Task {
+            defer { if sendingReads[id] == history.cursor { sendingReads[id] = nil } }
             do {
                 try await api.markDirectMessageRead(id: id, seq: history.cursor)
                 guard generation == attempt, let current = directMessages.firstIndex(where: { $0.id == id }) else { return }
@@ -2410,20 +2419,34 @@ public final class AppModel {
         }
     }
 
-    /// Live notifications refresh unread state between polls; a burst of them
-    /// coalesces into one request about a second after the first.
-    public func scheduleUnreadRefresh() {
-        guard account != nil, !unreadRefreshScheduled else { return }
+    /// Whether `cursor` is past both `read` and a read of `id` still being sent.
+    private func advances(_ cursor: String, past read: String, of id: String) -> Bool {
+        [read, sendingReads[id]].compactMap { $0 }.allSatisfy {
+            (try? Sequence.compare(cursor, $0)) == .orderedDescending
+        }
+    }
+
+    /// Live notifications and reads refresh unread state between polls; a
+    /// burst of them coalesces into one request about a second after the
+    /// first. A channel read changes no DM row, so it passes
+    /// `directMessages: false` and leaves the DM list out.
+    public func scheduleUnreadRefresh(directMessages: Bool = true) {
+        guard account != nil else { return }
+        unreadRefreshDirect = unreadRefreshDirect || directMessages
+        guard !unreadRefreshScheduled else { return }
         unreadRefreshScheduled = true
         let attempt = generation
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(1))
-            self?.unreadRefreshScheduled = false
-            guard self?.generation == attempt else { return }
+            guard let self else { return }
+            let direct = unreadRefreshDirect
+            unreadRefreshScheduled = false
+            unreadRefreshDirect = false
+            guard generation == attempt else { return }
             // DM rows carry their own unread state: refresh them with the
             // badge, so a new DM's row doesn't wait for the 15-second poll.
-            await self?.refreshDirectMessages()
-            await self?.refreshUnreadSpaces()
+            if direct { await refreshDirectMessages() }
+            await refreshUnreadSpaces()
         }
     }
 
@@ -2504,9 +2527,11 @@ public final class AppModel {
         guard unreadVisitReady, foreground, !browseCoversConversation, account != nil, selectedDirectMessageID == nil, !markedHere,
               let spaceID = detail?.space.id, !spaceID.isEmpty, let id = selectedChannelID,
               let history = chat.currentSnapshot(), history.channel?.id == id, history.hasNewer != true,
-              (try? Sequence.compare(history.cursor, channelReads[id] ?? "0")) == .orderedDescending else { return }
+              advances(history.cursor, past: channelReads[id] ?? "0", of: id) else { return }
         let attempt = generation, cursor = history.cursor
+        sendingReads[id] = cursor
         Task {
+            defer { if sendingReads[id] == cursor { sendingReads[id] = nil } }
             do {
                 try await api.markChannelRead(spaceID: spaceID, channelID: id, seq: cursor)
                 guard generation == attempt else { return }
@@ -2519,7 +2544,7 @@ public final class AppModel {
                     }
                     return next.channels.isEmpty ? nil : next
                 }
-                scheduleUnreadRefresh()
+                scheduleUnreadRefresh(directMessages: false)
             } catch { /* Retry on the next foreground poll or committed cursor. */ }
         }
     }
@@ -2553,7 +2578,7 @@ public final class AppModel {
         }
         Task {
             try? await api.markChannelRead(spaceID: spaceID, channelID: id, seq: seq)
-            if generation == attempt { scheduleUnreadRefresh() }
+            if generation == attempt { scheduleUnreadRefresh(directMessages: false) }
         }
         return true
     }

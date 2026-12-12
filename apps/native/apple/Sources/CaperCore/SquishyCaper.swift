@@ -32,6 +32,8 @@ public final class SquishyCaperEngine {
         public var maxAge: CGFloat
         public var rotation: CGFloat
         public var spin: CGFloat
+        /// An idle sparkle, not a reaction's burst.
+        public var ambient = false
     }
 
     public struct Callout {
@@ -188,6 +190,17 @@ public final class SquishyCaperEngine {
         !pressed && mood == .idle && particles.isEmpty && callout == nil
             && abs(squish) < 0.002 && abs(squishVelocity) < 0.002
             && (reducedMotion || woundDown)
+    }
+
+    /// Someone is moving the caper, or its reaction plays: draw every display
+    /// frame (web's `isActiveMotion`). Otherwise only the gentle idle bounce,
+    /// peek, blink and sparkles play, at about 30 fps. The peek's lean stays
+    /// under 0.1 rad and 1 rad/s; a squish's spin settles before its face does.
+    public var isActiveMotion: Bool {
+        pressed || hovering || mood != (error ? Mood.worried : Mood.idle) || callout != nil
+            || particles.contains { !$0.ambient }
+            || [squish, squishVelocity, pull.x, pull.y, pullVelocity.x, pullVelocity.y].contains { abs($0) > 0.002 }
+            || abs(spin) > 0.1 || abs(spinVelocity) > 1
     }
 
     private var woundDown: Bool {
@@ -561,7 +574,8 @@ public final class SquishyCaperEngine {
             age: 0,
             maxAge: 0.85,
             rotation: angle,
-            spin: side * 2.4
+            spin: side * 2.4,
+            ambient: true
         ))
         if particles.count > 16 {
             particles.removeFirst(particles.count - 16)
@@ -1299,7 +1313,7 @@ private final class WeakDisplayLinkProxy: NSObject {
     public var onReportSquishes: ((Int, Int) -> Void)? {
         didSet { reporter.onFlush = onReportSquishes }
     }
-    /// Stops the 60fps display link and flushes pending squishes whenever hidden or inactive.
+    /// Stops the display link and flushes pending squishes whenever hidden or inactive.
     public var isActive: Bool = true {
         didSet { syncLoop() }
     }
@@ -1308,6 +1322,8 @@ private final class WeakDisplayLinkProxy: NSObject {
     }
     private let reporter = SquishyReporter()
     nonisolated(unsafe) private var displayLink: CADisplayLink?
+    /// Whether the display link runs at the idle play's 30 fps.
+    private var paced = false
     private var lastTimestamp: CFTimeInterval = 0
     private var lastCaption: String?
     private var lastHintAlpha: CGFloat = -1
@@ -1377,13 +1393,24 @@ private final class WeakDisplayLinkProxy: NSObject {
         }
     }
 
+    /// Starts the display link, or re-paces a running one: every display frame
+    /// (up to 120 Hz) while someone moves the caper or a reaction plays, about
+    /// 30 fps for the idle play, like web. `dt` comes from frame timestamps.
     private func startLoop() {
-        guard displayLink == nil else { return }
-        lastTimestamp = 0
-        let proxy = WeakDisplayLinkProxy(self)
-        let link = CADisplayLink(target: proxy, selector: #selector(WeakDisplayLinkProxy.step(_:)))
-        link.add(to: .main, forMode: .common)
-        displayLink = link
+        let link: CADisplayLink
+        if let displayLink {
+            link = displayLink
+        } else {
+            lastTimestamp = 0
+            link = CADisplayLink(target: WeakDisplayLinkProxy(self), selector: #selector(WeakDisplayLinkProxy.step(_:)))
+            link.add(to: .main, forMode: .common)
+            displayLink = link
+            paced = false
+        }
+        let idle = !engine.isActiveMotion
+        guard idle != paced else { return }
+        paced = idle
+        link.preferredFrameRateRange = idle ? CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30) : .default
     }
 
     private func stopLoop() {
@@ -1407,6 +1434,7 @@ private final class WeakDisplayLinkProxy: NSObject {
             return
         }
         engine.step(rawDt: CGFloat(dt))
+        startLoop()
         updateCallout()
         notifyCaptionIfNeeded()
         setNeedsDisplay()
@@ -1573,7 +1601,7 @@ public struct SquishyCaperView: UIViewRepresentable {
     public var onReportSquishes: ((Int, Int) -> Void)? {
         didSet { reporter.onFlush = onReportSquishes }
     }
-    /// Stops the 60fps animation timer and flushes pending squishes whenever hidden or inactive.
+    /// Stops the animation timer and flushes pending squishes whenever hidden or inactive.
     public var isActive: Bool = true {
         didSet { syncLoop() }
     }
@@ -1670,10 +1698,15 @@ public struct SquishyCaperView: UIViewRepresentable {
         }
     }
 
+    /// Starts the timer, or re-paces a running one: 60 fps while someone moves
+    /// the caper or a reaction plays, about 30 fps for the idle play, like web.
+    /// Re-pacing keeps `lastTick`, so `dt` stays the real time between ticks.
     private func startLoop() {
-        guard timer == nil else { return }
-        lastTick = ProcessInfo.processInfo.systemUptime
-        let t = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+        if timer == nil { lastTick = ProcessInfo.processInfo.systemUptime }
+        let interval = engine.isActiveMotion ? 1.0 / 60.0 : 1.0 / 30.0
+        guard timer?.timeInterval != interval else { return }
+        timer?.invalidate()
+        let t = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
         RunLoop.main.add(t, forMode: .common)
@@ -1703,6 +1736,7 @@ public struct SquishyCaperView: UIViewRepresentable {
             return
         }
         engine.step(rawDt: CGFloat(dt))
+        startLoop()
         updateCallout()
         notifyCaptionIfNeeded()
         needsDisplay = true
