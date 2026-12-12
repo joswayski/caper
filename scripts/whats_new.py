@@ -157,7 +157,11 @@ them. If a change also touches something everyone sees, describe only that. Neve
 invent capabilities, benchmarks, availability, rollout success, or guarantees.
 Do not infer camera, screen sharing, invite links or custom roles from unrelated
 changes. Plain text only, no HTML, markup, control characters or numeric
-performance claims. Supply title, body, platforms and full evidence commit SHAs
+performance claims. Never put %, ms or fps after a number or write "x faster"
+or "times faster", even for a real setting like a zoom level or frame rate:
+the host throws out the whole release when one appears. Say it in words
+instead, such as "zoom in up to eight times". Never mention commits, commit
+IDs, pull requests or version numbers. Supply title, body, platforms and full evidence commit SHAs
 only; the host, not you, assigns revision, sequence and publication date.
 """
 
