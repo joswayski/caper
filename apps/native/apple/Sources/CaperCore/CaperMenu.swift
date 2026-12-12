@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// One entry of a Caper menu: the app's own popup and context menu, drawn the
@@ -26,6 +27,9 @@ public struct CaperMenuItem {
     public var identifier: String?
     /// A small leading SF Symbol (web's Lucide icon), tinted like the title.
     public var symbol: String?
+    /// Colours `symbol` and draws the title at full strength, for a status
+    /// line such as your presence ("Grok · Online" with its green dot).
+    public var symbolTint: CGColor?
 
     public init(title: String, detail: String? = nil, kind: Kind, isEnabled: Bool = true, isSelected: Bool = false,
                 isDestructive: Bool = false, identifier: String? = nil, symbol: String? = nil) {

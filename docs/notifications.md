@@ -118,9 +118,9 @@ counts, badges and the inbox keep updating, and nothing is delivered later.
   (a toggle switch for turning it on indefinitely or off, timed presets only
   while off, and active status with Turn off while on). Every client's account
   bar opens the quick menu alongside Edit profile from clicking your name and
-  avatar (showing the pause presets while off and only Turn off Do Not Disturb
-  while on), while Notifications lives in the Space Rail footer (switching to a
-  bell-slash icon with a muted badge while Do Not Disturb is active).
+  avatar (a Pause notifications row that expands to the presets while off,
+  and only Turn off Do Not Disturb while on), while Notifications lives in the
+  Space Rail footer (switching to a bell-slash icon with a muted badge while Do Not Disturb is active).
   While on, a moon replaces the presence dot on your own
   avatar and "Do Not Disturb" shows under your name, with the end as `Until 3:45
   PM`, `Until tomorrow at 8:00 AM`, `Until Thu 8:00 AM`, `Until Dec 3, 8:00 AM` or

@@ -3164,13 +3164,48 @@ button.voice-strip-open {
 .dnd-menu > strong {
   padding: 8px 8px 4px;
 }
-.dnd-menu > button {
+.dnd-menu button {
   min-height: 38px;
   padding: 10px 8px;
 }
 @media (max-width: 760px), (pointer: coarse) {
-  .dnd-menu > button {
+  .dnd-menu button {
     min-height: 44px;
+  }
+}
+.call-settings-panel .dnd-menu-pause {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-inline: 10px;
+}
+.dnd-menu-pause > span {
+  flex: 1;
+}
+.dnd-menu-pause > svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  color: var(--text-muted);
+}
+.dnd-menu-pause > .dnd-menu-chevron {
+  width: 14px;
+  height: 14px;
+  transition: transform var(--motion-fast) var(--ease-out);
+}
+.dnd-menu-pause[aria-expanded="true"] > .dnd-menu-chevron {
+  transform: rotate(90deg);
+}
+/* Durations line up with Pause notifications' label. */
+.dnd-menu-choices {
+  display: grid;
+}
+.call-settings-panel .dnd-menu-choices button {
+  padding-left: 33px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .dnd-menu-pause > .dnd-menu-chevron {
+    transition: none;
   }
 }
 .dnd-menu .dnd-error {

@@ -89,6 +89,9 @@ const MENU_SEP_H: f32 = 9.0;
 pub const MENU_TURN_OFF: usize = PAUSE_PRESETS.len();
 /// The Profile & Status menu's "Edit profile…" item.
 pub const MENU_EDIT_PROFILE: usize = PAUSE_PRESETS.len() + 1;
+/// The Profile & Status menu's "Pause notifications" row, which folds the
+/// presets like a space's Mute space.
+pub const MENU_PAUSE: usize = PAUSE_PRESETS.len() + 2;
 /// The account bar's microphone and speaker buttons and their device chevrons,
 /// between your name and the gear.
 const FOOT_BUTTON_W: f32 = 28.0;
@@ -98,6 +101,8 @@ const FOOT_CHEVRON_W: f32 = 16.0;
 fn menu_item(k: usize) -> &'static str {
     if k == MENU_EDIT_PROFILE {
         "Edit profile\u{2026}"
+    } else if k == MENU_PAUSE {
+        "Pause notifications"
     } else if k == MENU_TURN_OFF {
         "Turn off Do Not Disturb"
     } else {
@@ -2428,6 +2433,8 @@ impl Builder<'_> {
 pub struct AccountMenu {
     pub hover: Option<usize>,
     pub kind: MenuKind,
+    /// Whether Pause notifications shows its presets.
+    pub pause_open: bool,
 }
 
 /// Whether Launch at login can change here: only against the production
@@ -3467,7 +3474,10 @@ impl App {
                 if self.live.as_ref().is_some_and(|l| l.paused().is_some()) {
                     lines.push(Line::Item(MENU_TURN_OFF));
                 } else {
-                    lines.extend((0..MENU_TURN_OFF).map(Line::Item));
+                    lines.push(Line::Item(MENU_PAUSE));
+                    if m.pause_open {
+                        lines.extend((0..MENU_TURN_OFF).map(Line::Item));
+                    }
                 }
                 lines.push(Line::Separator);
                 lines.push(Line::Item(MENU_EDIT_PROFILE));
@@ -3659,7 +3669,11 @@ impl App {
     pub fn toggle_account_menu(&mut self, kind: MenuKind) {
         self.account_menu = match &self.account_menu {
             Some(m) if m.kind == kind => None,
-            _ => Some(AccountMenu { hover: None, kind }),
+            _ => Some(AccountMenu {
+                hover: None,
+                kind,
+                pause_open: false,
+            }),
         };
         if kind != MenuKind::DoNotDisturb
             && self.account_menu.is_some()
@@ -3677,6 +3691,19 @@ impl App {
     }
 
     pub fn account_activate(&mut self, k: usize) {
+        if let Some(m) = self
+            .account_menu
+            .as_mut()
+            .filter(|m| m.kind == MenuKind::DoNotDisturb && k == MENU_PAUSE)
+        {
+            m.pause_open = !m.pause_open;
+            self.dirty.settings = true;
+            self.dirty.sidebar = true;
+            self.dirty.narrow = true;
+            self.events |= EV_SCREEN | EV_FOCUS;
+            self.need = true;
+            return;
+        }
         let kind = self
             .account_menu
             .take()
@@ -4246,23 +4273,46 @@ impl App {
                             &g.brushes.text
                         };
                         let icon = match m.kind {
-                            MenuKind::DoNotDisturb if *k == MENU_EDIT_PROFILE => Icon::Pencil,
-                            MenuKind::DoNotDisturb if *k == MENU_TURN_OFF => Icon::Bell,
-                            MenuKind::DoNotDisturb => Icon::Moon,
-                            MenuKind::Input => Icon::Mic,
-                            MenuKind::Output => Icon::Volume,
+                            MenuKind::DoNotDisturb if *k == MENU_EDIT_PROFILE => Some(Icon::Pencil),
+                            MenuKind::DoNotDisturb if *k == MENU_TURN_OFF => Some(Icon::Bell),
+                            MenuKind::DoNotDisturb if *k == MENU_PAUSE => Some(Icon::Moon),
+                            // Presets line up with Pause notifications' label.
+                            MenuKind::DoNotDisturb => None,
+                            MenuKind::Input => Some(Icon::Mic),
+                            MenuKind::Output => Some(Icon::Volume),
                         };
-                        icons::draw(
-                            dc,
-                            icon,
-                            rect(x + 8.0, y + h / 2.0 - 8.0, x + 24.0, y + h / 2.0 + 8.0),
-                            if disabled {
-                                crate::theme::text_muted()
-                            } else {
-                                crate::theme::text()
-                            },
-                            1.0,
-                        );
+                        let tint = if disabled {
+                            crate::theme::text_muted()
+                        } else {
+                            crate::theme::text()
+                        };
+                        if let Some(icon) = icon {
+                            icons::draw(
+                                dc,
+                                icon,
+                                rect(x + 8.0, y + h / 2.0 - 8.0, x + 24.0, y + h / 2.0 + 8.0),
+                                tint,
+                                1.0,
+                            );
+                        }
+                        if m.kind == MenuKind::DoNotDisturb && *k == MENU_PAUSE {
+                            icons::draw(
+                                dc,
+                                if m.pause_open {
+                                    Icon::ChevronDown
+                                } else {
+                                    Icon::ChevronRight
+                                },
+                                rect(
+                                    x + w - 24.0,
+                                    y + h / 2.0 - 7.0,
+                                    x + w - 10.0,
+                                    y + h / 2.0 + 7.0,
+                                ),
+                                crate::theme::text_muted(),
+                                1.0,
+                            );
+                        }
                         let l = g.layout(&gfx::wide(label), &g.formats.dialog_note, w - 62.0)?;
                         // A long device name ends in an ellipsis before the check.
                         unsafe {

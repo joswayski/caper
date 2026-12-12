@@ -8,6 +8,7 @@ public enum CaperMenuRole { case destructive, note }
 private final class CaperMenuTraits: NSObject {
     var role: CaperMenuRole?
     var symbol: String?
+    var symbolTint: NSColor?
 }
 
 public extension NSMenuItem {
@@ -33,6 +34,12 @@ public extension NSMenuItem {
                 .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13, weight: .regular))
         }
     }
+
+    /// Colours the symbol (presence's dot) and keeps a note's title at full strength.
+    var caperSymbolTint: NSColor? {
+        get { (representedObject as? CaperMenuTraits)?.symbolTint }
+        set { caperTraits.symbolTint = newValue }
+    }
 }
 
 public extension CaperMenuItem {
@@ -57,6 +64,7 @@ public extension CaperMenuItem {
             let identifier = item.accessibilityIdentifier()
             if !identifier.isEmpty { result.identifier = identifier }
             result.symbol = item.caperSymbol
+            result.symbolTint = item.caperSymbolTint?.cgColor
             return result
         })
     }
@@ -488,7 +496,7 @@ private final class CaperMenuRow: NSView {
         }
         let color: NSColor
         switch item.kind {
-        case .note: color = AppKitKit.muted
+        case .note: color = item.symbolTint == nil ? AppKitKit.muted : AppKitKit.text
         default: color = item.isDestructive ? AppKitKit.error : AppKitKit.text
         }
         let alpha: CGFloat = item.isEnabled || isNote ? 1 : 0.45
@@ -500,7 +508,8 @@ private final class CaperMenuRow: NSView {
         if icons {
             if let symbol = item.symbol {
                 // Muted like web's menu icons; destructive rows keep their red.
-                let tint = item.isDestructive ? AppKitKit.error : AppKitKit.muted
+                let tint = item.symbolTint.flatMap(NSColor.init(cgColor:))
+                    ?? (item.isDestructive ? AppKitKit.error : AppKitKit.muted)
                 self.symbol(symbol, at: x, tint: tint.withAlphaComponent(alpha), size: 13, weight: .regular,
                             width: CaperMenuMetrics.iconWidth)
             }

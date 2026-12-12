@@ -433,7 +433,8 @@ internal fun profileMenuStatusText(dndLabel: String?): String =
 /**
  * Unified account profile & Do Not Disturb dropdown opened by clicking the profile button in
  * [AccountBar]: identity + status header ("Online" / "Do Not Disturb · <end>"), "Turn off" when on
- * or every [DndPreset] when off, a divider, and "Edit profile…".
+ * or "Pause notifications" when off, a divider, and "Edit profile…". Pause notifications opens a
+ * page of every [DndPreset], like a space's Mute space.
  */
 @Composable internal fun ProfileStatusMenu(
     expanded: Boolean,
@@ -448,6 +449,7 @@ internal fun profileMenuStatusText(dndLabel: String?): String =
     // Not while saving: a change then waits its turn, and dimming the group flashes it.
     val enabled = settings != null
     val displayName = account.displayName ?: account.username ?: "You"
+    var pausePage by remember(expanded) { mutableStateOf(false) }
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismiss,
@@ -457,6 +459,18 @@ internal fun profileMenuStatusText(dndLabel: String?): String =
         border = BorderStroke(1.dp, Border),
     ) {
         val choose = { pausedUntil: String? -> onDismiss(); viewModel.setDoNotDisturb(pausedUntil) }
+        if (pausePage && dndLabel == null) {
+            MenuBack("Pause notifications", 13.sp) { pausePage = false }
+            DndPreset.entries.forEach { preset ->
+                DropdownMenuItem(
+                    text = { Text(preset.label, fontSize = 13.sp) },
+                    onClick = { choose(preset.pausedUntil(Instant.now())) },
+                    enabled = enabled,
+                    leadingIcon = { MenuItemIcon(R.drawable.lucide_moon) },
+                )
+            }
+            return@DropdownMenu
+        }
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp).semantics(mergeDescendants = true) { heading() },
             verticalAlignment = Alignment.CenterVertically,
@@ -483,14 +497,13 @@ internal fun profileMenuStatusText(dndLabel: String?): String =
                 leadingIcon = { MenuItemIcon(R.drawable.lucide_bell) },
             )
         } else {
-            DndPreset.entries.forEach { preset ->
-                DropdownMenuItem(
-                    text = { Text(preset.label, fontSize = 13.sp) },
-                    onClick = { choose(preset.pausedUntil(Instant.now())) },
-                    enabled = enabled,
-                    leadingIcon = { MenuItemIcon(R.drawable.lucide_moon) },
-                )
-            }
+            DropdownMenuItem(
+                text = { Text("Pause notifications", fontSize = 13.sp) },
+                onClick = { pausePage = true },
+                enabled = enabled,
+                leadingIcon = { MenuItemIcon(R.drawable.lucide_moon) },
+                trailingIcon = { MenuItemIcon(R.drawable.lucide_chevron_right) },
+            )
         }
         HorizontalDivider(color = Border)
         DropdownMenuItem(

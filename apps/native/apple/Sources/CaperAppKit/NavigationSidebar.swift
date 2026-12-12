@@ -1094,7 +1094,8 @@ import CaperCore
     }
 
     /// Profile & Status menu: live status (Online / Do Not Disturb · <until>),
-    /// Turn off Do Not Disturb when on, all DND presets, separator, Edit profile….
+    /// Turn off Do Not Disturb when on, else a Pause notifications submenu of
+    /// the presets, then separator, Edit profile….
     private func openProfileMenu() {
         guard let current = model.account else { show?(.profile); return }
         let model = self.model
@@ -1114,15 +1115,16 @@ import CaperCore
             off.setAccessibilityIdentifier("do-not-disturb-off")
             items = [heading, off]
         } else {
-            let liveStatus = model.ownPresence.flatMap { $0 == .unknown ? nil : $0.rawValue.capitalized } ?? "Online"
+            let presence = model.ownPresence.flatMap { $0 == .unknown ? nil : $0 } ?? .online
             let name = current.displayName ?? current.username ?? "Account"
-            let heading = NSMenuItem(title: "\(name) · \(liveStatus)", action: nil, keyEquivalent: "")
+            let heading = NSMenuItem(title: "\(name) · \(presence.rawValue.capitalized)", action: nil, keyEquivalent: "")
             heading.caperRole = .note
             heading.caperSymbol = "circle.fill"
-            let pauseNote = NSMenuItem(title: DoNotDisturbLabels.pause, action: nil, keyEquivalent: "")
-            pauseNote.caperRole = .note
-            pauseNote.caperSymbol = "moon"
-            items = [heading, .separator(), pauseNote] + presets
+            // The account bar's presence dot, not a disabled grey.
+            heading.caperSymbolTint = presence == .online ? NativeStyle.green : presence == .idle
+                ? NSColor(srgbRed: 0.72, green: 0.60, blue: 0.35, alpha: 1) : NativeStyle.border
+            // Durations stay folded under one row, like a space's Mute space.
+            items = [heading, .separator(), NavigationMenus.submenu(DoNotDisturbLabels.pause, symbol: "moon", presets)]
         }
         let editProfile = NavigationMenuItem("Edit profile…", symbol: "person.crop.circle") { [weak self] in
             self?.show?(.profile)

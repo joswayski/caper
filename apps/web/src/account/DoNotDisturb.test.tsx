@@ -70,7 +70,7 @@ test("DoNotDisturbSettings shows toggle and timed presets while off, and hides a
   }
 });
 
-test("DoNotDisturbMenu shows all presets while off and only Turn off Do Not Disturb while on", async () => {
+test("DoNotDisturbMenu folds presets under Pause notifications while off and shows only Turn off Do Not Disturb while on", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.spyOn(notifications, "setPausedUntil").mockResolvedValue();
   const host = document.createElement("div");
@@ -82,7 +82,11 @@ test("DoNotDisturbMenu shows all presets while off and only Turn off Do Not Dist
     await act(async () => {
       root.render(<DoNotDisturbMenu onDone={() => {}} />);
     });
-    expect([...host.querySelectorAll("button")].map((b) => b.textContent)).toEqual([
+    expect([...host.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Pause notifications"]);
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>(".dnd-menu-pause")?.click();
+    });
+    expect([...host.querySelectorAll(".dnd-menu-choices button")].map((b) => b.textContent)).toEqual([
       "30 minutes",
       "1 hour",
       "8 hours",

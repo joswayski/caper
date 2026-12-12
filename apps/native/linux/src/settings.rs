@@ -936,7 +936,7 @@ impl App {
             items.append(&header);
             items.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         }
-        let add = |text: &str, preset: Option<notifications::PausePreset>| {
+        let add = |items: &gtk::Box, text: &str, preset: Option<notifications::PausePreset>| {
             let button = gtk::Button::with_label(text);
             button.add_css_class("flat");
             button.add_css_class("menu-item");
@@ -956,18 +956,35 @@ impl App {
             items.append(&button);
         };
         if paused.is_some() {
-            add("Turn off Do Not Disturb", None);
+            add(&items, "Turn off Do Not Disturb", None);
         } else {
-            let heading = label("Pause notifications", &["title"]);
-            heading.set_xalign(0.0);
-            heading.set_margin_start(12);
-            heading.set_margin_end(12);
-            heading.set_margin_top(6);
-            heading.set_margin_bottom(4);
-            items.append(&heading);
+            // Durations stay folded under one row, like a space's Mute space.
+            let pause = gtk::Button::new();
+            pause.add_css_class("flat");
+            pause.add_css_class("menu-item");
+            pause.set_sensitive(ready);
+            let pause_line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            pause_line.append(&self.images.icon_image(Icon::Moon, "#b9bcbe", 15));
+            let pause_label = label("Pause notifications", &[]);
+            pause_label.set_xalign(0.0);
+            pause_label.set_hexpand(true);
+            pause_line.append(&pause_label);
+            pause_line.append(&self.images.icon_image(Icon::ChevronRight, "#b9bcbe", 14));
+            pause.set_child(Some(&pause_line));
+            pause.update_state(&[gtk::accessible::State::Expanded(Some(false))]);
+            items.append(&pause);
+            let choices = gtk::Box::new(gtk::Orientation::Vertical, 2);
+            choices.set_margin_start(23);
+            choices.set_visible(false);
             for (text, preset) in PAUSE_PRESETS {
-                add(text, Some(preset));
+                add(&choices, text, Some(preset));
             }
+            items.append(&choices);
+            pause.connect_clicked(move |pause| {
+                let open = !choices.is_visible();
+                choices.set_visible(open);
+                pause.update_state(&[gtk::accessible::State::Expanded(Some(open))]);
+            });
         }
         if error {
             let line = label(PAUSE_ERROR, &["error", "small"]);

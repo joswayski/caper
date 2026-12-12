@@ -132,7 +132,8 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
     }
 
     /// Profile & Status menu: live status (Online / Do Not Disturb · <until>),
-    /// Turn off Do Not Disturb when on, all DND presets, separator, Edit profile….
+    /// Turn off Do Not Disturb when on, else a Pause notifications submenu of
+    /// the presets, then separator, Edit profile….
     private func profileMenuItems() -> [UIMenuElement] {
         guard live, let account = model.account else { return [] }
         let model = self.model
@@ -153,11 +154,19 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
             off.accessibilityIdentifier = "do-not-disturb-off"
             items.append(UIMenu(title: DoNotDisturbLabels.menuTitle(pause), options: .displayInline, children: [off]))
         } else {
-            let liveStatus = model.ownPresence.flatMap { $0 == .unknown ? nil : $0.rawValue.capitalized } ?? "Online"
+            let presence = model.ownPresence.flatMap { $0 == .unknown ? nil : $0 } ?? .online
             let displayName = account.displayName ?? account.username ?? "Account"
-            let statusItem = UIAction(title: "\(displayName) · \(liveStatus)", image: UIImage(systemName: "circle.fill"), attributes: .disabled) { _ in }
+            // The account bar's presence dot, not a disabled grey.
+            let dot = UIImage(systemName: "circle.fill")?.withTintColor(
+                presence == .online ? UIKitStyle.green : presence == .idle
+                    ? UIColor(red: 0.72, green: 0.60, blue: 0.35, alpha: 1) : UIKitStyle.border,
+                renderingMode: .alwaysOriginal)
+            let statusItem = UIAction(title: "\(displayName) · \(presence.rawValue.capitalized)", image: dot, attributes: .disabled) { _ in }
             items.append(UIMenu(options: .displayInline, children: [statusItem]))
-            items.append(UIMenu(title: DoNotDisturbLabels.pause, options: .displayInline, children: presets))
+            // Durations stay folded under one row, like a space's Mute space.
+            items.append(UIMenu(options: .displayInline, children: [
+                UIMenu(title: DoNotDisturbLabels.pause, image: UIImage(systemName: "moon"), children: presets),
+            ]))
         }
         let editProfile = UIAction(title: "Edit profile…", image: UIImage(systemName: "person.crop.circle")) { [weak self] _ in
             self?.dialog(.profile)

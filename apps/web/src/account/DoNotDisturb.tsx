@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Moon } from "lucide-react";
+import { ChevronRight, Moon } from "lucide-react";
 import { useDateFormat, useTimeFormat } from "../chat/dates.ts";
 import type { MutedUntil } from "../spaces/client.ts";
 import {
@@ -124,28 +124,48 @@ export function DoNotDisturbSettings() {
   );
 }
 
-/** The account menu's quick toggle; the menu closes once a choice is saved. */
+/** The account menu's quick toggle: Pause notifications folds its durations, like a space's Mute space. The menu closes once a choice is saved. */
 export function DoNotDisturbMenu({ onDone }: { onDone: () => void }) {
   const { loaded, on, until } = useDoNotDisturb();
   const { error, saving, save } = useSave(onDone);
+  const [expanded, setExpanded] = useState(false);
   return (
     <div className="dnd-menu" role="group" aria-label="Do Not Disturb" aria-busy={saving}>
-      <strong>{on ? `Do Not Disturb · ${until}` : "Do Not Disturb"}</strong>
       {on ? (
-        <button type="button" disabled={saving} onClick={() => save(null)}>
-          Turn off Do Not Disturb
-        </button>
-      ) : (
-        pausePresets.map((preset) => (
-          <button
-            key={preset.label}
-            type="button"
-            disabled={!loaded || saving}
-            onClick={() => save(pauseUntil(preset))}
-          >
-            {preset.label}
+        <>
+          <strong>{`Do Not Disturb · ${until}`}</strong>
+          <button type="button" disabled={saving} onClick={() => save(null)}>
+            Turn off Do Not Disturb
           </button>
-        ))
+        </>
+      ) : (
+        <>
+          <button
+            type="button"
+            className="dnd-menu-pause"
+            disabled={!loaded || saving}
+            aria-expanded={expanded}
+            onClick={() => setExpanded((open) => !open)}
+          >
+            <Moon aria-hidden="true" />
+            <span>Pause notifications</span>
+            <ChevronRight className="dnd-menu-chevron" aria-hidden="true" />
+          </button>
+          {expanded && (
+            <div className="dnd-menu-choices" role="group" aria-label="Pause notifications for">
+              {pausePresets.map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  disabled={!loaded || saving}
+                  onClick={() => save(pauseUntil(preset))}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+          )}
+        </>
       )}
       {error && (
         <p className="dnd-error" role="alert">
