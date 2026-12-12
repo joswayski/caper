@@ -14,10 +14,12 @@ use caper_client::model::Attachment;
 use caper_client::player::{self, Player, State};
 use gtk::{gdk, gio, glib, prelude::*};
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::Duration;
 
-/// How often a hidden GIF-style clip checks whether it shows again.
+/// How often a GIF-style clip scrolled out of view checks whether it shows
+/// again. One in an inactive or minimized window checks nothing until the
+/// window comes back (`park`).
 const HIDDEN_CHECK: Duration = Duration::from_millis(500);
 
 /// Videos decode at most at 1080p however large the stage.
@@ -425,7 +427,7 @@ impl Stage {
         });
     }
 
-    fn update(&self) -> Option<Duration> {
+    fn update(self: &Rc<Self>) -> Option<Duration> {
         // A GIF-style clip scrolled away or in a minimized window stops
         // decoding, and carries on from there once it shows again.
         if self.attachment.animated {
@@ -439,6 +441,10 @@ impl Stage {
                 player.play();
             }
             if self.hidden.get() {
+                if crate::animate::window_inactive_or_minimized(self.frame.upcast_ref()) {
+                    park(self);
+                    return None;
+                }
                 return Some(HIDDEN_CHECK);
             }
         }
@@ -527,5 +533,62 @@ fn swap(off: &gtk::Button, on: &gtk::Button, which: bool) {
         } else {
             off.grab_focus();
         }
+    }
+}
+
+/// GIF-style clips paused in an inactive or minimized window. They wait for
+/// the window to activate or its toplevel to change state, as the GIF
+/// animator does, instead of each checking twice a second.
+#[derive(Default)]
+struct Parked {
+    stages: Vec<Weak<Stage>>,
+    windows: Vec<glib::WeakRef<gtk::Window>>,
+    toplevels: Vec<glib::WeakRef<gdk::Toplevel>>,
+}
+
+thread_local! {
+    static PARKED: RefCell<Parked> = RefCell::default();
+}
+
+fn park(stage: &Rc<Stage>) {
+    let widget = stage.frame.upcast_ref::<gtk::Widget>();
+    PARKED.with_borrow_mut(|parked| {
+        parked.stages.retain(|stage| stage.strong_count() > 0);
+        parked.stages.push(Rc::downgrade(stage));
+        parked.windows.retain(|window| window.upgrade().is_some());
+        parked
+            .toplevels
+            .retain(|toplevel| toplevel.upgrade().is_some());
+        if let Some(window) = widget
+            .root()
+            .and_then(|root| root.downcast::<gtk::Window>().ok())
+            && !parked
+                .windows
+                .iter()
+                .any(|watched| watched.upgrade().is_some_and(|watched| watched == window))
+        {
+            parked.windows.push(window.downgrade());
+            window.connect_is_active_notify(|_| wake_parked());
+        }
+        if let Some(toplevel) = widget
+            .native()
+            .and_then(|native| native.surface())
+            .and_then(|surface| surface.downcast::<gdk::Toplevel>().ok())
+            && !parked
+                .toplevels
+                .iter()
+                .any(|watched| watched.upgrade().is_some_and(|watched| watched == toplevel))
+        {
+            parked.toplevels.push(toplevel.downgrade());
+            toplevel.connect_state_notify(|_| wake_parked());
+        }
+    });
+}
+
+/// Each parked clip looks again: it plays if it shows, or parks again.
+fn wake_parked() {
+    let stages = PARKED.with_borrow_mut(|parked| std::mem::take(&mut parked.stages));
+    for stage in stages.iter().filter_map(Weak::upgrade) {
+        stage.tick();
     }
 }
