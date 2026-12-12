@@ -231,6 +231,8 @@ import CaperCore
         [video, waiting, caption].forEach { addSubview($0) }
         full.setAccessibilityIdentifier("screen-view-full-screen-\(id)")
         close.setAccessibilityIdentifier(isSelf ? "screen-share-stop" : "screen-view-close-\(id)")
+        // Your own preview's × ends the share; Hide preview only hides it.
+        close.toolTip = isSelf ? "Stop sharing" : "Stop watching"
         video.receivingChanged = { [weak self] receiving in self?.waiting.isHidden = receiving }
         if isSelf { video.showOwn(voice: voice) } else { video.show(participantID: id, voice: voice) }
         setAccessibilityElement(true); setAccessibilityRole(.group)

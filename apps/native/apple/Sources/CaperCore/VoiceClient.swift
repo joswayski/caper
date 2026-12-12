@@ -445,6 +445,8 @@ public final class VoiceClient {
             installAudioObservers(generation: attempt)
             #endif
             let sessionStarted = clock.now
+            // Mute or Deafen pressed while connecting is sent once connected.
+            let joinedMuted = muted, joinedDeafened = deafened
             let joined: JoinResponse = try await api.media(channelID: channelID, operation: "join", body: JoinBody(name: name, muted: muted, deafened: deafened, joinStartedAt: joinStartedAt))
             guard generation == attempt, phase == .joining else {
                 try? await api.media(channelID: channelID, operation: "leave", token: joined.token, body: EmptyBody())
@@ -558,6 +560,7 @@ public final class VoiceClient {
             track.isEnabled = !muted
             startLeaseRenewal(generation: attempt, peer: peer)
             if let turn = joined.turn { scheduleTurnRenewal(turn, generation: attempt, peer: peer) }
+            if muted != joinedMuted || deafened != joinedDeafened { await syncState() }
         } catch {
             guard generation == attempt else { return }
             let wasReconnecting = reconnectingAttempt
@@ -772,6 +775,14 @@ public final class VoiceClient {
         return error is URLError
     }
 
+    /// Whether a call command's refusal ends the call. A lease that lapsed
+    /// while the Mac slept or was offline answers 401: the call rejoins, as
+    /// web's does, and a rejoin without access still ends it.
+    private static func endsCall(_ error: Error) -> Bool {
+        guard let failure = error as? APIError else { return false }
+        return failure.endsVoiceAccess && failure.status != 401
+    }
+
     private func refreshRoster(expectedGeneration attempt: Int, expectedPeer peer: RTCPeerConnection) async {
         guard (phase == .connected || phase == .joining), let token, self.peer === peer, generation == attempt else { return }
         let started = ContinuousClock.now
@@ -783,7 +794,7 @@ public final class VoiceClient {
             try await apply(snapshot: snapshot, generation: attempt, peer: peer, token: token)
         } catch {
             guard generation == attempt else { return }
-            if let apiError = error as? APIError, apiError.endsVoiceAccess {
+            if Self.endsCall(error) {
                 detachLocal(); phase = .failed; self.error = "Voice access ended. Rejoin to recover."
             } else if phase == .connected, Self.isTransientControl(error) {
                 let firstFailure = controlFailedSince ?? started
@@ -809,8 +820,12 @@ public final class VoiceClient {
     private func receiveMedia(_ event: [String: Any], generation attempt: Int, peer expectedPeer: RTCPeerConnection) {
         guard generation == attempt, peer === expectedPeer else { return }
         if event["type"] as? String == "subscription.error" {
-            if let status = event["status"] as? Int, [401, 403, 404].contains(status) {
+            let status = event["status"] as? Int
+            if let status, [403, 404].contains(status) {
                 detachLocal(); phase = .failed; error = "Voice access ended. Rejoin to recover."
+            } else if status == 401 {
+                // The call's lease lapsed (see `endsCall`): rejoin.
+                scheduleReconnect(generation: attempt)
             } else {
                 mediaSubscriptionID = nil
                 resubscribeMedia(generation: attempt, peer: expectedPeer)
@@ -826,7 +841,7 @@ public final class VoiceClient {
             do { try await self.apply(snapshot: snapshot, generation: attempt, peer: expectedPeer, token: token) }
             catch {
                 guard self.generation == attempt, self.peer === expectedPeer else { return }
-                if let failure = error as? APIError, failure.endsVoiceAccess {
+                if Self.endsCall(error) {
                     self.detachLocal(); self.phase = .failed; self.error = "Voice access ended. Rejoin to recover."
                 } else { self.scheduleReconnect(generation: attempt) }
             }
@@ -953,7 +968,7 @@ public final class VoiceClient {
         do { try await apply(snapshot: snapshot, generation: attempt, peer: peer, token: token) }
         catch {
             guard generation == attempt, self.peer === peer else { return }
-            if let failure = error as? APIError, failure.endsVoiceAccess {
+            if Self.endsCall(error) {
                 detachLocal(); phase = .failed; self.error = "Voice access ended. Rejoin to recover."
             } else { scheduleReconnect(generation: attempt) }
         }
@@ -1221,6 +1236,8 @@ public final class VoiceClient {
         }
         catch let failure as APIError where failure.endsVoiceAccess {
             guard generation == attempt, peer === expectedPeer else { return }
+            // A lapsed lease rejoins, sending this state with the join.
+            guard Self.endsCall(failure) else { scheduleReconnect(generation: attempt); return }
             generation += 1
             detachLocal(); phase = .failed; error = "Voice access ended. Rejoin to recover."
         } catch {
@@ -1284,7 +1301,9 @@ public final class VoiceClient {
         pullRetryTask?.cancel(); pullRetryTask = nil; pullRetryIndex = 0
         if let mediaSubscriptionID { Task { await gateway.unsubscribe(mediaSubscriptionID) } }
         mediaSubscriptionID = nil
-        // Leaving the call ends your share and every watched one.
+        // Leaving the call ends your share and every watched one. A reconnect
+        // says so in place of the live share's notice.
+        if preservingContext, share != nil { screenShareNotice = "Your screen share ended." }
         endScreenShare()
         screenShareSettings = nil; watching = []; screenVideo = [:]
         remoteVideoByMID = [:]; kindByMID = [:]; lastSnapshot = nil
@@ -1395,7 +1414,7 @@ public final class VoiceClient {
         } catch {
             guard generation == attempt, self.peer === peer else { return }
             releaseSignaling(generation: attempt, peer: peer)
-            if let failure = error as? APIError, failure.endsVoiceAccess {
+            if Self.endsCall(error) {
                 detachLocal(); phase = .failed; self.error = "Voice access ended. Rejoin to recover."
             } else { scheduleReconnect(generation: attempt) }
         }
@@ -1579,6 +1598,14 @@ public final class VoiceClient {
         if !chosen.isEmpty, !availableInputs.contains(where: { $0.id == chosen }) {
             UserDefaults.standard.removeObject(forKey: "caper.voice.inputUID")
             if audioDevice.selectInputUID("") { selectedInputID = "" } else { lost = true }
+        }
+        // A chosen output that went away (headphones unplugged) plays through
+        // the system default instead of nothing.
+        let output = audioDevice.outputUID
+        if !output.isEmpty, !availableOutputs.isEmpty, !availableOutputs.contains(where: { $0.id == output }),
+           audioDevice.selectOutputUID("") {
+            UserDefaults.standard.removeObject(forKey: "caper.voice.outputUID")
+            selectedOutputID = ""
         }
         guard lost, phase == .connected, !rosterPreview, !microphoneLost else { return }
         microphoneLost = true
