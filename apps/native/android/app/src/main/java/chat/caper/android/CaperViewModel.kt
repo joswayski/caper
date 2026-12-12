@@ -318,7 +318,9 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     private val draftWriter = java.util.concurrent.Executors.newSingleThreadExecutor()
     internal val drafts = ConversationDrafts(draftWriter).also {
         it.edited = { key, now -> if (now) flushDraft(key) else scheduleDraftSave(key) }
+        it.changed = { scheduleDraftWrite() }
     }
+    private var draftWrite: Job? = null
     private val draftSaveTimers = mutableMapOf<String, Job>()
     private val draftSaves = mutableMapOf<String, Job>()
     private val draftsAppliedMutable = MutableSharedFlow<String>(extraBufferCapacity = 64)
@@ -457,6 +459,9 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     private var unreadRevision = 0L
     private var unreadRefreshScheduled: Job? = null
     private val channelReads = boundedMap<String, String>(512)
+    /** One read marker request per conversation at a time; events meanwhile coalesce into the next ([ReadMarkerQueue]). */
+    private val channelReadQueue = ReadMarkerQueue<String>()
+    private val directReadQueue = ReadMarkerQueue<Unit>()
     private var conversationVisible = true
     private var threadUnreadJob: Job? = null
     private var threadUnreadRevision = 0L
@@ -706,7 +711,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         if (request != accountGeneration) return@launchAccountAction
         clearAccountCaches()
         presenceSnapshots.clear()
-        channelReads.clear()
+        channelReads.clear(); channelReadQueue.clear(); directReadQueue.clear()
         activityTargets.clear()
         profileRecipients.clear()
         withContext(Dispatchers.IO) { tokens.write(result.token) }
@@ -800,7 +805,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         syncProfileFeed()
         chatToken = null
         chatAuthor = null
-        channelReads.clear(); ++unreadRevision
+        channelReads.clear(); channelReadQueue.clear(); directReadQueue.clear(); ++unreadRevision
         pendingFeedback = null; pendingFocus = null; lastVisit = null; ++feedbackRequest
         directRefresh?.cancel(); directRefresh = null
         voiceActivityRefresh?.cancel(); voiceActivityRefresh = null
@@ -2302,6 +2307,8 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     private fun sendChannelRead(space: String, id: String, seq: String) {
         val token = accountToken ?: return
         if ((channelReads[id] ?: "0").toBigInteger() >= seq.toBigInteger()) return
+        // A burst of events sends one request, then the newest that arrived meanwhile.
+        if (!channelReadQueue.start(id, seq, space)) return
         val account = accountGeneration
         viewModelScope.launch {
             runCatching { api.markChannelRead(token, space, id, seq) }.onSuccess {
@@ -2312,6 +2319,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                     if (entry.id != space) entry else entry.copy(channels = entry.channels.filter { it.id != id || it.lastSeq.toBigInteger() > seq.toBigInteger() })
                 }.filter { it.channels.isNotEmpty() })
             }
+            if (account == accountGeneration) channelReadQueue.finish(id)?.let { (next, nextSpace) -> sendChannelRead(nextSpace, id, next) }
         }
     }
 
@@ -2396,6 +2404,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                 gateway = null
             }
             refreshShareShortcuts()
+            drafts.flush()
             drafts.dirtyKeys().forEach(::flushDraft)
             return
         }
@@ -2421,8 +2430,18 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun markDirectRead(id: String, seq: String) {
-        if (!foreground) return
+        if (foreground) sendDirectRead(id, seq)
+    }
+
+    /**
+     * Like [sendChannelRead]: nothing goes when the DM is already read that far, and a burst of events sends one
+     * request, then the newest that arrived meanwhile (even if the app went to the background since).
+     */
+    private fun sendDirectRead(id: String, seq: String) {
         val token = accountToken ?: return
+        val read = mutable.value.directConversations.firstOrNull { it.id == id }?.readSeq
+        if (read != null && read.toBigInteger() >= seq.toBigInteger()) return
+        if (!directReadQueue.start(id, seq, Unit)) return
         val request = accountGeneration
         viewModelScope.launch {
             runCatching { api.markDirectConversationRead(token, id, seq) }.onSuccess {
@@ -2433,6 +2452,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                     ) else it
                 })
             }
+            if (request == accountGeneration) directReadQueue.finish(id)?.let { (next) -> sendDirectRead(id, next) }
         }
     }
 
@@ -3125,6 +3145,15 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     private fun syncDraftFiles(target: AttachmentDraftTarget) {
         if (accountToken == null) return
         drafts.setFiles(target, DraftFiles.of(mutable.value.attachmentDrafts[target].orEmpty()))
+    }
+
+    /**
+     * The drafts file is written [DRAFT_WRITE_DELAY_MS] after the last change rather than on every keystroke; going to
+     * the background and [onCleared] write it at once, so a process ended in the background loses nothing.
+     */
+    private fun scheduleDraftWrite() {
+        draftWrite?.cancel()
+        draftWrite = viewModelScope.launch { delay(DRAFT_WRITE_DELAY_MS); drafts.flush() }
     }
 
     /** About a second after typing stops, an edited draft saves for the account's other devices. */
@@ -5972,6 +6001,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         stopIncomingRingAudio()
         gateway?.close()
         profileFeed?.close()
+        drafts.flush()
         draftWriter.shutdown()
         ForegroundConversation.id = null
         super.onCleared()
@@ -5999,6 +6029,8 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         const val TYPING_INTERVAL_MS = 500L
         /** An edited draft saves this long after typing stops (docs/media.md "Draft sync"). */
         const val DRAFT_SAVE_DELAY_MS = 1_000L
+        /** The drafts file is written this long after the last change ([scheduleDraftWrite]). */
+        const val DRAFT_WRITE_DELAY_MS = 750L
     }
 }
 

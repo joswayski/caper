@@ -118,6 +118,14 @@ internal class ConversationDrafts(private val writer: Executor = Executor { it.r
     /** Called after each local edit with the draft's key; `now` when the text was cleared (a send), so it saves at once. */
     var edited: (key: String, now: Boolean) -> Unit = { _, _ -> }
 
+    /**
+     * Called after each change to the device copy, which [flush] writes. By default it writes at once; the app
+     * instead writes once typing pauses, and on going to the background. A cleared draft (a send) is written at
+     * once either way, so a restart never brings sent text back.
+     */
+    var changed: () -> Unit = { flush() }
+    private var unwritten = false
+
     /** Opens [accountId]'s saved drafts in [dir] unless they are the ones open. A missing or unreadable file means none. */
     fun open(dir: File?, accountId: String) {
         if (accountId == account) return
@@ -143,6 +151,8 @@ internal class ConversationDrafts(private val writer: Executor = Executor { it.r
         runCatching { targetFile?.takeIf { it.exists() }?.readText()?.let { Json.parseToJsonElement(it).jsonObject } }.getOrNull()
 
     private fun applyOpened(accountId: String, targetFile: File?, saved: JsonObject?) {
+        // The account open until now keeps its last edits.
+        flush()
         account = accountId
         drafts.clear()
         sync.clear()
@@ -176,6 +186,7 @@ internal class ConversationDrafts(private val writer: Executor = Executor { it.r
         val channel = channelId ?: state.channelId ?: key.takeUnless { it.startsWith(THREAD) }
         sync[key] = state.copy(channelId = channel, dirty = channel != null)
         save()
+        if (text.isBlank()) flush()
         edited(key, text.isBlank())
     }
 
@@ -289,6 +300,14 @@ internal class ConversationDrafts(private val writer: Executor = Executor { it.r
     private val saveGeneration = java.util.concurrent.atomic.AtomicLong(0)
 
     private fun save() {
+        unwritten = true
+        changed()
+    }
+
+    /** Writes the device copy if it changed since the last write. */
+    fun flush() {
+        if (!unwritten) return
+        unwritten = false
         val target = file ?: return
         val draftsSnapshot = HashMap(drafts)
         val syncSnapshot = HashMap(sync)

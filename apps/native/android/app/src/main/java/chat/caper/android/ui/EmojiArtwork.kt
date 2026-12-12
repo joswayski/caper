@@ -3,6 +3,9 @@ package chat.caper.android.ui
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Spacer
@@ -16,6 +19,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -48,7 +52,9 @@ internal object EmojiArtwork {
     private val crops = LruCache<String, Bitmap>(192)
     /**
      * Decoded sheets (2048² ARGB, about 16 MB each), sized in bytes: up to four sheets, and never
-     * more than an eighth of the heap, so the picker stops re-decoding sheets as it scrolls.
+     * more than an eighth of the heap, so the picker stops re-decoding sheets as it scrolls. They
+     * stay only for a run of crops: once none has needed one for [SHEET_IDLE_MS] they are released,
+     * as the cache alone would keep them for the whole session.
      */
     private val pages = object : LruCache<Int, Bitmap>(
         minOf(Runtime.getRuntime().maxMemory() / 8, 64L * 1024 * 1024).coerceIn(1L, Int.MAX_VALUE.toLong()).toInt(),
@@ -56,6 +62,11 @@ internal object EmojiArtwork {
         override fun sizeOf(key: Int, value: Bitmap) = value.byteCount
     }
     private val sheetLocks = ConcurrentHashMap<Int, Any>()
+    private const val SHEET_IDLE_MS = 5_000L
+    /** When a crop last needed a sheet ([SystemClock.uptimeMillis]), and whether their release is scheduled. */
+    @Volatile private var sheetUsedAt = 0L
+    private val sheetReleaseScheduled = AtomicBoolean(false)
+    private val sheetRelease by lazy { Handler(Looper.getMainLooper()) }
     @Volatile private var catalog: List<EmojiEntry>? = null
     @Volatile private var pickerEntries: List<EmojiEntry>? = null
     @Volatile private var names: Map<String, String>? = null
@@ -124,9 +135,22 @@ internal object EmojiArtwork {
                 BitmapFactory.decodeStream(it)
             }?.also { pages.put(entry.sheet, it) }
         } ?: return null
+        // After the sheet is cached, so a release always follows its last use.
+        sheetUsedAt = SystemClock.uptimeMillis()
+        scheduleSheetRelease(SHEET_IDLE_MS)
         return Bitmap.createBitmap(sheet, entry.x, entry.y, CELL_EDGE, CELL_EDGE).also {
             crops.put(id, it)
         }
+    }
+
+    /** Releases the decoded sheets once no crop has needed one for [SHEET_IDLE_MS]; the crops stay. */
+    private fun scheduleSheetRelease(delayMs: Long) {
+        if (!sheetReleaseScheduled.compareAndSet(false, true)) return
+        sheetRelease.postDelayed({
+            sheetReleaseScheduled.set(false)
+            val idle = SystemClock.uptimeMillis() - sheetUsedAt
+            if (idle >= SHEET_IDLE_MS) pages.evictAll() else scheduleSheetRelease(SHEET_IDLE_MS - idle)
+        }, delayMs)
     }
 }
 

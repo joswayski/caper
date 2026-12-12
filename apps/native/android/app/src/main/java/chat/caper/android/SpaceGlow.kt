@@ -1338,6 +1338,7 @@ private class SpaceGlowMotion {
     }
 }
 
+/** True while Settings covers Home: the space glow, the Squishy Caper mascot and linked-message cards beneath it pause. */
 internal val LocalSpaceGlowPaused = androidx.compose.runtime.compositionLocalOf { false }
 
 /**

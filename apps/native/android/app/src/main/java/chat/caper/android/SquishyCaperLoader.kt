@@ -860,7 +860,10 @@ internal fun SquishyCaperMascot(
     }
 
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(engine, lifecycle, wake) {
+    // Parked while Settings covers it, like the space glow; the engine carries on from the same spot.
+    val covered = LocalSpaceGlowPaused.current
+    LaunchedEffect(engine, lifecycle, wake, covered) {
+        if (covered) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             var lastNanos = 0L
             while (true) {

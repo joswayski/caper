@@ -119,6 +119,7 @@ internal fun messageLinksIn(text: String): List<Pair<String, String>> =
     if (parsed.isEmpty()) return
     val links = LocalMessageLinks.current ?: return
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val covered = LocalSpaceGlowPaused.current
     parsed.forEach { (channel, message) ->
         key(channel, message) {
             // Loading and failures keep just the link in the text; nothing claims anything yet.
@@ -127,8 +128,10 @@ internal fun messageLinksIn(text: String): List<Pair<String, String>> =
                     if (links.hasFreshCache(channel, message)) Result.success(links.cached(channel, message)) else null,
                 )
             }
-            LaunchedEffect(links, channel, message, lifecycle) {
-                lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            // Refreshes only while the app is in front and Settings doesn't cover it; coming back refreshes a stale card at once.
+            LaunchedEffect(links, channel, message, lifecycle, covered) {
+                if (covered) return@LaunchedEffect
+                lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                     var force = false
                     while (true) {
                         try { resolved = Result.success(links.resolveCached(channel, message, forceRefresh = force)) }

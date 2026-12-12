@@ -50,6 +50,26 @@ class ConversationDraftsTest {
         assertEquals("signed in again", ConversationDrafts().apply { open(dir, "alice123") }["general"])
     }
 
+    @Test fun `typing waits for a flush to reach the file, and a cleared draft is written at once`() {
+        val dir = File(folder.root, "drafts")
+        var changes = 0
+        val drafts = ConversationDrafts().apply { open(dir, "alice123"); changed = { changes++ } }
+        drafts["general"] = "half"
+        drafts["general"] = "half a thought"
+        drafts["design"] = "about to send"
+        assertEquals(3, changes)
+        assertEquals("half a thought", drafts["general"])
+        assertEquals("not written yet", "", ConversationDrafts().apply { open(dir, "alice123") }["general"])
+        drafts.flush()
+        assertEquals("half a thought", ConversationDrafts().apply { open(dir, "alice123") }["general"])
+
+        drafts["general"] = "unsent edit"
+        drafts["design"] = ""
+        val restarted = ConversationDrafts().apply { open(dir, "alice123") }
+        assertEquals("sent text never comes back", "", restarted["design"])
+        assertEquals("unsent edit", restarted["general"])
+    }
+
     @Test fun `unsafe account IDs and corrupt files keep drafts in memory only`() {
         val dir = File(folder.root, "drafts")
         val escaping = ConversationDrafts().apply { open(dir, "../outside") }
