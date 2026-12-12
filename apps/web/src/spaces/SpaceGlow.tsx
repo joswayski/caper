@@ -1259,6 +1259,10 @@ const SpaceGlow = memo(function SpaceGlow({
     if (railList !== rail) resize.observe(railList);
     if (panel) resize.observe(panel);
     if (channelsBox) resize.observe(channelsBox);
+    // Collapsing Channels or a category hides the active row without resizing the sidebar
+    // or changing the selection, so re-measure then and let the row pill retract.
+    const collapse = new MutationObserver(wake);
+    if (panel) collapse.observe(panel, { subtree: true, attributes: true, attributeFilter: ["data-collapsed"] });
     railList.addEventListener("scroll", onScrollSync, { passive: true });
     panel?.addEventListener("scroll", onScrollSync, { passive: true, capture: true });
     window.addEventListener("resize", wake);
@@ -1311,6 +1315,7 @@ const SpaceGlow = memo(function SpaceGlow({
       cancelScheduled();
       themeObserver.disconnect();
       resize.disconnect();
+      collapse.disconnect();
       railList.removeEventListener("scroll", onScrollSync);
       panel?.removeEventListener("scroll", onScrollSync, true);
       window.removeEventListener("resize", wake);
