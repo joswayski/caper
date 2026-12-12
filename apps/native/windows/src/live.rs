@@ -4063,8 +4063,12 @@ impl Live {
     }
 
     /// Asks about the message links in loaded messages whose cards are due
-    /// (never asked, or older than `link_cards::REFRESH`).
+    /// (never asked, or older than `link_cards::REFRESH`). Minimized or in
+    /// the tray they wait, as on web, and catch up at the next poll shown.
     fn request_link_cards(&mut self) {
+        if self.hidden {
+            return;
+        }
         let Some(token) = self.token.clone() else {
             return;
         };

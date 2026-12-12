@@ -549,28 +549,123 @@ impl Audio {
     }
 }
 
+/// How long a paused player keeps its output device open. A paused rodio
+/// sink still mixes silence, so the device (and this process) keeps waking
+/// every few milliseconds; after this the device closes, and playing again
+/// opens it and carries on from the same sample.
+const RELEASE_PAUSED: Duration = Duration::from_secs(3);
+
 /// Plays `source` on the default device until the commands sender drops.
-fn output(source: PcmSource, commands: mpsc::Receiver<AudioCommand>, volume: f32, play: bool) {
+/// The device opens on the first play and closes after [`RELEASE_PAUSED`]
+/// paused; the decoder meanwhile waits on its full pipe.
+fn output(
+    source: PcmSource,
+    commands: mpsc::Receiver<AudioCommand>,
+    mut volume: f32,
+    mut playing: bool,
+) {
     let finished = source.finished.clone();
-    let Ok(stream) = OutputStreamBuilder::open_default_stream() else {
-        // No output device: the wall clock takes over.
-        finished.store(true, Ordering::Relaxed);
-        return;
-    };
-    let sink = Sink::connect_new(stream.mixer());
-    sink.set_volume(volume);
-    if !play {
-        sink.pause();
-    }
-    sink.append(source);
-    while let Ok(command) = commands.recv() {
+    let (back, returned) = mpsc::channel();
+    let mut idle = Some(source);
+    let mut device: Option<(rodio::OutputStream, Sink)> = None;
+    loop {
+        if playing && device.is_none() {
+            let Some(source) = idle.take() else { return };
+            let Ok(mut stream) = OutputStreamBuilder::open_default_stream() else {
+                // No output device: the wall clock takes over.
+                finished.store(true, Ordering::Relaxed);
+                return;
+            };
+            stream.log_on_drop(false);
+            let sink = Sink::connect_new(stream.mixer());
+            sink.set_volume(volume);
+            sink.append(Returning {
+                source: Some(source),
+                back: back.clone(),
+            });
+            device = Some((stream, sink));
+        }
+        let command = if device.is_some() && !playing {
+            match commands.recv_timeout(RELEASE_PAUSED) {
+                Ok(command) => command,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    // Dropping the stream drops the mixer and, with it, the
+                    // source, which comes back unplayed past where it paused.
+                    drop(device.take());
+                    match returned.recv_timeout(Duration::from_secs(1)) {
+                        Ok(source) => idle = Some(source),
+                        Err(_) => {
+                            finished.store(true, Ordering::Relaxed);
+                            return;
+                        }
+                    }
+                    continue;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        } else {
+            match commands.recv() {
+                Ok(command) => command,
+                Err(_) => break,
+            }
+        };
         match command {
-            AudioCommand::Play => sink.play(),
-            AudioCommand::Pause => sink.pause(),
-            AudioCommand::Volume(volume) => sink.set_volume(volume),
+            AudioCommand::Play => playing = true,
+            AudioCommand::Pause => playing = false,
+            AudioCommand::Volume(level) => volume = level,
+        }
+        if let Some((_, sink)) = &device {
+            match command {
+                AudioCommand::Play => sink.play(),
+                AudioCommand::Pause => sink.pause(),
+                AudioCommand::Volume(level) => sink.set_volume(level),
+            }
         }
     }
-    sink.stop();
+    if let Some((_, sink)) = &device {
+        sink.stop();
+    }
+}
+
+/// The PCM source as rodio plays it, handed back through `back` when the
+/// output it was appended to is dropped.
+struct Returning {
+    source: Option<PcmSource>,
+    back: mpsc::Sender<PcmSource>,
+}
+
+impl Drop for Returning {
+    fn drop(&mut self) {
+        if let Some(source) = self.source.take() {
+            let _ = self.back.send(source);
+        }
+    }
+}
+
+impl Iterator for Returning {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        self.source.as_mut()?.next()
+    }
+}
+
+impl Source for Returning {
+    fn current_span_len(&self) -> Option<usize> {
+        None
+    }
+
+    fn channels(&self) -> rodio::ChannelCount {
+        CHANNELS
+    }
+
+    fn sample_rate(&self) -> rodio::SampleRate {
+        SAMPLE_RATE
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        None
+    }
 }
 
 fn read_pcm(mut stdout: impl Read, sender: SyncSender<Vec<f32>>) {

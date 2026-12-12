@@ -890,12 +890,14 @@ impl App {
 
     /// Restarts the sidebar's room timers, parked while the window was
     /// hidden or minimized, showing the current time at once, and builds
-    /// the member list, which waits off screen too.
+    /// the member list and refreshes stale message link cards, which wait
+    /// off screen too.
     fn room_resume(self: &Rc<Self>) {
         if !self.window_shown() {
             return;
         }
         self.render_members();
+        self.request_link_cards();
         if self.room_ticking.get() {
             return;
         }

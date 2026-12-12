@@ -3596,8 +3596,12 @@ impl App {
     }
 
     /// Asks about the message links in loaded messages whose cards are due
-    /// (never asked, or older than `link_cards::REFRESH`).
+    /// (never asked, or older than `link_cards::REFRESH`). Off screen they
+    /// wait, as on web, and catch up when the window shows (`room_resume`).
     fn request_link_cards(&self) {
+        if !self.window_shown() {
+            return;
+        }
         let mut state = self.state.borrow_mut();
         let Some(token) = state.token.clone() else {
             return;
