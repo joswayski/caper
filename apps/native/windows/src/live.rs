@@ -678,9 +678,12 @@ pub struct Live {
     prefetch: Option<(u64, u64, Option<HashMap<String, (u64, u64)>>)>,
     reads: HashMap<String, String>,
     foreground: bool,
-    /// The window is minimized or in the tray: the rail's spaces and voice
-    /// activity, which nothing shows there, wait to poll until it is back.
-    hidden: bool,
+    /// The window isn't in front (minimized, in the tray or not focused): the
+    /// 15 s spaces, voice activity and unread polls wait until it is, as on
+    /// Linux; notifications and the taskbar badge keep their own reads.
+    background: bool,
+    /// A 15 s unread read skipped in the background, made once it is back.
+    unread_skipped: bool,
     /// Who reacted, per message, for the chips' cards (the shared cache).
     reactors: HashMap<String, ReactorCache>,
     /// Spaces and channels with anything new (and mentions of you), as the
@@ -1087,7 +1090,8 @@ impl Live {
             prefetch: None,
             reads: HashMap::new(),
             foreground: false,
-            hidden: false,
+            background: false,
+            unread_skipped: false,
             reactors: HashMap::new(),
             unread_spaces: Vec::new(),
             unread_revision: 0,
@@ -4129,11 +4133,11 @@ impl Live {
     /// Asks about the message links in loaded messages whose cards are due
     /// (never asked, or older than `link_cards::REFRESH`): at once when the
     /// timeline changed, else at most once a second, so refreshes stay on
-    /// time without searching every message on every drain. Minimized or in
-    /// the tray they wait, as on web, and catch up at the next poll shown.
+    /// time without searching every message on every drain. Out of front
+    /// (`background`) they wait, and catch up once the window is back.
     fn request_link_cards(&mut self) {
         let now = Instant::now();
-        if self.hidden
+        if self.background
             || self
                 .links_scanned
                 .is_some_and(|at| now.duration_since(at) < Duration::from_secs(1))
@@ -4567,9 +4571,24 @@ impl Live {
         }
     }
 
-    /// Whether the window is minimized or in the tray (`hidden`).
-    pub fn set_hidden(&mut self, hidden: bool) {
-        self.hidden = hidden;
+    /// Whether the window isn't in front (`background`). Back in front, an
+    /// unread read skipped meanwhile is made now; the spaces and voice
+    /// activity polls are overdue and run in this drain.
+    pub fn set_background(&mut self, background: bool) {
+        self.background = background;
+        if !background && self.unread_skipped {
+            self.refresh_unread();
+        }
+    }
+
+    /// The 15 s unread read (`TIMER_UNREAD`), skipped while the window
+    /// isn't in front.
+    pub fn unread_tick(&mut self, background: bool) {
+        if background {
+            self.unread_skipped = true;
+        } else {
+            self.refresh_unread();
+        }
     }
 
     /// The visible conversation, so the worker suppresses its notifications.
@@ -5133,7 +5152,7 @@ impl Live {
             self.voice_activity_at =
                 Instant::now().checked_sub(MEMBERSHIP_EVERY - Duration::from_secs(2));
         }
-        if self.hidden {
+        if self.background {
             // Undrawn GIF frames still go on time, without the 15 s polls
             // that used to wake for it.
             if let Some(release) = self.media.next_release() {
@@ -6898,6 +6917,7 @@ impl Live {
     /// Reads the unread state, as the snapshot of `visit` when given.
     fn load_unread(&mut self, visit: Option<u64>) {
         self.unread_due = None;
+        self.unread_skipped = false;
         self.check_klipy();
         self.load_directs();
         let Some(token) = self.token.clone() else {
@@ -7010,7 +7030,7 @@ impl Live {
         {
             self.refresh_unread();
         }
-        if !self.hidden
+        if !self.background
             && self
                 .membership_at
                 .is_some_and(|at| at.elapsed() + Duration::from_millis(50) >= MEMBERSHIP_EVERY)

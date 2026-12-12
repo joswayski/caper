@@ -1270,6 +1270,16 @@ impl App {
         Ok(())
     }
 
+    /// Whether the window is focused, neither minimized nor in the tray
+    /// (whose menu makes the hidden window the foreground one).
+    fn in_front(&self) -> bool {
+        unsafe {
+            GetForegroundWindow() == self.hwnd
+                && !IsIconic(self.hwnd).as_bool()
+                && IsWindowVisible(self.hwnd).as_bool()
+        }
+    }
+
     fn drain_live(&mut self) -> Result<()> {
         self.poll_file_dialog();
         self.show_official();
@@ -1289,24 +1299,14 @@ impl App {
         }
         let showing =
             self.chat_shown() && !self.narrow.menu && !(self.is_narrow() && self.members_w() > 0.0);
+        let front = self.in_front();
         let Some(live) = self.live.as_mut() else {
             return Ok(());
         };
         // A toast asks whether its conversation is being read by waking the
         // window; renewing the lease here answers without drawing a frame.
-        live.showing(
-            showing
-                && unsafe {
-                    // The tray menu makes a hidden window the foreground one.
-                    GetForegroundWindow() == self.hwnd
-                        && !windows::Win32::UI::WindowsAndMessaging::IsIconic(self.hwnd).as_bool()
-                        && IsWindowVisible(self.hwnd).as_bool()
-                },
-        );
-        live.set_hidden(unsafe {
-            windows::Win32::UI::WindowsAndMessaging::IsIconic(self.hwnd).as_bool()
-                || !IsWindowVisible(self.hwnd).as_bool()
-        });
+        live.showing(showing && front);
+        live.set_background(!front);
         let updates = live.drain();
         let images = live.pump_media(&mut files::D2d(self.g.dc.clone()));
         let requests = live
@@ -3607,6 +3607,10 @@ impl App {
                 // The space glow's drift resumes.
                 self.dirty.rail = true;
                 self.need = true;
+                // Polls that waited in the background run now.
+                unsafe {
+                    let _ = PostMessageW(Some(self.hwnd), live::WM_LIVE, WPARAM(0), LPARAM(0));
+                }
             } else {
                 files::release_fine_timers_now();
                 self.pause_clicker_timer();
@@ -3942,12 +3946,9 @@ impl App {
                 TIMER_GIFS => self.gifs_tick(),
                 TIMER_GIF_FRAMES => self.next_picker_frame(),
                 TIMER_UNREAD => {
-                    if let Some(l) = &mut self.live
-                        && unsafe {
-                            !IsIconic(self.hwnd).as_bool() && IsWindowVisible(self.hwnd).as_bool()
-                        }
-                    {
-                        l.refresh_unread();
+                    let front = self.in_front();
+                    if let Some(l) = &mut self.live {
+                        l.unread_tick(!front);
                     }
                 }
                 TIMER_SIGNIN => {
