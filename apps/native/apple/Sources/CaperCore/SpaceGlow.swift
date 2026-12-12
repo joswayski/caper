@@ -2215,6 +2215,8 @@ public typealias SpaceGlowColor = UIColor
         CATransaction.commit()
         let size = CGSize(width: (frame.width * scale).rounded(.up), height: (height * scale).rounded(.up))
         driver.mutate { $0.size = size; $0.scale = Float(scale); $0.stale = true }
+        // At rest no frame follows on its own.
+        refresh()
     }
 
     /// Lines the sidebar/spill Metal layer up with its host view.
@@ -2343,7 +2345,8 @@ public typealias SpaceGlowColor = UIColor
         if animates {
             if link == nil { startLink(resetClock: true) }
             else { driver.resume() }
-            driver.pace()
+            // A change at rest (scroll, layout, theme) shows without the link.
+            if still && !drewSync { driver.drawStill() }
         } else {
             if link != nil { link = nil; driver.stop() }
             if still && !drewSync { driver.drawStill() }
@@ -2518,8 +2521,6 @@ struct SpaceGlowState {
     var reduceMotion = false
     /// Something changed since the last frame drawn.
     var stale = true
-    /// True while the display link is throttled to the 20 fps slow drift.
-    var slowMode = false
 
     func isFast(now: CFTimeInterval) -> Bool {
         if navMode {
@@ -2611,7 +2612,7 @@ struct SpaceGlowState {
 }
 
 /// Draws one `SpaceGlowView` on `SpaceGlowRenderer`'s thread. `state` is shared
-/// under `lock`; `link` and `fast` belong to the glow thread.
+/// under `lock`; `link` belongs to the glow thread.
 private final class SpaceGlowDriver: @unchecked Sendable {
     private let lock = NSLock()
     /// Serializes Metal drawable acquisition and presentation between synchronous
@@ -2621,7 +2622,6 @@ private final class SpaceGlowDriver: @unchecked Sendable {
     private let layer: CAMetalLayer
     private let spill: CAMetalLayer
     private var link: CADisplayLink?
-    private var fast = false
     /// Frees the layers' drawables once the glow has rested for a moment.
     private var releaseTimer: Timer?
     /// Coalesces rapid scroll-driven still draws so the glow thread renders the freshest state once.
@@ -2635,20 +2635,14 @@ private final class SpaceGlowDriver: @unchecked Sendable {
         return body(&state)
     }
 
-    private static let slowRate = CAFrameRateRange(minimum: 10, maximum: 15, preferred: 15)
-
-    /// Runs `link` on the glow thread, in place of any link before it.
+    /// Runs `link` on the glow thread, in place of any link before it; paused
+    /// when the glow is at rest.
     func start(_ link: CADisplayLink, resetClock: Bool = true) {
         SpaceGlowRenderer.shared?.perform { [self] in
             self.link?.invalidate()
             self.link = link
-            let isFast = mutate { $0.isFast(now: CACurrentMediaTime()) }
-            fast = isFast
-            link.preferredFrameRateRange = isFast ? .default : Self.slowRate
-            mutate {
-                $0.slowMode = !isFast
-                if resetClock { $0.lastTick = nil }
-            }
+            link.isPaused = !mutate({ $0.isFast(now: CACurrentMediaTime()) })
+            if resetClock { mutate { $0.lastTick = nil } }
             link.add(to: .current, forMode: .default)
         }
     }
@@ -2656,32 +2650,19 @@ private final class SpaceGlowDriver: @unchecked Sendable {
     func stop() {
         SpaceGlowRenderer.shared?.perform { [self] in
             link?.invalidate(); link = nil
-            mutate {
-                $0.lastTick = nil
-                $0.slowMode = false
-            }
+            mutate { $0.lastTick = nil }
             scheduleRelease()
         }
     }
 
-    /// Unpauses the display link immediately when motion or ambient drift resumes.
+    /// Unpauses the display link at once when the glow starts moving; at rest
+    /// it stays paused.
     func resume() {
         SpaceGlowRenderer.shared?.perform { [self] in
-            guard let link else { return }
-            if link.isPaused {
-                let isFast = mutate { $0.isFast(now: CACurrentMediaTime()) }
-                mutate { $0.lastTick = nil; $0.slowMode = !isFast }
-                fast = isFast
-                link.preferredFrameRateRange = isFast ? .default : Self.slowRate
-                link.isPaused = false
-            }
+            guard let link, link.isPaused, mutate({ $0.isFast(now: CACurrentMediaTime()) }) else { return }
+            mutate { $0.lastTick = nil }
+            link.isPaused = false
         }
-    }
-
-    /// Sets the link's rate for the current state at once, so a new selection
-    /// doesn't wait for the next frame.
-    func pace() {
-        SpaceGlowRenderer.shared?.perform { [self] in pace(CACurrentMediaTime()) }
     }
 
     /// Draws immediately on the calling thread inside the current Core Animation
@@ -2717,16 +2698,14 @@ private final class SpaceGlowDriver: @unchecked Sendable {
         pace(now)
     }
 
-    /// Full display rate while the liquid glides or the rim glints; gentle ~15 fps ambient
-    /// noise drift at rest while visible, focused, uncovered, and not in Low Power Mode.
+    /// The link runs at the display's rate while the liquid glides or the rim
+    /// glints. At rest it pauses on the last frame, as the glow does on every
+    /// client, until a change starts it again (`resume`) or `refresh` draws a
+    /// still.
     private func pace(_ now: CFTimeInterval) {
-        guard let link else { return }
-        let fast = mutate { $0.isFast(now: now) }
-        guard fast != self.fast else { return }
-        self.fast = fast
-        mutate { $0.slowMode = !fast }
-        link.preferredFrameRateRange = fast ? .default : Self.slowRate
-        link.isPaused = false
+        guard let link, !link.isPaused, !mutate({ $0.isFast(now: now) }) else { return }
+        link.isPaused = true
+        scheduleRelease()
     }
 
     /// A resting glow shows its last frame and draws nothing, so the layers'

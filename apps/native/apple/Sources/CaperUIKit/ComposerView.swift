@@ -27,6 +27,12 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     }()
     /// Attribute and selection fixes made here, not by the person typing.
     private var highlighting = false
+    /// The text and mentions the draft was last highlighted for. Highlighting
+    /// re-lays out the whole draft, and moving the caret (or the selection
+    /// change that comes with each keystroke) changes neither. Any edit
+    /// clears it, since replacing text resets its attributes even when the
+    /// text comes out the same. A theme change builds a new composer.
+    private var highlighted: (text: String, source: MentionSource)?
     /// The style web carries between typed keys (shared/messages/composer.rs).
     private var typing = ComposerTyping()
     /// The conversation the shown draft belongs to: another one never continues the typing style.
@@ -475,6 +481,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         guard textView.markedTextRange == nil, textView.text != draft else { return }
         typing.end()
         textView.hideEmojiName()
+        highlighted = nil
         textView.text = draft
         dismissed = false
         refresh()
@@ -569,6 +576,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
 
     /// After any change to the draft: size, report, re-render, re-suggest.
     private func edited() {
+        highlighted = nil
         refresh()
         changed?(textView.text)
         dismissed = false
@@ -582,7 +590,14 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         if textView.markedTextRange == nil {
             highlighting = true
             textView.selectedRange = MessageFormatting.normalizedSelection(textView.text, selection: textView.selectedRange)
-            if let model { highlightDraft(textView.textStorage, source: model.composerMentions) }
+            if let model {
+                let source = model.composerMentions
+                let text: String = textView.text
+                if highlighted.map({ $0.text == text && $0.source == source }) != true {
+                    highlightDraft(textView.textStorage, source: source)
+                    highlighted = (text, source)
+                }
+            }
             for key in [NSAttributedString.Key.composerDelimiter, .obliqueness, .backgroundColor, .draftLink, .kern] + composerFormattingAttributes {
                 textView.typingAttributes.removeValue(forKey: key)
             }
