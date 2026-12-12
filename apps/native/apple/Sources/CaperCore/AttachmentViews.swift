@@ -120,6 +120,11 @@ final class AttachmentImageLoader: @unchecked Sendable {
     private var originalKeys: Set<String> = []
     private var trimObserver: NSObjectProtocol?
     private let session: URLSession
+    /// Downloaded animation files, by the attachment (or KLIPY URL) they show.
+    /// Their frames are far too large to keep for a tile scrolled away, so a
+    /// GIF that comes back into view decodes again from here instead of
+    /// downloading again.
+    private let animationFiles = NSCache<NSString, NSData>()
 
     init(configuration: URLSessionConfiguration = .ephemeral) {
         KlipyFixtureTransport.install(into: configuration)
@@ -128,8 +133,10 @@ final class AttachmentImageLoader: @unchecked Sendable {
         session = URLSession(configuration: configuration)
         #if os(iOS)
         cache.totalCostLimit = 80 * 1024 * 1024
+        animationFiles.totalCostLimit = 24 * 1024 * 1024
         #else
         cache.totalCostLimit = 160 * 1024 * 1024
+        animationFiles.totalCostLimit = 64 * 1024 * 1024
         #endif
         #if os(macOS)
         // Full-size viewer stills decode again when a viewer opens; inline previews stay.
@@ -240,13 +247,19 @@ final class AttachmentImageLoader: @unchecked Sendable {
     #endif
 
     /// The media viewer's original: every frame of an animated GIF, WebP or
-    /// PNG, or one still (cached like `load`).
-    func loadFrames(key: String, url: URL, maxPixelSize: Int, animationByteLimit: Int? = nil) async throws -> AttachmentOriginal {
+    /// PNG, or one still (cached like `load`). An animation's file stays in
+    /// `animationFiles` under `file` (default `key`), which loads of the same
+    /// file at other sizes share.
+    func loadFrames(key: String, url: URL, maxPixelSize: Int, animationByteLimit: Int? = nil, file: String? = nil) async throws -> AttachmentOriginal {
         if let hit = cached(key) { return AttachmentOriginal(images: [hit], durations: []) }
-        let data = try await fetch(url)
+        let fileKey = (file ?? key) as NSString
+        let kept = animationFiles.object(forKey: fileKey)
+        let data: Data
+        if let kept { data = kept as Data } else { data = try await fetch(url) }
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { throw AttachmentLoadError.undecodable }
         if let animation = try Self.decodeAnimation(source, maxPixelSize: maxPixelSize, maxFrames: Self.maxAnimationFrames,
                                                     byteLimit: animationByteLimit ?? Self.maxAnimationBytes) {
+            if kept == nil { animationFiles.setObject(data as NSData, forKey: fileKey, cost: data.count) }
             if key.hasSuffix(":inline-gif"), let first = animation.images.first {
                 // Keep only a still for transitions; caching it as `key` would stop future playback.
                 // `cachedPreview` reads only inline posters, so viewer and KLIPY frames keep none.
@@ -394,7 +407,7 @@ func loadAttachmentOriginal(_ attachment: ChatAttachment, chat: ChatModel?, inli
     do {
         let frames = try await AttachmentImageLoader.shared.loadFrames(
             key: "\(attachment.id):\(inline ? "inline-gif" : "original")", url: url,
-            maxPixelSize: inline ? 720 : 4096, animationByteLimit: inline ? 32 * 1024 * 1024 : nil
+            maxPixelSize: inline ? 720 : 4096, animationByteLimit: inline ? 32 * 1024 * 1024 : nil, file: attachment.id
         )
         return (frames, false, false)
     } catch AttachmentLoadError.status(let status) where AttachmentURLPolicy.refreshesAfterFailure(status: status) {

@@ -574,6 +574,30 @@ final class AttachmentTests: XCTestCase {
         XCTAssertLessThan(try XCTUnwrap(limited.images.first).width, 20)
     }
 
+    func testGIFScrolledBackOrOpenedDecodesAgainWithoutDownloadingAgain() async throws {
+        let data = NSMutableData()
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithData(data as CFMutableData, UTType.gif.identifier as CFString, 2, nil))
+        for color in [[UInt8(255), 0, 0, 255], [UInt8(0), 0, 255, 255]] {
+            CGImageDestinationAddImage(destination, rgbaImage(width: 8, height: 8) { _, _ in color },
+                                       [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: 0.1]] as CFDictionary)
+        }
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        let gif = data as Data
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [AttachmentURLProtocol.self]
+        let loader = AttachmentImageLoader(configuration: configuration)
+        AttachmentURLProtocol.handler = { _, _ in (200, gif) }
+        let signed = try XCTUnwrap(URL(string: "https://caper.invalid/a.gif?signature=1"))
+        let resigned = try XCTUnwrap(URL(string: "https://caper.invalid/a.gif?signature=2"))
+        // The inline tile, the same tile scrolled back into view, then the viewer at
+        // its own size under a re-signed URL: one download between them.
+        let inline = try await loader.loadFrames(key: "gif:inline-gif", url: signed, maxPixelSize: 8, file: "gif")
+        let again = try await loader.loadFrames(key: "gif:inline-gif", url: signed, maxPixelSize: 8, file: "gif")
+        let viewer = try await loader.loadFrames(key: "gif:original", url: resigned, maxPixelSize: 4096, file: "gif")
+        XCTAssertEqual([inline.images.count, again.images.count, viewer.images.count], [2, 2, 2])
+        XCTAssertEqual(AttachmentURLProtocol.requests.filter { $0.url.path == "/a.gif" }.count, 1)
+    }
+
     func testInlineGIFOverThePixelBudgetStillPlaysItsLastFrameAndLoops() async throws {
         let data = NSMutableData()
         let destination = try XCTUnwrap(CGImageDestinationCreateWithData(data as CFMutableData, UTType.gif.identifier as CFString, 60, nil))

@@ -5474,7 +5474,9 @@ enum ChatTimestamp {
 /// The account's quick reactions, first in message actions. `AppModel`
 /// keeps them current: its most used in the last 30 days, then defaults.
 @MainActor enum MessageQuickReactions {
-    static var emoji = Account.defaultQuickReactions
+    static var emoji = Account.defaultQuickReactions {
+        didSet { EmojiArtwork.prewarm(emoji) }
+    }
 }
 
 #if os(iOS)

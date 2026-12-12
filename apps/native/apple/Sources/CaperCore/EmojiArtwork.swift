@@ -99,6 +99,16 @@ enum EmojiArtwork {
         EmojiImageCache.shared.image(for: entry)
     }
 
+    /// Cuts `emoji`'s artwork off the main thread, so the first long-press or
+    /// reaction chip that shows them doesn't decode their sheets (16 MiB
+    /// each, tens of milliseconds) on it.
+    static func prewarm(_ emoji: [String]) {
+        let wanted = emoji.compactMap(entry(for:))
+        DispatchQueue.global(qos: .utility).async {
+            for entry in wanted { _ = image(for: entry) }
+        }
+    }
+
     static func resourceURL(name: String, extension ext: String) -> URL? {
         #if SWIFT_PACKAGE
         let bundle = Bundle.module
@@ -139,6 +149,14 @@ enum EmojiArtwork {
             #if os(macOS)
             _ = NotificationCenter.default.addObserver(forName: BackgroundMemoryTrim.notification, object: nil, queue: nil) { [weak self] _ in
                 self?.cache.removeAllObjects()
+            }
+            #elseif os(iOS)
+            // A suspended app runs no timer, so sheets decoded just before
+            // leaving would stay mapped until it comes back.
+            _ = NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil) { [weak self] _ in
+                guard let self else { return }
+                lock.lock(); defer { lock.unlock() }
+                sheetCache.removeAllObjects()
             }
             #endif
         }
