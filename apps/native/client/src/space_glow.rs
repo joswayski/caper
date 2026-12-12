@@ -972,12 +972,9 @@ pub struct NavFrame<'a> {
     pub pill_fill: Rgb,
 }
 
-fn sd_seg(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
-    sd_seg_squared(px, py, ax, ay, bx, by).sqrt()
-}
-
-/// `sd_seg` squared. Distances here are in points, far from overflow, so
-/// this skips `hypot`'s scaling (a libm call per segment per pixel).
+/// The squared distance from `(px, py)` to the segment from `a` to `b`.
+/// Distances here are in points, far from overflow, so this skips `hypot`'s
+/// scaling (a libm call per segment per pixel).
 fn sd_seg_squared(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
     let (pax, pay) = (px - ax, py - ay);
     let (bax, bay) = (bx - ax, by - ay);
@@ -986,22 +983,52 @@ fn sd_seg_squared(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
     dx * dx + dy * dy
 }
 
-/// Smooth quadratic Bezier evaluated as 4 short segments for organic curved conduit bends.
-#[allow(clippy::too_many_arguments)]
-fn sd_quad_curve(px: f32, py: f32, ax: f32, ay: f32, cx: f32, cy: f32, bx: f32, by: f32) -> f32 {
-    let (mut prev_x, mut prev_y) = (ax, ay);
-    // The nearest segment by squared distance: one square root, not four.
-    let mut d2 = 1e10f32;
-    for i in 1..=4 {
-        let t = i as f32 * 0.25;
-        let it = 1.0 - t;
-        let cur_x = it * it * ax + 2.0 * it * t * cx + t * t * bx;
-        let cur_y = it * it * ay + 2.0 * it * t * cy + t * t * by;
-        d2 = d2.min(sd_seg_squared(px, py, prev_x, prev_y, cur_x, cur_y));
-        prev_x = cur_x;
-        prev_y = cur_y;
+/// A smooth quadratic Bezier as 4 short segments, for organic curved conduit
+/// bends. Its points depend only on the frame, so they are placed once per
+/// frame rather than once per pixel.
+struct QuadCurve {
+    points: [(f32, f32); 5],
+    /// The box around `points`, which holds every segment between them.
+    min: (f32, f32),
+    max: (f32, f32),
+}
+
+impl QuadCurve {
+    fn new(ax: f32, ay: f32, cx: f32, cy: f32, bx: f32, by: f32) -> Self {
+        let mut points = [(ax, ay); 5];
+        for (i, point) in points.iter_mut().enumerate().skip(1) {
+            let t = i as f32 * 0.25;
+            let it = 1.0 - t;
+            *point = (
+                it * it * ax + 2.0 * it * t * cx + t * t * bx,
+                it * it * ay + 2.0 * it * t * cy + t * t * by,
+            );
+        }
+        let (mut min, mut max) = (points[0], points[0]);
+        for &(x, y) in &points[1..] {
+            min = (min.0.min(x), min.1.min(y));
+            max = (max.0.max(x), max.1.max(y));
+        }
+        Self { points, min, max }
     }
-    d2.sqrt()
+
+    /// The squared distance from `(px, py)` to the nearest segment, or `nearest`
+    /// when the whole curve lies further away than that.
+    fn nearer_squared(&self, px: f32, py: f32, nearest: f32) -> f32 {
+        // Its box is a lower bound for every segment; the margin keeps rounding
+        // from ever skipping a segment that would have been nearer.
+        let dx = (self.min.0 - px).max(px - self.max.0).max(0.0);
+        let dy = (self.min.1 - py).max(py - self.max.1).max(0.0);
+        if dx * dx + dy * dy > nearest * 1.01 + 0.01 {
+            return nearest;
+        }
+        let mut d2 = nearest;
+        for pair in self.points.windows(2) {
+            let ((ax, ay), (bx, by)) = (pair[0], pair[1]);
+            d2 = d2.min(sd_seg_squared(px, py, ax, ay, bx, by));
+        }
+        d2
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1119,6 +1146,9 @@ struct NavScene<'a> {
     glint_fade: f32,
     grain: f32,
     shadows: Vec<(f32, f32)>,
+    /// The conduit's bends out of the space tile and into the row pill.
+    space_bend: QuadCurve,
+    row_bend: QuadCurve,
 }
 
 #[derive(Default)]
@@ -1348,6 +1378,8 @@ impl<'a> NavScene<'a> {
                 * (1.0 - smoothstep(0.3, GLINT_DONE, f.since_select)),
             grain: f.seed * 37.0 + f.since_select * 0.8,
             shadows,
+            space_bend: QuadCurve::new(x_left, y_s, seam_x, y_s, seam_x, y_mid_s),
+            row_bend: QuadCurve::new(seam_x, y_mid_c, seam_x, y_c, x_right, y_c),
         }
     }
 
@@ -1505,33 +1537,12 @@ impl<'a> NavScene<'a> {
             if self.pair_vis > 0.005 {
                 if self.has_bridge() {
                     has_bridge_here = true;
-                    let mut d_path = 1e5f32;
-                    if self.sp_in_view > 0.01 {
-                        d_path = d_path.min(sd_quad_curve(
-                            px,
-                            py,
-                            self.x_left,
-                            self.y_s,
-                            self.seam_x,
-                            self.y_s,
-                            self.seam_x,
-                            self.y_mid_s,
-                        ));
-                    }
-                    if self.row_in_view > 0.01 {
-                        d_path = d_path.min(sd_quad_curve(
-                            px,
-                            py,
-                            self.seam_x,
-                            self.y_mid_c,
-                            self.seam_x,
-                            self.y_c,
-                            self.x_right,
-                            self.y_c,
-                        ));
-                    }
+                    // The nearest of the vein and both bends, by squared distance:
+                    // the vein first, as it is one segment and often nearest, so a
+                    // bend lying wholly further away is skipped.
+                    let mut d2 = 1e10f32;
                     if self.draw_vein {
-                        d_path = d_path.min(sd_seg(
+                        d2 = d2.min(sd_seg_squared(
                             px,
                             py,
                             self.seam_x,
@@ -1540,7 +1551,13 @@ impl<'a> NavScene<'a> {
                             self.y_vein_b,
                         ));
                     }
-                    let d_bridge = d_path - l.conduit_thick;
+                    if self.row_in_view > 0.01 {
+                        d2 = self.row_bend.nearer_squared(px, py, d2);
+                    }
+                    if self.sp_in_view > 0.01 {
+                        d2 = self.space_bend.nearer_squared(px, py, d2);
+                    }
+                    let d_bridge = d2.sqrt() - l.conduit_thick;
                     let d_with_space = smin(d_space, d_bridge, self.k_join);
                     d = smin(d_row, d_with_space, self.k_join);
                 } else {
