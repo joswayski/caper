@@ -21,7 +21,8 @@ import CaperCore
         self?.model.challengeID = nil; self?.model.error = nil; self?.code.stringValue = ""
     }
     private var timer: Timer?
-    private var hadChallenge = false
+    /// The step whose first field has focus: typing goes there without a click.
+    private var focusedStep: Int?
 
     init(model: AppModel) { self.model = model; super.init(nibName: nil, bundle: nil) }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -44,6 +45,10 @@ import CaperCore
         error.setAccessibilityIdentifier("sign-in-error")
         [heading, error, submit, resend, changeEmail].forEach { view.addSubview($0) }
         observation.start { [weak self] in self?.update() }
+    }
+    override func viewDidAppear() {
+        super.viewDidAppear()
+        update()
     }
     override func viewDidLayout() {
         super.viewDidLayout()
@@ -99,9 +104,10 @@ import CaperCore
         }
         view.needsLayout = true
         updateResend()
-        if challenge != hadChallenge {
-            hadChallenge = challenge
-            view.window?.makeFirstResponder(challenge ? code : email)
+        let step = onboarding ? 2 : challenge ? 1 : 0
+        if step != focusedStep, let window = view.window {
+            focusedStep = step
+            window.makeFirstResponder(onboarding ? username : challenge ? code : email)
         }
     }
     private func updateResend() {

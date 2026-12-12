@@ -207,8 +207,13 @@ import Observation
                 return
             }
             // Rate limiting is not a successful check or evidence that an
-            // already discovered release has disappeared.
-            if status.deferred == true { return }
+            // already discovered release has disappeared. Check for Updates…
+            // still answers: with the release it knows, or a retry.
+            if status.deferred == true {
+                if manual, let update = availableUpdate { offer(update) }
+                else if manual { inform("Couldn’t check for updates", "Try again in a few minutes.") }
+                return
+            }
             let parsed = Self.parse(data)
             guard !status.update || parsed != nil else {
                 if manual { inform("Update failed", UpdateCheckError().localizedDescription) }

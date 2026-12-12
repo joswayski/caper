@@ -75,6 +75,8 @@ final class CaperAppKitApp: NSObject, NSApplicationDelegate, NSMenuItemValidatio
         window.contentViewController = AppKitRootController(model: model, settings: settings, updater: updater)
         window.setContentSize(NSSize(width: fixture ? 1440 : 1180, height: fixture ? 900 : 760))
         window.center()
+        // Reopens where you left it, including after restart to update.
+        if shipping { window.setFrameAutosaveName("caper-main") }
         self.window = window
         // Decoded images are drawn in the space this window composites in.
         let center = NotificationCenter.default
@@ -82,6 +84,10 @@ final class CaperAppKitApp: NSObject, NSApplicationDelegate, NSMenuItemValidatio
             center.addObserver(self, selector: #selector(trackDisplayColorSpace), name: name, object: nil)
         }
         center.addObserver(self, selector: #selector(windowWillClose(_:)), name: NSWindow.willCloseNotification, object: window)
+        // Minimizing stops reading; restoring, or a menu bringing the window back, resumes it.
+        for name in [NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification, NSWindow.didBecomeKeyNotification] {
+            center.addObserver(self, selector: #selector(windowShownChanged(_:)), name: name, object: window)
+        }
         center.addObserver(self, selector: #selector(showMainWindow(_:)), name: .caperShowMainWindow, object: nil)
         trackDisplayColorSpace()
         installMenus()
@@ -113,13 +119,24 @@ final class CaperAppKitApp: NSObject, NSApplicationDelegate, NSMenuItemValidatio
     }
 
     @objc private func showMainWindow(_ sender: Any?) {
-        let closed = window?.isVisible != true
         window?.deminiaturize(nil)
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         // Reading resumes in a window that closed while Caper stayed active.
-        if closed { model?.applicationActivityChanged(active: true) }
+        syncReading()
     }
+
+    /// Whether you are reading Caper: it is the active app and its window is
+    /// open and not minimized. Messages are marked read, and the open
+    /// conversation's notifications are held back, only while you are.
+    private var reading: Bool?
+    private func syncReading(active: Bool? = nil, closing: Bool = false) {
+        let now = !closing && (active ?? NSApp.isActive) && window?.isVisible == true && window?.isMiniaturized != true
+        guard now != reading else { return }
+        reading = now
+        model?.applicationActivityChanged(active: now)
+    }
+    @objc private func windowShownChanged(_ notification: Notification) { syncReading() }
 
     /// Whether you are in a call, from joining until it has left.
     private var inCall: Bool {
@@ -130,7 +147,7 @@ final class CaperAppKitApp: NSObject, NSApplicationDelegate, NSMenuItemValidatio
     /// Nothing is read with the window closed, even while Caper stays the
     /// active app; and when a call goes on, the close says so.
     @objc private func windowWillClose(_ notification: Notification) {
-        model?.applicationActivityChanged(active: false)
+        syncReading(closing: true)
         guard DesktopWindowSettings.shared.keepRunning, inCall, let call = model?.voice.context else { return }
         BackgroundCallNotice.post(channelName: call.label, direct: call.direct)
     }
@@ -156,10 +173,8 @@ final class CaperAppKitApp: NSObject, NSApplicationDelegate, NSMenuItemValidatio
 
     @objc private func leaveCall(_ sender: Any?) { if let model { VoicePresentation.leave(model) } }
 
-    func applicationDidBecomeActive(_ notification: Notification) {
-        model?.applicationActivityChanged(active: window?.isVisible == true)
-    }
-    func applicationDidResignActive(_ notification: Notification) { model?.applicationActivityChanged(active: false) }
+    func applicationDidBecomeActive(_ notification: Notification) { syncReading(active: true) }
+    func applicationDidResignActive(_ notification: Notification) { syncReading(active: false) }
     /// As Mac apps do, closing the window leaves Caper running (calls and
     /// notifications carry on) unless that setting is off.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -170,7 +185,11 @@ final class CaperAppKitApp: NSObject, NSApplicationDelegate, NSMenuItemValidatio
         DisplayPixels.colorSpace = (window?.screen ?? NSScreen.main)?.colorSpace?.cgColorSpace
     }
 
-    @objc private func showSettings(_ sender: Any?) { settings?.show(from: window) }
+    @objc private func showSettings(_ sender: Any?) {
+        // Settings opens on the window, so a closed or minimized one comes back first.
+        if window?.isVisible != true || window?.isMiniaturized == true { showMainWindow(nil) }
+        settings?.show(from: window)
+    }
     @objc private func showWhatsNew(_ sender: Any?) { settings?.openWhatsNew(from: window) }
     @objc private func checkForUpdates(_ sender: Any?) { updater?.check(manual: true) }
     /// The signed-in workspace, while one is showing.
@@ -213,6 +232,11 @@ final class CaperAppKitApp: NSObject, NSApplicationDelegate, NSMenuItemValidatio
         appMenu.addItem(withTitle: "Settings…", action: #selector(showSettings(_:)), keyEquivalent: ",").target = self
         appMenu.addItem(withTitle: "What’s new", action: #selector(showWhatsNew(_:)), keyEquivalent: "").target = self
         appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Hide Caper", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(withTitle: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
+            .keyEquivalentModifierMask = [.command, .option]
+        appMenu.addItem(withTitle: "Show All", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
         appMenu.addItem(withTitle: shipping ? "Quit Caper" : "Quit Caper AppKit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         app.submenu = appMenu; menu.addItem(app)
         let file = NSMenuItem()
@@ -221,7 +245,8 @@ final class CaperAppKitApp: NSObject, NSApplicationDelegate, NSMenuItemValidatio
         file.submenu = fileMenu; menu.addItem(file)
         let edit = NSMenuItem()
         let editMenu = NSMenu(title: "Edit")
-        for (title, action, key) in [("Undo", "undo:", "z"), ("Cut", "cut:", "x"), ("Copy", "copy:", "c"),
+        // "Z" is Shift-Command-Z.
+        for (title, action, key) in [("Undo", "undo:", "z"), ("Redo", "redo:", "Z"), ("Cut", "cut:", "x"), ("Copy", "copy:", "c"),
                                     ("Paste", "paste:", "v"), ("Select All", "selectAll:", "a")] {
             editMenu.addItem(withTitle: title, action: Selector(action), keyEquivalent: key)
         }
