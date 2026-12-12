@@ -113,6 +113,15 @@ public struct MessageLinkTarget: Equatable, Sendable {
     @ObservationIgnored private var pending: Set<String> = []
     @ObservationIgnored private var shown: [String: Date] = [:]
     @ObservationIgnored private var tasks: [String: Task<Void, Never>] = [:]
+    /// A view showing link cards (`cards(for:in:)`), held weakly, and its links.
+    private struct Viewer {
+        weak var view: AnyObject?
+        var ids: Set<String>
+    }
+    @ObservationIgnored private var viewers: [ObjectIdentifier: Viewer] = [:]
+    /// Links every view showing them has since left: they wait, without
+    /// refreshing, until a card for them is shown again.
+    @ObservationIgnored private var offscreen: Set<String> = []
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var paused = false
     @ObservationIgnored var resolve: ((MessageLinkTarget) async throws -> ForwardSource?)?
@@ -146,15 +155,46 @@ public struct MessageLinkTarget: Equatable, Sendable {
     }
 
     /// The answered cards for `message`'s links, in order; asks about any
-    /// that are due. Reading it observes the answers.
-    public func cards(for message: ChatMessage) -> [Linked] {
-        guard !message.isDeleted, message.content.text.contains("/m/") else { return [] }
-        let targets = Self.targets(in: message.content.text)
+    /// that are due. Reading it observes the answers. `viewer`, the view
+    /// showing them, keeps them refreshing until it shows another message
+    /// or calls `hide(in:)` on leaving the window.
+    public func cards(for message: ChatMessage, in viewer: AnyObject? = nil) -> [Linked] {
+        let targets = message.isDeleted ? [] : Self.targets(in: message.content.text)
+        if let viewer { watch(Set(targets.map(\.messageID)), in: viewer) }
         guard !targets.isEmpty else { return [] }
         let now = Date()
-        for target in targets { shown[target.messageID] = now; ask(target, now: now) }
+        for target in targets { shown[target.messageID] = now; offscreen.remove(target.messageID); ask(target, now: now) }
         pruneIfNeeded()
         return targets.compactMap { target in cards[target.messageID].map { Linked(target: target, card: $0) } }
+    }
+
+    /// `viewer` no longer shows link cards (its row left the window or was
+    /// reused): links no other view shows stop refreshing until shown again,
+    /// when a stale one asks at once.
+    public func hide(in viewer: AnyObject) { watch([], in: viewer) }
+
+    /// Whether a link's card keeps asking every `refresh`: shown in the last
+    /// ten minutes, and not since left by every view that showed it.
+    func keepsRefreshing(_ id: String, now: Date = Date()) -> Bool {
+        guard let seen = shown[id], !offscreen.contains(id) else { return false }
+        return now.timeIntervalSince(seen) < 10 * 60
+    }
+
+    /// Records that `viewer` now shows `ids`. A link it stopped showing, or
+    /// one a view that went away without hiding showed, goes offscreen once
+    /// no other view shows it.
+    private func watch(_ ids: Set<String>, in viewer: AnyObject) {
+        var left = Set<String>()
+        for (key, entry) in viewers where entry.view == nil {
+            left.formUnion(entry.ids)
+            viewers[key] = nil
+        }
+        let key = ObjectIdentifier(viewer)
+        left.formUnion((viewers[key]?.ids ?? []).subtracting(ids))
+        viewers[key] = ids.isEmpty ? nil : Viewer(view: viewer, ids: ids)
+        for id in left where !viewers.values.contains(where: { $0.ids.contains(id) }) {
+            offscreen.insert(id)
+        }
     }
 
     /// Pre-resolves message links in `messages` before the workspace appears so
@@ -231,7 +271,7 @@ public struct MessageLinkTarget: Equatable, Sendable {
         generation += 1
         for task in tasks.values { task.cancel() }
         tasks = [:]
-        cards = [:]; asked = [:]; pending = []; shown = [:]; revision += 1
+        cards = [:]; asked = [:]; pending = []; shown = [:]; viewers = [:]; offscreen = []; revision += 1
     }
 
     private func pruneIfNeeded() {
@@ -243,6 +283,7 @@ public struct MessageLinkTarget: Equatable, Sendable {
             shown.removeValue(forKey: key)
             tasks.removeValue(forKey: key)?.cancel()
         }
+        offscreen = offscreen.filter { shown[$0] != nil }
     }
 
     private func ask(_ target: MessageLinkTarget, now: Date) {
@@ -262,7 +303,7 @@ public struct MessageLinkTarget: Equatable, Sendable {
             if let answer, self.cards[id] != answer { self.cards[id] = answer; self.revision += 1 }
             // Shown cards keep following the original while they are on screen.
             try? await Task.sleep(for: .seconds(Self.refresh))
-            guard !Task.isCancelled, !self.paused, self.generation == attempt, let seen = self.shown[id], Date().timeIntervalSince(seen) < 10 * 60 else {
+            guard !Task.isCancelled, !self.paused, self.generation == attempt, self.keepsRefreshing(id) else {
                 self.tasks.removeValue(forKey: id)
                 return
             }

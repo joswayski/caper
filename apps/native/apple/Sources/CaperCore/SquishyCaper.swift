@@ -1301,6 +1301,10 @@ private final class WeakDisplayLinkProxy: NSObject {
         claimDrag.delaysTouchesBegan = false
         claimDrag.delaysTouchesEnded = false
         addGestureRecognizer(claimDrag)
+        // The loop stops while the scene is inactive and starts again on activation.
+        for name in [UIScene.willDeactivateNotification, UIScene.didActivateNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(sceneChanged), name: name, object: nil)
+        }
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
@@ -1308,6 +1312,8 @@ private final class WeakDisplayLinkProxy: NSObject {
         super.didMoveToWindow()
         syncLoop()
     }
+
+    @objc private func sceneChanged() { syncLoop() }
 
     public func setError(_ error: Bool) {
         guard engine.error != error else { return }
@@ -1331,7 +1337,7 @@ private final class WeakDisplayLinkProxy: NSObject {
 
     private func syncLoop() {
         engine.reducedMotion = CaperAccessibility.reduceMotion
-        if window != nil && isActive && !isHidden && !engine.isIdleAtRest {
+        if window?.windowScene?.activationState == .foregroundActive && isActive && !isHidden && !engine.isIdleAtRest {
             startLoop()
         } else {
             stopLoop()
@@ -1354,8 +1360,10 @@ private final class WeakDisplayLinkProxy: NSObject {
     }
 
     fileprivate func tick(_ link: CADisplayLink) {
-        if window?.windowScene?.activationState != .foregroundActive {
-            lastTimestamp = 0
+        guard window?.windowScene?.activationState == .foregroundActive else {
+            // Paused until the scene's activation restarts it via syncLoop();
+            // startLoop() resets lastTimestamp so no time is skipped.
+            stopLoop()
             return
         }
         let dt = lastTimestamp == 0 ? 1.0 / 60.0 : link.timestamp - lastTimestamp

@@ -22,6 +22,19 @@ public enum JumpToLatest {
         !live || below >= after
     }
 
+    /// How many of `count` items stacked top to bottom start at or below
+    /// `fold`, from each item's top (`top(index)`); one the fold cuts through
+    /// isn't below it. A binary search, so a long history costs a few
+    /// lookups per scroll frame rather than one per row below the screen.
+    public static func below(fold: CGFloat, count: Int, top: (Int) -> CGFloat) -> Int {
+        var low = 0, high = count
+        while low < high {
+            let middle = (low + high) / 2
+            if top(middle) >= fold { high = middle } else { low = middle + 1 }
+        }
+        return count - low
+    }
+
     /// "1 new message", "3 new messages", capped at "99+ new messages"; nil without new messages.
     public static func countText(_ count: Int) -> String? {
         guard count > 0 else { return nil }

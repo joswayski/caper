@@ -25,6 +25,13 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
     /// The last session's conversation, shown until the live one is ready.
     var cached: StartupSnapshot? { didSet { if isViewLoaded { renderHeader(); render() } } }
     var browse: (() -> Void)?
+    /// Slid aside for Browse on a phone, where the empty Caper is off screen: it holds still.
+    var covered = false {
+        didSet {
+            guard covered != oldValue, isViewLoaded else { return }
+            emptyCaper.isActive = !emptyCaper.isHidden && !covered
+        }
+    }
     /// Whether a swipe right may open Browse: not over Members or a sheet.
     var allowsBrowseSwipe: Bool { !members.isOpen && !presentations.presenting && presentedViewController == nil }
 
@@ -992,7 +999,7 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
                 emptyCaper.setError(caperError)
             }
             emptyCaper.isHidden = false
-            emptyCaper.isActive = true
+            emptyCaper.isActive = !covered
         } else {
             emptyCaper.isActive = false
             emptyCaper.isHidden = true
@@ -1334,9 +1341,16 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
 
     func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
         // A row scrolled into view starts from its receded look, not at rest.
-        if let cell = cell as? MessageCell { cell.recede(collectionView.recedeProgress(rowTop: cell.frame.minY)) }
+        if let cell = cell as? MessageCell {
+            cell.recede(collectionView.recedeProgress(rowTop: cell.frame.minY))
+            cell.setDisplayed(true)
+        }
         guard case let .row(id) = dataSource.itemIdentifier(for: indexPath), arriving.remove(id) != nil else { return }
         (cell as? MessageCell)?.arrive()
+    }
+
+    func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+        (cell as? MessageCell)?.setDisplayed(false)
     }
 
     // MARK: Composer

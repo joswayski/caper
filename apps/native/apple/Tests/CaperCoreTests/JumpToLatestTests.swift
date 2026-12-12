@@ -14,6 +14,14 @@ final class JumpToLatestTests: XCTestCase {
         XCTAssertTrue(JumpToLatest.shows(below: 0, live: false), "a detached window shows it even at its end")
     }
 
+    func testCountsTheRowsThatStartAtOrBelowTheFold() {
+        let tops: [CGFloat] = [0, 40, 100, 100, 180, 260]
+        for fold in [-20, 0, 39, 40, 99, 100, 150, 260, 300] as [CGFloat] {
+            XCTAssertEqual(JumpToLatest.below(fold: fold, count: tops.count) { tops[$0] }, tops.filter { $0 >= fold }.count, "fold at \(fold)")
+        }
+        XCTAssertEqual(JumpToLatest.below(fold: 0, count: 0) { _ in 0 }, 0)
+    }
+
     func testLabelsCountAndCapAtNinetyNine() {
         XCTAssertNil(JumpToLatest.countText(0))
         XCTAssertEqual(JumpToLatest.countText(1), "1 new message")

@@ -61,4 +61,33 @@ final class MessageLinksTests: XCTestCase {
             LinkSegment(text: ", then "),
         ])
     }
+
+    /// A linked message's card refreshes while any row shows it, stops once
+    /// the last one leaves the window (or goes away), and resumes when shown again.
+    @MainActor
+    func testALinkedCardRefreshesOnlyWhileARowShowsIt() {
+        let links = MessageLinkCards()
+        let message = ChatMessage(id: "Linking00001", channelId: "Aaaaaaaaaaaa", seq: "1", author: ChatAuthor(id: "me", name: "me", isGuest: false),
+                                  content: ChatContent(version: 1, type: "text", text: "See https://caper.chat/m/Chan12345678/Msg123456789012"),
+                                  createdAt: "2026-01-01T00:00:00Z", clientMessageId: "c-1")
+        let id = "Msg123456789012"
+        let first = NSObject(), second = NSObject()
+        _ = links.cards(for: message, in: first)
+        _ = links.cards(for: message, in: second)
+        XCTAssertTrue(links.keepsRefreshing(id))
+        links.hide(in: first)
+        XCTAssertTrue(links.keepsRefreshing(id), "another row still shows it")
+        links.hide(in: second)
+        XCTAssertFalse(links.keepsRefreshing(id), "no row shows it")
+        _ = links.cards(for: message, in: first)
+        XCTAssertTrue(links.keepsRefreshing(id), "shown again")
+        XCTAssertFalse(links.keepsRefreshing(id, now: Date().addingTimeInterval(11 * 60)), "ten minutes after it was last shown")
+
+        var gone: NSObject? = NSObject()
+        _ = links.cards(for: message, in: gone!)
+        links.hide(in: first)
+        gone = nil
+        links.hide(in: second)
+        XCTAssertFalse(links.keepsRefreshing(id), "a row that went away no longer shows it")
+    }
 }

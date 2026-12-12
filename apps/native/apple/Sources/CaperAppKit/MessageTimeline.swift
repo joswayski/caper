@@ -1098,6 +1098,8 @@ enum PendingAction { case retry, edit, dismiss }
         markJumpTarget(since: nil)
         leaveJoin()
         heightChanged = nil
+        // Off screen: its link cards stop refreshing until a row shows them again.
+        MessageLinkCards.shared.hide(in: self)
         message = nil; linkCards = []; revealedSpoilers = []
         pending = nil; pendingAuthor = nil; pendingErrorText = nil
         pendingRejected = false; pendingUploadFailed = false; pendingCanEdit = true
@@ -1381,8 +1383,9 @@ enum PendingAction { case retry, edit, dismiss }
         let callLine = message.isDeleted ? nil : CallRecord.line(message, viewerID: viewerID)
         let isJoin = !message.isDeleted && message.isJoin && callLine == nil
         let grouped = grouped || callLine != nil || isJoin
-        let linkCards: [MessageLinkCards.Card] = (!message.isDeleted && !isJoin && message.content.text.contains("/m/"))
-            ? MessageLinkCards.shared.cards(for: message).map { $0.card } : []
+        let showsLinks = !message.isDeleted && !isJoin && message.content.text.contains("/m/")
+        let linkCards: [MessageLinkCards.Card] = showsLinks ? MessageLinkCards.shared.cards(for: message, in: self).map { $0.card } : []
+        if !showsLinks { MessageLinkCards.shared.hide(in: self) }
         let wasJoin = self.isJoin
         guard wasPending || wasJoin != isJoin || self.message != message || self.linkCards != linkCards || self.grouped != grouped || self.continued != continued || self.day.stringValue != (day ?? "") || unread.isHidden == newMessages || self.viewerID != viewerID || self.revealedBlocked != revealedBlocked || self.canInteract != canInteract || self.canReact != canReact || self.canReply != canReply || reactionFailure.stringValue != (reactionError ?? "") || pinFailure.stringValue != (pinError ?? "") || self.pinPending != pinPending || self.joinInPins != inPins else { return }
         if !isJoin { leaveJoin() }

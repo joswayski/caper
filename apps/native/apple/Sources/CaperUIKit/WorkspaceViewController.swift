@@ -219,6 +219,7 @@ final class WorkspaceViewController: UIViewController {
             view.bringSubviewToFront(sidebarHandle)
             browse.view.isUserInteractionEnabled = true
             browse.railCovered = false
+            conversation.covered = false
             peek.isHidden = true
         }
     }
@@ -381,6 +382,7 @@ final class WorkspaceViewController: UIViewController {
         conversation.view.transform = CGAffineTransform(translationX: travel * progress, y: 0)
         if browse.isViewLoaded { browse.view.isUserInteractionEnabled = progress > 0.5 }
         browse.railCovered = progress == 0
+        conversation.covered = progress == 1
     }
 
 

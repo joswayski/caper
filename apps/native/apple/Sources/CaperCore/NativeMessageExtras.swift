@@ -196,6 +196,13 @@ import UIKit
     private func reset() {
         arrangedSubviews.forEach { $0.removeFromSuperview() }; files = nil; gif = nil; forward = nil; original = nil; forwardButton = nil
         shownLinks = []; linkViews = []
+        MessageLinkCards.shared.hide(in: self)
+    }
+    /// The row scrolled into view or out of it: its link cards refresh only
+    /// while it shows (a stale one at once when it returns).
+    public func setDisplayed(_ displayed: Bool) {
+        if !displayed { MessageLinkCards.shared.hide(in: self) }
+        else if let message { _ = MessageLinkCards.shared.cards(for: message, in: self) }
     }
     /// A message link's card: the original with its previews and Jump to
     /// message, or a neutral notice when this account can't see it.
@@ -272,7 +279,7 @@ import UIKit
             }
             if let forward { rows.append(forward) }
         }
-        let linked = message.map { MessageLinkCards.shared.cards(for: $0) } ?? []
+        let linked = message.map { MessageLinkCards.shared.cards(for: $0, in: self) } ?? []
         if linked.map({ $0.card }) != shownLinks {
             shownLinks = linked.map { $0.card }
             linkViews = linked.map { linkCard($0.target, $0.card) }

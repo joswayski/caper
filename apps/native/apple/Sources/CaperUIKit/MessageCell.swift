@@ -1082,6 +1082,9 @@ final class MessageRowView: UIView, UIGestureRecognizerDelegate, UITextViewDeleg
         animator.startAnimation()
     }
 
+    /// Scrolled into view or out of it, for the link cards' refresh.
+    func setDisplayed(_ displayed: Bool) { nativeExtras?.setDisplayed(displayed) }
+
     func prepareForReuse() {
         press.isHidden = true
         self.layer.removeAllAnimations()
@@ -1151,6 +1154,7 @@ final class MessageCell: UICollectionViewCell {
     }
 
     func arrive() { row.arrive() }
+    func setDisplayed(_ displayed: Bool) { row.setDisplayed(displayed) }
 
     /// How far the row has receded under the typing row and composer
     /// (`MessageRecede`); 1 is its own look. The alpha goes on the content

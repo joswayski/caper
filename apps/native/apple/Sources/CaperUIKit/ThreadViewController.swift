@@ -620,9 +620,16 @@ final class ThreadViewController: UIViewController, UICollectionViewDelegate {
 
     func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
         // A reply scrolled into view starts from its receded look, not at rest.
-        if let cell = cell as? MessageCell { cell.recede(collectionView.recedeProgress(rowTop: cell.frame.minY)) }
+        if let cell = cell as? MessageCell {
+            cell.recede(collectionView.recedeProgress(rowTop: cell.frame.minY))
+            cell.setDisplayed(true)
+        }
         guard case let .row(id) = dataSource.itemIdentifier(for: indexPath), arriving.remove(id) != nil else { return }
         (cell as? MessageCell)?.arrive()
+    }
+
+    func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+        (cell as? MessageCell)?.setDisplayed(false)
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {

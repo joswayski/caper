@@ -160,11 +160,13 @@ final class JumpToLatestToast: UIView {
 
 extension UICollectionView {
     /// Cells that start below the visible area (above the composer's inset),
-    /// for the toast's ten-message rule.
+    /// for the toast's ten-message rule. The timelines are one section of
+    /// cells stacked top to bottom, so it searches their tops by index.
     var itemsBelowViewport: Int {
         let fold = contentOffset.y + bounds.height - adjustedContentInset.bottom
-        let below = CGRect(x: 0, y: fold, width: max(1, bounds.width), height: max(0, contentSize.height - fold) + 1)
-        return collectionViewLayout.layoutAttributesForElements(in: below)?
-            .filter { $0.representedElementCategory == .cell && $0.frame.minY >= fold }.count ?? 0
+        guard numberOfSections > 0 else { return 0 }
+        return JumpToLatest.below(fold: fold, count: numberOfItems(inSection: 0)) { item in
+            layoutAttributesForItem(at: IndexPath(item: item, section: 0))?.frame.minY ?? -.infinity
+        }
     }
 }
