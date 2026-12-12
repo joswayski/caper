@@ -151,6 +151,9 @@ import CaperCore
     private var statusFrame = NSRect.zero
     private var announcedTyping = ""
     private let composer = ComposerTextView()
+    /// The composer's own undo history, cleared whenever its text is replaced
+    /// (another conversation's draft, a send): Undo never edits text it didn't type.
+    private let composerUndo = UndoManager()
     private let composerScroll = NSScrollView()
     /// Web's message field: one top-lit box, without a border or ring, holding
     /// attach, the editor, and the GIF, emoji, microphone and send tools.
@@ -1072,6 +1075,7 @@ import CaperCore
             typing.end()
             highlighted = nil
             composer.string = draft
+            composerUndo.removeAllActions()
             composer.setSelectedRange(NSRange(location: composer.string.utf16.count, length: 0))
             composer.needsDisplay = true
             relayoutIfDraftResized()
@@ -1596,6 +1600,10 @@ import CaperCore
         formattingDraft = false
         draftChanged()
         return false
+    }
+
+    func undoManager(for view: NSTextView) -> UndoManager? {
+        view === composer ? composerUndo : view.window?.undoManager
     }
 
     func textDidChange(_ notification: Notification) {

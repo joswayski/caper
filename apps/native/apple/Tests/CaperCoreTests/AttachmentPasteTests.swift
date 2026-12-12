@@ -101,6 +101,18 @@ import AppKit
         }
     }
 
+    /// Safari, Mail and Office put a web archive, PDF or picture of copied text beside it.
+    func testCopiedTextSelectionPastesAsText() throws {
+        let pdf = Data("%PDF-1.7\n%%EOF".utf8)
+        try withPasteboard([(.utf8PlainText, Data("hello".utf8)), (.rtf, Data("{\\rtf1 hello}".utf8)),
+                            (.webArchive, Data([0, 1, 2])), (.pdf, pdf)]) {
+            XCTAssertTrue(try NativeAttachmentPaste.stage().isEmpty)
+            #if os(macOS)
+            XCTAssertFalse(NativeAttachmentPaste.hasAttachments)
+            #endif
+        }
+    }
+
     #if os(macOS)
     /// A plain-text NSTextView disables Paste without readable text, so the
     /// menu item (and Command-V) never reached the attachment handler.

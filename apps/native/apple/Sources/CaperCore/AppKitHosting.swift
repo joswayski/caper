@@ -199,10 +199,12 @@ import SwiftUI
                 if let profile = self?.profile { profile.requestClose() } else { dismiss() }
             })
             // As the SwiftUI dialog: message dialogs end with their conversation,
-            // and every dialog ends with the account.
+            // and every dialog ends with the account. A reconnect's reload of the
+            // same conversation keeps an edit or forward note being written.
             let messageScoped = state.item.messageID != nil
-            let context = model.chat.editingContext, account = model.account?.id
-            observation.start(reading: { [model] in (model.chat.editingContext, model.account?.id) }) { now in
+            let stableContext = { [model] in "\(model.chat.channelID ?? ""):\(model.chat.viewerID ?? ""):\(model.chat.isPreview)" }
+            let context = stableContext(), account = model.account?.id
+            observation.start(reading: { [model] in (stableContext(), model.account?.id) }) { now in
                 if now.1 != account || (messageScoped && now.0 != context) { dismiss() }
             }
         self.host = host

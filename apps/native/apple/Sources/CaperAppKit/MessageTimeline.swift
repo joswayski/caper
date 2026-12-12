@@ -186,8 +186,12 @@ enum PendingAction { case retry, edit, dismiss }
         guard activeMessageID != id else { return }
         let previous = activeMessageID
         activeMessageID = id
-        if let previous { rows[previous]?.setActionActive(false) }
-        if let id { rows[id]?.setActionActive(true) }
+        // Rows are keyed by `key(_:)`, a sent message's clientMessageId.
+        func row(_ id: String) -> MessageCell? {
+            rows[messages.first { $0.id == id }.map { $0.clientMessageId.isEmpty ? $0.id : $0.clientMessageId } ?? id]
+        }
+        if let previous { row(previous)?.setActionActive(false) }
+        if let id { row(id)?.setActionActive(true) }
         if id == nil {
             DispatchQueue.main.async { [weak self] in self?.refreshHover() }
         }
@@ -469,7 +473,9 @@ enum PendingAction { case retry, edit, dismiss }
     @objc private func scrolled() {
         guard !rendering else { return }
         dismissHover?()
-        followEnd = contentView.bounds.maxY >= contentEnd - 2
+        // Only the live end is followed: Load newer, at the end of older
+        // history, keeps the reader where its new page begins.
+        followEnd = live && contentView.bounds.maxY >= contentEnd - 2
         realize(anchor: geometry.anchor(at: contentView.bounds.minY))
         if !followEnd { requestOlderIfNeeded() }
     }

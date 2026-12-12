@@ -104,7 +104,7 @@ public enum AttachmentStaging {
     #elseif os(macOS)
     static var hasAttachments: Bool {
         (NSPasteboard.general.pasteboardItems ?? []).contains { item in
-            item.types.contains { $0 == .fileURL || attachmentType($0.rawValue) != nil }
+            item.types.contains(.fileURL) || !preferredTypes(item.types.map(\.rawValue)).isEmpty
         }
     }
     #endif
@@ -116,8 +116,16 @@ public enum AttachmentStaging {
         return type
     }
 
+    /// A copied text selection (Safari, Mail, Notes, Office) also carries a
+    /// web archive, PDF or picture of itself: plain text beside rich text
+    /// pastes as text, and plain text alone keeps only a picture beside it.
     private static func preferredTypes(_ identifiers: [String]) -> [String] {
-        identifiers.filter { attachmentType($0) != nil }.sorted {
+        let text = [UTType.utf8PlainText, .plainText].contains { identifiers.contains($0.identifier) }
+        let rich = [UTType.rtf, .html, .flatRTFD].contains { identifiers.contains($0.identifier) }
+        return identifiers.filter { identifier in
+            guard let type = attachmentType(identifier) else { return false }
+            return !text || (!rich && type.conforms(to: .image))
+        }.sorted {
             if ($0 == UTType.gif.identifier) != ($1 == UTType.gif.identifier) {
                 return $0 == UTType.gif.identifier
             }
