@@ -29,6 +29,7 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -95,6 +96,8 @@ internal data class SquishyParticle(
     val maxAge: Float,
     var rotation: Float,
     val spin: Float,
+    /** An idle sparkle, part of the gentle idle loop rather than a squish's burst. */
+    val ambient: Boolean = false,
 )
 
 internal data class SquishyCallout(
@@ -273,6 +276,17 @@ internal class SquishyCaperEngine(var reducedMotion: Boolean = false, private va
     /** 1 while the idle play runs; winds to 0 once a resting caper has gone [IDLE_REST_SEC] without interaction. */
     private fun restRamp(): Float =
         if (restsWhenIdle) 1f - smoothstep((elapsed - activeAt - IDLE_REST_SEC) / IDLE_RAMP_DURATION_SEC) else 1f
+    /**
+     * A press, drag, squish, burst or callout is still playing, so frames run at the display's rate (web's
+     * isActiveMotion). Otherwise only the gentle idle bounce, peek, blink and sparkles play, at about 30 fps.
+     * The peek's lean stays under 0.1 rad and 1 rad/s; a squish's spin settles before its face does.
+     */
+    val isActiveMotion: Boolean
+        get() = pressed || mood != (if (error) SquishyMood.Worried else SquishyMood.Idle) ||
+            callout != null || particles.any { !it.ambient } ||
+            abs(squish) > 0.002f || abs(squishV) > 0.002f ||
+            abs(pullX) > 0.002f || abs(pullY) > 0.002f || abs(pullVx) > 0.002f || abs(pullVy) > 0.002f ||
+            abs(spin) > 0.1f || abs(spinV) > 1f
     val showBlush: Boolean
         get() = mood == SquishyMood.Squished || mood == SquishyMood.Happy || mood == SquishyMood.Blep ||
             mood == SquishyMood.Dizzy || mood == SquishyMood.Love || mood == SquishyMood.Starry ||
@@ -575,6 +589,7 @@ internal class SquishyCaperEngine(var reducedMotion: Boolean = false, private va
                 maxAge = 0.85f,
                 rotation = angle,
                 spin = side * 2.4f,
+                ambient = true,
             ),
         )
         while (particles.size > 16) particles.removeAt(0)
@@ -891,6 +906,13 @@ internal fun SquishyCaperMascot(
                     lastNanos = 0L
                     wake.receive()
                     continue
+                }
+                if (lastNanos != 0L && !engine.isActiveMotion) {
+                    // Only the gentle idle bounce is playing: draw about every 33 ms (web's ~30 fps idle) instead of
+                    // every display frame, by taking the first frame due 25 ms or more after the last (frame times
+                    // share System.nanoTime's clock). A touch wakes it at once, and dt still comes from frame times.
+                    val waitMs = (25L - (System.nanoTime() - lastNanos) / 1_000_000L).coerceAtMost(25L)
+                    if (waitMs > 0L) withTimeoutOrNull(waitMs) { wake.receive() }
                 }
                 withFrameNanos { now ->
                     val dt = if (lastNanos == 0L) 1f / 60f else (now - lastNanos) / 1_000_000_000f

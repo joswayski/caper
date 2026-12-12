@@ -1265,7 +1265,7 @@ private class SpaceGlowMotion {
     /**
      * Moves the plate toward [target] (the selected tile's centre, in points). Frames run every vsync
      * while the spring moves or the rim glints; at rest the glow keeps its last frame and draws nothing
-     * until something changes, as on Apple and web. [still] (animations off) jumps the plate and
+     * until something changes, as on Apple and web. [still] (animations off or Battery Saver) jumps the plate and
      * freezes the clocks.
      */
     suspend fun run(target: State<Float?>, selected: State<String?>, still: Boolean) = coroutineScope {
@@ -1341,6 +1341,12 @@ private class SpaceGlowMotion {
 /** True while Settings covers Home: the space glow, the Squishy Caper mascot and linked-message cards beneath it pause. */
 internal val LocalSpaceGlowPaused = androidx.compose.runtime.compositionLocalOf { false }
 
+/** The glow holds still with Remove animations or in Battery Saver, as Apple's does in Low Power Mode. */
+@Composable private fun glowStill(): Boolean {
+    val saving = powerSaveMode()
+    return reducedMotion() || saving
+}
+
 /**
  * Draws the selected space's glow behind the rail's tiles. Apply it inside the rail's scroll, after
  * its padding, so it draws in the coordinates the tiles are placed in: [centres] holds each space
@@ -1356,7 +1362,7 @@ internal val LocalSpaceGlowPaused = androidx.compose.runtime.compositionLocalOf 
     paused: Boolean = false,
 ): Modifier {
     val pixelsPerPoint = LocalDensity.current.density
-    val still = reducedMotion()
+    val still = glowStill()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val isPaused = paused || LocalSpaceGlowPaused.current
     // A device whose AGSL compiler rejects the shader keeps the static plate instead of crashing.
@@ -2271,7 +2277,7 @@ internal val LocalNavGlow = compositionLocalOf<NavGlowHostState?> { null }
     covered: Boolean = false,
 ): NavGlowHostState {
     val density = LocalDensity.current.density
-    val still = reducedMotion()
+    val still = glowStill()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val host = remember { NavGlowHostState() }
     val hasShader = remember {

@@ -85,6 +85,29 @@ class SquishyCaperPhysicsTest {
     }
 
     @Test
+    fun idleBounceIsPacedWhileSquishesRunEveryFrame() {
+        val engine = SquishyCaperEngine(reducedMotion = false)
+        var sparkled = false
+        // Twenty seconds of the paced idle: bounce, sneaky peek, blinks and ambient sparkles.
+        repeat(600) {
+            engine.step(1f / 30f)
+            sparkled = sparkled || engine.particles.isNotEmpty()
+            assertFalse("idle at ${engine.elapsed}s", engine.isActiveMotion)
+        }
+        assertTrue(sparkled)
+
+        engine.press(0f, 0f)
+        assertTrue(engine.isActiveMotion)
+        engine.release()
+        repeat(60) {
+            engine.step(1f / 60f)
+            assertTrue(engine.isActiveMotion)
+        }
+        repeat(300) { engine.step(1f / 60f) }
+        assertFalse(engine.isActiveMotion)
+    }
+
+    @Test
     fun synthesizesSoftPcmSounds() {
         for (kind in SquishySoundKind.entries) {
             val pcm = SquishyCaperSounds.synthesizePcm(kind, 2)

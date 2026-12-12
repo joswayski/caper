@@ -1,9 +1,15 @@
 package chat.caper.android
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.RenderEffect as AndroidRenderEffect
 import android.graphics.Shader
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
@@ -130,6 +136,21 @@ internal val LocalReducedMotion = staticCompositionLocalOf<Boolean?> { null }
 
 /** True when the system's animator duration scale is 0 (Remove animations), web's `prefers-reduced-motion`. */
 @Composable internal fun reducedMotion(): Boolean = LocalReducedMotion.current ?: observeReducedMotion()
+
+/** True while Battery Saver is on (Apple's Low Power Mode), following its changes. */
+@Composable internal fun powerSaveMode(): Boolean {
+    val context = LocalContext.current
+    val power = remember(context) { context.getSystemService(PowerManager::class.java) }
+    val saving by produceState(power?.isPowerSaveMode == true, context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) { value = power?.isPowerSaveMode == true }
+        }
+        ContextCompat.registerReceiver(context, receiver, IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED)
+        value = power?.isPowerSaveMode == true
+        awaitDispose { context.unregisterReceiver(receiver) }
+    }
+    return saving
+}
 
 /** A jumped-to row's highlight: full for a second, then (1 - t)² over four (web's cubic-bezier(0.33, 0.67, 0.67, 1)). */
 internal fun jumpHighlightStrength(elapsedMillis: Long): Float = when {
