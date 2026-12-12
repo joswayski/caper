@@ -1855,8 +1855,10 @@ fn manage<H: Host>(
                         {
                             let events = events.clone();
                             let host = host.clone();
+                            let badge = badge.clone();
                             move |alert, lifetime| {
                                 send(&events, &host, Event::NotificationActivity { epoch });
+                                badge.refresh();
                                 // A call rings in the app on every device,
                                 // but never during Do Not Disturb.
                                 if alert.direct_call().is_some()

@@ -26,9 +26,26 @@ pub fn idle() -> Option<Duration> {
 
 /// GNOME's idle monitor, else KDE's screen saver (which answers in
 /// milliseconds, though the freedesktop spec says seconds, and refuses on
-/// Wayland).
+/// Wayland). A desktop where neither has answered three times running has
+/// neither, and stops being asked.
 #[cfg(target_os = "linux")]
 pub fn idle() -> Option<Duration> {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    static MISSES: AtomicU8 = AtomicU8::new(0);
+    if MISSES.load(Ordering::Relaxed) >= 3 {
+        return None;
+    }
+    let idle = session_idle();
+    if idle.is_some() {
+        MISSES.store(0, Ordering::Relaxed);
+    } else {
+        MISSES.fetch_add(1, Ordering::Relaxed);
+    }
+    idle
+}
+
+#[cfg(target_os = "linux")]
+fn session_idle() -> Option<Duration> {
     use std::sync::OnceLock;
     use zbus::blocking::{Connection, connection::Builder};
     static SESSION: OnceLock<Option<Connection>> = OnceLock::new();

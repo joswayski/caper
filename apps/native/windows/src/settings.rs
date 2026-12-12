@@ -2548,8 +2548,12 @@ impl App {
     }
 
     /// The open inbox's second: it polls when due and redraws when what it
-    /// shows changed (a relative time, say).
+    /// shows changed (a relative time, say). Nothing while the window is in
+    /// the background or minimized; the first second back catches up.
     pub fn inbox_tick(&mut self) {
+        if !self.in_front() {
+            return;
+        }
         if let Some(live) = &mut self.live {
             live.poll_activity();
         }

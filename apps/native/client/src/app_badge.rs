@@ -6,10 +6,12 @@ use crate::api::Api;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-/// How often the count is read while nothing else reads it.
-const POLL: Duration = Duration::from_secs(15);
+/// How often the count is read while nothing else reads it. New alerts read
+/// it straight away (`refresh`), so this only catches reads made on other
+/// devices, which nothing announces to a hidden window.
+const POLL: Duration = Duration::from_secs(60);
 /// How long after the window's own read the badge waits to read for itself.
-/// The window reads on the same 15 s cadence, so without the slack the two
+/// The window in front reads every 15 s, so without the slack the two
 /// timers race and about every other interval both send the request.
 const AFTER_OBSERVED: Duration = Duration::from_secs(20);
 /// How long a read acknowledgement waits before the count is read again, so
@@ -22,7 +24,7 @@ struct State {
     token: Option<String>,
     revision: u64,
     stopped: bool,
-    /// The count last shown, so a 15 s poll that finds no change wakes
+    /// The count last shown, so a poll that finds no change wakes
     /// nothing and leaves the title, launcher and taskbar badge alone.
     shown: Option<u64>,
     /// When the next poll is due; `None` polls now. A poll puts it `POLL`

@@ -324,7 +324,8 @@ impl App {
             }
             glib::Propagation::Proceed
         });
-        // The 15-second refresh, checked each second while open.
+        // The 15-second refresh, checked each second while open and in
+        // front; a window brought back catches up within the second.
         // It ends with its own window: one reopened within the second
         // starts its own clock instead of running two.
         let app = Rc::downgrade(self);
@@ -341,7 +342,9 @@ impl App {
             {
                 return glib::ControlFlow::Break;
             }
-            if let Ok(mut state) = app.state.try_borrow_mut()
+            if let Some(own) = own.upgrade()
+                && crate::animate::visible(own.upcast_ref())
+                && let Ok(mut state) = app.state.try_borrow_mut()
                 && state.inbox.due()
             {
                 app.load_inbox(&mut state, false, true);
