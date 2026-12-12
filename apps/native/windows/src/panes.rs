@@ -58,7 +58,12 @@ impl Pane {
 pub struct State {
     widths: [f32; 3],
     pub focus: Option<Pane>,
+    /// Whether the keyboard gave `focus`: a click's focus leaves the line unlit.
+    keyed: bool,
     drag: Option<(Pane, f32, f32)>,
+    hover: Option<Pane>,
+    /// The lit line (DIPs), the scale and colour it was filled at.
+    drawn: Option<(Rect, f32, u32)>,
 }
 
 impl Default for State {
@@ -66,7 +71,10 @@ impl Default for State {
         Self {
             widths: Pane::ALL.map(Pane::default),
             focus: None,
+            keyed: false,
             drag: None,
+            hover: None,
+            drawn: None,
         }
     }
 }
@@ -175,6 +183,7 @@ impl App {
     }
 
     pub fn focus_pane(&mut self, p: Pane) {
+        self.panes.keyed = true;
         self.set_composer_focus(false);
         self.set_thread_focus(false);
         self.set_member_search_focus(false);
@@ -222,6 +231,76 @@ impl App {
         }
     }
 
+    /// The handle whose line shows: dragged, under the pointer, or keyboard-focused.
+    fn lit_pane(&self) -> Option<(Pane, Rect)> {
+        let p = self
+            .panes
+            .drag
+            .map(|d| d.0)
+            .or(self.panes.hover)
+            .or(self.panes.focus.filter(|_| self.panes.keyed))?;
+        Some((p, self.pane_rect(p)?))
+    }
+
+    /// Lays the lit handle's line over the border it moves, the window's
+    /// full height, above every pane (the account card included). It fades
+    /// in over 100 ms and goes at once.
+    pub fn draw_split(&mut self) -> windows::core::Result<()> {
+        use windows::Win32::Graphics::DirectComposition::IDCompositionVisual3;
+        use windows::core::Interface;
+        let Some((p, (x, y, _, h))) = self.lit_pane() else {
+            if self.panes.drawn.take().is_some() {
+                unsafe {
+                    self.split_p
+                        .visual
+                        .cast::<IDCompositionVisual3>()?
+                        .SetOpacity2(0.0)?;
+                }
+            }
+            return Ok(());
+        };
+        // The sidebar's border is its last 2 DIPs; the others' their first.
+        let line = (
+            if p == Pane::Sidebar { x + 2.0 } else { x + 4.0 },
+            y,
+            2.0,
+            h,
+        );
+        let (s, color) = (self.scale, crate::theme::resize_highlight());
+        let was = self.panes.drawn.replace((line, s, color));
+        if was == Some((line, s, color)) {
+            return Ok(());
+        }
+        self.split_p.fill(
+            &self.g,
+            s,
+            (
+                (line.0 * s).round(),
+                (line.1 * s).round(),
+                (line.2 * s).round().max(1.0) as u32,
+                (line.3 * s).ceil().max(1.0) as u32,
+            ),
+            crate::gfx::color(color, 1.0),
+        )?;
+        if was.is_none() {
+            let v = self.split_p.visual.cast::<IDCompositionVisual3>()?;
+            unsafe {
+                if crate::files::motion() {
+                    v.SetOpacity(&crate::motion::animation_with(
+                        &self.g.dcomp,
+                        0.0,
+                        1.0,
+                        0.1,
+                        crate::motion::ease_in_out,
+                    )?)?;
+                } else {
+                    v.SetOpacity2(1.0)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn pane_input(
         &mut self,
         msg: u32,
@@ -238,11 +317,19 @@ impl App {
             self.clear_pane_focus();
         }
         let hit = self.pane_at(x, y);
+        if msg == crate::WM_MOUSELEAVE || (msg == WM_MOUSEMOVE && self.panes.drag.is_none()) {
+            let hover = hit.filter(|_| msg == WM_MOUSEMOVE);
+            if hover != self.panes.hover {
+                self.panes.hover = hover;
+                self.need = true;
+            }
+        }
         match msg {
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK if hit.is_some() => {
                 let p = hit?;
                 self.stop_autoscroll();
                 self.focus_pane(p);
+                self.panes.keyed = false;
                 if msg == WM_LBUTTONDBLCLK {
                     self.set_pane_width(p, p.default(), true);
                 } else {
@@ -260,6 +347,8 @@ impl App {
                 if self.panes.drag.is_some() =>
             {
                 self.panes.drag = None;
+                self.panes.hover = hit;
+                self.need = true;
                 self.save_panes();
                 if msg != WM_CAPTURECHANGED {
                     unsafe {
@@ -278,6 +367,8 @@ impl App {
             }
             WM_KEYDOWN if self.panes.focus.is_some() => {
                 let p = self.panes.focus?;
+                self.panes.keyed = true;
+                self.need = true;
                 let value = self.pane_value(p);
                 match VIRTUAL_KEY(wp.0 as u16) {
                     VK_LEFT => self.set_pane_width(p, value - 10.0 * p.direction(), true),

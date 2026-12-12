@@ -26,6 +26,7 @@
 @define-color caper_action_press #e2e3e8;
 @define-color caper_on_action #090a0c;
 @define-color caper_green #638e46;
+@define-color caper_resize_highlight #3d5431;
 @define-color caper_voice_green #4cc970;
 @define-color caper_error_text #ff9685;
 @define-color caper_danger #cf4254;
@@ -577,11 +578,24 @@ paned.caper-split.vertical > separator {
   box-shadow: none;
 }
 
+/* A hovered or dragged line turns a muted green, fading in over 100ms
+   (GTK skips transitions when animations are off). */
+paned.caper-split > separator:hover {
+  background-image: linear-gradient(@caper_resize_highlight, @caper_resize_highlight);
+  transition: background-image 100ms cubic-bezier(0.45, 0, 0.2, 1);
+}
+paned.caper-split.horizontal > separator:hover {
+  background-size: 2px 100%;
+}
+paned.caper-split.vertical > separator:hover {
+  background-size: 100% 2px;
+}
+
 /* The focused line (F8): GTK marks the paned, not its separator. `:focus`
    too, because GTK also marks every ancestor of the focused control
    `:focus-visible`, which lit these lines whenever a key moved focus. */
 paned.caper-split:focus:focus-visible > separator {
-  background-image: linear-gradient(@caper_terracotta, @caper_terracotta);
+  background-image: linear-gradient(@caper_resize_highlight, @caper_resize_highlight);
   outline: none;
 }
 

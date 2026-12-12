@@ -2671,15 +2671,7 @@ impl App {
                 video_copied,
                 ..crate::files::Ctx::new(&mut l.media, &mut tex)
             });
-            self.thread_p.draw(s, |dc| {
-                t.draw(g, dc, h, vh, narrow, media.as_mut())?;
-                if self.panes.focus == Some(crate::panes::Pane::Thread) {
-                    unsafe {
-                        dc.FillRectangle(&rect(0.0, 0.0, 2.0, h), &g.brushes.terracotta);
-                    }
-                }
-                Ok(())
-            })?;
+            self.thread_p.draw(s, |dc| t.draw(g, dc, h, vh, narrow, media.as_mut()))?;
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), TIMER_MEDIA);
                 if let Some(ctx) = media {

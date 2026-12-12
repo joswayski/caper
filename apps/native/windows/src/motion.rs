@@ -81,7 +81,7 @@ pub fn ease_in_out(t: f64) -> f64 {
     cubic_bezier(t, 0.45, 0.0, 0.2, 1.0)
 }
 
-fn animation_with(
+pub fn animation_with(
     device: &IDCompositionDesktopDevice,
     from: f32,
     to: f32,

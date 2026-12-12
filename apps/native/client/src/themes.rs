@@ -262,6 +262,7 @@ impl ThemeDocument {
              @define-color caper_on_action {};\n\
              @define-color caper_green {};\n\
              @define-color caper_green_bright {};\n\
+             @define-color caper_resize_highlight {};\n\
              @define-color caper_voice_green {};\n\
              @define-color caper_pin_gold {};\n\
              @define-color caper_error {};\n\
@@ -294,6 +295,7 @@ impl ThemeDocument {
             self.action.on_primary,
             self.brand.caper,
             self.brand.caper_bright,
+            self.brand.resize_highlight,
             self.status.voice,
             self.status.pin,
             self.status.error_text,

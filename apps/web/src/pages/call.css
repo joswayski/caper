@@ -402,11 +402,36 @@
   touch-action: none;
   cursor: col-resize;
 }
-/* No colored line on hover or drag (#265); keyboard focus keeps a neutral
-   outline. The panel scope outranks the later .call-page focus ring. */
+/* A muted line over the sidebar's border while hovered, dragged (pointer
+   capture keeps :hover) or keyboard-focused; it fades in and leaves at once.
+   The panel scope outranks the later .call-page focus ring. */
+.channel-sidebar-resize::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 2px;
+  background: var(--resize-highlight);
+  opacity: 0;
+  pointer-events: none;
+}
+@media (hover: hover) {
+  .channel-sidebar-resize:hover::after {
+    opacity: 1;
+    transition: opacity 100ms var(--ease-in-out);
+  }
+}
 .people-panel > .channel-sidebar-resize:focus-visible {
-  outline: 1px solid var(--text-muted);
-  outline-offset: -2px;
+  outline: none;
+}
+.channel-sidebar-resize:focus-visible::after {
+  opacity: 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .channel-sidebar-resize::after {
+    transition: none !important;
+  }
 }
 .sidebar-channels {
   flex: 1;

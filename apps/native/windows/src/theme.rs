@@ -76,6 +76,8 @@ pub struct Palette {
     pub action_press: u32,
     pub on_action: u32,
     pub caper: u32,
+    /// A resize handle's line while hovered, dragged or keyboard-focused.
+    pub resize_highlight: u32,
     pub voice_green: u32,
     /// A muted microphone or deafened output: its icon, and at 16% its wash.
     pub voice_off: u32,
@@ -105,6 +107,7 @@ impl Palette {
         action_press: ACTION_PRESS,
         on_action: BLACKOUT,
         caper: CAPER,
+        resize_highlight: 0x3D5431,
         voice_green: VOICE_GREEN,
         voice_off: 0xFF6E7F,
         hover: HOVER,
@@ -136,6 +139,7 @@ impl Palette {
             action_press: hex(&doc.action.primary_press, d.action_press),
             on_action: hex(&doc.action.on_primary, d.on_action),
             caper: hex(&doc.brand.caper, d.caper),
+            resize_highlight: hex(&doc.brand.resize_highlight, d.resize_highlight),
             voice_green: hex(&doc.status.voice, d.voice_green),
             voice_off: hex(&doc.status.voice_off, d.voice_off),
             hover: (
@@ -220,6 +224,10 @@ pub fn terracotta() -> u32 {
 
 pub fn terracotta_bright() -> u32 {
     palette().terracotta_bright
+}
+
+pub fn resize_highlight() -> u32 {
+    palette().resize_highlight
 }
 
 pub fn accent_surface() -> u32 {

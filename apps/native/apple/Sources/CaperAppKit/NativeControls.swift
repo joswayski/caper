@@ -536,12 +536,38 @@ final class NativeButton: NSButton, HoverSyncing {
             ? "Drag to resize. Left widens and Right narrows by 10 pixels; Home and End select the bounds. Double-click resets."
             : "Drag to resize. Arrow keys adjust by 10 pixels; Home and End select the bounds. Double-click resets.")
         update(width: defaultWidth, maximum: 440)
+        line.alphaValue = 0
+        addSubview(line)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    /// Lit while dragging or keyboard-focused; a click's focus alone stays unlit, so releasing clears it.
-    private var dragging = false { didSet { needsDisplay = true } }
-    private var keyboardFocus = false { didSet { needsDisplay = true } }
+    /// Lit while hovered, dragged or keyboard-focused; a click's focus alone stays unlit, so releasing clears it.
+    private let line = NativeView(NativeStyle.resizeHighlight)
+    private var dragging = false { didSet { relight() } }
+    private var keyboardFocus = false { didSet { relight() } }
+    private var hovering = false { didSet { relight() } }
     private var cursorArea: NSTrackingArea?
+    /// Fades the line in over 100 ms (at once with Reduce Motion); it leaves at once.
+    private func relight() {
+        let lit = dragging || keyboardFocus || hovering
+        guard lit != (line.alphaValue > 0) else { return }
+        if lit && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.1
+                context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                line.animator().alphaValue = 1
+            }
+        } else {
+            line.alphaValue = lit ? 1 : 0
+        }
+    }
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        // Over the panel's 1-point divider: the left edge of a panel that widens
+        // leftward (thread, members), else the sidebar's right edge.
+        line.frame = NSRect(x: widensToLeft ? 0 : newSize.width - 2, y: 0, width: 2, height: newSize.height)
+    }
+    override func mouseEntered(with event: NSEvent) { hovering = true }
+    override func mouseExited(with event: NSEvent) { hovering = false }
     override var acceptsFirstResponder: Bool { true }
     override func becomeFirstResponder() -> Bool { keyboardFocus = NSApp.currentEvent?.type != .leftMouseDown; return true }
     override func resignFirstResponder() -> Bool { keyboardFocus = false; return true }
@@ -549,17 +575,10 @@ final class NativeButton: NSButton, HoverSyncing {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let cursorArea { removeTrackingArea(cursorArea) }
-        let area = NSTrackingArea(rect: .zero, options: [.inVisibleRect, .cursorUpdate, .activeInKeyWindow], owner: self, userInfo: nil)
+        let area = NSTrackingArea(rect: .zero, options: [.inVisibleRect, .cursorUpdate, .mouseEnteredAndExited, .activeInKeyWindow], owner: self, userInfo: nil)
         addTrackingArea(area); cursorArea = area
     }
     override func cursorUpdate(with event: NSEvent) { NSCursor.resizeLeftRight.set() }
-    override func draw(_ dirtyRect: NSRect) {
-        guard dragging || keyboardFocus else { return }
-        // Over the panel's 1-point divider: the left edge of a panel that widens
-        // leftward (thread, members), else the sidebar's right edge.
-        NativeStyle.resizeHighlight.setFill()
-        NSRect(x: widensToLeft ? 0 : bounds.width - 1, y: 0, width: 1, height: bounds.height).fill()
-    }
 
     func update(width: CGFloat, maximum: CGFloat, minimum: CGFloat? = nil) {
         self.minimum = max(0, minimum ?? self.minimum)
@@ -583,7 +602,11 @@ final class NativeButton: NSButton, HoverSyncing {
         let start = event.locationInWindow.x, initialWidth = width
         var dragged = false
         keyboardFocus = false; dragging = true
-        defer { dragging = false }
+        defer {
+            // The drag loop swallows exits: a release away from the handle unlights it.
+            hovering = bounds.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil))
+            dragging = false
+        }
         while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
             if next.type == .leftMouseUp {
                 if dragged { resize(width) }
@@ -595,6 +618,7 @@ final class NativeButton: NSButton, HoverSyncing {
         }
     }
     override func keyDown(with event: NSEvent) {
+        keyboardFocus = true
         switch event.keyCode {
         case 123: resize(width + (widensToLeft ? 10 : -10))
         case 124: resize(width + (widensToLeft ? -10 : 10))

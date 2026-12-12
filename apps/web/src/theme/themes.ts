@@ -297,6 +297,7 @@ export function themeToCssVars(theme: CaperThemeDocument): Record<string, string
     "--on-action": theme.action.onPrimary,
     "--caper": theme.brand.caper,
     "--caper-bright": theme.brand.caperBright,
+    "--resize-highlight": theme.brand.resizeHighlight,
     "--voice-session-green": theme.status.voice,
     "--pin-gold": theme.status.pin,
     "--pin-wash": theme.status.pinWash,

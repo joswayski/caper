@@ -428,6 +428,8 @@ pub struct App {
     pub w: f32,
     pub h: f32,
     panes: panes::State,
+    /// The lit resize handle's line, over every pane it borders.
+    split_p: Panel,
     narrow: narrow::State,
     navigation_layer: IDCompositionVisual2,
     conversation_layer: IDCompositionVisual2,
@@ -920,6 +922,8 @@ impl App {
             let narrow_p = Panel::new(&g)?;
             let narrow_menu_p = Panel::new(&g)?.entering(&g, motion::Kind::Menu);
             let members_backdrop = Panel::new(&g)?;
+            let split_p = Panel::new(&g)?;
+            split_p.visual.cast::<IDCompositionVisual3>()?.SetOpacity2(0.0)?;
             let navigation_layer = g.visual()?;
             let conversation_layer = g.visual()?;
             let thread_layer = g.visual()?;
@@ -966,6 +970,7 @@ impl App {
                 &narrow_p.visual,
                 &members_backdrop.visual,
                 &members.visual,
+                &split_p.visual,
                 &narrow_menu_p.visual,
                 &drop_p.visual,
             ] {
@@ -1011,6 +1016,7 @@ impl App {
                 zoom: 1.0,
                 zoom_notice: false,
                 zoom_p,
+                split_p,
                 panes: panes::State::default(),
                 narrow: narrow::State::default(),
                 navigation_layer,
@@ -6125,9 +6131,6 @@ impl App {
                 if let Some(p) = &side_glow {
                     glow::draw_sidebar(dc, p, RAIL_ITEM / 2.0, RAIL_TILE_RADIUS, s)?;
                 }
-                if self.panes.focus == Some(panes::Pane::Sidebar) {
-                    dc.FillRectangle(&rect(sw - 2.0, 0.0, sw, self.h), &g.brushes.terracotta);
-                }
                 if let Some((muted, lit)) = space_menu {
                     let (x, y, w, h) = self.space_options_rect();
                     let b = rect(x - RAIL_W, y, x - RAIL_W + w, y + h);
@@ -6591,9 +6594,6 @@ impl App {
                     &g.solid(theme::surface_sidebar())?,
                 );
                 dc.FillRectangle(&rect(0.0, 0.0, 1.0, 100_000.0), &g.brushes.border);
-                if self.panes.focus == Some(panes::Pane::Members) {
-                    dc.FillRectangle(&rect(0.0, 0.0, 2.0, self.h), &g.brushes.terracotta);
-                }
                 let t = g.layout(
                     &gfx::wide(&format!("Members  {}", this.member_count())),
                     &g.formats.section,
@@ -7101,6 +7101,7 @@ impl App {
         self.draw_narrow()?;
         self.glow_tick();
         self.draw_panels()?;
+        self.draw_split()?;
         self.draw_drop()?;
         self.draw_autoscroll()?;
         self.draw_jump()?;

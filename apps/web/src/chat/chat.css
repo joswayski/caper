@@ -5744,11 +5744,33 @@ a.chat-draft-preview {
   touch-action: none;
   cursor: col-resize;
 }
-/* While dragging or keyboard-focused, a subtle olive covers the panel's 1px
-   border (the handle starts on it), so it clears on release. */
-.chat-thread-resize[data-dragging],
-.chat-thread-resize:focus-visible {
-  border-left: 1px solid color-mix(in srgb, var(--caper) 45%, var(--border));
+/* As the sidebar's handle: a muted line over the panel's border while
+   hovered, dragged or keyboard-focused. */
+.chat-thread-resize::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 1px;
+  width: 2px;
+  background: var(--resize-highlight);
+  opacity: 0;
+  pointer-events: none;
+}
+@media (hover: hover) {
+  .chat-thread-resize:hover::after {
+    opacity: 1;
+    transition: opacity 100ms var(--ease-in-out);
+  }
+}
+.chat-thread-resize[data-dragging]::after,
+.chat-thread-resize:focus-visible::after {
+  opacity: 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-thread-resize::after {
+    transition: none !important;
+  }
 }
 .chat-thread-panel .chat-thread-resize:focus-visible {
   outline: none;

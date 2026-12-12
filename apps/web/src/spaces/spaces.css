@@ -1181,9 +1181,34 @@ html[data-resizing-sections] * {
   touch-action: none;
   cursor: col-resize;
 }
+/* As the sidebar's handle: a muted line over the panel's border. */
+.members-panel-resize::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 4px;
+  width: 2px;
+  background: var(--resize-highlight);
+  opacity: 0;
+  pointer-events: none;
+}
+@media (hover: hover) {
+  .members-panel-resize:hover::after {
+    opacity: 1;
+    transition: opacity 100ms var(--ease-in-out);
+  }
+}
 .space-member-presence > .members-panel-resize:focus-visible {
-  outline: 1px solid var(--text-muted);
-  outline-offset: -2px;
+  outline: none;
+}
+.members-panel-resize:focus-visible::after {
+  opacity: 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .members-panel-resize::after {
+    transition: none !important;
+  }
 }
 .member-presence-scroll {
   flex: 1;
