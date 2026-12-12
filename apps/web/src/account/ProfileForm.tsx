@@ -231,30 +231,32 @@ export default function ProfileForm({
       </fieldset>
       {(closeAction || blocker.status === "blocked") && (
         <Dialog title="Discard changes?" onClose={keepEditing}>
-          <p>Your profile changes haven’t been saved.</p>
-          <footer className="space-dialog-actions">
-            <button type="button" className="secondary" data-initial-focus onClick={keepEditing}>
-              Keep editing
-            </button>
-            <button
-              type="button"
-              className="primary"
-              disabled={pending}
-              onClick={() => {
-                saved.current = true;
-                if (blocker.status === "blocked") blocker.proceed();
-                // Close this dialog now: an action that fails (log out while
-                // offline) reports beside its button, and the edits it would
-                // have discarded are guarded again.
-                setCloseAction(undefined);
-                void Promise.resolve(closeAction?.()).catch(() => {
-                  saved.current = false;
-                });
-              }}
-            >
-              Discard
-            </button>
-          </footer>
+          <div className="delete-confirmation">
+            <p>Your profile changes haven’t been saved.</p>
+            <footer className="space-dialog-actions">
+              <button type="button" className="secondary" data-initial-focus onClick={keepEditing}>
+                Keep editing
+              </button>
+              <button
+                type="button"
+                className="primary"
+                disabled={pending}
+                onClick={() => {
+                  saved.current = true;
+                  if (blocker.status === "blocked") blocker.proceed();
+                  // Close this dialog now: an action that fails (log out while
+                  // offline) reports beside its button, and the edits it would
+                  // have discarded are guarded again.
+                  setCloseAction(undefined);
+                  void Promise.resolve(closeAction?.()).catch(() => {
+                    saved.current = false;
+                  });
+                }}
+              >
+                Discard
+              </button>
+            </footer>
+          </div>
         </Dialog>
       )}
     </>
