@@ -3527,7 +3527,10 @@ impl App {
                 ((lp.0 >> 16) & 0xffff) as i16 as f32 / self.scale,
             )
         };
-        let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
+        // AltGr arrives as Ctrl+Alt. Its keys type characters (@ and € on
+        // German keys, ą and ż on Polish), so Ctrl with Alt is not a shortcut.
+        let ctrl =
+            unsafe { GetKeyState(VK_CONTROL.0 as i32) < 0 && GetKeyState(VK_MENU.0 as i32) >= 0 };
         let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
         if matches!(
             msg,
