@@ -971,7 +971,7 @@ impl App {
             pause_line.append(&pause_label);
             pause_line.append(&self.images.icon_image(Icon::ChevronRight, "#b9bcbe", 14));
             pause.set_child(Some(&pause_line));
-            pause.update_state(&[gtk::accessible::State::Expanded(Some(false))]);
+            crate::app::set_expanded(pause.upcast_ref(), false);
             items.append(&pause);
             let choices = gtk::Box::new(gtk::Orientation::Vertical, 2);
             choices.set_margin_start(23);
@@ -983,7 +983,7 @@ impl App {
             pause.connect_clicked(move |pause| {
                 let open = !choices.is_visible();
                 choices.set_visible(open);
-                pause.update_state(&[gtk::accessible::State::Expanded(Some(open))]);
+                crate::app::set_expanded(pause.upcast_ref(), open);
             });
         }
         if error {

@@ -132,16 +132,29 @@ pub fn show_text(button: &gtk::Button, text: &str) {
 /// Gives an existing widget the accessible name `name`, the same way: a
 /// template's `<accessibility>` element applied to it.
 pub fn rename(widget: &gtk::Widget, name: &str) {
+    let label = glib::markup_escape_text(name);
+    apply_accessibility(
+        widget,
+        &format!("<property name=\"label\">{label}</property>"),
+    );
+}
+
+/// Tells assistive technology whether a disclosure button's section is open,
+/// the same way (`gtk_accessible_update_state` is bound only from GTK 4.10).
+pub fn set_expanded(widget: &gtk::Widget, open: bool) {
+    apply_accessibility(widget, &format!("<state name=\"expanded\">{open}</state>"));
+}
+
+fn apply_accessibility(widget: &gtk::Widget, inner: &str) {
     let class = widget.type_();
     let parent = class.parent().unwrap_or(gtk::Widget::static_type());
     let xml = format!(
-        "<interface><template class=\"{}\" parent=\"{}\"><accessibility><property name=\"label\">{}</property></accessibility></template></interface>",
+        "<interface><template class=\"{}\" parent=\"{}\"><accessibility>{inner}</accessibility></template></interface>",
         class.name(),
         parent.name(),
-        glib::markup_escape_text(name)
     );
     if let Err(error) = gtk::Builder::new().extend_with_template(widget, class, &xml) {
-        eprintln!("caper: could not rename a widget: {error}");
+        eprintln!("caper: could not update a widget's accessibility: {error}");
     }
 }
 
