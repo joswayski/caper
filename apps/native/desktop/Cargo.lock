@@ -648,6 +648,7 @@ dependencies = [
  "caper-client",
  "caper-web-player",
  "chrono",
+ "gio 0.22.10",
  "gtk4",
  "image",
  "resvg",

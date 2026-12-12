@@ -11,7 +11,7 @@
 //! nothing until something changes, as on Apple and web.
 
 use caper_client::space_glow::{self, Follow, NavFrame, Rgb, Spring};
-use gtk::{gdk, glib, prelude::*};
+use gtk::{gdk, gio, glib, prelude::*};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -326,8 +326,10 @@ impl Motion {
             .map_or(99.0, |at| at.elapsed().as_secs_f32())
     }
 
-    /// How often the glow wants frames, advancing the drift clock while visible and animated.
-    fn pace(&mut self, animate: bool) -> Pace {
+    /// How often the glow wants frames, advancing the drift clock while
+    /// visible and animated. Without `drift` (power saver) it rests still
+    /// once a change has played out.
+    fn pace(&mut self, animate: bool, drift: bool) -> Pace {
         let visible = animate && (self.space_y.is_some() || self.row_y.is_some());
         if !visible {
             self.clock_at = None;
@@ -341,8 +343,11 @@ impl Motion {
         self.clock_at = Some(now);
         if self.moving || self.last.is_some() || self.since_select() < 1.2 {
             Pace::Fast
-        } else {
+        } else if drift {
             Pace::Slow
+        } else {
+            self.clock_at = None;
+            Pace::Still
         }
     }
 
@@ -400,6 +405,11 @@ struct State {
     /// Frames still to render after a change, so the one after the layout
     /// it caused (new tiles, rows, zoom) is drawn too.
     settle: u8,
+    /// The desktop's power saver, followed once the glow watches its window.
+    power: Option<gio::PowerProfileMonitor>,
+    /// What the pictures show now, so a frame with the same inputs (a
+    /// rebuilt sidebar, a still glow kicked again) isn't rasterised again.
+    drawn: Option<String>,
 }
 
 pub struct RailGlow {
@@ -663,6 +673,14 @@ impl RailGlow {
                 }
             });
         }
+        let power = gio::PowerProfileMonitor::get_default();
+        let weak = Rc::downgrade(self);
+        power.connect_power_saver_enabled_notify(move |_| {
+            if let Some(glow) = weak.upgrade() {
+                glow.kick();
+            }
+        });
+        self.state.borrow_mut().power = Some(power);
     }
 
     fn hide_all(&self) {
@@ -819,15 +837,22 @@ impl RailGlow {
             dm_colors: &dm_colors,
         };
         state.motion.follow(&nav_target, rail_wf, animate, now);
-        let pace = state.motion.pace(animate);
+        // The ambient drift rests in power saver, like reduced motion.
+        let drift = !state
+            .power
+            .as_ref()
+            .is_some_and(|power| power.is_power_saver_enabled());
+        let pace = state.motion.pace(animate, drift);
 
         let (Some(sp), Some(row)) = (state.motion.space_y, state.motion.row_y) else {
+            state.drawn = None;
             self.hide_all();
             return Some(pace);
         };
         let sp_pres = state.motion.space_pres.value;
         let row_pres = state.motion.row_pres.value * pane_vis;
         if sp_pres <= 0.005 && row_pres <= 0.005 {
+            state.drawn = None;
             self.hide_all();
             return Some(pace);
         }
@@ -878,7 +903,9 @@ impl RailGlow {
             row_round: row.round,
             row_lean: row.lean,
             row_presence: row_pres,
-            since_select: state.motion.since_select(),
+            // Nothing it drives shows after the glint, so a resting glow's
+            // frames stay equal (`drawn`).
+            since_select: state.motion.since_select().min(space_glow::GLINT_DONE),
             seed: state.motion.seed,
             time: state.motion.time(motion),
             colors: state.motion.colors(),
@@ -888,6 +915,11 @@ impl RailGlow {
 
         let scale = self.host.scale_factor().max(1);
         let scale_f = scale as f32;
+        let drawn = format!("{scale} {rail_w}x{rail_h} {sidebar_w}x{sidebar_h} {frame:?}");
+        if state.drawn.as_ref() == Some(&drawn) {
+            return Some(pace);
+        }
+        state.drawn = Some(drawn);
 
         // 1) Rail slice (`0..rail_w`).
         if let Some((b_top, b_bot)) = space_glow::nav_band(&frame, 0.0, rail_wf) {
@@ -1016,7 +1048,8 @@ mod tests {
             false,
         );
         assert!(m.follow(&t0, 64.0, true, 0));
-        assert_eq!(m.pace(true), Pace::Slow);
+        assert_eq!(m.pace(true, true), Pace::Slow);
+        assert_eq!(m.pace(true, false), Pace::Still, "no drift in power saver");
         assert_eq!(m.space_pres.value, 1.0);
         assert_eq!(m.row_pres.value, 1.0);
 
@@ -1027,13 +1060,13 @@ mod tests {
             false,
         );
         assert!(m.follow(&t1, 64.0, true, 16_000));
-        assert_eq!(m.pace(true), Pace::Fast);
+        assert_eq!(m.pace(true, true), Pace::Fast);
         assert_eq!(m.row_pres.value, 1.0);
 
         // Switching to a DM drains the rail lobe while keeping the row pill active.
         let t_dm = target(None, Some(("dm:alice", (74.0, 340.0, 196.0, 34.0))), true);
         assert!(m.follow(&t_dm, 64.0, true, 32_000));
-        assert_eq!(m.pace(true), Pace::Fast);
+        assert_eq!(m.pace(true, true), Pace::Fast);
 
         // Animations off: jumps cleanly and stays still.
         let t2 = target(
@@ -1044,7 +1077,7 @@ mod tests {
         assert!(m.follow(&t2, 64.0, false, 48_000));
         assert_eq!(m.space_y, Some(Spring::at(74.0)));
         assert_eq!(m.row_y, Some(Spring::at(116.0)));
-        assert_eq!(m.pace(false), Pace::Still);
+        assert_eq!(m.pace(false, true), Pace::Still);
 
         // Scroll shift translates row spring 1:1 without velocity.
         m.shift_row(-20.0);
@@ -1053,7 +1086,7 @@ mod tests {
         // Clearing everything hides it.
         let empty = target(None, None, false);
         assert!(m.follow(&empty, 64.0, true, 64_000));
-        assert_eq!(m.pace(true), Pace::Still);
+        assert_eq!(m.pace(true, true), Pace::Still);
     }
 
     #[test]

@@ -929,6 +929,7 @@ fn row_vanish(row_pres: f32) -> f32 {
 /// One frame's inputs for the unified navigation glow (Space tile + Seam conduit +
 /// active Channel or DM pill). Coordinates are in the shared `[rail + sidebar]`
 /// container's points, y down.
+#[derive(Debug)]
 pub struct NavFrame<'a> {
     pub rail_width: f32,
     pub total_width: f32,

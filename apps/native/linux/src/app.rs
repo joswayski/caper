@@ -5895,9 +5895,10 @@ impl App {
                     })
                     .collect();
                 // Each poll usually matches what the sidebar already shows.
-                let changed = state.unread != counts
-                    || state.reads != reads
-                    || state.feedback_waiting != unread.feedback_waiting;
+                // `reads` only feeds the switcher's Mark as read, never the
+                // sidebar, so a moved `last_seq` alone rebuilds nothing.
+                let changed =
+                    state.unread != counts || state.feedback_waiting != unread.feedback_waiting;
                 state.unread = counts;
                 state.reads = reads;
                 // A closed inbox loads ahead when its count changes, so it

@@ -896,6 +896,7 @@ impl App {
         if !self.window_shown() {
             return;
         }
+        self.screens_resume();
         self.render_members();
         self.request_link_cards();
         if self.room_ticking.get() {

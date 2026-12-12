@@ -46,6 +46,20 @@ impl AsRef<[u8]> for Pixels {
     }
 }
 
+/// Whether `picture`'s window is on screen: shown and not minimized.
+fn on_screen(picture: &gtk::Picture) -> bool {
+    picture
+        .root()
+        .and_downcast::<gtk::Window>()
+        .is_some_and(|window| {
+            window.is_visible()
+                && !window
+                    .surface()
+                    .and_then(|surface| surface.downcast::<gdk::Toplevel>().ok())
+                    .is_some_and(|top| top.state().contains(gdk::ToplevelState::MINIMIZED))
+        })
+}
+
 fn bgra_texture(width: u32, height: u32, pixels: Arc<Vec<u8>>) -> gdk::MemoryTexture {
     let bytes = glib::Bytes::from_owned(Pixels(pixels));
     gdk::MemoryTexture::new(
@@ -877,6 +891,7 @@ impl App {
         }));
         window.set_transient_for(Some(&self.ui.window));
         window.add_css_class("screen-full");
+        self.resume_with(&window);
         let picture = gtk::Picture::new();
         picture.set_content_fit(gtk::ContentFit::Contain);
         picture.set_can_shrink(true);
@@ -997,6 +1012,7 @@ impl App {
         window.set_title(Some(&format!("{name}\u{2019}s screen")));
         window.set_transient_for(Some(&self.ui.window));
         window.add_css_class("screen-full");
+        self.resume_with(&window);
         let picture = gtk::Picture::new();
         picture.set_content_fit(gtk::ContentFit::Contain);
         picture.set_can_shrink(true);
@@ -1035,6 +1051,38 @@ impl App {
         }
     }
 
+    /// Restarts the screen pictures' timer, parked while their windows were
+    /// minimized.
+    pub(super) fn screens_resume(self: &Rc<Self>) {
+        let start = {
+            let mut screens = self.screens.borrow_mut();
+            (!screens.views.is_empty() || !screens.own_views.is_empty())
+                && !std::mem::replace(&mut screens.ticking, true)
+        };
+        if start {
+            self.screen_tick();
+        }
+    }
+
+    /// Resumes the screen pictures when full-screen `window` is restored.
+    fn resume_with(self: &Rc<Self>, window: &gtk::Window) {
+        let weak = Rc::downgrade(self);
+        window.connect_realize(move |window| {
+            let Some(top) = window
+                .surface()
+                .and_then(|surface| surface.downcast::<gdk::Toplevel>().ok())
+            else {
+                return;
+            };
+            let weak = weak.clone();
+            top.connect_state_notify(move |_| {
+                if let Some(app) = weak.upgrade() {
+                    app.screens_resume();
+                }
+            });
+        });
+    }
+
     /// Keeps watched and local preview screens' pictures current while any shows.
     fn screen_tick(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
@@ -1053,6 +1101,16 @@ impl App {
                 picture.root().is_some_and(|root| root.is_visible()) && sharing
             });
             if screens.views.is_empty() && screens.own_views.is_empty() {
+                screens.ticking = false;
+                return glib::ControlFlow::Break;
+            }
+            // Parked while every picture's window is minimized; showing one
+            // again starts it (`screens_resume`).
+            let shown = screens.views.iter().map(|view| &view.0);
+            if !shown
+                .chain(screens.own_views.iter().map(|view| &view.0))
+                .any(on_screen)
+            {
                 screens.ticking = false;
                 return glib::ControlFlow::Break;
             }
