@@ -87,8 +87,10 @@ import chat.caper.android.model.ChatAttachment
 import chat.caper.android.ui.*
 import coil3.compose.AsyncImage
 import coil3.asDrawable
+import coil3.request.CachePolicy
 import coil3.request.SuccessResult
 import coil3.request.allowHardware
+import coil3.size.Precision
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -423,7 +425,11 @@ private class ViewerDismiss(private val scope: CoroutineScope) {
     val animate = !respectReducedMotion || !reducedMotion()
     val request = remember(url, attachment.id, animate) {
         AttachmentImages.request(context, url, "${attachment.id}:original").newBuilder()
+            // At most 4096 px, never enlarged (exact sizing made a 1080 px photo 64 MiB), and
+            // kept out of the memory cache, where one original pushed out the chat's thumbnails.
             .size(4096)
+            .precision(Precision.INEXACT)
+            .memoryCachePolicy(CachePolicy.READ_ONLY)
             .apply { if (respectReducedMotion) memoryCacheKey("${attachment.id}:original:$animate") }
             .apply { if (animate) decoderFactory(animatedDecoderFactory()) }
             .build()
@@ -562,18 +568,21 @@ internal class AttachmentPlayback(val player: ExoPlayer) {
     val reportFailure by rememberUpdatedState(onLoadFailed)
     // The URL the player is reading.
     var source by remember(attachment.id) { mutableStateOf(url) }
+    // A stored GIF loops, so it reads through the looping cache, shared with its inline tile.
+    fun media(uri: String) = if (attachment.animated) LoopingVideoCache.item(uri, "attachment:${attachment.id}") else MediaItem.fromUri(uri)
     val playback = remember(attachment.id) {
-        AttachmentPlayback(ExoPlayer.Builder(context.applicationContext).build().apply {
+        val player = if (attachment.animated) LoopingVideoCache.player(context) else ExoPlayer.Builder(context.applicationContext).build()
+        AttachmentPlayback(player.apply {
             setAudioAttributes(AudioAttributes.DEFAULT, !silent)
             configure()
-            setMediaItem(MediaItem.fromUri(url))
+            setMediaItem(media(url))
         })
     }
     val player = playback.player
     fun reload(next: String) {
         source = next
         playback.failed = false
-        player.setMediaItem(MediaItem.fromUri(next), player.currentPosition)
+        player.setMediaItem(media(next), player.currentPosition)
         player.prepare()
     }
     DisposableEffect(player) {

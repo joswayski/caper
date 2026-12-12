@@ -73,9 +73,16 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
+import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
+import java.io.File
 import chat.caper.android.data.AttachmentEdit
 import chat.caper.android.data.AttachmentPolicy
 import chat.caper.android.data.VoiceMessages
@@ -342,6 +349,31 @@ internal fun durationLabel(durationMs: Long?): String? {
     ) else CircularProgressIndicator(modifier = modifier, color = Terracotta, trackColor = Border, strokeWidth = 3.dp)
 }
 
+/**
+ * Looping videos (stored GIFs, GIF embeds) read through one disk cache: ExoPlayer opens a
+ * progressive file again for every repeat, so without it each loop downloaded the whole clip
+ * and the radio never rested while one showed. Keyed by attachment, so a re-signed URL reuses it.
+ */
+@OptIn(UnstableApi::class)
+internal object LoopingVideoCache {
+    @Volatile private var cache: SimpleCache? = null
+
+    /** A player whose media loads through the cache. */
+    fun player(context: Context): ExoPlayer {
+        val app = context.applicationContext
+        val cache = cache ?: synchronized(this) {
+            cache ?: SimpleCache(File(app.cacheDir, "looping-videos"), LeastRecentlyUsedCacheEvictor(64L * 1024 * 1024),
+                StandaloneDatabaseProvider(app)).also { cache = it }
+        }
+        val source = CacheDataSource.Factory().setCache(cache).setUpstreamDataSourceFactory(DefaultDataSource.Factory(app))
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+        return ExoPlayer.Builder(app).setMediaSourceFactory(DefaultMediaSourceFactory(app).setDataSourceFactory(source)).build()
+    }
+
+    /** [url], cached under [key]. */
+    fun item(url: String, key: String): MediaItem = MediaItem.Builder().setUri(url).setCustomCacheKey(key).build()
+}
+
 /** Caps simultaneous inline looping ExoPlayer instances so scrolling GIFs cannot exhaust hardware decoders. */
 internal object InlineLoopingVideoSlots {
     private const val MAX_SLOTS = 3
@@ -376,10 +408,10 @@ internal object InlineLoopingVideoSlots {
     val reportFailure by rememberUpdatedState(onLoadFailed)
     var failed by remember(url) { mutableStateOf(false) }
     val player = remember(url) {
-        ExoPlayer.Builder(context.applicationContext).build().apply {
+        LoopingVideoCache.player(context).apply {
             volume = 0f
             repeatMode = Player.REPEAT_MODE_ONE
-            setMediaItem(MediaItem.fromUri(url))
+            setMediaItem(LoopingVideoCache.item(url, "attachment:${attachment.id}"))
             addListener(object : Player.Listener {
                 override fun onPlayerError(error: PlaybackException) {
                     failed = true

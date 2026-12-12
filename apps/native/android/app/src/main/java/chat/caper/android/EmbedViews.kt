@@ -306,11 +306,11 @@ private val EmbedMediaShape = ItemShape
     val context = LocalContext.current
     var failed by remember(url) { mutableStateOf(false) }
     val player = remember(url) {
-        ExoPlayer.Builder(context.applicationContext).build().apply {
+        (if (gif) LoopingVideoCache.player(context) else ExoPlayer.Builder(context.applicationContext).build()).apply {
             // A GIF is silent, so it leaves other apps' audio alone.
             setAudioAttributes(AudioAttributes.DEFAULT, !gif)
             if (gif) { volume = 0f; repeatMode = Player.REPEAT_MODE_ONE }
-            setMediaItem(MediaItem.fromUri(url))
+            setMediaItem(if (gif) LoopingVideoCache.item(url, "embed:$url") else MediaItem.fromUri(url))
             addListener(object : Player.Listener {
                 override fun onPlayerError(error: PlaybackException) { failed = true }
             })

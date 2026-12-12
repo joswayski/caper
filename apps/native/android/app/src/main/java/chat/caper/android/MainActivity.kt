@@ -134,6 +134,9 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -5559,6 +5562,20 @@ internal fun counterTone(count: Int): Color {
 }
 
 /**
+ * Parsed mascot vectors. Compose's own cache holds the vectors it parses only weakly, so after
+ * each garbage collection (frequent while a list flings) every avatar it composed parsed its
+ * mascot's XML again on the main thread.
+ */
+private val mascotVectors = android.util.LruCache<Int, ImageVector>(64)
+
+@Composable private fun mascotVector(id: Int): ImageVector {
+    val resources = LocalContext.current.resources
+    return remember(id) {
+        mascotVectors[id] ?: ImageVector.vectorResource(res = resources, resId = id).also { mascotVectors.put(id, it) }
+    }
+}
+
+/**
  * A person's avatar: their custom picture ([avatarAsset]/[avatarUrl], see [pictureOf]) aspect-filled
  * in a rounded square ([PictureShape]) over the saved mascot ([avatarId]), which shows (in its
  * circle) while the picture loads, when it fails and when there is none; initials only without a
@@ -5602,7 +5619,7 @@ internal fun counterTone(count: Int): Color {
             if (index == null) Text(initialOf(name), fontWeight = FontWeight.Black, fontSize = (size.value * .38f).sp)
             else {
                 Image(
-                    painter = painterResource(caperAvatarResources[index]),
+                    painter = rememberVectorPainter(mascotVector(caperAvatarResources[index])),
                     contentDescription = null,
                     modifier = Modifier.fillMaxSize(),
                 )
