@@ -126,6 +126,10 @@ import CaperCore
     }()
     private let emptyTitle = NativeStyle.label("", size: 16, bold: true)
     private let emptyNote = NativeStyle.label("", size: 12)
+    /// Message <owner>, when the open space has no channels to browse and you can't create one.
+    private lazy var emptyAction = NativeButton("", primary: true) { [weak self] in
+        guard let self else { return }; Task { await self.model.messageSpaceOwner() }
+    }
     private var shownEmptyCaperKey: String?
     /// Under the status row and composer, which float over the timeline's end.
     private let backdrop = AppKitComposerBackdrop()
@@ -299,7 +303,8 @@ import CaperCore
         emptyNote.textColor = NativeStyle.muted
         emptyNote.lineBreakMode = .byWordWrapping
         emptyNote.maximumNumberOfLines = 0
-        [emptyCaper, emptyTitle, emptyNote].forEach { emptyState.addSubview($0) }
+        emptyAction.isHidden = true
+        [emptyCaper, emptyTitle, emptyNote, emptyAction].forEach { emptyState.addSubview($0) }
         browse.setAccessibilityIdentifier("open-navigation")
         pinsButton.setAccessibilityIdentifier("channel-pins")
         pinsButton.isHidden = inThread
@@ -983,14 +988,23 @@ import CaperCore
             emptyCaper.isHidden = false
             emptyCaper.isActive = true
             let noSpaces = model.spaces.isEmpty
-            emptyTitle.stringValue = noSpaces ? "Start a conversation" : "No joined channels"
+            let manage = model.can(Permission.manageChannels)
+            // A space with nothing to browse points people at whoever can add channels (web).
+            let noChannels = model.spaceHasNoChannels
+            let owner = noChannels && !manage ? model.spaceOwner : nil
+            emptyTitle.stringValue = noSpaces ? "Start a conversation" : noChannels ? "No channels yet" : "No joined channels"
             emptyTitle.textColor = NativeStyle.text
             emptyTitle.isHidden = false
             emptyNote.stringValue = noSpaces
                 ? "Create a space for your people, or start a direct message."
-                : (model.can(Permission.manageChannels) ? "Browse channels or create one to start a conversation." : "Browse channels to find a conversation, or accept a private channel invitation.")
+                : noChannels
+                    ? (manage ? "Create a channel to start a conversation." : "Ask \(model.spaceOwner?.displayName ?? "the space owner") to create one.")
+                    : (manage ? "Browse channels or create one to start a conversation." : "Browse channels to find a conversation, or accept a private channel invitation.")
             emptyNote.textColor = NativeStyle.muted
             emptyNote.isHidden = false
+            emptyAction.title = owner.map { "Message \($0.displayName)" } ?? ""
+            emptyAction.setAccessibilityLabel(emptyAction.title)
+            emptyAction.isHidden = owner == nil
             emptyState.isHidden = false
             layoutEmptyState()
             return
@@ -1005,6 +1019,7 @@ import CaperCore
             shownEmptyCaperKey = channelID
             emptyCaper.reset(error: false)
         }
+        emptyAction.isHidden = true
         emptyCaper.isHidden = false
         emptyCaper.isActive = true
         if let conversation = model.selectedDirectMessage, conversation.isSelf(accountID: model.account?.id) {
@@ -1037,7 +1052,9 @@ import CaperCore
         let noteHeight: CGFloat = emptyNote.isHidden ? 0 : ceil(emptyNote.sizeThatFits(NSSize(width: maxTextWidth, height: 200)).height)
         let caperGap: CGFloat = caperSide > 0 ? 4 : 0
         let titleGap: CGFloat = !emptyTitle.isHidden && !emptyNote.isHidden ? 6 : 0
-        let totalHeight = caperSide + caperGap + titleHeight + titleGap + noteHeight
+        let actionSize = emptyAction.isHidden ? .zero : NSSize(width: min(maxTextWidth, ceil(emptyAction.intrinsicContentSize.width) + 24), height: 32)
+        let actionGap: CGFloat = emptyAction.isHidden ? 0 : 14
+        let totalHeight = caperSide + caperGap + titleHeight + titleGap + noteHeight + actionGap + actionSize.height
         let boxWidth = max(caperSide, maxTextWidth)
         let boxX = area.minX + floor((area.width - boxWidth) / 2)
         let boxY = area.minY + floor(max(0, (area.height - totalHeight) / 2))
@@ -1053,6 +1070,10 @@ import CaperCore
         }
         if !emptyNote.isHidden {
             emptyNote.frame = NSRect(x: 0, y: y, width: boxWidth, height: noteHeight)
+            y += noteHeight
+        }
+        if !emptyAction.isHidden {
+            emptyAction.frame = NSRect(x: floor((boxWidth - actionSize.width) / 2), y: y + actionGap, width: actionSize.width, height: actionSize.height)
         }
     }
 

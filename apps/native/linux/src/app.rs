@@ -1394,6 +1394,9 @@ impl App {
         let app = self.clone();
         ui.empty_action
             .connect_clicked(move |_| app.open_create_channel());
+        let app = self.clone();
+        ui.empty_message
+            .connect_clicked(move |_| app.message_space_owner());
         for button in ui.thread_back.iter().chain([&ui.thread_close]) {
             let app = self.clone();
             button.connect_clicked(move |_| app.close_thread());
@@ -6879,6 +6882,19 @@ impl App {
                     "Open a conversation from Direct messages.".to_owned(),
                     true,
                 )
+            } else if state
+                .detail
+                .as_ref()
+                .is_some_and(|detail| detail.has_no_channels())
+            {
+                // Nothing to browse: point people at whoever can add channels (web).
+                let note = if state.can(permissions::MANAGE_CHANNELS) {
+                    "Create a channel to start a conversation.".to_owned()
+                } else {
+                    let owner = state.space_owner().map(|owner| owner.display_name.as_str());
+                    format!("Ask {} to create one.", owner.unwrap_or("the space owner"))
+                };
+                ("No channels yet".to_owned(), note, true)
             } else {
                 let note = if state.can(permissions::MANAGE_CHANNELS) {
                     "Create a channel to start a conversation."
@@ -6937,6 +6953,51 @@ impl App {
         ui.empty_action.set_sensitive(state.can_create_channel());
         ui.empty_action
             .set_tooltip_text(Some(&state.create_channel_tooltip()));
+        let owner = state
+            .detail
+            .as_ref()
+            .filter(|detail| stage && !create && detail.has_no_channels())
+            .and_then(|_| state.space_owner());
+        ui.empty_message.set_visible(owner.is_some());
+        if let Some(owner) = owner {
+            ui.empty_message_label
+                .set_label(&format!("Message {}", owner.display_name));
+        }
+    }
+
+    /// The empty stage's Message button: opens your DM with the space's
+    /// owner, or creates it. A loaded DM opens as it is, so a pending
+    /// request is previewed rather than accepted.
+    fn message_space_owner(self: &Rc<Self>) {
+        let mut state = self.state.borrow_mut();
+        let Some(owner) = state.space_owner().cloned() else {
+            return;
+        };
+        let existing = state
+            .directs
+            .iter()
+            .find(|direct| {
+                direct.group.is_none()
+                    && direct.peer.as_ref().is_some_and(|peer| peer.id == owner.id)
+            })
+            .map(|direct| direct.id.clone());
+        if let Some(id) = existing {
+            drop(state);
+            return self.open_direct(id);
+        }
+        let Some(token) = state.token.clone() else {
+            return;
+        };
+        if state.direct_opening {
+            return;
+        }
+        state.direct_opening = true;
+        self.worker.send(Command::CreateDirect {
+            generation: state.epoch,
+            navigation: state.navigation,
+            token,
+            username: owner.username,
+        });
     }
 
     pub(super) fn squish_reporter(self: &Rc<Self>) -> Rc<dyn Fn(u32, u32)> {

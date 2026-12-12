@@ -5985,6 +5985,9 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     // Display text only: logic compares ApiException's status, code and message, never this.
     private fun message(error: Throwable) = (error as? ApiException)?.code?.let(::directMessageError) ?: friendlyError(error)
     fun clearError() { mutable.value = mutable.value.copy(error = null) }
+    /** The empty stage's Message button, when a space has no channels to browse. */
+    fun messageSpaceOwner(owner: Member) =
+        messageMentioned(owner.id, owner.username, {}) { mutable.value = mutable.value.copy(error = it) }
 
     private fun launchAccountAction(block: suspend (Long) -> Unit) = viewModelScope.launch {
         val request = accountGeneration

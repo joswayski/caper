@@ -9138,6 +9138,14 @@ pub fn conversation(
     c.listed_members = listed;
     c.direct = direct;
     c.preview = preview;
+    c.no_channels = detail.filter(|d| d.has_no_channels()).map(|d| {
+        if d.can(me, caper_client::permissions::MANAGE_CHANNELS) {
+            "Create a channel to start a conversation.".to_owned()
+        } else {
+            let owner = d.owner_other_than(me).map(|o| o.display_name.as_str());
+            format!("Ask {} to create one.", owner.unwrap_or("the space owner"))
+        }
+    });
     (c, ids)
 }
 

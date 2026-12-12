@@ -6050,6 +6050,10 @@ export default function Spaces({
   // A space with no joined channel replaces the conversation inside the room
   // instead of rendering its own page: unmounting the room would end a call
   // running in another space or channel.
+  // A space with nothing to browse points people at whoever can add channels.
+  const noChannels = spaces.length > 0 && !detail.channels.length && !detail.channelInvitations?.length;
+  // The API lists the owner first.
+  const spaceOwner = detail.members.find((member) => member.owner && member.id !== account?.id);
   const emptyStage = !channel && (
     <div className="empty-channel">
       <button
@@ -6068,17 +6072,33 @@ export default function Spaces({
         reportClient="web"
         className="empty-channel-squishy"
       />
-      <h2>{spaces.length ? "No joined channels" : "Start a conversation"}</h2>
+      <h2>{!spaces.length ? "Start a conversation" : noChannels ? "No channels yet" : "No joined channels"}</h2>
       <p>
         {!spaces.length
           ? "Create a space for your people, or start a direct message."
-          : manageChannels
-            ? "Browse channels or create one to start a conversation."
-            : "Browse channels to find a conversation, or accept a private channel invitation."}
+          : noChannels
+            ? manageChannels
+              ? "Create a channel to start a conversation."
+              : `Ask ${spaceOwner?.displayName ?? "the space owner"} to create one.`
+            : manageChannels
+              ? "Browse channels or create one to start a conversation."
+              : "Browse channels to find a conversation, or accept a private channel invitation."}
       </p>
       {/* One primary action; the rest are secondary. */}
       <div className="empty-channel-actions">
-        {spaces.length > 0 && (
+        {noChannels && !manageChannels && spaceOwner && (
+          <button
+            type="button"
+            className="primary"
+            onClick={() =>
+              void messagePerson(spaceOwner.username).catch((reason) => setDirectError(errorMessage(reason)))
+            }
+          >
+            <MessageCircle aria-hidden="true" />
+            Message {spaceOwner.displayName}
+          </button>
+        )}
+        {spaces.length > 0 && !noChannels && (
           <button
             type="button"
             className={manageChannels ? "secondary" : "primary"}

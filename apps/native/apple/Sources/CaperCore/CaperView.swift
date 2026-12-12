@@ -3874,12 +3874,22 @@ private struct ConversationStage: View {
                     model.reportSquishes(squishes: squishes, flings: flings)
                 }
                 .frame(width: 140, height: 140)
-                Text(model.spaces.isEmpty ? "Select a direct message" : "No joined channels").font(CaperTheme.font(20, weight: .bold))
-                Text(model.spaces.isEmpty ? "Open a conversation from Direct messages." : "Browse public channels or accept a private invitation from the channel list.")
+                let manage = model.can(Permission.manageChannels)
+                // A space with nothing to browse points people at whoever can add channels (web).
+                let noChannels = model.spaceHasNoChannels
+                Text(model.spaces.isEmpty ? "Select a direct message" : noChannels ? "No channels yet" : "No joined channels").font(CaperTheme.font(20, weight: .bold))
+                Text(model.spaces.isEmpty ? "Open a conversation from Direct messages."
+                     : !noChannels ? "Browse public channels or accept a private invitation from the channel list."
+                     : manage ? "Create a channel to start a conversation."
+                     : "Ask \(model.spaceOwner?.displayName ?? "the space owner") to create one.")
                     .font(CaperTheme.font(13)).foregroundStyle(CaperTheme.muted)
                     // Centred under the heading, clear of the edges when it wraps.
                     .multilineTextAlignment(.center).padding(.horizontal, 24)
-                if model.can(Permission.manageChannels) { Button("Create channel", action: createChannel).buttonStyle(CaperPrimaryButton()).frame(width: 160).padding(.top, 6) }
+                if manage { Button("Create channel", action: createChannel).buttonStyle(CaperPrimaryButton()).frame(width: 160).padding(.top, 6) }
+                else if noChannels, let owner = model.spaceOwner {
+                    Button("Message \(owner.displayName)") { Task { await model.messageSpaceOwner() } }
+                        .buttonStyle(CaperPrimaryButton()).padding(.top, 6)
+                }
             }.frame(maxWidth: .infinity, maxHeight: .infinity).background(CaperTheme.conversation)
         } else { ChatView(model: model, narrow: narrow, browse: browse, membersVisible: membersVisible, toggleMembers: toggleMembers) }
     }

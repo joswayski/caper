@@ -1106,6 +1106,19 @@ impl SpaceDetail {
         self.space.can(me, flags)
     }
 
+    /// No channel to browse and no invitation to accept: the empty stage
+    /// points people at whoever can add channels instead of Browse.
+    pub fn has_no_channels(&self) -> bool {
+        self.channels.is_empty() && self.channel_invitations.is_empty()
+    }
+
+    /// The owner, unless that's `me`; the API lists them first.
+    pub fn owner_other_than(&self, me: Option<&str>) -> Option<&Member> {
+        self.members
+            .iter()
+            .find(|member| member.owner && Some(member.id.as_str()) != me)
+    }
+
     /// Your bits in `channel`: the server's, else the fallback.
     pub fn channel_bits(&self, channel: &str, me: Option<&str>) -> u64 {
         self.channels

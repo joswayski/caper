@@ -1301,6 +1301,9 @@ pub struct Ui {
     pub empty_title: gtk::Label,
     pub empty_note: gtk::Label,
     pub empty_action: gtk::Button,
+    /// "Message <owner>" when the space has no channels to browse.
+    pub empty_message: gtk::Button,
+    pub empty_message_label: gtk::Label,
     pub compose_bar: gtk::Box,
     pub compose_arrow: gtk::Image,
     pub compose_label: gtk::Label,
@@ -1965,11 +1968,21 @@ impl Ui {
         empty_action.add_css_class("primary");
         empty_action.set_halign(gtk::Align::Center);
         empty_action.set_visible(false);
+        let empty_message: gtk::Button = crate::app::named("GtkButton", "Message the space owner");
+        let empty_message_label = label("", &[]);
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        line.append(&images.icon_image(Icon::MessageCircle, "#090a0c", 16));
+        line.append(&empty_message_label);
+        empty_message.set_child(Some(&line));
+        empty_message.add_css_class("primary");
+        empty_message.set_halign(gtk::Align::Center);
+        empty_message.set_visible(false);
         empty.append(&empty_caper);
         empty.append(&empty_icon);
         empty.append(&empty_title);
         empty.append(&empty_note);
         empty.append(&empty_action);
+        empty.append(&empty_message);
         let list_overlay = gtk::Overlay::new();
         list_overlay.set_child(Some(&list.scroller));
         crate::autoscroll::attach(&list.scroller, &list_overlay);
@@ -2401,6 +2414,8 @@ impl Ui {
             empty_title,
             empty_note,
             empty_action,
+            empty_message,
+            empty_message_label,
             compose_bar,
             compose_arrow,
             compose_label,

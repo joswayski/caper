@@ -2734,7 +2734,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
         // Like a conversation, the inbox swipes back to Browse on phones.
         if (state.feedbackShown) FeedbackInbox(state, viewModel, narrow, openNavigation,
             modifier.fillMaxHeight().browseSwipeRegion(LocalBrowseDrawer.current, enabled = narrow))
-        else EmptyChannel(state, narrow, show, openNavigation, browseChannels, viewModel::reportSquishes, modifier)
+        else EmptyChannel(state, narrow, show, openNavigation, browseChannels, viewModel::messageSpaceOwner, viewModel::reportSquishes, modifier)
         return
     }
     // A feedback visit: the normal conversation (with the phone voice strip for a space channel), without a member list,
@@ -3435,21 +3435,27 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
 }
 
 /** Web's empty-channel stage: channel managers can create the first channel; narrow screens keep Browse spaces. */
-@Composable private fun EmptyChannel(state: AppUiState, narrow: Boolean, show: (Overlay) -> Unit, openNavigation: () -> Unit, browseChannels: () -> Unit, onReportSquishes: (Int, Int) -> Unit, modifier: Modifier) {
+@Composable private fun EmptyChannel(state: AppUiState, narrow: Boolean, show: (Overlay) -> Unit, openNavigation: () -> Unit, browseChannels: () -> Unit, messageOwner: (Member) -> Unit, onReportSquishes: (Int, Int) -> Unit, modifier: Modifier) {
     val detail = state.selectedSpace
     // A space with channels is still opening one; do not flash the empty state.
     if (state.busy && detail?.channels?.isNotEmpty() == true) return Box(modifier.fillMaxSize().background(SurfaceConversation))
     val manageChannels = state.spaceBits.holds(Permission.MANAGE_CHANNELS)
     val noSpaces = state.spaces.none { !it.demo }
+    // A space with nothing to browse points people at whoever can add channels (web).
+    val noChannels = !noSpaces && detail != null && detail.channels.isEmpty() && detail.channelInvitations.isEmpty()
+    // The API lists the owner first.
+    val owner = detail?.members?.firstOrNull { it.owner && it.id != state.account?.id }
     Box(modifier.fillMaxSize().background(SurfaceConversation)) {
         if (narrow) BrowseButton("Browse spaces", R.drawable.lucide_hash, openNavigation, Modifier.align(Alignment.TopStart).padding(start = 11.dp, top = 8.dp))
         Column(Modifier.align(Alignment.Center).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
             key(detail?.space?.id ?: "no-space") {
                 SquishyCaperMascot(size = 144.dp, onReportSquishes = onReportSquishes)
             }
-            Text(if (noSpaces) "Start a conversation" else "No joined channels", fontWeight = FontWeight.Bold)
+            Text(if (noSpaces) "Start a conversation" else if (noChannels) "No channels yet" else "No joined channels", fontWeight = FontWeight.Bold)
             Text(when {
                 noSpaces -> "Create a space for your people, or start a direct message."
+                noChannels && manageChannels -> "Create a channel to start a conversation."
+                noChannels -> "Ask ${owner?.displayName ?: "the space owner"} to create one."
                 manageChannels -> "Browse channels or create one to start a conversation."
                 else -> "Browse channels to find a conversation, or accept a private channel invitation."
             }, color = TextMuted, fontSize = 12.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
@@ -3465,7 +3471,8 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                 else OutlinedButton(onClick, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border), colors = neutralOutlinedButtonColors(), content = content)
             }
             // Lists every channel in the sidebar (with search), in the Browse drawer on phones.
-            if (!noSpaces) Action("Browse channels", R.drawable.lucide_search, primary = !manageChannels, onClick = browseChannels)
+            if (noChannels && !manageChannels && owner != null) Action("Message ${owner.displayName}", R.drawable.lucide_message_circle, primary = true) { messageOwner(owner) }
+            if (!noSpaces && !noChannels) Action("Browse channels", R.drawable.lucide_search, primary = !manageChannels, onClick = browseChannels)
             if (manageChannels) Action("Create channel", R.drawable.lucide_plus, primary = true) { show(Overlay.CreateChannel()) }
             if (noSpaces) Action("Create your first space", R.drawable.lucide_plus, primary = true) { show(Overlay.CreateSpace) }
             Action("New direct message", R.drawable.lucide_plus, primary = false) { show(Overlay.StartDirect) }

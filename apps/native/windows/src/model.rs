@@ -212,6 +212,9 @@ pub struct Conversation {
     /// A channel you haven't joined, open from Browse (a read-only
     /// preview): `channel` is then past `channels`.
     pub preview: Option<Channel>,
+    /// The empty stage's note when the open space has no channel to browse
+    /// or invitation to accept: create one, or ask its owner to.
+    pub no_channels: Option<String>,
     demo: Option<Demo>,
 }
 
@@ -246,6 +249,7 @@ impl Conversation {
             messages,
             direct: None,
             preview: None,
+            no_channels: None,
             demo: None,
         }
     }
@@ -275,6 +279,13 @@ impl Conversation {
     /// (egui's), or your own DM's single line.
     pub fn empty_text(&self) -> (Option<&'static str>, String) {
         if !self.has_conversation() {
+            if let Some(note) = self
+                .no_channels
+                .as_ref()
+                .filter(|_| !self.spaces.is_empty())
+            {
+                return (Some("No channels yet"), note.clone());
+            }
             if !self.spaces.is_empty() {
                 return (
                     Some("No joined channels"),
@@ -629,6 +640,7 @@ impl Conversation {
             messages: Vec::with_capacity(count + 512),
             direct: None,
             preview: None,
+            no_channels: None,
             demo: Some(demo),
         };
         for _ in 0..count {

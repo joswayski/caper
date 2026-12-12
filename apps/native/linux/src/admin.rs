@@ -216,6 +216,11 @@ impl State {
         self.account.as_ref().map(|account| account.id.as_str())
     }
 
+    /// The open space's owner, unless that's you.
+    pub(super) fn space_owner(&self) -> Option<&caper_client::model::Member> {
+        self.detail.as_ref()?.owner_other_than(self.me())
+    }
+
     /// You hold any of the space bits `flags` in the open space.
     pub(super) fn can(&self, flags: u64) -> bool {
         self.detail

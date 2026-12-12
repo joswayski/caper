@@ -3043,6 +3043,23 @@ public final class AppModel {
     /// Whether the viewer holds `permission` in the open space.
     // Permission reads use the raw snapshot: bits don't depend on profile overlays, and these run per row.
     public func can(_ permission: Int64) -> Bool { detailSnapshot != nil && SpacePermissions.has(spacePermissions, permission) }
+    /// The open space has nothing to browse or accept, so the empty stage points at whoever can add channels.
+    public var spaceHasNoChannels: Bool {
+        guard let detail = detailSnapshot, !spaces.isEmpty else { return false }
+        return detail.channels.isEmpty && detail.channelInvitations.isEmpty
+    }
+    /// The open space's owner, unless that's you (the API lists the owner first).
+    public var spaceOwner: Member? { detail?.members.first { $0.owner && $0.id != account?.id } }
+    /// The empty stage's Message button: opens your DM with the owner, previewing (never accepting) a request.
+    public func messageSpaceOwner() async {
+        guard let owner = spaceOwner else { return }
+        await refreshDirectMessages()
+        if let conversation = directMessages.first(where: { $0.group == nil && $0.peer?.id == owner.id }) {
+            return await select(directMessage: conversation)
+        }
+        do { _ = try await createDirectMessage(username: owner.username) }
+        catch { self.error = FriendlyError.message(for: error) }
+    }
     /// Whether the viewer holds `permission` in `space` (a rail menu's space, open or not).
     public func can(_ permission: Int64, in space: Space) -> Bool {
         let listed = spaces.first(where: { $0.id == space.id }) ?? space
