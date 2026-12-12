@@ -4155,8 +4155,10 @@ window.viewer.arriving > :not(decoration) {
   animation: caper-zoom-in 200ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-/* The thread opens from the trailing edge. */
-.thread.arriving {
+/* The thread and the wide member list open from the trailing edge (the
+   narrow members drawer slides in its revealer instead). */
+.thread.arriving,
+paned > .members.arriving {
   animation: caper-panel-in 200ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 

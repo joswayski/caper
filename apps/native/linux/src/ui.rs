@@ -2262,6 +2262,7 @@ impl Ui {
         let content_split: gtk::Paned = crate::app::named("GtkPaned", "Member list width");
         content_split.set_start_child(Some(&thread_split));
         content_split.set_end_child(Some(&members_panel));
+        arrive(&members_panel);
         content_split.set_resize_start_child(true);
         content_split.set_shrink_start_child(false);
         content_split.set_resize_end_child(false);

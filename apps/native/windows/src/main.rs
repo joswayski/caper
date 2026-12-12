@@ -883,7 +883,8 @@ impl App {
             let rail = Panel::new(&g)?;
             let sidebar = Panel::new(&g)?;
             let header = Panel::new(&g)?;
-            let members = Panel::new(&g)?;
+            // The column arrives from the trailing edge like the thread.
+            let members = Panel::new(&g)?.entering(&g, motion::Kind::Thread);
             let composer_p = Panel::new(&g)?;
             let toolbar = Panel::new(&g)?;
             let signin_p = Panel::new(&g)?;
@@ -5158,10 +5159,16 @@ impl App {
         // draw nothing until it shows again.
         if self.members_w() > 0.0 {
             self.dirty.members |= self.members.ensure(&self.g, px(mw), px(self.members_h()))?;
-            self.members.offset(
+            let at = (
                 (self.members_x() * s).round(),
                 (self.members_y() * s).round(),
-            )?;
+            );
+            // The narrow sheet slides itself, so only the wide column arrives.
+            if self.is_narrow() {
+                self.members.offset_settled(at.0, at.1)?;
+            } else {
+                self.members.offset(at.0, at.1)?;
+            }
         } else {
             self.members.hide()?;
         }

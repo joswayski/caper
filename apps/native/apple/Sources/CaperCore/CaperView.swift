@@ -1105,6 +1105,7 @@ private struct WorkspaceView: View {
                                     .frame(width: visibleMembersWidth)
                                     .overlay(alignment: .leading) { membersResizeHandle(width: visibleMembersWidth, maximum: membersMaximum) }
                                     .padding(.top, tilesMembers ? 0 : 50)
+                                    .modifier(Entrance.panel)
                             }
                         }
                     }
