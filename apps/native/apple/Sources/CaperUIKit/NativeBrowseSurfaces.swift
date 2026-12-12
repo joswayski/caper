@@ -381,10 +381,11 @@ private final class NativeChannelPresenceRow: UIView {
         let isJoining = own && model.voice.phase == .joining
 
         if own {
-            surface.backgroundColor = UIColor(pending != nil ? VoicePresentation.callAmberWash : VoicePresentation.callTopWash).withAlphaComponent(0.65)
+            // The washes carry their own faint alpha; withAlphaComponent would replace it.
+            surface.backgroundColor = UIColor(pending != nil ? VoicePresentation.callAmberWash : VoicePresentation.callTopWash)
             accentBar.backgroundColor = pending != nil ? UIColor(VoicePresentation.connecting) : CaperTheme.UI.voiceSessionGreen
         } else {
-            surface.backgroundColor = UIKitStyle.hoverWash.withAlphaComponent(0.35)
+            surface.backgroundColor = UIKitStyle.hoverWash
             accentBar.backgroundColor = UIKitStyle.border
         }
 
@@ -551,9 +552,12 @@ final class NativeVoiceDrawer: UIView {
         statusLabel.accessibilityIdentifier = "voice-call-status"
         spaceLabel.lineBreakMode = .byTruncatingTail
 
-        let topLine = UIStackView(arrangedSubviews: [titleLabel, clockLabel, UIView()])
-        topLine.spacing = 6; topLine.alignment = .center
-        let textColumn = UIStackView(arrangedSubviews: [topLine, statusLabel, spaceLabel])
+        // Status shares the title line, so connecting, reconnecting and leaving keep one height.
+        statusLabel.lineBreakMode = .byTruncatingTail
+        statusLabel.setContentCompressionResistancePriority(.defaultLow - 1, for: .horizontal)
+        let topLine = UIStackView(arrangedSubviews: [titleLabel, clockLabel, statusLabel, UIView()])
+        topLine.spacing = 6; topLine.alignment = .firstBaseline
+        let textColumn = UIStackView(arrangedSubviews: [topLine, spaceLabel])
         textColumn.axis = .vertical; textColumn.spacing = 1
         let headerInner = UIStackView(arrangedSubviews: [dot, textColumn])
         headerInner.spacing = 8; headerInner.alignment = .center

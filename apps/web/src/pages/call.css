@@ -3579,6 +3579,13 @@ button.voice-strip-open {
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
+.voice-drawer-title .live-status {
+  min-width: 0;
+  flex: 0 1 auto;
+  margin-left: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .voice-drawer-space {
   overflow: hidden;
   color: var(--text-muted);

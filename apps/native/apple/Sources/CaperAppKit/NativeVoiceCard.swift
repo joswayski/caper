@@ -135,7 +135,8 @@ import CaperCore
 
     func height(width: CGFloat) -> CGFloat {
         guard active else { return 0 }
-        let headerHeight: CGFloat = (hasStatusLine || showSpace) ? 48 : 38
+        // Status shares the title line, so connecting, reconnecting and leaving keep one height.
+        let headerHeight: CGFloat = showSpace ? 48 : 38
         let othersHeight: CGFloat = (!isJoining && !otherPeople.isEmpty) ? 32 : 0
         return headerHeight + othersHeight
     }
@@ -309,7 +310,7 @@ import CaperCore
     override func layout() {
         super.layout()
         guard active else { return }
-        let headerHeight: CGFloat = (hasStatusLine || showSpace) ? 48 : 38
+        let headerHeight: CGFloat = showSpace ? 48 : 38
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         washLayer.frame = bounds
@@ -323,27 +324,25 @@ import CaperCore
         let targetWidth = max(0, bounds.width - 12 - actionsWidth - 8)
         channelButton.frame = NSRect(x: 4, y: 4, width: max(0, targetWidth), height: headerHeight - 8)
 
-        let firstRowY: CGFloat = (hasStatusLine || showSpace) ? 8 : ((headerHeight - 16) / 2).rounded()
+        let firstRowY: CGFloat = showSpace ? 8 : ((headerHeight - 16) / 2).rounded()
         dotLayer.frame = NSRect(x: 10, y: firstRowY + 4.5, width: 7, height: 7)
         let clockWidth: CGFloat = clockLabel.isHidden ? 0 : ceil(clockLabel.cell?.cellSize.width ?? 0) + 4
+        let statusWidth: CGFloat = hasStatusLine ? ceil(statusLabel.cell?.cellSize.width ?? 0) + 2 : 0
         let textLeft: CGFloat = 23
         let textRight = max(textLeft, channelButton.frame.maxX - 4)
-        let titleMaxWidth = max(0, textRight - textLeft - (clockWidth > 0 ? clockWidth + 4 : 0))
+        let titleMaxWidth = max(0, textRight - textLeft - (clockWidth > 0 ? clockWidth + 6 : 0) - (statusWidth > 0 ? statusWidth + 6 : 0))
         let titleWidth = min(titleMaxWidth, ceil(titleLabel.cell?.cellSize.width ?? 0) + 2)
         titleLabel.frame = NSRect(x: textLeft, y: firstRowY, width: titleWidth, height: 16)
-        clockLabel.frame = NSRect(x: titleLabel.frame.maxX + 4, y: firstRowY + 0.5, width: clockWidth, height: 15)
+        // Labels draw from the top, so line the smaller ones up on the title's baseline.
+        let titleAscender = titleLabel.font?.ascender ?? 0
+        func baselineY(_ label: NSTextField) -> CGFloat { (firstRowY + titleAscender - (label.font?.ascender ?? 0)).rounded() }
+        var x = titleLabel.frame.maxX + 6
+        clockLabel.frame = NSRect(x: x, y: baselineY(clockLabel), width: clockWidth, height: 15)
+        if clockWidth > 0 { x += clockWidth + 6 }
+        statusLabel.frame = NSRect(x: x, y: baselineY(statusLabel), width: max(0, min(statusWidth, textRight - x)), height: 15)
 
-        if hasStatusLine || showSpace {
-            let subY = firstRowY + 17
-            if hasStatusLine && showSpace {
-                let statusW = min(max(0, (textRight - textLeft) * 0.55), ceil(statusLabel.cell?.cellSize.width ?? 0) + 4)
-                statusLabel.frame = NSRect(x: textLeft, y: subY, width: statusW, height: 15)
-                spaceLabel.frame = NSRect(x: statusLabel.frame.maxX + 4, y: subY, width: max(0, textRight - statusLabel.frame.maxX - 4), height: 15)
-            } else if hasStatusLine {
-                statusLabel.frame = NSRect(x: textLeft, y: subY, width: max(0, textRight - textLeft), height: 15)
-            } else {
-                spaceLabel.frame = NSRect(x: textLeft, y: subY, width: max(0, textRight - textLeft), height: 15)
-            }
+        if showSpace {
+            spaceLabel.frame = NSRect(x: textLeft, y: firstRowY + 17, width: max(0, textRight - textLeft), height: 15)
         }
 
         if !othersButton.isHidden {
@@ -503,9 +502,11 @@ import CaperCore
         CATransaction.setDisableActions(true)
         if live {
             if own {
+                // The washes carry their own faint alpha; withAlphaComponent would replace it
+                // and paint the row solid green.
                 subRow.layer?.backgroundColor = (pending != nil
-                    ? CaperThemeStore.callAmberWashColor.withAlphaComponent(0.75)
-                    : CaperThemeStore.callTopWashColor.withAlphaComponent(0.75)).cgColor
+                    ? CaperThemeStore.callAmberWashColor
+                    : CaperThemeStore.callTopWashColor).cgColor
                 accentBar.backgroundColor = (pending != nil
                     ? NSColor(VoicePresentation.connecting)
                     : NativeStyle.voiceSessionGreen).cgColor

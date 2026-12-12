@@ -2423,12 +2423,13 @@ export default function Call({
             <span className="voice-drawer-title">
               <strong>{place}</strong>
               {joining ? connectingSignal : startedAt != null && <VoiceSessionTimer startedAt={startedAt} />}
+              {/* Status shares the title line, so connecting and leaving keep the drawer's height. */}
+              {statusText && (
+                <span className="live-status" data-quiet={statusText === "No answer" ? "" : undefined}>
+                  {statusText}
+                </span>
+              )}
             </span>
-            {statusText && (
-              <span className="live-status" data-quiet={statusText === "No answer" ? "" : undefined}>
-                {statusText}
-              </span>
-            )}
             {elsewhere && voiceSpaceName && <small className="voice-drawer-space">{voiceSpaceName}</small>}
           </button>
           <div className="voice-drawer-actions">
