@@ -167,13 +167,6 @@ form[data-nudge] {
 .chat-thread-panel {
   animation: caper-panel-in var(--motion-base) var(--ease-out);
 }
-/* Members do the same beside or over the conversation; on phones
-   membersDrawer.ts slides the drawer instead. */
-@media (min-width: 761px) {
-  .spaces-room > .space-member-presence {
-    animation: caper-panel-in var(--motion-base) var(--ease-out);
-  }
-}
 
 /* A message recedes a little, smaller and dimmer, as it slides under the
    typing row and composer, tracking the scroll: over the last 40px its top
@@ -254,7 +247,6 @@ form[data-nudge] {
   .chat-jump-latest,
   .chat-typing-content,
   .chat-thread-panel,
-  .spaces-room > .space-member-presence,
   .chat-message-arrive,
   .chat-empty-caper,
   .status-page-caper,
