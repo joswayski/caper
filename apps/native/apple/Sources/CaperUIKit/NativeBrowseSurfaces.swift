@@ -488,7 +488,7 @@ final class NativeVoiceDrawer: UIView {
     private let stack = UIStackView()
     private let dot = UIView()
     private let channelButton = UIButton(type: .custom)
-    private let titleLabel = UIKitStyle.label(size: 13, weight: .semibold)
+    private let titleLabel = UIKitStyle.label(size: 13, weight: .bold)
     private let clockLabel = UIKitStyle.label(size: 11, color: CaperTheme.UI.voiceSessionGreen)
     private let statusLabel = UIKitStyle.label(size: 11, weight: .medium, color: UIKitStyle.muted)
     private let timerSepLabel = UIKitStyle.label("·", size: 11, color: UIKitStyle.muted)
