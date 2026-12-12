@@ -1526,6 +1526,15 @@ impl App {
                     let (c, ids) = *newer;
                     self.append_history(c, ids)?;
                 }
+                live::Update::Unsent(history) => {
+                    let (mut c, ids) = *history;
+                    c.presence = self.c.presence;
+                    for (new, old) in c.members.iter_mut().zip(&self.c.members) {
+                        new.online = old.online;
+                    }
+                    self.ids = ids;
+                    self.set_conversation(c)?;
+                }
                 live::Update::Focus(id) => self.focus_message(&id)?,
                 // Names for a chip's card arrived; the next frame shows them.
                 live::Update::Reactors => self.need = true,
@@ -1597,6 +1606,11 @@ impl App {
                         .live
                         .as_ref()
                         .and_then(|l| l.reactions.error(&m.id).map(str::to_owned));
+                    // Your sent message takes over the row it showed in
+                    // while sending: its entrance carries on, not again.
+                    if self.ids.confirm(&m.client_message_id, &m.id) {
+                        self.rows.rename(&m.client_message_id, &m.id);
+                    }
                     if let Some(&i) = self.ids.rows.get(&m.id) {
                         // A shown message changed: rebuild only its row, and
                         // redraw below it when its height changed.
@@ -3516,14 +3530,19 @@ impl App {
                 self.dirty.reply = true;
                 self.events |= EV_SCREEN;
             }
-            if !files && let Some(live) = &self.live {
-                live.send(text, reply, None);
-            }
+            let pending = self
+                .live
+                .as_ref()
+                .filter(|_| !files)
+                .and_then(|live| live.send(text, reply, None));
             // Like web, a send (a reply to an old message too) jumps to
             // the latest message wherever the reader had scrolled.
             self.at_end = true;
             self.need = true;
             self.set_focused(None);
+            if let Some(m) = pending {
+                self.show_sending(&m)?;
+            }
         } else {
             self.c.send_local(text);
             self.rows.append(&self.g, &self.c)?;
@@ -3533,6 +3552,34 @@ impl App {
         self.composer_changed();
         // The sent draft clears on the account's other devices at once.
         self.flush_drafts();
+        Ok(())
+    }
+
+    /// Your message `m` while it sends, at once: a muted row arriving at
+    /// the latest message, which the server's copy takes over in place. A
+    /// window of older history shows it with the rest once it's sent.
+    fn show_sending(&mut self, m: &caper_client::model::Message) -> Result<()> {
+        if self.live.as_ref().is_none_or(|l| l.has_newer()) {
+            return Ok(());
+        }
+        let Some((author, grouped, date)) = self.ids.place(m) else {
+            return Ok(());
+        };
+        if author >= self.c.members.len() {
+            self.c.members.push(live::person(
+                &m.author.id,
+                &m.author.name,
+                crate::avatars::Face::avatar(&m.author),
+            ));
+        }
+        let mut row = live::message(m, author, grouped, None);
+        row.date = date;
+        row.pending = true;
+        self.c.messages.push(row);
+        let watching = self.watching_arrivals() && self.chat_shown();
+        self.rows.arrivals.received(&m.id, watching, Instant::now());
+        self.arm_arrivals();
+        self.rows.append(&self.g, &self.c)?;
         Ok(())
     }
 

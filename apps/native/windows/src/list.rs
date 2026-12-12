@@ -793,6 +793,15 @@ impl Rows {
         }
     }
 
+    /// A sent message's id replaces its pending row's client message ID:
+    /// its entrance and reply string carry on.
+    pub fn rename(&mut self, from: &str, to: &str) {
+        self.arrivals.rename(from, to);
+        if let Some(dangle) = self.dangles.remove(from) {
+            self.dangles.insert(to.to_owned(), dangle);
+        }
+    }
+
     /// A message was appended to the conversation.
     pub fn append(&mut self, g: &Gfx, c: &Conversation) -> Result<()> {
         let bottom = self.bottom();
@@ -970,7 +979,8 @@ fn build(g: &Gfx, c: &Conversation, i: usize, width: f32) -> Result<Row> {
             };
         }
     }
-    if m.deleted {
+    // A sending message reads muted, as web's.
+    if m.deleted || m.pending {
         unsafe { text.SetDrawingEffect(&g.brushes.muted, text_range(0, plain16.len()))? };
     }
     // A join line is quiet: smaller muted text, the newcomer's name (the bold

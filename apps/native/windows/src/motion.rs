@@ -429,6 +429,12 @@ impl Arrivals {
         }
     }
 
+    pub fn rename(&mut self, from: &str, to: &str) {
+        if let Some(at) = self.0.remove(from) {
+            self.0.insert(to.to_owned(), at);
+        }
+    }
+
     pub fn progress(&self, id: &str) -> f32 {
         self.0
             .get(id)

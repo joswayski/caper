@@ -93,6 +93,9 @@ pub struct Message {
     pub edited_inline: bool,
     /// A tombstone: its notice is drawn muted.
     pub deleted: bool,
+    /// Your message while it sends, keyed by its client message ID: drawn
+    /// muted and offering no actions until the server's copy replaces it.
+    pub pending: bool,
     pub reply: Option<Reply>,
     /// A thread root's reply count, shown under it.
     pub thread_replies: Option<u64>,
@@ -736,6 +739,7 @@ impl Conversation {
             edited_inline: false,
             unread: false,
             deleted: false,
+            pending: false,
             reply: None,
             thread_replies: None,
             thread_context: false,
@@ -777,6 +781,7 @@ impl Conversation {
             edited_inline: false,
             unread: false,
             deleted: false,
+            pending: false,
             reply: None,
             thread_replies: None,
             thread_context: false,

@@ -1546,15 +1546,25 @@ impl App {
                 (row < self.c.messages.len()).then_some(row)
             })
             .or(self.hover_row)
-            // Call records offer no actions.
-            .filter(|&i| self.c.messages.get(i).is_none_or(|m| m.call.is_none()))
+            // Call records and sending messages offer no actions.
+            .filter(|&i| {
+                self.c
+                    .messages
+                    .get(i)
+                    .is_none_or(|m| m.call.is_none() && !m.pending)
+            })
     }
 
     /// Row `i`'s toolbar controls, as the egui client offers them: quick
     /// reactions, Reply in thread, Reply and Add reaction, then More.
     /// A deleted message's existing thread remains reachable.
     pub fn tools(&self, i: usize) -> Vec<ToolState> {
-        let Some(m) = self.c.messages.get(i).filter(|m| m.call.is_none()) else {
+        let Some(m) = self
+            .c
+            .messages
+            .get(i)
+            .filter(|m| m.call.is_none() && !m.pending)
+        else {
             return Vec::new();
         };
         let deleted = m.deleted;

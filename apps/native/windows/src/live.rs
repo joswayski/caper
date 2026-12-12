@@ -158,6 +158,9 @@ pub enum Update {
     /// Newer messages after the shown window: the same history with them
     /// after the shown rows.
     Newer(Box<(Conversation, Ids)>),
+    /// The server refused a send shown as a pending row: the history
+    /// again without it.
+    Unsent(Box<(Conversation, Ids)>),
     /// A message already shown: scroll to it and highlight it.
     Focus(String),
     /// The read state arrived: the "New messages" divider goes above this
@@ -441,6 +444,20 @@ pub fn relabel_dates(c: &mut Conversation, created: &HashMap<String, String>, be
 }
 
 impl Ids {
+    /// Your sent message `id` takes over the row its pending copy showed
+    /// in, keyed by its client message ID; false when none is shown.
+    pub fn confirm(&mut self, client_id: &str, id: &str) -> bool {
+        if client_id == id || self.rows.contains_key(id) {
+            return false;
+        }
+        let Some(i) = self.rows.remove(client_id) else {
+            return false;
+        };
+        self.seen.insert(id.to_owned());
+        self.rows.insert(id.to_owned(), i);
+        true
+    }
+
     /// Where a new message goes: its author's index (one past the end for a
     /// new author, whom the caller adds) and whether it groups under the
     /// previous one, and the date divider above it when it starts a new
@@ -720,6 +737,8 @@ pub struct Live {
     /// attempt failed with an unknown outcome (a network drop or 5xx): those
     /// go again unchanged, same client message ID, when the gateway is live.
     outgoing: std::cell::RefCell<HashMap<String, (core_worker::Outgoing, bool)>>,
+    /// Sends shown as a pending row in the channel (`send`'s), by client id.
+    sending: std::cell::RefCell<HashSet<String>>,
     /// Your DMs as the server last listed them, your account (for your own
     /// DM), and the open DM while one is open instead of a channel.
     pub directs: Vec<core::DirectConversation>,
@@ -1111,6 +1130,7 @@ impl Live {
             klipy_checked: None,
             shares: HashMap::new(),
             outgoing: Default::default(),
+            sending: Default::default(),
             directs: Vec::new(),
             account_id: None,
             account_name: String::new(),
@@ -3474,10 +3494,17 @@ impl Live {
 
     /// Sends `text` to the open channel, replying to message `reply_to`;
     /// with `thread`, into that root's thread (and to the channel too when
-    /// its flag is set).
-    pub fn send(&self, text: String, reply_to: Option<String>, thread: Option<(String, bool)>) {
+    /// its flag is set). A channel message comes back as it shows while it
+    /// sends, keyed by its client message ID, until the server's copy (with
+    /// that `client_message_id`) replaces it.
+    pub fn send(
+        &self,
+        text: String,
+        reply_to: Option<String>,
+        thread: Option<(String, bool)>,
+    ) -> Option<core::Message> {
         let (Some(channel), Some(chat_token)) = (&self.channel, &self.chat_token) else {
-            return;
+            return None;
         };
         // A removed card sends without previews: the channel composer's,
         // or the reply box's for a thread reply.
@@ -3493,7 +3520,37 @@ impl Live {
             suppress_embeds,
             ..core_worker::Outgoing::new(channel.clone(), text)
         };
+        let pending = outgoing
+            .thread_root_id
+            .is_none()
+            .then(|| self.pending(&outgoing))
+            .flatten();
+        if pending.is_some() {
+            self.sending.borrow_mut().insert(outgoing.client_id.clone());
+        }
         self.dispatch(outgoing, chat_token.clone());
+        pending
+    }
+
+    /// `outgoing` as your message while it sends: now, by you, quoting the
+    /// message it replies to.
+    fn pending(&self, outgoing: &core_worker::Outgoing) -> Option<core::Message> {
+        let mut m: core::Message = serde_json::from_value(serde_json::json!({
+            "id": outgoing.client_id,
+            "channelId": outgoing.channel,
+            "seq": "0",
+            "createdAt": chrono::Utc::now().to_rfc3339(),
+            "clientMessageId": outgoing.client_id,
+            "author": self.author.as_ref()?,
+            "content": { "version": 1, "type": "text", "text": outgoing.text },
+        }))
+        .ok()?;
+        m.reply_to = outgoing
+            .reply_to_id
+            .as_deref()
+            .and_then(|id| self.timeline.get(id))
+            .map(core::MessageReply::from_message);
+        Some(m)
     }
 
     /// Sends `outgoing`, keeping it until the server confirms it.
@@ -7676,6 +7733,7 @@ impl Live {
                     out.push(Update::Drafts);
                 }
                 let unknown = result.as_ref().is_err_and(|f| !f.rejected());
+                let shown = !unknown && self.sending.borrow_mut().remove(&client_id);
                 {
                     let mut outgoing = self.outgoing.borrow_mut();
                     match outgoing.get_mut(&client_id) {
@@ -7714,6 +7772,9 @@ impl Live {
                     }
                     Err(f) => {
                         self.shares.remove(&client_id);
+                        if shown && let Some(history) = self.rebuilt() {
+                            out.push(Update::Unsent(Box::new(history)));
+                        }
                         out.push(Update::Failed(f.message));
                     }
                 }
@@ -9268,6 +9329,7 @@ pub fn message(
         edited_inline: edited && grouped,
         unread: false,
         deleted,
+        pending: false,
         reply: m.reply_to.as_ref().map(|r| model::Reply {
             id: r.id.clone(),
             thread_root: r.thread_root_id.clone(),
@@ -9363,6 +9425,7 @@ fn call_row(
         edited_inline: false,
         unread: false,
         deleted: false,
+        pending: false,
         reply: None,
         thread_replies: None,
         thread_context: false,
@@ -10488,6 +10551,25 @@ mod tests {
         assert!(label.contains("October 2, 2026"), "{label}");
         assert!(!next_day.1, "a divider ends the group");
         assert!(ids.place(&at("c", "2026-10-02T12:03:00Z")).is_none());
+    }
+
+    #[test]
+    fn a_sent_message_takes_over_its_pending_row_once() {
+        let mut ids = Ids::default();
+        ids.place(&core_message(serde_json::json!({ "id": "a" })))
+            .unwrap();
+        let client = "00000000-0000-4000-9000-00000000000b";
+        ids.place(&core_message(serde_json::json!({ "id": client })))
+            .unwrap();
+        assert!(ids.confirm(client, "b"));
+        assert_eq!(ids.rows.get("b"), Some(&1));
+        assert!(!ids.rows.contains_key(client));
+        // The gateway's copy of the same message adds no second row.
+        let echo = core_message(serde_json::json!({ "id": "b", "clientMessageId": client }));
+        assert!(ids.place(&echo).is_none());
+        assert!(!ids.confirm(client, "b"));
+        // Someone else's message has no pending row to take over.
+        assert!(!ids.confirm("00000000-0000-4000-9000-00000000000c", "c"));
     }
 
     #[test]
