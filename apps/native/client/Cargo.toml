@@ -70,7 +70,7 @@ zbus = "=5.19.0"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 keyring = { version = "3.6.3", default-features = false, features = ["windows-native"] }
-windows = { version = "0.61.3", features = ["UI_Notifications", "Data_Xml_Dom"] }
+windows = { version = "0.61.3", features = ["UI_Notifications", "Data_Xml_Dom", "Win32_System_SystemInformation", "Win32_UI_Input_KeyboardAndMouse"] }
 winreg = "0.55"
 winrt-toast-reborn = "0.3.8"
 

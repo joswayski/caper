@@ -1792,6 +1792,9 @@ fn reading(
     false
 }
 
+/// How often the worker looks for input in other apps (`system_idle`).
+const SYSTEM_INPUT_EVERY: Duration = Duration::from_secs(10);
+
 fn manage<H: Host>(
     api: Api,
     host: H,
@@ -1806,7 +1809,24 @@ fn manage<H: Host>(
     let mut notifications: Option<(u64, crate::os_notifications::Control)> = None;
     let badge = Arc::new(crate::app_badge::Badge::new(api.clone(), host.clone()));
     let mut credential_generation = 0;
-    while let Ok(command) = incoming.recv() {
+    // Input anywhere on the computer counts as using Caper here, as in
+    // Discord's desktop app: every 10 s, input since the last look is activity.
+    let mut looked = Instant::now();
+    loop {
+        let command = match incoming
+            .recv_timeout((looked + SYSTEM_INPUT_EVERY).saturating_duration_since(Instant::now()))
+        {
+            Ok(command) => command,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                let since = std::mem::replace(&mut looked, Instant::now()).elapsed();
+                if crate::system_idle::idle().is_some_and(|idle| idle < since) {
+                    Command::Activity
+                } else {
+                    continue;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        };
         match command {
             Command::StartNotifications { epoch, token } => {
                 badge.account(Some(token.clone()));
@@ -1853,8 +1873,7 @@ fn manage<H: Host>(
                                     );
                                 }
                                 // Do Not Disturb: unread state still updates.
-                                if alert.quiet
-                                    || !alert.fresh()
+                                if !alert.fresh()
                                     || crate::os_notifications::paused(chrono::Utc::now())
                                 {
                                     return;

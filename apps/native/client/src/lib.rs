@@ -71,6 +71,7 @@ pub mod startup;
 #[path = "../../desktop/voice-spike/src/state.rs"]
 pub mod state;
 pub mod switcher;
+pub mod system_idle;
 pub mod themes;
 pub mod typing_status;
 pub mod updates;

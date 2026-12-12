@@ -437,7 +437,10 @@ handlers and permissions as HTTP.
   activity is throttled, but input after an idle stretch sends `activity
   {activityAgeMs}` immediately. Focus, visibility, incoming audio and heartbeat
   traffic do **not** reset activity. Native clients report their own input
-  activity. Sending audio packets is not treated as speech.
+  activity; the desktop apps also count keyboard and mouse input in any app,
+  checked every ten seconds (Windows `GetLastInputInfo`, macOS
+  `CGEventSource`, Linux GNOME's Mutter idle monitor or KDE's X11 screen saver
+  over D-Bus). Sending audio packets is not treated as speech.
 - `subscribe {id,kind,channelId?,after?,token?,spaceId?,userIds?,allMembers?}`
   opens one logical stream. `event {id,event}` routes updates to it;
   `subscribed {id}` follows its initial snapshot/replay. `unsubscribe {id}`

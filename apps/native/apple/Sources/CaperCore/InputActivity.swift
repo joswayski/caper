@@ -6,13 +6,17 @@ import UIKit.UIGestureRecognizerSubclass
 #endif
 
 /// Any touch (iPhone) or click, scroll or key (Mac) in this app's windows counts as using Caper
-/// here, so this device (not another one signed in to the account) alerts.
+/// here, so phone pushes wait while this device is in use. On the Mac, as in Discord's desktop app,
+/// input in any app counts too, checked every 10 seconds.
 /// Reports at most every few seconds; heartbeats carry the age to the gateway.
 @MainActor
 final class InputActivity {
     private let report: () -> Void
     private var observers: [Any] = []
     private var last: ContinuousClock.Instant?
+    #if os(macOS)
+    private var looked = ContinuousClock.now
+    #endif
 
     init(report: @escaping () -> Void) { self.report = report }
 
@@ -24,6 +28,10 @@ final class InputActivity {
             MainActor.assumeIsolated { self?.noteInput() }
             return event
         }) { observers.append(monitor) }
+        looked = .now
+        observers.append(Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.lookForSystemInput() }
+        })
         #else
         for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
             scene.windows.forEach(attach)
@@ -48,6 +56,17 @@ final class InputActivity {
         last = now
         report()
     }
+
+    #if os(macOS)
+    /// Keys, clicks and pointer movement in any app since the last look.
+    private func lookForSystemInput() {
+        let now = ContinuousClock.now
+        let since = looked.duration(to: now)
+        looked = now
+        let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
+        if .seconds(idle) < since { noteInput() }
+    }
+    #endif
 
     #if !os(macOS)
     private func attach(_ window: UIWindow) {

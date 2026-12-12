@@ -1,0 +1,69 @@
+//! How long the computer has gone without keyboard or mouse input in any app,
+//! as Discord's desktop app reads it. The worker looks every 10 s and counts
+//! input since its last look as using Caper here, so this computer, not a
+//! phone used a moment ago, is the device in use while you work in other apps.
+//! `None` where the system doesn't say (KDE on Wayland, builds for macOS,
+//! whose app reads it in Swift): input in Caper's own windows still counts.
+
+use std::time::Duration;
+
+#[cfg(target_os = "windows")]
+pub fn idle() -> Option<Duration> {
+    use windows::Win32::System::SystemInformation::GetTickCount;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut info = LASTINPUTINFO {
+        cbSize: size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    // Both are milliseconds since boot that wrap after 49.7 days.
+    unsafe { GetLastInputInfo(&mut info) }
+        .as_bool()
+        .then(|| Duration::from_millis(unsafe { GetTickCount() }.wrapping_sub(info.dwTime).into()))
+}
+
+/// GNOME's idle monitor, else KDE's screen saver (which answers in
+/// milliseconds, though the freedesktop spec says seconds, and refuses on
+/// Wayland).
+#[cfg(target_os = "linux")]
+pub fn idle() -> Option<Duration> {
+    use std::sync::OnceLock;
+    use zbus::blocking::{Connection, connection::Builder};
+    static SESSION: OnceLock<Option<Connection>> = OnceLock::new();
+    let session = SESSION
+        .get_or_init(|| {
+            Builder::session()
+                .ok()?
+                // A stuck bus never holds up the worker that asks.
+                .method_timeout(Duration::from_millis(500))
+                .build()
+                .ok()
+        })
+        .as_ref()?;
+    let ask = |service: &str, path: &str, interface: &str, method: &str| {
+        session
+            .call_method(Some(service), path, Some(interface), method, &())
+            .ok()
+    };
+    if let Some(reply) = ask(
+        "org.gnome.Mutter.IdleMonitor",
+        "/org/gnome/Mutter/IdleMonitor/Core",
+        "org.gnome.Mutter.IdleMonitor",
+        "GetIdletime",
+    ) && let Ok(ms) = reply.body().deserialize::<u64>()
+    {
+        return Some(Duration::from_millis(ms));
+    }
+    let reply = ask(
+        "org.freedesktop.ScreenSaver",
+        "/ScreenSaver",
+        "org.freedesktop.ScreenSaver",
+        "GetSessionIdleTime",
+    )?;
+    let ms = reply.body().deserialize::<u32>().ok()?;
+    Some(Duration::from_millis(ms.into()))
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+pub fn idle() -> Option<Duration> {
+    None
+}

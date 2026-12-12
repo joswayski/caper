@@ -910,7 +910,6 @@ async fn account_notifications_skip_history_replay_gaps_and_recheck_private_acce
     assert_eq!(event["channelId"], external);
     assert_eq!(event["body"], "private preview");
     assert!(event.get("senderAvatarUrl").is_none());
-    assert!(event.get("quiet").is_none(), "no other device in use");
     // Resolve the current profile at delivery, not a picture frozen on the message.
     let picture = crate::auth::random_id(crate::pictures::ID_LENGTH);
     sqlx::query("INSERT INTO public.assets(external_id,owner_id,purpose,kind,content_type,filename,byte_size,uploaded_at) VALUES($1,$2,'avatar','image','image/png','avatar.png',10,now())")
@@ -947,7 +946,8 @@ async fn account_notifications_skip_history_replay_gaps_and_recheck_private_acce
         400
     );
     drop(socket);
-    // Another sign-in session (a phone) just saw input: this one's alerts are quiet.
+    // Another sign-in session (a phone) just saw input: this one still alerts,
+    // as Discord's desktop does. Only phone pushes wait for the device in use.
     let recipient_external: String =
         sqlx::query_scalar("SELECT external_id FROM public.users WHERE id=$1")
             .bind(recipient)
@@ -982,7 +982,10 @@ async fn account_notifications_skip_history_replay_gaps_and_recheck_private_acce
         let event = next(&mut replay, "event", Some("alerts")).await["event"].clone();
         assert_eq!(event["type"], "notification.created");
         assert_eq!(event["seq"], seq.to_string());
-        assert_eq!(event["quiet"], true);
+        assert!(
+            event.get("quiet").is_none(),
+            "a desktop banner never goes quiet"
+        );
     }
     assert_eq!(
         next(&mut replay, "event", Some("alerts")).await["event"],
