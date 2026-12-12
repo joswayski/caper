@@ -136,7 +136,10 @@ impl Rope {
             let mut lambda = [0.0f64; SEGMENTS];
             let (x, y, px, py) = (&mut self.x, &mut self.y, &mut self.px, &mut self.py);
             for i in 1..last {
-                let speed = (x[i] - px[i]).hypot(y[i] - py[i]) / SUBSTEP;
+                // Plain square roots throughout: these distances are a few
+                // pixels, so `hypot`'s overflow scaling only costs time here.
+                let (mx, my) = (x[i] - px[i], y[i] - py[i]);
+                let speed = (mx * mx + my * my).sqrt() / SUBSTEP;
                 let slow = keep / (1.0 + feel.air * speed * SUBSTEP);
                 let vx = (x[i] - px[i]) * slow;
                 let vy = (y[i] - py[i]) * slow;
@@ -158,7 +161,7 @@ impl Rope {
                     let i = if pass % 2 == 0 { k } else { last - 1 - k };
                     let dx = x[i + 1] - x[i];
                     let dy = y[i + 1] - y[i];
-                    let distance = dx.hypot(dy).max(1e-6);
+                    let distance = (dx * dx + dy * dy).sqrt().max(1e-6);
                     let wa = if i == 0 { 0.0 } else { 1.0 };
                     let wb = if i + 1 == last { 0.0 } else { 1.0 };
                     let delta =
@@ -173,7 +176,7 @@ impl Rope {
                 for c in obstacles {
                     for i in 1..last {
                         let (dx, dy) = (x[i] - c.x, y[i] - c.y);
-                        let distance = dx.hypot(dy);
+                        let distance = (dx * dx + dy * dy).sqrt();
                         if distance < c.r && distance > 1e-6 {
                             x[i] = c.x + dx / distance * c.r;
                             y[i] = c.y + dy / distance * c.r;
@@ -313,6 +316,14 @@ impl Dangle {
 
     /// Back at rest, hanging still: for reduced motion, or a row scrolled away.
     pub fn rest(&mut self) {
+        // Already hanging still from its last settle or swing: settling
+        // again (several milliseconds) would only redraw the same shape.
+        if !self.moving && self.source_turn == 0.0 && self.target_turn == 0.0 {
+            self.velocity = 0.0;
+            self.quiet = 0;
+            self.screen_y = None;
+            return;
+        }
         let a = self.anchors;
         self.source_turn = 0.0;
         self.target_turn = 0.0;

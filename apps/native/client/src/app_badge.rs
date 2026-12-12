@@ -12,6 +12,10 @@ const POLL: Duration = Duration::from_secs(15);
 /// The window reads on the same 15 s cadence, so without the slack the two
 /// timers race and about every other interval both send the request.
 const AFTER_OBSERVED: Duration = Duration::from_secs(20);
+/// How long a read acknowledgement waits before the count is read again, so
+/// reading a busy conversation (one acknowledgement per message) costs one
+/// read of the count per burst instead of one per message.
+const SETTLE: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 struct State {
@@ -21,9 +25,10 @@ struct State {
     /// The count last shown, so a 15 s poll that finds no change wakes
     /// nothing and leaves the title, launcher and taskbar badge alone.
     shown: Option<u64>,
-    /// When the window last read the same count itself (`Badge::observed`):
-    /// the next poll waits `AFTER_OBSERVED` from then.
-    observed: Option<Instant>,
+    /// When the next poll is due; `None` polls now. A poll puts it `POLL`
+    /// ahead and the window reading the same count itself (`Badge::observed`)
+    /// `AFTER_OBSERVED`; a read acknowledgement brings it to `SETTLE` ahead.
+    due: Option<Instant>,
 }
 
 impl State {
@@ -53,14 +58,17 @@ impl<H: Host> Badge<H> {
                 }
                 if let Some(token) = state.token.clone() {
                     if let Some(left) = state
-                        .observed
-                        .and_then(|at| AFTER_OBSERVED.checked_sub(at.elapsed()))
+                        .due
+                        .map(|due| due.saturating_duration_since(Instant::now()))
                         .filter(|left| !left.is_zero())
                     {
                         state = wake.wait_timeout(state, left).unwrap().0;
                         continue;
                     }
                     let revision = state.revision;
+                    // Acknowledgements while this poll is in flight wait
+                    // `SETTLE` instead of polling again straight after it.
+                    state.due = Some(Instant::now() + POLL);
                     drop(state);
                     let result = api.unread_spaces(&token);
                     state = lock.lock().unwrap();
@@ -79,7 +87,6 @@ impl<H: Host> Badge<H> {
                         }
                         Err(_) => {} // Keep the last known count during an outage.
                     }
-                    state = wake.wait_timeout(state, POLL).unwrap().0;
                 } else {
                     state = wake.wait(state).unwrap();
                 }
@@ -91,16 +98,21 @@ impl<H: Host> Badge<H> {
     pub fn account(&self, token: Option<String>) {
         let mut state = self.shared.0.lock().unwrap();
         state.revision = state.revision.wrapping_add(1);
-        state.observed = None;
+        state.due = None;
         state.token = token;
         state.show(&self.host, 0);
         self.shared.1.notify_one();
     }
 
+    /// Something read or unread changed: reads the count again once a burst
+    /// of acknowledgements has settled, or sooner if a poll was due anyway.
     pub fn refresh(&self) {
         let mut state = self.shared.0.lock().unwrap();
         state.revision = state.revision.wrapping_add(1);
-        state.observed = None;
+        let soon = Instant::now() + SETTLE;
+        if state.due.is_some_and(|due| due > soon) {
+            state.due = Some(soon);
+        }
         self.shared.1.notify_one();
     }
 
@@ -114,7 +126,7 @@ impl<H: Host> Badge<H> {
             return;
         }
         state.revision = state.revision.wrapping_add(1);
-        state.observed = Some(Instant::now());
+        state.due = Some(Instant::now() + AFTER_OBSERVED);
         state.show(&self.host, count);
         self.shared.1.notify_one();
     }
@@ -326,6 +338,59 @@ mod tests {
                 .any(|title| title == "(99) Caper")
         );
         server.join().unwrap();
+    }
+
+    #[test]
+    fn a_burst_of_read_acknowledgements_reads_the_count_once() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let api = Api::new(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let requests = Arc::new(Mutex::new(0u64));
+        let served = requests.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut reader = BufReader::new(stream.unwrap());
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                }
+                let count = {
+                    let mut requests = served.lock().unwrap();
+                    *requests += 1;
+                    *requests
+                };
+                let body = format!("{{\"spaces\":[],\"badgeCount\":{count}}}");
+                let _ = write!(
+                    reader.get_mut(),
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        let (repaints, repaint_rx) = mpsc::channel();
+        let host = Recorder {
+            titles: Arc::default(),
+            repaints,
+        };
+        let badge = Badge::new(api, host.clone());
+        badge.account(Some("account".into()));
+        let wait_for = |wanted: &str| {
+            let until = Instant::now() + Duration::from_secs(5);
+            while host.titles.lock().unwrap().last().map(String::as_str) != Some(wanted) {
+                assert!(Instant::now() < until, "missing {wanted}");
+                let _ = repaint_rx.recv_timeout(Duration::from_millis(20));
+            }
+        };
+        wait_for("(1) Caper");
+        // Reading a busy conversation acknowledges every message as it lands.
+        for _ in 0..10 {
+            badge.refresh();
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        wait_for("(2) Caper");
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(*requests.lock().unwrap(), 2);
     }
 
     #[cfg(target_os = "linux")]

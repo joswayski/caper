@@ -29,6 +29,10 @@ pub use crate::voice_media::Snapshot;
 
 const MAX_FETCHES: usize = 4;
 const MAX_TEXTURES: usize = 200;
+/// Still textures' pixels together stay within this as well: at high display
+/// scales 200 inline images reach hundreds of MB of GPU (Windows) or main
+/// (Linux) memory. The least recently drawn give way first.
+const STILL_BUDGET: usize = 160 * 1024 * 1024;
 /// GIF frames not drawn for this long are released (a tile scrolled out of
 /// view and back soon after keeps playing without a new download).
 const GIF_IDLE: Duration = Duration::from_secs(10);
@@ -101,6 +105,8 @@ enum Entry<T> {
     Ready {
         texture: T,
         used: u64,
+        /// The texture's pixel bytes.
+        bytes: usize,
         animation: Option<Animation>,
     },
     Failed {
@@ -304,6 +310,7 @@ impl<T: Textures> Media<T> {
                 Entry::Ready {
                     texture,
                     used: self.frame,
+                    bytes: blurred.pixels.len(),
                     animation: None,
                 },
             );
@@ -335,6 +342,7 @@ impl<T: Textures> Media<T> {
             Entry::Ready {
                 texture,
                 used: self.frame,
+                bytes: image.pixels.len(),
                 animation: None,
             },
         );
@@ -427,6 +435,7 @@ impl<T: Textures> Media<T> {
             texture,
             used,
             animation: Some(animation),
+            ..
         }) = self.images.get_mut(id)
         {
             *used = self.frame;
@@ -532,6 +541,7 @@ impl<T: Textures> Media<T> {
                         Entry::Ready {
                             texture,
                             used: self.frame,
+                            bytes: frames[0].0.pixels.len(),
                             animation: gif.then(|| Animation {
                                 bytes: frames.iter().map(|(image, _)| image.pixels.len()).sum(),
                                 frames,
@@ -675,6 +685,43 @@ impl<T: Textures> Media<T> {
             for (_, id) in used.into_iter().take(ready - MAX_TEXTURES) {
                 self.images.remove(&id);
                 self.local.remove(&id);
+            }
+        }
+        let mut still: usize = self
+            .images
+            .values()
+            .filter_map(|entry| match entry {
+                Entry::Ready {
+                    animation: None,
+                    bytes,
+                    ..
+                } => Some(*bytes),
+                _ => None,
+            })
+            .sum();
+        if still > STILL_BUDGET {
+            let mut stills: Vec<(u64, usize, String)> = self
+                .images
+                .iter()
+                .filter_map(|(id, entry)| match entry {
+                    // Local images have no URL to load them again.
+                    Entry::Ready {
+                        animation: None,
+                        used,
+                        bytes,
+                        ..
+                    } if !self.local.contains(id) => Some((*used, *bytes, id.clone())),
+                    _ => None,
+                })
+                .collect();
+            stills.sort();
+            for (used, size, id) in stills {
+                // Images drawn last frame stay, so on-screen ones never reload.
+                if still <= STILL_BUDGET || used + 1 >= self.frame {
+                    break;
+                }
+                self.images.remove(&id);
+                still -= size;
             }
         }
         // Cap failed/refresh/retried metadata so long sessions don't leak unboundedly.
@@ -1083,6 +1130,42 @@ mod tests {
         media.poll(&mut textures, start + Duration::from_secs(5) + GIF_IDLE);
         assert!(!media.images.contains_key("asset1"));
         assert!(media.texture("asset1").is_none());
+    }
+
+    #[test]
+    fn stills_past_the_memory_budget_give_way_least_recently_drawn_first() {
+        let mut textures = Counting::default();
+        let mut media = media();
+        media.insert_local(&mut textures, "local", filled([4, 4], RED));
+        let url = signed(NOW);
+        let mut load = |media: &mut Media<Counting>, id: &str| {
+            assert_eq!(media.image(id, Some(&url)), ImageState::Loading);
+            media.poll(&mut textures, Instant::now());
+            // 64 MiB: three are past the budget together.
+            let image = filled([4096, 4096], GREEN);
+            media
+                .sender
+                .send(Fetched {
+                    generation: media.generation,
+                    id: id.into(),
+                    result: Ok(vec![(image, Duration::ZERO)]),
+                })
+                .unwrap();
+            media.poll(&mut textures, Instant::now());
+        };
+        load(&mut media, "drawn");
+        load(&mut media, "undrawn");
+        // Loaded first, but drawn again on a later frame.
+        media.poll(&mut Counting::default(), Instant::now());
+        assert!(matches!(
+            media.image("drawn", Some(&url)),
+            ImageState::Ready(_)
+        ));
+        load(&mut media, "new");
+        assert!(media.texture("undrawn").is_none());
+        assert!(media.texture("drawn").is_some());
+        assert!(media.texture("new").is_some());
+        assert!(media.texture("local").is_some(), "no URL to load it again");
     }
 
     fn deliver(media: &Media<Counting>, result: Result<Rgba, Option<u16>>) {
