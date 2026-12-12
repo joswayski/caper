@@ -397,7 +397,7 @@ function Rolodex({ words }: { words: readonly string[] }) {
     if (reducedMotion.matches) return;
 
     const interval = window.setInterval(() => {
-      setIndex((current) => (current + 1) % words.length);
+      if (!document.hidden) setIndex((current) => (current + 1) % words.length);
     }, 2400);
 
     return () => window.clearInterval(interval);

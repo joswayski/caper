@@ -25,6 +25,8 @@ type Json = Record<string, unknown> | unknown[];
 type Listener = (event: object) => void;
 
 const MINUTE = 60_000;
+/** Messages each demo channel keeps; older ones fall away as the script loops. */
+const MAX_DEMO_MESSAGES = 200;
 
 interface ChannelLog {
   seq: bigint;
@@ -80,6 +82,7 @@ export class DemoServer {
   private typingRevision = 0;
   private timer?: ReturnType<typeof setInterval>;
   private lastTick = 0;
+  private started = false;
   private paused = false;
 
   constructor(origin: string, showSlug?: string) {
@@ -133,23 +136,34 @@ export class DemoServer {
   // ---- Scenario clock ---------------------------------------------------
 
   start() {
-    if (this.timer) return;
-    this.lastTick = performance.now();
-    this.timer = setInterval(() => this.tick(), 100);
+    if (this.started) return;
+    this.started = true;
+    document.addEventListener("visibilitychange", () => this.syncClock());
+    this.syncClock();
   }
 
   /** The homepage pauses the demo while it is off screen, as the old one did. */
   setPaused(paused: boolean) {
     this.paused = paused;
-    this.lastTick = performance.now();
+    this.syncClock();
+  }
+
+  /** The clock runs only while the demo is shown, so a paused or hidden one never wakes. */
+  private syncClock() {
+    const running = this.started && !this.paused && !document.hidden;
+    if (running && !this.timer) {
+      this.lastTick = performance.now();
+      this.timer = setInterval(() => this.tick(), 100);
+    } else if (!running && this.timer) {
+      clearInterval(this.timer);
+      this.timer = undefined;
+    }
   }
 
   private tick() {
     const now = performance.now();
-    const elapsed = (now - this.lastTick) / 1000;
+    const dt = Math.min((now - this.lastTick) / 1000, 0.5);
     this.lastTick = now;
-    if (this.paused || document.hidden) return;
-    const dt = Math.min(elapsed, 0.5);
     for (const runtime of this.runtimes) {
       const subscribed = (this.listeners.get(`chat:${runtime.mainChannelId}`)?.size ?? 0) > 0;
       if (!subscribed) continue;
@@ -172,6 +186,14 @@ export class DemoServer {
       runtime.phase -= show.loopSeconds;
       runtime.nextStep = 0;
       runtime.loop++;
+      // Each loop posts its script again; keep only recent history so a page left open stays small.
+      for (const channel of show.channels) {
+        const { messages } = this.log(channel.id);
+        for (const id of messages.keys()) {
+          if (messages.size <= MAX_DEMO_MESSAGES) break;
+          messages.delete(id);
+        }
+      }
     }
   }
 

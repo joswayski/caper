@@ -785,10 +785,8 @@ const SpaceGlow = memo(function SpaceGlow({
     let fast = false;
     let primed = false;
     let frame = 0;
-    let ambientTimer = 0;
     let last = 0;
-    // The drift and breathing clock, in seconds: advances at 60–120 fps during transitions
-    // and gently at ~15 fps while visible and focused so the glow noise stays softly alive.
+    // The drift and breathing clock, in seconds: advances only while frames run (transitions).
     let clock = 0;
     let sidebarColor: Rgb = [13 / 255, 14 / 255, 17 / 255];
     let pillFillColor: Rgb = [21 / 255, 23 / 255, 30 / 255];
@@ -823,10 +821,6 @@ const SpaceGlow = memo(function SpaceGlow({
       if (frame) {
         cancelAnimationFrame(frame);
         frame = 0;
-      }
-      if (ambientTimer) {
-        window.clearTimeout(ambientTimer);
-        ambientTimer = 0;
       }
     };
 
@@ -1202,24 +1196,13 @@ const SpaceGlow = memo(function SpaceGlow({
         paintSlice(sideCanvas, sideSetup, sideLeft, panelW, sideMin, sideDrawH, true);
       }
 
-      // Run at display refresh during hops/glints, and drift gently at ~15 fps while visible
-      // and focused so the glow noise stays softly alive without burning idle GPU.
-      if (!reduced.matches && !covered && active()) {
-        if (fast) schedule();
-        else scheduleAmbient();
-      }
+      // Run at display refresh during hops/glints; at rest the last frame stays, as on every
+      // client, and a scroll, resize, focus or theme change draws again.
+      if (fast && !reduced.matches && !covered && active()) schedule();
     };
 
     const schedule = () => {
       if (!frame && !railLost && railSetup) frame = requestAnimationFrame(draw);
-    };
-    const scheduleAmbient = () => {
-      if (!frame && !ambientTimer && !railLost && railSetup) {
-        ambientTimer = window.setTimeout(() => {
-          ambientTimer = 0;
-          schedule();
-        }, 66);
-      }
     };
     kick.current = (prime = false) => {
       layoutDirty = true;
