@@ -1909,8 +1909,10 @@ impl App {
             state.page = Some(Page::Chat);
             None
         } else if let Some(space) = state.spaces.first().map(|space| space.id.clone()) {
-            // Stay on the Squishy Caper loading screen until the landing space
-            // and channel arrive in `navigation_prepared`.
+            // Show the Squishy Caper loading screen (also after signing in from
+            // the sign-in page) until the landing space and channel arrive in
+            // `navigation_prepared`.
+            state.page = None;
             Some(space)
         } else {
             state.page = Some(Page::Chat);
