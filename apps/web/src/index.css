@@ -59,6 +59,17 @@
     cursor: default;
   }
 
+  /* Controls fade between rest, hover and press instead of snapping. A
+     component that declares its own `transition` replaces this default.
+     Focus rings (outline) stay instant. */
+  @media (prefers-reduced-motion: no-preference) {
+    :is(button, a, summary, [role="button"], [role="menuitem"], [role="tab"], [role="option"]) {
+      transition-property: color, background-color, border-color, box-shadow, opacity, text-decoration-color;
+      transition-duration: var(--motion-hover);
+      transition-timing-function: var(--ease-hover);
+    }
+  }
+
   /* Preflight resets headings to 400; headings carry Caper's expressive display face. */
   :is(h1, h2, h3, h4) {
     font-family: var(--font-display);
@@ -293,10 +304,10 @@
   text-decoration: none;
   text-align: center;
   transition:
-    background-color var(--motion-fast) var(--ease-out),
-    border-color var(--motion-fast) var(--ease-out),
-    box-shadow var(--motion-fast) var(--ease-out),
-    color var(--motion-fast) var(--ease-out),
+    background-color var(--motion-hover) var(--ease-hover),
+    border-color var(--motion-hover) var(--ease-hover),
+    box-shadow var(--motion-hover) var(--ease-hover),
+    color var(--motion-hover) var(--ease-hover),
     transform var(--motion-fast) var(--ease-out);
 }
 .app-downloads .download-button {
@@ -362,9 +373,9 @@
   text-decoration: none;
   white-space: nowrap;
   transition:
-    background-color var(--motion-fast) var(--ease-out),
-    border-color var(--motion-fast) var(--ease-out),
-    box-shadow var(--motion-fast) var(--ease-out),
+    background-color var(--motion-hover) var(--ease-hover),
+    border-color var(--motion-hover) var(--ease-hover),
+    box-shadow var(--motion-hover) var(--ease-hover),
     transform var(--motion-fast) var(--ease-out);
 }
 .stats-link svg {

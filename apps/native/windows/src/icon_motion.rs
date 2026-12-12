@@ -10,7 +10,7 @@
 //! a control's hover changes and returns its pose now. A surface whose
 //! glyphs are still moving is redrawn on `TIMER_ICON_MOTION`.
 use crate::icons::{self, Icon};
-use crate::motion::{FAST, ease};
+use crate::motion::{HOVER, ease, ease_hover};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::time::Instant;
@@ -174,16 +174,16 @@ impl Anim {
         };
         let t = now.saturating_duration_since(at).as_secs_f64();
         if !self.hovered {
-            return self.from.mix(Pose::default(), ease(t / LEAVE) as f32);
+            return self.from.mix(Pose::default(), ease_hover(t / LEAVE) as f32);
         }
         let p = (t / kind.seconds()).min(1.0);
         match kind.target() {
-            Ok(to) => self.from.mix(to, ease(p) as f32),
+            Ok(to) => self.from.mix(to, ease_hover(p) as f32),
             Err((degrees, swings)) => {
                 let swing = degrees
                     * (std::f64::consts::TAU * f64::from(swings) * p).sin() as f32
                     * (1.0 - p as f32);
-                let settled = self.from.mix(Pose::default(), ease(p) as f32);
+                let settled = self.from.mix(Pose::default(), ease_hover(p) as f32);
                 Pose {
                     turn: settled.turn + swing,
                     ..settled
@@ -304,8 +304,8 @@ pub fn draw(
     icons::draw_posed(dc, icon, r, color, alpha, p, key.1.pivot_y());
 }
 
-/// A hover fill's strength easing toward `target` over the short motion
-/// token, from wherever it was; at once with animations off.
+/// A hover fill's strength easing toward `target` over `--motion-hover`,
+/// from wherever it was; at once with animations off.
 pub fn fade(surface: Surface, key: u32, target: f32) -> f32 {
     if !crate::files::motion() {
         FADES.with(|f| f.borrow_mut().remove(&(surface, key)));
@@ -315,8 +315,8 @@ pub fn fade(surface: Surface, key: u32, target: f32) -> f32 {
     FADES.with(|f| {
         let mut f = f.borrow_mut();
         let (from, to, at) = f.entry((surface, key)).or_insert((target, target, now));
-        let t = now.saturating_duration_since(*at).as_secs_f64() / FAST;
-        let value = |from: f32, to: f32| from + (to - from) * ease(t) as f32;
+        let t = now.saturating_duration_since(*at).as_secs_f64() / HOVER;
+        let value = |from: f32, to: f32| from + (to - from) * ease_hover(t) as f32;
         if *to != target {
             *from = value(*from, *to);
             *to = target;

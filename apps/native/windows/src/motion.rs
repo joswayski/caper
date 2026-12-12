@@ -11,6 +11,8 @@ use windows_numerics::{Matrix3x2, Vector2};
 
 pub const FAST: f64 = 0.14;
 pub const BASE: f64 = 0.2;
+/// `--motion-hover`: hover fills and icon poses.
+pub const HOVER: f64 = 0.18;
 pub const TIMER_ARRIVAL: usize = 45;
 
 #[derive(Clone, Copy)]
@@ -60,6 +62,13 @@ fn cubic_bezier(t: f64, x1: f64, y1: f64, x2: f64, y2: f64) -> f64 {
 /// `--ease-out`, cubic-bezier(0.16, 1, 0.3, 1), including its time axis.
 pub fn ease(t: f64) -> f64 {
     cubic_bezier(t, 0.16, 1.0, 0.3, 1.0)
+}
+
+/// `--ease-hover`, cubic-bezier(0.25, 0.1, 0.25, 1): hover fills and icon
+/// poses fade evenly, where `ease` (`--ease-out`) lands most of the way in
+/// two frames.
+pub fn ease_hover(t: f64) -> f64 {
+    cubic_bezier(t, 0.25, 0.1, 0.25, 1.0)
 }
 
 /// `--ease-spring`, cubic-bezier(0.22, 1, 0.36, 1).

@@ -103,7 +103,7 @@ private const val PRESS_HOLD = 220L
         if (shake != null) {
             if (active) { swing.snapTo(0f); swing.animateTo(1f, tween(shake.durationMillis, easing = LinearEasing)) }
         } else {
-            pose.animateTo(if (active) 1f else 0f, tween(if (active) POSE_IN else POSE_OUT, easing = EaseOut))
+            pose.animateTo(if (active) 1f else 0f, tween(if (active) POSE_IN else POSE_OUT, easing = EaseHover))
         }
     }
     val squash = remember { Animatable(1f) }

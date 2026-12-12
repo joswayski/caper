@@ -39,9 +39,9 @@
   cursor: pointer;
   transition:
     transform var(--motion-fast) var(--ease-spring),
-    border-color var(--motion-fast) var(--ease-out),
-    box-shadow var(--motion-fast) var(--ease-out),
-    background-color var(--motion-fast) var(--ease-out);
+    border-color var(--motion-hover) var(--ease-hover),
+    box-shadow var(--motion-hover) var(--ease-hover),
+    background-color var(--motion-hover) var(--ease-hover);
 }
 @media (hover: hover) {
   .appearance-card:hover {

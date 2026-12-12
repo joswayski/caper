@@ -57,7 +57,7 @@
   border: 1px solid var(--accent-border);
   text-decoration: none;
   flex-shrink: 0;
-  transition: border-color var(--motion-fast) var(--ease-out);
+  transition: border-color var(--motion-hover) var(--ease-hover);
 }
 
 .docs-badge:hover {
@@ -83,8 +83,8 @@
   text-decoration: none;
   white-space: nowrap;
   transition:
-    color var(--motion-fast) var(--ease-out),
-    background var(--motion-fast) var(--ease-out);
+    color var(--motion-hover) var(--ease-hover),
+    background var(--motion-hover) var(--ease-hover);
 }
 
 .docs-nav-link:hover {
@@ -106,9 +106,9 @@
   cursor: pointer;
   flex-shrink: 0;
   transition:
-    color var(--motion-fast) var(--ease-out),
-    background var(--motion-fast) var(--ease-out),
-    border-color var(--motion-fast) var(--ease-out);
+    color var(--motion-hover) var(--ease-hover),
+    background var(--motion-hover) var(--ease-hover),
+    border-color var(--motion-hover) var(--ease-hover);
 }
 
 .docs-theme-btn:hover {
@@ -133,8 +133,8 @@
   box-shadow: var(--btn-primary-shadow);
   text-decoration: none;
   transition:
-    background var(--motion-fast) var(--ease-out),
-    box-shadow var(--motion-fast) var(--ease-out);
+    background var(--motion-hover) var(--ease-hover),
+    box-shadow var(--motion-hover) var(--ease-hover);
 }
 
 .docs-nav-cta:hover {
@@ -213,8 +213,8 @@
   color: var(--text-muted);
   text-decoration: none;
   transition:
-    color var(--motion-fast) var(--ease-out),
-    background var(--motion-fast) var(--ease-out);
+    color var(--motion-hover) var(--ease-hover),
+    background var(--motion-hover) var(--ease-hover);
 }
 
 .docs-sidebar-item:hover {
@@ -337,8 +337,8 @@
   font-size: 14px;
   outline: none;
   transition:
-    border-color var(--motion-fast) var(--ease-out),
-    box-shadow var(--motion-fast) var(--ease-out);
+    border-color var(--motion-hover) var(--ease-hover),
+    box-shadow var(--motion-hover) var(--ease-hover);
 }
 
 .docs-filter-input::placeholder {
@@ -428,9 +428,9 @@
   opacity: 0.45;
   cursor: pointer;
   transition:
-    opacity var(--motion-fast) var(--ease-out),
-    background var(--motion-fast) var(--ease-out),
-    color var(--motion-fast) var(--ease-out);
+    opacity var(--motion-hover) var(--ease-hover),
+    background var(--motion-hover) var(--ease-hover),
+    color var(--motion-hover) var(--ease-hover);
 }
 
 .docs-section-title:hover .docs-anchor-btn,
@@ -587,8 +587,8 @@
   text-decoration: none;
   color: inherit;
   transition:
-    border-color var(--motion-fast) var(--ease-out),
-    background var(--motion-fast) var(--ease-out),
+    border-color var(--motion-hover) var(--ease-hover),
+    background var(--motion-hover) var(--ease-hover),
     transform var(--motion-fast) var(--ease-out);
 }
 
@@ -711,8 +711,8 @@
   font-weight: 500;
   cursor: pointer;
   transition:
-    color var(--motion-fast) var(--ease-out),
-    border-color var(--motion-fast) var(--ease-out);
+    color var(--motion-hover) var(--ease-hover),
+    border-color var(--motion-hover) var(--ease-hover);
 }
 
 .docs-copy-btn:hover {
@@ -774,8 +774,8 @@
   color: var(--text-muted);
   text-decoration: none;
   transition:
-    color var(--motion-fast) var(--ease-out),
-    border-color var(--motion-fast) var(--ease-out);
+    color var(--motion-hover) var(--ease-hover),
+    border-color var(--motion-hover) var(--ease-hover);
 }
 
 .docs-toc-link:hover {
@@ -823,8 +823,8 @@
   background: var(--surface-conversation);
   text-decoration: none;
   transition:
-    border-color var(--motion-fast) var(--ease-out),
-    background var(--motion-fast) var(--ease-out);
+    border-color var(--motion-hover) var(--ease-hover),
+    background var(--motion-hover) var(--ease-hover);
 }
 
 .docs-pager-link:hover {

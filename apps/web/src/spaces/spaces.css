@@ -114,9 +114,9 @@
   text-decoration: none;
   cursor: pointer;
   transition:
-    border-color var(--motion-fast) var(--ease-out),
-    color var(--motion-fast) var(--ease-out),
-    background-color var(--motion-fast) var(--ease-out),
+    border-color var(--motion-hover) var(--ease-hover),
+    color var(--motion-hover) var(--ease-hover),
+    background-color var(--motion-hover) var(--ease-hover),
     transform var(--motion-fast) var(--ease-spring);
 }
 /* Utility controls keep their hover treatment; space tiles use only the pill. */
@@ -132,9 +132,9 @@
   color: var(--text-muted);
   background: var(--surface);
   transition:
-    background-color var(--motion-fast) var(--ease-out),
-    color var(--motion-fast) var(--ease-out),
-    box-shadow var(--motion-fast) var(--ease-out),
+    background-color var(--motion-hover) var(--ease-hover),
+    color var(--motion-hover) var(--ease-hover),
+    box-shadow var(--motion-hover) var(--ease-hover),
     transform var(--motion-fast) var(--ease-spring);
 }
 .space-rail-item[data-active="true"] .space-unread {
@@ -816,7 +816,7 @@ html[data-resizing-sections] * {
   .channel-section-actions {
     opacity: 0;
     pointer-events: none;
-    transition: opacity var(--motion-fast) var(--ease-out);
+    transition: opacity var(--motion-hover) var(--ease-hover);
   }
   .channel-section-heading:hover .channel-section-actions,
   .channel-section-heading:focus-within .channel-section-actions,
@@ -873,8 +873,8 @@ html[data-resizing-sections] * {
   text-align: left;
   cursor: pointer;
   transition:
-    background-color var(--motion-fast) var(--ease-out),
-    color var(--motion-fast) var(--ease-out);
+    background-color var(--motion-hover) var(--ease-hover),
+    color var(--motion-hover) var(--ease-hover);
 }
 .channel-select svg {
   width: 16px;
@@ -1103,7 +1103,7 @@ html[data-resizing-sections] * {
   display: flex;
   align-items: center;
   border-radius: var(--radius);
-  transition: background-color var(--motion-fast) var(--ease-out);
+  transition: background-color var(--motion-hover) var(--ease-hover);
 }
 .direct-line .direct-select,
 .direct-line .direct-select:hover,
@@ -1599,9 +1599,9 @@ html[data-resizing-sections] * {
   font-weight: 700;
   cursor: pointer;
   transition:
-    background-color var(--motion-fast) var(--ease-out),
-    border-color var(--motion-fast) var(--ease-out),
-    box-shadow var(--motion-fast) var(--ease-out),
+    background-color var(--motion-hover) var(--ease-hover),
+    border-color var(--motion-hover) var(--ease-hover),
+    box-shadow var(--motion-hover) var(--ease-hover),
     transform var(--motion-fast) var(--ease-out);
 }
 @media (hover: hover) {
@@ -1697,10 +1697,10 @@ html[data-resizing-sections] * {
   font-weight: 700;
   cursor: pointer;
   transition:
-    background-color var(--motion-fast) var(--ease-out),
-    border-color var(--motion-fast) var(--ease-out),
-    color var(--motion-fast) var(--ease-out),
-    box-shadow var(--motion-fast) var(--ease-out),
+    background-color var(--motion-hover) var(--ease-hover),
+    border-color var(--motion-hover) var(--ease-hover),
+    color var(--motion-hover) var(--ease-hover),
+    box-shadow var(--motion-hover) var(--ease-hover),
     transform var(--motion-fast) var(--ease-out);
 }
 .empty-channel-actions > button > svg {
@@ -1873,8 +1873,8 @@ html[data-resizing-sections] * {
   background: transparent;
   cursor: pointer;
   transition:
-    background-color var(--motion-fast) var(--ease-out),
-    color var(--motion-fast) var(--ease-out);
+    background-color var(--motion-hover) var(--ease-hover),
+    color var(--motion-hover) var(--ease-hover);
 }
 @media (hover: hover) {
   .space-access-notice button:hover {
@@ -2108,9 +2108,9 @@ html[data-resizing-sections] * {
   background: var(--border);
   cursor: pointer;
   transition:
-    background-color var(--motion-fast) var(--ease-out),
-    border-color var(--motion-fast) var(--ease-out),
-    box-shadow var(--motion-fast) var(--ease-out);
+    background-color var(--motion-hover) var(--ease-hover),
+    border-color var(--motion-hover) var(--ease-hover),
+    box-shadow var(--motion-hover) var(--ease-hover);
 }
 .channel-privacy input::after {
   position: absolute;
@@ -2173,12 +2173,12 @@ html[data-resizing-sections] * {
   font-weight: 700;
   cursor: pointer;
   transition:
-    background-color var(--motion-fast) var(--ease-out),
-    border-color var(--motion-fast) var(--ease-out),
-    color var(--motion-fast) var(--ease-out),
-    box-shadow var(--motion-fast) var(--ease-out),
+    background-color var(--motion-hover) var(--ease-hover),
+    border-color var(--motion-hover) var(--ease-hover),
+    color var(--motion-hover) var(--ease-hover),
+    box-shadow var(--motion-hover) var(--ease-hover),
     transform var(--motion-fast) var(--ease-out),
-    opacity var(--motion-fast) var(--ease-out);
+    opacity var(--motion-hover) var(--ease-hover);
 }
 @media (hover: hover) {
   .space-dialog :is(.secondary, .danger-outline):hover:not(:disabled),
@@ -2880,11 +2880,11 @@ html[data-resizing-sections] * {
 :is(.space-dialog, .channel-navigation, .spaces-empty, .empty-channel) :is(button, summary),
 .navigation-toggle {
   transition:
-    background-color var(--motion-fast) var(--ease-out),
-    border-color var(--motion-fast) var(--ease-out),
-    color var(--motion-fast) var(--ease-out),
-    box-shadow var(--motion-fast) var(--ease-out),
-    opacity var(--motion-fast) var(--ease-out);
+    background-color var(--motion-hover) var(--ease-hover),
+    border-color var(--motion-hover) var(--ease-hover),
+    color var(--motion-hover) var(--ease-hover),
+    box-shadow var(--motion-hover) var(--ease-hover),
+    opacity var(--motion-hover) var(--ease-hover);
 }
 @media (hover: hover) {
   .empty-channel-actions > .secondary:hover:not(:disabled) {
@@ -3365,10 +3365,10 @@ html[data-resizing-sections] * {
   font-weight: 650;
   cursor: pointer;
   transition:
-    background-color var(--motion-fast) var(--ease-out),
-    border-color var(--motion-fast) var(--ease-out),
-    box-shadow var(--motion-fast) var(--ease-out),
-    color var(--motion-fast) var(--ease-out);
+    background-color var(--motion-hover) var(--ease-hover),
+    border-color var(--motion-hover) var(--ease-hover),
+    box-shadow var(--motion-hover) var(--ease-hover),
+    color var(--motion-hover) var(--ease-hover);
 }
 .account-shortcuts .notifications-entry svg,
 .account-shortcuts .feedback-section .feedback-section-title svg {
@@ -3376,7 +3376,7 @@ html[data-resizing-sections] * {
   width: 18px;
   height: 18px;
   color: var(--text-muted);
-  transition: color var(--motion-fast) var(--ease-out);
+  transition: color var(--motion-hover) var(--ease-hover);
 }
 @media (hover: hover) {
   .account-shortcuts .notifications-entry:hover,

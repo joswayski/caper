@@ -39,6 +39,9 @@ internal const val MOTION_FAST = 140
 internal const val MOTION_BASE = 200
 internal const val MOTION_SLOW = 260
 
+/** --ease-hover: hover state changes and icon poses fade evenly instead of landing most of the way in two frames. */
+internal val EaseHover = CubicBezierEasing(0.25f, 0.1f, 0.25f, 1f)
+
 /** Drawing-only FLIP compensation: FollowLatest still pins immediately, without changing layout. */
 internal class TimelineDisplacement {
     var revision by mutableIntStateOf(0)

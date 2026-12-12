@@ -222,6 +222,8 @@ final class NativeButton: NSButton, HoverSyncing {
     }
     private var tracking: NSTrackingArea?
     private var hovered = false
+    /// The hover state `layout` last drew, so only a hover change fades.
+    private var washHovered = false
     private var pressing = false
     private let hoverWash = CALayer()
     /// Caper's tooltip (AppKitTooltip) in place of the system one.
@@ -254,6 +256,8 @@ final class NativeButton: NSButton, HoverSyncing {
         let tint = contentTintColor ?? NativeStyle.text
         CATransaction.begin(); CATransaction.setDisableActions(true)
         if glyphImage !== image || glyphTint != tint {
+            // A new tint on the same glyph (muted to text on hover) cross-fades.
+            if glyphImage === image, window != nil { IconMotion.fadeHover(glyph, "contents") }
             glyphImage = image; glyphTint = tint
             glyph.contents = NSImage(size: image.size, flipped: false) { rect in
                 image.draw(in: rect)
@@ -414,6 +418,16 @@ final class NativeButton: NSButton, HoverSyncing {
         if isPrimary { layer?.cornerRadius = radius }
         hoverWash.cornerRadius = radius
         hoverWash.frame = bounds
+        // Hover fades the wash and a primary fill in and out, as web's
+        // --motion-hover; focus and resizing stay instant.
+        if hovered != washHovered {
+            washHovered = hovered
+            if window != nil, splitPartner == nil {
+                IconMotion.fadeHover(hoverWash, "backgroundColor")
+                IconMotion.fadeHover(hoverWash, "borderWidth")
+                if isPrimary, let layer { IconMotion.fadeHover(layer, "backgroundColor") }
+            }
+        }
         if isPrimary {
             layer?.backgroundColor = (hovered && isEnabled ? NativeStyle.actionHover : NativeStyle.action).cgColor
             hoverWash.backgroundColor = NSColor.clear.cgColor
@@ -425,7 +439,8 @@ final class NativeButton: NSButton, HoverSyncing {
         }
         hoverWash.borderColor = (focused ? NativeStyle.accentBright : NativeStyle.border).cgColor
         hoverWash.borderWidth = focused ? 2 : (hovered && showsDefaultHover && !isPrimary && bounds.height >= 24 ? 0.5 : 0)
-        hoverWash.isHidden = ((!hovered || !showsDefaultHover) && !focused) || !isEnabled
+        // Clear and borderless at rest, so it can fade out rather than vanish.
+        hoverWash.isHidden = !isEnabled
         if splitPartner != nil { layoutSplit(focused: focused) }
         CATransaction.commit()
     }
@@ -441,14 +456,8 @@ final class NativeButton: NSButton, HoverSyncing {
         hoverWash.borderWidth = focused ? 2 : 0
         let fill = splitFill.cgColor
         guard hoverWash.backgroundColor != fill else { return }
-        // The fills fade in over --motion-fast rather than jumping.
-        if !CaperAccessibility.reduceMotion, window != nil {
-            let fade = CABasicAnimation(keyPath: "backgroundColor")
-            fade.fromValue = hoverWash.presentation()?.backgroundColor ?? hoverWash.backgroundColor
-            fade.toValue = fill; fade.duration = IconMotion.fast
-            fade.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1)
-            hoverWash.add(fade, forKey: "split-fill")
-        }
+        // The fills fade over --motion-hover rather than jumping.
+        if window != nil { IconMotion.fadeHover(hoverWash, "backgroundColor") }
         hoverWash.backgroundColor = fill
     }
 

@@ -103,6 +103,11 @@
   --motion-base: 200ms;
   --motion-slow: 260ms;
   --motion-voice: 280ms;
+  /* Hover and focus state changes (fills, colours, borders, icon poses) fade
+     evenly. --ease-out front-loads so hard that a 140ms colour change lands
+     81% of the way in two frames and reads as a snap. */
+  --ease-hover: cubic-bezier(0.25, 0.1, 0.25, 1);
+  --motion-hover: 180ms;
   --font-sans: "Figtree", "Figtree Fallback", system-ui, "Segoe UI", sans-serif;
   --font-display: "Nunito", "Nunito Fallback", "Figtree", "Figtree Fallback", system-ui, sans-serif;
   font-family: var(--font-sans);

@@ -100,6 +100,25 @@ public enum IconMotion: Sendable {
     public static let slow: Double = 0.26
     public static let press: Double = 0.06
     public static let pressedScale: CGFloat = 0.88
+
+    /// --motion-hover and --ease-hover: hover fills, colours and icon poses
+    /// fade evenly. --ease-out front-loads so hard that a hover change lands
+    /// most of the way in two frames and reads as a snap.
+    public static let hover: Double = 0.18
+    public static var hoverCurve: CAMediaTimingFunction { CAMediaTimingFunction(controlPoints: 0.25, 0.1, 0.25, 1) }
+    /// --ease-in-out, for each step of a swing.
+    static var swingCurve: CAMediaTimingFunction { CAMediaTimingFunction(controlPoints: 0.45, 0, 0.2, 1) }
+
+    /// Call before setting `layer`'s `keyPath` for a hover change: the new
+    /// value fades in from what is on screen. At once under Reduce Motion.
+    @MainActor public static func fadeHover(_ layer: CALayer, _ keyPath: String) {
+        guard !CaperAccessibility.reduceMotion else { return }
+        let fade = CABasicAnimation(keyPath: keyPath)
+        fade.fromValue = (layer.presentation() ?? layer).value(forKeyPath: keyPath)
+        fade.duration = hover
+        fade.timingFunction = hoverCurve
+        layer.add(fade, forKey: "hover-\(keyPath)")
+    }
 }
 
 /// Plays one glyph's `IconMotion` on its layer. The layer's own transform
@@ -114,7 +133,6 @@ public enum IconMotion: Sendable {
     private var pressed = false
     private static let poseKey = "icon-motion-pose"
     private static let swingKey = "icon-motion-swing"
-    private static var easeOut: CAMediaTimingFunction { CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1) }
 
     /// `flipped`: the layer's y axis points down (always on UIKit).
     public init(_ kind: IconMotion, layer: CALayer, flipped: Bool) {
@@ -152,6 +170,7 @@ public enum IconMotion: Sendable {
         let animation = CABasicAnimation(keyPath: "transform")
         animation.fromValue = NSValue(caTransform3D: CATransform3DConcat(to, CATransform3DMakeScale(IconMotion.pressedScale, IconMotion.pressedScale, 1)))
         animation.toValue = NSValue(caTransform3D: to)
+        animation.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1)
         hold(animation, duration: IconMotion.base, to: to, on: layer)
     }
 
@@ -163,7 +182,7 @@ public enum IconMotion: Sendable {
             let animation = CAKeyframeAnimation(keyPath: "transform")
             animation.values = [current, pose.transform(flipped: flipped), target].map { NSValue(caTransform3D: $0) }
             animation.keyTimes = [0, 0.45, 1]
-            animation.timingFunctions = [Self.easeOut, Self.easeOut]
+            animation.timingFunctions = [IconMotion.hoverCurve, IconMotion.hoverCurve]
             hold(animation, duration: 0.36, to: target, on: layer)
         } else {
             settle(IconMotion.fast)
@@ -190,7 +209,7 @@ public enum IconMotion: Sendable {
     /// Holds a non-identity end pose; an identity one simply ends, back on the model.
     private func hold(_ animation: CAPropertyAnimation, duration: Double, to: CATransform3D, on layer: CALayer) {
         animation.duration = duration
-        if !(animation is CAKeyframeAnimation) { animation.timingFunction = Self.easeOut }
+        if !(animation is CAKeyframeAnimation), animation.timingFunction == nil { animation.timingFunction = IconMotion.hoverCurve }
         animation.fillMode = .forwards
         animation.isRemovedOnCompletion = CATransform3DIsIdentity(to)
         layer.add(animation, forKey: Self.poseKey)
@@ -204,7 +223,7 @@ public enum IconMotion: Sendable {
         animation.keyTimes = swing.times.map { NSNumber(value: $0) }
         animation.duration = swing.duration
         animation.isAdditive = true
-        animation.timingFunction = Self.easeOut
+        animation.timingFunctions = Array(repeating: IconMotion.swingCurve, count: swing.degrees.count - 1)
         layer.add(animation, forKey: Self.swingKey)
     }
 }

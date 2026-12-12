@@ -83,10 +83,10 @@
       .lucide-external-link
     ) {
     transition:
-      rotate var(--motion-fast) var(--ease-out),
-      scale var(--motion-fast) var(--ease-out),
-      translate var(--motion-fast) var(--ease-out),
-      transform var(--motion-fast) var(--ease-out);
+      rotate var(--motion-fast) var(--ease-hover),
+      scale var(--motion-fast) var(--ease-hover),
+      translate var(--motion-fast) var(--ease-hover),
+      transform var(--motion-fast) var(--ease-hover);
   }
 
   /* Toggling mute or deafen swaps the glyph; the new one settles from a squash. */
@@ -112,12 +112,12 @@
     :is(button, summary, a, [role="button"]):not(:disabled, [aria-disabled="true"]):is(:hover, :focus-visible)
     svg:is(.lucide-bell, .lucide-bell-ring, .lucide-bell-off, .lucide-bell-minus) {
     transform-origin: 50% 2px;
-    animation: icon-wiggle 400ms var(--ease-out);
+    animation: icon-wiggle 400ms var(--ease-in-out);
   }
   :root
     :is(button, summary, a, [role="button"]):not(:disabled, [aria-disabled="true"]):is(:hover, :focus-visible)
     svg.lucide-phone {
-    animation: icon-wiggle 400ms var(--ease-out);
+    animation: icon-wiggle 400ms var(--ease-in-out);
   }
   :root
     :is(button, summary, a, [role="button"]):not(:disabled, [aria-disabled="true"]):is(:hover, :focus-visible)
@@ -127,7 +127,7 @@
   :root
     :is(button, summary, a, [role="button"]):not(:disabled, [aria-disabled="true"]):is(:hover, :focus-visible)
     svg:is(.lucide-headphones, .lucide-headphone-off, .lucide-volume-x) {
-    animation: icon-rock 320ms var(--ease-out);
+    animation: icon-rock 320ms var(--ease-in-out);
   }
   :root
     :is(button, summary, a, [role="button"]):not(:disabled, [aria-disabled="true"]):is(:hover, :focus-visible)
@@ -187,7 +187,7 @@
   :root
     :is(button, summary, a, [role="button"]):not(:disabled, [aria-disabled="true"]):is(:hover, :focus-visible)
     svg.lucide-trash2 {
-    animation: icon-shake 300ms var(--ease-out);
+    animation: icon-shake 300ms var(--ease-in-out);
   }
   :root
     :is(button, summary, a, [role="button"]):not(:disabled, [aria-disabled="true"]):is(:hover, :focus-visible)

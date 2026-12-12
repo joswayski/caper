@@ -192,8 +192,8 @@
   color: var(--text-muted);
   cursor: pointer;
   transition:
-    background-color var(--motion-fast) var(--ease-out),
-    color var(--motion-fast) var(--ease-out);
+    background-color var(--motion-hover) var(--ease-hover),
+    color var(--motion-hover) var(--ease-hover);
 }
 /* Hover-capable pointers only: on touch, :hover sticks after the tap that
    opened Pins and leaves the closed button looking pressed. */
@@ -983,8 +983,8 @@ button.chat-reply-source {
   a.chat-reply-embed-chip {
     transition:
       transform var(--motion-fast) var(--ease-out),
-      border-color var(--motion-fast) var(--ease-out),
-      background-color var(--motion-fast) var(--ease-out);
+      border-color var(--motion-hover) var(--ease-hover),
+      background-color var(--motion-hover) var(--ease-hover);
   }
 }
 .chat-reply-connector {
@@ -1342,8 +1342,8 @@ button.chat-reply-source {
 @media (hover: hover) and (prefers-reduced-motion: no-preference) {
   .call-page a.chat-link {
     transition:
-      color var(--motion-fast) var(--ease-out),
-      text-decoration-color var(--motion-fast) var(--ease-out);
+      color var(--motion-hover) var(--ease-hover),
+      text-decoration-color var(--motion-hover) var(--ease-hover);
   }
 }
 @media (hover: hover) {
@@ -1539,9 +1539,9 @@ button.chat-reply-source {
 .chat-reaction {
   cursor: pointer;
   transition:
-    border-color var(--motion-fast) var(--ease-out),
-    background-color var(--motion-fast) var(--ease-out),
-    color var(--motion-fast) var(--ease-out),
+    border-color var(--motion-hover) var(--ease-hover),
+    background-color var(--motion-hover) var(--ease-hover),
+    color var(--motion-hover) var(--ease-hover),
     transform var(--motion-fast) var(--ease-spring);
 }
 .chat-reaction:active:not([aria-disabled="true"]) {
@@ -1775,9 +1775,9 @@ button.chat-reply-source {
 .chat-reaction-picker-heading button,
 .chat-forward-destinations label {
   transition:
-    background-color var(--motion-fast) var(--ease-out),
-    border-color var(--motion-fast) var(--ease-out),
-    color var(--motion-fast) var(--ease-out);
+    background-color var(--motion-hover) var(--ease-hover),
+    border-color var(--motion-hover) var(--ease-hover),
+    color var(--motion-hover) var(--ease-hover);
 }
 @media (prefers-reduced-motion: reduce) {
   :is(.chat-message-actions, .chat-reactors, .chat-forward-dialog, .chat-mention-card) button,
@@ -2401,8 +2401,8 @@ button.chat-mention-card-avatar {
   color: var(--text-muted);
   cursor: pointer;
   transition:
-    background-color var(--motion-fast) var(--ease-out),
-    color var(--motion-fast) var(--ease-out);
+    background-color var(--motion-hover) var(--ease-hover),
+    color var(--motion-hover) var(--ease-hover);
 }
 @media (hover: hover) {
   .chat-profile-header-actions button:hover:not(:disabled),
@@ -2481,8 +2481,8 @@ button.chat-mention-card-avatar {
   cursor: pointer;
   transition:
     transform var(--motion-fast) var(--ease-spring),
-    background-color var(--motion-fast) var(--ease-out),
-    color var(--motion-fast) var(--ease-out);
+    background-color var(--motion-hover) var(--ease-hover),
+    color var(--motion-hover) var(--ease-hover);
 }
 /* Ready to send: crisp solid botanical pill with clean contrast. */
 .chat-composer-send:not(:disabled) {
@@ -2554,8 +2554,8 @@ button.chat-mention-card-avatar {
   font-weight: 600;
   cursor: pointer;
   transition:
-    background-color var(--motion-fast) var(--ease-out),
-    border-color var(--motion-fast) var(--ease-out);
+    background-color var(--motion-hover) var(--ease-hover),
+    border-color var(--motion-hover) var(--ease-hover);
 }
 .chat-mention-card-edit:focus-visible {
   outline: 2px solid var(--terracotta);
@@ -2661,7 +2661,7 @@ button.chat-mention-card-avatar {
   font: inherit;
   letter-spacing: inherit;
   cursor: pointer;
-  transition: background-color var(--motion-fast) var(--ease-out);
+  transition: background-color var(--motion-hover) var(--ease-hover);
 }
 .chat-dm-title-trigger > svg {
   flex: none;
@@ -2953,7 +2953,7 @@ button.chat-mention-card-avatar {
 }
 .chat-typing:is([data-visible="true"], :has(> [data-visible="true"]))::before {
   opacity: 1;
-  transition: opacity var(--motion-fast) var(--ease-out);
+  transition: opacity var(--motion-hover) var(--ease-hover);
 }
 .chat-typing-content {
   display: inline-flex;
@@ -3056,8 +3056,8 @@ button.chat-mention-card-avatar {
   font-size: 0.875rem;
   line-height: 1.45;
   transition:
-    border-color var(--motion-fast) var(--ease-out),
-    box-shadow var(--motion-fast) var(--ease-out);
+    border-color var(--motion-hover) var(--ease-hover),
+    box-shadow var(--motion-hover) var(--ease-hover);
 }
 :is(.chat-composer, .chat-profile-composer) .chat-rich-input:focus-visible {
   outline: none;
@@ -3251,8 +3251,8 @@ button.chat-mention-card-avatar {
   background: transparent padding-box;
   cursor: pointer;
   transition:
-    background-color var(--motion-fast) var(--ease-out),
-    color var(--motion-fast) var(--ease-out);
+    background-color var(--motion-hover) var(--ease-hover),
+    color var(--motion-hover) var(--ease-hover);
 }
 .chat-format-toolbar[role="group"] button[aria-pressed="true"] {
   color: var(--text);
@@ -3542,10 +3542,10 @@ button.chat-mention-card-avatar {
   background: none;
   cursor: pointer;
   transition:
-    background var(--motion-fast) var(--ease-out),
-    border-color var(--motion-fast) var(--ease-out),
-    box-shadow var(--motion-fast) var(--ease-out),
-    color var(--motion-fast) var(--ease-out);
+    background var(--motion-hover) var(--ease-hover),
+    border-color var(--motion-hover) var(--ease-hover),
+    box-shadow var(--motion-hover) var(--ease-hover),
+    color var(--motion-hover) var(--ease-hover);
 }
 @media (hover: hover) {
   .chat-attach:hover:not(:disabled) {
@@ -3935,7 +3935,7 @@ a.chat-draft-preview {
   border-radius: var(--radius-pill);
   background: rgb(9 10 12 / 72%);
   box-shadow: 0 1px 3px rgb(0 0 0 / 35%);
-  transition: background-color var(--motion-fast) var(--ease-out);
+  transition: background-color var(--motion-hover) var(--ease-hover);
 }
 .chat-draft-corner-face[data-pill] {
   display: flex;
@@ -3974,7 +3974,7 @@ a.chat-draft-preview {
   border-radius: inherit;
   background: rgb(9 10 12 / 45%);
   pointer-events: none;
-  transition: opacity var(--motion-fast) var(--ease-out);
+  transition: opacity var(--motion-hover) var(--ease-hover);
 }
 .chat-draft-ring[data-done] {
   opacity: 0;
@@ -4492,7 +4492,7 @@ a.chat-draft-preview {
   color: #f4f4f6;
   background: rgb(12 13 15 / 0.78);
   cursor: pointer;
-  transition: opacity var(--motion-fast) var(--ease-out);
+  transition: opacity var(--motion-hover) var(--ease-hover);
 }
 /* Copy link sits beside Open in viewer. */
 .chat-media-link {
@@ -5120,8 +5120,8 @@ a.chat-draft-preview {
   color: var(--text-muted);
   background: none;
   transition:
-    background-color var(--motion-fast) var(--ease-out),
-    color var(--motion-fast) var(--ease-out);
+    background-color var(--motion-hover) var(--ease-hover),
+    color var(--motion-hover) var(--ease-hover);
 }
 @media (hover: hover) {
   .chat-viewer-bar :is(a, button, summary):hover {
@@ -5316,7 +5316,7 @@ a.chat-draft-preview {
   border-radius: 50%;
   color: var(--text);
   background: rgb(12 13 15 / 0.7);
-  transition: background-color var(--motion-fast) var(--ease-out);
+  transition: background-color var(--motion-hover) var(--ease-hover);
 }
 .chat-viewer-nav[data-direction="previous"] {
   left: 16px;
@@ -5357,7 +5357,7 @@ a.chat-draft-preview {
   color: var(--text);
   background: none;
   font-weight: 500;
-  transition: background-color var(--motion-fast) var(--ease-out);
+  transition: background-color var(--motion-hover) var(--ease-hover);
 }
 @media (hover: hover) {
   .chat-viewer-tools button:hover {
@@ -6647,9 +6647,9 @@ a.chat-draft-preview {
 :is(.chat-composer-tool, .chat-composer-send),
 .chat-forward-destinations label {
   transition:
-    background-color var(--motion-fast) var(--ease-out),
-    border-color var(--motion-fast) var(--ease-out),
-    color var(--motion-fast) var(--ease-out);
+    background-color var(--motion-hover) var(--ease-hover),
+    border-color var(--motion-hover) var(--ease-hover),
+    color var(--motion-hover) var(--ease-hover);
 }
 @media (prefers-reduced-motion: reduce) {
   :is(.chat-message-actions, .chat-reaction-picker-heading, .chat-forward-dialog, .chat-edit-dialog, .chat-mention-card)
@@ -7058,7 +7058,7 @@ a.chat-draft-preview {
   border-top: 0;
   border-radius: 0 0 var(--radius-composer) var(--radius-composer);
   background: var(--surface-composer);
-  transition: border-color var(--motion-fast) var(--ease-out);
+  transition: border-color var(--motion-hover) var(--ease-hover);
 }
 .chat-composer form:has(> .chat-composer-preview) :is(.chat-mention-input, .chat-rich-input) {
   border-bottom-left-radius: 0;
@@ -7969,9 +7969,9 @@ a.chat-draft-preview {
   font-weight: 700;
   cursor: pointer;
   transition:
-    background-color var(--motion-fast) var(--ease-out),
-    color var(--motion-fast) var(--ease-out),
-    border-color var(--motion-fast) var(--ease-out);
+    background-color var(--motion-hover) var(--ease-hover),
+    color var(--motion-hover) var(--ease-hover),
+    border-color var(--motion-hover) var(--ease-hover);
 }
 .chat-gif-tabs button[aria-selected="true"] {
   border-color: var(--border);
@@ -8022,8 +8022,8 @@ a.chat-draft-preview {
   background: var(--surface-raised);
   cursor: pointer;
   transition:
-    outline-color var(--motion-fast) var(--ease-out),
-    background-color var(--motion-fast) var(--ease-out),
+    outline-color var(--motion-hover) var(--ease-hover),
+    background-color var(--motion-hover) var(--ease-hover),
     transform var(--motion-fast) var(--ease-out);
 }
 .chat-gif-tile:disabled {

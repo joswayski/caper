@@ -39,8 +39,8 @@
   font-weight: 550;
   white-space: nowrap;
   transition:
-    background-color var(--motion-fast) var(--ease-out),
-    color var(--motion-fast) var(--ease-out);
+    background-color var(--motion-hover) var(--ease-hover),
+    color var(--motion-hover) var(--ease-hover);
 }
 .inbox-filters button[aria-pressed="true"] {
   color: var(--text);
@@ -114,7 +114,7 @@
 .inbox-list[data-stale] {
   opacity: 0.5;
   /* Fast responses swap rows without a visible dim. */
-  transition: opacity var(--motion-fast) var(--ease-out) 150ms;
+  transition: opacity var(--motion-hover) var(--ease-hover) 150ms;
 }
 @media (prefers-reduced-motion: reduce) {
   .inbox-list[data-stale] {

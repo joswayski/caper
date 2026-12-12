@@ -38,8 +38,8 @@
   border-radius: var(--radius);
   cursor: pointer;
   transition:
-    background-color var(--motion-fast) var(--ease-out),
-    border-color var(--motion-fast) var(--ease-out);
+    background-color var(--motion-hover) var(--ease-hover),
+    border-color var(--motion-hover) var(--ease-hover);
 }
 .privacy-settings label:has(input:checked) {
   border-color: var(--terracotta);
@@ -118,8 +118,8 @@
   font-weight: 700;
   cursor: pointer;
   transition:
-    background-color var(--motion-fast) var(--ease-out),
-    border-color var(--motion-fast) var(--ease-out);
+    background-color var(--motion-hover) var(--ease-hover),
+    border-color var(--motion-hover) var(--ease-hover);
 }
 .privacy-settings li button:disabled {
   cursor: wait;
@@ -202,8 +202,8 @@
   font-weight: 700;
   cursor: pointer;
   transition:
-    background-color var(--motion-fast) var(--ease-out),
-    border-color var(--motion-fast) var(--ease-out);
+    background-color var(--motion-hover) var(--ease-hover),
+    border-color var(--motion-hover) var(--ease-hover);
 }
 /* Do Not Disturb: card with toggle switch and fixed-height action row. */
 .dnd-legend-sr {
@@ -260,8 +260,8 @@
   background: var(--surface-raised);
   cursor: pointer;
   transition:
-    background-color var(--motion-fast) var(--ease-out),
-    border-color var(--motion-fast) var(--ease-out);
+    background-color var(--motion-hover) var(--ease-hover),
+    border-color var(--motion-hover) var(--ease-hover);
 }
 .dnd-switch[aria-checked="true"] {
   border-color: var(--terracotta);
@@ -313,8 +313,8 @@
   font-weight: 700;
   cursor: pointer;
   transition:
-    background-color var(--motion-fast) var(--ease-out),
-    border-color var(--motion-fast) var(--ease-out);
+    background-color var(--motion-hover) var(--ease-hover),
+    border-color var(--motion-hover) var(--ease-hover);
 }
 .dnd-presets button:disabled,
 .dnd-turn-off:disabled {

@@ -108,8 +108,8 @@
   text-align: left;
   cursor: pointer;
   transition:
-    border-color var(--motion-fast) var(--ease-out),
-    background-color var(--motion-fast) var(--ease-out);
+    border-color var(--motion-hover) var(--ease-hover),
+    background-color var(--motion-hover) var(--ease-hover);
 }
 .role-templates strong {
   font-size: 0.82rem;
@@ -250,8 +250,8 @@
   background: var(--border);
   cursor: inherit;
   transition:
-    background-color var(--motion-fast) var(--ease-out),
-    border-color var(--motion-fast) var(--ease-out);
+    background-color var(--motion-hover) var(--ease-hover),
+    border-color var(--motion-hover) var(--ease-hover);
 }
 .permission-row input::after {
   position: absolute;
@@ -479,8 +479,8 @@
   color: var(--text-muted);
   background: transparent;
   transition:
-    background-color var(--motion-fast) var(--ease-out),
-    color var(--motion-fast) var(--ease-out);
+    background-color var(--motion-hover) var(--ease-hover),
+    color var(--motion-hover) var(--ease-hover);
 }
 .tri-state svg {
   width: 14px;

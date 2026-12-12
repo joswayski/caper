@@ -68,8 +68,8 @@
   white-space: nowrap;
   text-decoration: none;
   transition:
-    background-color var(--motion-fast) var(--ease-out),
-    box-shadow var(--motion-fast) var(--ease-out),
+    background-color var(--motion-hover) var(--ease-hover),
+    box-shadow var(--motion-hover) var(--ease-hover),
     transform var(--motion-fast) var(--ease-out);
 }
 @media (hover: hover) {

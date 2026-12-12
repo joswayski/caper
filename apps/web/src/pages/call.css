@@ -130,8 +130,8 @@
   background: var(--voice-off-wash);
   cursor: pointer;
   transition:
-    background-color var(--motion-fast) var(--ease-out),
-    color var(--motion-fast) var(--ease-out),
+    background-color var(--motion-hover) var(--ease-hover),
+    color var(--motion-hover) var(--ease-hover),
     transform var(--motion-fast) var(--ease-spring);
 }
 .voice-hangup:focus-visible {
@@ -177,9 +177,9 @@
   text-align: left;
   cursor: pointer;
   transition:
-    background var(--motion-fast) var(--ease-out),
-    border-color var(--motion-fast) var(--ease-out),
-    box-shadow var(--motion-fast) var(--ease-out);
+    background var(--motion-hover) var(--ease-hover),
+    border-color var(--motion-hover) var(--ease-hover),
+    box-shadow var(--motion-hover) var(--ease-hover);
 }
 /* Disabled only until the account loads; it should not promise a click. */
 .account-profile:disabled {
@@ -230,10 +230,10 @@
   background: transparent;
   cursor: pointer;
   transition:
-    background var(--motion-fast) var(--ease-out),
-    border-color var(--motion-fast) var(--ease-out),
-    box-shadow var(--motion-fast) var(--ease-out),
-    color var(--motion-fast) var(--ease-out);
+    background var(--motion-hover) var(--ease-hover),
+    border-color var(--motion-hover) var(--ease-hover),
+    box-shadow var(--motion-hover) var(--ease-hover),
+    color var(--motion-hover) var(--ease-hover);
 }
 .call-settings {
   flex: 0 0 auto;
@@ -250,10 +250,10 @@
   background: transparent;
   cursor: pointer;
   transition:
-    background var(--motion-fast) var(--ease-out),
-    border-color var(--motion-fast) var(--ease-out),
-    box-shadow var(--motion-fast) var(--ease-out),
-    color var(--motion-fast) var(--ease-out);
+    background var(--motion-hover) var(--ease-hover),
+    border-color var(--motion-hover) var(--ease-hover),
+    box-shadow var(--motion-hover) var(--ease-hover),
+    color var(--motion-hover) var(--ease-hover);
 }
 /* The layered base disabled cursor (index.css) cannot outrank this unlayered pointer. */
 .call-settings-trigger:is(:disabled, [aria-disabled="true"]) {
@@ -738,7 +738,7 @@
   cursor: grab;
   transition:
     transform var(--motion-fast) var(--ease-spring),
-    box-shadow var(--motion-fast) var(--ease-out);
+    box-shadow var(--motion-hover) var(--ease-hover);
 }
 .range-slider-default {
   position: absolute;
@@ -1415,9 +1415,9 @@
   background: var(--border);
   cursor: pointer;
   transition:
-    background-color var(--motion-fast) var(--ease-out),
-    border-color var(--motion-fast) var(--ease-out),
-    box-shadow var(--motion-fast) var(--ease-out);
+    background-color var(--motion-hover) var(--ease-hover),
+    border-color var(--motion-hover) var(--ease-hover),
+    box-shadow var(--motion-hover) var(--ease-hover);
 }
 .device-options input[role="switch"]::after {
   position: absolute;
@@ -1486,10 +1486,10 @@
 .call-page :is(button, a, summary, .voice-action-group, .device-options label),
 .device-menu .call-settings-trigger svg {
   transition:
-    background-color var(--motion-fast) var(--ease-out),
-    border-color var(--motion-fast) var(--ease-out),
-    color var(--motion-fast) var(--ease-out),
-    opacity var(--motion-fast) var(--ease-out),
+    background-color var(--motion-hover) var(--ease-hover),
+    border-color var(--motion-hover) var(--ease-hover),
+    color var(--motion-hover) var(--ease-hover),
+    opacity var(--motion-hover) var(--ease-hover),
     transform var(--motion-fast) var(--ease-out);
 }
 .call-settings-panel:popover-open,
@@ -1684,7 +1684,7 @@
   grid-template-columns: minmax(0, 1fr) auto auto;
   align-items: center;
   border-radius: var(--radius);
-  transition: background-color var(--motion-fast) var(--ease-out);
+  transition: background-color var(--motion-hover) var(--ease-hover);
 }
 .channel-row:has(.channel-link[aria-current]) {
   background: rgb(var(--accent-rgb) / 0.14);
@@ -3602,7 +3602,7 @@ button.voice-strip-open {
   font: inherit;
   text-align: left;
   cursor: pointer;
-  transition: background-color var(--motion-fast) var(--ease-out);
+  transition: background-color var(--motion-hover) var(--ease-hover);
 }
 @media (hover: hover) {
   .voice-drawer-others:hover {
@@ -3662,7 +3662,7 @@ button.voice-strip-open {
   border-left: 2px solid var(--border);
   border-radius: 0 var(--radius-item) var(--radius-item) 0;
   cursor: pointer;
-  transition: background-color var(--motion-fast) var(--ease-out);
+  transition: background-color var(--motion-hover) var(--ease-hover);
 }
 .channel-voice-sub[data-own] {
   --live-face-gap: color-mix(in srgb, var(--voice-session-green) 11%, var(--surface-sidebar));
