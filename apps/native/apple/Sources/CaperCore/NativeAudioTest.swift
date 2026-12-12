@@ -139,8 +139,9 @@ import AppKit
     }
     private func render() {
         state.sync(); let voice = state.voice, mic = state.microphone
-        for (button, devices, id, label) in [(input, voice.availableInputs, voice.selectedInputID, "Microphone"), (output, voice.availableOutputs, voice.selectedOutputID, "Speaker")] {
-            button.title = (id ?? "").isEmpty ? "System default" : devices.first { $0.id == id }?.name ?? "Device unavailable"
+        for (button, isInput, label) in [(input, true, "Microphone"), (output, false, "Speaker")] {
+            let id = voice.chosenDeviceRow(input: isInput), row = voice.deviceRows(input: isInput).first { $0.id == id }
+            button.title = row.map { $0.isDefault ? "\($0.name) · Default" : $0.name } ?? "Device unavailable"
             button.setAccessibilityLabel(label); button.setAccessibilityValue(button.title); button.setAccessibilityHelp("Opens device choices")
         }
         input.isEnabled = !mic.recording && !state.preparing
@@ -166,19 +167,20 @@ import AppKit
     }
     private func choose(input: Bool) {
         guard picker == nil else { return }
-        let devices = input ? state.voice.availableInputs : state.voice.availableOutputs, selection = input ? state.voice.selectedInputID : state.voice.selectedOutputID
+        let rows = state.voice.deviceRows(input: input), selection = state.voice.chosenDeviceRow(input: input)
         let popover = NSPopover(); picker = popover; popover.behavior = .transient; popover.delegate = self
         let controller = NSViewController(), body = AppKitKit.stack([], spacing: 4)
         let close = AppKitKitButton("Close device picker") { [weak popover] in popover?.performClose(nil) }; close.keyEquivalent = "\u{1b}"
         body.addArrangedSubview(close)
-        for (id, name) in [("", "System default")] + devices.map({ ($0.id, $0.name) }) {
+        for row in rows {
+            let id = row.id, name = row.isDefault ? "\(row.name) · Default" : row.name
             let button = AppKitKitButton(name) { [weak self, weak popover] in self?.state.select(id, input: input); popover?.performClose(nil) }
             button.minimumHeight = 44; button.alignment = .left
-            button.setAccessibilityValue(id == (selection ?? "") ? "Selected" : "Not selected")
+            button.setAccessibilityValue(id == selection ? "Selected" : "Not selected")
             body.addArrangedSubview(button); AppKitKit.fillWidth(button, of: body)
         }
         controller.view = appKitKitScroll(body, insets: NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16))
-        popover.contentViewController = controller; popover.contentSize = NSSize(width: 320, height: min(380, 32 + 48 * CGFloat(devices.count + 2)))
+        popover.contentViewController = controller; popover.contentSize = NSSize(width: 320, height: min(380, 32 + 48 * CGFloat(rows.count + 1)))
         let anchor = input ? self.input : output
         popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
         controller.view.window?.makeFirstResponder(close)

@@ -3489,13 +3489,10 @@ impl App {
             }
             MenuKind::Input | MenuKind::Output => {
                 let input = m.kind == MenuKind::Input;
-                let n = self.live.as_ref().map_or(0, |l| {
-                    if input {
-                        l.voice.inputs.len()
-                    } else {
-                        l.voice.outputs.len()
-                    }
-                });
+                let n = self
+                    .live
+                    .as_ref()
+                    .map_or(1, |l| l.voice.device_rows(input).len());
                 std::iter::once(Line::Heading(
                     if input {
                         "Input device"
@@ -3504,7 +3501,7 @@ impl App {
                     }
                     .into(),
                 ))
-                .chain((0..=n).map(Line::Item))
+                .chain((0..n).map(Line::Item))
                 .collect()
             }
         }
@@ -3516,18 +3513,29 @@ impl App {
         let Some(v) = self.live.as_ref().map(|l| &l.voice) else {
             return String::new();
         };
-        let devices = match kind {
-            Some(MenuKind::Input) => &v.inputs,
-            Some(MenuKind::Output) => &v.outputs,
+        let input = match kind {
+            Some(MenuKind::Input) => true,
+            Some(MenuKind::Output) => false,
             _ => return menu_item(k).into(),
         };
-        match k {
-            0 => "System default".into(),
-            k => devices
-                .get(k - 1)
-                .map(|(_, n)| n.clone())
-                .unwrap_or_default(),
+        match v.device_rows(input).into_iter().nth(k) {
+            Some((_, Some(name))) => name,
+            Some((None, None)) => "System default".into(),
+            _ => String::new(),
         }
+    }
+
+    /// Whether item `k` of a device menu follows the system default while
+    /// named for its device, so it shows the Default tag.
+    pub fn account_item_default(&self, k: usize) -> bool {
+        let (Some(m), Some(live)) = (&self.account_menu, &self.live) else {
+            return false;
+        };
+        k == 0
+            && m.kind != MenuKind::DoNotDisturb
+            && live.voice.device_rows(m.kind == MenuKind::Input)[0]
+                .1
+                .is_some()
     }
 
     /// Whether item `k` of a device menu is the chosen device.
@@ -3535,16 +3543,8 @@ impl App {
         let (Some(m), Some(live)) = (&self.account_menu, &self.live) else {
             return false;
         };
-        let v = &live.voice;
-        let (saved, devices) = match m.kind {
-            MenuKind::DoNotDisturb => return false,
-            MenuKind::Input => (&v.preferences.input, &v.inputs),
-            MenuKind::Output => (&v.preferences.output, &v.outputs),
-        };
-        match saved {
-            None => k == 0,
-            Some(id) => k > 0 && devices.get(k - 1).is_some_and(|(guid, _)| guid == id),
-        }
+        m.kind != MenuKind::DoNotDisturb
+            && live.voice.chosen_device_row(m.kind == MenuKind::Input) == Some(k)
     }
 
     /// The rail footer's tiles (`Notifications`, and team-only `Feedback`),
@@ -4206,15 +4206,19 @@ impl App {
         let (mx, my, mw, mh) = self.account_menu_rect();
         self.settings_p.ensure(g, px(mw), px(mh))?;
         self.settings_p.offset((mx * s).round(), (my * s).round())?;
-        let lines: Vec<(Line, String, bool)> = self
+        let lines: Vec<(Line, String, bool, bool)> = self
             .account_lines()
             .into_iter()
             .map(|line| {
-                let (label, checked) = match line {
-                    Line::Item(k) => (self.account_item_label(k), self.account_item_checked(k)),
-                    _ => (String::new(), false),
+                let (label, checked, default) = match line {
+                    Line::Item(k) => (
+                        self.account_item_label(k),
+                        self.account_item_checked(k),
+                        self.account_item_default(k),
+                    ),
+                    _ => (String::new(), false, false),
                 };
-                (line, label, checked)
+                (line, label, checked, default)
             })
             .collect();
         // Until notification settings load, Do Not Disturb's choices can't save.
@@ -4225,7 +4229,7 @@ impl App {
             fill_round(dc, r, RADIUS_POPOVER, &g.brushes.surface);
             stroke_round(dc, r, RADIUS_POPOVER, &g.brushes.border);
             let mut y = 6.0;
-            for (line, label, checked) in &lines {
+            for (line, label, checked, default) in &lines {
                 let h = line.height();
                 match line {
                     Line::Heading(heading) => {
@@ -4294,7 +4298,24 @@ impl App {
                                 1.0,
                             );
                         }
-                        let l = g.layout(&gfx::wide(label), &g.formats.dialog_note, w - 62.0)?;
+                        // The system default's device keeps its tag; its name gives way.
+                        let tag = if *default {
+                            let t = g.layout(&gfx::wide("Default"), &g.formats.direct_note, w)?;
+                            unsafe { t.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)? };
+                            let tm = gfx::metrics(&t);
+                            text::draw(
+                                dc,
+                                &t,
+                                x + w - 32.0 - tm.width,
+                                y + (h - tm.height) / 2.0,
+                                &g.brushes.muted,
+                            );
+                            tm.width + 8.0
+                        } else {
+                            0.0
+                        };
+                        let l =
+                            g.layout(&gfx::wide(label), &g.formats.dialog_note, w - 62.0 - tag)?;
                         // A long device name ends in an ellipsis before the check.
                         unsafe {
                             l.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;

@@ -2618,7 +2618,10 @@ final class CaperParityUITests: XCTestCase {
         device.tap()
         let close = app.buttons["Close device picker"]
         XCTAssertTrue(close.waitForExistence(timeout: 3))
-        XCTAssertTrue(app.buttons["System default"].exists)
+        // The default's row is named for its device when macOS reports one.
+        let isDefault = NSPredicate(format: "label == 'System default' OR label ENDSWITH ' · Default'")
+        let followDefault = app.buttons.matching(isDefault).firstMatch
+        XCTAssertTrue(followDefault.exists)
         capture("audio-device-picker-open", app: app)
         app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
         XCTAssertFalse(close.exists)
@@ -2626,9 +2629,10 @@ final class CaperParityUITests: XCTestCase {
         XCTAssertEqual(volume.value as? String, originalVolume)
         capture("audio-device-picker-dismissed", app: app)
         device.tap()
-        app.buttons["System default"].tap()
+        let defaultLabel = followDefault.label
+        followDefault.tap()
         XCTAssertFalse(close.exists)
-        XCTAssertEqual(device.value as? String, "System default")
+        XCTAssertEqual(device.value as? String, defaultLabel)
     }
 
     /// AppKit reports a switch's value as a number (0 or 1), not a string.

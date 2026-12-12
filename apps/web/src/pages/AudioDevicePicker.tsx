@@ -1,21 +1,34 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { Bluetooth, ChevronRight, Headphones, Headset, Mic, Monitor, Speaker, X } from "lucide-react";
 
+/**
+ * Each device once, the system default first. Its row (id "") follows the
+ * default as it changes, so the device it is right now is not listed again.
+ */
 export function audioDeviceOptions(devices: MediaDeviceInfo[], input: boolean) {
   const matching = devices
     .filter((device) => device.kind === (input ? "audioinput" : "audiooutput"))
     .map((device) => ({
       deviceId: device.deviceId,
+      groupId: device.groupId,
       // Chromium appends USB vendor/product IDs; keep model names and routing IDs intact.
       label: device.label.replace(/\s*\([0-9a-f]{4}:[0-9a-f]{4}\)\s*$/i, ""),
     }));
-  const defaultName = matching
-    .find((device) => device.deviceId === "default")
-    ?.label.replace(/^Default\s*[-–]\s*/i, "");
+  // Chromium lists the default and Windows' communications device as extra
+  // entries; other browsers list the default device first.
+  const chromium = matching.find((device) => device.deviceId === "default");
+  const physical = matching.filter(
+    (device) => device.deviceId && device.deviceId !== "default" && device.deviceId !== "communications",
+  );
+  const defaultName = chromium?.label.replace(/^Default\s*[-–]\s*/i, "");
+  const current = chromium
+    ? (physical.find((device) => device.label === defaultName && device.groupId === chromium.groupId) ??
+      physical.find((device) => device.label === defaultName))
+    : physical[0];
   return [
-    { id: "", label: "System default", detail: defaultName || "Follows system sound settings" },
-    ...matching
-      .filter((device) => device.deviceId && device.deviceId !== "default")
+    { id: "", label: (current?.label ?? defaultName) || "System default", detail: "Default" },
+    ...physical
+      .filter((device) => device !== current)
       .map((device) => ({
         id: device.deviceId,
         label: device.label || (input ? "Microphone" : "Audio output"),
@@ -134,12 +147,12 @@ export default function AudioDevicePicker({
         aria-controls={open ? id : undefined}
         onClick={() => setOpen(!open)}
       >
-        <DeviceIcon label={selected.detail || selected.label} input={input} />
+        <DeviceIcon label={selected.label} input={input} />
         <span>
           <strong>{title}</strong>
           <small id={`${id}-summary`}>
             {selected.label}
-            {selected.id === "" && selected.detail !== "Follows system sound settings" ? ` — ${selected.detail}` : ""}
+            {selected.detail && ` · ${selected.detail}`}
           </small>
         </span>
         <ChevronRight aria-hidden="true" />
@@ -191,7 +204,7 @@ export default function AudioDevicePicker({
                 }}
               >
                 <span className="audio-device-radio" aria-hidden="true" />
-                <DeviceIcon label={option.detail || option.label} input={input} />
+                <DeviceIcon label={option.label} input={input} />
                 <span>
                   {option.label}
                   {option.detail && <small>{option.detail}</small>}

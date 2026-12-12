@@ -226,6 +226,9 @@ public final class VoiceClient {
     public var availableOutputs: [AudioDevice] = []
     public var selectedInputID: String?
     public var selectedOutputID: String?
+    /// macOS: the devices the system default input and output are now.
+    public var defaultInputID: String?
+    public var defaultOutputID: String?
     #if os(iOS)
     /// iPhone: calls play through the loudspeaker (the default) or, when off,
     /// the earpiece. Headphones, Bluetooth and AirPlay still take over.
@@ -1474,7 +1477,26 @@ public final class VoiceClient {
         availableOutputs = CaperMacAudioDevice.outputRoutes().map { AudioDevice(id: $0.uid, name: $0.name) }
         selectedInputID = audioDevice.inputUID
         selectedOutputID = audioDevice.outputUID
+        defaultInputID = CaperMacAudioDevice.defaultRouteUID(true)
+        defaultOutputID = CaperMacAudioDevice.defaultRouteUID(false)
         #endif
+    }
+
+    /// A device menu's rows: following the system default first, named for
+    /// the device it is now, then every other device once. `id` "" follows
+    /// the default; `isDefault` marks the row that shows the Default tag.
+    public func deviceRows(input: Bool) -> [(id: String, name: String, isDefault: Bool)] {
+        let devices = input ? availableInputs : availableOutputs
+        let current = devices.first { $0.id == (input ? defaultInputID : defaultOutputID) }
+        return [("", current?.name ?? "System default", current != nil)]
+            + devices.filter { $0.id != current?.id }.map { ($0.id, $0.name, false) }
+    }
+
+    /// The `deviceRows` id shown as chosen: a pin to the default's device
+    /// shows on the default's row.
+    public func chosenDeviceRow(input: Bool) -> String {
+        let selected = (input ? selectedInputID : selectedOutputID) ?? ""
+        return selected == (input ? defaultInputID : defaultOutputID) ? "" : selected
     }
 
     /// RMS of the latest natural microphone-comparison chunk (local input meter).

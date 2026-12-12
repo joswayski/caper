@@ -73,7 +73,7 @@ import type { CallViewState, Participant } from "../media/types";
 import { DEFAULT_VOICE_PROCESSING_STRENGTH } from "../media/voice-processing";
 import MicPlayback, { SpeakerTest } from "./MicPlayback";
 import AudioDiagnostics from "./AudioDiagnostics";
-import AudioDevicePicker, { audioDeviceOptions } from "./AudioDevicePicker";
+import AudioDevicePicker from "./AudioDevicePicker";
 import VoiceActivity from "./VoiceActivity";
 import { Speaking, SpeakingStore } from "./speaking";
 import ChannelSidebar from "./ChannelSidebar";
@@ -1555,12 +1555,14 @@ export default function Call({
         .enumerateDevices()
         .then((next) => {
           setDevices(next);
-          const inputs = audioDeviceOptions(next, true);
-          const outputs = audioDeviceOptions(next, false);
-          setDeviceId((current) => (inputs.some(({ id }) => id === current) ? current : ""));
+          // A device the Default row stands for is still plugged in and pinnable.
+          const ids = (kind: MediaDeviceKind) => ["", ...next.filter((d) => d.kind === kind).map((d) => d.deviceId)];
+          const inputs = ids("audioinput");
+          const outputs = ids("audiooutput");
+          setDeviceId((current) => (inputs.includes(current) ? current : ""));
           // The client must stop asking for an unplugged input by its exact ID.
-          clientRef.current?.microphoneDevicesChanged(inputs.map(({ id }) => id));
-          setOutput((current) => (outputs.some(({ id }) => id === current) ? current : ""));
+          clientRef.current?.microphoneDevicesChanged(inputs);
+          setOutput((current) => (outputs.includes(current) ? current : ""));
         })
         .catch(() => setActionError("Device list unavailable. Use system settings."));
     update();

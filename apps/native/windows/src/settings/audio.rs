@@ -71,23 +71,22 @@ pub struct AudioSnap {
     pub meter: Vec<u8>,
 }
 
-fn default_label(name: &Option<String>, refreshing: bool) -> String {
-    match name {
-        Some(name) => format!("System default \u{2014} {name}"),
-        None if refreshing => "System default \u{2014} finding device\u{2026}".into(),
-        None => "System default \u{2014} name unavailable".into(),
+/// A device row's label: the system default's row is named for its device,
+/// with the Default tag.
+fn row_label(id: &Option<String>, name: &Option<String>) -> String {
+    match (id, name) {
+        (None, Some(name)) => format!("{name} \u{b7} Default"),
+        (None, None) => "System default".into(),
+        (Some(_), name) => name.clone().unwrap_or_default(),
     }
 }
 
 pub fn snapshot(v: &Voice) -> AudioSnap {
-    let choices = |default: &Option<String>, list: &[(String, String)]| {
-        std::iter::once(default_label(default, v.refreshing_devices))
-            .chain(list.iter().map(|(_, name)| name.clone()))
+    let choices = |input: bool| {
+        v.device_rows(input)
+            .iter()
+            .map(|(id, name)| row_label(id, name))
             .collect()
-    };
-    let chosen = |saved: &Option<String>, list: &[(String, String)]| match saved {
-        None => Some(0),
-        Some(id) => list.iter().position(|(guid, _)| guid == id).map(|k| k + 1),
     };
     let (mic, recorded, elapsed) = match &v.microphone {
         MicrophoneState::Idle => (Mic::Idle, None, None),
@@ -105,10 +104,10 @@ pub fn snapshot(v: &Voice) -> AudioSnap {
     };
     let p = &v.preferences;
     AudioSnap {
-        inputs: choices(&v.default_input, &v.inputs),
-        outputs: choices(&v.default_output, &v.outputs),
-        input: chosen(&p.input, &v.inputs),
-        output: chosen(&p.output, &v.outputs),
+        inputs: choices(true),
+        outputs: choices(false),
+        input: v.chosen_device_row(true),
+        output: v.chosen_device_row(false),
         refreshing: v.refreshing_devices,
         device_error: v.device_error.clone(),
         input_percent: p.input_percent,
@@ -734,19 +733,20 @@ impl App {
     }
 
     /// The Audio test's or an account bar chevron's choice `k` of the
-    /// microphones (`input`) or speakers: the system default (0) or device
-    /// `k - 1`, saved at once.
+    /// microphones (`input`) or speakers: row `k` of `Voice::device_rows`,
+    /// saved at once.
     pub(crate) fn pick_device(&mut self, input: bool, k: usize) {
         let Some(live) = &mut self.live else { return };
         let v = &mut live.voice;
-        let devices = if input { &v.inputs } else { &v.outputs };
-        match (k.checked_sub(1).map(|k| devices.get(k).cloned()), input) {
-            (None, true) => v.command(VoiceOperation::DefaultInput),
-            (None, false) => v.command(VoiceOperation::DefaultOutput),
-            (Some(Some((id, _))), true) => v.command(VoiceOperation::Input(id)),
-            (Some(Some((id, _))), false) => v.command(VoiceOperation::Output(id)),
-            (Some(None), _) => return,
-        }
+        let Some((id, _)) = v.device_rows(input).into_iter().nth(k) else {
+            return;
+        };
+        v.command(match (id, input) {
+            (None, true) => VoiceOperation::DefaultInput,
+            (None, false) => VoiceOperation::DefaultOutput,
+            (Some(id), true) => VoiceOperation::Input(id),
+            (Some(id), false) => VoiceOperation::Output(id),
+        });
         save_preferences(&live.voice.preferences);
         self.voice_changed();
     }

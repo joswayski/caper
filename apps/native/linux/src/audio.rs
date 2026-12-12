@@ -56,23 +56,22 @@ fn slider(min: f64, max: f64) -> gtk::Scale {
 }
 
 impl App {
-    fn default_device_label(&self, input: bool) -> String {
-        let voice = self.voice.borrow();
-        let name = if input {
-            &voice.default_input
-        } else {
-            &voice.default_output
-        };
-        name.as_ref().map_or_else(
-            || {
-                if voice.refreshing_devices {
-                    "System default — finding device…".into()
-                } else {
-                    "System default — name unavailable".into()
-                }
-            },
-            |name| format!("System default — {name}"),
-        )
+    /// The device menus' rows: the system default named for its device,
+    /// with the Default tag, then every other device once.
+    fn device_choices(&self, input: bool) -> Vec<(Option<String>, String)> {
+        self.voice
+            .borrow()
+            .device_rows(input)
+            .into_iter()
+            .map(|(id, name)| {
+                let label = match (&id, name) {
+                    (None, Some(name)) => format!("{name} · Default"),
+                    (None, None) => "System default".into(),
+                    (Some(_), name) => name.unwrap_or_default(),
+                };
+                (id, label)
+            })
+            .collect()
     }
 
     pub(super) fn open_audio(self: &Rc<Self>) {
@@ -435,10 +434,7 @@ impl App {
         let Some(dialog) = audio.as_ref() else {
             return;
         };
-        let labels = [
-            self.default_device_label(true),
-            self.default_device_label(false),
-        ];
+        let choices = [self.device_choices(true), self.device_choices(false)];
         let mut voice = self.voice.borrow_mut();
         voice.sample_input_meter(Instant::now());
         let idle = matches!(voice.microphone, MicrophoneState::Idle);
@@ -449,14 +445,9 @@ impl App {
             } else {
                 (&voice.preferences.output, &voice.outputs)
             };
-            let default = &labels[usize::from(!picker.input)];
-            let mut ids = vec![None];
-            let mut names = vec![default.clone()];
-            for (id, name) in devices {
-                ids.push(Some(id.clone()));
-                names.push(name.clone());
-            }
-            let selected = match ids.iter().position(|id| id == preferred) {
+            let (mut ids, mut names): (Vec<_>, Vec<_>) =
+                choices[usize::from(!picker.input)].iter().cloned().unzip();
+            let selected = match voice.chosen_device_row(picker.input) {
                 Some(index) => index,
                 None => {
                     ids.push(preferred.clone());
@@ -714,22 +705,18 @@ impl App {
             if input { "Microphone" } else { "Audio output" },
             &["muted", "small", "strong"],
         ));
-        let (devices, selected) = if input {
-            (voice.inputs.clone(), voice.preferences.input.clone())
+        let devices = if input {
+            voice.inputs.clone()
         } else {
-            (voice.outputs.clone(), voice.preferences.output.clone())
+            voice.outputs.clone()
         };
         let refreshing = voice.refreshing_devices;
         let error = voice.device_error.clone();
         let preferences = voice.preferences.clone();
         drop(voice);
         let mut group: Option<gtk::CheckButton> = None;
-        let choices = std::iter::once((None, self.default_device_label(input))).chain(
-            devices
-                .iter()
-                .map(|(id, name)| (Some(id.clone()), name.clone())),
-        );
-        for (id, name) in choices {
+        let chosen = self.voice.borrow().chosen_device_row(input);
+        for (row, (id, name)) in self.device_choices(input).into_iter().enumerate() {
             let choice = crate::app::named::<gtk::CheckButton>("GtkCheckButton", &name);
             choice.set_label(Some(&name));
             if let Some(child) = choice.last_child().and_downcast::<gtk::Label>() {
@@ -741,7 +728,7 @@ impl App {
                 Some(first) => choice.set_group(Some(first)),
                 None => group = Some(choice.clone()),
             }
-            choice.set_active(selected == id);
+            choice.set_active(chosen == Some(row));
             let (weak, menu) = (Rc::downgrade(self), popover.clone());
             choice.connect_toggled(move |choice| {
                 if !choice.is_active() {

@@ -2282,8 +2282,8 @@ try {
     click("Output device");
     assert.equal(
       evaluate(`return document.querySelectorAll('[role="menuitemradio"]').length;`),
-      5,
-      "System default and its physical device remain distinct choices",
+      4,
+      "The system default's device is listed once, as the Default row",
     );
     browser("find", "role", "menuitemradio", "click", "--name", "Headphones", "--exact");
     assert.ok(evaluate(`return document.querySelector('.audio-device-summary').textContent.includes('Headphones');`));

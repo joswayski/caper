@@ -95,8 +95,9 @@ saved device fails explicitly rather than opening another microphone.
 
 Windows capture uses WebRTC's WASAPI **shared mode**, so another app's call
 does not normally block the microphone. Caper cannot bypass Windows microphone
-privacy settings or another application's exclusive access. **System default**
-resolves the normal Windows default device, not the communications default.
+privacy settings or another application's exclusive access. The device tagged
+**Default** follows the normal Windows default device, not the communications
+default.
 
 Voice and local audio tests open WebRTC sockets and can trigger a Windows
 Firewall prompt; Caper does not change firewall rules. The unsigned executable

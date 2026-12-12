@@ -4876,10 +4876,14 @@ unavailable and refuses to enable it, so WebRTC keeps its software AEC: with the
 DMO, WASAPI refuses `StartRecording` unless the same ADM is playing, and Caper's
 capture factory never plays.
 
-**System default** means the normal Windows input/output default, including at
-startup, replay and microphone reopen (WebRTC's implicit default is the
-communications default, which can differ). An explicit saved device never falls
-back to another microphone. Failed capture startup closes the publication gate and
+Device menus on web, Windows, Linux and macOS list each device once. The
+system default's device comes first with a **Default** tag; choosing it follows
+the default as it changes, and choosing any other device pins that device.
+Android and iOS list only the routes the system offers. On Windows the default
+is the normal input/output default, including at startup, replay and microphone
+reopen (WebRTC's implicit default is the communications default, which can
+differ). An explicit saved device never falls back to another microphone.
+Failed capture startup closes the publication gate and
 reports whether initialization or start failed. A failed input switch restores the
 previous route's live/muted intent while keeping old capture epochs fenced.
 

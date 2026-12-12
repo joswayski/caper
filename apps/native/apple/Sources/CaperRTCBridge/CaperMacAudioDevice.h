@@ -37,6 +37,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, assign) BOOL publicationEnabled;
 + (NSArray<CaperAudioRoute *> *)inputRoutes;
 + (NSArray<CaperAudioRoute *> *)outputRoutes;
+/// The UID of the device the system default input (YES) or output is now.
++ (nullable NSString *)defaultRouteUID:(BOOL)input;
 - (BOOL)selectInputUID:(NSString *)uid;
 - (BOOL)selectOutputUID:(NSString *)uid;
 /// Called on the main queue when the device list changed (NO), or when capture

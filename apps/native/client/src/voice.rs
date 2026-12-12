@@ -1955,6 +1955,53 @@ impl Voice {
         self.device_error = None;
     }
 
+    /// A device menu's rows (`input`: microphones, else speakers): following
+    /// the system default first, then every device it isn't right now, so
+    /// that device is listed once. Each row is the preference it saves
+    /// (`None`: the default) and its name, the default's when known.
+    pub fn device_rows(&self, input: bool) -> Vec<(Option<String>, Option<String>)> {
+        let (default, devices) = self.default_and_devices(input);
+        let current = devices
+            .iter()
+            .position(|(_, name)| Some(name) == default.as_ref());
+        std::iter::once((None, default.clone()))
+            .chain(
+                devices
+                    .iter()
+                    .enumerate()
+                    .filter(|(k, _)| Some(*k) != current)
+                    .map(|(_, (id, name))| (Some(id.clone()), Some(name.clone()))),
+            )
+            .collect()
+    }
+
+    /// The `device_rows` row shown as chosen: a pin to the device the
+    /// default is right now shows on the default's row. `None` while the
+    /// saved device isn't connected.
+    pub fn chosen_device_row(&self, input: bool) -> Option<usize> {
+        let saved = if input {
+            &self.preferences.input
+        } else {
+            &self.preferences.output
+        };
+        let rows = self.device_rows(input);
+        rows.iter().position(|(id, _)| id == saved).or_else(|| {
+            let (_, devices) = self.default_and_devices(input);
+            devices
+                .iter()
+                .any(|(id, _)| Some(id) == saved.as_ref())
+                .then_some(0)
+        })
+    }
+
+    fn default_and_devices(&self, input: bool) -> (&Option<String>, &[(String, String)]) {
+        if input {
+            (&self.default_input, &self.inputs)
+        } else {
+            (&self.default_output, &self.outputs)
+        }
+    }
+
     pub fn command(&mut self, operation: VoiceOperation) {
         let active = matches!(
             self.state.phase,
@@ -2552,6 +2599,36 @@ mod tests {
             200
         );
         assert_eq!(Preferences::restore("broken"), Preferences::default());
+    }
+
+    #[test]
+    fn device_rows_list_the_default_s_device_once_as_the_default_row() {
+        let mut voice = Voice::new(
+            Url::parse("http://127.0.0.1:9/").unwrap(),
+            Repaint::new(|_| ()),
+        );
+        let device = |id: &str, name: &str| (id.to_owned(), name.to_owned());
+        let row = |id: Option<&str>, name: &str| (id.map(str::to_owned), Some(name.to_owned()));
+        voice.inputs = vec![device("built-in", "Built-in"), device("usb", "HyperX")];
+        voice.outputs = vec![device("hdmi", "Monitor")];
+        voice.default_input = Some("HyperX".into());
+        assert_eq!(
+            voice.device_rows(true),
+            [row(None, "HyperX"), row(Some("built-in"), "Built-in")]
+        );
+        // An unknown default hides nothing.
+        assert_eq!(
+            voice.device_rows(false),
+            [(None, None), row(Some("hdmi"), "Monitor")]
+        );
+        assert_eq!(voice.chosen_device_row(true), Some(0));
+        voice.preferences.input = Some("built-in".into());
+        assert_eq!(voice.chosen_device_row(true), Some(1));
+        // A pin to the default's device shows on the default's row.
+        voice.preferences.input = Some("usb".into());
+        assert_eq!(voice.chosen_device_row(true), Some(0));
+        voice.preferences.input = Some("gone".into());
+        assert_eq!(voice.chosen_device_row(true), None);
     }
 
     #[test]

@@ -219,14 +219,13 @@ import CaperCore
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     deinit { refresh?.cancel() }
     private func render() {
-        let routes = input ? voice.availableInputs : voice.availableOutputs
-        let ids = [""] + routes.map(\.id), names = ["System default"] + routes.map(\.name)
+        let rows = voice.deviceRows(input: input)
+        let ids = rows.map(\.id), names = rows.map { $0.isDefault ? "\($0.name) · Default" : $0.name }
         if ids != deviceIDs || names != deviceNames {
             deviceIDs = ids; deviceNames = names
             devices.items = names
         }
-        let selected = (input ? voice.selectedInputID : voice.selectedOutputID) ?? ""
-        devices.selectedIndex = ids.firstIndex(of: selected) ?? 0
+        devices.selectedIndex = ids.firstIndex(of: voice.chosenDeviceRow(input: input)) ?? 0
         slider.setValue(input ? voice.inputGain : voice.outputGain)
         volume.stringValue = "\(input ? "Input" : "Output") volume · \(slider.integerValue)%"
     }

@@ -991,6 +991,9 @@ fn name(a: &App, id: Id) -> String {
             .1
             .get(k)
             .map_or_else(String::new, crate::directs::MenuItem::label),
+        Id::AccountItem(k) if a.account_item_default(k) => {
+            format!("{}, Default", a.account_item_label(k))
+        }
         Id::AccountItem(k) => a.account_item_label(k),
         Id::Direct(k) => a
             .direct_rows()

@@ -162,6 +162,8 @@ static OSStatus CaperDefaultRouteChanged(AudioObjectID object, UInt32 count,
                 // A microphone test holds the input and refuses the switch; that is not a loss.
                 if (!strong.inputUID.length && ![strong selectInputUID:@""] && !strong.isComparing) {
                     CaperNotifyInputRoutesChanged(strong, YES);
+                } else {
+                    CaperNotifyInputRoutesChanged(strong, NO);
                 }
             });
         } else if (addresses[i].mSelector == kAudioHardwarePropertyDefaultOutputDevice) {
@@ -170,6 +172,7 @@ static OSStatus CaperDefaultRouteChanged(AudioObjectID object, UInt32 count,
                 CaperMacAudioDevice *strong = weakDevice;
                 if (!strong) { return; }
                 if (!strong.outputUID.length) { [strong selectOutputUID:@""]; }
+                CaperNotifyInputRoutesChanged(strong, NO);
             });
         } else if (addresses[i].mSelector == kAudioHardwarePropertyDevices) {
             CaperNotifyInputRoutesChanged(device, NO);
@@ -310,6 +313,15 @@ static OSStatus CaperDefaultRouteChanged(AudioObjectID object, UInt32 count,
 }
 + (NSArray<CaperAudioRoute *> *)inputRoutes { return CaperRoutes(YES); }
 + (NSArray<CaperAudioRoute *> *)outputRoutes { return CaperRoutes(NO); }
++ (nullable NSString *)defaultRouteUID:(BOOL)input {
+    AudioDeviceID device = CaperResolveRoute(@"", input);
+    if (device == kAudioObjectUnknown) { return nil; }
+    AudioObjectPropertyAddress address = CaperAddress(kAudioDevicePropertyDeviceUID, kAudioObjectPropertyScopeGlobal);
+    CFStringRef uid = NULL;
+    UInt32 size = sizeof(CFStringRef);
+    if (AudioObjectGetPropertyData(device, &address, 0, NULL, &size, &uid) != noErr || !uid) { return nil; }
+    return (__bridge_transfer NSString *)uid;
+}
 - (uint32_t)resolvedOutputDeviceID { return CaperResolveRoute(self.outputUID, NO); }
 - (NSInteger)inputGain { return atomic_load(&_gain); }
 - (void)setInputGain:(NSInteger)value {

@@ -6,30 +6,40 @@ import Call from "./Call";
 import AudioDevicePicker, { audioDeviceOptions } from "./AudioDevicePicker";
 import { STRIP_FACES, callCardFaces, liveNames } from "../media/live-now";
 
-test("device choices keep system routing distinct from explicit devices with the same label", () => {
-  const device = (deviceId: string, label: string, kind: MediaDeviceKind = "audiooutput") =>
-    ({ deviceId, label, kind, groupId: "", toJSON: () => ({}) }) as MediaDeviceInfo;
+test("device choices list the system default's device once, as the Default row", () => {
+  const device = (deviceId: string, label: string, kind: MediaDeviceKind = "audiooutput", groupId = "") =>
+    ({ deviceId, label, kind, groupId, toJSON: () => ({}) }) as MediaDeviceInfo;
+  // Two identical models: the default's group picks which one it stands for.
   const devices = [
-    device("default", "Default - Headphones"),
-    device("first", "Headphones"),
-    device("second", "Headphones"),
+    device("default", "Default - Headphones", "audiooutput", "b"),
+    device("first", "Headphones", "audiooutput", "a"),
+    device("second", "Headphones", "audiooutput", "b"),
     device("mic", "Microphone", "audioinput"),
   ];
   expect(audioDeviceOptions(devices, false)).toEqual([
-    { id: "", label: "System default", detail: "Headphones" },
+    { id: "", label: "Headphones", detail: "Default" },
     { id: "first", label: "Headphones", detail: "" },
-    { id: "second", label: "Headphones", detail: "" },
   ]);
-  expect(audioDeviceOptions([], true)).toEqual([
-    { id: "", label: "System default", detail: "Follows system sound settings" },
+  // Browsers without a "default" entry list the default device first.
+  expect(audioDeviceOptions(devices, true)).toEqual([{ id: "", label: "Microphone", detail: "Default" }]);
+  expect(audioDeviceOptions([device("x", "", "audioinput"), device("y", "", "audioinput")], true)).toEqual([
+    { id: "", label: "System default", detail: "Default" },
+    { id: "y", label: "Microphone", detail: "" },
   ]);
+  expect(audioDeviceOptions([], true)).toEqual([{ id: "", label: "System default", detail: "Default" }]);
   const markup = renderToStaticMarkup(
     <AudioDevicePicker title="Output device" devices={devices} value="first" onChange={() => {}} />,
   );
   expect(markup).toContain('aria-expanded="false"');
   expect(markup).toContain("Headphones");
-  expect(markup).not.toContain("System default");
+  expect(markup).not.toContain("Default");
   expect(markup).not.toContain('role="menuitemradio"');
+  // Pinning the device the Default row stands for shows that row as chosen.
+  expect(
+    renderToStaticMarkup(
+      <AudioDevicePicker title="Output device" devices={devices} value="second" onChange={() => {}} />,
+    ),
+  ).toContain("Headphones · Default");
 });
 
 test.each(["audioinput", "audiooutput"] as const)("device labels hide USB IDs without changing %s routing", (kind) => {
@@ -42,12 +52,11 @@ test.each(["audioinput", "audiooutput"] as const)("device labels hide USB IDs wi
     "",
   ];
   const devices = labels.map(
-    (label, i) => ({ deviceId: i ? `device-${i}` : "default", label, kind }) as MediaDeviceInfo,
+    (label, i) =>
+      ({ deviceId: ["default", "device-1", "communications"][i] ?? `device-${i}`, label, kind }) as MediaDeviceInfo,
   );
   expect(audioDeviceOptions(devices, kind === "audioinput")).toEqual([
-    { id: "", label: "System default", detail: "Microphone (HyperX QuadCast 2 S)" },
-    { id: "device-1", label: "Microphone (HyperX QuadCast 2 S)", detail: "" },
-    { id: "device-2", label: "Communications - Microphone (HyperX QuadCast 2 S)", detail: "" },
+    { id: "", label: "Microphone (HyperX QuadCast 2 S)", detail: "Default" },
     { id: "device-3", label: "Headphones (Studio)", detail: "" },
     { id: "device-4", label: "Model (123:456)", detail: "" },
     { id: "device-5", label: kind === "audioinput" ? "Microphone" : "Audio output", detail: "" },
