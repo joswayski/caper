@@ -398,7 +398,8 @@ internal fun mergeVoiceRecordingsBlocking(
                     info.offset = 0
                     info.size = sampleSize
                     info.presentationTimeUs = timeOffsetUs + sampleTime
-                    info.flags = extractor.sampleFlags
+                    // Extractor and codec flags are different sets; a sync sample is a key frame.
+                    info.flags = if (extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
                     muxer.writeSampleData(trackIndex, buffer, info)
                     extractor.advance()
                 }

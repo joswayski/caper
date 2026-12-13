@@ -80,8 +80,8 @@ private data class ActivityInboxAccountSlice(
                 blockedIds = it.blockedIds,
             )
         }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = viewModel.state.value.let {
-        ActivityInboxAccountSlice(it.chatAuthorId ?: it.account?.id, it.directConversations, it.blockedIds)
+    }.collectAsStateWithLifecycle(initialValue = remember(viewModel) {
+        viewModel.state.value.let { ActivityInboxAccountSlice(it.chatAuthorId ?: it.account?.id, it.directConversations, it.blockedIds) }
     })
     val epoch = viewModel.accountEpoch
     val own = accountSlice.own
@@ -262,7 +262,7 @@ internal fun activityLocation(item: ActivityItem): String =
     }.collectAsStateWithLifecycle(initialValue = viewModel.profileDrafts.state.value[person] ?: ProfileMessageDraft())
     val capabilities by remember(viewModel) {
         viewModel.state.map { it.uploadsEnabled to (it.klipy != null) }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = viewModel.state.value.let { it.uploadsEnabled to (it.klipy != null) })
+    }.collectAsStateWithLifecycle(initialValue = remember(viewModel) { viewModel.state.value.let { it.uploadsEnabled to (it.klipy != null) } })
     val epoch = viewModel.accountEpoch
     val current = { viewModel.accountEpoch == epoch }
     DisposableEffect(person, epoch) { onDispose { pickerInteraction(false) } }

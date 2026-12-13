@@ -121,7 +121,7 @@ private enum class AddEmojiStage { Idle, Preparing, Saving }
 @Composable internal fun AddEmojiDialog(viewModel: CaperViewModel, initialSpaceId: String?, close: () -> Unit) {
     val emojiSpaces by remember(viewModel) {
         viewModel.state.map { it.emojiSpaces }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = viewModel.state.value.emojiSpaces)
+    }.collectAsStateWithLifecycle(initialValue = remember(viewModel) { viewModel.state.value.emojiSpaces })
     val allowed = remember(emojiSpaces) { emojiSpaces.orEmpty().filter { it.canCreate } }
     val epoch = remember { viewModel.accountEpoch }
     val context = LocalContext.current

@@ -257,26 +257,26 @@ def main():
             ),
             "the account bar's profile button",
         )
-        press(
-            wait(
-                lambda: next(
-                    (
-                        node
-                        for node in nodes(settings)
-                        if (node.get_name() or "") == "Do Not Disturb" and node.get_role_name() != "label"
-                    ),
-                    None,
+        dnd = wait(
+            lambda: next(
+                (
+                    node
+                    for node in nodes(settings)
+                    if (node.get_name() or "") == "Do Not Disturb" and node.get_role_name() != "label"
                 ),
-                "the Do Not Disturb switch",
-            )
+                None,
+            ),
+            "the Do Not Disturb switch",
         )
+        press(dnd)
         wait(lambda: find(settings, name="On · Until you turn it off"), "Do Not Disturb on in Settings")
         # Its tooltip, which GTK also reads as its description.
         wait(
             lambda: profile.get_description() == "Do Not Disturb · Until you turn it off",
             "the profile button reporting Do Not Disturb",
         )
-        press(wait(lambda: find(settings, name="Turn off Do Not Disturb"), "Turn off"))
+        # The same switch turns it off.
+        press(dnd)
         wait(
             lambda: profile.get_description() == "Status, Do Not Disturb & Profile",
             "Do Not Disturb off",
