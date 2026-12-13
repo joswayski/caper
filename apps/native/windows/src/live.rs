@@ -271,8 +271,9 @@ pub enum Update {
     },
     /// The profile card changed; Some((person, clear_draft)) closes it.
     Profile(Option<(String, bool)>),
-    /// Online account ids in the open space.
-    Presence(HashSet<String>),
+    /// Online account ids in the open space, each with whether they have
+    /// Do Not Disturb on.
+    Presence(HashMap<String, bool>),
     /// A large space's member list loaded a page or a search answered:
     /// the history rebuilt with them listed (`None` without a channel), and
     /// `Live::paging` changed.
@@ -655,7 +656,7 @@ pub struct Live {
     member_pages: Option<caper_client::member_pages::MemberPages>,
     member_watch: Option<(String, Vec<String>)>,
     member_query: String,
-    online_first: HashSet<String>,
+    online_first: HashMap<String, bool>,
     /// Older history: whether the server has more, a request in flight,
     /// and why the last one failed.
     pub has_more: bool,
@@ -1091,7 +1092,7 @@ impl Live {
             member_pages: None,
             member_watch: None,
             member_query: String::new(),
-            online_first: HashSet::new(),
+            online_first: HashMap::new(),
             has_more: false,
             loading_older: false,
             older_error: None,
@@ -3911,16 +3912,14 @@ impl Live {
     }
 
     /// Who is online: the first page's presence, and the members watched
-    /// by id that aren't offline.
-    pub fn online(&self) -> HashSet<String> {
+    /// by id that aren't offline, each with whether Do Not Disturb is on.
+    pub fn online(&self) -> HashMap<String, bool> {
         let mut online = self.online_first.clone();
         if let (Some(pages), Some((_, watched))) = (&self.member_pages, &self.member_watch) {
-            online.extend(
-                watched
-                    .iter()
-                    .filter(|id| pages.statuses.get(*id).is_some_and(|s| s != "offline"))
-                    .cloned(),
-            );
+            online.extend(watched.iter().filter_map(|id| {
+                let status = pages.statuses.get(id).filter(|s| *s != "offline")?;
+                Some((id.clone(), status == "dnd"))
+            }));
         }
         online
     }
@@ -8269,7 +8268,7 @@ impl Live {
                 self.online_first = members
                     .into_iter()
                     .filter(|p| p.status != "offline")
-                    .map(|p| p.user_id)
+                    .map(|p| (p.user_id, p.status == "dnd"))
                     .collect();
                 out.push(Update::Presence(self.online()));
             }
@@ -9008,6 +9007,7 @@ pub fn person(id: &str, name: &str, avatar: crate::avatars::Avatar) -> Person {
         initials: initials(name),
         color: color_for(id),
         online: false,
+        dnd: false,
         avatar,
     }
 }

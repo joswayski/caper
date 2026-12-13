@@ -211,7 +211,7 @@ import CaperCore
             let rows = members.filter {
                 guard !presence.isUnwatched($0) else { return false }
                 let status = presence.status(for: $0)
-                return section == .online ? status == .online || status == .idle : status == section
+                return section == .online ? status.connected : status == section
             }
             guard !rows.isEmpty else { continue }
             let label = section == .online ? "Online" : section == .offline ? "Offline" : "Status unavailable"
@@ -335,6 +335,8 @@ private final class MemberRow: NativeView {
     private let avatar = NativeAvatar()
     private let name: NSTextField
     private let badge = CALayer()
+    /// Do Not Disturb's moon, in the badge's place.
+    private let moon = NSImageView()
     private let status: PresenceStatus
     private let raised: Bool
     private let open: (NSView) -> Void
@@ -361,19 +363,28 @@ private final class MemberRow: NativeView {
         badge.zPosition = 1
         badge.isHidden = unwatched
         layer?.addSublayer(badge)
+        moon.image = NSImage(systemSymbolName: "moon.fill", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 7, weight: .bold))
+        moon.imageScaling = .scaleNone
+        moon.setAccessibilityElement(false)
+        moon.isHidden = unwatched || status != .dnd
+        // Over the badge, under the row's button so a click still opens the profile.
+        moon.wantsLayer = true
+        moon.layer?.zPosition = 2
+        addSubview(moon, positioned: .below, relativeTo: action)
         applyBadgeColors()
         setAccessibilityElement(true); setAccessibilityRole(.group)
         setAccessibilityIdentifier("member-\(member.id)")
-        let label = status == .online ? "Online" : status == .idle ? "Idle" : status == .offline ? "Offline" : "Status unavailable"
-        setAccessibilityLabel(unwatched ? member.displayName : "\(member.displayName), \(label)")
+        setAccessibilityLabel(unwatched ? member.displayName : "\(member.displayName), \(status.label)")
         name.setAccessibilityElement(false)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     private func applyBadgeColors() {
         let background = raised ? NativeStyle.sidebarRaised : NativeStyle.sidebar
         badge.backgroundColor = (status == .online ? NativeStyle.green : status == .idle
-            ? NSColor(srgbRed: 0.72, green: 0.60, blue: 0.35, alpha: 1) : NativeStyle.border).cgColor
+            ? NSColor(srgbRed: 0.72, green: 0.60, blue: 0.35, alpha: 1) : status == .dnd ? NativeStyle.raised : NativeStyle.border).cgColor
         badge.borderColor = background.cgColor
+        moon.contentTintColor = NativeStyle.text
     }
     override func applyTheme() {
         super.applyTheme()
@@ -390,7 +401,11 @@ private final class MemberRow: NativeView {
                             width: max(0, bounds.width - avatar.frame.maxX - 8 - inset), height: nameHeight)
         action.frame = bounds
         CATransaction.begin(); CATransaction.setDisableActions(true)
-        badge.frame = NSRect(x: avatar.frame.maxX - 10, y: avatar.frame.maxY - 10, width: 10, height: 10)
+        // Do Not Disturb's moon needs a larger badge, as on your own avatar.
+        let edge: CGFloat = status == .dnd ? 13 : 10
+        badge.frame = NSRect(x: avatar.frame.maxX - 10, y: avatar.frame.maxY - 10, width: edge, height: edge)
+        badge.cornerRadius = edge / 2
         CATransaction.commit()
+        moon.frame = badge.frame
     }
 }

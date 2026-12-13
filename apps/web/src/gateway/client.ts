@@ -7,7 +7,8 @@ const ACTIVITY_THROTTLE_MS = 1_000;
 const MAX_COMMAND_TIMEOUT_MS = 35_000;
 const MAX_SUBSCRIPTION_RETRIES = 8;
 
-export type PresenceStatus = "online" | "idle" | "offline";
+/** `dnd`: connected with Do Not Disturb on, which shows instead of online or idle. */
+export type PresenceStatus = "online" | "idle" | "dnd" | "offline";
 export interface PresenceMember {
   userId: string;
   status: PresenceStatus;
@@ -881,10 +882,13 @@ export function watchPresence(
         if (!value || typeof value !== "object") throw new Error("Invalid presence snapshot.");
         const event = value as { type?: unknown; members?: unknown };
         if (event.type !== "snapshot" || !Array.isArray(event.members)) throw new Error("Invalid presence snapshot.");
-        const members = event.members.filter((member): member is PresenceMember => {
-          if (!member || typeof member !== "object") return false;
-          const item = member as Partial<PresenceMember>;
-          return typeof item.userId === "string" && ["online", "idle", "offline"].includes(item.status ?? "");
+        const members = event.members.flatMap((member): PresenceMember[] => {
+          if (!member || typeof member !== "object") return [];
+          const item = member as { userId?: unknown; status?: unknown; doNotDisturb?: unknown };
+          if (typeof item.userId !== "string") return [];
+          if (item.status !== "online" && item.status !== "idle" && item.status !== "offline") return [];
+          const status = item.doNotDisturb === true && item.status !== "offline" ? "dnd" : item.status;
+          return [{ userId: item.userId, status }];
         });
         if (members.length !== event.members.length) throw new Error("Invalid presence snapshot.");
         onMembers(members);

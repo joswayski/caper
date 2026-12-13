@@ -21,6 +21,7 @@ class PresenceLabelTest {
     @Test fun `labels match the web PresenceDot`() {
         assertEquals("Online", presenceLabel("online", live = true))
         assertEquals("Idle", presenceLabel("idle", live = true))
+        assertEquals("Do Not Disturb", presenceLabel("dnd", live = true))
         assertEquals("Offline (last known; reconnecting)", presenceLabel("offline", live = false))
         assertEquals("Status unavailable", presenceLabel(null, live = true))
     }

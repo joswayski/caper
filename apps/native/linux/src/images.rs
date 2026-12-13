@@ -368,6 +368,19 @@ impl Images {
         Some(texture)
     }
 
+    /// Do Not Disturb's moon, for an avatar's overlay: it covers the
+    /// presence dot and lets the pointer through to its tooltip.
+    pub fn moon_badge(&self) -> gtk::Box {
+        let moon = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        moon.add_css_class("dnd-badge");
+        moon.append(&self.icon_image(Icon::Moon, "#b9bcbe", 9));
+        moon.set_halign(gtk::Align::End);
+        moon.set_valign(gtk::Align::End);
+        moon.set_can_target(false);
+        moon.set_visible(false);
+        moon
+    }
+
     pub fn icon_image(&self, icon: Icon, color: &'static str, size: i32) -> gtk::Image {
         // Icons decorate a named control or sit beside their text; screen
         // readers skip them.
@@ -1159,7 +1172,7 @@ impl AvatarView {
         }
     }
 
-    /// `online`, `idle`, or anything else for offline.
+    /// `online`, `idle`, `dnd` (under a `moon_badge`), or anything else for offline.
     pub fn set_presence(&self, status: &str) {
         if let Some(dot) = &self.dot {
             dot.set_css_classes(&[
@@ -1167,12 +1180,14 @@ impl AvatarView {
                 match status {
                     "online" => "online",
                     "idle" => "idle",
+                    "dnd" => "dnd",
                     _ => "offline",
                 },
             ]);
             dot.set_tooltip_text(Some(match status {
                 "online" => "Online",
                 "idle" => "Idle",
+                "dnd" => "Do Not Disturb",
                 _ => "Offline",
             }));
         }

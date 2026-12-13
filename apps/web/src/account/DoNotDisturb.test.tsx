@@ -21,7 +21,7 @@ function stubDnd(pausedUntil: "forever" | string | null) {
   });
 }
 
-test("DoNotDisturbSettings shows toggle and timed presets while off, and hides all presets while on", async () => {
+test("DoNotDisturbSettings shows toggle and timed presets while off, and only the toggle while on", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const save = vi.spyOn(notifications, "setPausedUntil").mockResolvedValue();
   const host = document.createElement("div");
@@ -39,7 +39,6 @@ test("DoNotDisturbSettings shows toggle and timed presets while off, and hides a
     const offLabels = [...host.querySelectorAll<HTMLButtonElement>(".dnd-presets button")].map((b) => b.textContent);
     expect(offLabels).toEqual(["30 minutes", "1 hour", "8 hours", "Until tomorrow morning"]);
     expect(offLabels).not.toContain("Until I turn it off");
-    expect(host.querySelector(".dnd-turn-off")).toBeNull();
 
     await act(async () => {
       toggle?.click();
@@ -55,11 +54,11 @@ test("DoNotDisturbSettings shows toggle and timed presets while off, and hides a
     expect(onToggle?.getAttribute("aria-checked")).toBe("true");
     expect(host.querySelectorAll(".dnd-presets button")).toHaveLength(0);
     expect(host.textContent).toContain("Until you turn it off");
-    const turnOff = host.querySelector<HTMLButtonElement>(".dnd-turn-off");
-    expect(turnOff?.textContent).toBe("Turn off");
+    // The switch is the only control while on.
+    expect([...host.querySelectorAll("button")]).toEqual([onToggle]);
 
     await act(async () => {
-      turnOff?.click();
+      onToggle?.click();
     });
     expect(save).toHaveBeenLastCalledWith(null);
   } finally {

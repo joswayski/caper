@@ -12,7 +12,7 @@ import {
   setBrowserNotificationsEnabled,
   syncWebPush,
 } from "./browser-notifications";
-import { DoNotDisturbSettings } from "./DoNotDisturb";
+import { DoNotDisturbSettings, useDoNotDisturb } from "./DoNotDisturb";
 import "./privacy.css";
 
 const choices: Array<{ value: NotificationLevel; label: string }> = [
@@ -21,9 +21,12 @@ const choices: Array<{ value: NotificationLevel; label: string }> = [
   { value: "nothing", label: "Nothing" },
 ];
 
+const pausedNote = "Paused while Do Not Disturb is on.";
+
 /** Do Not Disturb and the account notification level. Saves as you choose; phone delivery settings live on phones. */
 export default function NotificationSettings() {
   const settings = useNotificationSettings();
+  const doNotDisturb = useDoNotDisturb();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
   const [permission, setPermission] = useState<NotificationPermission | "unsupported">("unsupported");
@@ -84,8 +87,14 @@ export default function NotificationSettings() {
       <h3 id={`${name}-title`}>Notifications</h3>
       <DoNotDisturbSettings />
       {/* Only while loading: disabling during a save would drop focus from the chosen radio. */}
-      <fieldset disabled={!settings.loaded} aria-busy={saving}>
+      {/* Do Not Disturb overrides these while it's on; they still save for when it ends. */}
+      <fieldset
+        disabled={!settings.loaded}
+        aria-busy={saving}
+        aria-describedby={doNotDisturb.on ? `${name}-paused` : undefined}
+      >
         <legend>Notify me about</legend>
+        {doNotDisturb.on && <small id={`${name}-paused`}>{pausedNote}</small>}
         {choices.map((choice) => (
           <label key={choice.value}>
             <input
@@ -101,8 +110,13 @@ export default function NotificationSettings() {
           </label>
         ))}
       </fieldset>
-      <fieldset disabled={!settings.loaded} aria-busy={saving}>
+      <fieldset
+        disabled={!settings.loaded}
+        aria-busy={saving}
+        aria-describedby={doNotDisturb.on ? `${name}-voice-paused` : undefined}
+      >
         <legend>Voice</legend>
+        {doNotDisturb.on && <small id={`${name}-voice-paused`}>{pausedNote}</small>}
         <label>
           <input
             type="checkbox"

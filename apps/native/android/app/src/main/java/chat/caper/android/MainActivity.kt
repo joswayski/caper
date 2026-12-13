@@ -2160,9 +2160,9 @@ internal fun headerSubtitle(members: Int?, inVoice: Int): String = listOfNotNull
             }
             fun androidx.compose.foundation.lazy.LazyListScope.presenceSections(visible: List<Member>, quiet: Boolean, ring: Color) {
                 val sections = listOf(
-                    "Online" to visible.filter { statusOf(it) in listOf("online", "idle") },
+                    "Online" to visible.filter { statusOf(it) in listOf("online", "idle", "dnd") },
                     "Offline" to visible.filter { statusOf(it) == "offline" },
-                    "Status unavailable" to visible.filter { statusOf(it) !in listOf("online", "idle", "offline") && !unwatched(it) },
+                    "Status unavailable" to visible.filter { statusOf(it) !in listOf("online", "idle", "dnd", "offline") && !unwatched(it) },
                     "More members" to visible.filter(::unwatched),
                 )
                 sections.forEach { (title, rows) ->
@@ -2243,7 +2243,8 @@ internal fun headerSubtitle(members: Int?, inVoice: Int): String = listOfNotNull
             avatarUrl = state.account?.avatarUrl,
             voiceRing = speaking,
         )
-        PresenceDot(if (accountPresence) state.presence[state.account?.id] else local,
+        // Your own Do Not Disturb shows as the moon below, from your settings at once.
+        PresenceDot((if (accountPresence) state.presence[state.account?.id] else local)?.let { if (it == "dnd") "online" else it },
             live = !accountPresence || state.presenceLive, SurfaceRaised, Modifier.align(Alignment.BottomEnd))
         // Do Not Disturb: a moon on the avatar's top corner (the account bar names it).
         if (dnd) Box(Modifier.align(Alignment.TopEnd).offset(x = 3.dp, y = (-3).dp).size(14.dp).clip(CircleShape).background(SurfaceRaised).padding(1.5.dp)
@@ -2253,9 +2254,16 @@ internal fun headerSubtitle(members: Int?, inVoice: Int): String = listOfNotNull
     }
 }
 
-/** Web's PresenceDot: 11px with a surface ring, labeled for assistive technology. */
+/** Web's PresenceDot: 11px with a surface ring, labeled for assistive technology. Do Not Disturb wears a moon instead. */
 @Composable private fun PresenceDot(status: String?, live: Boolean, ring: Color, modifier: Modifier = Modifier) {
     val label = presenceLabel(status, live)
+    if (status == "dnd") {
+        Box(modifier.offset(x = 2.dp, y = 2.dp).size(15.dp).clip(CircleShape).background(ring).padding(2.dp).clip(CircleShape)
+            .background(SurfaceRaised).semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
+            Icon(painterResource(R.drawable.lucide_moon), null, Modifier.size(8.dp), tint = Text)
+        }
+        return
+    }
     Box(modifier.size(11.dp).clip(CircleShape).background(ring).padding(2.dp).clip(CircleShape)
         .background(when (status) { "online" -> CaperGreen; "idle" -> Idle; "offline" -> Border; else -> ring })
         .semantics { contentDescription = label })
@@ -2263,7 +2271,7 @@ internal fun headerSubtitle(members: Int?, inVoice: Int): String = listOfNotNull
 
 internal fun presenceLabel(status: String?, live: Boolean): String =
     if (status == null) "Status unavailable"
-    else status.replaceFirstChar { it.uppercase() } + if (live) "" else " (last known; reconnecting)"
+    else (if (status == "dnd") "Do Not Disturb" else status.replaceFirstChar { it.uppercase() }) + if (live) "" else " (last known; reconnecting)"
 
 @Composable private fun AccountBar(
     state: AppUiState,

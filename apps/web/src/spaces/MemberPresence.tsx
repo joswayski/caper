@@ -3,7 +3,7 @@ import { Search, X } from "lucide-react";
 import { LazyBoundary } from "../components/LazyBoundary";
 import PresenceDot from "../components/PresenceDot";
 import Avatar from "../components/Avatar";
-import { watchPresence } from "../gateway/client";
+import { watchPresence, type PresenceStatus } from "../gateway/client";
 import { listSpaceMembers, type Member, type Role, type Space } from "./client";
 import { assignableRoles, memberColorLookup, type RoleAuthority } from "./permissions";
 import type { ChatAuthor } from "../chat/types";
@@ -13,7 +13,7 @@ import { MEMBERS_DEFAULT_WIDTH, MEMBERS_MAX_WIDTH, MEMBERS_MIN_WIDTH, MEMBERS_ST
 
 const MemberRoles = lazy(() => import("./Roles").then((module) => ({ default: module.MemberRoles })));
 
-type Status = "online" | "idle" | "offline";
+type Status = PresenceStatus;
 
 const PRESENCE_LABELS = ["Online", "Offline", "Status unavailable", "More members"] as const;
 type PresenceLabel = (typeof PRESENCE_LABELS)[number];
@@ -47,7 +47,7 @@ function bucketMembersByPresence(
       continue;
     }
     const status = inFirst ? statuses?.[member.id] : extraStatuses[member.id];
-    if (status === "online" || status === "idle") online.push(member);
+    if (status === "online" || status === "idle" || status === "dnd") online.push(member);
     else if (status === "offline") offline.push(member);
     else unavailable.push(member);
   }

@@ -259,8 +259,9 @@ internal enum class NotificationMenuPage { Main, Level, Mute }
 /** A settings sub-label: quieter than its section's title (web's Notifications and Privacy). */
 @Composable internal fun SettingLabel(text: String) = Text(text, Modifier.semantics { heading() }, color = TextMuted, fontWeight = FontWeight.Bold, fontSize = 12.sp)
 
-@Composable private fun SettingChoices(title: String, options: List<Pair<String, String>>, selected: String?, enabled: Boolean, choose: (String) -> Unit) {
+@Composable private fun SettingChoices(title: String, options: List<Pair<String, String>>, selected: String?, enabled: Boolean, choose: (String) -> Unit, note: String? = null) {
     SettingLabel(title)
+    if (note != null) Text(note, Modifier.padding(horizontal = 4.dp, vertical = 2.dp), color = TextMuted, fontSize = 12.sp)
     Column(Modifier.selectableGroup()) {
         options.forEach { (value, label) ->
             Row(
@@ -313,9 +314,11 @@ internal enum class NotificationMenuPage { Main, Level, Mute }
         if (BuildConfig.FIREBASE_ENABLED && account != null) pushAvailable = viewModel.canEnablePush()
     }
     val settings = state.notificationSettings
+    // Do Not Disturb overrides these while on; they still save for when it ends.
+    val pausedNote = if (rememberDndLabel(settings?.pausedUntil) != null) DND_PAUSED_NOTE else null
     DoNotDisturbGroup(state, viewModel)
     HorizontalDivider(color = Border)
-    SettingChoices("Notify me about", accountLevelOptions, settings?.level, settings != null, viewModel::setNotificationLevel)
+    SettingChoices("Notify me about", accountLevelOptions, settings?.level, settings != null, viewModel::setNotificationLevel, pausedNote)
     NotificationSaveError(state.notificationErrors[ACCOUNT_LEVEL_KEY]) { viewModel.dismissNotificationError(ACCOUNT_LEVEL_KEY) }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Checkbox(settings?.voiceStarted ?: true, viewModel::setVoiceStartedNotifications,
@@ -323,6 +326,7 @@ internal enum class NotificationMenuPage { Main, Level, Mute }
             enabled = settings != null)
         Text("When a voice call starts in a space", fontSize = 13.sp)
     }
+    if (pausedNote != null) Text(pausedNote, Modifier.padding(start = 48.dp), color = TextMuted, fontSize = 12.sp)
     NotificationSaveError(state.notificationErrors[VOICE_KEY]) { viewModel.dismissNotificationError(VOICE_KEY) }
     if (settings == null) {
         val error = state.notificationSettingsError
@@ -369,7 +373,10 @@ internal enum class NotificationMenuPage { Main, Level, Mute }
     return dndEndLabel(pausedUntil, now, hour24 = hour24)
 }
 
-/** Settings → Notifications' first group: Do Not Disturb toggle switch, timed presets only while off, and Turn off while on. */
+/** Under the settings Do Not Disturb overrides while it is on. */
+internal const val DND_PAUSED_NOTE = "Paused while Do Not Disturb is on."
+
+/** Settings → Notifications' first group: Do Not Disturb toggle switch (the only way to turn it off here), and timed presets only while off. */
 @Composable private fun DoNotDisturbGroup(state: AppUiState, viewModel: CaperViewModel) {
     val settings = state.notificationSettings
     val label = rememberDndLabel(settings?.pausedUntil)
@@ -398,16 +405,7 @@ internal enum class NotificationMenuPage { Main, Level, Mute }
     }
     Column {
         if (on) {
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(MaterialTheme.shapes.small)
-                    .clickable(enabled = enabled, role = Role.Button) { viewModel.setDoNotDisturb(null) }
-                    .padding(horizontal = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                MenuIcon(R.drawable.lucide_bell, Modifier.graphicsLayer { alpha = if (enabled) 1f else .5f })
-                Spacer(Modifier.width(10.dp))
-                Text("Turn off", color = if (enabled) Text else TextMuted, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-            }
+            Text("Notifications are paused across your devices.", Modifier.padding(horizontal = 4.dp, vertical = 6.dp), color = TextMuted, fontSize = 12.sp)
         } else {
             DndPreset.entries.filter { it != DndPreset.Forever }.forEach { preset ->
                 Row(

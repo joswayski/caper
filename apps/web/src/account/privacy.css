@@ -300,8 +300,7 @@
   flex-wrap: wrap;
   gap: 8px;
 }
-.dnd-presets button,
-.dnd-turn-off {
+.dnd-presets button {
   min-height: 36px;
   padding: 0 12px;
   border: 1px solid var(--border);
@@ -316,37 +315,32 @@
     background-color var(--motion-hover) var(--ease-hover),
     border-color var(--motion-hover) var(--ease-hover);
 }
-.dnd-presets button:disabled,
-.dnd-turn-off:disabled {
+.dnd-presets button:disabled {
   cursor: wait;
   opacity: 0.6;
 }
 @media (hover: hover) {
-  .dnd-presets button:hover:not(:disabled),
-  .dnd-turn-off:hover:not(:disabled) {
+  .dnd-presets button:hover:not(:disabled) {
     border-color: var(--text-muted);
     background: var(--border);
   }
 }
 @media (max-width: 760px), (pointer: coarse) {
-  .dnd-presets button,
-  .dnd-turn-off {
+  .dnd-presets button {
     min-height: 44px;
   }
   .dnd-active-bar {
     min-height: 44px;
   }
 }
-.dnd-presets button:focus-visible,
-.dnd-turn-off:focus-visible {
+.dnd-presets button:focus-visible {
   outline: 2px solid var(--terracotta);
   outline-offset: 2px;
 }
 @media (prefers-reduced-motion: reduce) {
   .dnd-switch,
   .dnd-switch-thumb,
-  .dnd-presets button,
-  .dnd-turn-off {
+  .dnd-presets button {
     transition: none;
   }
 }

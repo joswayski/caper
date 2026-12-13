@@ -11,6 +11,8 @@ pub struct Person {
     pub initials: String,
     pub color: u32,
     pub online: bool,
+    /// Connected with Do Not Disturb on: a moon instead of the dot.
+    pub dnd: bool,
     pub avatar: crate::avatars::Avatar,
 }
 
@@ -572,6 +574,7 @@ impl Conversation {
                     initials: format!("{}{}", &first[..1], &last[..1]),
                     color: AUTHOR_COLORS[i % 6],
                     online: i % 3 != 0,
+                    dnd: false,
                     // The mock shows mascots, as most accounts do.
                     avatar: crate::avatars::Avatar {
                         mascot: Some((i * 37 % 800) as u16),

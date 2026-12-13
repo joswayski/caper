@@ -862,6 +862,11 @@ label.body {
   background: @caper_border;
 }
 
+/* Under Do Not Disturb's moon (`.dnd-badge`). */
+.presence.dnd {
+  background: @caper_surface_sidebar;
+}
+
 /* A reply's quote card, as desktop: a surface panel above the reply. */
 .quote {
   background: @caper_surface;

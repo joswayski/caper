@@ -145,6 +145,7 @@ impl App {
         c.presence = self.c.presence;
         for (new, old) in c.members.iter_mut().zip(&self.c.members) {
             new.online = old.online;
+            new.dnd = old.dnd;
         }
         for (new, old) in c.messages[k..].iter_mut().zip(&self.c.messages) {
             new.reaction_error = old.reaction_error.clone();
@@ -354,6 +355,7 @@ impl App {
         c.presence = self.c.presence;
         for (new, old) in c.members.iter_mut().zip(&self.c.members) {
             new.online = old.online;
+            new.dnd = old.dnd;
         }
         if !kept {
             self.ids = ids;

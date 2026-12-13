@@ -1056,7 +1056,9 @@ fn name(a: &App, id: Id) -> String {
         Id::Member(i) => format!(
             "{}, {}",
             c.members[i].name,
-            if c.members[i].online {
+            if c.members[i].online && c.members[i].dnd {
+                "Do Not Disturb"
+            } else if c.members[i].online {
                 "online"
             } else {
                 "offline"

@@ -460,7 +460,7 @@ final class MembersPanel: UIView, UICollectionViewDelegate, UISearchTextFieldDel
                     let rows = members.filter { member in
                         guard !presence.isUnwatched(member) else { return false }
                         let status = presence.status(for: member)
-                        return section == .online ? status == .online || status == .idle : status == section
+                        return section == .online ? status.connected : status == section
                     }
                     guard !rows.isEmpty else { continue }
                     let title = section == .online ? "Online" : section == .offline ? "Offline" : "Status unavailable"
@@ -541,6 +541,9 @@ final class MembersPanel: UIView, UICollectionViewDelegate, UISearchTextFieldDel
 private final class MemberCell: UICollectionViewListCell {
     private let avatar = AvatarView(side: 30)
     private let dot = UIView()
+    /// Do Not Disturb's moon, in the dot's place.
+    private let moon = UIImageView(image: UIImage(systemName: "moon.fill",
+        withConfiguration: UIImage.SymbolConfiguration(pointSize: 7, weight: .bold)))
     private let name = UIKitStyle.label(size: 12, weight: .medium)
 
     override init(frame: CGRect) {
@@ -548,6 +551,11 @@ private final class MemberCell: UICollectionViewListCell {
         dot.translatesAutoresizingMaskIntoConstraints = false
         dot.layer.cornerRadius = 5
         dot.layer.borderWidth = 2
+        moon.translatesAutoresizingMaskIntoConstraints = false
+        moon.contentMode = .center
+        moon.tintColor = UIKitStyle.text
+        moon.isHidden = true
+        dot.addSubview(moon)
         name.lineBreakMode = .byTruncatingTail
         [avatar, dot, name].forEach(contentView.addSubview)
         NSLayoutConstraint.activate([
@@ -556,6 +564,8 @@ private final class MemberCell: UICollectionViewListCell {
             dot.widthAnchor.constraint(equalToConstant: 10), dot.heightAnchor.constraint(equalToConstant: 10),
             dot.trailingAnchor.constraint(equalTo: avatar.trailingAnchor, constant: 1),
             dot.bottomAnchor.constraint(equalTo: avatar.bottomAnchor, constant: 1),
+            moon.centerXAnchor.constraint(equalTo: dot.centerXAnchor),
+            moon.centerYAnchor.constraint(equalTo: dot.centerYAnchor),
             name.leadingAnchor.constraint(equalTo: avatar.trailingAnchor, constant: 10),
             name.trailingAnchor.constraint(lessThanOrEqualTo: contentView.trailingAnchor, constant: -12),
             name.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
@@ -577,13 +587,16 @@ private final class MemberCell: UICollectionViewListCell {
         switch status {
         case .online: dot.backgroundColor = UIKitStyle.green
         case .idle: dot.backgroundColor = UIColor(red: 0.72, green: 0.60, blue: 0.35, alpha: 1)
+        case .dnd: dot.backgroundColor = UIKitStyle.raised
         case .offline, .unknown: dot.backgroundColor = UIKitStyle.border
         }
+        dot.transform = status == .dnd ? CGAffineTransform(scaleX: 1.3, y: 1.3) : .identity
+        moon.isHidden = status != .dnd
         dot.isHidden = unwatched
         var background = UIBackgroundConfiguration.clear()
         if raised { background.backgroundColor = UIKitStyle.sidebarRaised }
         backgroundConfiguration = background
-        let state = status == .online ? "online" : status == .idle ? "idle" : status == .offline ? "offline" : "status unavailable"
+        let state = status == .dnd ? status.label : status.label.lowercased()
         accessibilityLabel = opens ? "Open profile for \(member.displayName)" : member.displayName
         accessibilityValue = unwatched ? nil : state
         accessibilityIdentifier = "member-\(member.username)"

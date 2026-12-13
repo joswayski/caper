@@ -202,7 +202,7 @@ public final class PresenceModel {
         var next = extraStatuses
         for value in rawMembers {
             guard let id = value["userId"] as? String, watchedIDs.contains(id),
-                  let rawStatus = value["status"] as? String, let status = PresenceStatus(rawValue: rawStatus) else { continue }
+                  let status = PresenceStatus(snapshot: value) else { continue }
             next[id] = status
         }
         if next != extraStatuses { extraStatuses = next }
@@ -267,8 +267,7 @@ public final class PresenceModel {
         var next: [String: PresenceStatus] = [:]
         for value in rawMembers {
             guard let id = value["userId"] as? String,
-                  let rawStatus = value["status"] as? String,
-                  let status = PresenceStatus(rawValue: rawStatus) else {
+                  let status = PresenceStatus(snapshot: value) else {
                 error = "Couldn’t load who’s online."
                 return
             }

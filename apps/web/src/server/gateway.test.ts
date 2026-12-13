@@ -750,6 +750,24 @@ test.for([false, true])("watchPresence delivers explicit or whole-space member s
   f.sockets[0].frame({ type: "event", id, event: { type: "snapshot", members } });
   f.sockets[0].frame({ type: "subscribed", id });
   assert.deepEqual(received, [members]);
+  // Do Not Disturb replaces online or idle; an offline person never shows it.
+  f.sockets[0].frame({
+    type: "event",
+    id,
+    event: {
+      type: "snapshot",
+      members: [
+        { userId: "one", status: "idle", doNotDisturb: true },
+        { userId: "two", status: "offline", doNotDisturb: true },
+        { userId: "three", status: "online" },
+      ],
+    },
+  });
+  assert.deepEqual(received[1], [
+    { userId: "one", status: "dnd" },
+    { userId: "two", status: "offline" },
+    { userId: "three", status: "online" },
+  ]);
 });
 
 for (const type of ["message.created", "message.reactions", "message.pin", "message.forward", "message.edited"]) {

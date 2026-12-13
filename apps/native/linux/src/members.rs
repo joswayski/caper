@@ -93,14 +93,19 @@ struct Presence {
     line: gtk::Box,
     name: gtk::Label,
     view: AvatarView,
+    /// Over the dot while they have Do Not Disturb on.
+    moon: gtk::Box,
 }
 
 impl Presence {
-    /// Shows `member`'s status: the dot, and an offline member's quieter row.
+    /// Shows `member`'s status: the dot (or Do Not Disturb's moon), and an
+    /// offline member's quieter row.
     fn show(&self, member: &MemberEntry) {
         if let Some(status) = &member.status {
             self.view.set_presence(status);
         }
+        self.moon
+            .set_visible(member.status.as_deref() == Some("dnd"));
         let offline = member.section == 1;
         let quiet = member.quiet || offline;
         for (widget, class, on) in [
@@ -297,10 +302,10 @@ fn increasing(values: &[usize]) -> Vec<bool> {
     run
 }
 
-/// A status's section: online (or idle), offline, or unknown.
+/// A status's section: online (or idle, or Do Not Disturb), offline, or unknown.
 fn section(status: Option<&String>) -> usize {
     match status.map(String::as_str) {
-        Some("online" | "idle") => 0,
+        Some("online" | "idle" | "dnd") => 0,
         Some("offline") => 1,
         _ => 2,
     }
@@ -523,7 +528,14 @@ impl App {
         let row: gtk::ListBoxRow = super::named("GtkListBoxRow", &action);
         row.set_widget_name(&member.id);
         row.set_child(Some(&line));
-        let presence = Presence { line, name, view };
+        let moon = self.images.moon_badge();
+        view.root.add_overlay(&moon);
+        let presence = Presence {
+            line,
+            name,
+            view,
+            moon,
+        };
         presence.show(entry);
         (row, presence)
     }

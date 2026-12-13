@@ -77,6 +77,8 @@ impl AccountSettings {
 
 /// What a failed Do Not Disturb change says.
 const PAUSE_ERROR: &str = "Couldn’t save your changes. Try again.";
+/// Under the choices Do Not Disturb overrides while it is on.
+const DND_PAUSED: &str = "Paused while Do Not Disturb is on.";
 
 /// Do Not Disturb's end label ("Until 3:45 PM"), or `None` while it is off.
 fn pause_label(notifications: &notifications::Notifications) -> Option<String> {
@@ -108,8 +110,10 @@ pub(super) struct SettingsDialog {
     dnd_status: gtk::Label,
     dnd_preset_box: gtk::Box,
     dnd_presets: Vec<gtk::Button>,
-    dnd_off: gtk::Button,
     dnd_error: gtk::Label,
+    /// "Paused while Do Not Disturb is on." under "Notify me about" and
+    /// under the voice-start choice.
+    dnd_paused: [gtk::Label; 2],
     levels: Vec<(NotificationLevel, gtk::CheckButton)>,
     voice_started: gtk::CheckButton,
     notifications_status: gtk::Label,
@@ -430,13 +434,18 @@ impl App {
         let dnd_status = label("", &["muted", "small"]);
         let dnd_preset_box = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let mut dnd_presets = Vec::new();
-        let dnd_off: gtk::Button = named("GtkButton", "Turn off Do Not Disturb");
-        crate::app::show_text(&dnd_off, "Turn off");
+        let dnd_paused = [(); 2].map(|()| {
+            let note = label(DND_PAUSED, &["muted", "small"]);
+            note.set_xalign(0.0);
+            note.set_wrap(true);
+            note.set_visible(false);
+            note
+        });
         let dnd_error = label("", &["error", "small"]);
         if signed_in {
             section(&root, "Notifications", false);
-            // Do Not Disturb: toggle switch (ON = forever, OFF = off), status
-            // + Turn off while on, and timed presets only while off.
+            // Do Not Disturb: toggle switch (ON = forever, OFF = off), its
+            // status, and timed presets only while off.
             let header = gtk::Box::new(gtk::Orientation::Horizontal, 12);
             let copy = gtk::Box::new(gtk::Orientation::Vertical, 2);
             copy.set_hexpand(true);
@@ -449,8 +458,6 @@ impl App {
             header.append(&copy);
             header.append(&dnd_switch);
             root.append(&header);
-            dnd_off.set_halign(gtk::Align::Start);
-            root.append(&dnd_off);
             for (title, preset) in PAUSE_PRESETS {
                 if matches!(preset, notifications::PausePreset::Forever) {
                     continue;
@@ -481,12 +488,6 @@ impl App {
                     }
                 }
             });
-            let weak = Rc::downgrade(self);
-            dnd_off.connect_clicked(move |_| {
-                if let Some(app) = weak.upgrade() {
-                    app.change_notifications(Scope::Account, Change::Pause(None));
-                }
-            });
             dnd_error.set_wrap(true);
             root.append(&dnd_error);
 
@@ -494,6 +495,7 @@ impl App {
                 "Notify me about",
                 &["settings-label", "settings-gap"],
             ));
+            root.append(&dnd_paused[0]);
             let mut group: Option<gtk::CheckButton> = None;
             for level in LEVELS {
                 let check = gtk::CheckButton::with_label(notifications::account_level_label(level));
@@ -528,6 +530,8 @@ impl App {
                 }
             });
             root.append(&voice_started);
+            dnd_paused[1].set_margin_start(28);
+            root.append(&dnd_paused[1]);
             notifications_status.set_wrap(true);
             root.append(&notifications_status);
         }
@@ -738,7 +742,7 @@ impl App {
             dnd_status,
             dnd_preset_box,
             dnd_presets,
-            dnd_off,
+            dnd_paused,
             dnd_error,
             levels,
             voice_started,
@@ -1355,7 +1359,9 @@ impl App {
         for button in &dialog.dnd_presets {
             button.set_sensitive(level.is_some());
         }
-        dialog.dnd_off.set_visible(paused.is_some());
+        for note in &dialog.dnd_paused {
+            note.set_visible(paused.is_some());
+        }
         let pause_error = settings.pause_last && account_error.is_some();
         status(&dialog.dnd_error, pause_error.then_some(PAUSE_ERROR), true);
         for (choice, check) in &dialog.levels {

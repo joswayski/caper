@@ -456,7 +456,7 @@ impl Application {
                 if let Some(presence) = &app.presence {
                     let mut failed = false;
                     for chunk in people.chunks(100) {
-                        match presence.statuses(chunk).await {
+                        match presence_statuses(presence, &chat.pool, chunk).await {
                             Ok(values) => app.update_people(values),
                             Err(_) => {
                                 failed = true;
@@ -901,6 +901,37 @@ fn event_frame(id: &str, value: Value) -> Value {
     frame.insert("id".into(), id.into());
     frame.insert("event".into(), value);
     Value::Object(frame)
+}
+/// Presence for `users`, in order, with `"doNotDisturb": true` on connected
+/// people who paused their notifications. A pause ends on its own, so the
+/// gateway's two-second recheck clears it without an event.
+async fn presence_statuses(
+    presence: &Presence,
+    pool: &sqlx::PgPool,
+    users: &[String],
+) -> Result<Vec<Value>, ApiError> {
+    let mut statuses = presence.statuses(users).await?;
+    let paused: Vec<String> = sqlx::query_scalar(
+        "SELECT u.external_id FROM public.users u JOIN public.notification_settings ns ON ns.user_id=u.id
+         WHERE u.external_id=ANY($1) AND ns.paused_until>now()",
+    )
+    .bind(users)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| {
+        tracing::warn!(event_name = "presence_pauses_failed", %error, "presence pause check failed");
+        chat::unavailable()
+    })?;
+    for status in &mut statuses {
+        if status["status"] != "offline"
+            && status["userId"]
+                .as_str()
+                .is_some_and(|id| paused.iter().any(|p| p == id))
+        {
+            status["doNotDisturb"] = true.into();
+        }
+    }
+    Ok(statuses)
 }
 /// `{"type":"snapshot","members":…}`, moving `members` in.
 fn presence_snapshot(members: Value) -> Value {
@@ -1383,7 +1414,7 @@ async fn presence_subscription(
                     for chunk in missing.chunks(100) {
                         state
                             .application
-                            .update_people(presence.statuses(chunk).await?);
+                            .update_people(presence_statuses(presence, &state.chat.pool, chunk).await?);
                     }
                 }
                 checked = Some(tokio::time::Instant::now());

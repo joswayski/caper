@@ -83,7 +83,7 @@ pub struct MemberPages {
     query: String,
     /// The server's answer to `query`; `None` while it searches.
     found: Option<Vec<Member>>,
-    /// Watched members' statuses ("online", "idle", "offline").
+    /// Watched members' statuses (`Presence::status`).
     pub statuses: HashMap<String, String>,
 }
 

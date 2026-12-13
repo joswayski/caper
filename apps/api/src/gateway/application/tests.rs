@@ -365,7 +365,23 @@ async fn multiplexed_presence_commands_and_cross_gateway_handoff() {
     transmit(&mut old, json!({"type":"subscribe","kind":"presence","id":"people","spaceId":space,"userIds":[user_external]})).await;
     let snapshot = next(&mut old, "event", Some("people")).await;
     assert_eq!(snapshot["event"]["members"][0]["status"], "online");
+    assert_eq!(snapshot["event"]["members"][0].get("doNotDisturb"), None);
     next(&mut old, "subscribed", Some("people")).await;
+    // Do Not Disturb shows on a connected person, and clears when it ends.
+    sqlx::query("INSERT INTO public.notification_settings(user_id,paused_until) VALUES($1,now()+interval '1 hour')")
+        .bind(user).execute(&pool).await.unwrap();
+    let snapshot = next(&mut old, "event", Some("people")).await;
+    assert_eq!(
+        snapshot["event"]["members"][0],
+        json!({"userId": user_external, "status": "online", "doNotDisturb": true})
+    );
+    sqlx::query("UPDATE public.notification_settings SET paused_until=now()-interval '1 second' WHERE user_id=$1")
+        .bind(user).execute(&pool).await.unwrap();
+    let snapshot = next(&mut old, "event", Some("people")).await;
+    assert_eq!(
+        snapshot["event"]["members"][0],
+        json!({"userId": user_external, "status": "online"})
+    );
     // The server-derived roster uses one subscription even beyond the explicit
     // ID limit, and never includes another space's members.
     let mut roster_socket = connect(gateways[1].1, &token).await;

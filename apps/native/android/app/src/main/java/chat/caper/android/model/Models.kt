@@ -689,7 +689,10 @@ data class ThreadUi(val rootId: String, val loading: Boolean = true, val hasMore
 @Serializable data class MemberList(val members: List<Member>, val invitations: List<Member> = emptyList())
 /** One page of `GET /api/spaces/{id}/members?after=&q=`: [next] is the following page's `after`, null at the end. */
 @Serializable data class MemberPage(val members: List<Member>, val next: String? = null, val memberCount: Int? = null)
-@Serializable data class PresenceMember(val userId: String, val status: String)
+@Serializable data class PresenceMember(val userId: String, val status: String, val doNotDisturb: Boolean = false) {
+    /** What lists show: "dnd" (connected with Do Not Disturb on) replaces "online" or "idle". */
+    val shown: String get() = if (doNotDisturb && status != "offline") "dnd" else status
+}
 @Serializable data class PresenceSnapshot(val members: List<PresenceMember>)
 data class TypingAuthor(val author: ChatAuthor, val revision: Long, val expiresAt: Long, val typing: Boolean)
 

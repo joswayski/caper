@@ -55,7 +55,7 @@ export function DoNotDisturbBadge() {
 
 const timedPausePresets = pausePresets.filter((preset) => preset.minutes !== undefined || preset.morning);
 
-/** Settings → Notifications: toggle switch, timed presets only while off, and Turn off while on. */
+/** Settings → Notifications: the toggle switch turns it on indefinitely or off; timed presets show only while off. */
 export function DoNotDisturbSettings() {
   const { loaded, on, until } = useDoNotDisturb();
   const { error, saving, save } = useSave();
@@ -95,9 +95,6 @@ export function DoNotDisturbSettings() {
           {on ? (
             <div className="dnd-active-bar">
               <small>Notifications are paused across your devices.</small>
-              <button type="button" className="dnd-turn-off" disabled={saving} onClick={() => save(null)}>
-                Turn off
-              </button>
             </div>
           ) : (
             <div className="dnd-presets" role="group" aria-label="Pause notifications for">

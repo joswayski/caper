@@ -209,7 +209,7 @@ import {
   type RoleAuthority,
 } from "./permissions";
 import IncomingCall, { ringingFrom, type Ringing } from "./IncomingCall";
-import { appGateway } from "../gateway/client";
+import { appGateway, type PresenceStatus } from "../gateway/client";
 import "./spaces.css";
 
 // Space icon editing brings the crop editor and GIF shrinking; load it with the settings that show it.
@@ -3558,10 +3558,7 @@ export default function Spaces({
   );
   const navigation = useRef(createSpaceNavigation());
   // Keep roster snapshots across panel unmounts, but never across accounts.
-  const presenceSnapshots = useMemo(
-    () => new Map<string, Record<string, "online" | "idle" | "offline">>(),
-    [account?.id],
-  );
+  const presenceSnapshots = useMemo(() => new Map<string, Record<string, PresenceStatus>>(), [account?.id]);
   // Names, usernames, pictures and space names/icons changed elsewhere arrive
   // live; people are applied where they render (see `profiles` above).
   useEffect(() => {

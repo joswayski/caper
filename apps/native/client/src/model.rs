@@ -2783,10 +2783,36 @@ pub struct ChatSession {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[serde(from = "PresenceEntry")]
 pub struct Presence {
     pub user_id: String,
+    /// "online", "idle", "dnd" (connected with Do Not Disturb on, shown
+    /// instead of online or idle) or "offline".
     pub status: String,
+}
+
+/// A presence snapshot's entry as the gateway sends it.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PresenceEntry {
+    user_id: String,
+    status: String,
+    #[serde(default)]
+    do_not_disturb: bool,
+}
+
+impl From<PresenceEntry> for Presence {
+    fn from(entry: PresenceEntry) -> Self {
+        let status = if entry.do_not_disturb && entry.status != "offline" {
+            "dnd".to_owned()
+        } else {
+            entry.status
+        };
+        Self {
+            user_id: entry.user_id,
+            status,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -3758,6 +3784,18 @@ pub fn sequence(value: &str) -> Result<u64, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn do_not_disturb_replaces_a_connected_status_only() {
+        let members: Vec<Presence> = serde_json::from_value(serde_json::json!([
+            {"userId": "a", "status": "idle", "doNotDisturb": true},
+            {"userId": "b", "status": "offline", "doNotDisturb": true},
+            {"userId": "c", "status": "online"},
+        ]))
+        .unwrap();
+        let statuses: Vec<&str> = members.iter().map(|m| m.status.as_str()).collect();
+        assert_eq!(statuses, ["dnd", "offline", "online"]);
+    }
 
     #[test]
     fn direct_rows_read_unread_and_suffix_like_web() {

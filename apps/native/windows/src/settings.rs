@@ -61,6 +61,8 @@ pub const TIMER_VERSION_COPIED: usize = 47;
 pub const TIMER_SWITCH: usize = 52;
 /// The gap around a section's separator.
 const SECTION_GAP: f32 = 22.0;
+/// Under the choices Do Not Disturb overrides while it is on.
+const DND_PAUSED: &str = "Paused while Do Not Disturb is on.";
 pub const LEVELS: [NotificationLevel; 3] = [
     NotificationLevel::All,
     NotificationLevel::Mentions,
@@ -197,14 +199,13 @@ pub enum SPart {
     RetryBlocks,
     Delete,
     /// Profile's Edit profile, Do Not Disturb's switch, timed presets
-    /// (`PAUSE_PRESETS`) and Turn off, and Log out.
+    /// (`PAUSE_PRESETS`), and Log out.
     EditProfile,
     /// Typing status's "Edit typing status", which opens its dialog
     /// (`typing_settings`).
     TypingStatus,
     DndToggle,
     Pause(usize),
-    PauseOff,
     Logout,
     /// The inbox: a filter (`Filter::ALL`), Unread only, a shown row
     /// (opens it), a row's mark read check, Load more and Retry.
@@ -322,7 +323,6 @@ impl SPart {
             Self::Back => 91,
             Self::DndToggle => 92,
             Self::AudioTest => 93,
-            Self::PauseOff => 61,
             Self::Logout => 62,
             Self::Pause(k) => 63 + k,
             Self::DateFormat(k) => 70 + k,
@@ -414,7 +414,6 @@ impl SPart {
                 | Self::EditProfile
                 | Self::TypingStatus
                 | Self::Pause(_)
-                | Self::PauseOff
                 | Self::Logout
                 | Self::ClickerGolden
                 | Self::ClickerReset
@@ -660,11 +659,9 @@ impl Settings {
             SPart::RetryHighlights => s.highlights.as_ref().is_some_and(|h| !h.loading),
             // Not while saving: a change made then waits its turn
             // (`Notifications::begin`), and greying the group out flashes it.
-            SPart::Level(_)
-            | SPart::VoiceStarted
-            | SPart::DndToggle
-            | SPart::Pause(_)
-            | SPart::PauseOff => s.level.is_some(),
+            SPart::Level(_) | SPart::VoiceStarted | SPart::DndToggle | SPart::Pause(_) => {
+                s.level.is_some()
+            }
             SPart::Privacy(_) => s.privacy.is_some(),
             SPart::Unblock(_) => !s.block_busy,
             SPart::Open(_) | SPart::MarkRead(_) => inbox.is_some_and(|i| !i.stale),
@@ -1103,7 +1100,7 @@ impl Builder<'_> {
             b.y += 8.0;
             // Do Not Disturb card: toggle switch on top (ON = "Until I turn it off",
             // OFF = off) and a fixed-height bottom row that shows only timed pause
-            // presets while off, or the active status + Turn off while on.
+            // presets while off, or what being on means while on.
             let dnd_top = b.y;
             b.y += CARD_PAD;
             let dnd_note = match (&snap.pause, snap.level) {
@@ -1130,16 +1127,14 @@ impl Builder<'_> {
             });
             b.y += toggle_h + 12.0;
             if snap.pause.is_some() {
-                let off_w = b.width("Turn off", Style::Label)? + 24.0;
                 let info = "Notifications are paused across your devices.";
-                let info_w = (card_inner - off_w - 10.0).max(80.0);
-                let info_h = b.measure(info, Style::Detail, info_w)?;
+                let info_h = b.measure(info, Style::Detail, card_inner)?;
                 b.items.push(Item {
                     part: SPart::Text(b.texts),
                     rect: (
                         CARD_PAD,
                         b.y + (BUTTON_H - info_h).max(0.0) / 2.0,
-                        info_w,
+                        card_inner,
                         info_h,
                     ),
                     text: info.into(),
@@ -1147,12 +1142,7 @@ impl Builder<'_> {
                     face: None,
                 });
                 b.texts += 1;
-                b.push(
-                    SPart::PauseOff,
-                    (inner - CARD_PAD - off_w, b.y, off_w, BUTTON_H),
-                    "Turn off",
-                );
-                b.y += BUTTON_H;
+                b.y += BUTTON_H.max(info_h);
             } else {
                 let mut x = CARD_PAD;
                 let right = inner - CARD_PAD;
@@ -1188,12 +1178,20 @@ impl Builder<'_> {
                 .push(((0.0, dnd_top, inner, b.y - dnd_top), crate::theme::border()));
             b.y += 18.0;
             b.text("Notify me about", Style::Label)?;
+            // Do Not Disturb overrides these while on; they still save for when it ends.
+            if snap.pause.is_some() {
+                b.text(DND_PAUSED, Style::Detail)?;
+            }
             b.y += 4.0;
             for (k, level) in LEVELS.iter().enumerate() {
                 b.row(SPart::Level(k), account_level_label(*level));
             }
             b.y += 12.0;
             b.switch_row(SPart::VoiceStarted)?;
+            if snap.pause.is_some() {
+                b.y += 2.0;
+                b.text(DND_PAUSED, Style::Detail)?;
+            }
             if snap.level.is_none()
                 && let Some(e) = &snap.notify_load_error
             {
@@ -3026,7 +3024,6 @@ impl App {
                         }
                     }
                     SPart::Pause(k) => live.pause(Some(k)),
-                    SPart::PauseOff => live.pause(None),
                     SPart::RetryNotifications => live.load_notifications(),
                     SPart::Privacy(k) => live.save_privacy(DM_PRIVACY[k].0),
                     SPart::RetryPrivacy => live.load_privacy(),

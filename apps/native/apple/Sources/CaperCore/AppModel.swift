@@ -803,7 +803,8 @@ public final class AppModel {
     /// Only live space presence overrides that connection's local online status.
     public var ownPresence: PresenceStatus? {
         guard let account else { return nil }
-        if presence.online, let status = presence.statuses[account.id], status != .unknown { return status }
+        // Your own Do Not Disturb shows from your settings (the moon), at once.
+        if presence.online, let status = presence.statuses[account.id], status != .unknown { return status == .dnd ? .online : status }
         return profileConnection == .connected || chat.liveState == .connected ? .online : nil
     }
     /// Keeps opening and closing the feed in order across sign-in and logout.

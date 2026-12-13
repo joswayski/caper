@@ -115,8 +115,10 @@ counts, badges and the inbox keep updating, and nothing is delivered later.
   tomorrow morning (08:00 local time the next day, or 08:00 today between 00:00
   and 04:59), and Until I turn it off (`forever`). Turn off sends `null`.
 - **Display:** Settings → Notifications starts with a Do Not Disturb card
-  (a toggle switch for turning it on indefinitely or off, timed presets only
-  while off, and active status with Turn off while on). Every client's account
+  (a toggle switch, the only control that turns it on indefinitely or off,
+  with timed presets only while off). While on, "Notify me about" and the
+  voice-start choice each say "Paused while Do Not Disturb is on."; changes
+  to them still save for when it ends. Every client's account
   bar opens the quick menu alongside Edit profile from clicking your name and
   avatar (a Pause notifications row that expands to the presets while off,
   and only Turn off Do Not Disturb while on), while Notifications lives in the
@@ -125,6 +127,11 @@ counts, badges and the inbox keep updating, and nothing is delivered later.
   avatar and "Do Not Disturb" shows under your name, with the end as `Until 3:45
   PM`, `Until tomorrow at 8:00 AM`, `Until Thu 8:00 AM`, `Until Dec 3, 8:00 AM` or
   `Until you turn it off`. Clients redraw when a timed pause ends.
+- **Presence:** others see it too. Presence snapshots add
+  `"doNotDisturb": true` to a connected (`online` or `idle`) member whose
+  `paused_until` is ahead; the gateway rechecks every two seconds, so it
+  clears when a pause ends. Member lists draw the moon in place of the
+  presence dot, list them under Online, and name the status "Do Not Disturb".
 
 ### Phone hold (`mobile = whenInactive`)
 

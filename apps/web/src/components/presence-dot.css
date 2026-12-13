@@ -18,3 +18,18 @@
 .presence-dot[data-status="unknown"] {
   background: var(--surface);
 }
+.presence-dot[data-status="dnd"] {
+  right: -2px;
+  bottom: -2px;
+  display: grid;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+  color: var(--text);
+  background: var(--surface-raised);
+}
+.presence-dot[data-status="dnd"] svg {
+  width: 9px;
+  height: 9px;
+  fill: currentColor;
+}

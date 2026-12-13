@@ -283,14 +283,6 @@ import AppKit
             button.setAccessibilityIdentifier("do-not-disturb-\(preset.key)")
             return button
         }
-    private lazy var pauseOff: AppKitKitButton = {
-        let button = AppKitKitButton(DoNotDisturbLabels.turnOff) { [weak self] in
-            guard let self else { return }
-            Task { await self.model.setDoNotDisturb(nil) }
-        }
-        button.setAccessibilityIdentifier("do-not-disturb-off")
-        return button
-    }()
 
     init(model: AppModel, close: @escaping () -> Void) {
         self.model = model
@@ -318,7 +310,7 @@ import AppKit
         let pause = model.doNotDisturb
         dndToggle.isOn = pause != nil
         dndToggle.isEnabled = settings != nil
-        for button in pausePresets + [pauseOff] { button.isEnabled = settings != nil }
+        for button in pausePresets { button.isEnabled = settings != nil }
         let pauseFailed = model.notificationError == DoNotDisturbLabels.saveFailed
         // Push delivery is per phone; the Mac has no phone section.
         let error = (pauseFailed ? nil : model.notificationError) ?? model.notificationsLoadError
@@ -330,17 +322,19 @@ import AppKit
             }
             var pauseRows: [NSView] = [dndToggle,
                                        Self.note(DoNotDisturbLabels.status(pause), identifier: "do-not-disturb-status")]
-            if pause != nil {
-                pauseRows.append(line([pauseOff as NSView]))
-            } else {
+            if pause == nil {
                 pauseRows.append(line(pausePresets.prefix(3).map { $0 as NSView }))
                 pauseRows.append(line(pausePresets.dropFirst(3).map { $0 as NSView }))
             }
             if pauseFailed { pauseRows.append(Self.note(DoNotDisturbLabels.saveFailed, error: true, identifier: "do-not-disturb-error")) }
+            // Do Not Disturb overrides these while on; they still save for when it ends.
+            let paused: [NSView] = pause == nil ? [] : [Self.note(DoNotDisturbLabels.pausedNote)]
             var rows: [NSView] = [AppKitKit.stack(pauseRows, spacing: 8), AppKitKit.divider(),
-                                  Self.group([Self.heading(NotificationLabels.notifyMeAbout)] + NotificationLevel.allCases.compactMap { levels[$0] },
+                                  Self.group([Self.heading(NotificationLabels.notifyMeAbout)] + paused
+                                                + NotificationLevel.allCases.compactMap { levels[$0] },
                                              label: NotificationLabels.notifyMeAbout),
                                   voiceStarted]
+            if pause != nil { rows.append(Self.note(DoNotDisturbLabels.pausedNote)) }
             if let error {
                 rows.append(Self.note(error, error: true, identifier: "notification-settings-error"))
             } else if settings == nil { rows.append(Self.note("Loading…")) }

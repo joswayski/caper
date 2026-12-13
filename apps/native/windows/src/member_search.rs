@@ -175,11 +175,14 @@ impl App {
 
     /// Who is online in the open space (`live::Update::Presence`). A
     /// snapshot that changes nobody's dot redraws nothing.
-    pub fn apply_presence(&mut self, online: &std::collections::HashSet<String>) {
+    pub fn apply_presence(&mut self, online: &std::collections::HashMap<String, bool>) {
         let mut changed = !std::mem::replace(&mut self.c.presence, true);
         for (person, id) in self.c.members.iter_mut().zip(&self.ids.members) {
-            let now = online.contains(id);
+            let dnd = online.get(id).copied();
+            let now = dnd.is_some();
             changed |= std::mem::replace(&mut person.online, now) != now;
+            let dnd = dnd.unwrap_or(false);
+            changed |= std::mem::replace(&mut person.dnd, dnd) != dnd;
         }
         if changed {
             self.dirty.members = true;

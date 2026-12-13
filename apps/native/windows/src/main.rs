@@ -1528,6 +1528,7 @@ impl App {
                     c.presence = self.c.presence;
                     for (new, old) in c.members.iter_mut().zip(&self.c.members) {
                         new.online = old.online;
+                        new.dnd = old.dnd;
                     }
                     self.ids = ids;
                     self.set_conversation(c)?;
@@ -1542,6 +1543,7 @@ impl App {
                     c.presence = self.c.presence;
                     for (new, old) in c.members.iter_mut().zip(&self.c.members) {
                         new.online = old.online;
+                        new.dnd = old.dnd;
                     }
                     self.ids = ids;
                     self.set_conversation(c)?;
@@ -6885,7 +6887,32 @@ impl App {
                     if !avatars::draw(dc, &m.avatar, av, 30.0 * 0.3) {
                         fill_round(dc, av, 30.0 * 0.3, &g.solid(m.color)?);
                     }
-                    if m.online {
+                    if m.online && m.dnd {
+                        // Do Not Disturb's moon, as on your own avatar.
+                        let e = D2D1_ELLIPSE {
+                            point: windows_numerics::Vector2 {
+                                X: av.right - 2.0,
+                                Y: av.bottom - 2.0,
+                            },
+                            radiusX: 7.5,
+                            radiusY: 7.5,
+                        };
+                        dc.FillEllipse(&e, &g.brushes.blackout);
+                        let e = D2D1_ELLIPSE {
+                            radiusX: 6.0,
+                            radiusY: 6.0,
+                            ..e
+                        };
+                        dc.FillEllipse(&e, &g.brushes.raised);
+                        let (x, y) = (e.point.X, e.point.Y);
+                        icons::draw(
+                            dc,
+                            icons::Icon::Moon,
+                            rect(x - 4.5, y - 4.5, x + 4.5, y + 4.5),
+                            theme::text(),
+                            1.0,
+                        );
+                    } else if m.online {
                         let e = D2D1_ELLIPSE {
                             point: windows_numerics::Vector2 {
                                 X: av.right - 3.0,

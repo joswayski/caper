@@ -4579,7 +4579,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
             onTyping = { author, active, revision -> viewModelScope.launch { if (participating && generation == request) receiveTyping(author, active, revision) } },
             onPresence = { snapshot -> viewModelScope.launch {
                 if (participating && generation == request) {
-                    val statuses = snapshot.members.associate { it.userId to it.status }
+                    val statuses = snapshot.members.associate { it.userId to it.shown }
                     if (presenceSpace != null) presenceSnapshots[presenceSpace] = statuses
                     presenceTimeout?.cancel()
                     mutable.value = mutable.value.copy(presence = statuses, presenceLoading = false, presenceLive = true)
@@ -4589,7 +4589,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                 if (!participating || generation != request) return@launch
                 val pages = mutable.value.selectedSpace?.let { currentMemberPages(it, mutable.value.memberPages) }
                 if (pages == null || pages.spaceId != presenceSpace) return@launch
-                mutable.value = mutable.value.copy(memberPages = pages.copy(statuses = pages.statuses + snapshot.members.associate { it.userId to it.status }))
+                mutable.value = mutable.value.copy(memberPages = pages.copy(statuses = pages.statuses + snapshot.members.associate { it.userId to it.shown }))
             } },
             onMedia = { channelId, people, sessionStartedAt -> viewModelScope.launch {
                 if (participating && generation == request && (channelId.isEmpty() && mutable.value.selectedSpace?.space?.demo == true ||

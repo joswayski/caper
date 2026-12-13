@@ -1774,13 +1774,7 @@ impl Ui {
         names.append(&account_name);
         names.append(&account_status);
         // Over the presence dot while Do Not Disturb is on.
-        let account_moon = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        account_moon.add_css_class("dnd-badge");
-        account_moon.append(&images.icon_image(Icon::Moon, "#b9bcbe", 9));
-        account_moon.set_halign(gtk::Align::End);
-        account_moon.set_valign(gtk::Align::End);
-        account_moon.set_can_target(false);
-        account_moon.set_visible(false);
+        let account_moon = images.moon_badge();
         account_avatar.root.add_overlay(&account_moon);
         // Your avatar and name open the Profile & Status popover (Do Not Disturb + Edit profile).
         let profile_row = gtk::Box::new(gtk::Orientation::Horizontal, 7);

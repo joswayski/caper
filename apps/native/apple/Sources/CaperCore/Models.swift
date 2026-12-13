@@ -566,7 +566,30 @@ public struct SpaceDetail: Codable, Equatable, Sendable {
     }
 }
 
-public enum PresenceStatus: String, Codable, Sendable { case online, idle, offline, unknown }
+/// `dnd`: connected with Do Not Disturb on, shown instead of online or idle.
+public enum PresenceStatus: String, Codable, Sendable {
+    case online, idle, dnd, offline, unknown
+
+    /// A gateway snapshot entry's status; `doNotDisturb` replaces a connected one.
+    public init?(snapshot value: [String: Any]) {
+        guard let raw = value["status"] as? String, let status = PresenceStatus(rawValue: raw), status != .dnd else { return nil }
+        self = value["doNotDisturb"] as? Bool == true && (status == .online || status == .idle) ? .dnd : status
+    }
+
+    /// Listed under Online: online, idle or Do Not Disturb.
+    public var connected: Bool { self == .online || self == .idle || self == .dnd }
+
+    /// The status as member lists and screen readers name it.
+    public var label: String {
+        switch self {
+        case .online: "Online"
+        case .idle: "Idle"
+        case .dnd: "Do Not Disturb"
+        case .offline: "Offline"
+        case .unknown: "Status unavailable"
+        }
+    }
+}
 
 public struct PresenceMember: Codable, Equatable, Sendable {
     public let userId: String

@@ -190,7 +190,8 @@ import UIKit
     private let pauseStatus = UIKitMessageDialog.label("")
     private let pauseError = UIKitMessageDialog.label("", error: true)
     private var presets: [UIButton] = []
-    private var pauseOff: UIButton!
+    /// `DoNotDisturbLabels.pausedNote` under "Notify me about" and the voice-start switch.
+    private let pausedNotes = [UIKitMessageDialog.label(DoNotDisturbLabels.pausedNote), UIKitMessageDialog.label(DoNotDisturbLabels.pausedNote)]
     init(model: AppModel, close: @escaping () -> Void) {
         self.model = model; super.init(title: NotificationLabels.notifications, closeLabel: "Close notification settings", close: close)
     }
@@ -198,7 +199,7 @@ import UIKit
     override func viewDidLoad() {
         super.viewDidLoad(); view.accessibilityIdentifier = "notification-settings"
         body.addArrangedSubview(Self.label("Choose when and how Caper notifies you."))
-        // Do Not Disturb: toggle switch, status, and timed presets only while off.
+        // Do Not Disturb: toggle switch (on until turned off, or off), status, and timed presets only while off.
         body.addArrangedSubview(toggle(pauseSwitch, label: DoNotDisturbLabels.title, id: "do-not-disturb-toggle") { [model] on in
             await model.setDoNotDisturb(on ? .forever : nil)
         })
@@ -208,16 +209,16 @@ import UIKit
             let button = Self.button(preset.title) { [model] in Task { await model.setDoNotDisturb(preset.until(from: Date())) } }
             button.accessibilityIdentifier = "do-not-disturb-\(preset.key)"; presets.append(button); pause.addArrangedSubview(button)
         }
-        pauseOff = Self.button(DoNotDisturbLabels.turnOff) { [model] in Task { await model.setDoNotDisturb(nil) } }
-        pauseOff.accessibilityIdentifier = "do-not-disturb-off"; pause.addArrangedSubview(pauseOff)
         pauseError.accessibilityIdentifier = "do-not-disturb-error"
         [pause, pauseError].forEach(body.addArrangedSubview)
         body.addArrangedSubview(Self.label(NotificationLabels.notifyMeAbout, size: 13, bold: true))
+        body.addArrangedSubview(pausedNotes[0])
         for level in NotificationLevel.allCases {
             let choice = UIKitSettingsChoice(title: level.accountTitle) { [model] in Task { await model.setAccountNotificationLevel(level) } }
             choice.accessibilityIdentifier = "notify-level-\(level.rawValue)"; levels[level] = choice; body.addArrangedSubview(choice)
         }
         body.addArrangedSubview(toggle(voice, label: "When a voice call starts in a space", id: "notify-voice-started") { [model] in await model.setVoiceStartedNotifications($0) })
+        body.addArrangedSubview(pausedNotes[1])
         phone.axis = .vertical; phone.spacing = 6; phone.addArrangedSubview(Self.label(NotificationLabels.sendToThisPhone, size: 13, bold: true))
         for policy in MobilePushPolicy.allCases {
             let choice = UIKitSettingsChoice(title: policy.title) { [model] in Task { await model.setMobilePushPolicy(policy) } }
@@ -239,7 +240,7 @@ import UIKit
         pauseSwitch.isOn = pause != nil; pauseSwitch.isEnabled = !pausing
         pauseStatus.text = DoNotDisturbLabels.status(pause)
         presets.forEach { $0.isEnabled = !pausing; $0.isHidden = pause != nil }
-        pauseOff.isHidden = pause == nil; pauseOff.isEnabled = !pausing
+        pausedNotes.forEach { $0.isHidden = pause == nil }
         // A failed Do Not Disturb change shows under its group.
         let pauseFailed = model.notificationError == DoNotDisturbLabels.saveFailed
         pauseError.text = pauseFailed ? model.notificationError : nil; pauseError.isHidden = !pauseFailed

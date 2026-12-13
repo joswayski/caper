@@ -455,7 +455,8 @@ public enum DoNotDisturbPreset: CaseIterable, Identifiable, Sendable {
 public enum DoNotDisturbLabels {
     public static let title = "Do Not Disturb"
     public static let pause = "Pause notifications"
-    public static let turnOff = "Turn off"
+    /// Under the settings Do Not Disturb overrides while it is on.
+    public static let pausedNote = "Paused while Do Not Disturb is on."
     public static let off = "Off"
     public static let saveFailed = "Couldn’t save your changes. Try again."
 

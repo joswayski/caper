@@ -3426,7 +3426,7 @@ private struct MemberPresenceView: View {
         ForEach([PresenceStatus.online, .offline, .unknown], id: \.rawValue) { section in
             let rows = visible.filter { member in
                 let status = presence.status(for: member)
-                return section == .online ? status == .online || status == .idle : status == section
+                return section == .online ? status.connected : status == section
             }
             if !rows.isEmpty {
                 groupLabel(section == .online ? "Online" : section == .offline ? "Offline" : "Status unavailable", count: rows.count, primary: false)
@@ -3446,8 +3446,10 @@ private struct MemberPresenceView: View {
             HStack(spacing: 10) {
                 ZStack(alignment: .bottomTrailing) {
                     Avatar(name: member.displayName, size: 30, avatarID: member.avatarId, picture: member.avatarPicture)
-                    Circle().fill(statusColor(presence.status(for: member))).frame(width: 10, height: 10)
+                    let status = presence.status(for: member)
+                    Circle().fill(statusColor(status)).frame(width: status == .dnd ? 13 : 10, height: status == .dnd ? 13 : 10)
                         .overlay(Circle().stroke(ring, lineWidth: 2))
+                        .overlay { if status == .dnd { DoNotDisturbMoon() } }
                 }
                 Text(member.displayName).font(CaperTheme.font(12, weight: .medium)).lineLimit(1)
                     .foregroundStyle(quiet && !offline ? CaperTheme.muted : CaperTheme.text)
@@ -3458,7 +3460,7 @@ private struct MemberPresenceView: View {
             .accessibilityLabel("Open profile for \(member.displayName)")
     }
     private func statusColor(_ status: PresenceStatus) -> Color {
-        switch status { case .online: CaperTheme.green; case .idle: Color(red: 0.72, green: 0.60, blue: 0.35); case .offline, .unknown: CaperTheme.border }
+        switch status { case .online: CaperTheme.green; case .idle: Color(red: 0.72, green: 0.60, blue: 0.35); case .dnd: CaperTheme.raised; case .offline, .unknown: CaperTheme.border }
     }
 }
 #endif
@@ -3721,6 +3723,14 @@ private struct AccountBar: View {
 }
 #endif
 
+/// Do Not Disturb's moon, over a member's status badge.
+private struct DoNotDisturbMoon: View {
+    var body: some View {
+        Image(systemName: "moon.fill").font(.system(size: 7, weight: .bold)).foregroundStyle(CaperTheme.text)
+            .accessibilityHidden(true)
+    }
+}
+
 /// Web's Input Options / Output Options menus.
 /// Web's PresenceDot: colored by status, labelled "Online", "Idle (last known;
 /// reconnecting)" or "Status unavailable".
@@ -3728,7 +3738,7 @@ private struct PresenceDot: View {
     let status: PresenceStatus?
     var live = true
     var body: some View {
-        let label = status.map { "\($0.rawValue.prefix(1).uppercased())\($0.rawValue.dropFirst())\(live ? "" : " (last known; reconnecting)")" } ?? "Status unavailable"
+        let label = status.map { "\($0.label)\(live ? "" : " (last known; reconnecting)")" } ?? "Status unavailable"
         Circle().fill(color).frame(width: 10, height: 10).overlay(Circle().stroke(CaperTheme.raised, lineWidth: 2))
             .help(label).accessibilityElement().accessibilityLabel(label)
     }
@@ -8900,6 +8910,7 @@ private struct NotificationsSheet: View {
                         get: { model.notificationSettings?.voiceStarted ?? true },
                         set: { enabled in Task { await model.setVoiceStartedNotifications(enabled) } }))
                         .disabled(model.notificationSettings == nil)
+                    if model.doNotDisturb != nil { pausedNote }
                     if model.pushAvailable { phoneSection }
                     status
                 }.padding(22).frame(maxWidth: .infinity, alignment: .leading)
@@ -8913,6 +8924,7 @@ private struct NotificationsSheet: View {
     private var levelSection: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(NotificationLabels.notifyMeAbout).font(CaperTheme.font(13, weight: .bold)).padding(.bottom, 6)
+            if model.doNotDisturb != nil { pausedNote }
             ForEach(NotificationLevel.allCases) { level in
                 SettingsChoiceRow(title: level.accountTitle, selected: model.notificationSettings?.level == level) {
                     Task { await model.setAccountNotificationLevel(level) }
@@ -8923,6 +8935,11 @@ private struct NotificationsSheet: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(NotificationLabels.notifyMeAbout)
+    }
+
+    /// Do Not Disturb overrides these while on; they still save for when it ends.
+    private var pausedNote: some View {
+        Text(DoNotDisturbLabels.pausedNote).font(CaperTheme.font(12)).foregroundStyle(CaperTheme.muted)
     }
 
     private var phoneSection: some View {
