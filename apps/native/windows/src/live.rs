@@ -759,6 +759,10 @@ pub struct Live {
     pub card: Option<CardState>,
     pub profile_drafts: HashMap<String, ProfileDraft>,
     profile_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// The card whose send or open is navigating to its DM: it stays, inert,
+    /// until the DM replaces the channel, so the old channel never shows
+    /// between them. (person, whether its draft was sent).
+    profile_handoff: Option<(String, bool)>,
     card_request: u64,
     username: Option<String>,
     pub direct: Option<String>,
@@ -1155,6 +1159,7 @@ impl Live {
             card: None,
             profile_drafts: HashMap::new(),
             profile_cancel: None,
+            profile_handoff: None,
             card_request: 0,
             username: None,
             direct: None,
@@ -2495,16 +2500,16 @@ impl Live {
             .error = None;
         card.sending = true;
         card.error = None;
-        card.status = Some(
-            if send.open_only {
-                "Opening\u{2026}"
-            } else if send.voice_only {
+        // Opening shows only as its disabled button, as on web: a line here
+        // would grow the card just before it closes.
+        card.status = (!send.open_only).then(|| {
+            if send.voice_only {
                 "Sending voice message\u{2026}"
             } else {
                 "Sending\u{2026}"
             }
-            .into(),
-        );
+            .into()
+        });
         self.profile_cancel = Some(send.cancel.clone());
         self.worker.send(Command::SendProfile {
             epoch: self.account_epoch,
@@ -7327,6 +7332,20 @@ impl Live {
     }
 
     fn handle(&mut self, event: Event, out: &mut Vec<Update>) {
+        let lands = matches!(&event, Event::NavigationPrepared { generation, navigation, .. }
+            if *generation == self.generation && *navigation == self.navigation);
+        self.handle_event(event, out);
+        // The card that opened this DM leaves as the DM arrives (or fails to).
+        if lands
+            && let Some((person, clear)) = self.profile_handoff.take()
+            && self.card.as_ref().is_some_and(|c| c.person == person)
+        {
+            self.card = None;
+            out.push(Update::Profile(Some((person, clear))));
+        }
+    }
+
+    fn handle_event(&mut self, event: Event, out: &mut Vec<Update>) {
         let current = self.generation;
         match event {
             Event::WhatsNew(result) => {
@@ -8449,12 +8468,18 @@ impl Live {
                                 out.push(Update::Profile(None));
                             } else {
                                 // Explicit Open and a GIF preserve the unsent draft.
-                                self.card = None;
-                                out.push(Update::Profile(Some((
-                                    person,
-                                    !send.open_only && !alone,
-                                ))));
-                                self.open_direct(direct.id);
+                                let clear = !send.open_only && !alone;
+                                if self.direct.as_deref() == Some(direct.id.as_str()) {
+                                    self.card = None;
+                                    out.push(Update::Profile(Some((person, clear))));
+                                } else {
+                                    // It closes as the DM arrives, in `handle`.
+                                    if let Some(card) = self.card.as_mut() {
+                                        card.sending = true;
+                                    }
+                                    self.profile_handoff = Some((person, clear));
+                                    self.open_direct(direct.id);
+                                }
                             }
                         }
                         Err(error) => {
@@ -9712,6 +9737,21 @@ mod tests {
             sending: true,
             ..Default::default()
         };
+        // The DM's navigation landing (here, failing) is what closes the card.
+        let land = |live: &mut Live, updates: &mut Vec<Update>| {
+            live.handle(
+                Event::NavigationPrepared {
+                    generation: live.generation,
+                    navigation: live.navigation,
+                    result: Err(caper_client::worker::LoadError {
+                        message: "Offline".into(),
+                        access_denied: false,
+                        space_access_denied: false,
+                    }),
+                },
+                updates,
+            )
+        };
         let mut updates = Vec::new();
         live.card = Some(card());
         live.handle(
@@ -9746,6 +9786,17 @@ mod tests {
             },
             &mut updates,
         );
+        // The card stays, inert, until the DM
+        // replaces the channel, so the channel never shows between them.
+        let waiting = live.card.as_ref().unwrap();
+        assert!(waiting.sending);
+        assert!(
+            !updates
+                .iter()
+                .any(|u| matches!(u, Update::Profile(Some(_))))
+        );
+        land(&mut live, &mut updates);
+        assert!(live.card.is_none());
         assert!(live.profile_drafts["alex-id"].retry.is_some());
         assert_eq!(
             live.profile_drafts["alex-id"].files[0].name(),
@@ -9821,6 +9872,7 @@ mod tests {
             },
             &mut updates,
         );
+        land(&mut live, &mut updates);
         assert!(live.card.is_none(), "a GIF opens the DM like Send");
         assert_eq!(live.profile_drafts["alex-id"].files.len(), 1);
         assert!(
@@ -9855,6 +9907,7 @@ mod tests {
         );
         assert!(live.profile_drafts["alex-id"].files.is_empty());
         assert_eq!(live.profile_drafts["bob-id"].files[0].name(), "bob.txt");
+        land(&mut live, &mut updates);
         assert!(
             updates
                 .iter()
