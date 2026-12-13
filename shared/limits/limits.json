@@ -106,7 +106,7 @@
         {
           "key": "messages.scheduledMaxAheadDays",
           "label": "Schedule horizon",
-          "value": 120,
+          "value": 365,
           "unit": "days",
           "scope": "Per scheduled message",
           "note": "Maximum time into the future a message can be scheduled."
@@ -125,7 +125,7 @@
           "value": 120,
           "unit": "per_minute",
           "scope": "Per channel",
-          "note": "Combined messages per minute across all members in one channel. Scheduled messages go out on time even past it."
+          "note": "Combined messages per minute across all members in one channel. Scheduled messages go out on time even past it and don't count toward it."
         }
       ]
     },

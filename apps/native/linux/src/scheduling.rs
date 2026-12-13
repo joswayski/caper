@@ -667,7 +667,7 @@ impl App {
     }
 
     /// Custom time…'s dialog (and Reschedule's): an inline 7×6 month calendar
-    /// (today through 120 days ahead), centered editable Hour : Minute inputs
+    /// (today through a year ahead), centered editable Hour : Minute inputs
     /// (plus an AM | PM segmented pill in 12-hour mode), optional DM zone
     /// switch, and a recessed Local time for others card. A past time is
     /// refused in place.

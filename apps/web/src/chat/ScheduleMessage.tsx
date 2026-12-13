@@ -49,7 +49,7 @@ import {
   type ZoneExample,
 } from "./scheduled.ts";
 
-const MAX_AHEAD_MS = 120 * 86_400_000;
+const MAX_AHEAD_MS = 365 * 86_400_000;
 const myZone = () => deviceTimeZone() ?? "UTC";
 const WEEKDAYS = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"] as const;
 const MAX_DIALOG_EXAMPLES = 5;
@@ -657,7 +657,7 @@ export function ScheduleDialog({
   const submit = async () => {
     if (saving) return;
     if (at <= Date.now()) return setError("Pick a time in the future.");
-    if (at > Date.now() + MAX_AHEAD_MS) return setError("Schedule up to 120 days ahead.");
+    if (at > Date.now() + MAX_AHEAD_MS) return setError("Schedule up to a year ahead.");
     setSaving(true);
     setError(undefined);
     try {

@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 
 /// How far ahead a message can be scheduled, as the API allows.
-pub const MAX_DAYS: i64 = 120;
+pub const MAX_DAYS: i64 = 365;
 /// The zone used when the device reports none (the API needs one to store
 /// beside a picked time).
 pub const FALLBACK_ZONE: &str = "UTC";
@@ -58,7 +58,7 @@ pub struct CalendarCell {
     pub date: Date,
     /// Leading previous-month or trailing next-month day.
     pub outside: bool,
-    /// Falls within `[min_day, max_day]` (today through 120 days ahead).
+    /// Falls within `[min_day, max_day]` (today through a year ahead).
     pub selectable: bool,
     /// Matches `today` in the active time zone.
     pub is_today: bool,
@@ -1310,7 +1310,7 @@ impl Picker {
             return Err("Pick a time in the future.");
         }
         if at.duration_since(now) > SignedDuration::from_hours(24 * MAX_DAYS) {
-            return Err("Schedule up to 120 days ahead.");
+            return Err("Schedule up to a year ahead.");
         }
         Ok(at)
     }
@@ -1699,15 +1699,15 @@ mod tests {
             picker.custom(date(2026, 12, 1), 11, 0, now),
             Ok(ts("2026-12-01T16:00:00Z"))
         );
-        // 120 days after Dec 1 is Mar 31, 2027 (EDT by then).
-        assert_eq!(picker.days(now), (date(2026, 12, 1), date(2027, 3, 31)));
+        // 365 days after Dec 1, 2026 is Dec 1, 2027 (EST again by then).
+        assert_eq!(picker.days(now), (date(2026, 12, 1), date(2027, 12, 1)));
         assert_eq!(
-            picker.custom(date(2027, 3, 31), 10, 0, now),
-            Ok(ts("2027-03-31T14:00:00Z"))
+            picker.custom(date(2027, 12, 1), 10, 0, now),
+            Ok(ts("2027-12-01T15:00:00Z"))
         );
         assert_eq!(
-            picker.custom(date(2027, 3, 31), 12, 0, now),
-            Err("Schedule up to 120 days ahead.")
+            picker.custom(date(2027, 12, 1), 12, 0, now),
+            Err("Schedule up to a year ahead.")
         );
         // 10:30 + 2 hours, on the hour.
         assert_eq!(picker.initial(now), (date(2026, 12, 1), 12, 0));
@@ -2013,7 +2013,7 @@ mod tests {
         assert!(cells[13].is_today);
         assert!(cells[13].selectable);
         assert!(!cells[13].outside);
-        // Jan 1, 2027 is outside December but selectable (within 120 days).
+        // Jan 1, 2027 is outside December but selectable (within a year).
         assert_eq!(cells[33].date, date(2027, 1, 1));
         assert!(cells[33].outside);
         assert!(cells[33].selectable);

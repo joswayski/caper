@@ -229,7 +229,7 @@ public struct SchedulePreset: Equatable, Sendable {
 /// Times and wording for scheduling, in a given zone and locale.
 public enum ScheduleTime {
     /// The latest a message can be scheduled, in days from now.
-    public static let maxDays = 120
+    public static let maxDays = 365
     /// "Later today" needs at least this long before its time.
     static let laterTodayLead: TimeInterval = 3600
 
@@ -371,7 +371,7 @@ public enum ScheduleTime {
     /// Why `date` can't be scheduled, said in place; nil when it can.
     public static func problem(_ date: Date, now: Date) -> String? {
         if date <= now { return "Pick a time in the future." }
-        if date > latest(from: now) { return "Schedule up to \(maxDays) days ahead." }
+        if date > latest(from: now) { return "Schedule up to a year ahead." }
         return nil
     }
 

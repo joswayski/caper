@@ -780,8 +780,8 @@ devices have not reported a zone. No read access → 404 `conversation not found
   it is sent as a plain message. `forward` `{"sourceChannelId","sourceMessageId"}`
   makes it a forward of that message into this conversation, `text` being the
   optional note; a forward has no files, reply or `suppressEmbeds` (400). Like
-  any forward, it fails if the original is gone or unreadable by then. `sendAt` is RFC 3339, from now to 120 days ahead
-  (400 `pick a time in the future` / `schedule up to 120 days ahead`);
+  any forward, it fails if the original is gone or unreadable by then. `sendAt` is RFC 3339, from now to a year ahead
+  (400 `pick a time in the future` / `schedule up to a year ahead`);
   `timeZone` is the IANA zone the time was picked in, shown back to the author.
   Everything a send checks (access, blocks, text, files, rate) is checked now by
   trying the send and rolling it back, with a send's errors. At most 100
@@ -825,8 +825,10 @@ one conversation is drained by one loop without delaying the rest. A row also
 waits while its author has an earlier pending row in the same conversation,
 by `send_at`, so retries keep that author's messages in order.
 
-Scheduled sends skip the per-minute send budgets, so hundreds due at the same
-minute in one conversation all go out on time. Scheduling and rescheduling
+Scheduled sends skip the per-minute send budgets and are written with
+`messages.scheduled`, so they don't count toward them either: hundreds due at
+the same minute in one conversation all go out on time without blocking people
+typing there. Scheduling and rescheduling
 check the pace instead: an author may have up to 30 pending messages in one
 conversation within a minute of each other. The send
 runs through the normal send path inside the claiming transaction, with the
@@ -852,7 +854,7 @@ Every client offers the same flow:
    on a Monday). Times use the
    device's 12- or 24-hour setting.
 2. **Custom time…** opens a dialog titled **Schedule message** with an inline
-   date picker (today to 120 days ahead) and a time control (12- or 24-hour
+   date picker (today to a year ahead) and a time control (12- or 24-hour
    matching the user's setting), plus **Local time for others** when readers sit
    in other time zones, then **Cancel** and **Schedule message**. It does not
    repeat the sender's own time zone at the top. A past time is refused in

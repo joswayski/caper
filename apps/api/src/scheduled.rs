@@ -27,8 +27,8 @@ use uuid::Uuid;
 
 /// Pending messages an account may have at once.
 pub(crate) const MAX_PENDING: i64 = 100;
-/// How far ahead a message may be scheduled, as in Slack.
-pub(crate) const MAX_AHEAD_DAYS: i64 = 120;
+/// How far ahead a message may be scheduled: a year.
+pub(crate) const MAX_AHEAD_DAYS: i64 = 365;
 /// Busy or rate-limited sends are retried this many times before failing.
 const MAX_ATTEMPTS: i16 = 8;
 /// How often each sender looks for due messages.
@@ -112,7 +112,7 @@ fn check_time(at: DateTime<Utc>) -> Result<(), ApiError> {
     if at > now + TimeDelta::days(MAX_AHEAD_DAYS) {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
-            "schedule up to 120 days ahead",
+            "schedule up to a year ahead",
         ));
     }
     Ok(())

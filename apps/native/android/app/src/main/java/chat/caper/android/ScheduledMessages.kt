@@ -22,7 +22,7 @@ import java.util.Locale
 // message reaches, and the account's pending and failed scheduled messages kept live from the profiles feed.
 
 /** A message can be scheduled up to this many days ahead (the API's limit). */
-internal const val SCHEDULE_MAX_DAYS = 120L
+internal const val SCHEDULE_MAX_DAYS = 365L
 
 /** One of the Schedule menu's choices: its words and the moment it means. */
 internal data class SchedulePreset(val label: String, val at: ZonedDateTime)

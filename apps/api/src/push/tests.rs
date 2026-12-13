@@ -5820,7 +5820,7 @@ async fn scheduled_messages_send_once_when_due_and_show_time_zones(pool: PgPool)
         ),
         (
             &general,
-            json!({"text": "x", "sendAt": (Utc::now() + TimeDelta::days(121)).to_rfc3339()}),
+            json!({"text": "x", "sendAt": (Utc::now() + TimeDelta::days(366)).to_rfc3339()}),
             StatusCode::BAD_REQUEST,
         ),
         (
@@ -6288,6 +6288,8 @@ async fn scheduled_bursts_in_one_channel_send_on_time_one_sender_per_channel(poo
     .await
     .unwrap();
     assert_eq!(out_of_order, 0);
+    // The burst doesn't count toward the live budgets: people can still type.
+    send(&h, &people[0], &general, "still here", None).await;
 }
 
 #[sqlx::test(migrations = "./migrations")]

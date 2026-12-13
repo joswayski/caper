@@ -232,7 +232,7 @@ final class ScheduledMessagesTests: XCTestCase {
         XCTAssertEqual(plain(ScheduleTime.when(at("2026-11-25T14:00:00Z"), now: now, in: newYork, locale: locale)), "Tomorrow at 9:00 AM")
         XCTAssertEqual(ScheduleTime.zoneSubtitle(newYork, at: now, locale: locale), "Time zone: Eastern Standard Time")
         XCTAssertEqual(ScheduleTime.problem(now.addingTimeInterval(-60), now: now), "Pick a time in the future.")
-        XCTAssertEqual(ScheduleTime.problem(now.addingTimeInterval(121 * 86_400), now: now), "Schedule up to 120 days ahead.")
+        XCTAssertEqual(ScheduleTime.problem(now.addingTimeInterval(366 * 86_400), now: now), "Schedule up to a year ahead.")
         XCTAssertNil(ScheduleTime.problem(now.addingTimeInterval(3600), now: now))
     }
 

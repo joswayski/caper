@@ -193,7 +193,7 @@ private class ScheduleZones(val audience: ScheduleAudience, val theirs: Boolean,
 }
 
 /**
- * Custom time…: a date (today to 120 days ahead) and a time in the picked zone, with a Local time for others card.
+ * Custom time…: a date (today to a year ahead) and a time in the picked zone, with a Local time for others card.
  * A past time is refused in place.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -214,7 +214,7 @@ private class ScheduleZones(val audience: ScheduleAudience, val theirs: Boolean,
     val at = ZonedDateTime.of(date, time, zone).toInstant()
     val error = when {
         at.isBefore(now) -> "Pick a time in the future."
-        at.isAfter(now.plus(SCHEDULE_MAX_DAYS, ChronoUnit.DAYS)) -> "Schedule up to 120 days ahead."
+        at.isAfter(now.plus(SCHEDULE_MAX_DAYS, ChronoUnit.DAYS)) -> "Schedule up to a year ahead."
         else -> null
     }
     CaperDialog("Schedule message", close) {

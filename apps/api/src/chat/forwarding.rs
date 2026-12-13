@@ -201,9 +201,10 @@ pub(crate) async fn forward_as(
             None,
         ));
     }
-    // Scheduled forwards skip the send budgets, like scheduled sends.
+    // Scheduled forwards skip the send budgets and don't count toward them,
+    // like scheduled sends.
     if rate_limited {
-        let (global, personal): (i64, i64) = sqlx::query_as("SELECT count(*),count(*) FILTER(WHERE m.session_id=$2 OR cs.user_id=$3) FROM public.messages m JOIN public.chat_sessions cs ON cs.id=m.session_id WHERE m.channel_id=$1 AND m.created_at>now()-interval '1 minute'")
+        let (global, personal): (i64, i64) = sqlx::query_as("SELECT count(*),count(*) FILTER(WHERE m.session_id=$2 OR cs.user_id=$3) FROM public.messages m JOIN public.chat_sessions cs ON cs.id=m.session_id WHERE m.channel_id=$1 AND m.created_at>now()-interval '1 minute' AND NOT m.scheduled")
             .bind(destination.id).bind(session).bind(user).fetch_one(&mut **tx).await.map_err(database_error)?;
         if global >= 120 || personal >= 30 {
             return Err(ApiError::new(
@@ -236,8 +237,8 @@ pub(crate) async fn forward_as(
         .map_err(database_error)?;
     let seq = head + 1;
     let payload = json!({"id":random_id(15),"channelId":channel,"seq":seq.to_string(),"author":{"id":author_id,"name":name,"isGuest":false,"avatarId":avatar_id},"content":content,"createdAt":Utc::now().to_rfc3339(),"clientMessageId":input.client_message_id,"forward":forward,"forwardSeq":seq.to_string()});
-    let message_id: i64 = sqlx::query_scalar("INSERT INTO public.messages(external_id,channel_id,session_id,client_message_id,request_hash,channel_seq,payload,forward_source_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id")
-        .bind(payload["id"].as_str()).bind(destination.id).bind(session).bind(input.client_message_id).bind(hash).bind(seq).bind(&payload).bind(source).fetch_one(&mut **tx).await.map_err(database_error)?;
+    let message_id: i64 = sqlx::query_scalar("INSERT INTO public.messages(external_id,channel_id,session_id,client_message_id,request_hash,channel_seq,payload,forward_source_id,scheduled) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id")
+        .bind(payload["id"].as_str()).bind(destination.id).bind(session).bind(input.client_message_id).bind(hash).bind(seq).bind(&payload).bind(source).bind(!rate_limited).fetch_one(&mut **tx).await.map_err(database_error)?;
     // A forward is a new message in the destination, so it notifies like one.
     if user.is_some() {
         crate::push::enqueue(tx, message_id)

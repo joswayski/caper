@@ -1449,10 +1449,11 @@ pub(crate) async fn send_as(
     };
     // The personal budget is per account, not per chat session, so extra
     // sessions can't be used to take a whole channel's budget. Scheduled
-    // sends skip both: scheduling caps their pace instead, so a burst due at
-    // one minute goes out on time.
+    // sends skip both and don't count toward them: scheduling caps their pace
+    // instead, so a burst due at one minute goes out on time without
+    // blocking people typing.
     if rate_limited {
-        let (global, personal): (i64, i64) = sqlx::query_as("SELECT count(*), count(*) FILTER (WHERE m.session_id = $2 OR cs.user_id = $3) FROM public.messages m JOIN public.chat_sessions cs ON cs.id = m.session_id WHERE m.channel_id = $1 AND m.created_at > now() - interval '1 minute'")
+        let (global, personal): (i64, i64) = sqlx::query_as("SELECT count(*), count(*) FILTER (WHERE m.session_id = $2 OR cs.user_id = $3) FROM public.messages m JOIN public.chat_sessions cs ON cs.id = m.session_id WHERE m.channel_id = $1 AND m.created_at > now() - interval '1 minute' AND NOT m.scheduled")
             .bind(channel_id).bind(session_id).bind(user_id).fetch_one(&mut *tx).await.map_err(database_error)?;
         if global >= CHANNEL_MESSAGES_PER_MINUTE || personal >= PERSONAL_MESSAGES_PER_MINUTE {
             return Err(ApiError::new(
@@ -1535,8 +1536,8 @@ pub(crate) async fn send_as(
         .await
         .map_err(database_error)?;
     }
-    let message_id: i64 = sqlx::query_scalar("INSERT INTO public.messages (external_id, channel_id, session_id, client_message_id, request_hash, channel_seq, payload, thread_root_id, broadcast) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id")
-        .bind(id).bind(channel_id).bind(session_id).bind(client_id).bind(hash).bind(seq).bind(&payload).bind(thread_root.as_ref().map(|row| row.0)).bind(broadcast).fetch_one(&mut *tx).await.map_err(database_error)?;
+    let message_id: i64 = sqlx::query_scalar("INSERT INTO public.messages (external_id, channel_id, session_id, client_message_id, request_hash, channel_seq, payload, thread_root_id, broadcast, scheduled) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id")
+        .bind(id).bind(channel_id).bind(session_id).bind(client_id).bind(hash).bind(seq).bind(&payload).bind(thread_root.as_ref().map(|row| row.0)).bind(broadcast).bind(!rate_limited).fetch_one(&mut *tx).await.map_err(database_error)?;
     assets::link(&mut *tx, attachment_ids, message_id).await?;
     if let (true, Some(reporter)) = (reported, user_id) {
         let thread = thread_root.as_ref().map_or(message_id, |row| row.0);
