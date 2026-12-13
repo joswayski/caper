@@ -15,6 +15,7 @@ Adapted from the conventions in `joswayski/captures`.
 
 - Keep changes focused; reuse existing patterns before adding dependencies or abstractions.
 - Implement every product behavior change across all applicable clients: web (desktop and mobile layouts), Android, Apple (iOS/macOS), and Rust desktop. Never leave a feature web-only or native-only unless the owner explicitly requests a platform-specific change. Missing toolchains, devices or CI are validation gaps, not reasons to omit an implementation: make the best possible cross-platform change and report what could not be verified. Platform-native presentation may differ, but capabilities must stay equivalent.
+- Whenever you make a change, including a bug fix reported on one platform, check whether it applies to every other client (web desktop/mobile, Android, iOS, macOS, Windows, Linux), and fix or update each one it applies to. Confirm which platform a report or screenshot comes from before fixing, and ask when it is unclear.
 - Other agents may work concurrently. Use an isolated worktree for new concurrent work; never stash, overwrite, or publish another agent's changes.
 - Treat native clients as independent implementations. Browser WebRTC success does not prove native capture or playback support.
 - Never expose provider secrets or log SDP, credentials, or raw media. No unrestricted Cloudflare API proxy.

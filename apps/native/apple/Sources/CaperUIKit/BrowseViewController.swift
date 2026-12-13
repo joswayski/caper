@@ -521,7 +521,8 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         let stageHeight = max(card.bounds.height, railScroll.bounds.height)
         let railTopOffset = glow.convert(CGPoint.zero, to: card).y
         let hasFooter = !railFooterRule.isHidden
-        let railBottom = hasFooter ? railScroll.convert(CGPoint(x: 0, y: railScroll.bounds.height), to: card).y : stageHeight
+        // A scroll view's bounds start at its content offset, so its visible bottom is `bounds.maxY`.
+        let railBottom = hasFooter ? railScroll.convert(CGPoint(x: 0, y: railScroll.bounds.maxY), to: card).y : stageHeight
         let canScrollDown = railScroll.contentOffset.y + railScroll.bounds.height < railScroll.contentSize.height - 2
         railFade.isHidden = !(hasFooter && canScrollDown)
         let tiles = zip(glowSpaces, rail.arrangedSubviews).map { space, tile in
