@@ -1,27 +1,41 @@
-//! Dictation and voice messages from a composer, as on the egui desktop.
-//! The microphone ("Dictate") replaces the input row with a recording bar:
-//! Discard, a live dot and timer, the input meter, "Voice note" and "Done,
-//! insert text". While recording, the audio streams to live dictation and
-//! the words so far show above the bar; Done inserts its final words at the
-//! caret (transcribing the recording with `POST /api/dictation` when live
-//! dictation has none); "Voice note" keeps it as a voice
-//! message instead, staged in the composer as a chip that plays and
-//! uploads at once and goes with the next Send. A failed dictation offers
-//! Retry, Keep as voice note and Discard. Escape discards; the recorder
-//! stops itself at 10:00. A child of `app`.
+//! Inline dictation and iMessage-style voice notes in the GTK4 composer.
+//!
+//! The microphone (`Dictate`) records inline inside the composer slot with
+//! zero layout shift: a 60 fps Cairo Multi-strata Signal Drift waveform with a
+//! per-session randomized prismatic palette, Stop (`■`, insert into draft), and
+//! Send (`↑`, finish and send immediately). No timer, no live italic text stack,
+//! and no 1-frame startup/transcribing flashes.
+//!
+//! Voice notes live under `+` → `Voice note`: a botanical-tinted inline pill
+//! records with a live timer and Multi-strata waveform, then stops into an
+//! inline playable preview with `+ Resume` (appending another take), Discard,
+//! and `↑ Send`. A child of `app`.
 
 use super::{App, State};
 use crate::uploads::DraftFile;
 use caper_client::uploads::{Body, Prepared};
-use caper_client::voice_note::{self, LiveDictation, LiveMeter, Recorder, RecorderEvent};
+use caper_client::voice_note::{
+    self, LiveDictation, Recorder, RecorderEvent, StrataMeter, StrataTheme,
+};
 use caper_client::worker::Command;
 use gtk::{cairo, gdk, glib, prelude::*};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// How often the bar redraws while recording.
-const FRAME: Duration = Duration::from_millis(33);
+/// 60 fps frame interval while recording or playing a voice-note preview.
+const FRAME: Duration = Duration::from_millis(16);
+/// Anti-flash delay before showing "Starting microphone…".
+const STARTING_HINT_DELAY: Duration = Duration::from_millis(350);
+/// Anti-flash delay before showing "Transcribing…".
+const FINISHING_HINT_DELAY: Duration = Duration::from_millis(250);
+
+/// Recording mode inside the composer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mode {
+    Dictate,
+    VoiceNote,
+}
 
 /// Where a recording was made: its conversation and composer.
 #[derive(Clone)]
@@ -33,25 +47,40 @@ pub(super) struct Origin {
 
 pub(super) struct Recording {
     origin: Origin,
+    mode: Mode,
     recorder: Recorder,
-    /// When the microphone opened; the timer counts from here.
+    prefix_duration: Duration,
+    /// When the microphone opened; elapsed counts from here.
     started: Option<Instant>,
-    /// Done (or 10:00): waiting for the encoded file.
-    sending: bool,
-    /// "Voice note": keep this one as a voice message.
-    as_voice: bool,
-    meter: LiveMeter,
-    /// The words so far; `None` once it is a voice note (closed).
+    /// When Stop / Send was pressed (or 10:00 hit).
+    stopping_at: Option<Instant>,
+    /// Dictation only: after transcription finishes, send immediately (`↑`).
+    send_after: bool,
+    meter: StrataMeter,
+    /// Live dictation stream (kept warm silently for instant finish).
     live: Option<LiveDictation>,
+    opened: Instant,
 }
 
 impl Recording {
     fn elapsed(&self) -> Duration {
-        self.started
+        let current = self
+            .started
             .map(|started| started.elapsed())
-            .unwrap_or_default()
-            .min(voice_note::MAX_DURATION)
+            .unwrap_or_default();
+        (self.prefix_duration + current).min(voice_note::MAX_DURATION)
     }
+
+    fn sending(&self) -> bool {
+        self.stopping_at.is_some()
+    }
+}
+
+/// A stopped voice note ready for inline playback, `+ Resume`, Discard, or `↑ Send`.
+pub(super) struct VoicePreview {
+    origin: Origin,
+    prepared: Arc<Prepared>,
+    samples: Vec<i16>,
 }
 
 /// A voice message sending on its own once uploaded, with the reply that
@@ -67,6 +96,8 @@ pub(super) struct Dictation {
     origin: Origin,
     prepared: Arc<Prepared>,
     error: Option<String>,
+    send_after: bool,
+    started_at: Instant,
     /// Live dictation's final words, for the first attempt only (Retry
     /// transcribes the recording).
     live: Option<LiveDictation>,
@@ -105,20 +136,22 @@ impl State {
 
 impl App {
     pub(super) fn connect_recording(self: &Rc<Self>) {
-        // While recording, Escape discards and an Enter nothing else took
-        // (focus left with the hidden input row) finishes.
+        // While recording or previewing, Escape discards and Enter finishes/sends.
         let keys = gtk::EventControllerKey::new();
         let app = Rc::downgrade(self);
         keys.connect_key_pressed(move |_, key, _, modifiers| {
             let Some(app) = app.upgrade() else {
                 return glib::Propagation::Proceed;
             };
-            if app.recording.borrow().is_none() || !modifiers.is_empty() {
+            let has_rec = app.recording.borrow().is_some();
+            let has_prev = app.voice_preview.borrow().is_some();
+            if (!has_rec && !has_prev) || !modifiers.is_empty() {
                 return glib::Propagation::Proceed;
             }
             match key {
                 gdk::Key::Escape => app.discard_recording(),
-                gdk::Key::Return | gdk::Key::KP_Enter => app.finish_recording(false),
+                gdk::Key::Return | gdk::Key::KP_Enter if has_rec => app.finish_recording(false),
+                gdk::Key::Return | gdk::Key::KP_Enter if has_prev => app.send_voice_preview(),
                 _ => return glib::Propagation::Proceed,
             }
             glib::Propagation::Stop
@@ -138,60 +171,78 @@ impl App {
             });
             let bar = &composer.recording;
             let app = Rc::downgrade(self);
+            bar.play.connect_clicked(move |_| {
+                if let Some(app) = app.upgrade() {
+                    app.toggle_voice_preview_play();
+                }
+            });
+            let app = Rc::downgrade(self);
+            bar.resume.connect_clicked(move |_| {
+                if let Some(app) = app.upgrade() {
+                    app.resume_voice_note();
+                }
+            });
+            let app = Rc::downgrade(self);
             bar.discard.connect_clicked(move |_| {
                 if let Some(app) = app.upgrade() {
                     app.discard_recording();
                 }
             });
             let app = Rc::downgrade(self);
-            bar.done.connect_clicked(move |_| {
+            bar.stop.connect_clicked(move |_| {
                 if let Some(app) = app.upgrade() {
                     app.finish_recording(false);
                 }
             });
             let app = Rc::downgrade(self);
-            bar.voice_note.connect_clicked(move |_| {
+            bar.send.connect_clicked(move |_| {
                 if let Some(app) = app.upgrade() {
-                    app.finish_recording(true);
+                    if app.voice_preview.borrow().is_some() {
+                        app.send_voice_preview();
+                    } else {
+                        app.finish_recording(true);
+                    }
                 }
             });
+            // Click-to-seek on the preview waveform
+            let click = gtk::GestureClick::new();
             let app = Rc::downgrade(self);
-            bar.meter.set_draw_func(move |area, cr, width, height| {
-                if let Some(app) = app.upgrade()
-                    && let Ok(recording) = app.recording.try_borrow()
+            let meter_weak = bar.meter.downgrade();
+            click.connect_released(move |_, _, x, _| {
+                if let (Some(app), Some(meter)) = (app.upgrade(), meter_weak.upgrade()) {
+                    let w = f64::from(meter.width()).max(1.0);
+                    let frac = (x / w).clamp(0.0, 1.0);
+                    app.seek_voice_preview(frac);
+                }
+            });
+            bar.meter.add_controller(click);
+
+            let app = Rc::downgrade(self);
+            bar.meter.set_draw_func(move |_, cr, width, height| {
+                let Some(app) = app.upgrade() else {
+                    return;
+                };
+                if let Ok(recording) = app.recording.try_borrow()
                     && let Some(recording) = recording.as_ref()
                 {
-                    let scroll = if gtk::Settings::default()
-                        .is_none_or(|settings| settings.is_gtk_enable_animations())
-                    {
-                        recording.meter.scroll(Instant::now())
+                    let reduced = !gtk::Settings::default()
+                        .is_none_or(|settings| settings.is_gtk_enable_animations());
+                    let (frac, t) = recording.meter.phase(Instant::now(), reduced);
+                    draw_strata_cairo(cr, width, height, &recording.meter, frac, t);
+                    return;
+                }
+                if let Ok(preview) = app.voice_preview.try_borrow()
+                    && let Some(preview) = preview.as_ref()
+                {
+                    let (_, pos) = app.images.voice.staged_state(&preview.prepared);
+                    let dur = preview.prepared.duration_ms.unwrap_or(0);
+                    let progress = if dur > 0 {
+                        (pos.unwrap_or(0) as f32 / dur as f32).clamp(0.0, 1.0)
                     } else {
                         0.0
                     };
-                    let levels: Vec<f32> = recording.meter.bars.iter().copied().collect();
-                    // The theme's muted text and text, so the bars read on light and dark themes.
-                    #[allow(deprecated)]
-                    let style = area.style_context();
-                    #[allow(deprecated)]
-                    let ink = |name: &str, fallback: [f32; 3]| {
-                        let color = style.lookup_color(name).unwrap_or(gdk::RGBA::new(
-                            fallback[0],
-                            fallback[1],
-                            fallback[2],
-                            1.0,
-                        ));
-                        [color.red(), color.green(), color.blue()].map(f64::from)
-                    };
-                    draw_levels(
-                        cr,
-                        width,
-                        height,
-                        &levels,
-                        recording.meter.pending(),
-                        scroll,
-                        ink("caper_text_muted", [0.561, 0.569, 0.612]),
-                        ink("caper_text", [0.957, 0.957, 0.965]),
-                    );
+                    let peaks = preview.prepared.waveform.as_deref().unwrap_or(&[]);
+                    draw_preview_cairo(cr, width, height, peaks, progress);
                 }
             });
             let row = &composer.dictation;
@@ -206,13 +257,12 @@ impl App {
                 if let Some(app) = app.upgrade()
                     && let Some(dictation) = app.dictation.take()
                 {
-                    app.keep_voice(dictation.origin, dictation.prepared);
+                    app.keep_voice(dictation.origin, dictation.prepared, false);
                 }
             });
             let app = Rc::downgrade(self);
             row.drop.connect_clicked(move |_| {
                 if let Some(app) = app.upgrade() {
-                    // A late answer for a dropped dictation matches no key.
                     app.dictation.take();
                     app.render();
                 }
@@ -220,39 +270,58 @@ impl App {
         }
     }
 
-    /// Whether a composer's microphone records, and why not: recordings go
-    /// wherever files can be attached, one at a time.
-    fn mic_state(&self, state: &State, thread: bool) -> (bool, &'static str) {
-        let root = Self::composer_root(state, thread);
-        let mut staged = state.files.iter().filter(|file| {
-            state.channel.as_ref() == Some(&file.channel)
-                && file.thread_root_id.as_deref() == root.as_deref()
-        });
+    /// Whether a composer's microphone records, and why not.
+    fn mic_state(&self, state: &State, _thread: bool) -> (bool, &'static str) {
         if !Self::can_attach(state) {
             (false, "File uploads are unavailable")
-        } else if self.recording.borrow().is_some() {
-            (false, "Finish the current voice message first")
+        } else if self.recording.borrow().is_some() || self.voice_preview.borrow().is_some() {
+            (false, "Finish the current recording first")
         } else if self.dictation.borrow().is_some() {
             (false, "Finish the current dictation first")
         } else if self.gif_picker.borrow().is_some() {
             (false, "Close the GIF picker first")
-        } else if staged.clone().any(|file| file.voice().is_some()) {
-            (false, "Remove the voice message to record another")
-        } else if staged
-            .nth(caper_client::uploads::MAX_ATTACHMENTS - 1)
-            .is_some()
-        {
-            (false, "Remove a file to add a voice message")
         } else {
             (true, "")
         }
     }
 
-    /// Opens the microphone, stopping any voice message that plays.
+    /// Starts inline dictation from the composer's microphone button.
     fn start_recording(self: &Rc<Self>, thread: bool) {
+        self.begin_recording(thread, Mode::Dictate, Vec::new(), Duration::ZERO);
+    }
+
+    /// Starts an iMessage-style voice note from `+` → `Voice note`.
+    pub(super) fn start_voice_note(self: &Rc<Self>, thread: bool) {
+        self.begin_recording(thread, Mode::VoiceNote, Vec::new(), Duration::ZERO);
+    }
+
+    /// Resumes recording onto an existing stopped voice-note preview (`+ Resume`).
+    fn resume_voice_note(self: &Rc<Self>) {
+        let Some(prev) = self.voice_preview.take() else {
+            return;
+        };
+        self.images.voice.stop();
+        let thread = prev.origin.root.is_some();
+        let prefix_dur = Duration::from_millis(prev.prepared.duration_ms.unwrap_or(0));
+        self.begin_recording(thread, Mode::VoiceNote, prev.samples, prefix_dur);
+    }
+
+    fn begin_recording(
+        self: &Rc<Self>,
+        thread: bool,
+        mode: Mode,
+        prefix: Vec<i16>,
+        prefix_duration: Duration,
+    ) {
         let (origin, token) = {
             let mut state = self.state.borrow_mut();
             if !self.mic_state(&state, thread).0 {
+                return;
+            }
+            if mode == Mode::VoiceNote
+                && let Some(o) = state.origin(thread)
+                && state.voice_note_blocked(&o).is_some()
+            {
                 return;
             }
             state.send_error = None;
@@ -270,51 +339,105 @@ impl App {
                 voice.preferences.processing_strength,
             )
         };
-        // The words show on the bar's next frame.
-        let live = token.map(|token| LiveDictation::start(self.api.base(), token, || {}));
-        let recorder = Recorder::start(input, gain, strength, live.as_ref(), || {});
+        let live = if mode == Mode::Dictate {
+            token.map(|token| LiveDictation::start(self.api.base(), token, || {}))
+        } else {
+            None
+        };
+        let recorder =
+            Recorder::start_with_prefix(prefix, input, gain, strength, live.as_ref(), || {});
+        let theme = match mode {
+            Mode::Dictate => StrataTheme::Prismatic,
+            Mode::VoiceNote => StrataTheme::Botanical,
+        };
         self.recording.replace(Some(Recording {
             origin,
+            mode,
             recorder,
+            prefix_duration,
             started: None,
-            sending: false,
-            as_voice: false,
-            meter: LiveMeter::default(),
+            stopping_at: None,
+            send_after: false,
+            meter: StrataMeter::new(theme),
             live,
+            opened: Instant::now(),
         }));
         self.tick_recording();
         self.render();
     }
 
-    /// Trash or Escape: dropping the recorder closes the microphone and
-    /// live dictation's socket, and nothing is uploaded.
+    /// Discards active dictation, voice-note recording, or voice-note preview.
     fn discard_recording(self: &Rc<Self>) {
-        if self.recording.take().is_some() {
+        let dropped_rec = self.recording.take().is_some();
+        let dropped_prev = self.voice_preview.take().is_some();
+        if dropped_prev {
+            self.images.voice.stop();
+        }
+        if dropped_rec || dropped_prev {
             self.render();
         }
     }
 
-    /// Done (`as_voice` false) or "Voice note": stop, then transcribe or
-    /// keep once encoded.
-    fn finish_recording(self: &Rc<Self>, as_voice: bool) {
+    fn toggle_voice_preview_play(self: &Rc<Self>) {
+        let prepared = self
+            .voice_preview
+            .borrow()
+            .as_ref()
+            .map(|p| p.prepared.clone());
+        if let Some(prepared) = prepared {
+            self.images
+                .voice
+                .play(&crate::playback::Source::Staged(&prepared), None);
+            self.tick_recording();
+            self.render_recording();
+        }
+    }
+
+    fn seek_voice_preview(self: &Rc<Self>, frac: f64) {
+        let prepared = self
+            .voice_preview
+            .borrow()
+            .as_ref()
+            .map(|p| p.prepared.clone());
+        if let Some(prepared) = prepared {
+            let dur = prepared.duration_ms.unwrap_or(0);
+            let at = ((dur as f64) * frac).round() as u64;
+            self.images
+                .voice
+                .play(&crate::playback::Source::Staged(&prepared), Some(at));
+            self.tick_recording();
+            self.render_recording();
+        }
+    }
+
+    fn send_voice_preview(self: &Rc<Self>) {
+        let Some(prev) = self.voice_preview.take() else {
+            return;
+        };
+        self.images.voice.stop();
+        self.keep_voice(prev.origin, prev.prepared, true);
+    }
+
+    /// Stops recording: for dictation, `send_after = false` (`■`) inserts into draft,
+    /// `send_after = true` (`↑`) inserts and sends immediately. For voice notes, stops
+    /// into the inline playable preview pill.
+    fn finish_recording(self: &Rc<Self>, send_after: bool) {
         if let Some(recording) = self.recording.borrow_mut().as_mut()
             && recording.started.is_some()
-            && !recording.sending
+            && !recording.sending()
         {
-            recording.sending = true;
-            recording.as_voice |= as_voice;
+            recording.stopping_at = Some(Instant::now());
+            recording.send_after = recording.mode == Mode::Dictate && send_after;
             recording.recorder.finish();
-            // Done asks for the last words at once; a voice note drops them.
-            if recording.as_voice {
-                recording.live = None;
-            } else if let Some(live) = &recording.live {
+            if let Some(live) = &recording.live {
                 live.finish();
             }
         }
         self.render();
     }
 
-    /// Reads the recorder every frame while it runs.
+    /// 60 fps tick for live Multi-strata recording, delayed dictation spinner,
+    /// and voice-note preview playback progress.
     fn tick_recording(self: &Rc<Self>) {
         if self.recording_ticking.replace(true) {
             return;
@@ -324,13 +447,21 @@ impl App {
             let Some(app) = app.upgrade() else {
                 return glib::ControlFlow::Break;
             };
-            if app.recording.borrow().is_none() {
+            let active_rec = app.recording.borrow().is_some();
+            let active_dict = app
+                .dictation
+                .borrow()
+                .as_ref()
+                .is_some_and(|d| d.error.is_none());
+            let active_prev_play = app
+                .voice_preview
+                .borrow()
+                .as_ref()
+                .is_some_and(|p| app.images.voice.staged_state(&p.prepared).0);
+            if !active_rec && !active_dict && !active_prev_play {
                 app.recording_ticking.set(false);
                 return glib::ControlFlow::Break;
             }
-            // One at a time: a finished recorder reports a failure on
-            // every poll after its last event, and each final event ends
-            // the recording.
             loop {
                 let event = app
                     .recording
@@ -342,16 +473,18 @@ impl App {
                 };
                 app.recorder_event(event);
             }
+            let now = Instant::now();
             if let Some(recording) = app.recording.borrow_mut().as_mut()
                 && recording.started.is_some()
-                && !recording.sending
+                && !recording.sending()
             {
                 let level = voice_note::perceptual(recording.recorder.level());
-                recording.meter.sample(level, Instant::now());
-                // The recorder stops itself at 10:00; the message then
-                // goes on as Done would.
+                recording.meter.sample(level);
+                let reduced = !gtk::Settings::default()
+                    .is_none_or(|settings| settings.is_gtk_enable_animations());
+                recording.meter.step(now, reduced);
                 if recording.elapsed() >= voice_note::MAX_DURATION {
-                    recording.sending = true;
+                    recording.stopping_at = Some(now);
                 }
             }
             app.render_recording();
@@ -369,16 +502,14 @@ impl App {
                     }
                     None => return,
                 };
-                // Done takes the focus the hidden input row had.
                 self.render_recording();
                 let composer = if thread {
                     &self.ui.thread_composer
                 } else {
                     &self.ui.composer
                 };
-                composer.recording.done.grab_focus();
+                composer.recording.stop.grab_focus();
             }
-            // Under a second is a tap: nothing is uploaded.
             RecorderEvent::TooShort => {
                 self.recording.take();
             }
@@ -391,20 +522,30 @@ impl App {
                     return;
                 };
                 let lost = recording.recorder.input_lost();
+                let samples = recording.recorder.take_samples();
                 let prepared = Arc::new(*prepared);
-                if recording.as_voice {
-                    self.keep_voice(recording.origin, prepared);
-                } else {
-                    self.dictation.replace(Some(Dictation {
-                        key: 0,
-                        origin: recording.origin,
-                        prepared,
-                        error: None,
-                        live: recording.live,
-                    }));
-                    self.send_dictation();
+                match recording.mode {
+                    Mode::VoiceNote => {
+                        self.voice_preview.replace(Some(VoicePreview {
+                            origin: recording.origin,
+                            prepared,
+                            samples,
+                        }));
+                    }
+                    Mode::Dictate => {
+                        self.dictation.replace(Some(Dictation {
+                            key: 0,
+                            origin: recording.origin,
+                            prepared,
+                            error: None,
+                            send_after: recording.send_after,
+                            started_at: Instant::now(),
+                            live: recording.live,
+                        }));
+                        self.send_dictation();
+                        self.tick_recording();
+                    }
                 }
-                // What was recorded is kept; say why it ended early.
                 if lost {
                     self.state.borrow_mut().send_error = Some(voice_note::INPUT_LOST.into());
                 }
@@ -430,6 +571,7 @@ impl App {
                 return;
             };
             dictation.error = None;
+            dictation.started_at = Instant::now();
             state.file_keys += 1;
             dictation.key = state.file_keys;
             self.worker.send(Command::Dictate {
@@ -443,18 +585,19 @@ impl App {
         self.render();
     }
 
-    /// The server's answer: the words go in at the caret of the composer
-    /// they were spoken into.
+    /// The server's answer: inserts words into the composer (and sends immediately
+    /// if the user clicked `↑`).
     pub(super) fn dictated(self: &Rc<Self>, key: u64, result: Result<String, Option<u16>>) {
-        let origin = match self.dictation.borrow().as_ref() {
-            Some(dictation) if dictation.key == key => dictation.origin.clone(),
+        let (origin, send_after) = match self.dictation.borrow().as_ref() {
+            Some(dictation) if dictation.key == key => {
+                (dictation.origin.clone(), dictation.send_after)
+            }
             _ => return,
         };
         let thread = origin.root.is_some();
         let here = self.state.borrow().shows(&origin, thread);
         let failure = match result {
             Err(status) => Some(voice_note::dictation_error(status).to_owned()),
-            // Nothing to keep or retry: the microphone shakes and is ready again.
             Ok(words) if words.trim().is_empty() => {
                 self.dictation.take();
                 let composer = if thread {
@@ -479,12 +622,16 @@ impl App {
                 if let Some(dictation) = self.dictation.borrow_mut().as_mut() {
                     dictation.error = Some(error);
                 }
+                self.render();
             }
             None => {
                 self.dictation.take();
+                self.render();
+                if send_after {
+                    self.send_message(thread);
+                }
             }
         }
-        self.render();
     }
 
     /// Inserts dictated words over the composer's selection, spaced from
@@ -522,12 +669,10 @@ impl App {
         true
     }
 
-    /// A stopped voice message waits in its composer, uploading now (so
-    /// transcription starts) and going with the next Send. With "Send voice
-    /// messages as soon as I stop recording" it goes on its own instead,
-    /// once uploaded, with the reply shown above.
-    fn keep_voice(self: &Rc<Self>, origin: Origin, prepared: Arc<Prepared>) {
-        let send_on_stop = self.voice_send_on_stop();
+    /// Uploads a voice note; when `send_now` is true (preview `↑ Send`) or the
+    /// legacy `voice-send-on-stop-v1` pref is enabled, sends it directly.
+    fn keep_voice(self: &Rc<Self>, origin: Origin, prepared: Arc<Prepared>, send_now: bool) {
+        let send_immediately = send_now || self.voice_send_on_stop();
         {
             let mut state = self.state.borrow_mut();
             let (Some(token), Some(settings)) = (state.token.clone(), state.uploads.clone()) else {
@@ -540,7 +685,7 @@ impl App {
             if file.upload.restart().is_some() {
                 self.worker.send(file.command(token, settings));
             }
-            if send_on_stop {
+            if send_immediately {
                 let reply = match (&state.compose, thread) {
                     (Some(super::Compose::Reply { id, .. }), false) => Some(id.clone()),
                     _ => None,
@@ -667,19 +812,23 @@ impl App {
         self.render();
     }
 
-    /// Signing out drops what was recording or transcribing.
+    /// Signing out drops what was recording, previewing, or transcribing.
     pub(super) fn clear_recording(&self) {
         self.recording.take();
         self.dictation.take();
+        if self.voice_preview.take().is_some() {
+            self.images.voice.stop();
+        }
     }
 
-    /// Each composer's microphone, recording bar and dictation row.
+    /// Each composer's microphone, inline dictation / voice-note pill, and dictation row.
     pub(super) fn render_recording(self: &Rc<Self>) {
         let Ok(state) = self.state.try_borrow() else {
             return;
         };
         let recording = self.recording.borrow();
         let dictation = self.dictation.borrow();
+        let preview = self.voice_preview.borrow();
         let send_on_stop = self.voice_send_on_stop();
         for thread in [false, true] {
             let composer = if thread {
@@ -692,46 +841,64 @@ impl App {
             composer
                 .mic
                 .set_tooltip_text(Some(if enabled { "Dictate" } else { why }));
-            let here = recording
+
+            let rec_here = recording
                 .as_ref()
                 .filter(|recording| state.shows(&recording.origin, thread));
-            composer.line.set_visible(here.is_none());
+            let prev_here = preview
+                .as_ref()
+                .filter(|preview| state.shows(&preview.origin, thread));
+            let active_bar = rec_here.is_some() || prev_here.is_some();
+
+            composer.line.set_visible(!active_bar);
             let bar = &composer.recording;
-            bar.root.set_visible(here.is_some());
-            if let Some(recording) = here {
-                let started = recording.started.is_some();
-                let live = started && !recording.sending;
-                if live {
-                    bar.dot.add_css_class("live");
+            bar.root.set_visible(active_bar);
+
+            if let Some(recording) = rec_here {
+                let is_voice = recording.mode == Mode::VoiceNote;
+                if is_voice {
+                    bar.root.add_css_class("voice-note-pill");
                 } else {
-                    bar.dot.remove_css_class("live");
+                    bar.root.remove_css_class("voice-note-pill");
                 }
-                let timer = voice_note::duration_label(recording.elapsed().as_millis() as u64);
-                if bar.timer.label() != timer {
-                    bar.timer.set_label(&timer);
+                let started = recording.started.is_some();
+                let live = started && !recording.sending();
+
+                bar.play.set_visible(false);
+                bar.resume.set_visible(false);
+
+                // Keep existing draft text visible beside the prismatic wave during dictation.
+                let draft = if !is_voice {
+                    composer.text().trim().to_owned()
+                } else {
+                    String::new()
+                };
+                bar.draft_preview.set_visible(!draft.is_empty());
+                if !draft.is_empty() && bar.draft_preview.label() != draft {
+                    bar.draft_preview.set_label(&draft);
                 }
-                // The words so far, only while dictating.
-                let words = recording
-                    .live
-                    .as_ref()
-                    .filter(|_| live)
-                    .map(LiveDictation::words)
-                    .unwrap_or_default();
-                if bar.words.label() != words {
-                    bar.words.set_label(&words);
-                    // At most three lines, plus the space above them.
-                    let line = bar.words.create_pango_layout(Some("Ag")).pixel_size().1;
-                    bar.words_frame
-                        .set_max_content_height(3 * line + bar.words.margin_top());
+
+                // Timer shows ONLY for voice notes, never for dictation.
+                bar.timer.set_visible(is_voice);
+                if is_voice {
+                    let timer = voice_note::duration_label(recording.elapsed().as_millis() as u64);
+                    if bar.timer.label() != timer {
+                        bar.timer.set_label(&timer);
+                    }
                 }
-                bar.words_frame.set_visible(!words.is_empty());
-                let note = if recording.sending && !recording.as_voice {
-                    "Transcribing…"
-                } else if recording.sending && send_on_stop {
-                    "Sending…"
-                } else if recording.sending {
-                    "Adding to your message…"
-                } else if !started {
+
+                // Anti-flash delayed hints (350 ms startup / 250 ms finishing).
+                let note = if let Some(at) = recording.stopping_at {
+                    if at.elapsed() >= FINISHING_HINT_DELAY {
+                        if is_voice {
+                            "Preparing voice note…"
+                        } else {
+                            "Transcribing…"
+                        }
+                    } else {
+                        ""
+                    }
+                } else if !started && recording.opened.elapsed() >= STARTING_HINT_DELAY {
                     "Starting microphone…"
                 } else {
                     ""
@@ -740,23 +907,58 @@ impl App {
                 bar.note.set_visible(!note.is_empty());
                 bar.meter.set_visible(note.is_empty());
                 bar.meter.queue_draw();
-                let blocked = state.voice_note_blocked(&recording.origin);
-                bar.voice_note.set_sensitive(live && blocked.is_none());
-                bar.voice_note
-                    .set_tooltip_text(Some(blocked.unwrap_or(if send_on_stop {
-                        "Stop and send as a voice message"
-                    } else {
-                        "Stop and keep as a voice message"
-                    })));
-                bar.done.set_sensitive(live);
+
+                bar.discard.set_visible(is_voice);
+                bar.stop.set_visible(true);
+                bar.stop.set_sensitive(live);
+                bar.stop.set_tooltip_text(Some(if is_voice {
+                    "Stop to preview voice note"
+                } else {
+                    "Stop and insert into draft"
+                }));
+                bar.send.set_visible(!is_voice);
+                bar.send.set_sensitive(live);
+                bar.send.set_tooltip_text(Some("Finish and send"));
+            } else if let Some(preview) = prev_here {
+                bar.root.add_css_class("voice-note-pill");
+                let (playing, pos) = self.images.voice.staged_state(&preview.prepared);
+                bar.play.set_visible(true);
+                bar.play_face
+                    .set_visible_child_name(if playing { "pause" } else { "play" });
+                bar.play.set_tooltip_text(Some(if playing {
+                    "Pause voice note"
+                } else {
+                    "Play voice note"
+                }));
+                bar.draft_preview.set_visible(false);
+                bar.note.set_visible(false);
+                bar.meter.set_visible(true);
+                bar.meter.queue_draw();
+
+                let total_ms = preview.prepared.duration_ms.unwrap_or(0);
+                let shown_ms = if playing { pos.unwrap_or(0) } else { total_ms };
+                let timer = voice_note::duration_label(shown_ms);
+                bar.timer.set_visible(true);
+                if bar.timer.label() != timer {
+                    bar.timer.set_label(&timer);
+                }
+
+                bar.resume.set_visible(true);
+                bar.discard.set_visible(true);
+                bar.stop.set_visible(false);
+                bar.send.set_visible(true);
+                bar.send.set_sensitive(true);
+                bar.send.set_tooltip_text(Some("Send voice note"));
             }
+
             let row = &composer.dictation;
             let shown = dictation
                 .as_ref()
                 .filter(|dictation| state.shows(&dictation.origin, thread));
-            // While transcribing the microphone spins: the recording is already
-            // sent, so there is nothing to cancel. Only a failure gets a row.
-            let busy = shown.is_some_and(|dictation| dictation.error.is_none());
+            // Delay the in-place finishing spinner by 250 ms so fast live dictations never flash.
+            let busy = shown.is_some_and(|dictation| {
+                dictation.error.is_none() && dictation.started_at.elapsed() >= FINISHING_HINT_DELAY
+            });
             composer
                 .mic_face
                 .set_visible_child_name(if busy { "busy" } else { "mic" });
@@ -860,79 +1062,136 @@ impl App {
     }
 }
 
-/// The recording bar's live input meter ("pinch bars"), as on the desktop:
-/// the forming bar at the right edge, finished ones to its left, one 3 px
-/// pill every 6 px scrolling left as levels arrive, pinching and fading over
-/// the left 40 px. Quiet bars are small dots in `quiet` (the theme's muted
-/// text) and loud ones brighten toward `loud` (its text), as sRGB 0...1.
-#[allow(clippy::too_many_arguments)]
-fn draw_levels(
+fn rgb_f64(hex: u32) -> (f64, f64, f64) {
+    (
+        f64::from((hex >> 16) & 0xFF) / 255.0,
+        f64::from((hex >> 8) & 0xFF) / 255.0,
+        f64::from(hex & 0xFF) / 255.0,
+    )
+}
+
+/// Draws the 4-layer Multi-strata Signal Drift waveform using Cairo with a
+/// horizontal linear gradient across the session's randomized palette and a
+/// wide smooth left fade.
+fn draw_strata_cairo(
     cr: &cairo::Context,
     width: i32,
     height: i32,
-    levels: &[f32],
-    pending: f32,
-    scroll: f32,
-    quiet: [f64; 3],
-    loud: [f64; 3],
+    meter: &StrataMeter,
+    frac: f32,
+    t: f32,
 ) {
-    const BAR: f64 = 3.0;
-    const STEP: f64 = 6.0;
-    const MIN: f64 = 3.0;
-    let (width, height) = (f64::from(width), f64::from(height));
-    if width <= 0.0 {
+    let (w, h) = (f64::from(width), f64::from(height));
+    if w <= 4.0 || h <= 4.0 {
         return;
     }
-    let smoothstep = |edge0: f64, edge1: f64, x: f64| {
-        let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
-        t * t * (3.0 - 2.0 * t)
+    let mid_y = h / 2.0;
+    let pts = ((w / 4.5).round() as usize).clamp(32, 96);
+    let dx = w / (pts - 1) as f64;
+    let colors = meter.seed.colors;
+
+    let make_grad = |opacity: f64| -> cairo::LinearGradient {
+        let g = cairo::LinearGradient::new(0.0, mid_y, w, mid_y);
+        let (r0, g0, b0) = rgb_f64(colors[0]);
+        let (r1, g1, b1) = rgb_f64(colors[1]);
+        let (r2, g2, b2) = rgb_f64(colors[2]);
+        let (r3, g3, b3) = rgb_f64(colors[3]);
+        let (r4, g4, b4) = rgb_f64(colors[4]);
+        g.add_color_stop_rgba(0.0, r0, g0, b0, 0.0);
+        g.add_color_stop_rgba(0.24, r0, g0, b0, opacity * 0.55);
+        g.add_color_stop_rgba(0.48, r1, g1, b1, opacity);
+        g.add_color_stop_rgba(0.72, r2, g2, b2, opacity);
+        g.add_color_stop_rgba(0.88, r3, g3, b3, opacity);
+        g.add_color_stop_rgba(1.0, r4, g4, b4, opacity * 0.92);
+        g
     };
-    for (age, level) in std::iter::once(&pending)
-        .chain(levels.iter().rev())
-        .enumerate()
-    {
-        let x = width - BAR - f64::from(scroll) * STEP - age as f64 * STEP;
-        if x < -STEP {
-            break;
+
+    // Faint horizon line
+    let horizon = make_grad(0.18);
+    let _ = cr.set_source(&horizon);
+    cr.set_line_width(1.0);
+    cr.move_to(0.0, mid_y);
+    cr.line_to(w, mid_y);
+    let _ = cr.stroke();
+
+    // 4 nested strata from outermost (3) to innermost (0)
+    let fill_alphas = [0.68_f64, 0.42, 0.24, 0.13];
+    let edge_alphas = [0.78_f64, 0.50, 0.30, 0.16];
+    for k in (0..4).rev() {
+        let profile = meter.profile(k, pts, h as f32, frac, t);
+        let fill = make_grad(fill_alphas[k]);
+        let _ = cr.set_source(&fill);
+        cr.new_path();
+        cr.move_to(0.0, mid_y - f64::from(profile[0]));
+        for (i, amp) in profile.iter().enumerate().skip(1) {
+            cr.line_to(i as f64 * dx, mid_y - f64::from(*amp));
         }
-        let center = x + BAR / 2.0;
-        let scale = 1.0 - 0.70 * (1.0 - smoothstep(0.0, 40.0_f64.min(0.8 * width), center));
-        let alpha = smoothstep(0.0, 0.10 * width, center);
-        if alpha < 0.02 {
-            continue;
+        for (i, amp) in profile.iter().enumerate().rev() {
+            cr.line_to(i as f64 * dx, mid_y + f64::from(*amp));
         }
-        let level = f64::from(voice_note::live_shape(*level));
-        let bar_height = (MIN * scale.max(0.6)).max(level * scale * height * 0.94);
-        let bar_width = BAR * (scale + 0.4).clamp(0.6, 1.0);
-        let tint = (0.25 + 0.9 * level).min(1.0);
-        let mix = |channel: usize| quiet[channel] + (loud[channel] - quiet[channel]) * tint;
-        cr.set_source_rgba(mix(0), mix(1), mix(2), alpha);
-        let (left, top) = (center - bar_width / 2.0, height / 2.0 - bar_height / 2.0);
-        let radius = bar_width.min(bar_height) / 2.0;
+        cr.close_path();
+        let _ = cr.fill();
+
+        let edge = make_grad(edge_alphas[k]);
+        let _ = cr.set_source(&edge);
+        cr.set_line_width(if k == 0 { 1.35 } else { 0.9 });
+        for sign in [-1.0_f64, 1.0_f64] {
+            cr.new_path();
+            cr.move_to(0.0, mid_y + sign * f64::from(profile[0]));
+            for (i, amp) in profile.iter().enumerate().skip(1) {
+                cr.line_to(i as f64 * dx, mid_y + sign * f64::from(*amp));
+            }
+            let _ = cr.stroke();
+        }
+    }
+}
+
+/// Draws static botanical preview waveform bars with playback progress for a stopped voice note.
+fn draw_preview_cairo(cr: &cairo::Context, width: i32, height: i32, peaks: &[u8], progress: f32) {
+    let (w, h) = (f64::from(width), f64::from(height));
+    if w <= 4.0 || h <= 4.0 {
+        return;
+    }
+    const BAR: f64 = 2.5;
+    const STEP: f64 = 5.0;
+    let count = ((w / STEP).floor() as usize).clamp(8, 96);
+    let levels = voice_note::bars(peaks, count);
+    let total_w = (count.saturating_sub(1) as f64) * STEP + BAR;
+    let x0 = ((w - total_w) * 0.5).max(0.0);
+    let mid_y = h / 2.0;
+    let (r, g, b) = rgb_f64(0x77A659);
+
+    for (i, lvl) in levels.iter().enumerate() {
+        let bar_h = 3.0_f64.max(f64::from(lvl.clamp(0.0, 1.0)) * (h - 6.0));
+        let x = x0 + i as f64 * STEP;
+        let frac = (i as f32 + 0.5) / count.max(1) as f32;
+        cr.set_source_rgba(r, g, b, if frac <= progress { 0.95 } else { 0.34 });
+        let top = mid_y - bar_h / 2.0;
+        let radius = (BAR / 2.0).min(bar_h / 2.0);
         cr.new_sub_path();
         cr.arc(
-            left + bar_width - radius,
+            x + BAR - radius,
             top + radius,
             radius,
             -std::f64::consts::FRAC_PI_2,
             0.0,
         );
         cr.arc(
-            left + bar_width - radius,
-            top + bar_height - radius,
+            x + BAR - radius,
+            top + bar_h - radius,
             radius,
             0.0,
             std::f64::consts::FRAC_PI_2,
         );
         cr.arc(
-            left + radius,
-            top + bar_height - radius,
+            x + radius,
+            top + bar_h - radius,
             radius,
             std::f64::consts::FRAC_PI_2,
             std::f64::consts::PI,
         );
         cr.arc(
-            left + radius,
+            x + radius,
             top + radius,
             radius,
             std::f64::consts::PI,

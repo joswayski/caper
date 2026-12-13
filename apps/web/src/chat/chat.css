@@ -5926,7 +5926,8 @@ a.chat-draft-preview {
 }
 .chat-thread-composer .chat-mention-input,
 .chat-thread-composer .chat-attach,
-.chat-thread-send-row > .chat-thread-tools {
+.chat-thread-send-row > .chat-thread-tools,
+.chat-thread-send-row > .chat-dictate-inline {
   grid-column: 1;
   grid-row: 2;
 }
@@ -7156,131 +7157,77 @@ a.chat-draft-preview {
     animation: none;
   }
 }
-/* Voice messages. The composer's microphone records; the recording bar rises
-   above the draft, which stays editable; sent ones play inline with their
-   transcript. */
+/* Inline dictation & iMessage-style voice note pill. Dictation stays inside the
+   existing composer box with zero layout shift; "+ → Voice note" opens a matching
+   botanical pill with recording, preview playback, resume and send. */
 .chat-voice-mic {
   position: relative;
-  touch-action: none;
   user-select: none;
   -webkit-user-select: none;
-  -webkit-touch-callout: none;
-}
-.chat-voice-mic {
   transition: color var(--motion-base) var(--ease-in-out);
 }
-.chat-voice-mic[data-recording] {
-  color: var(--terracotta-bright);
+:is(.chat-composer, .chat-profile-composer) form[data-dictating] .chat-rich-input,
+.chat-thread-composer form[data-dictating] .chat-rich-input {
+  border-color: var(--accent-border);
 }
-/* Transcribing: the microphone spins instead of fading out like a disabled tool. */
-.chat-voice-mic[data-busy]:disabled {
-  opacity: 1;
-  cursor: progress;
+:is(.chat-composer, .chat-profile-composer) form[data-dictating="draft"] .chat-rich-input,
+.chat-thread-composer form[data-dictating="draft"] .chat-rich-input {
+  padding-right: clamp(208px, 34vw, 296px);
 }
-/* Above a held microphone: slide up to the lock to keep recording hands-free. */
-.chat-voice-lock {
-  position: absolute;
-  bottom: calc(100% + 8px);
-  left: 50%;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 10px;
-  width: 32px;
-  padding: 10px 0 8px;
-  translate: -50% 0;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-pill);
-  color: var(--text);
-  background: var(--surface-raised);
-  pointer-events: none;
-  animation: chat-voice-rise var(--motion-voice) var(--ease-in-out);
-}
-.chat-voice-lock > svg {
-  color: var(--text-muted);
-}
-/* While a finger is on the microphone it is the control: releasing stops a
-   hold, so Discard and Stop keep their places but stay out of sight, also
-   during the first moments of a press (a tap or a hold, not known yet), so
-   nothing appears only to vanish. A tap or the lock lets them ease in. */
-.chat-voice-recorder :is(.chat-voice-discard, .chat-voice-stop, .chat-voice-as-note) {
-  transition:
-    opacity var(--motion-base) var(--ease-in-out),
-    scale var(--motion-base) var(--ease-in-out),
-    background-color var(--motion-fast) var(--ease-in-out);
-}
-.chat-voice-recorder:not([data-mode="free"]) :is(.chat-voice-discard, .chat-voice-stop, .chat-voice-as-note) {
-  visibility: hidden;
-  opacity: 0;
-  scale: 0.8;
-  transition: none;
-}
-@keyframes chat-voice-rise {
-  from {
-    opacity: 0;
-    translate: -50% 6px;
-  }
-}
-.chat-voice-recorder {
-  position: relative;
+.chat-dictate-inline {
+  grid-column: 1;
+  grid-row: 1;
+  z-index: 2;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 6px;
   min-width: 0;
-  min-height: 42px;
-  margin: 0 0 8px;
-  padding: 4px;
-  border: 1px solid var(--composer-border);
-  border-radius: var(--radius-composer);
-  color: var(--text);
-  background: var(--surface-composer);
-  animation: chat-voice-bar-in var(--motion-voice) var(--ease-in-out);
+  height: 32px;
+  align-self: end;
+  margin: 5px 6px 5px 10px;
+  pointer-events: none;
 }
-/* Contains the bar's margin, so its height glide includes the gap below. */
-.chat-voice-slot {
-  display: flow-root;
+.chat-dictate-inline > button {
+  pointer-events: auto;
 }
-.chat-profile-composer > .chat-voice-slot > .chat-voice-recorder {
-  margin: 0;
+.chat-dictate-inline-full {
+  justify-self: stretch;
 }
-/* The words so far, above the controls: the newest line stays in view and
-   older ones fade out of the top. */
-.chat-voice-recorder:has(.chat-voice-words) {
-  flex-wrap: wrap;
-  row-gap: 2px;
+:is(.chat-composer, .chat-profile-composer, .chat-thread-composer) form[data-attach] > .chat-dictate-inline-full {
+  margin-left: 44px;
 }
-.chat-voice-words {
-  display: flex;
-  flex: 1 0 100%;
-  flex-direction: column;
-  justify-content: flex-end;
-  max-height: calc(3 * 1.45em + 8px);
-  margin: 0;
-  overflow: hidden;
-  padding: 8px 10px 0;
+.chat-dictate-inline-beside {
+  justify-self: end;
+}
+.chat-dictate-wave {
+  flex: 1 1 0;
+  min-width: 64px;
+  height: 30px;
+}
+.chat-dictate-inline-beside .chat-dictate-wave {
+  flex: 0 1 auto;
+  width: clamp(112px, 24vw, 200px);
+}
+.chat-dictate-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.chat-dictate-hint,
+.chat-dictate-cap {
+  flex: none;
   color: var(--text-muted);
-  font-size: 0.9375rem;
-  font-style: italic;
-  line-height: 1.45;
-  overflow-wrap: anywhere;
-  mask-image: linear-gradient(to bottom, transparent, #000 12px);
-  animation: chat-voice-words-in var(--motion-voice) var(--ease-in-out);
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
-@keyframes chat-voice-words-in {
-  from {
-    opacity: 0;
-  }
+.chat-dictate-inline-full .chat-dictate-hint {
+  flex: 1 1 0;
+  min-width: 0;
+  padding-left: 4px;
 }
-/* Rises out of the draft below it as its slot opens; closing fades and folds
-   the slot away (VoiceBarSlot). */
-@keyframes chat-voice-bar-in {
-  from {
-    opacity: 0;
-    translate: 0 6px;
-  }
-}
-.chat-voice-recorder .chat-voice-discard,
-.chat-voice-recorder .chat-voice-stop {
+.chat-dictate-stop,
+.chat-dictate-send {
   display: grid;
   flex: none;
   place-items: center;
@@ -7290,141 +7237,203 @@ a.chat-draft-preview {
   border: 0;
   border-radius: var(--radius-pill);
   cursor: pointer;
+  transition:
+    transform var(--motion-fast) var(--ease-spring),
+    background-color var(--motion-hover) var(--ease-hover),
+    color var(--motion-hover) var(--ease-hover);
 }
-.chat-voice-recorder .chat-voice-discard {
-  color: var(--text-muted);
-  background: transparent;
+.chat-dictate-stop {
+  color: var(--text);
+  background: var(--surface-raised);
+  box-shadow: inset 0 0 0 1px var(--border);
 }
-/* Done (dictating) or Stop: a chalk circle with obsidian ink, the primary
-   action, with a botanical ring that grows and fades from it every second. */
-.chat-voice-recorder .chat-voice-stop {
-  margin-left: auto;
+.chat-dictate-send {
   color: var(--on-action);
   background: var(--action);
 }
-.chat-voice-recorder .chat-voice-stop:not(:disabled) {
-  animation: chat-voice-live 1s var(--ease-out) infinite;
-}
-@keyframes chat-voice-live {
-  from {
-    box-shadow: 0 0 0 0 rgb(var(--accent-bright-rgb) / 55%);
-  }
-  to {
-    box-shadow: 0 0 0 7px rgb(var(--accent-bright-rgb) / 0%);
-  }
+.chat-dictate-stop:disabled,
+.chat-dictate-send:disabled {
+  opacity: 0.7;
+  cursor: progress;
 }
 @media (hover: hover) {
-  .chat-voice-recorder .chat-voice-discard:hover {
-    color: var(--text);
+  .chat-dictate-stop:hover:not(:disabled) {
     background: var(--surface-hover);
   }
-  .chat-voice-recorder .chat-voice-stop:hover:not(:disabled) {
+  .chat-dictate-send:hover:not(:disabled) {
     background: var(--action-hover);
   }
 }
-/* Dictating: keep this recording as a voice message instead of inserting text. */
-.chat-voice-recorder .chat-voice-as-note {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: 6px;
-  height: 32px;
-  margin-left: auto;
-  padding: 0 12px 0 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-pill);
-  color: var(--text);
-  background: var(--surface-raised);
-  font: inherit;
-  font-size: 0.78rem;
-  font-weight: 700;
-  white-space: nowrap;
-  cursor: pointer;
+.chat-dictate-stop:active:not(:disabled),
+.chat-dictate-send:active:not(:disabled) {
+  transform: scale(0.95);
 }
-.chat-voice-recorder .chat-voice-as-note + .chat-voice-stop {
-  margin-left: 0;
-}
-.chat-voice-recorder .chat-voice-as-note:disabled {
-  color: var(--text-muted);
-  cursor: not-allowed;
-}
-@media (hover: hover) {
-  .chat-voice-recorder .chat-voice-as-note:hover:not(:disabled) {
-    background: var(--surface-hover);
-  }
-}
-@media (pointer: coarse) {
-  .chat-voice-recorder .chat-voice-as-note {
-    height: 36px;
-  }
-}
-.chat-voice-recorder .chat-voice-stop:disabled {
-  color: var(--text-muted);
-  background: var(--surface-raised);
-  cursor: not-allowed;
-}
-.chat-voice-recorder button:focus-visible {
+.chat-dictate-stop:focus-visible,
+.chat-dictate-send:focus-visible {
   outline: 2px solid var(--terracotta);
-  outline-offset: -2px;
+  outline-offset: 1px;
 }
-.chat-voice-recorder .chat-voice-stop:focus-visible {
-  outline-color: var(--accent-bright);
-  outline-offset: 2px;
-}
-@media (pointer: coarse) {
-  .chat-voice-recorder .chat-voice-discard,
-  .chat-voice-recorder .chat-voice-stop {
-    width: 38px;
-    height: 38px;
-  }
-}
-.chat-voice-dot {
-  flex: none;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--text-muted);
-}
-/* The live dot breathes while the microphone records (steady with reduced motion). */
-.chat-voice-dot[data-live] {
-  background: var(--terracotta-bright);
-  animation: chat-voice-breathe 1.8s ease-in-out infinite;
-}
-.chat-voice-elapsed {
-  flex: none;
-  min-width: 3.4em;
-  margin-left: -3px;
+
+/* iMessage-style voice note pill (exact 42–44px composer height, zero shift). */
+.chat-voice-pill-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 42px;
+  padding: 4px 6px 4px 10px;
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-composer);
   color: var(--text);
-  font-size: 0.875rem;
+  background: var(--accent-surface);
+  box-shadow:
+    var(--composer-shadow),
+    0 0 0 4px var(--composer-shell-bg),
+    0 0 0 5px var(--composer-shell-border),
+    var(--composer-outer-shadow);
+  transition: background-color var(--motion-fast) var(--ease-out);
+}
+.chat-voice-pill-preview {
+  background: color-mix(in srgb, var(--accent-surface) 58%, var(--surface-composer));
+  border-color: color-mix(in srgb, var(--accent-border) 70%, var(--border));
+  padding-left: 6px;
+}
+.chat-voice-pill-duration {
+  flex: none;
+  min-width: 34px;
+  color: var(--accent-soft-text);
+  font-size: 0.8125rem;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
-/* The live meter, drawn on a canvas: a new bar every 75 ms scrolling right to
-   left (stepping with reduced motion), the forming one at the right edge. */
-.chat-voice-levels {
-  display: block;
-  /* A zero basis, so the canvas's own pixel size never feeds back into the row. */
-  flex: 1 1 0;
-  min-width: 0;
-  height: 24px;
+.chat-voice-pill-preview .chat-voice-pill-duration {
+  color: var(--text);
+  text-align: right;
 }
-.chat-voice-release {
-  position: absolute;
-  bottom: calc(100% + 8px);
-  left: 0;
-  max-width: calc(100% - 72px);
-  overflow: hidden;
-  padding: 4px 10px;
+.chat-voice-pill-wave,
+.chat-voice-pill-scrub {
+  flex: 1 1 0;
+  min-width: 48px;
+  height: 28px;
+  display: block;
+}
+.chat-voice-pill-scrub {
+  cursor: pointer;
+  touch-action: none;
+}
+.chat-voice-pill-play,
+.chat-voice-pill-discard,
+.chat-voice-pill-stop,
+.chat-voice-pill-send {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-pill);
+  cursor: pointer;
+  transition:
+    transform var(--motion-fast) var(--ease-spring),
+    background-color var(--motion-hover) var(--ease-hover);
+}
+.chat-voice-pill-play {
+  width: 30px;
+  height: 30px;
+  color: var(--on-action);
+  background: var(--action);
+}
+.chat-voice-pill-discard {
+  color: var(--text-muted);
+  background: transparent;
+}
+.chat-voice-pill-stop {
+  color: var(--on-danger, #ffffff);
+  background: var(--danger, #cf4254);
+}
+.chat-voice-pill-stop:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.chat-voice-pill-send {
+  color: #ffffff;
+  background: var(--accent);
+}
+.chat-voice-pill-resume {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 10px;
   border: 1px solid var(--border);
   border-radius: var(--radius-pill);
-  color: var(--text);
-  background: var(--surface-raised);
+  background: var(--surface-hover);
+  color: var(--accent-soft-text);
+  font: inherit;
   font-size: 0.75rem;
-  font-weight: 700;
-  text-overflow: ellipsis;
+  font-weight: 600;
+  cursor: pointer;
   white-space: nowrap;
-  pointer-events: none;
-  animation: chat-voice-card-in var(--motion-voice) var(--ease-in-out);
+}
+@media (hover: hover) {
+  .chat-voice-pill-play:hover {
+    background: var(--action-hover);
+  }
+  .chat-voice-pill-discard:hover {
+    color: var(--text);
+    background: var(--surface-hover);
+  }
+  .chat-voice-pill-stop:hover:not(:disabled) {
+    background: var(--danger-hover, #e45265);
+  }
+  .chat-voice-pill-send:hover {
+    background: var(--accent-bright);
+  }
+  .chat-voice-pill-resume:hover {
+    background: color-mix(in srgb, var(--text) 10%, transparent);
+  }
+}
+.chat-voice-pill-bar button:focus-visible,
+.chat-voice-pill-scrub:focus-visible {
+  outline: 2px solid var(--terracotta);
+  outline-offset: 1px;
+}
+@media (pointer: coarse) {
+  .chat-dictate-inline {
+    height: 40px;
+    margin: 1px 2px 1px 8px;
+    gap: 4px;
+  }
+  :is(.chat-composer, .chat-profile-composer, .chat-thread-composer) form[data-attach] > .chat-dictate-inline-full {
+    margin-left: 44px;
+  }
+  .chat-dictate-stop,
+  .chat-dictate-send,
+  .chat-voice-pill-discard,
+  .chat-voice-pill-stop,
+  .chat-voice-pill-send {
+    width: 36px;
+    height: 36px;
+  }
+}
+@media (max-width: 520px) {
+  .chat-dictate-inline-beside .chat-dictate-wave {
+    width: 92px;
+  }
+  :is(.chat-composer, .chat-profile-composer) form[data-dictating="draft"] .chat-rich-input,
+  .chat-thread-composer form[data-dictating="draft"] .chat-rich-input {
+    padding-right: 184px;
+  }
+  .chat-voice-pill-resume-label {
+    display: none;
+  }
+  .chat-voice-pill-resume {
+    width: 28px;
+    padding: 0;
+    justify-content: center;
+  }
 }
 .chat-voice-status {
   display: flex;

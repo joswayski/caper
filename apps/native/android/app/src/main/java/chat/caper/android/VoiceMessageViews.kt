@@ -750,73 +750,75 @@ private class VoiceNoteRecorder(context: Context) {
  * message goes to [onRecorded], which stages or sends it. A failed transcription keeps the audio
  * for Retry or "Keep as voice note".
  */
-@Stable internal class VoiceRecorderState(context: Context, private val view: View, private val scope: CoroutineScope) {
+@Stable internal class VoiceRecorderState(private val appContext: Context, private val view: View, private val scope: CoroutineScope) {
     /** A finished dictation: transcribing (no [error]) or failed. */
     data class Dictation(val recording: VoiceRecording, val error: String? = null)
-    private val recorder = VoiceNoteRecorder(context)
+    private val recorder = VoiceNoteRecorder(appContext)
     /** Background cleanup scope that outlives composition disposal so onDispose never blocks Main. */
     private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val live = LiveLevels()
+    val strataMeter = VoiceStrataMeter(VoiceStrataTheme.PRISMATIC)
     private var activeRecording: ActiveVoiceRecording? = null
     private var provisionalStartedAt = 0L
+    private var prefixDurationMs = 0L
+    private var resumingFrom: VoiceRecording? = null
     private var finishing by mutableStateOf(false)
     private var disposed = false
     var recording by mutableStateOf(false)
         private set
-    /** Started by a tap or locked: the bar offers Stop and discard; releasing does nothing. */
+    /** Stopped voice note awaiting inline botanical preview, `+ Resume`, Discard, or `↑ Send`. */
+    var preview by mutableStateOf<VoiceRecording?>(null)
+        private set
+    /** Started by a tap: the bar offers Stop and Send. */
     var handsFree by mutableStateOf(false)
         private set
-    /** A finger has held the mic past a tap's length: the release hint and the lock show. */
     var holding by mutableStateOf(false)
         private set
-    /** When the finger holding the mic went down (`SystemClock.uptimeMillis`), or null. */
     var pressedAt: Long? = null
     var elapsedMs by mutableLongStateOf(0L)
         private set
-    /** The live bars, oldest first, and when the newest arrived (`SystemClock.elapsedRealtime`). */
     var bars by mutableStateOf(emptyList<Float>())
         private set
     var lastBarAt by mutableLongStateOf(0L)
         private set
-    /** The bar still forming, drawn at the right edge so speech shows at once. */
     var pending by mutableFloatStateOf(0f)
         private set
-    /** How far a hold has slid up (negative px); the lock follows it. */
     var lift by mutableFloatStateOf(0f)
     var notice by mutableStateOf<String?>(null)
         private set
     var noticeIsError by mutableStateOf(false)
         private set
-    /** Bumped by every start, so a release after an automatic 10:00 stop does nothing. */
     var session = 0
         private set
     var onRecorded: (VoiceRecording) -> Unit = {}
+    /** Direct send for `↑ Send` on the inline voice-note preview pill. */
+    var onSendVoiceDirect: ((VoiceRecording) -> Unit)? = null
+    /** Sends the composer draft immediately after `↑` dictation inserts words. */
+    var onSendDraft: (() -> Unit)? = null
     /** Dictation: the recording's words, and putting them at the draft's caret (false: too long). */
     var transcribe: (suspend (File) -> String)? = null
     var insert: ((String) -> Boolean)? = null
     val dictates get() = transcribe != null && insert != null
-    /** Why this composer can't take a voice message now (a staged one): holds and "Voice note" wait. */
     var noteBlocked by mutableStateOf<String?>(null)
-    /** This recording is dictation (a tap); a hold, the lock or "Voice note" makes it a voice message. */
     var dictating by mutableStateOf(false)
         private set
     var dictation by mutableStateOf<Dictation?>(null)
         private set
-    /** Live dictation: opens a socket that sends the words so far (on any thread); null without one. */
+    /** Timestamp (`elapsedRealtime`) when transcription began; delays spinner by 250ms. */
+    var dictationStartedAt by mutableLongStateOf(0L)
+        private set
+    /** Live dictation: opens a socket that streams silently in the background. */
     var listen: (((String) -> Unit) -> LiveDictation?)? = null
-    /** The words so far while dictating, from live dictation. */
     var words by mutableStateOf("")
         private set
-    /** Done while live words showed: the bar stays, still and showing them, until they land in the
-     * draft (or fail), so the bar and the draft swap once. */
     data class Settling(val words: String, val elapsedMs: Long)
     var settling by mutableStateOf<Settling?>(null)
-    /** Dictation that heard no words: the microphone shakes once per increment and is ready again. */
     var nudges by mutableStateOf(0)
         private set
-    /** The recording bar shows: recording, or holding Done's words until they land. */
-    val showsBar get() = recording || settling != null
-    /** This recording's live dictation; the capture's worker sends it audio. */
+    /** The inline bar shows while recording or previewing a voice note. */
+    val showsBar get() = recording || preview != null
+    /** Permission requester hooked up by [VoiceRecordButton] so `+ → Voice note` can ask too. */
+    var requestMicPermission: ((asVoiceNote: Boolean) -> Unit)? = null
     @Volatile private var listening: LiveDictation? = null
     private var transcription: Job? = null
 
@@ -824,19 +826,37 @@ private class VoiceNoteRecorder(context: Context) {
     fun error(text: String) { notice = text; noticeIsError = true }
     fun clearHint() { if (!noticeIsError) notice = null }
 
-    fun start(): Boolean {
+    fun startVoiceNote() {
+        val allowed = ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (!allowed) {
+            requestMicPermission?.invoke(true)
+            return
+        }
+        start(asVoiceNote = true)
+    }
+
+    fun start(asVoiceNote: Boolean = false, resuming: VoiceRecording? = null): Boolean {
         if (recording) return true
         if (dictation != null || finishing || disposed) return false
         VoicePlayback.stop()
+        val existingPreview = preview
+        if (existingPreview != null && existingPreview != resuming) {
+            cleanupScope.launch { existingPreview.file.delete() }
+        }
+        preview = null
         val id = ++session
+        val dictate = !asVoiceNote && resuming == null && dictates
+        resumingFrom = resuming
+        prefixDurationMs = resuming?.durationMs ?: 0L
         provisionalStartedAt = SystemClock.elapsedRealtime()
         recording = true
-        dictating = dictates
-        handsFree = false
+        dictating = dictate
+        handsFree = true
         holding = false
-        elapsedMs = 0L
+        elapsedMs = prefixDurationMs
         lift = 0f
         live.clear()
+        strataMeter.reset(if (dictate) VoiceStrataTheme.PRISMATIC else VoiceStrataTheme.BOTANICAL)
         bars = emptyList()
         notice = null
         view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
@@ -855,8 +875,7 @@ private class VoiceNoteRecorder(context: Context) {
                 return@launch
             }
             activeRecording = started
-            // The words appear as they are spoken; without the processed audio (MediaRecorder)
-            // or a socket, Done sends the recording instead.
+            // Stream silently to live dictation so stopping is near-instant (no live italic text shown).
             if (dictating && started.streams) {
                 listening = listen?.invoke { text -> scope.launch { if (session == id && dictating) words = text } }
             }
@@ -864,13 +883,30 @@ private class VoiceNoteRecorder(context: Context) {
         return true
     }
 
-    /** A tap (not a hold), or a hold slid up to the lock, keeps recording hands-free until Stop or discard. */
+    fun resumePreview() {
+        val current = preview ?: return
+        start(asVoiceNote = true, resuming = current)
+    }
+
+    fun discardPreview() {
+        val current = preview ?: return
+        VoicePlayback.stop("voice-preview:${current.file.absolutePath}")
+        preview = null
+        cleanupScope.launch { current.file.delete() }
+    }
+
+    fun sendPreview() {
+        val current = preview ?: return
+        VoicePlayback.stop("voice-preview:${current.file.absolutePath}")
+        preview = null
+        val direct = onSendVoiceDirect
+        if (direct != null) direct(current) else onRecorded(current)
+    }
+
     fun keepRecordingHandsFree() { if (recording) { handsFree = true; holding = false; lift = 0f; pressedAt = null } }
 
-    /** A hold slid up to the lock: a voice message, hands-free. */
     fun lock() { if (recording) { keepRecordingHandsFree(); dictating = false; stopListening() } }
 
-    /** A voice message, not dictation (or nothing): stop transcribing it. */
     private fun stopListening() {
         listening?.close()
         listening = null
@@ -883,55 +919,48 @@ private class VoiceNoteRecorder(context: Context) {
         val now = SystemClock.elapsedRealtime()
         val active = activeRecording
         if (active != null) {
-            if (live.sample(VoiceMessages.meterLevel(active.sample()), now)) bars = live.values
+            val level = VoiceMessages.meterLevel(active.sample())
+            strataMeter.sample(level)
+            if (live.sample(level, now)) bars = live.values
             lastBarAt = live.lastBarAt ?: now
             pending = live.pending
         }
-        // Still down after a tap's length: show what releasing and sliding do.
-        val down = pressedAt
-        // A hold is a voice message; without room for one it stays dictation.
-        if (!handsFree && !holding && down != null && SystemClock.uptimeMillis() - down >= VoiceMessages.TAP_MS &&
-            (!dictating || noteBlocked == null)) {
-            holding = true
-            if (dictating) { dictating = false; stopListening(); view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY) }
-        }
-        elapsedMs = active?.elapsedMs ?: (now - provisionalStartedAt)
-        if (elapsedMs >= VoiceMessages.MAX_DURATION_MS) stop()
+        elapsedMs = (prefixDurationMs + (active?.elapsedMs ?: (now - provisionalStartedAt))).coerceAtMost(VoiceMessages.MAX_DURATION_MS)
+        if (elapsedMs >= VoiceMessages.MAX_DURATION_MS) stop(asVoice = !dictating)
         else if (active?.inputLost == true) {
-            // As at the limit (web's onLimit): what was captured is kept; say why it ended early.
-            stop()
+            stop(asVoice = !dictating)
             error("The microphone disconnected, so the recording stopped.")
         }
         return if (active != null) live.nextSampleIn(now) else VoiceMessages.LIVE_SAMPLE_MS
     }
 
     /**
-     * Done, Stop, release or 10:00: a dictation is transcribed into the draft; a voice message
-     * (or [asVoice], the bar's "Voice note") goes to [onRecorded]. Under a second is discarded.
+     * Stops recording:
+     * - Dictation: silently transcribes into the draft (and sends immediately when [sendAfter] is true).
+     * - Voice note: enters the inline botanical preview pill (with `+ Resume`, `×`, `↑ Send`).
      */
-    fun stop(asVoice: Boolean = false) {
+    fun stop(asVoice: Boolean = false, sendAfter: Boolean = false) {
         if (!recording) return
         val active = activeRecording
         activeRecording = null
-        val elapsed = active?.elapsedMs ?: (SystemClock.elapsedRealtime() - provisionalStartedAt)
-        val duration = VoiceMessages.recordedDuration(elapsed)
+        val takeElapsed = active?.elapsedMs ?: (SystemClock.elapsedRealtime() - provisionalStartedAt)
+        val duration = VoiceMessages.recordedDuration(takeElapsed)
         val dictated = dictating && !asVoice && dictates
         val spoken = listening
+        val prior = resumingFrom
         listening = null
-        val currentWords = words
-        val currentElapsed = elapsedMs
-        // Invalidate any still-starting session so it cancels off-Main once opened.
+        resumingFrom = null
+        prefixDurationMs = 0L
         session++
         if (duration == null || active == null) {
             reset()
             spoken?.close()
             if (active != null) cleanupScope.launch { active.cancelBlocking() }
-            hint(VoiceMessages.TOO_SHORT)
+            if (prior != null) preview = prior
+            else hint(VoiceMessages.TOO_SHORT)
             return
         }
         val fallbackSamples = active.snapshotSamples()
-        // Set before reset, so the bar never blinks out before the words land.
-        if (dictated && spoken != null && currentWords.isNotBlank()) settling = Settling(currentWords, currentElapsed)
         finishing = true
         reset()
         scope.launch {
@@ -939,26 +968,43 @@ private class VoiceNoteRecorder(context: Context) {
             if (disposed || !isActive) {
                 spoken?.close()
                 if (finished != null) cleanupScope.launch { finished.file.delete() }
+                if (prior != null) cleanupScope.launch { prior.file.delete() }
                 return@launch
             }
             finishing = false
             when {
-                finished == null -> { spoken?.close(); settling = null; hint(VoiceMessages.TOO_SHORT) }
-                dictated -> transcribe(finished, spoken)
-                else -> { spoken?.close(); onRecorded(finished) }
+                finished == null -> {
+                    spoken?.close()
+                    if (prior != null) preview = prior else hint(VoiceMessages.TOO_SHORT)
+                }
+                dictated -> transcribe(finished, spoken, sendAfter = sendAfter)
+                else -> {
+                    spoken?.close()
+                    val combined = if (prior != null) {
+                        val merged = withContext(Dispatchers.IO + NonCancellable) {
+                            mergeVoiceRecordingsBlocking(appContext, prior, finished)
+                        }
+                        if (merged != null) {
+                            cleanupScope.launch { prior.file.delete(); finished.file.delete() }
+                            merged
+                        } else {
+                            cleanupScope.launch { finished.file.delete() }
+                            prior
+                        }
+                    } else {
+                        finished
+                    }
+                    preview = combined
+                }
             }
         }
     }
 
-    /**
-     * Inserts the words at the caret: live dictation's [spoken] words when they come back,
-     * otherwise the recording, transcribed (Retry always is); a failure keeps the audio. No words
-     * heard just shakes the microphone: there is nothing worth keeping or retrying.
-     */
-    fun transcribe(recording: VoiceRecording, spoken: LiveDictation? = null) {
+    fun transcribe(recording: VoiceRecording, spoken: LiveDictation? = null, sendAfter: Boolean = false) {
         val post = transcribe
         if (post == null) { spoken?.close(); settling = null; return }
         transcription?.cancel()
+        dictationStartedAt = SystemClock.elapsedRealtime()
         dictation = Dictation(recording)
         transcription = scope.launch {
             var heard = true
@@ -970,10 +1016,12 @@ private class VoiceNoteRecorder(context: Context) {
             catch (error: Exception) { error.message ?: VoiceMessages.dictationError(null) }
             if (dictation?.recording != recording) return@launch
             settling = null
+            dictationStartedAt = 0L
             if (failure == null) {
                 val gone = recording.file
                 cleanupScope.launch { gone.delete() }
                 dictation = null
+                if (heard && sendAfter) onSendDraft?.invoke()
             } else dictation = Dictation(recording, failure)
             if (!heard) {
                 nudges++
@@ -982,9 +1030,9 @@ private class VoiceNoteRecorder(context: Context) {
         }.also { job -> if (spoken != null) job.invokeOnCompletion { spoken.close() } }
     }
 
-    /** Cancel (while transcribing) or Discard (after a failure): the audio goes. */
     fun dropDictation() {
         settling = null
+        dictationStartedAt = 0L
         val current = dictation ?: return
         transcription?.cancel()
         dictation = null
@@ -992,7 +1040,6 @@ private class VoiceNoteRecorder(context: Context) {
         cleanupScope.launch { gone.delete() }
     }
 
-    /** A failed dictation becomes a voice message after all. */
     fun keepDictationAsVoice() {
         val current = dictation ?: return
         dictation = null
@@ -1000,19 +1047,29 @@ private class VoiceNoteRecorder(context: Context) {
     }
 
     fun discard(haptic: Boolean) {
+        if (preview != null) {
+            discardPreview()
+            if (haptic) view.performHapticFeedback(if (Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.REJECT else HapticFeedbackConstants.LONG_PRESS)
+            return
+        }
         if (!recording) return
         session++
         val active = activeRecording
         activeRecording = null
+        val prior = resumingFrom
+        resumingFrom = null
+        prefixDurationMs = 0L
         stopListening()
         reset()
         if (active != null) cleanupScope.launch { active.cancelBlocking() }
+        if (prior != null) cleanupScope.launch { prior.file.delete() }
         if (haptic) view.performHapticFeedback(if (Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.REJECT else HapticFeedbackConstants.LONG_PRESS)
     }
 
     fun dispose() {
         disposed = true
         discard(haptic = false)
+        discardPreview()
         dropDictation()
     }
 
@@ -1031,14 +1088,12 @@ private class VoiceNoteRecorder(context: Context) {
     }
 }
 
-/**
- * One recorder per composer ([key]): it samples while recording, and a recording in progress is
- * discarded when the composer goes away or the app leaves the foreground.
- */
 @Composable internal fun rememberVoiceRecorder(
     key: Any, onRecorded: (VoiceRecording) -> Unit,
     transcribe: (suspend (File) -> String)? = null, insert: ((String) -> Boolean)? = null,
     listen: (((String) -> Unit) -> LiveDictation?)? = null,
+    onSendDraft: (() -> Unit)? = null,
+    onSendVoiceDirect: ((VoiceRecording) -> Unit)? = null,
 ): VoiceRecorderState {
     val context = LocalContext.current
     val view = LocalView.current
@@ -1048,6 +1103,8 @@ private class VoiceNoteRecorder(context: Context) {
     state.transcribe = transcribe
     state.listen = listen
     state.insert = insert
+    state.onSendDraft = onSendDraft
+    state.onSendVoiceDirect = onSendVoiceDirect
     LaunchedEffect(state, state.recording) {
         while (state.recording && isActive) delay(state.tick())
     }
@@ -1094,41 +1151,56 @@ internal fun voiceRecordBlockedReason(pendingMessage: Boolean, inVoiceCall: Bool
 }
 
 /**
- * The composer's microphone ("Dictate"), a tool button like Emoji: a tap dictates hands-free
- * (Done in the bar inserts the words); a press and hold records a voice message until release,
- * and sliding up locks it hands-free. The bar rises above the field, which stays editable with
- * the keyboard up. While the words come back the microphone spins (there is nothing to cancel).
- * The first press asks for the microphone. [blocked] explains why it can't record now.
+ * Plain microphone tap button for inline Multi-strata dictation (voice notes live in `+ → Voice note`).
  */
 @Composable internal fun VoiceRecordButton(state: VoiceRecorderState, enabled: Boolean, voiceBlocked: String?) {
-    // A staged voice message only blocks another one: dictation still works.
     state.noteBlocked = voiceBlocked
     val blocked = if (state.dictates) voiceRecordBlocked(pendingMessage = false) else voiceBlocked
-    val label = if (state.dictates) VoiceMessages.DICTATE_LABEL else "Record voice message"
+    val label = if (state.dictates) VoiceMessages.DICTATE_LABEL else "Record voice note"
     val context = LocalContext.current
-    val view = LocalView.current
-    val lockDistance = with(LocalDensity.current) { VoiceMessages.LOCK_DP.dp.toPx() }
-    // The field stays editable beside the bar, so the keyboard stays as it was.
-    val handsFree = { state.keepRecordingHandsFree() }
+    var pendingVoiceNote by remember { mutableStateOf(false) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) { if (state.start()) handsFree() } else state.error(VoiceMessages.PERMISSION_ERROR)
+        val asNote = pendingVoiceNote
+        pendingVoiceNote = false
+        if (granted) state.start(asVoiceNote = asNote) else state.error(VoiceMessages.PERMISSION_ERROR)
+    }
+    DisposableEffect(state, permission) {
+        state.requestMicPermission = { asNote ->
+            pendingVoiceNote = asNote
+            permission.launch(Manifest.permission.RECORD_AUDIO)
+        }
+        onDispose { state.requestMicPermission = null }
     }
     val currentBlocked by rememberUpdatedState(blocked)
-    val interactions = remember { MutableInteractionSource() }
     val allowed = { ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED }
-    // Screen readers activate it with a tap: hands-free recording.
     val activate = {
         val reason = currentBlocked
         when {
+            state.recording -> state.stop(asVoice = !state.dictating, sendAfter = false)
             reason != null -> state.hint(reason)
             state.dictation != null -> {}
-            !allowed() -> permission.launch(Manifest.permission.RECORD_AUDIO)
-            state.start() -> handsFree()
+            !allowed() -> {
+                pendingVoiceNote = false
+                permission.launch(Manifest.permission.RECORD_AUDIO)
+            }
+            else -> state.start(asVoiceNote = false)
         }
     }
     val usable = enabled && blocked == null && state.dictation == null
     val transcribing = state.dictation?.error == null && state.dictation != null
-    val tint = when { state.recording -> Terracotta; usable -> TextMuted; else -> TextMuted.copy(alpha = 0.4f) }
+    // Suppress sub-250ms spinner flash when live streaming returns immediately.
+    var showSpinner by remember { mutableStateOf(false) }
+    LaunchedEffect(transcribing, state.dictationStartedAt) {
+        if (!transcribing) {
+            showSpinner = false
+        } else {
+            val elapsed = SystemClock.elapsedRealtime() - state.dictationStartedAt
+            val wait = (250L - elapsed).coerceAtLeast(0L)
+            if (wait > 0L) delay(wait)
+            showSpinner = true
+        }
+    }
+    val tint = if (usable || state.recording) TextMuted else TextMuted.copy(alpha = 0.4f)
     val still = reducedMotion()
     val nudge = remember { Animatable(0f) }
     LaunchedEffect(state.nudges) {
@@ -1142,309 +1214,208 @@ internal fun voiceRecordBlockedReason(pendingMessage: Boolean, inVoiceCall: Bool
     Box(
         Modifier.size(48.dp)
             .graphicsLayer { translationX = nudge.value.dp.toPx() }
+            .clip(CircleShape)
+            .clickable(enabled = enabled, role = Role.Button, onClickLabel = label) { activate() }
             .semantics {
                 contentDescription = label
-                role = Role.Button
                 stateDescription = blocked ?: when {
-                    transcribing -> VoiceMessages.TRANSCRIBING
+                    showSpinner -> VoiceMessages.TRANSCRIBING
                     state.recording -> "Recording"
-                    state.dictates -> "Tap to dictate, or hold to record a voice message"
-                    else -> "Tap to record, or press and hold"
+                    else -> ""
                 }
-                if (!enabled) disabled()
-                if (enabled) onClick(label) { activate(); true }
-            }
-            .indication(interactions, ripple(bounded = false, radius = 24.dp))
-            .then(if (!enabled) Modifier else Modifier.pointerInput(state) {
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    down.consume()
-                    val press = PressInteraction.Press(down.position)
-                    interactions.tryEmit(press)
-                    val reason = currentBlocked
-                    val started = when {
-                        reason != null -> { state.hint(reason); false }
-                        state.dictation != null -> false
-                        !allowed() -> { permission.launch(Manifest.permission.RECORD_AUDIO); false }
-                        else -> state.start()
-                    }
-                    val session = state.session
-                    if (started) state.pressedAt = SystemClock.uptimeMillis()
-                    var lifted = false
-                    var heldFor = 0L
-                    var locked = false
-                    try {
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            change.consume()
-                            heldFor = change.uptimeMillis - down.uptimeMillis
-                            if (!change.pressed) { lifted = true; break }
-                            if (started && !locked && state.recording && state.session == session && !state.handsFree) {
-                                val dy = (change.position.y - down.position.y).coerceAtMost(0f)
-                                state.lift = dy
-                                if (dy < -lockDistance) {
-                                    locked = true
-                                    state.lock()
-                                    view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                                }
-                            }
-                        }
-                    } finally {
-                        interactions.tryEmit(PressInteraction.Release(press))
-                        if (started && state.recording && state.session == session) {
-                            when {
-                                // A tap or a lock records hands-free; a hold stops on release. If
-                                // the system took the touch, keep recording rather than lose it.
-                                locked || !lifted || heldFor < VoiceMessages.TAP_MS -> handsFree()
-                                !state.handsFree -> state.stop(asVoice = !state.dictating)
-                            }
-                        }
-                    }
-                }
-            }),
+            },
         contentAlignment = Alignment.Center,
     ) {
-        if (transcribing) CircularProgressIndicator(Modifier.size(18.dp), color = TextMuted, strokeWidth = 2.dp)
+        if (showSpinner) CircularProgressIndicator(Modifier.size(18.dp), color = TextMuted, strokeWidth = 2.dp)
         else Icon(painterResource(R.drawable.lucide_mic), null, Modifier.size(20.dp), tint = tint)
     }
 }
 
-/** Hands-free recording from a hardware keyboard: Enter stops, Escape discards. */
+/** Hardware keyboard shortcuts: Enter stops to draft (or sends preview), Escape discards. */
 internal fun Modifier.voiceRecordingKeys(state: VoiceRecorderState): Modifier = onPreviewKeyEvent { event ->
-    if (!state.recording || !state.handsFree || event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+    if (!state.showsBar || event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
     when (event.key) {
-        Key.Enter, Key.NumPadEnter -> { state.stop(); true }
+        Key.Enter, Key.NumPadEnter -> {
+            if (state.preview != null) state.sendPreview()
+            else state.stop(asVoice = !state.dictating, sendAfter = false)
+            true
+        }
         Key.Escape -> { state.discard(haptic = false); true }
         else -> false
     }
 }
 
+private val BotanicalFill = Color(0x24638E46)
+private val BotanicalBorder = Color(0x6177A659)
+private val BotanicalAccent = Color(0xFF77A659)
+private val BotanicalInk = Color(0xFF090A0C)
+
 /**
- * Above the composer's field while recording: `[trash] ● 0:07 ⋯live⋯ [Done]` while dictating,
- * `[Stop]` for a voice message, Done or Stop chalk pulsing once a second. A voice message is a
- * hold of the mic, so there is no "Voice note" button. While held, a live mic takes Stop's
- * place with the lock above it and discard steps out (releasing stops), while the mic in the
- * field keeps the gesture. While dictating, the words so far sit above the controls.
+ * Inline composer voice bar (fixed 48dp height, zero layout shift):
+ * - Dictation: `[Prismatic Multi-strata waveform] [■ Stop] [↑ Send]` (no timer, no live text)
+ * - Voice note recording: botanical pill `[0:14] [Botanical Multi-strata waveform] [×] [■ Stop]`
+ * - Voice note preview: botanical pill `[▶/❚❚] [Scrubbable bars] [0:14] [+ Resume] [×] [↑ Send]`
  */
 @Composable internal fun VoiceRecordingBar(state: VoiceRecorderState, modifier: Modifier = Modifier) {
     val still = reducedMotion()
-    val lockDistance = with(LocalDensity.current) { VoiceMessages.LOCK_DP.dp.toPx() }
-    Column(modifier.background(SurfaceComposer, ComposerShape).border(1.dp, Border, ComposerShape)) {
-        // After Done the bar holds still with the words until they reach the draft.
-        val settling = state.settling
-        val words = settling?.words ?: state.words.takeIf { state.dictating }.orEmpty()
-        AnimatedVisibility(
-            words.isNotEmpty(),
-            enter = if (still) EnterTransition.None else fadeIn(tween(VOICE_OPEN_MS, easing = VoiceEase)) + expandVertically(tween(VOICE_OPEN_MS, easing = VoiceEase), Alignment.Bottom),
-            exit = ExitTransition.None,
-        ) { LiveWords(words) }
-        Row(
-            Modifier.fillMaxWidth().height(48.dp).padding(start = 2.dp, end = 4.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            val interactions = remember { MutableInteractionSource() }
-            // While a finger is on the mic it is the control (releasing a hold stops), so discard
-            // keeps its place but stays out of sight, also in a press's first moments before it
-            // is known to be a tap or a hold, so it never appears only to vanish. A tap or the
-            // lock eases it in.
-            val offersDiscard = state.handsFree || settling != null
-            val discardShown by animateFloatAsState(
-                if (offersDiscard) 1f else 0f,
-                if (still || !offersDiscard) snap() else tween(MOTION_BASE, easing = VoiceEase), label = "discard",
-            )
-            IconButton({ if (settling != null) state.dropDictation() else state.discard(haptic = true) }, Modifier.size(44.dp).graphicsLayer { alpha = discardShown; scaleX = 0.8f + 0.2f * discardShown; scaleY = scaleX }, enabled = offersDiscard, interactionSource = interactions) {
-                Icon(painterResource(R.drawable.lucide_trash_2), if (state.dictating || settling != null) "Discard dictation" else "Discard voice message", Modifier.size(18.dp).iconMotion(IconMotion.Trash, interactions), tint = TextMuted)
-            }
-            // The live dot breathes while recording; steady without animations.
-            val breath = if (still || settling != null) null else rememberInfiniteTransition(label = "dot")
-                .animateFloat(1f, 0.35f, infiniteRepeatable(tween(900, easing = EaseInOut), RepeatMode.Reverse), label = "breathe")
-            Box(Modifier.size(8.dp).graphicsLayer { alpha = breath?.value ?: 1f }.background(TerracottaBright, CircleShape))
-            // Closing keeps the last time shown while the bar fades and folds away.
-            val shownElapsed = remember { mutableLongStateOf(0L) }
-            if (state.showsBar) shownElapsed.longValue = settling?.elapsedMs ?: state.elapsedMs
-            val elapsed = shownElapsed.longValue
-            Text(
-                VoiceMessages.clock(elapsed), Modifier.semantics { contentDescription = "Recording, ${VoiceMessages.clock(elapsed)}" },
-                color = Text, fontSize = 14.sp, fontWeight = FontWeight.Medium, style = TabularNumbers,
-            )
-            LiveBars(state, still, Modifier.weight(1f).height(28.dp))
-            // The trailing control cross-fades: nothing during a press's first moments (a tap
-            // or a hold, not known yet), the live mic and lock while held, Done or Stop once
-            // hands-free, a spinner while Done's words land. Closing keeps the last one.
-            val slot = when {
-                state.holding -> TrailingSlot.Hold
-                settling != null -> TrailingSlot.Settling
-                state.handsFree -> if (state.dictating) TrailingSlot.Done else TrailingSlot.Stop
-                else -> TrailingSlot.Press
-            }
-            val shownSlot = remember { mutableStateOf(slot) }
-            if (state.showsBar) shownSlot.value = slot
-            Crossfade(shownSlot.value, Modifier.size(40.dp), if (still) snap() else tween(MOTION_BASE, easing = VoiceEase), label = "trailing") { current ->
-                Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
-                    when (current) {
-                        TrailingSlot.Press -> {}
-                        TrailingSlot.Hold -> {
-                            Box(Modifier.size(36.dp).background(Terracotta, CircleShape), contentAlignment = Alignment.Center) {
-                                Icon(painterResource(R.drawable.lucide_mic), null, Modifier.size(18.dp), tint = Text)
-                            }
-                            LockHint((-state.lift / lockDistance).coerceIn(0f, 1f), Modifier.align(Alignment.BottomCenter)
-                                // Taller than the bar: drawn above it, over the conversation.
-                                .wrapContentHeight(Alignment.Bottom, unbounded = true).offset(y = (-56).dp))
-                        }
-                        TrailingSlot.Settling -> CircularProgressIndicator(Modifier.size(18.dp), color = TextMuted, strokeWidth = 2.dp)
-                        TrailingSlot.Done, TrailingSlot.Stop -> LiveStopButton(still, done = current == TrailingSlot.Done) { state.stop() }
-                    }
-                }
-            }
-        }
-    }
-}
+    val preview = state.preview
+    val isVoiceNote = preview != null || !state.dictating
+    val containerBg = if (isVoiceNote) BotanicalFill else SurfaceComposer
+    val containerBorder = if (isVoiceNote) BotanicalBorder else Border
 
-private enum class TrailingSlot { Press, Hold, Done, Stop, Settling }
-
-/** Eases in and out, so the bar's changes feel gradual rather than snapping (web's --ease-in-out). */
-private val VoiceEase = CubicBezierEasing(0.45f, 0f, 0.2f, 1f)
-private const val VOICE_OPEN_MS = 280
-private const val VOICE_CLOSE_MS = 200
-
-/**
- * Live dictation's words so far, muted italics above the bar's controls: the newest line in
- * view, at most three, older ones clipped and fading out of the top.
- */
-@Composable private fun LiveWords(words: String) {
-    val lineHeight = LiveWordsSize * 1.45f
-    val tallest = with(LocalDensity.current) { lineHeight.toDp() } * 3 + 10.dp
-    Box(
-        Modifier.fillMaxWidth().heightIn(max = tallest).clipToBounds()
-            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-            .drawWithContent {
-                drawContent()
-                drawRect(Brush.verticalGradient(0f to Color.Transparent, 12.dp.toPx() / size.height to Color.Black), blendMode = BlendMode.DstIn)
-            }
-            .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 2.dp)
-            .semantics { liveRegion = LiveRegionMode.Polite },
+    Row(
+        modifier
+            .height(48.dp)
+            .background(containerBg, ComposerShape)
+            .border(1.dp, containerBorder, ComposerShape)
+            .padding(start = 10.dp, end = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text(
-            words, Modifier.fillMaxWidth().wrapContentHeight(Alignment.Bottom, unbounded = true),
-            color = TextMuted, fontSize = LiveWordsSize, fontStyle = FontStyle.Italic, lineHeight = lineHeight,
-        )
-    }
-}
+        if (preview != null) {
+            val context = LocalContext.current
+            val previewId = "voice-preview:${preview.file.absolutePath}"
+            val playback = VoicePlayback.status
+            val playing = playback.id == previewId && playback.playing
+            val position by playbackPosition(previewId)
+            val progress = if (preview.durationMs > 0L && playback.id == previewId) {
+                (position.toFloat() / preview.durationMs.toFloat()).coerceIn(0f, 1f)
+            } else 0f
+            val levels = remember(preview.waveform) { VoiceMessages.decodeWaveform(preview.waveform) }
 
-private val LiveWordsSize = 15.sp
-
-/** The hands-free Done or Stop: a chalk circle with obsidian ink, and a botanical ring that grows and fades from it every second. */
-@Composable private fun LiveStopButton(still: Boolean, done: Boolean = false, stop: () -> Unit) {
-    val pulse = if (still) null else {
-        val transition = rememberInfiniteTransition(label = "live")
-        transition.animateFloat(0f, 1f, infiniteRepeatable(tween(1_000, easing = { 1 - (1 - it) * (1 - it) * (1 - it) })), label = "ring")
-    }
-    FilledIconButton(
-        stop, Modifier.size(40.dp).drawBehind {
-            val p = pulse?.value ?: return@drawBehind
-            val grow = 7.dp.toPx() * p
-            drawCircle(
-                TerracottaBright.copy(alpha = 0.55f * (1 - p)), size.minDimension / 2 + grow,
-                style = androidx.compose.ui.graphics.drawscope.Stroke(2.dp.toPx()),
-            )
-        }.semantics { contentDescription = if (done) VoiceMessages.DONE_LABEL else "Stop recording" }, shape = CircleShape,
-        colors = IconButtonDefaults.filledIconButtonColors(containerColor = Action, contentColor = OnAction),
-    ) {
-        if (done) Icon(painterResource(R.drawable.lucide_check), null, Modifier.size(18.dp))
-        else Box(Modifier.size(11.dp).background(OnAction, RoundedCornerShape(2.5.dp)))
-    }
-}
-
-/** Above a held mic: a lock with an arrow under it; sliding up lifts the lock and fades the arrow. */
-@Composable private fun LockHint(progress: Float, modifier: Modifier) {
-    Column(
-        modifier.background(SurfaceRaised, CircleShape).border(1.dp, Border, CircleShape)
-            .width(34.dp).padding(vertical = 12.dp),
-        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Icon(painterResource(R.drawable.lucide_lock_keyhole), null, Modifier.size(14.dp).offset(y = (-6 * progress).dp), tint = Text)
-        Icon(painterResource(R.drawable.lucide_chevron_up), null, Modifier.size(14.dp).alpha(1 - progress), tint = TextMuted)
-    }
-}
-
-/**
- * The live meter ("pinch bars"): a pill per bar, newest at the right, scrolling left at a
- * constant rate (shifted per display frame between new bars; without animations they step).
- * The bar still forming sits at the right edge at full size from the first sample, so speech
- * shows at once. Bars brighten from the bar's muted text toward its text as they get louder, and shrink and fade over the
- * last [LivePinchReach] on the left. Silence shows small dots.
- */
-@Composable private fun LiveBars(state: VoiceRecorderState, still: Boolean, modifier: Modifier) {
-    var frame by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(still) { if (!still) while (isActive) withFrameMillis { frame = it } }
-    Spacer(modifier.fillMaxHeight().drawBehind {
-        // Read every frame, so the bars glide between new ones.
-        if (frame < 0L) return@drawBehind
-        val bars = state.bars
-        if (state.lastBarAt == 0L || size.width <= 0f) return@drawBehind
-        val w = size.width
-        val h = size.height
-        val bar = LiveBarWidth.toPx()
-        val step = LiveBarStep.toPx()
-        val minHeight = LiveBarMinHeight.toPx()
-        val reach = minOf(LivePinchReach.toPx(), 0.8f * w)
-        // Keeps sliding past one step while a bar is late instead of pausing; the
-        // late bar lands where the slide has got to (the cadence restarts at 3).
-        val frac = if (still) 0f
-            else ((SystemClock.elapsedRealtime() - state.lastBarAt).toFloat() / VoiceMessages.LIVE_BAR_MS).coerceIn(0f, 3f)
-        clipRect {
-            // k = 0 is the forming bar; then the finished ones, newest first.
-            for (k in 0..bars.size) {
-                val x = w - bar - frac * step - k * step
-                if (x < -step) break
-                val cx = x + bar / 2
-                val scale = 1 - LivePinch * (1 - smoothstep(0f, reach, cx))
-                val alpha = smoothstep(0f, 0.1f * w, cx)
-                if (alpha < 0.02f) continue
-                val level = VoiceMessages.liveShape(if (k == 0) state.pending else bars[bars.size - k])
-                val height = maxOf(minHeight * maxOf(0.6f, scale), level * scale * h * 0.94f)
-                val width = bar * (scale + 0.4f).coerceIn(0.6f, 1f)
-                drawRoundRect(
-                    mixRgb(TextMuted, Text, minOf(1f, 0.25f + 0.9f * level), alpha),
-                    Offset(x + (bar - width) / 2, (h - height) / 2), Size(width, height),
-                    CornerRadius(minOf(width, height) / 2),
+            Box(
+                Modifier.size(30.dp).clip(CircleShape).background(BotanicalAccent)
+                    .clickable(role = Role.Button, onClickLabel = if (playing) "Pause preview" else "Play preview") {
+                        VoicePlayback.toggle(context, previewId, { preview.file.toURI().toString() }) {}
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painterResource(if (playing) R.drawable.media_pause else R.drawable.media_play),
+                    null, Modifier.size(15.dp), tint = BotanicalInk,
                 )
             }
+
+            Box(
+                Modifier.weight(1f).height(26.dp)
+                    .pointerInput(preview) {
+                        detectTapGestures { offset ->
+                            val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                            val targetMs = (frac * preview.durationMs).toLong()
+                            VoicePlayback.seek(context, previewId, { preview.file.toURI().toString() }, targetMs) {}
+                        }
+                    }
+                    .waveform(levels, { progress }, BotanicalAccent.copy(alpha = 0.32f)),
+            )
+
+            Text(
+                VoiceMessages.clock(preview.durationMs),
+                color = TextMuted, fontSize = 12.sp, fontWeight = FontWeight.Medium, style = TabularNumbers,
+            )
+
+            Box(
+                Modifier.size(28.dp).clip(CircleShape).background(BotanicalFill)
+                    .clickable(role = Role.Button, onClickLabel = "Resume recording") { state.resumePreview() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(painterResource(R.drawable.lucide_plus), "Resume recording", Modifier.size(14.dp), tint = BotanicalAccent)
+            }
+
+            Box(
+                Modifier.size(28.dp).clip(CircleShape)
+                    .clickable(role = Role.Button, onClickLabel = "Discard voice note") { state.discardPreview() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(painterResource(R.drawable.lucide_x), "Discard voice note", Modifier.size(15.dp), tint = TextMuted)
+            }
+
+            Box(
+                Modifier.size(32.dp).clip(CircleShape).background(Action)
+                    .clickable(role = Role.Button, onClickLabel = "Send voice note") { state.sendPreview() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painterResource(R.drawable.lucide_arrow_down), "Send voice note",
+                    Modifier.size(16.dp).graphicsLayer { rotationZ = 180f }, tint = OnAction,
+                )
+            }
+        } else if (state.dictating) {
+            LiveStrataWave(state, still, Modifier.weight(1f).height(28.dp))
+
+            Box(
+                Modifier.size(32.dp).clip(CircleShape).background(SurfaceRaised).border(1.dp, Border, CircleShape)
+                    .clickable(role = Role.Button, onClickLabel = "Stop and insert into draft") {
+                        state.stop(asVoice = false, sendAfter = false)
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(Modifier.size(10.dp).background(Text, RoundedCornerShape(2.dp)))
+            }
+
+            Box(
+                Modifier.size(32.dp).clip(CircleShape).background(Action)
+                    .clickable(role = Role.Button, onClickLabel = "Finish and send") {
+                        state.stop(asVoice = false, sendAfter = true)
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painterResource(R.drawable.lucide_arrow_down), "Finish and send",
+                    Modifier.size(16.dp).graphicsLayer { rotationZ = 180f }, tint = OnAction,
+                )
+            }
+        } else {
+            Text(
+                VoiceMessages.clock(state.elapsedMs),
+                Modifier.semantics { contentDescription = "Recording, ${VoiceMessages.clock(state.elapsedMs)}" },
+                color = BotanicalAccent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, style = TabularNumbers,
+            )
+
+            LiveStrataWave(state, still, Modifier.weight(1f).height(28.dp))
+
+            Box(
+                Modifier.size(28.dp).clip(CircleShape)
+                    .clickable(role = Role.Button, onClickLabel = "Discard voice note") { state.discard(haptic = true) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(painterResource(R.drawable.lucide_x), "Discard voice note", Modifier.size(15.dp), tint = TextMuted)
+            }
+
+            Box(
+                Modifier.size(32.dp).clip(CircleShape).background(BotanicalAccent)
+                    .clickable(role = Role.Button, onClickLabel = "Stop and preview voice note") {
+                        state.stop(asVoice = true, sendAfter = false)
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(Modifier.size(10.dp).background(BotanicalInk, RoundedCornerShape(2.dp)))
+            }
         }
+    }
+}
+
+/** 60+ fps Multi-strata Signal Drift canvas driven by [withFrameMillis]. */
+@Composable private fun LiveStrataWave(state: VoiceRecorderState, still: Boolean, modifier: Modifier) {
+    var frameMs by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(still, state.recording) {
+        if (!still && state.recording) {
+            while (isActive) withFrameMillis { frameMs = it }
+        }
+    }
+    Spacer(modifier.fillMaxHeight().drawBehind {
+        if (frameMs < 0L) return@drawBehind
+        val frac = if (still || state.lastBarAt == 0L) 0.0
+        else ((SystemClock.elapsedRealtime() - state.lastBarAt).toDouble() / VoiceMessages.LIVE_BAR_MS).coerceIn(0.0, 1.0)
+        val phase = if (still) 0.0 else frameMs.toDouble() * 0.0024
+        drawStrataWave(state.strataMeter, frac, phase)
     })
 }
 
-private val LiveBarWidth = 3.dp
-/** A 3 dp bar and a 3 dp gap. */
-private val LiveBarStep = 6.dp
-private val LiveBarMinHeight = 3.dp
-/** How small bars get at the left edge (70% smaller), over this distance (at most 80% of the meter). */
-private const val LivePinch = 0.7f
-private val LivePinchReach = 40.dp
-
-private fun smoothstep(from: Float, to: Float, t: Float): Float {
-    val u = ((t - from) / (to - from)).coerceIn(0f, 1f)
-    return u * u * (3 - 2 * u)
-}
-
-/** A straight sRGB mix, as the web meter draws it, at [alpha]. */
-private fun mixRgb(from: Color, to: Color, t: Float, alpha: Float) = Color(
-    from.red + (to.red - from.red) * t, from.green + (to.green - from.green) * t, from.blue + (to.blue - from.blue) * t, alpha,
-)
-
-/**
- * Above the composer's field: a failed dictation's card; while holding, what release does,
- * otherwise a short hint or the permission error; then the recording bar, which opens and folds
- * away with an ease in and out while the field under it stays editable.
- */
 @kotlin.OptIn(ExperimentalLayoutApi::class)
 @Composable internal fun VoiceRecordingNotice(state: VoiceRecorderState) {
     val sendOnStop = VoicePreferences.sendOnStop(LocalContext.current)
-    // While transcribing the mic spins instead: the audio is already sent, so nothing to cancel.
     state.dictation?.takeIf { it.error != null }?.let { dictation ->
         val border = androidx.compose.foundation.BorderStroke(1.dp, Border)
-        // Keeping the recording is the chalk primary; Retry stays a neutral capsule.
         @Composable fun Pill(label: String, icon: Int? = null, primary: Boolean = false, onClick: () -> Unit) =
             OutlinedButton(
                 onClick, Modifier.height(40.dp), shape = CircleShape, border = if (primary) null else border,
@@ -1469,7 +1440,6 @@ private fun mixRgb(from: Color, to: Color, t: Float, alpha: Float) = Color(
                     Text(dictation.error.orEmpty(), color = TextMuted, fontSize = 12.sp)
                 }
             }
-            // Wraps on a narrow phone or at large text sizes instead of clipping.
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (state.noteBlocked == null) Pill(if (sendOnStop) "Send as voice note" else "Keep as voice note", R.drawable.lucide_audio_lines, primary = true) { state.keepDictationAsVoice() }
                 Pill("Retry", R.drawable.lucide_rotate_ccw) { state.transcribe(dictation.recording) }
@@ -1480,24 +1450,12 @@ private fun mixRgb(from: Color, to: Color, t: Float, alpha: Float) = Color(
             }
         }
     }
-    val text = when {
-        state.recording && state.holding -> (if (sendOnStop) "Release to send" else "Release to add") + " · Slide up to lock"
-        state.recording -> null
-        else -> state.notice
-    }
+    val text = if (state.recording) null else state.notice
     if (text != null) Text(
         text, Modifier.fillMaxWidth().padding(bottom = 6.dp).semantics { liveRegion = LiveRegionMode.Polite },
-        color = if (!state.recording && state.noticeIsError) ErrorText else TextMuted, fontSize = 12.sp,
+        color = if (state.noticeIsError) ErrorText else TextMuted, fontSize = 12.sp,
     )
-    val still = reducedMotion()
-    AnimatedVisibility(
-        state.showsBar,
-        enter = if (still) EnterTransition.None else
-            expandVertically(tween(VOICE_OPEN_MS, easing = VoiceEase), Alignment.Bottom) +
-                fadeIn(tween(VOICE_OPEN_MS, easing = VoiceEase)) + slideInVertically(tween(VOICE_OPEN_MS, easing = VoiceEase)) { it / 8 },
-        exit = if (still) ExitTransition.None else
-            shrinkVertically(tween(VOICE_CLOSE_MS, easing = VoiceEase), Alignment.Top) + fadeOut(tween(VOICE_CLOSE_MS, easing = VoiceEase)),
-    ) {
+    if (state.showsBar) {
         VoiceRecordingBar(state, Modifier.padding(bottom = 8.dp).fillMaxWidth())
     }
 }

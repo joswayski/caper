@@ -286,8 +286,9 @@ struct VoiceTarget {
     /// Without both, a tap or click records a voice message.
     var transcribe: (@MainActor (VoiceRecording) async throws -> String)? = nil
     var insert: (@MainActor (String) -> Bool)? = nil
-    /// Live dictation's socket (`/api/dictation/live`): the words show while
-    /// dictating and Done needs no upload. Without it Done posts the recording.
+    /// Sends the composer's draft immediately after dictation inserts words (`↑`).
+    var sendDraft: (@MainActor () -> Void)? = nil
+    /// Live dictation's socket (`/api/dictation/live`): streamed silently while dictating.
     var liveDictation: (@Sendable () async -> (any GatewaySocket)?)? = nil
     /// Embedded native composers can disappear before the start task runs.
     var isCurrent: (@MainActor () -> Bool)? = nil
@@ -315,18 +316,22 @@ struct VoiceTarget {
                            identifier: inThread ? "thread-voice" : "composer-voice",
                            send: { await chat.sendVoice($0, inThread: inThread) },
                            stage: { chat.stageVoice($0, inThread: inThread) },
-                           transcribe: transcribe, insert: insert, liveDictation: liveDictation)
+                           transcribe: transcribe, insert: insert,
+                           sendDraft: { Task { await chat.send(inThread: inThread) } },
+                           liveDictation: liveDictation)
     }
 
-    /// Done or Stop (or a released hold, or the 10:00 limit): a dictation is
-    /// transcribed into the draft; a voice message (or `asVoice`, the
-    /// dictation bar's "Voice note") is staged or sent.
-    @MainActor static func finish(_ target: VoiceTarget, asVoice: Bool = false) async {
+    /// Stops recording: dictation transcribes into the draft (and sends when `sendAfter`
+    /// is true); a voice note moves into the inline botanical preview pill with `+ Resume`.
+    @MainActor static func finish(_ target: VoiceTarget, asVoice: Bool = false, sendAfter: Bool = false) async {
         let recorder = VoiceMessageRecorder.shared
         let dictating = recorder.dictating && !asVoice && target.dictates
         guard recorder.isRecording(target.owner), let finished = await recorder.finish(keepingLive: dictating) else { return }
-        if dictating { transcribe(finished.recording, for: target, live: finished.live) }
-        else { await keep(finished.recording, for: target) }
+        if dictating {
+            transcribe(finished.recording, for: target, live: finished.live, sendAfter: sendAfter)
+        } else {
+            recorder.preview = (target.owner, target, finished.recording)
+        }
     }
 
     @MainActor static func keep(_ recording: VoiceRecording, for target: VoiceTarget) async {
@@ -340,14 +345,16 @@ struct VoiceTarget {
     /// recording's (`POST /api/dictation`, as Retry always does); a failure
     /// keeps the audio for Retry or "Keep as voice note". No words heard
     /// just shakes the microphone.
-    @MainActor static func transcribe(_ recording: VoiceRecording, for target: VoiceTarget, live: LiveDictation? = nil) {
+    @MainActor static func transcribe(_ recording: VoiceRecording, for target: VoiceTarget, live: LiveDictation? = nil, sendAfter: Bool = false) {
         guard let transcribe = target.transcribe, let insert = target.insert else {
             live?.close(); VoiceMessageRecorder.shared.finishing = nil; return
         }
         let recorder = VoiceMessageRecorder.shared
         recorder.dictation?.task?.cancel()
+        recorder.dictationStartedAt = Date()
         let fail = { (reason: String) in
             guard recorder.dictation?.recording == recording else { return }
+            recorder.dictationStartedAt = nil
             recorder.dictation = VoiceDictation(target: target, recording: recording, error: reason)
         }
         var dictation = VoiceDictation(target: target, recording: recording)
@@ -367,11 +374,14 @@ struct VoiceTarget {
                 guard !Task.isCancelled, recorder.dictation?.recording == recording else { return }
                 if words.isEmpty {
                     recorder.dictation = nil
+                    recorder.dictationStartedAt = nil
                     AttachmentStaging.remove(recording.fileURL)
                     recorder.nudge(target.owner)
                 } else if insert(words) {
                     recorder.dictation = nil
+                    recorder.dictationStartedAt = nil
                     AttachmentStaging.remove(recording.fileURL)
+                    if sendAfter { target.sendDraft?() }
                 } else { fail("Messages must be 4,000 characters or fewer.") }
             } catch {
                 guard !Task.isCancelled else { return }
@@ -381,10 +391,12 @@ struct VoiceTarget {
         recorder.dictation = dictation
     }
 
-    /// The recording bar's Discard (or Escape): the recording, or Done's
-    /// words still on their way into the draft.
+    /// The recording bar's Discard (or Escape): cancels recording, preview, or finishing dictation.
     @MainActor static func discardBar() {
         let recorder = VoiceMessageRecorder.shared
+        if let preview = recorder.preview {
+            recorder.discardPreview(for: preview.owner)
+        }
         if recorder.finishing != nil { dropDictation(); recorder.finishing = nil } else { recorder.cancel() }
     }
 
@@ -394,6 +406,7 @@ struct VoiceTarget {
         guard let dictation = recorder.dictation else { return }
         dictation.task?.cancel()
         recorder.dictation = nil
+        recorder.dictationStartedAt = nil
         AttachmentStaging.remove(dictation.recording.fileURL)
     }
 }
@@ -402,21 +415,13 @@ struct VoiceTarget {
 /// click or tap dictates hands-free until Done: on the Mac the row becomes the
 /// recording bar with Discard, "Voice note" and Done; on iPhone and iPad the
 /// microphone itself becomes a pulsing terracotta Done and the keyboard
-/// closes. Done transcribes the speech into the draft at its caret; "Voice
-/// note" keeps the recording as a voice message instead. Touch layouts can
-/// also press and hold for a voice message: release stops, and sliding up to
-/// the lock keeps recording hands-free. VoiceOver activates it to start and
-/// again to stop.
+/// The composer's microphone ("Dictate"), a tool button beside Emoji.
+/// A click or tap starts inline Multi-strata dictation; voice notes live in `+ → Voice note`.
 struct VoiceRecordButton: View {
     let target: VoiceTarget
     var height: CGFloat = 42
     private var recorder: VoiceMessageRecorder { .shared }
     private var owner: VoiceComposerID { target.owner }
-    #if os(iOS)
-    @State private var pressStart: Date?
-    @State private var locked = false
-    @GestureState private var pressing = false
-    #endif
 
     init(target: VoiceTarget, height: CGFloat = 42) {
         self.target = target
@@ -432,25 +437,19 @@ struct VoiceRecordButton: View {
     private var enabled: Bool { target.enabled && recorder.dictation?.target.owner != owner }
 
     var body: some View {
-        ZStack {
-            #if os(iOS)
-            if recorder.isActive(owner) && recorder.handsFree {
-                VoiceStopButton(height: height, done: recorder.dictating) { stop() }
-                    .accessibilityIdentifier("\(target.identifier)-stop")
-            } else {
-                holdableMicrophone
-            }
-            #else
-            Button { begin(handsFree: true) } label: { microphone }
-                .buttonStyle(.plain)
-                .disabled(!enabled)
-                .help(target.enabled ? label : target.unavailableReason)
-                .accessibilityLabel(label)
-                .accessibilityHint(target.enabled ? "" : target.unavailableReason)
-                .accessibilityIdentifier("\(target.identifier)-record")
-                .modifier(ControlPointer())
-            #endif
+        Button {
+            if recorder.isActive(owner) { stop() } else { begin() }
+        } label: {
+            microphone
         }
+        .buttonStyle(.plain)
+        .disabled(!enabled && !recorder.isActive(owner))
+        .opacity(enabled || recorder.isActive(owner) ? 1 : 0.45)
+        .help(target.enabled ? label : target.unavailableReason)
+        .accessibilityLabel(label)
+        .accessibilityHint(target.enabled ? "" : target.unavailableReason)
+        .accessibilityIdentifier("\(target.identifier)-record")
+        .modifier(ControlPointer())
         .modifier(LimitNudge(nudges: CaperAccessibility.reduceMotion ? 0 : CGFloat(recorder.nudges[owner] ?? 0)))
         .animation(CaperAccessibility.reduceMotion ? nil : CaperMotion.easeOut(CaperMotion.slow), value: recorder.nudges[owner] ?? 0)
         .modifier(VoiceRecordingLifetime(owner: owner))
@@ -464,14 +463,13 @@ struct VoiceRecordButton: View {
             .contentShape(Rectangle())
     }
 
-    private func begin(handsFree: Bool) {
+    private func begin() {
         guard enabled else { return }
         let target = target
         Task {
             guard target.isCurrent?() != false else { return }
-            await VoiceMessageRecorder.shared.start(for: target.owner, handsFree: handsFree, dictating: target.dictates,
+            await VoiceMessageRecorder.shared.start(for: target.owner, handsFree: true, dictating: target.dictates,
                                                     liveDictation: target.dictates ? target.liveDictation : nil) {
-                // 10:00: stop, then stage or send, on every platform.
                 Task { @MainActor in await VoiceTarget.finish(target) }
             }
         }
@@ -481,99 +479,6 @@ struct VoiceRecordButton: View {
         let target = target
         Task { await VoiceTarget.finish(target) }
     }
-
-    /// A released hold: always a voice message.
-    private func stopVoice() {
-        let target = target
-        Task { await VoiceTarget.finish(target, asVoice: true) }
-    }
-
-    #if os(iOS)
-    private var holdableMicrophone: some View {
-        let enabled = enabled
-        let active = recorder.isActive(owner)
-        return CaperIcon(name: "mic", size: 18)
-            .foregroundStyle(active ? CaperTheme.text : CaperTheme.muted)
-            .frame(width: 30, height: 30)
-            // Held: the microphone under the finger is live terracotta.
-            .background(RoundedRectangle(cornerRadius: CaperTheme.Radius.control).fill(active ? CaperTheme.terracotta : .clear))
-            .frame(width: 36, height: height)
-            .contentShape(Rectangle())
-            // The composer box clips its contents, so `VoiceLockLayer` outside it draws the lock.
-            .anchorPreference(key: VoiceLockAnchorKey.self, value: .bounds) { active && recorder.holding ? $0 : nil }
-            .opacity(enabled || active ? 1 : 0.45)
-            .highPriorityGesture(holdGesture, including: enabled || active ? .all : .subviews)
-            .onChange(of: pressing) { _, now in
-                guard !now else { return }
-                // The system took the touch (such as the permission alert): keep
-                // recording hands-free rather than losing it; Stop or Discard ends it.
-                Task { @MainActor in
-                    await Task.yield()
-                    guard pressStart != nil else { return }
-                    pressStart = nil; locked = false
-                    if recorder.isActive(owner) { goHandsFree() }
-                }
-            }
-            .accessibilityElement()
-            .accessibilityLabel(label)
-            .accessibilityHint(enabled ? (target.dictates ? "Dictates until you’re done. Hold to record a voice message instead." : "Records until you stop. You can also hold to record and release to stop.") : target.unavailableReason)
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAction { begin(handsFree: true) }
-            .accessibilityIdentifier("\(target.identifier)-record")
-            .disabled(!enabled && !active)
-    }
-
-    private var holdGesture: some Gesture {
-        DragGesture(minimumDistance: 0, coordinateSpace: .local)
-            .updating($pressing) { _, state, _ in state = true }
-            .onChanged { value in
-                if pressStart == nil {
-                    let start = Date()
-                    pressStart = start; locked = false
-                    begin(handsFree: false)
-                    // Still down after a tap's length: a voice message. Show what
-                    // releasing and sliding do.
-                    Task { @MainActor in
-                        try? await Task.sleep(for: .seconds(VoiceMessage.tapThreshold))
-                        if pressStart == start, !locked, recorder.isActive(owner), !recorder.handsFree {
-                            VoiceMessageRecorder.haptic()
-                            recorder.holding = true; recorder.dictating = false
-                        }
-                    }
-                }
-                guard !locked, recorder.isActive(owner), !recorder.handsFree else { return }
-                let lift = min(0, Double(value.translation.height))
-                recorder.lift = lift
-                if VoiceMessage.locksBySliding(translation: lift) {
-                    locked = true
-                    VoiceMessageRecorder.haptic()
-                    recorder.lift = 0; recorder.holding = false; recorder.handsFree = true; recorder.dictating = false
-                }
-            }
-            .onEnded { _ in
-                guard let start = pressStart else { return }
-                pressStart = nil
-                let wasLocked = locked
-                locked = false
-                recorder.lift = 0
-                // A start that failed (denied permission) already shows its notice.
-                guard recorder.isActive(owner) else { return }
-                let recorded = recorder.isRecording(owner) ? recorder.elapsedMs : 0
-                switch VoiceMessage.release(pressDuration: Date().timeIntervalSince(start), recordedMs: recorded, locked: wasLocked) {
-                case .discard: recorder.cancel()
-                case .handsFree: goHandsFree()
-                case .stop: stopVoice()
-                }
-            }
-    }
-
-    /// The finger has lifted and the recording carries on until Stop: the
-    /// keyboard closes, so typing can't reach the field hidden under the bar.
-    private func goHandsFree() {
-        recorder.handsFree = true; recorder.holding = false; recorder.lift = 0
-        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-    }
-    #endif
 }
 
 /// The Stop of a hands-free recording ("Stop recording"): a terracotta
@@ -714,95 +619,185 @@ struct VoiceComposerCover: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        let recording = recorder.isRecording(target.owner)
+        let shown = recorder.showsBar(target.owner)
         content
-            .opacity(recording ? 0 : 1)
-            .allowsHitTesting(!recording)
-            // iPhone keeps the keyboard up while a finger holds the microphone, so
-            // the composer doesn't move under it; it closes once recording goes hands-free.
-            .accessibilityHidden(recording)
+            .opacity(shown ? 0 : 1)
+            .allowsHitTesting(!shown)
+            .accessibilityHidden(shown)
             .overlay(alignment: .bottom) {
-                if recording {
+                if shown {
                     VoiceRecordingBar(target: target, height: height)
-                        .modifier(Entrance.anchored)
                 }
             }
-            .onChange(of: recording) { _, now in
+            .onChange(of: shown) { _, now in
                 if !now { restoreFocus?() }
             }
     }
 }
 #endif
 
-/// The recording bar: `[trash]  ● 0:07  live bars  [Voice note] [Done]` on
-/// the Mac while dictating, `[Stop]` for a voice message (Return stops,
-/// Escape discards). On touch devices it shows Discard, the timer, live bars
-/// and, while dictating, "Voice note", with the microphone beside it turned
-/// into Done (or Stop) once the finger lifts; while held, Discard steps out
-/// (releasing stops).
+/// Inline composer voice bar:
+/// - Dictation: `[Prismatic Multi-strata waveform] [■ Stop] [↑ Send]` (no timer, no live text, zero layout shift)
+/// - Voice note recording: botanical pill `[0:14] [Botanical Multi-strata waveform] [×] [■ Stop]`
+/// - Voice note preview: botanical pill `[▶/❚❚] [Scrubbable bars] [0:14] [+ Resume] [×] [↑ Send]`
 #if os(iOS)
 struct VoiceRecordingBar: View {
     let target: VoiceTarget
     var height: CGFloat = 42
     var compact = false
     private var recorder: VoiceMessageRecorder { .shared }
+    private var player: VoiceMessagePlayer { .shared }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            if recorder.dictating && !recorder.liveWords.isEmpty {
-                VoiceLiveWords(text: recorder.liveWords, identifier: "\(target.identifier)-words")
+        Group {
+            if let preview = recorder.preview, preview.owner == target.owner {
+                previewPill(preview.recording)
+            } else if recorder.dictating {
+                dictationBar
+            } else {
+                voiceNoteRecordingPill
             }
-            HStack(spacing: 10) {
-                discard.opacity(recorder.holding ? 0 : 1).disabled(recorder.holding)
-                VoiceRecordingTimer(elapsedMs: recorder.elapsedMs)
-                VoiceLiveBars()
-                if recorder.dictating { asVoiceNote }
-            }
-            .padding(.trailing, recorder.dictating ? 4 : 12)
-            .frame(maxWidth: .infinity, minHeight: height, maxHeight: height)
         }
-        .background(CaperTheme.composer)
+        .frame(maxWidth: .infinity, minHeight: height, maxHeight: height)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(recorder.dictating ? "Dictating" : "Recording voice message")
+        .accessibilityLabel(recorder.isPreviewing(target.owner) ? "Voice note preview" : recorder.dictating ? "Dictating" : "Recording voice note")
         .accessibilityIdentifier("\(target.identifier)-recording")
     }
 
-
-    /// Dictating: stop now and keep the recording as a voice message.
-    private var asVoiceNote: some View {
-        Button {
-            let target = target
-            Task { await VoiceTarget.finish(target, asVoice: true) }
-        } label: {
-            HStack(spacing: 6) {
-                CaperIcon(name: "audio-lines", size: 14)
-                Text(VoiceMessage.asVoiceNoteLabel).font(CaperTheme.font(12, weight: .bold))
+    private var dictationBar: some View {
+        HStack(spacing: 8) {
+            VoiceLiveBars()
+            Button {
+                let target = target
+                Task { await VoiceTarget.finish(target, sendAfter: false) }
+            } label: {
+                Image(systemName: "stop.fill")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(CaperTheme.text)
+                    .frame(width: 30, height: 30)
+                    .background(Circle().fill(CaperTheme.raised))
+                    .overlay(Circle().stroke(CaperTheme.border))
             }
-            .foregroundStyle(CaperTheme.text)
-            .padding(.horizontal, 10)
-            .frame(height: 32)
-            .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.control).stroke(CaperTheme.border))
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .accessibilityLabel("Stop and insert into draft")
+            .accessibilityIdentifier("\(target.identifier)-stop")
+            Button {
+                let target = target
+                Task { await VoiceTarget.finish(target, sendAfter: true) }
+            } label: {
+                Image(systemName: "arrow.up")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(CaperTheme.onAction)
+                    .frame(width: 30, height: 30)
+                    .background(Circle().fill(CaperTheme.action))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Finish and send")
+            .accessibilityIdentifier("\(target.identifier)-send")
         }
-        .buttonStyle(.plain)
-        .fixedSize()
-        .help(VoiceMessageSettings.shared.sendOnStop ? "Stop and send as a voice message" : "Stop and keep as a voice message")
-        .accessibilityIdentifier("\(target.identifier)-as-note")
-        .modifier(ControlPointer())
+        .padding(.leading, 8).padding(.trailing, 6)
+        .background(CaperTheme.composer)
     }
 
-    private var discard: some View {
-        Button { recorder.cancel() } label: {
-            CaperIcon(name: "trash-2", size: 16).foregroundStyle(CaperTheme.muted)
-                .frame(width: 36, height: 36).contentShape(Rectangle())
+    private var voiceNoteRecordingPill: some View {
+        HStack(spacing: 8) {
+            Text(VoiceDuration.format(ms: recorder.elapsedMs))
+                .font(CaperTheme.font(12, weight: .semibold)).monospacedDigit()
+                .foregroundStyle(Color(red: 0.467, green: 0.651, blue: 0.349))
+                .fixedSize()
+            VoiceLiveBars()
+            Button { recorder.cancel() } label: {
+                CaperIcon(name: "x", size: 15).foregroundStyle(CaperTheme.muted)
+                    .frame(width: 28, height: 28).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(VoiceMessage.discardLabel)
+            .accessibilityIdentifier("\(target.identifier)-discard")
+            Button {
+                let target = target
+                Task { await VoiceTarget.finish(target, asVoice: true) }
+            } label: {
+                Image(systemName: "stop.fill")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(Color(red: 0.035, green: 0.039, blue: 0.047))
+                    .frame(width: 30, height: 30)
+                    .background(Circle().fill(Color(red: 0.467, green: 0.651, blue: 0.349)))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Stop and preview voice note")
+            .accessibilityIdentifier("\(target.identifier)-stop")
         }
-        .buttonStyle(.plain)
-        .help(recorder.dictating ? VoiceMessage.discardDictationLabel : VoiceMessage.discardLabel)
-        .accessibilityLabel(recorder.dictating ? VoiceMessage.discardDictationLabel : VoiceMessage.discardLabel)
-        .accessibilityIdentifier("\(target.identifier)-discard")
-        .modifier(ControlPointer())
+        .padding(.leading, 12).padding(.trailing, 6)
+        .background(Color(red: 0.388, green: 0.557, blue: 0.275).opacity(0.14))
+        .clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.composer))
+        .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.composer).stroke(Color(red: 0.467, green: 0.651, blue: 0.349).opacity(0.38)))
     }
 
+    private func previewPill(_ recording: VoiceRecording) -> some View {
+        let playing = player.isPlayingLocal(recording.fileURL)
+        return HStack(spacing: 8) {
+            Button { player.toggleLocal(recording) } label: {
+                Image(systemName: playing ? "pause.fill" : "play.fill")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(Color(red: 0.035, green: 0.039, blue: 0.047))
+                    .frame(width: 28, height: 28)
+                    .background(Circle().fill(Color(red: 0.467, green: 0.651, blue: 0.349)))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(playing ? "Pause preview" : "Play preview")
+            GeometryReader { geo in
+                TimelineView(.animation(paused: !playing)) { _ in
+                    let progress = player.localProgress(for: recording)
+                    VoiceWaveformBars(source: .waveform(recording.waveform), playedFraction: progress,
+                                      played: Color(red: 0.467, green: 0.651, blue: 0.349),
+                                      unplayed: Color(red: 0.467, green: 0.651, blue: 0.349).opacity(0.32))
+                }
+                .contentShape(Rectangle())
+                .onTapGesture(coordinateSpace: .local) { location in
+                    let fraction = max(0, min(1, Double(location.x) / max(1, Double(geo.size.width))))
+                    player.seekLocal(recording, fraction: fraction)
+                }
+            }
+            .frame(height: 24)
+            Text(VoiceDuration.format(ms: recording.durationMs))
+                .font(CaperTheme.font(12, weight: .medium)).monospacedDigit()
+                .foregroundStyle(CaperTheme.muted)
+                .fixedSize()
+            Button {
+                let target = target
+                Task {
+                    await recorder.start(for: target.owner, handsFree: true, dictating: false, resumingFrom: recording) {
+                        Task { @MainActor in await VoiceTarget.finish(target, asVoice: true) }
+                    }
+                }
+            } label: {
+                CaperIcon(name: "plus", size: 14).foregroundStyle(Color(red: 0.467, green: 0.651, blue: 0.349))
+                    .frame(width: 26, height: 26)
+                    .background(Circle().fill(Color(red: 0.388, green: 0.557, blue: 0.275).opacity(0.18)))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Resume recording")
+            Button { recorder.discardPreview(for: target.owner) } label: {
+                CaperIcon(name: "x", size: 14).foregroundStyle(CaperTheme.muted)
+                    .frame(width: 26, height: 26)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(VoiceMessage.discardLabel)
+            Button { recorder.sendPreview(for: target.owner) } label: {
+                Image(systemName: "arrow.up")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(CaperTheme.onAction)
+                    .frame(width: 30, height: 30)
+                    .background(Circle().fill(CaperTheme.action))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Send voice note")
+        }
+        .padding(.leading, 8).padding(.trailing, 6)
+        .background(Color(red: 0.388, green: 0.557, blue: 0.275).opacity(0.14))
+        .clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.composer))
+        .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.composer).stroke(Color(red: 0.467, green: 0.651, blue: 0.349).opacity(0.38)))
+    }
 }
 #endif
 
@@ -873,29 +868,22 @@ extension VoiceLiveMeter {
     }
 }
 
-/// The live input meter (`VoiceLiveMeter`'s pinch bars), redrawn every
-/// frame so it scrolls right to left at a constant rate with the forming bar
-/// at the right edge (new bars step in without the slide under Reduce Motion).
+/// Multi-strata Signal Drift waveform rendered at display refresh rate via CoreGraphics.
 struct VoiceLiveBars: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var recorder: VoiceMessageRecorder { .shared }
 
     var body: some View {
-        let levels = recorder.levels
         TimelineView(.animation(paused: reduceMotion)) { context in
             let scroll = reduceMotion ? 0 : VoiceWaveform.scrollFraction(sinceLastBar: context.date.timeIntervalSince(recorder.lastBarAt))
-            let pending = recorder.pendingLevel
-            let inks = VoiceLiveMeter.themeInks
+            let phase = reduceMotion ? 0 : context.date.timeIntervalSinceReferenceDate * 2.4
             Canvas { graphics, size in
-                for bar in VoiceLiveMeter.layout(levels, pending: pending, width: Double(size.width), height: Double(size.height), scroll: scroll) {
-                    let rect = CGRect(x: bar.x, y: bar.y, width: bar.width, height: bar.height)
-                    let color = VoiceLiveMeter.color(brightness: bar.brightness, quiet: inks.quiet, loud: inks.loud)
-                    graphics.fill(Path(roundedRect: rect, cornerRadius: min(rect.width, rect.height) / 2),
-                                  with: .color(Color(red: color.red, green: color.green, blue: color.blue, opacity: bar.alpha)))
+                graphics.withCGContext { cg in
+                    recorder.strataMeter.draw(in: cg, rect: CGRect(origin: .zero, size: size), scrollFraction: scroll, phaseShift: phase)
                 }
             }
         }
-        .frame(height: 22)
+        .frame(height: 28)
         .frame(maxWidth: .infinity)
         .clipped()
         .accessibilityHidden(true)

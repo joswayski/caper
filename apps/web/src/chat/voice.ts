@@ -89,8 +89,110 @@ export function voiceContentType(mimeType: string | undefined): string {
 }
 
 export function voiceFilename(contentType: string): string {
-  const extension = contentType === "audio/mp4" ? "m4a" : contentType === "audio/ogg" ? "ogg" : "webm";
+  const extension =
+    contentType === "audio/mp4"
+      ? "m4a"
+      : contentType === "audio/ogg"
+        ? "ogg"
+        : contentType === "audio/wav"
+          ? "wav"
+          : "webm";
   return `voice-message.${extension}`;
+}
+
+/** Encodes mono 16-bit PCM samples as a standard RIFF WAV blob. */
+export function encodeWav(samples: Int16Array, sampleRate: number): Blob {
+  const dataBytes = samples.length * 2;
+  const buffer = new ArrayBuffer(44 + dataBytes);
+  const view = new DataView(buffer);
+  const writeAscii = (offset: number, text: string) => {
+    for (let i = 0; i < text.length; i++) view.setUint8(offset + i, text.charCodeAt(i));
+  };
+  writeAscii(0, "RIFF");
+  view.setUint32(4, 36 + dataBytes, true);
+  writeAscii(8, "WAVE");
+  writeAscii(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, 1, true); // mono
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeAscii(36, "data");
+  view.setUint32(40, dataBytes, true);
+  for (let i = 0; i < samples.length; i++) view.setInt16(44 + i * 2, samples[i], true);
+  return new Blob([buffer], { type: "audio/wav" });
+}
+
+/** Mixes a decoded AudioBuffer down to mono 16-bit PCM, linearly resampled to `targetRate`. */
+function audioBufferToMonoPcm(buffer: AudioBuffer, targetRate: number): Int16Array {
+  const channels = buffer.numberOfChannels;
+  const srcLen = buffer.length;
+  const mono = new Float32Array(srcLen);
+  for (let c = 0; c < channels; c++) {
+    const data = buffer.getChannelData(c);
+    for (let i = 0; i < srcLen; i++) mono[i] += data[i] / channels;
+  }
+  if (buffer.sampleRate === targetRate) {
+    const out = new Int16Array(srcLen);
+    for (let i = 0; i < srcLen; i++) {
+      const clamped = Math.max(-1, Math.min(1, mono[i]));
+      out[i] = clamped < 0 ? Math.round(clamped * 0x8000) : Math.round(clamped * 0x7fff);
+    }
+    return out;
+  }
+  const ratio = buffer.sampleRate / targetRate;
+  const outLen = Math.max(1, Math.round(srcLen / ratio));
+  const out = new Int16Array(outLen);
+  for (let i = 0; i < outLen; i++) {
+    const srcPos = i * ratio;
+    const lo = Math.min(srcLen - 1, Math.floor(srcPos));
+    const hi = Math.min(srcLen - 1, lo + 1);
+    const frac = srcPos - lo;
+    const sample = mono[lo] * (1 - frac) + mono[hi] * frac;
+    const clamped = Math.max(-1, Math.min(1, sample));
+    out[i] = clamped < 0 ? Math.round(clamped * 0x8000) : Math.round(clamped * 0x7fff);
+  }
+  return out;
+}
+
+/** Stitches a resumed voice-note take onto an earlier recording into one playable WAV. */
+export async function mergeVoiceRecordings(first: VoiceRecording, second: VoiceRecording): Promise<VoiceRecording> {
+  const context = acquireAudioContext();
+  try {
+    const [bufA, bufB] = await Promise.all([
+      context.decodeAudioData(await first.blob.arrayBuffer()),
+      context.decodeAudioData(await second.blob.arrayBuffer()),
+    ]);
+    // 24 kHz mono keeps appended clips crisp while staying well below upload limits.
+    const rate = Math.min(24_000, Math.max(16_000, bufA.sampleRate));
+    const pcmA = audioBufferToMonoPcm(bufA, rate);
+    const pcmB = audioBufferToMonoPcm(bufB, rate);
+    const combined = new Int16Array(pcmA.length + pcmB.length);
+    combined.set(pcmA, 0);
+    combined.set(pcmB, pcmA.length);
+    const sliceSamples = Math.max(1, Math.floor(rate / 50)); // 20 ms RMS frames
+    const rmsLevels: number[] = [];
+    for (let offset = 0; offset < combined.length; offset += sliceSamples) {
+      const end = Math.min(combined.length, offset + sliceSamples);
+      let energy = 0;
+      for (let i = offset; i < end; i++) {
+        const s = combined[i] / 32_768;
+        energy += s * s;
+      }
+      rmsLevels.push(Math.sqrt(energy / Math.max(1, end - offset)));
+    }
+    const durationMs = Math.min(MAX_VOICE_MS, Math.round((combined.length / rate) * 1_000));
+    return {
+      blob: encodeWav(combined, rate),
+      contentType: "audio/wav",
+      durationMs,
+      waveform: encodeWaveform(waveformFromLevels(rmsLevels)),
+    };
+  } finally {
+    releaseAudioContext(context);
+  }
 }
 
 /** Perceptual loudness 0–1 of an RMS amplitude: −50 dB (and below) to 0 dB. */

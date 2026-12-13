@@ -564,6 +564,11 @@ impl App {
     /// The rows showing attachment `id`.
     /// Whether `id` is a recording staged in the open composer.
     fn staged_shown(&self, id: &str) -> bool {
+        if let Some(crate::recording::Rec::VoicePreview(v)) = self.rec()
+            && staged_id(&v.prepared) == id
+        {
+            return true;
+        }
         self.live.as_ref().is_some_and(|l| {
             l.open_drafts()
                 .iter()

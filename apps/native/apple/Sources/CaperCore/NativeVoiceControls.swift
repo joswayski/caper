@@ -8,11 +8,8 @@ import QuartzCore
     let target: () -> VoiceTarget
     private var captured: VoiceTarget?
     private var owner: VoiceComposerID?
-    private var pressed: Date?
-    private var locked = false
     private var startTask: Task<Void, Never>?
     private var startID: UUID?
-    private var releasedHandsFree = false
     init(target: @escaping () -> VoiceTarget) { self.target = target }
     var current: VoiceTarget { captured ?? target() }
     var enabled: Bool { target().enabled && VoiceMessageRecorder.shared.dictation?.target.owner != target().owner }
@@ -21,76 +18,58 @@ import QuartzCore
         if let owner, next != owner { stop() }
         owner = next
         if let captured, captured.isCurrent?() == false { stop() }
-        if let captured, startTask == nil, !VoiceMessageRecorder.shared.isActive(captured.owner) { self.captured = nil }
+        if let captured, startTask == nil,
+           !VoiceMessageRecorder.shared.isActive(captured.owner),
+           !VoiceMessageRecorder.shared.isPreviewing(captured.owner) {
+            self.captured = nil
+        }
     }
-    func begin(handsFree: Bool) {
-        guard enabled else { return }
+    func begin(handsFree: Bool = true, asVoiceNote: Bool = false, resumingFrom prior: VoiceRecording? = nil) {
+        let canStart = prior != nil ? target().enabled : enabled
+        guard canStart else { return }
         let target = target(); captured = target; owner = target.owner
         startTask?.cancel()
-        let attempt = UUID(); startID = attempt; releasedHandsFree = handsFree
+        let attempt = UUID(); startID = attempt
+        let dictate = !asVoiceNote && prior == nil && target.dictates
         startTask = Task { [weak self] in
             guard !Task.isCancelled, self?.startID == attempt, target.isCurrent?() != false else { return }
             let started = await VoiceMessageRecorder.shared.start(for: target.owner,
-                handsFree: self?.releasedHandsFree == true, dictating: target.dictates,
-                liveDictation: target.dictates ? target.liveDictation : nil) {
-                Task { @MainActor in await VoiceTarget.finish(target) }
+                handsFree: handsFree, dictating: dictate, resumingFrom: prior,
+                liveDictation: dictate ? target.liveDictation : nil) {
+                Task { @MainActor in await VoiceTarget.finish(target, asVoice: !dictate) }
             }
             guard !Task.isCancelled, let self, self.startID == attempt else { return }
             self.startTask = nil
             guard target.isCurrent?() != false else { self.stop(); return }
-            if started, self.releasedHandsFree { self.handsFree() }
-        }
-    }
-    func finish(asVoice: Bool = false) { let target = current; Task { await VoiceTarget.finish(target, asVoice: asVoice) } }
-    func stop() {
-        startTask?.cancel(); startTask = nil; startID = nil; releasedHandsFree = false
-        pressed = nil; locked = false
-        if let owner, VoiceMessageRecorder.shared.isActive(owner) { VoiceMessageRecorder.shared.cancel() }
-        captured = nil
-    }
-    func touchDown() {
-        guard enabled else { return }
-        let start = Date(); pressed = start; locked = false; begin(handsFree: false)
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(VoiceMessage.tapThreshold))
-            guard let self, self.pressed == start, !self.locked else { return }
-            let recorder = VoiceMessageRecorder.shared
-            if recorder.isActive(self.current.owner), !recorder.handsFree {
-                #if os(iOS)
-                VoiceMessageRecorder.haptic()
-                #endif
-                recorder.holding = true; recorder.dictating = false
+            if started {
+                VoiceMessageRecorder.shared.handsFree = true
+                VoiceMessageRecorder.shared.holding = false
+                VoiceMessageRecorder.shared.lift = 0
             }
         }
     }
-    func drag(_ dy: Double) {
-        let recorder = VoiceMessageRecorder.shared
-        guard pressed != nil, !locked, recorder.isActive(current.owner), !recorder.handsFree else { return }
-        recorder.lift = min(0, dy)
-        if VoiceMessage.locksBySliding(translation: dy) {
-            locked = true; recorder.dictating = false; handsFree()
-            #if os(iOS)
-            VoiceMessageRecorder.haptic()
-            #endif
-        }
+    func finish(asVoice: Bool = false, sendAfter: Bool = false) {
+        let target = current
+        Task { await VoiceTarget.finish(target, asVoice: asVoice, sendAfter: sendAfter) }
     }
-    func release(interrupted: Bool = false) {
-        guard let start = pressed else { return }
-        pressed = nil; let wasLocked = locked; locked = false
-        let recorder = VoiceMessageRecorder.shared; recorder.lift = 0
-        guard startTask != nil || recorder.isActive(current.owner) else { return }
-        if interrupted { handsFree(); return }
-        switch VoiceMessage.release(pressDuration: Date().timeIntervalSince(start), recordedMs: recorder.isRecording(current.owner) ? recorder.elapsedMs : 0, locked: wasLocked) {
-        case .discard: stop()
-        case .handsFree: handsFree()
-        case .stop: finish(asVoice: true)
-        }
-    }
-    private func handsFree() {
-        releasedHandsFree = true
+    func resumePreview() {
         let recorder = VoiceMessageRecorder.shared
-        // The draft stays editable beside the bar, so the keyboard stays up.
-        recorder.handsFree = true; recorder.holding = false; recorder.lift = 0
+        guard let preview = recorder.preview, preview.owner == current.owner else { return }
+        begin(handsFree: true, asVoiceNote: true, resumingFrom: preview.recording)
+    }
+    func discardPreview() {
+        VoiceMessageRecorder.shared.discardPreview(for: current.owner)
+    }
+    func sendPreview() {
+        VoiceMessageRecorder.shared.sendPreview(for: current.owner)
+    }
+    func stop() {
+        startTask?.cancel(); startTask = nil; startID = nil
+        if let owner {
+            if VoiceMessageRecorder.shared.isActive(owner) { VoiceMessageRecorder.shared.cancel() }
+            if VoiceMessageRecorder.shared.isPreviewing(owner) { VoiceMessageRecorder.shared.discardPreview(for: owner) }
+        }
+        captured = nil
     }
 }
 
@@ -108,25 +87,19 @@ import AppKit
     private let timer = AppKitKit.label("", size: 12)
     private let waveform = AppKitVoiceMeter()
     private var record: AppKitKitButton!
+    private var playButton: AppKitKitButton!
+    private var resumeButton: AppKitKitButton!
     private var discard: AppKitKitButton!
-    private var note: AppKitKitButton!
     private var stopButton: AppKitKitButton!
-    /// In the microphone's place while a dictation's words come back.
+    private var sendButton: AppKitKitButton!
+    /// In the microphone's place while a dictation's words come back (> 250ms).
     private let spinner = NSProgressIndicator()
-    /// The bar's live words, above its controls (not arranged).
-    private let words = AppKitLiveWords()
-    private var baseTop: CGFloat = 0
-    /// The controls' row under the words. A horizontal NSStackView centers its
-    /// views on its own centerY (priority 260) whatever its top inset, so in a
-    /// row they center on this guide instead; stacked, the top inset is enough.
-    private let row = NSLayoutGuide()
-    private lazy var rowTop = row.topAnchor.constraint(equalTo: topAnchor)
-    private var rowCenters: [NSLayoutConstraint] = []
-    /// The bar's words changed its height; a host that frames it lays out again.
+    /// Kept for layout hosts; always 0 (no live-words layout shift).
     var heightChanged: (() -> Void)?
     init(session: NativeVoiceSession, kind: Kind) {
         self.session = session; self.kind = kind; super.init(frame: .zero)
         orientation = kind == .notice ? .vertical : .horizontal; alignment = kind == .notice ? .leading : .centerY; spacing = 8
+        wantsLayer = true
         spinner.style = .spinning; spinner.controlSize = .small; spinner.isDisplayedWhenStopped = false
         spinner.setAccessibilityLabel(VoiceMessage.transcribing)
         spinner.widthAnchor.constraint(equalToConstant: 32).isActive = true
@@ -138,23 +111,65 @@ import AppKit
         record.imagePosition = .imageOnly; record.minimumHeight = 32
         record.widthAnchor.constraint(equalToConstant: 32).isActive = true
         record.heightAnchor.constraint(equalToConstant: 32).isActive = true
-        discard = AppKitKitButton("Discard", kind: .plain) { VoiceTarget.discardBar() }
+
+        playButton = AppKitKitButton("", kind: .plain) { [session] in
+            if let preview = VoiceMessageRecorder.shared.preview, preview.owner == session.current.owner {
+                VoiceMessagePlayer.shared.toggleLocal(preview.recording)
+            }
+        }
+        playButton.imagePosition = .imageOnly; playButton.minimumHeight = 28
+        playButton.widthAnchor.constraint(equalToConstant: 28).isActive = true
+        playButton.heightAnchor.constraint(equalToConstant: 28).isActive = true
+
+        resumeButton = AppKitKitButton("", kind: .plain) { [session] in session.resumePreview() }
+        resumeButton.image = NSImage(systemSymbolName: "plus", accessibilityDescription: "Resume recording")
+        resumeButton.imagePosition = .imageOnly; resumeButton.minimumHeight = 28
+        resumeButton.toolTip = "Resume recording"
+        resumeButton.widthAnchor.constraint(equalToConstant: 28).isActive = true
+        resumeButton.heightAnchor.constraint(equalToConstant: 28).isActive = true
+
+        discard = AppKitKitButton("", kind: .plain) { VoiceTarget.discardBar() }
+        discard.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: VoiceMessage.discardLabel)
+        discard.imagePosition = .imageOnly; discard.minimumHeight = 28
+        discard.toolTip = VoiceMessage.discardLabel
         discard.keyEquivalent = "\u{1b}"
-        note = AppKitKitButton(VoiceMessage.asVoiceNoteLabel) { [session] in session.finish(asVoice: true) }
-        stopButton = AppKitKitButton("Done", kind: .primary) { [session] in session.finish() }; stopButton.keyEquivalent = "\r"
+        discard.widthAnchor.constraint(equalToConstant: 28).isActive = true
+        discard.heightAnchor.constraint(equalToConstant: 28).isActive = true
+
+        stopButton = AppKitKitButton("", kind: .plain) { [session] in
+            let dictating = VoiceMessageRecorder.shared.dictating
+            session.finish(asVoice: !dictating, sendAfter: false)
+        }
+        stopButton.image = NSImage(systemSymbolName: "stop.fill", accessibilityDescription: "Stop")
+        stopButton.imagePosition = .imageOnly; stopButton.minimumHeight = 28
+        stopButton.keyEquivalent = "\r"
+        stopButton.widthAnchor.constraint(equalToConstant: 30).isActive = true
+        stopButton.heightAnchor.constraint(equalToConstant: 30).isActive = true
+
+        sendButton = AppKitKitButton("", kind: .primary) { [session] in
+            let recorder = VoiceMessageRecorder.shared
+            if recorder.isPreviewing(session.current.owner) {
+                session.sendPreview()
+            } else {
+                session.finish(asVoice: false, sendAfter: true)
+            }
+        }
+        sendButton.image = NSImage(systemSymbolName: "arrow.up", accessibilityDescription: "Send")
+        sendButton.imagePosition = .imageOnly; sendButton.minimumHeight = 28
+        sendButton.widthAnchor.constraint(equalToConstant: 30).isActive = true
+        sendButton.heightAnchor.constraint(equalToConstant: 30).isActive = true
+
         if kind == .microphone { addArrangedSubview(record); addArrangedSubview(spinner) }
         if kind == .bar {
-            [discard!, timer, waveform, note!, stopButton!].forEach(addArrangedSubview)
-            waveform.widthAnchor.constraint(greaterThanOrEqualToConstant: 24).isActive = true
-            waveform.heightAnchor.constraint(equalToConstant: 22).isActive = true
-            baseTop = edgeInsets.top
-            addSubview(words)
-            addLayoutGuide(row)
-            NSLayoutConstraint.activate([rowTop, row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -edgeInsets.bottom)])
-            rowCenters = arrangedSubviews.map {
-                let center = $0.centerYAnchor.constraint(equalTo: row.centerYAnchor)
-                center.priority = NSLayoutConstraint.Priority(270)
-                return center
+            edgeInsets = NSEdgeInsets(top: 0, left: 10, bottom: 0, right: 6)
+            timer.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+            [playButton!, timer, waveform, resumeButton!, discard!, stopButton!, sendButton!].forEach(addArrangedSubview)
+            waveform.widthAnchor.constraint(greaterThanOrEqualToConstant: 36).isActive = true
+            waveform.heightAnchor.constraint(equalToConstant: 28).isActive = true
+            waveform.onSeek = { [session] fraction in
+                if let preview = VoiceMessageRecorder.shared.preview, preview.owner == session.current.owner {
+                    VoiceMessagePlayer.shared.seekLocal(preview.recording, fraction: fraction)
+                }
             }
         }
         render()
@@ -165,32 +180,18 @@ import AppKit
         if window != nil { observation.start(reading: { [weak self] in self?.render() }, apply: { _ in }) }
         else { observation.stop(); if kind == .microphone { session.stop() } }
     }
-    override func layout() {
-        if kind == .bar {
-            orientation = bounds.width < 300 ? .vertical : .horizontal
-            let inRow = orientation == .horizontal
-            if rowCenters.first?.isActive != inRow { rowCenters.forEach { $0.isActive = inRow } }
-            fitWords()
-        }
-        super.layout()
-    }
-    /// The live words' height above the bar's controls at `width` (0 without words).
-    func wordsHeight(for width: CGFloat) -> CGFloat { words.height(for: width) }
-    /// Makes room above the controls for the words at the current width.
-    private func fitWords() {
-        let height = words.height(for: bounds.width)
-        words.frame = NSRect(x: 0, y: isFlipped ? 0 : bounds.height - height, width: bounds.width, height: height)
-        guard abs(edgeInsets.top - baseTop - height) > 0.5 else { return }
-        edgeInsets.top = baseTop + height
-        rowTop.constant = baseTop + height
-        // An Auto Layout host (the quick composer) measures again.
-        superview?.needsLayout = true
-    }
+    /// Always 0: inline dictation never adds height above the composer bar.
+    func wordsHeight(for width: CGFloat) -> CGFloat { 0 }
     override var acceptsFirstResponder: Bool { kind == .bar }
     override func keyDown(with event: NSEvent) {
         if kind == .bar, event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
             if event.keyCode == 53 { VoiceTarget.discardBar(); return }
-            if event.keyCode == 36 || event.keyCode == 76 { session.finish(); return }
+            if event.keyCode == 36 || event.keyCode == 76 {
+                let recorder = VoiceMessageRecorder.shared
+                if recorder.isPreviewing(session.current.owner) { session.sendPreview() }
+                else { session.finish(asVoice: !recorder.dictating, sendAfter: false) }
+                return
+            }
         }
         super.keyDown(with: event)
     }
@@ -204,7 +205,6 @@ import AppKit
             if let text = recorder.notice(for: target.owner) {
                 let label = AppKitKit.label(text, size: 11, color: AppKitKit.error); label.setAccessibilityIdentifier("\(target.identifier)-notice"); addArrangedSubview(label)
             }
-            // While transcribing the microphone spins: the audio is already sent, so there is nothing to cancel.
             if let dictation = recorder.dictation, dictation.target.owner == target.owner, let error = dictation.error {
                 let label = AppKitKit.label(VoiceMessage.dictationFailed(error), size: 11, color: AppKitKit.error)
                 label.setAccessibilityIdentifier("\(target.identifier)-dictation-failed")
@@ -230,176 +230,180 @@ import AppKit
         let label = target.dictates ? VoiceMessage.dictateLabel : VoiceMessage.recordLabel
         record.isEnabled = session.enabled; record.setAccessibilityLabel(label); record.toolTip = target.enabled ? label : target.unavailableReason
         record.setAccessibilityIdentifier("\(target.identifier)-record")
-        let busy = (recorder.dictation.map { $0.target.owner == target.owner && $0.error == nil } ?? false) || recorder.settling(for: target.owner) != nil
-        record.isHidden = busy; spinner.isHidden = !busy
+        let transcribing = recorder.dictation.map { $0.target.owner == target.owner && $0.error == nil } ?? false
+        let showSpinner = transcribing && (recorder.dictationStartedAt.map { Date().timeIntervalSince($0) >= 0.25 } ?? false)
+        record.isHidden = showSpinner; spinner.isHidden = !showSpinner
         let nudges = recorder.nudges[target.owner] ?? 0
         if kind == .microphone, nudges != shook {
             if shook != nil { wantsLayer = true; CaperMotion.shake(layer) }
             shook = nudges
         }
-        if busy { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
-        let settling = recorder.settling(for: target.owner)
-        timer.stringValue = VoiceDuration.format(ms: settling?.elapsedMs ?? recorder.elapsedMs)
-        timer.setAccessibilityLabel(timer.stringValue)
-        waveform.update(); note.isHidden = !recorder.dictating
-        // Done's words wait in the bar until they reach the draft.
-        stopButton.isEnabled = settling == nil
-        if kind == .bar {
-            // The words so far, only while dictating (not a held voice message).
-            words.setAccessibilityIdentifier("\(target.identifier)-words")
-            if words.show(settling?.words ?? (recorder.dictating && recorder.isRecording(target.owner) ? recorder.liveWords : "")) {
-                fitWords(); needsLayout = true; heightChanged?()
-            }
-        }
-        discard.setAccessibilityIdentifier("\(target.identifier)-discard")
-        discard.setAccessibilityLabel(recorder.dictating ? VoiceMessage.discardDictationLabel : VoiceMessage.discardLabel)
-        note.setAccessibilityIdentifier("\(target.identifier)-as-note")
-        stopButton.title = recorder.dictating ? "Done" : "Stop"
-        stopButton.setAccessibilityLabel(recorder.dictating ? VoiceMessage.doneLabel : VoiceMessage.stopLabel)
-        stopButton.setAccessibilityIdentifier("\(target.identifier)-stop")
-        if kind == .bar { setAccessibilityIdentifier("\(target.identifier)-recording"); setAccessibilityLabel(recorder.dictating ? "Dictating" : "Recording voice message") }
-    }
-}
+        if showSpinner { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
 
-/// The words so far above the bar's controls (`LiveDictationWords`), drawn
-/// bottom-aligned so older lines leave through the faded top.
-@MainActor private final class AppKitLiveWords: NSView {
-    private(set) var text = ""
-    override var isFlipped: Bool { true }
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        wantsLayer = true; clipsToBounds = true; isHidden = true
-        setAccessibilityElement(true); setAccessibilityRole(.staticText)
-    }
-    convenience init() { self.init(frame: .zero) }
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    private var attributed: NSAttributedString {
-        NSAttributedString(string: text, attributes: [.font: AppKitKit.font(LiveDictationWords.size), .foregroundColor: AppKitKit.muted,
-                                                      .obliqueness: LiveDictationWords.obliqueness])
-    }
-    private var limit: CGFloat {
-        ceil(NSLayoutManager().defaultLineHeight(for: AppKitKit.font(LiveDictationWords.size)) * CGFloat(LiveDictationWords.lines))
-    }
-    private func fullHeight(_ width: CGFloat) -> CGFloat {
-        ceil(attributed.boundingRect(with: NSSize(width: max(1, width), height: .greatestFiniteMagnitude),
-                                     options: [.usesLineFragmentOrigin, .usesFontLeading]).height)
-    }
-    func height(for width: CGFloat) -> CGFloat {
-        let inset = LiveDictationWords.inset
-        guard !text.isEmpty, width > inset * 2 else { return 0 }
-        return min(fullHeight(width - inset * 2), limit) + LiveDictationWords.top
-    }
-    /// Replaces the words (the whole transcript so far); true when they changed.
-    func show(_ text: String) -> Bool {
-        guard text != self.text else { return false }
-        let appearing = self.text.isEmpty && !text.isEmpty
-        self.text = text
-        isHidden = text.isEmpty; needsDisplay = true
-        setAccessibilityLabel(text)
-        if appearing, let layer, !CaperAccessibility.reduceMotion {
-            let fade = CABasicAnimation(keyPath: "opacity"); fade.fromValue = 0; fade.toValue = 1
-            fade.duration = CaperMotion.fast; fade.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1)
-            layer.add(fade, forKey: "arrive")
+        if kind == .bar {
+            let preview = recorder.preview?.owner == target.owner ? recorder.preview?.recording : nil
+            let isVoiceNote = preview != nil || !recorder.dictating
+            let isPreview = preview != nil
+
+            playButton.isHidden = !isPreview
+            timer.isHidden = !isVoiceNote
+            resumeButton.isHidden = !isPreview
+            discard.isHidden = !isVoiceNote
+            stopButton.isHidden = isPreview
+            sendButton.isHidden = isVoiceNote && !isPreview
+
+            if let preview {
+                let playing = VoiceMessagePlayer.shared.isPlayingLocal(preview.fileURL)
+                playButton.image = NSImage(systemSymbolName: playing ? "pause.fill" : "play.fill", accessibilityDescription: playing ? "Pause" : "Play")
+                timer.stringValue = VoiceDuration.format(ms: preview.durationMs)
+                timer.textColor = AppKitKit.muted
+                waveform.previewRecording = preview
+            } else {
+                timer.stringValue = VoiceDuration.format(ms: recorder.elapsedMs)
+                timer.textColor = NSColor(srgbRed: 0.467, green: 0.651, blue: 0.349, alpha: 1)
+                waveform.previewRecording = nil
+            }
+            waveform.update()
+
+            // Botanical pill styling for voice note recording/preview; transparent inline shell for dictation.
+            layer?.cornerRadius = isVoiceNote ? 18 : 0
+            layer?.backgroundColor = isVoiceNote
+                ? NSColor(srgbRed: 0.388, green: 0.557, blue: 0.275, alpha: 0.14).cgColor
+                : NSColor.clear.cgColor
+            layer?.borderWidth = isVoiceNote ? 1 : 0
+            layer?.borderColor = isVoiceNote
+                ? NSColor(srgbRed: 0.467, green: 0.651, blue: 0.349, alpha: 0.38).cgColor
+                : NSColor.clear.cgColor
+
+            stopButton.toolTip = isVoiceNote ? "Stop and preview voice note" : "Stop and insert into draft"
+            stopButton.setAccessibilityLabel(stopButton.toolTip ?? "Stop")
+            stopButton.setAccessibilityIdentifier("\(target.identifier)-stop")
+            sendButton.toolTip = isPreview ? "Send voice note" : "Finish and send"
+            sendButton.setAccessibilityLabel(sendButton.toolTip ?? "Send")
+            sendButton.setAccessibilityIdentifier("\(target.identifier)-send")
+            discard.setAccessibilityIdentifier("\(target.identifier)-discard")
+            setAccessibilityIdentifier("\(target.identifier)-recording")
+            setAccessibilityLabel(isPreview ? "Voice note preview" : isVoiceNote ? "Recording voice note" : "Dictating")
         }
-        return true
-    }
-    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); needsDisplay = true }
-    override func draw(_ dirtyRect: NSRect) {
-        let inset = LiveDictationWords.inset, width = bounds.width - inset * 2
-        guard !text.isEmpty, width > 0 else { return }
-        let words = attributed, full = fullHeight(width)
-        // The newest line sits at the bottom; older ones rise past the top.
-        words.draw(with: NSRect(x: inset, y: bounds.height - full, width: width, height: full), options: [.usesLineFragmentOrigin, .usesFontLeading])
-        guard let context = NSGraphicsContext.current?.cgContext,
-              let gradient = CGGradient(colorsSpace: nil, colors: [NSColor.black.cgColor, NSColor.clear.cgColor] as CFArray, locations: [0, 1]) else { return }
-        // Erase toward the top edge (flipped: y 0 is the top), so older lines fade out.
-        context.saveGState()
-        context.setBlendMode(.destinationOut)
-        context.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: 0, y: LiveDictationWords.fade), options: [])
-        context.restoreGState()
     }
 }
 
 @MainActor private final class AppKitVoiceMeter: NSView {
     private var timer: Timer?
+    var previewRecording: VoiceRecording?
+    var onSeek: ((Double) -> Void)?
     isolated deinit { timer?.invalidate() }
     override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); update() }
     func update() {
-        let animating = window != nil && !CaperAccessibility.reduceMotion && VoiceMessageRecorder.shared.phase == .recording
+        let playing = previewRecording.map { VoiceMessagePlayer.shared.isPlayingLocal($0.fileURL) } ?? false
+        let animating = window != nil && !CaperAccessibility.reduceMotion && (VoiceMessageRecorder.shared.phase == .recording || playing)
         if animating, timer == nil {
-            timer = Timer.scheduledTimer(withTimeInterval: 1 / 30, repeats: true) { [weak self] _ in
+            timer = Timer.scheduledTimer(withTimeInterval: 1 / 60, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.needsDisplay = true }
             }
         } else if !animating { timer?.invalidate(); timer = nil }
         needsDisplay = true
     }
+    override func mouseDown(with event: NSEvent) {
+        guard previewRecording != nil, bounds.width > 1 else { super.mouseDown(with: event); return }
+        let pt = convert(event.locationInWindow, from: nil)
+        onSeek?(max(0, min(1, Double(pt.x / bounds.width))))
+        needsDisplay = true
+    }
     override func draw(_ dirtyRect: NSRect) {
+        guard let cg = NSGraphicsContext.current?.cgContext else { return }
+        if let preview = previewRecording {
+            let progress = VoiceMessagePlayer.shared.localProgress(for: preview)
+            VoiceStrataMeter.drawPreviewBars(in: cg, rect: bounds, waveform: preview.waveform, progress: progress)
+            return
+        }
         let recorder = VoiceMessageRecorder.shared
         let scroll = CaperAccessibility.reduceMotion ? 0 : VoiceWaveform.scrollFraction(sinceLastBar: Date().timeIntervalSince(recorder.lastBarAt))
-        let inks = VoiceLiveMeter.themeInks
-        for bar in VoiceLiveMeter.layout(recorder.levels, pending: recorder.pendingLevel, width: bounds.width, height: bounds.height, scroll: scroll) {
-            let color = VoiceLiveMeter.color(brightness: bar.brightness, quiet: inks.quiet, loud: inks.loud)
-            NSColor(srgbRed: color.red, green: color.green, blue: color.blue, alpha: bar.alpha).setFill()
-            NSBezierPath(roundedRect: NSRect(x: bar.x, y: bar.y, width: bar.width, height: bar.height), xRadius: 1.5, yRadius: 1.5).fill()
-        }
+        let phase = CaperAccessibility.reduceMotion ? 0 : Date().timeIntervalSinceReferenceDate * 2.4
+        recorder.strataMeter.draw(in: cg, rect: bounds, scrollFraction: scroll, phaseShift: phase)
     }
 }
 #elseif os(iOS)
 import CoreText
 import UIKit
 
-/// The phone recorder. While recording, the bar rises above the field, which
-/// stays editable: `[trash]  ● 0:07  ⋯live⋯`, with the microphone in the field
-/// turned into a chalk Done (✓, dictating) or Stop (■) once the finger lifts,
-/// pulsing once a second. Holding the microphone records a voice message, so
-/// the bar has no "Voice note". While held, the microphone is live green under
-/// the finger, Discard steps out and a lock rises above it. While the words
-/// come back the microphone spins; a failed dictation is one compact card.
+/// The phone recorder:
+/// - Dictation: `[Prismatic Multi-strata waveform] [■ Stop] [↑ Send]` inline with zero layout shift
+/// - Voice note recording (`+ → Voice note`): botanical pill `[0:14] [Botanical Multi-strata waveform] [×] [■ Stop]`
+/// - Voice note preview: botanical pill `[▶/❚❚] [Scrubbable bars] [0:14] [+ Resume] [×] [↑ Send]`
 @MainActor final class UIKitVoiceControls: UIStackView {
     enum Kind { case microphone, bar, notice }
     private let session: NativeVoiceSession
     private let kind: Kind
-    private let dot = UIView()
     private let timer = UILabel()
     private let waveform = UIKitVoiceMeter()
     private var record: UIKitVoiceButton!
+    private var playButton: UIButton!
+    private var resumeButton: UIButton!
     private var discard: UIButton!
+    private var stopButton: UIButton!
+    private var sendButton: UIButton!
     private var active = false, generation = 0
     private var noticeKey: String?
     /// The microphone shook for this many nudges already.
     private var shook: Int?
-    /// The bar's live words, above its controls (not arranged), and the
-    /// minimum that keeps the controls' 42-point row under them.
-    private let words = UIKitLiveWords()
-    private lazy var wordsMinimum = heightAnchor.constraint(greaterThanOrEqualToConstant: 0)
-    /// The bar's words changed its height; a host that sizes to it measures again.
+    /// Kept for hosts; bar height stays fixed at 42pt (zero layout shift).
     var heightChanged: (() -> Void)?
     init(session: NativeVoiceSession, kind: Kind) {
         self.session = session; self.kind = kind; super.init(frame: .zero)
         axis = kind == .notice ? .vertical : .horizontal; alignment = kind == .notice ? .fill : .center
-        spacing = kind == .notice ? 8 : 10
+        spacing = kind == .notice ? 8 : 8
         record = UIKitVoiceButton(session: session)
         record.widthAnchor.constraint(equalToConstant: 36).isActive = true; record.heightAnchor.constraint(equalToConstant: 42).isActive = true
-        discard = Self.iconButton("trash-2", size: 18, tint: UIColor(CaperTheme.muted)) { VoiceTarget.discardBar() }
+
+        playButton = Self.circleButton(symbol: "play.fill", size: 12,
+                                       fg: UIColor(red: 0.035, green: 0.039, blue: 0.047, alpha: 1),
+                                       bg: UIColor(red: 0.467, green: 0.651, blue: 0.349, alpha: 1), side: 28) { [session] in
+            if let preview = VoiceMessageRecorder.shared.preview, preview.owner == session.current.owner {
+                VoiceMessagePlayer.shared.toggleLocal(preview.recording)
+            }
+        }
+        resumeButton = Self.circleButton(symbol: "plus", size: 13,
+                                         fg: UIColor(red: 0.467, green: 0.651, blue: 0.349, alpha: 1),
+                                         bg: UIColor(red: 0.388, green: 0.557, blue: 0.275, alpha: 0.18), side: 28) { [session] in
+            session.resumePreview()
+        }
+        resumeButton.accessibilityLabel = "Resume recording"
+        discard = Self.iconButton("x", size: 16, tint: UIColor(CaperTheme.muted), side: 28) { VoiceTarget.discardBar() }
+        stopButton = Self.circleButton(symbol: "stop.fill", size: 11,
+                                       fg: UIColor(CaperTheme.text),
+                                       bg: UIColor(CaperTheme.raised), side: 30, bordered: true) { [session] in
+            let dictating = VoiceMessageRecorder.shared.dictating
+            session.finish(asVoice: !dictating, sendAfter: false)
+        }
+        sendButton = Self.circleButton(symbol: "arrow.up", size: 13,
+                                       fg: UIColor(CaperTheme.onAction),
+                                       bg: UIColor(CaperTheme.action), side: 30) { [session] in
+            if VoiceMessageRecorder.shared.isPreviewing(session.current.owner) {
+                session.sendPreview()
+            } else {
+                session.finish(asVoice: false, sendAfter: true)
+            }
+        }
+
         if kind == .microphone { addArrangedSubview(record) }
         if kind == .bar {
-            dot.backgroundColor = UIColor(CaperTheme.terracottaBright); dot.layer.cornerRadius = 4
-            dot.widthAnchor.constraint(equalToConstant: 8).isActive = true; dot.heightAnchor.constraint(equalToConstant: 8).isActive = true
-            dot.isAccessibilityElement = false
-            let base = UIFont(name: "Figtree-Medium", size: 15) ?? .systemFont(ofSize: 15, weight: .medium)
+            let base = UIFont(name: "Figtree-SemiBold", size: 13) ?? .systemFont(ofSize: 13, weight: .semibold)
             timer.font = UIFont(descriptor: base.fontDescriptor.addingAttributes([.featureSettings: [[
                 UIFontDescriptor.FeatureKey.type: kNumberSpacingType, UIFontDescriptor.FeatureKey.selector: kMonospacedNumbersSelector,
-            ]]]), size: 15)
-            timer.textColor = UIColor(CaperTheme.text)
+            ]]]), size: 13)
             timer.setContentHuggingPriority(.required, for: .horizontal)
             timer.setContentCompressionResistancePriority(.required, for: .horizontal)
-            [discard!, dot, timer, waveform].forEach(addArrangedSubview)
-            setCustomSpacing(2, after: discard); setCustomSpacing(7, after: dot)
+            [playButton!, timer, waveform, resumeButton!, discard!, stopButton!, sendButton!].forEach(addArrangedSubview)
             isLayoutMarginsRelativeArrangement = true
-            directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 14)
-            waveform.heightAnchor.constraint(equalToConstant: 24).isActive = true
-            waveform.widthAnchor.constraint(greaterThanOrEqualToConstant: 20).isActive = true
-            addSubview(words)
+            directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 10, bottom: 0, trailing: 6)
+            waveform.heightAnchor.constraint(equalToConstant: 28).isActive = true
+            waveform.widthAnchor.constraint(greaterThanOrEqualToConstant: 28).isActive = true
+            waveform.onSeek = { [session] fraction in
+                if let preview = VoiceMessageRecorder.shared.preview, preview.owner == session.current.owner {
+                    VoiceMessagePlayer.shared.seekLocal(preview.recording, fraction: fraction)
+                }
+            }
         }
         render()
     }
@@ -412,21 +416,6 @@ import UIKit
         guard active, token == generation else { return }
         withObservationTracking { render() } onChange: { [weak self] in Task { @MainActor [weak self] in self?.observe(token) } }
     }
-    override func layoutSubviews() {
-        if kind == .bar, fitWords() { DispatchQueue.main.async { [weak self] in self?.heightChanged?() } }
-        super.layoutSubviews()
-    }
-    /// Makes room above the controls for the words at the current width;
-    /// true when the bar's height changes.
-    @discardableResult private func fitWords() -> Bool {
-        let height = words.height(for: bounds.width)
-        words.frame = CGRect(x: 0, y: 0, width: bounds.width, height: height)
-        guard abs(directionalLayoutMargins.top - height) > 0.5 else { return false }
-        directionalLayoutMargins.top = height
-        wordsMinimum.constant = height + 42
-        wordsMinimum.isActive = height > 0
-        return true
-    }
     func render() {
         session.synchronize()
         let target = session.current, recorder = VoiceMessageRecorder.shared
@@ -437,42 +426,76 @@ import UIKit
             if shook != nil { CaperMotion.shake(layer) }
             shook = nudges
         }
-        // After Done, the bar holds still with the words until they reach the draft.
-        let settling = recorder.settling(for: target.owner)
-        timer.text = VoiceDuration.format(ms: settling?.elapsedMs ?? recorder.elapsedMs); waveform.update()
-        timer.accessibilityLabel = "Recording, \(timer.text ?? "")"
-        // Breathes while the microphone is live; steady under Reduce Motion.
-        let live = recorder.phase == .recording && !CaperAccessibility.reduceMotion
-        if live, dot.layer.animation(forKey: "breathe") == nil {
-            let breathe = CABasicAnimation(keyPath: "opacity")
-            breathe.fromValue = 1; breathe.toValue = 0.35; breathe.duration = 0.9
-            breathe.autoreverses = true; breathe.repeatCount = .infinity
-            breathe.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            dot.layer.add(breathe, forKey: "breathe")
-        } else if !live { dot.layer.removeAnimation(forKey: "breathe") }
-        // While a finger is on the microphone it is the control (releasing a
-        // hold stops), so Discard keeps its place but stays out of sight, also
-        // in a press's first moments before it is known to be a tap or a hold,
-        // so it never appears only to vanish. A tap or the lock eases it in.
-        let offersDiscard = recorder.handsFree || settling != nil
-        if (discard.alpha == 1) != offersDiscard {
-            let show = { self.discard.alpha = offersDiscard ? 1 : 0; self.discard.transform = offersDiscard ? .identity : CGAffineTransform(scaleX: 0.8, y: 0.8) }
-            if offersDiscard, window != nil, !CaperAccessibility.reduceMotion {
-                UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState, .allowUserInteraction], animations: show)
-            } else { show() }
-        }
-        discard.isUserInteractionEnabled = offersDiscard
-        discard.accessibilityElementsHidden = !offersDiscard
-        discard.accessibilityIdentifier = "\(target.identifier)-discard"
-        discard.accessibilityLabel = recorder.dictating ? VoiceMessage.discardDictationLabel : VoiceMessage.discardLabel
-        if kind == .bar { accessibilityIdentifier = "\(target.identifier)-recording"; accessibilityLabel = recorder.dictating ? "Dictating" : "Recording voice message" }
         if kind == .bar {
-            // The words so far, only while dictating (not a held voice message).
-            words.accessibilityIdentifier = "\(target.identifier)-words"
-            if words.show(settling?.words ?? (recorder.dictating && recorder.isRecording(target.owner) ? recorder.liveWords : "")) {
-                fitWords(); setNeedsLayout(); heightChanged?()
+            let preview = recorder.preview?.owner == target.owner ? recorder.preview?.recording : nil
+            let isVoiceNote = preview != nil || !recorder.dictating
+            let isPreview = preview != nil
+
+            playButton.isHidden = !isPreview
+            timer.isHidden = !isVoiceNote
+            resumeButton.isHidden = !isPreview
+            discard.isHidden = !isVoiceNote
+            stopButton.isHidden = isPreview
+            sendButton.isHidden = isVoiceNote && !isPreview
+
+            if let preview {
+                let playing = VoiceMessagePlayer.shared.isPlayingLocal(preview.fileURL)
+                let sym = UIImage(systemName: playing ? "pause.fill" : "play.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .bold))
+                var cfg = playButton.configuration; cfg?.image = sym; playButton.configuration = cfg
+                playButton.accessibilityLabel = playing ? "Pause preview" : "Play preview"
+                timer.text = VoiceDuration.format(ms: preview.durationMs)
+                timer.textColor = UIColor(CaperTheme.muted)
+                waveform.previewRecording = preview
+            } else {
+                timer.text = VoiceDuration.format(ms: recorder.elapsedMs)
+                timer.textColor = UIColor(red: 0.467, green: 0.651, blue: 0.349, alpha: 1)
+                waveform.previewRecording = nil
             }
+            waveform.update()
+
+            if isVoiceNote && !isPreview {
+                var cfg = stopButton.configuration
+                cfg?.baseBackgroundColor = UIColor(red: 0.467, green: 0.651, blue: 0.349, alpha: 1)
+                cfg?.baseForegroundColor = UIColor(red: 0.035, green: 0.039, blue: 0.047, alpha: 1)
+                cfg?.background.strokeWidth = 0
+                stopButton.configuration = cfg
+            } else {
+                var cfg = stopButton.configuration
+                cfg?.baseBackgroundColor = UIColor(CaperTheme.raised)
+                cfg?.baseForegroundColor = UIColor(CaperTheme.text)
+                cfg?.background.strokeColor = UIColor(CaperTheme.border)
+                cfg?.background.strokeWidth = 1
+                stopButton.configuration = cfg
+            }
+
+            layer.cornerRadius = isVoiceNote ? 18 : 0
+            backgroundColor = isVoiceNote ? UIColor(red: 0.388, green: 0.557, blue: 0.275, alpha: 0.14) : .clear
+            layer.borderWidth = isVoiceNote ? 1 : 0
+            layer.borderColor = isVoiceNote ? UIColor(red: 0.467, green: 0.651, blue: 0.349, alpha: 0.38).cgColor : UIColor.clear.cgColor
+
+            discard.accessibilityIdentifier = "\(target.identifier)-discard"
+            discard.accessibilityLabel = VoiceMessage.discardLabel
+            stopButton.accessibilityIdentifier = "\(target.identifier)-stop"
+            stopButton.accessibilityLabel = isVoiceNote ? "Stop and preview voice note" : "Stop and insert into draft"
+            sendButton.accessibilityIdentifier = "\(target.identifier)-send"
+            sendButton.accessibilityLabel = isPreview ? "Send voice note" : "Finish and send"
+            accessibilityIdentifier = "\(target.identifier)-recording"
+            accessibilityLabel = isPreview ? "Voice note preview" : isVoiceNote ? "Recording voice note" : "Dictating"
         }
+    }
+
+    private static func circleButton(symbol: String, size: CGFloat, fg: UIColor, bg: UIColor, side: CGFloat, bordered: Bool = false, action: @escaping () -> Void) -> UIButton {
+        var config = UIButton.Configuration.filled()
+        config.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: size, weight: .bold))
+        config.baseBackgroundColor = bg
+        config.baseForegroundColor = fg
+        config.cornerStyle = .capsule
+        config.contentInsets = .zero
+        if bordered { config.background.strokeColor = UIColor(CaperTheme.border); config.background.strokeWidth = 1 }
+        let button = UIButton(configuration: config, primaryAction: UIAction { _ in action() })
+        button.widthAnchor.constraint(equalToConstant: side).isActive = true
+        button.heightAnchor.constraint(equalToConstant: side).isActive = true
+        return button
     }
 
     private func renderNotice(target: VoiceTarget, recorder: VoiceMessageRecorder) {
@@ -622,34 +645,15 @@ import UIKit
 
 /// The composer's microphone: tap to dictate, hold for a voice message,
 /// slide up to lock. Held, it is a live green circle under the finger with
-/// the lock above it; hands-free, a chalk circle with Done (✓) or Stop (■)
-/// and a ring that grows and fades from it every second.
+/// Plain microphone tap button for inline dictation (no hold-to-record, no pulsing ring).
 @MainActor private final class UIKitVoiceButton: UIButton {
     private let session: NativeVoiceSession
-    private var start: CGPoint?
-    private var finishing = false
-    private var glyphKey: String?
-    private let face = CALayer()
-    private let ring = CAShapeLayer()
-    private let lock = UIKitVoiceLock(frame: .zero)
-    /// The mic, check or stop square: our own view, added after `face`, so it
-    /// always draws above the circle. UIButton's image view could end up under
-    /// the sublayers inserted at 0, which left the chalk circle blank.
     private let glyph = UIImageView()
-    /// In the glyph's place while a dictation's words come back.
     private let spinner = UIActivityIndicatorView(style: .medium)
-    private static let side: CGFloat = 32
     private static let microphone = UIKitVoiceControls.icon("mic", size: 18)
-    private static let check = UIKitVoiceControls.icon("check", size: 17)
-    private static let stopSquare = UIGraphicsImageRenderer(size: CGSize(width: 11, height: 11)).image { _ in
-        UIBezierPath(roundedRect: CGRect(x: 0, y: 0, width: 11, height: 11), cornerRadius: 2.5).fill()
-    }.withRenderingMode(.alwaysTemplate)
+
     init(session: NativeVoiceSession) {
         self.session = session; super.init(frame: .zero)
-        face.cornerRadius = Self.side / 2
-        ring.fillColor = UIColor.clear.cgColor; ring.lineWidth = 2; ring.opacity = 0
-        ring.strokeColor = UIColor(CaperTheme.terracottaBright).cgColor
-        layer.insertSublayer(face, at: 0); layer.insertSublayer(ring, at: 0)
         glyph.contentMode = .center; glyph.isUserInteractionEnabled = false
         glyph.translatesAutoresizingMaskIntoConstraints = false; addSubview(glyph)
         spinner.hidesWhenStopped = true; spinner.isUserInteractionEnabled = false
@@ -658,193 +662,71 @@ import UIKit
             glyph.centerXAnchor.constraint(equalTo: centerXAnchor), glyph.centerYAnchor.constraint(equalTo: centerYAnchor),
             spinner.centerXAnchor.constraint(equalTo: centerXAnchor), spinner.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
+        addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            if VoiceMessageRecorder.shared.isActive(self.session.current.owner) {
+                self.session.finish(sendAfter: false)
+            } else {
+                self.session.begin(handsFree: true)
+            }
+        }, for: .touchUpInside)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    override func didMoveToWindow() { super.didMoveToWindow(); if window == nil { lock.removeFromSuperview(); session.stop() } }
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        let rect = CGRect(x: bounds.midX - Self.side / 2, y: bounds.midY - Self.side / 2, width: Self.side, height: Self.side)
-        CATransaction.begin(); CATransaction.setDisableActions(true)
-        face.frame = rect; ring.frame = rect
-        ring.path = UIBezierPath(ovalIn: CGRect(x: 0, y: 0, width: Self.side, height: Self.side)).cgPath
-        CATransaction.commit()
-    }
-    override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
-        let recorder = VoiceMessageRecorder.shared
-        finishing = recorder.isActive(session.current.owner) && recorder.handsFree
-        if !finishing { start = touch.location(in: window); session.touchDown() }
-        return true
-    }
-    override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
-        if let start { session.drag(Double(touch.location(in: window).y - start.y)) }
-        return true
-    }
-    override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
-        if finishing { session.finish() } else { session.release() }
-        start = nil; finishing = false
-    }
-    override func cancelTracking(with event: UIEvent?) { session.release(interrupted: true); start = nil; finishing = false }
-    override func accessibilityActivate() -> Bool {
-        if VoiceMessageRecorder.shared.isActive(session.current.owner) { session.finish() } else { session.begin(handsFree: true) }
-        return true
-    }
+    override func didMoveToWindow() { super.didMoveToWindow(); if window == nil { session.stop() } }
     func render() {
         let recorder = VoiceMessageRecorder.shared, target = session.current
-        let recording = recorder.isActive(target.owner), stopping = recording && recorder.handsFree
-        let busy = (recorder.dictation.map { $0.target.owner == target.owner && $0.error == nil } ?? false) || recorder.settling(for: target.owner) != nil
+        let recording = recorder.isActive(target.owner)
+        let transcribing = recorder.dictation.map { $0.target.owner == target.owner && $0.error == nil } ?? false
+        let showSpinner = transcribing && (recorder.dictationStartedAt.map { Date().timeIntervalSince($0) >= 0.25 } ?? false)
         isEnabled = recording || session.enabled
-        alpha = isEnabled || busy ? 1 : 0.45
-        let ink = UIColor(stopping ? CaperTheme.onAction : recording ? CaperTheme.text : CaperTheme.muted)
-        let image = stopping ? (recorder.dictating ? Self.check : Self.stopSquare) : Self.microphone
-        // Mic, check and stop cross-fade rather than swap (only when the glyph changes:
-        // render runs on every tick of the timer).
-        let key = busy ? "busy" : "\(ink)|\(stopping)|\(recorder.dictating)|\(recording)"
-        if key != glyphKey {
-            let nextGlyph = busy ? nil : image?.withTintColor(ink, renderingMode: .alwaysOriginal)
-            let animated = glyphKey != nil && glyph.image != nil && nextGlyph != nil
-            glyphKey = key
-            if animated, window != nil, !CaperAccessibility.reduceMotion {
-                UIView.transition(with: glyph, duration: 0.18, options: [.transitionCrossDissolve, .curveEaseInOut, .allowUserInteraction]) { self.glyph.image = nextGlyph }
-            } else { glyph.image = nextGlyph }
-        }
+        alpha = isEnabled || showSpinner ? 1 : 0.45
+        glyph.image = showSpinner ? nil : Self.microphone?.withTintColor(UIColor(CaperTheme.muted), renderingMode: .alwaysOriginal)
         spinner.color = UIColor(CaperTheme.muted)
-        if busy { spinner.startAnimating() } else { spinner.stopAnimating() }
-        // The face eases between idle, held green and chalk Done/Stop instead of snapping.
-        let faceColor = (stopping ? UIColor(CaperTheme.action) : recording ? UIColor(CaperTheme.terracotta) : .clear).cgColor
-        if face.backgroundColor != faceColor {
-            CATransaction.begin()
-            if CaperAccessibility.reduceMotion || window == nil { CATransaction.setDisableActions(true) }
-            else { CATransaction.setAnimationDuration(0.2); CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(controlPoints: 0.45, 0, 0.2, 1)) }
-            face.backgroundColor = faceColor
-            CATransaction.commit()
-        }
-        let pulsing = stopping && recorder.phase == .recording && !CaperAccessibility.reduceMotion
-        if pulsing, ring.animation(forKey: "pulse") == nil {
-            let grow = CABasicAnimation(keyPath: "transform.scale"); grow.fromValue = 1; grow.toValue = 1.45
-            let fade = CABasicAnimation(keyPath: "opacity"); fade.fromValue = 0.55; fade.toValue = 0
-            let pulse = CAAnimationGroup(); pulse.animations = [grow, fade]; pulse.duration = 1; pulse.repeatCount = .infinity
-            pulse.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.8, 0.2, 1)
-            ring.add(pulse, forKey: "pulse")
-        } else if !pulsing { ring.removeAnimation(forKey: "pulse") }
-        accessibilityLabel = busy ? VoiceMessage.transcribing : stopping ? (recorder.dictating ? VoiceMessage.doneLabel : VoiceMessage.stopLabel) : target.dictates ? VoiceMessage.dictateLabel : VoiceMessage.recordLabel
-        accessibilityIdentifier = "\(target.identifier)-\(stopping ? "stop" : "record")"
-        accessibilityHint = target.enabled ? VoiceMessage.dictateHint : target.unavailableReason
-        if recording, recorder.holding, let window {
-            if lock.superview !== window { window.addSubview(lock) }
-            let rect = convert(bounds, to: window)
-            lock.frame = CGRect(x: rect.midX - UIKitVoiceLock.size.width / 2, y: rect.minY - 8 - UIKitVoiceLock.size.height,
-                                width: UIKitVoiceLock.size.width, height: UIKitVoiceLock.size.height)
-            lock.show(progress: VoiceMessage.lockProgress(translation: recorder.lift))
-        } else { lock.removeFromSuperview() }
-    }
-}
-
-/// The words so far above the bar's controls (`LiveDictationWords`):
-/// bottom-aligned in at most three lines, older ones leaving through the
-/// faded top.
-@MainActor private final class UIKitLiveWords: UIView {
-    private(set) var text = ""
-    private let label = UILabel()
-    private let fadeMask = CAGradientLayer()
-    private static let font = UIFont(name: "Figtree-Regular", size: LiveDictationWords.size) ?? .systemFont(ofSize: LiveDictationWords.size)
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        clipsToBounds = true; isUserInteractionEnabled = false; isHidden = true
-        label.numberOfLines = 0; label.isAccessibilityElement = false; addSubview(label)
-        fadeMask.colors = [UIColor.clear.cgColor, UIColor.black.cgColor]
-        layer.mask = fadeMask
-        isAccessibilityElement = true; accessibilityTraits = [.staticText, .updatesFrequently]
-    }
-    convenience init() { self.init(frame: .zero) }
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    private var limit: CGFloat { ceil(Self.font.lineHeight * CGFloat(LiveDictationWords.lines)) }
-    private func fullHeight(_ width: CGFloat) -> CGFloat {
-        ceil(label.sizeThatFits(CGSize(width: max(1, width), height: .greatestFiniteMagnitude)).height)
-    }
-    func height(for width: CGFloat) -> CGFloat {
-        let inset = LiveDictationWords.inset
-        guard !text.isEmpty, width > inset * 2 else { return 0 }
-        return min(fullHeight(width - inset * 2), limit) + LiveDictationWords.top
-    }
-    /// Replaces the words (the whole transcript so far); true when they changed.
-    func show(_ text: String) -> Bool {
-        guard text != self.text else { return false }
-        let appearing = self.text.isEmpty && !text.isEmpty
-        self.text = text
-        label.attributedText = NSAttributedString(string: text, attributes: [.font: Self.font, .foregroundColor: UIColor(CaperTheme.muted),
-                                                                            .obliqueness: LiveDictationWords.obliqueness])
-        accessibilityLabel = text
-        isHidden = text.isEmpty; setNeedsLayout()
-        if appearing, !CaperAccessibility.reduceMotion {
-            let fade = CABasicAnimation(keyPath: "opacity"); fade.fromValue = 0; fade.toValue = 1
-            fade.duration = CaperMotion.fast; fade.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1)
-            layer.add(fade, forKey: "arrive")
-        }
-        return true
-    }
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        let inset = LiveDictationWords.inset, width = max(0, bounds.width - inset * 2), full = fullHeight(width)
-        // The newest line sits at the bottom; older ones rise past the top.
-        label.frame = CGRect(x: inset, y: bounds.height - full, width: width, height: full)
-        CATransaction.begin(); CATransaction.setDisableActions(true)
-        fadeMask.frame = bounds
-        fadeMask.locations = [0, NSNumber(value: Double(min(1, LiveDictationWords.fade / max(1, bounds.height))))]
-        CATransaction.commit()
-    }
-}
-
-/// Above a held microphone: a lock over an arrow in a raised capsule.
-/// Sliding up lifts the lock and fades the arrow; reaching it locks.
-@MainActor private final class UIKitVoiceLock: UIView {
-    static let size = CGSize(width: 34, height: 64)
-    private let padlock = UIImageView(image: UIKitVoiceControls.icon("lock", size: 15))
-    private let arrow = UIImageView(image: UIKitVoiceControls.icon("chevron-up", size: 14))
-    override init(frame: CGRect) {
-        super.init(frame: CGRect(origin: .zero, size: Self.size))
-        backgroundColor = UIColor(CaperTheme.raised); layer.cornerRadius = Self.size.width / 2; layer.cornerCurve = .continuous
-        layer.borderWidth = 1; layer.borderColor = UIColor(CaperTheme.border).cgColor
-        padlock.tintColor = UIColor(CaperTheme.text); arrow.tintColor = UIColor(CaperTheme.muted)
-        addSubview(padlock); addSubview(arrow)
-        isUserInteractionEnabled = false; isAccessibilityElement = false; accessibilityElementsHidden = true
-    }
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        padlock.bounds = CGRect(x: 0, y: 0, width: 15, height: 15); padlock.center = CGPoint(x: bounds.midX, y: 20)
-        arrow.bounds = CGRect(x: 0, y: 0, width: 14, height: 14); arrow.center = CGPoint(x: bounds.midX, y: 44)
-    }
-    func show(progress: Double) {
-        padlock.transform = CGAffineTransform(translationX: 0, y: -6 * progress)
-        arrow.alpha = 1 - progress
+        if showSpinner { spinner.startAnimating() } else { spinner.stopAnimating() }
+        accessibilityLabel = showSpinner ? VoiceMessage.transcribing : target.dictates ? VoiceMessage.dictateLabel : VoiceMessage.recordLabel
+        accessibilityIdentifier = "\(target.identifier)-record"
+        accessibilityHint = target.enabled ? "" : target.unavailableReason
     }
 }
 
 @MainActor private final class UIKitVoiceMeter: UIView {
     private var timer: Timer?
-    override init(frame: CGRect) { super.init(frame: frame); isOpaque = false; isAccessibilityElement = false }
+    var previewRecording: VoiceRecording?
+    var onSeek: ((Double) -> Void)?
+    override init(frame: CGRect) {
+        super.init(frame: frame); isOpaque = false; isAccessibilityElement = false
+        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(handleTap(_:))))
+    }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     isolated deinit { timer?.invalidate() }
     override func didMoveToWindow() { super.didMoveToWindow(); update() }
+    @objc private func handleTap(_ tap: UITapGestureRecognizer) {
+        guard previewRecording != nil, bounds.width > 1 else { return }
+        let x = tap.location(in: self).x
+        onSeek?(max(0, min(1, Double(x / bounds.width))))
+        setNeedsDisplay()
+    }
     func update() {
-        let animating = window != nil && !CaperAccessibility.reduceMotion && VoiceMessageRecorder.shared.phase == .recording
+        let playing = previewRecording.map { VoiceMessagePlayer.shared.isPlayingLocal($0.fileURL) } ?? false
+        let animating = window != nil && !CaperAccessibility.reduceMotion && (VoiceMessageRecorder.shared.phase == .recording || playing)
         if animating, timer == nil {
-            timer = Timer.scheduledTimer(withTimeInterval: 1 / 30, repeats: true) { [weak self] _ in
+            timer = Timer.scheduledTimer(withTimeInterval: 1 / 60, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.setNeedsDisplay() }
             }
         } else if !animating { timer?.invalidate(); timer = nil }
         setNeedsDisplay()
     }
     override func draw(_ rect: CGRect) {
+        guard let cg = UIGraphicsGetCurrentContext() else { return }
+        if let preview = previewRecording {
+            let progress = VoiceMessagePlayer.shared.localProgress(for: preview)
+            VoiceStrataMeter.drawPreviewBars(in: cg, rect: bounds, waveform: preview.waveform, progress: progress)
+            return
+        }
         let recorder = VoiceMessageRecorder.shared
         let scroll = CaperAccessibility.reduceMotion ? 0 : VoiceWaveform.scrollFraction(sinceLastBar: Date().timeIntervalSince(recorder.lastBarAt))
-        let inks = VoiceLiveMeter.themeInks
-        for bar in VoiceLiveMeter.layout(recorder.levels, pending: recorder.pendingLevel, width: bounds.width, height: bounds.height, scroll: scroll) {
-            let color = VoiceLiveMeter.color(brightness: bar.brightness, quiet: inks.quiet, loud: inks.loud)
-            UIColor(red: color.red, green: color.green, blue: color.blue, alpha: bar.alpha).setFill()
-            let rect = CGRect(x: bar.x, y: bar.y, width: bar.width, height: bar.height)
-            UIBezierPath(roundedRect: rect, cornerRadius: min(rect.width, rect.height) / 2).fill()
-        }
+        let phase = CaperAccessibility.reduceMotion ? 0 : Date().timeIntervalSinceReferenceDate * 2.4
+        recorder.strataMeter.draw(in: cg, rect: bounds, scrollFraction: scroll, phaseShift: phase)
     }
 }
 #endif

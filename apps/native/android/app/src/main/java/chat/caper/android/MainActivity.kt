@@ -2634,16 +2634,19 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                         DraftAttachmentStrip(files, viewModel::removeDraft, viewModel::retryDraft, edit = viewModel::editDraft, toggleSpoiler = viewModel::toggleDraftSpoiler, download = viewModel::downloadDraft)
                         // A voice reply goes on its own; the draft text stays, "Also send to" applies to it and resets.
                         // Stopping stages the recording with the reply's files; with "send as soon as I stop" it goes on its own.
+                        val sendVoiceReply: (VoiceRecording) -> Unit = {
+                            viewModel.sendVoice(it.file, it.durationMs, it.waveform, threadRootId = thread.rootId, broadcast = broadcast)
+                            broadcast = false
+                        }
                         val recorder = rememberVoiceRecorder(target, rememberVoiceStop(
                             stage = { viewModel.stageVoice(it.file, it.durationMs, it.waveform, target) },
-                            send = {
-                                viewModel.sendVoice(it.file, it.durationMs, it.waveform, threadRootId = thread.rootId, broadcast = broadcast)
-                                broadcast = false
-                            },
+                            send = sendVoiceReply,
                         ),
                             transcribe = viewModel::dictate,
                             insert = { words -> dictateAtSelection(draft, words)?.let { draft = it; true } ?: false },
-                            listen = viewModel::liveDictation)
+                            listen = viewModel::liveDictation,
+                            onSendDraft = sendReply,
+                            onSendVoiceDirect = sendVoiceReply)
                         val voiceBlocked = voiceRecordBlocked(state.pendingMessage != null, stagedVoice = files.any { it.voice })
                         val broadcastChecked = pending?.broadcast ?: broadcast
                         // The label toggles too, as one checkbox control.
@@ -2678,7 +2681,8 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                                             leadingIcon = if (state.channelAllows(Permission.ATTACH_FILES)) { {
                                                 AttachButton(attachDisabledReason(state, target), { viewModel.addAttachments(it, target) }, pick = { pickFiles(target, it) },
                                                     drawer = AttachDrawerHost(files, viewModel::removeDraft,
-                                                        canSend = !thread.loading && state.chatAuthorId != null && state.pendingMessage?.rejected != true, send = sendReply), dock = dock)
+                                                        canSend = !thread.loading && state.chatAuthorId != null && state.pendingMessage?.rejected != true, send = sendReply,
+                                                        startVoiceNote = if (state.uploadsEnabled && canAttach) { { recorder.startVoiceNote() } } else null), dock = dock)
                                             } } else null,
                                             trailingIcon = {
                                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -3085,13 +3089,15 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                         DraftAttachmentStrip(state.drafts, viewModel::removeDraft, viewModel::retryDraft, edit = viewModel::editDraft, toggleSpoiler = viewModel::toggleDraftSpoiler, download = viewModel::downloadDraft)
                         // A voice message goes on its own: the draft text and files stay in the composer.
                         // Stopping stages the recording with the draft's files; with "send as soon as I stop" it goes on its own.
+                        val sendVoiceChannel: (VoiceRecording) -> Unit = { viewModel.sendVoice(it.file, it.durationMs, it.waveform) }
                         val recorder = rememberVoiceRecorder(target, rememberVoiceStop(
                             stage = { viewModel.stageVoice(it.file, it.durationMs, it.waveform, target) },
-                            send = { viewModel.sendVoice(it.file, it.durationMs, it.waveform) },
+                            send = sendVoiceChannel,
                         ),
                             transcribe = viewModel::dictate,
                             insert = { words -> dictateAtSelection(draft, words)?.let { updateDraft(it); viewModel.setTyping(true); true } ?: false },
-                            listen = viewModel::liveDictation)
+                            listen = viewModel::liveDictation,
+                            onSendVoiceDirect = sendVoiceChannel)
                         val voiceBlocked = voiceRecordBlocked(state.pendingMessage != null, stagedVoice = state.drafts.any { it.voice })
                         VoiceRecordingNotice(recorder)
                         val hasContent = draft.text.isNotBlank() || state.drafts.isNotEmpty()
@@ -3107,6 +3113,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                                 if (viewModel.send(sent, unchanged = { draft.text == sent }, accepted = clear, suppressEmbeds = preview.removed(sent), embeds = listOfNotNull(card))) clear()
                             }
                         }
+                        recorder.onSendDraft = ::sendDraft
                         // Schedule message: always visible in the conversation's own composer (disabled until there is something to send); never a GIF or voice message.
                         val showSchedule = state.account != null && state.chatAuthorId != null &&
                             state.pendingMessage?.rejected != true && state.drafts.none { it.voice }
@@ -3155,7 +3162,8 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                                         leadingIcon = if (state.channelAllows(Permission.ATTACH_FILES)) { {
                                             AttachButton(attachDisabledReason(state), { viewModel.addAttachments(it, target) }, pick = { pickFiles(target, it) },
                                                 drawer = AttachDrawerHost(state.drafts, viewModel::removeDraft,
-                                                    canSend = hasContent && state.pendingMessage?.rejected != true && state.chatAuthorId != null, send = ::sendDraft), dock = dock)
+                                                    canSend = hasContent && state.pendingMessage?.rejected != true && state.chatAuthorId != null, send = ::sendDraft,
+                                                    startVoiceNote = if (state.uploadsEnabled && canAttach) { { recorder.startVoiceNote() } } else null), dock = dock)
                                         } } else null,
                                         // The `:name:` shortcut still works; this is the visible way in.
                                         trailingIcon = {

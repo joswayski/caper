@@ -80,6 +80,16 @@ final class VoiceMessageRecorder {
     private(set) var elapsedMs = 0
     /// Live bars (0...1), one per `VoiceMessage.liveBarInterval`, newest last.
     private(set) var levels: [Float] = []
+    /// Multi-strata Signal Drift meter (randomized prismatic for dictation, botanical for voice notes).
+    @ObservationIgnored private(set) var strataMeter = VoiceStrataMeter(theme: .prismatic)
+    /// Stopped voice note awaiting inline preview, `+ Resume`, Discard, or `↑ Send`.
+    var preview: (owner: VoiceComposerID, target: VoiceTarget, recording: VoiceRecording)?
+    /// When `+ Resume` appends onto a stopped voice note, the prior take to stitch on finish.
+    @ObservationIgnored private var resumingFrom: VoiceRecording?
+    /// Cumulative duration from prior takes when resuming a voice note.
+    @ObservationIgnored private var prefixDurationMs = 0
+    /// Timestamp when transcription began, used to suppress sub-250ms spinner flashes.
+    @ObservationIgnored var dictationStartedAt: Date?
     /// When the newest live bar was due, for the bars' constant scroll.
     @ObservationIgnored private(set) var lastBarAt = Date()
     /// The live bar still forming, drawn at the right edge every frame.
@@ -138,8 +148,23 @@ final class VoiceMessageRecorder {
 
     func isActive(_ owner: VoiceComposerID) -> Bool { phase != .idle && self.owner == owner }
     func isRecording(_ owner: VoiceComposerID) -> Bool { phase == .recording && self.owner == owner }
-    /// The recording bar shows: recording, or holding Done's words until they land.
-    func showsBar(_ owner: VoiceComposerID) -> Bool { isRecording(owner) || finishing?.owner == owner }
+    func isPreviewing(_ owner: VoiceComposerID) -> Bool { preview?.owner == owner }
+    /// The inline bar shows while recording, previewing a voice note, or settling dictation.
+    func showsBar(_ owner: VoiceComposerID) -> Bool { isRecording(owner) || isPreviewing(owner) || finishing?.owner == owner }
+
+    func discardPreview(for owner: VoiceComposerID) {
+        guard let current = preview, current.owner == owner else { return }
+        VoiceMessagePlayer.shared.stop()
+        AttachmentStaging.remove(current.recording.fileURL)
+        preview = nil
+    }
+
+    func sendPreview(for owner: VoiceComposerID) {
+        guard let current = preview, current.owner == owner else { return }
+        VoiceMessagePlayer.shared.stop()
+        preview = nil
+        Task { await current.target.send(current.recording) }
+    }
     /// Done's words for `owner`, while they are on their way into the draft.
     func settling(for owner: VoiceComposerID) -> (words: String, elapsedMs: Int)? {
         guard let finishing, finishing.owner == owner else { return nil }
@@ -177,13 +202,23 @@ final class VoiceMessageRecorder {
     /// that shows the words while dictating the processed recording.
     @discardableResult
     func start(for owner: VoiceComposerID, handsFree: Bool = true, dictating: Bool = false,
+               resumingFrom prior: VoiceRecording? = nil,
                liveDictation: (@Sendable () async -> (any GatewaySocket)?)? = nil,
                onLimit: @escaping () -> Void) async -> Bool {
         cancel()
+        if let existing = preview {
+            if prior?.fileURL != existing.recording.fileURL {
+                AttachmentStaging.remove(existing.recording.fileURL)
+            }
+            preview = nil
+        }
         finishing = nil
         generation += 1
         let attempt = generation
         self.owner = owner
+        self.resumingFrom = prior
+        self.prefixDurationMs = prior?.durationMs ?? 0
+        self.strataMeter.reset(theme: dictating ? .prismatic : .botanical)
         phase = .starting
         clearNotice(for: owner)
         // Stop any playing voice message when recording starts.
@@ -240,7 +275,7 @@ final class VoiceMessageRecorder {
             }
         }
         self.onLimit = onLimit
-        readings = []; levels = []; elapsedMs = 0; meter = VoiceLiveMeter(); lastReading = 0
+        readings = []; levels = []; elapsedMs = prefixDurationMs; meter = VoiceLiveMeter(); lastReading = 0
         lastBarAt = Date()
         phase = .recording
         observeInterruptions(owner: owner)
@@ -327,7 +362,7 @@ final class VoiceMessageRecorder {
     private func sample(started: Date) {
         guard phase == .recording, capture != nil || recorder != nil else { return }
         let now = Date()
-        elapsedMs = min(VoiceMessage.maximumDurationMs, Int(now.timeIntervalSince(started) * 1000))
+        elapsedMs = min(VoiceMessage.maximumDurationMs, prefixDurationMs + Int(now.timeIntervalSince(started) * 1000))
         var running = false
         if let capture {
             running = capture.isRecording
@@ -359,6 +394,7 @@ final class VoiceMessageRecorder {
 
     /// Each bar takes the loudest reading in its window and falls fast between words.
     private func addBar(_ level: Float, at now: Date) {
+        strataMeter.sample(level)
         if meter.add(level, at: now) {
             levels = meter.bars
         }
@@ -372,7 +408,10 @@ final class VoiceMessageRecorder {
     /// last words and returned with the recording; otherwise it is closed.
     func finish(keepingLive: Bool = false) async -> (recording: VoiceRecording, live: LiveDictation?)? {
         guard phase == .recording, capture != nil || recorder != nil, let url = fileURL else { cancel(); return nil }
-        let elapsed = elapsedMs, shown = liveWords, owner = self.owner
+        let elapsed = max(0, elapsedMs - prefixDurationMs)
+        let prior = resumingFrom
+        resumingFrom = nil
+        prefixDurationMs = 0
         // Taken first, so `reset` (which ends dictating) doesn't close it.
         let live = self.live
         self.live = nil
@@ -381,10 +420,8 @@ final class VoiceMessageRecorder {
         capture?.finish()
         let fallback = readings
         fileURL = nil
-        // Set before `reset`, so the bar never blinks out before the words land.
-        if keepingLive, live != nil, let owner, !shown.isEmpty { finishing = (owner, shown, elapsed) }
         reset()
-        // After the tail: Done asks for the last words straight away.
+        // After the tail: Stop/Send asks for the last words straight away.
         let kept = keepingLive ? live : nil
         if let kept { kept.finish() } else { live?.close() }
         let measured = await AttachmentPreparer.durationMs(AVURLAsset(url: url))
@@ -393,11 +430,22 @@ final class VoiceMessageRecorder {
             finishing = nil
             kept?.close()
             AttachmentStaging.remove(url)
+            if let prior { return (prior, nil) }
             return nil
         }
         // Per-slice RMS of the decoded recording; the meter readings if it can't be read.
         let rms = await Task.detached(priority: .userInitiated) { VoiceMessageRecorder.sliceRMS(of: url) }.value ?? fallback
-        return (VoiceRecording(fileURL: url, durationMs: duration, waveform: VoiceWaveform.build(rms: rms)), kept)
+        let current = VoiceRecording(fileURL: url, durationMs: duration, waveform: VoiceWaveform.build(rms: rms))
+        if let prior {
+            if let merged = await VoiceAudioStitcher.merge(first: prior, second: current) {
+                AttachmentStaging.remove(prior.fileURL)
+                AttachmentStaging.remove(current.fileURL)
+                return (merged, nil)
+            }
+            AttachmentStaging.remove(current.fileURL)
+            return (prior, nil)
+        }
+        return (current, kept)
     }
 
     /// Decodes the recording in chunks into 64 per-slice RMS values.
@@ -421,6 +469,11 @@ final class VoiceMessageRecorder {
         generation += 1
         recorder?.stop()
         capture?.discard()
+        if let prior = resumingFrom {
+            AttachmentStaging.remove(prior.fileURL)
+            resumingFrom = nil
+        }
+        prefixDurationMs = 0
         discardFile()
         reset()
     }
@@ -831,6 +884,81 @@ final class VoiceMessagePlayer {
 
     func isCurrent(_ attachment: ChatAttachment) -> Bool { attachmentID == attachment.id }
     func isPlaying(_ attachment: ChatAttachment) -> Bool { playing && attachmentID == attachment.id }
+
+    func isPlayingLocal(_ url: URL) -> Bool { playing && attachmentID == "local:\(url.path)" }
+
+    func localProgress(for recording: VoiceRecording) -> Double {
+        let key = "local:\(recording.fileURL.path)"
+        guard attachmentID == key, recording.durationMs > 0 else { return 0 }
+        let ms: Int
+        if playing, let time = player?.currentTime().seconds, time.isFinite {
+            ms = max(0, Int(time * 1000))
+        } else {
+            ms = elapsedMs
+        }
+        return min(1, max(0, Double(ms) / Double(recording.durationMs)))
+    }
+
+    func toggleLocal(_ recording: VoiceRecording) {
+        CaperHaptics.tap()
+        let key = "local:\(recording.fileURL.path)"
+        if attachmentID == key {
+            if playing {
+                player?.pause()
+                playing = false
+            } else if let player {
+                beginSession()
+                player.play()
+                playing = true
+            }
+            return
+        }
+        startLocal(recording, atMs: 0)
+    }
+
+    func seekLocal(_ recording: VoiceRecording, fraction: Double) {
+        let key = "local:\(recording.fileURL.path)"
+        let target = Int((min(1, max(0, fraction)) * Double(recording.durationMs)).rounded())
+        guard attachmentID == key else {
+            startLocal(recording, atMs: target)
+            return
+        }
+        elapsedMs = target
+        guard let player else { pendingSeekMs = target; return }
+        player.seek(to: CMTime(value: CMTimeValue(target), timescale: 1000), toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    private func startLocal(_ recording: VoiceRecording, atMs: Int) {
+        guard VoiceMessageRecorder.shared.phase == .idle else { return }
+        stop()
+        request += 1
+        let attempt = request
+        attachmentID = "local:\(recording.fileURL.path)"
+        durationMs = recording.durationMs
+        elapsedMs = atMs
+        playing = true
+        let player = AVPlayer(url: recording.fileURL)
+        self.player = player
+        self.timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 30), queue: .main) { [weak self] time in
+            MainActor.assumeIsolated {
+                guard let self, self.request == attempt, time.seconds.isFinite else { return }
+                self.elapsedMs = max(0, Int(time.seconds * 1000))
+            }
+        }
+        self.endObserver = NotificationCenter.default.addObserver(
+            forName: AVPlayerItem.didPlayToEndTimeNotification, object: player.currentItem, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.request == attempt else { return }
+                self.stop()
+            }
+        }
+        if atMs > 0 {
+            player.seek(to: CMTime(value: CMTimeValue(atMs), timescale: 1000), toleranceBefore: .zero, toleranceAfter: .zero)
+        }
+        beginSession()
+        player.play()
+    }
 
     /// Elapsed time of `attachment` when it is the current note.
     func elapsed(for attachment: ChatAttachment) -> Int? { attachmentID == attachment.id ? elapsedMs : nil }

@@ -3891,7 +3891,13 @@ pub fn tip_at(a: &App, x: f32, y: f32) -> Option<(String, (f32, f32, f32, f32))>
             | crate::call::VPart::Dismiss
             | crate::call::VPart::Share,
         )
-        | Id::Rec(crate::recording::RPart::Discard | crate::recording::RPart::Done)
+        | Id::Rec(
+            crate::recording::RPart::Discard
+            | crate::recording::RPart::Stop
+            | crate::recording::RPart::Send
+            | crate::recording::RPart::Play
+            | crate::recording::RPart::Resume,
+        )
         | Id::Settings(SPart::Close)
         | Id::ProfileEdit(DPart::Close)
         | Id::ForwardDialog(DPart::Close)

@@ -44,6 +44,261 @@ const LIVE_BARS: usize = 200;
 /// The quietest level drawn above the baseline, in dBFS.
 const FLOOR_DB: f32 = -50.0;
 
+/// The update shine's five prismatic colours (`SHINE_COLORS`), randomized per
+/// dictation session in [`StrataMeter`].
+pub const PRISMATIC_PALETTE: [u32; 5] = [0xA780F2, 0x68AFEC, 0x63D2C1, 0xD7CD82, 0xE58BB7];
+/// Caper botanical greens for the voice-note recording pill.
+pub const BOTANICAL_PALETTE: [u32; 5] = [0x4CC970, 0x77A659, 0xB9D9A3, 0x638E46, 0xD8ECCB];
+/// Slots in each of [`StrataMeter`]'s four staggered rings.
+pub const STRATA_SLOTS: usize = 96;
+/// Ring advance cadence for smooth 60+ fps sub-pixel drift.
+pub const STRATA_SHIFT: Duration = Duration::from_millis(28);
+const STRATA_ATTACKS: [f32; 4] = [0.36, 0.25, 0.17, 0.11];
+const STRATA_DECAYS: [f32; 4] = [0.15, 0.095, 0.06, 0.036];
+const STRATA_SCALES: [f32; 4] = [0.42, 0.68, 0.90, 1.08];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StrataTheme {
+    Prismatic,
+    Botanical,
+}
+
+/// Per-session colour order and organic turbulence for [`StrataMeter`].
+#[derive(Clone, Copy, Debug)]
+pub struct StrataSeed {
+    pub colors: [u32; 5],
+    pub freq_a: [f32; 4],
+    pub freq_b: [f32; 4],
+    pub phase_a: [f32; 4],
+    pub phase_b: [f32; 4],
+    pub speed: [f32; 4],
+    pub turbulence: [f32; 4],
+}
+
+impl StrataSeed {
+    /// Deterministic from `seed` (pass a time/counter hash for per-session variety).
+    pub fn from_seed(theme: StrataTheme, mut state: u64) -> Self {
+        if state == 0 {
+            state = 0x9E37_79B9_7F4A_7C15;
+        }
+        let mut next_f32 = || -> f32 {
+            // SplitMix64 step
+            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            let bits = z ^ (z >> 31);
+            ((bits >> 40) as f32) / ((1u32 << 24) as f32)
+        };
+        let mut colors = match theme {
+            StrataTheme::Prismatic => PRISMATIC_PALETTE,
+            StrataTheme::Botanical => BOTANICAL_PALETTE,
+        };
+        if theme == StrataTheme::Prismatic {
+            for i in (1..colors.len()).rev() {
+                let j = ((next_f32() * (i + 1) as f32) as usize).min(i);
+                colors.swap(i, j);
+            }
+        } else {
+            let offset = ((next_f32() * colors.len() as f32) as usize) % colors.len();
+            colors.rotate_left(offset);
+        }
+        let mut range = |min: f32, max: f32| min + next_f32() * (max - min);
+        let tau = std::f32::consts::TAU;
+        Self {
+            colors,
+            freq_a: [
+                range(10.0, 15.0),
+                range(13.0, 19.0),
+                range(15.0, 22.0),
+                range(18.0, 26.0),
+            ],
+            freq_b: [
+                range(21.0, 29.0),
+                range(25.0, 34.0),
+                range(28.0, 38.0),
+                range(32.0, 44.0),
+            ],
+            phase_a: [
+                range(0.0, tau),
+                range(0.0, tau),
+                range(0.0, tau),
+                range(0.0, tau),
+            ],
+            phase_b: [
+                range(0.0, tau),
+                range(0.0, tau),
+                range(0.0, tau),
+                range(0.0, tau),
+            ],
+            speed: [
+                range(2.6, 3.8),
+                range(3.2, 4.6),
+                range(3.8, 5.2),
+                range(4.2, 5.8),
+            ],
+            turbulence: [
+                range(0.05, 0.10),
+                range(0.08, 0.14),
+                range(0.10, 0.17),
+                range(0.12, 0.20),
+            ],
+        }
+    }
+
+    pub fn random(theme: StrataTheme) -> Self {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0xCAFE_BABE, |d| d.as_nanos() as u64);
+        Self::from_seed(theme, nanos)
+    }
+}
+
+/// Wide smooth left fade (left 38%) and soft right entry (right 6%).
+pub fn strata_envelope(u: f32) -> f32 {
+    let half_pi = std::f32::consts::FRAC_PI_2;
+    let left = ((u.clamp(0.0, 1.0) / 0.38).min(1.0) * half_pi).sin();
+    let right = (((1.0 - u.clamp(0.0, 1.0)) / 0.06).min(1.0) * half_pi).sin();
+    left.powf(1.65) * right.powf(1.15)
+}
+
+/// Maps perceptual loudness (0–1) to responsive visual energy for [`StrataMeter`].
+pub fn strata_level(loudness: f32) -> f32 {
+    ((loudness - 0.22) / 0.56).clamp(0.0, 1.0).powf(1.05)
+}
+
+/// Four-layer Multi-strata Signal Drift state shared by Windows and Linux.
+pub struct StrataMeter {
+    pub theme: StrataTheme,
+    pub seed: StrataSeed,
+    rings: [[f32; STRATA_SLOTS]; 4],
+    amps: [f32; 4],
+    latest: f32,
+    last_shift: Option<Instant>,
+    started: Instant,
+}
+
+impl StrataMeter {
+    pub fn new(theme: StrataTheme) -> Self {
+        Self::with_seed(theme, StrataSeed::random(theme))
+    }
+
+    pub fn with_seed(theme: StrataTheme, seed: StrataSeed) -> Self {
+        Self {
+            theme,
+            seed,
+            rings: [[0.0; STRATA_SLOTS]; 4],
+            amps: [0.02; 4],
+            latest: 0.0,
+            last_shift: None,
+            started: Instant::now(),
+        }
+    }
+
+    /// Feeds one perceptual loudness reading (0–1).
+    pub fn sample(&mut self, loudness: f32) {
+        self.latest = (self.latest * 0.72).max(strata_level(loudness));
+    }
+
+    /// Advances the staggered rings and returns `(subpixel_frac, elapsed_secs)`.
+    pub fn step(&mut self, now: Instant, reduced_motion: bool) -> (f32, f32) {
+        let target = self.latest;
+        self.latest *= 0.90;
+        for k in 0..4 {
+            let rate = if target > self.amps[k] {
+                STRATA_ATTACKS[k]
+            } else {
+                STRATA_DECAYS[k]
+            };
+            self.amps[k] += (target - self.amps[k]) * rate;
+        }
+        let interval = if reduced_motion {
+            Duration::from_millis(110)
+        } else {
+            STRATA_SHIFT
+        };
+        let Some(last) = self.last_shift else {
+            self.last_shift = Some(now);
+            return (0.0, 0.0);
+        };
+        let elapsed = now.saturating_duration_since(last);
+        if elapsed >= interval {
+            let shifts = (elapsed.as_millis() / interval.as_millis()).min(3) as usize;
+            self.last_shift = Some(if elapsed > interval * 3 {
+                now
+            } else {
+                last + interval * shifts as u32
+            });
+            for _ in 0..shifts {
+                for k in 0..4 {
+                    self.rings[k].copy_within(1..STRATA_SLOTS, 0);
+                    self.rings[k][STRATA_SLOTS - 1] = self.amps[k];
+                }
+            }
+        }
+        let frac = if reduced_motion {
+            0.0
+        } else {
+            self.last_shift.map_or(0.0, |since| {
+                (now.saturating_duration_since(since).as_secs_f32() / interval.as_secs_f32())
+                    .clamp(0.0, 1.0)
+            })
+        };
+        let t = if reduced_motion {
+            0.0
+        } else {
+            now.saturating_duration_since(self.started).as_secs_f32()
+        };
+        (frac, t)
+    }
+
+    /// Returns `(subpixel_frac, elapsed_secs)` for the current frame without advancing rings.
+    pub fn phase(&self, now: Instant, reduced_motion: bool) -> (f32, f32) {
+        if reduced_motion {
+            return (0.0, 0.0);
+        }
+        let frac = self.last_shift.map_or(0.0, |since| {
+            (now.saturating_duration_since(since).as_secs_f32() / STRATA_SHIFT.as_secs_f32())
+                .clamp(0.0, 1.0)
+        });
+        let t = now.saturating_duration_since(self.started).as_secs_f32();
+        (frac, t)
+    }
+
+    /// Computes half-height amplitude offsets for stratum `k` (0 = innermost, 3 = outermost)
+    /// across `pts` evenly spaced horizontal samples.
+    pub fn profile(&self, k: usize, pts: usize, height: f32, frac: f32, t: f32) -> Vec<f32> {
+        let ring = &self.rings[k];
+        let max_amp = height * 0.45 * STRATA_SCALES[k];
+        let fa = self.seed.freq_a[k];
+        let fb = self.seed.freq_b[k];
+        let pa = self.seed.phase_a[k];
+        let pb = self.seed.phase_b[k];
+        let sp = self.seed.speed[k];
+        let turb = self.seed.turbulence[k];
+        let denom = (pts.saturating_sub(1)).max(1) as f32;
+        (0..pts)
+            .map(|i| {
+                let u = i as f32 / denom;
+                let env = strata_envelope(u);
+                let pos = u * (STRATA_SLOTS - 2) as f32 + frac;
+                let lo = (pos.floor() as usize).min(STRATA_SLOTS - 2);
+                let hi = lo + 1;
+                let m = pos - lo as f32;
+                let cm = (1.0 - (m * std::f32::consts::PI).cos()) * 0.5;
+                let v = ring[lo] * (1.0 - cm) + ring[hi] * cm;
+                let active_mix = (v * 3.5).min(1.0);
+                let ripple = 1.0
+                    + active_mix
+                        * turb
+                        * ((u * fa - t * sp + pa).sin() * 0.65
+                            + (u * fb + t * sp * 0.62 + pb).sin() * 0.35);
+                (0.55 * env).max(v.powf(0.88) * ripple * max_amp * env)
+            })
+            .collect()
+    }
+}
+
 pub const ACCESS_NEEDED: &str = "Microphone access is needed to record voice messages.";
 pub const NO_MICROPHONE: &str =
     "No microphone is available. Connect one or choose another input in Audio settings.";
@@ -635,6 +890,9 @@ pub const INPUT_LOST: &str = "The microphone disconnected, so the recording stop
 pub struct Recorder {
     control: MicTestControl,
     events: Receiver<RecorderEvent>,
+    /// Final 48 kHz mono PCM samples (including any resumed prefix), populated
+    /// right before [`RecorderEvent::Ready`] is sent so a voice note can resume.
+    samples: Arc<Mutex<Vec<i16>>>,
 }
 
 impl Recorder {
@@ -650,18 +908,45 @@ impl Recorder {
         live: Option<&LiveDictation>,
         wake: impl Fn() + Send + 'static,
     ) -> Self {
+        Self::start_with_prefix(Vec::new(), input, gain_percent, strength, live, wake)
+    }
+
+    /// Starts a recording that appends onto `prefix` (48 kHz mono PCM from an
+    /// earlier voice-note take), enforcing the combined [`MAX_DURATION`] cap.
+    pub fn start_with_prefix(
+        prefix: Vec<i16>,
+        input: Option<String>,
+        gain_percent: u16,
+        strength: u8,
+        live: Option<&LiveDictation>,
+        wake: impl Fn() + Send + 'static,
+    ) -> Self {
         let control = MicTestControl::new();
         if let Some(live) = live {
             control.stream_voice_message(live.audio.clone());
         }
         let (sender, events) = mpsc::channel();
         let worker = control.clone();
+        let captured_samples: Arc<Mutex<Vec<i16>>> = Arc::default();
+        let store = captured_samples.clone();
         std::thread::spawn(move || {
             let send = |event| {
                 let _ = sender.send(event);
                 wake();
             };
             let result = (|| -> Result<Option<Prepared>, String> {
+                let prefix_ms = (prefix.len() as u64) * 1000 / u64::from(SAMPLE_RATE);
+                let remaining = MAX_DURATION.saturating_sub(Duration::from_millis(prefix_ms));
+                if remaining.is_zero() {
+                    return if prefix.is_empty() {
+                        Ok(None)
+                    } else {
+                        if let Ok(mut guard) = store.lock() {
+                            *guard = prefix.clone();
+                        }
+                        prepare(&prefix, crate::ffmpeg::binary()).map(Some)
+                    };
+                }
                 let runtime = tokio::runtime::Builder::new_multi_thread()
                     .worker_threads(2)
                     .enable_all()
@@ -672,18 +957,23 @@ impl Recorder {
                     .map_err(|error| start_failure(&error).to_owned())?;
                 send(RecorderEvent::Started);
                 let recorded = runtime.block_on(test.record_voice_message(
-                    MAX_DURATION,
+                    remaining,
                     gain_percent.min(200),
                     strength.min(100),
                 ));
                 test.stop();
                 drop(test);
-                let samples = recorded?;
+                let mut samples = prefix;
+                samples.extend(recorded?);
                 if samples.len() < (MIN_DURATION.as_millis() as usize) * SAMPLE_RATE as usize / 1000
                 {
                     return Ok(None);
                 }
-                prepare(&samples, crate::ffmpeg::binary()).map(Some)
+                let prepared = prepare(&samples, crate::ffmpeg::binary())?;
+                if let Ok(mut guard) = store.lock() {
+                    *guard = samples;
+                }
+                Ok(Some(prepared))
             })();
             // A discarded recording has dropped the receiver: nothing arrives.
             send(match result {
@@ -692,7 +982,20 @@ impl Recorder {
                 Err(error) => RecorderEvent::Failed(error),
             });
         });
-        Self { control, events }
+        Self {
+            control,
+            events,
+            samples: captured_samples,
+        }
+    }
+
+    /// Takes the combined 48 kHz mono PCM after [`RecorderEvent::Ready`], so a
+    /// stopped voice note can be resumed without re-decoding.
+    pub fn take_samples(&self) -> Vec<i16> {
+        self.samples
+            .lock()
+            .map(|mut guard| std::mem::take(&mut *guard))
+            .unwrap_or_default()
     }
 
     /// Stop and send what was recorded.
@@ -1151,6 +1454,43 @@ mod tests {
     }
 
     #[test]
+    fn strata_envelope_fades_widely_on_the_left_and_peaks_in_the_middle() {
+        assert!(strata_envelope(0.0) < 0.001);
+        assert!(strata_envelope(0.18) > 0.25 && strata_envelope(0.18) < 0.75);
+        assert!(strata_envelope(0.6) > 0.99);
+        assert!(strata_envelope(1.0) < 0.001);
+    }
+
+    #[test]
+    fn strata_seed_randomizes_palette_order_and_turbulence() {
+        let a = StrataSeed::from_seed(StrataTheme::Prismatic, 11);
+        let b = StrataSeed::from_seed(StrataTheme::Prismatic, 999);
+        let mut sorted_a = a.colors;
+        let mut sorted_expected = PRISMATIC_PALETTE;
+        sorted_a.sort();
+        sorted_expected.sort();
+        assert_eq!(sorted_a, sorted_expected);
+        assert_ne!(a.turbulence, b.turbulence);
+    }
+
+    #[test]
+    fn strata_meter_profiles_grow_with_loudness_and_stagger_outer_layers() {
+        let mut meter = StrataMeter::with_seed(
+            StrataTheme::Prismatic,
+            StrataSeed::from_seed(StrataTheme::Prismatic, 42),
+        );
+        let start = Instant::now();
+        for i in 0..40 {
+            meter.sample(0.85);
+            meter.step(start + Duration::from_millis(i * 16), false);
+        }
+        let (frac, t) = meter.step(start + Duration::from_millis(650), false);
+        let inner = meter.profile(0, 64, 28.0, frac, t);
+        let outer = meter.profile(3, 64, 28.0, frac, t);
+        assert!(outer[48] > inner[48]);
+        assert!(outer[48] > outer[2] * 4.0);
+    }
+
     #[ignore = "needs CAPER_FFMPEG (the bundled FFmpeg)"]
     fn ffmpeg_encodes_voice_messages_to_aac_in_mp4() {
         let samples: Vec<i16> = (0..SAMPLE_RATE as usize * 3)

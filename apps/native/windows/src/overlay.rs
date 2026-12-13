@@ -70,6 +70,9 @@ pub enum Item {
     CopyMessageLink,
     /// Moves the read position to just before this message.
     MarkUnread,
+    /// Composer attach menu items (`+`).
+    AttachFile,
+    AttachVoiceNote,
     Delete,
 }
 
@@ -95,6 +98,8 @@ impl Item {
             Self::CopyText => "Copy text",
             Self::CopyMessageLink => "Copy link",
             Self::MarkUnread => "Mark unread",
+            Self::AttachFile => "Upload a file",
+            Self::AttachVoiceNote => "Voice note",
             Self::Delete => "Delete message",
         }
     }
@@ -121,6 +126,8 @@ impl Item {
             Self::CopyText => Icon::Copy,
             Self::CopyMessageLink => Icon::Link,
             Self::MarkUnread => Icon::EyeOff,
+            Self::AttachFile => Icon::FileText,
+            Self::AttachVoiceNote => Icon::AudioLines,
             Self::Delete => Icon::Trash,
         }
     }
@@ -2542,6 +2549,30 @@ impl App {
         self.menu_opened();
     }
 
+    /// Composer `+` menu: upload files or record a voice note.
+    pub fn open_attach_menu(&mut self) {
+        if self.live.as_ref().is_none_or(|l| !l.can_attach()) {
+            return;
+        }
+        self.close_picker();
+        self.suggest_dismiss();
+        let mut items = vec![Item::AttachFile];
+        if self.mic_blocked().is_none() && self.voice_note_allowed() {
+            items.push(Item::AttachVoiceNote);
+        }
+        let (x, y) = self
+            .box_part_rect(crate::uploads::Part::Attach)
+            .map(|(l, t, _, _)| (l, t))
+            .unwrap_or((16.0, self.h - 80.0));
+        let mut menu = Menu::new(0, String::new(), items, x, y, y, self.h);
+        menu.title = "Attach";
+        let (_, mh) = menu.size();
+        menu.x = x.clamp(8.0, (self.w - MENU_W - 8.0).max(8.0));
+        menu.y = (y - mh - 6.0).max(8.0);
+        self.menu = Some(menu);
+        self.menu_opened();
+    }
+
     /// An image menu's finished copy: onto the clipboard, then its status.
     pub fn poll_menu_copy(&mut self) {
         let Some(menu) = &mut self.menu else { return };
@@ -2593,7 +2624,18 @@ impl App {
         let Some(menu) = self.menu.take() else { return };
         self.overlay_changed();
         self.events |= EV_FOCUS;
-        let (Some(item), Some(live)) = (menu.items.get(k).copied(), &mut self.live) else {
+        let Some(item) = menu.items.get(k).copied() else {
+            return;
+        };
+        if item == Item::AttachFile {
+            self.pick_files();
+            return;
+        }
+        if item == Item::AttachVoiceNote {
+            self.start_voice_note();
+            return;
+        }
+        let Some(live) = &mut self.live else {
             return;
         };
         if matches!(item, Item::CopyImageLink | Item::OpenImage) {

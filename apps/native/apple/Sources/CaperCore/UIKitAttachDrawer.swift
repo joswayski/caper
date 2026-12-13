@@ -122,7 +122,16 @@ import Observation
         // library), Files opens the document picker. The camera is the grid's first tile.
         let photos = Self.tab("Photos", icon: "images", selected: true) { [weak self] in self?.choosePhotos() }; photos.accessibilityIdentifier = "attach-drawer-photos"
         let files = Self.tab("Files", icon: "paperclip", selected: false) { [weak self] in self?.chooseFiles() }; files.accessibilityIdentifier = "attach-drawer-files"
-        let tools = UIStackView(arrangedSubviews: [photos, files]); tools.distribution = .fillEqually
+        var tabViews: [UIView] = [photos, files]
+        if let startVoiceNote = draft?.startVoiceNote {
+            let voiceTab = Self.tab("Voice note", icon: "audio-lines", selected: false) { [weak self] in
+                self?.close()
+                startVoiceNote()
+            }
+            voiceTab.accessibilityIdentifier = "attach-drawer-voice-note"
+            tabViews.append(voiceTab)
+        }
+        let tools = UIStackView(arrangedSubviews: tabViews); tools.distribution = .fillEqually
         let divider = UIView(); divider.backgroundColor = UIColor(CaperTheme.border)
         let stack = UIStackView(arrangedSubviews: [header, access, manage, settings, grid, divider, tools]); stack.axis = .vertical; stack.spacing = 8
         stack.setCustomSpacing(4, after: header); stack.setCustomSpacing(4, after: divider)

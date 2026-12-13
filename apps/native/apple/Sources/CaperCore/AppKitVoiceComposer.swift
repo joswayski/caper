@@ -9,6 +9,7 @@ import Observation
     private let chat: ChatModel
     private let inThread: Bool
     @ObservationIgnored private weak var editor: NSTextView?
+    @ObservationIgnored private let onSend: (() -> Void)?
     private var owner: VoiceComposerID
     private var context: String
     private var generation = 0
@@ -31,10 +32,15 @@ import Observation
         return controls
     }
 
-    public init(chat: ChatModel, inThread: Bool, editor: NSTextView) {
-        self.chat = chat; self.inThread = inThread; self.editor = editor
+    public init(chat: ChatModel, inThread: Bool, editor: NSTextView, onSend: (() -> Void)? = nil) {
+        self.chat = chat; self.inThread = inThread; self.editor = editor; self.onSend = onSend
         owner = VoiceComposerID(chat: chat, inThread: inThread)
         context = chat.editingContext
+    }
+
+    /// Starts an iMessage-style voice note from the `+` attach menu.
+    public func startVoiceNote() {
+        session.begin(handsFree: true, asVoiceNote: true)
     }
 
     public var button: NSView { microphone }
@@ -100,6 +106,7 @@ import Observation
                 return words
             },
             insert: { [weak self] words in current() && (self?.insert(words) ?? false) },
+            sendDraft: { [weak self] in if current() { self?.onSend?() } },
             liveDictation: chat.liveDictation, isCurrent: current)
     }
 

@@ -99,6 +99,7 @@ internal class AttachDrawerHost(
     val remove: (String) -> Unit,
     val canSend: Boolean,
     val send: () -> Unit,
+    val startVoiceNote: (() -> Unit)? = null,
 )
 
 /**
@@ -502,6 +503,13 @@ private fun formatDuration(ms: Long): String {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp).navigationBarsPadding()) {
                     DrawerTab("Photos", R.drawable.lucide_images, selected = true, Modifier.weight(1f)) {}
                     DrawerTab("Files", R.drawable.lucide_paperclip, selected = false, Modifier.weight(1f)) { if (full) refuse() else files() }
+                    val voiceNote = host.startVoiceNote
+                    if (!single && voiceNote != null) {
+                        DrawerTab("Voice note", R.drawable.lucide_audio_lines, selected = false, Modifier.weight(1f)) {
+                            onDismiss()
+                            voiceNote()
+                        }
+                    }
                 }
             }
             if (!single && docked == null && host.files.isNotEmpty()) {

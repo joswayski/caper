@@ -909,10 +909,11 @@ pub struct App {
     editor: RefCell<Option<editor::EditorWindow>>,
     /// Edited files opened in another app, kept until quit.
     opened: RefCell<Vec<std::sync::Arc<caper_client::uploads::Scratch>>>,
-    /// The microphone recording from a composer, and a dictation being
-    /// transcribed (`recording`).
+    /// The microphone recording from a composer, a dictation being
+    /// transcribed, and a stopped voice-note preview (`recording`).
     recording: RefCell<Option<recording::Recording>>,
     dictation: RefCell<Option<recording::Dictation>>,
+    voice_preview: RefCell<Option<recording::VoicePreview>>,
     recording_ticking: Cell<bool>,
     /// What each composer's voice-send rows show, so they rebuild on change.
     voice_send_rows: RefCell<[String; 2]>,
@@ -1110,6 +1111,7 @@ pub fn start(
         opened: RefCell::default(),
         recording: RefCell::default(),
         dictation: RefCell::default(),
+        voice_preview: RefCell::default(),
         recording_ticking: Cell::new(false),
         voice_send_rows: RefCell::default(),
         panes_placed: Cell::new(false),
@@ -4077,6 +4079,21 @@ impl App {
             }
         });
         menu.append(&paste);
+        let voice_note: gtk::Button = named("GtkButton", "Voice note");
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        line.append(&self.images.icon_image(Icon::AudioLines, "#77a659", 16));
+        line.append(&label("Voice note", &[]));
+        voice_note.set_child(Some(&line));
+        voice_note.add_css_class("flat");
+        voice_note.set_sensitive(attached < caper_client::uploads::MAX_ATTACHMENTS);
+        let (app, popover_ref) = (self.clone(), popover.downgrade());
+        voice_note.connect_clicked(move |_| {
+            if let Some(popover) = popover_ref.upgrade() {
+                popover.popdown();
+            }
+            app.start_voice_note(thread);
+        });
+        menu.append(&voice_note);
         popover.set_child(Some(&menu));
         popup(&popover, anchor);
     }

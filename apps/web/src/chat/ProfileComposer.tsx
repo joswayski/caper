@@ -279,11 +279,13 @@ export default function ProfileComposer({
     }
   };
   const sendOnStop = useSyncExternalStore(subscribeVoiceSendOnStop, getVoiceSendOnStop, () => false);
+  const submitRef = useRef<(gif?: { gif: ChatGif; query: string }, overrideText?: string) => Promise<void>>(undefined);
   const recorder = useVoiceRecorder({
     voice: {
       // By default a recording is staged with the card's text and files; the
       // preference sends it on its own as soon as recording stops.
       onRecorded: (recording) => (getVoiceSendOnStop() ? void sendVoice(recording) : stageVoice(recording)),
+      onSendVoice: (recording) => void sendVoice(recording),
       sendOnStop,
       blockedReason: draft.files.some((item) => item.voice)
         ? "Remove the voice message to record another"
@@ -303,7 +305,9 @@ export default function ProfileComposer({
     },
     // One send at a time; a kept voice message waits for Retry or Discard.
     disabled: locked || !settings || !!voice,
+    hasDraft: !!draft.text.trim(),
     returnFocus: input,
+    onSendText: (text) => void submitRef.current?.(undefined, text),
   });
 
   const save = (next: ProfileDraft) => {
@@ -504,14 +508,15 @@ export default function ProfileComposer({
     }
   };
   /** Sends the draft, or `gif` on its own, keeping the draft. */
-  const submit = async (gif?: { gif: ChatGif; query: string }) => {
+  const submit = async (gif?: { gif: ChatGif; query: string }, overrideText?: string) => {
     if (pending.has(draftKey)) return;
     if (gif && draft.command) {
       setError("Retry or edit the unsent message first.");
       return;
     }
-    if (!gif && !draft.command && !draft.text.trim() && !draft.files.length) return;
-    if (!gif && Array.from(draft.text).length > 4_000) {
+    const textToSend = overrideText ?? draft.text;
+    if (!gif && !draft.command && !textToSend.trim() && !draft.files.length) return;
+    if (!gif && Array.from(textToSend).length > 4_000) {
       setError("Messages must be 4,000 characters or fewer.");
       return;
     }
@@ -536,7 +541,7 @@ export default function ProfileComposer({
             ? { clientMessageId: crypto.randomUUID(), text: "" as const, ...gif }
             : {
                 clientMessageId: crypto.randomUUID(),
-                text: draft.text,
+                text: textToSend,
                 attachmentIds: latest.files.map((item) => item.attachment!.id),
                 spoilerAttachmentIds: latest.files.filter((item) => item.spoiler).map((item) => item.attachment!.id),
               },
@@ -582,6 +587,7 @@ export default function ProfileComposer({
     }
   };
 
+  submitRef.current = submit;
   const files: DraftAttachment[] = draft.files.map((item) => ({
     key: item.key,
     name: item.voice ? VOICE_LABEL : (item.name ?? item.file.name),
@@ -661,91 +667,99 @@ export default function ProfileComposer({
         }
         editing={editing}
       />
-      {recorder.bar}
-      <form
-        data-attach
-        data-voice
-        data-send={sendable || undefined}
-        onSubmit={(event) => {
-          event.preventDefault();
-          // Send leaves once the draft clears: keep a keyboard user's focus in the draft.
-          if (document.activeElement instanceof HTMLButtonElement) input.current?.focus();
-          void submit();
-        }}
-      >
-        <AttachmentPicker
-          disabled={locked || !settings}
-          count={draft.files.length}
-          title={settings ? "Attach files" : settingsLoaded ? "File uploads are unavailable" : "Checking file uploads…"}
-          onAdd={addFiles}
-          onPickingChange={setChoosingFile}
-          onRestoreFocus={() => input.current?.focus()}
-        />
-        <label className="sr-only" htmlFor={inputId}>
-          {replyTarget ? "Reply to notification" : `Message @${username}`}
-        </label>
-        {suggestions.popup}
-        <MentionTextarea
-          id={inputId}
-          ref={input}
-          people={replyTarget ? [] : [{ id: personId, username, displayName: username }]}
-          rows={1}
-          value={draft.text}
-          disabled={locked}
-          placeholder={replyTarget ? "Write a reply…" : `Message @${username}`}
-          enterKeyHint="send"
-          aria-describedby={`${inputId}-hint`}
-          {...suggestions.textarea}
-          onValueChange={(value, input) => {
-            save({ ...draft, text: value });
-            suggestions.change(input);
-            setError(undefined);
+      {recorder.voicePill ?? (
+        <form
+          data-attach
+          data-voice
+          data-dictating={recorder.dictating}
+          data-send={sendable || undefined}
+          onSubmit={(event) => {
+            event.preventDefault();
+            // Send leaves once the draft clears: keep a keyboard user's focus in the draft.
+            if (document.activeElement instanceof HTMLButtonElement) input.current?.focus();
+            void submit();
           }}
-          onBlur={suggestions.blur}
-          onPaste={(event) => {
-            if (event.clipboardData.files.length && settings && !locked) {
-              event.preventDefault();
-              addFiles([...event.clipboardData.files]);
+        >
+          <AttachmentPicker
+            disabled={locked || !settings || !!recorder.dictating}
+            count={draft.files.length}
+            title={
+              settings ? "Attach files" : settingsLoaded ? "File uploads are unavailable" : "Checking file uploads…"
             }
-          }}
-          onKeyDown={(event) => {
-            if (suggestions.keyDown(event)) {
-              event.stopPropagation();
-              return;
-            }
-            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-              event.preventDefault();
-              void submit();
-            }
-          }}
-        />
-        <span id={`${inputId}-hint`} className="sr-only">
-          Enter to send. Shift+Enter for a new line. Your draft is kept if you close this card.
-        </span>
-        <div className="chat-composer-tools">
-          <EmojiButton
-            disabled={locked}
-            onSelect={chooseEmoji}
-            onSendGif={(gif, query) => void submit({ gif, query })}
-            onOpenChange={setEmojiOpen}
-            returnFocus={input}
+            onAdd={addFiles}
+            onVoiceNote={recorder.startVoiceNote}
+            voiceNoteDisabled={draft.files.some((item) => item.voice) || !!recorder.active}
+            onPickingChange={setChoosingFile}
+            onRestoreFocus={() => input.current?.focus()}
           />
-          {recorder.button}
-          {sendable && (
-            <button
-              type="submit"
-              className="chat-composer-send"
-              aria-label={draft.command ? "Retry send" : replyTarget ? "Send reply" : `Send to @${username}`}
-              title="Send"
-              disabled={!canSend}
-              // Keep the keyboard open: tapping send must not blur the draft.
-              onMouseDown={(event) => event.preventDefault()}
-            >
-              <Send size={16} aria-hidden="true" />
-            </button>
+          <label className="sr-only" htmlFor={inputId}>
+            {replyTarget ? "Reply to notification" : `Message @${username}`}
+          </label>
+          {suggestions.popup}
+          <MentionTextarea
+            id={inputId}
+            ref={input}
+            people={replyTarget ? [] : [{ id: personId, username, displayName: username }]}
+            rows={1}
+            value={draft.text}
+            disabled={locked}
+            placeholder={recorder.dictating === "empty" ? "" : replyTarget ? "Write a reply…" : `Message @${username}`}
+            enterKeyHint="send"
+            aria-describedby={`${inputId}-hint`}
+            {...suggestions.textarea}
+            onValueChange={(value, input) => {
+              save({ ...draft, text: value });
+              suggestions.change(input);
+              setError(undefined);
+            }}
+            onBlur={suggestions.blur}
+            onPaste={(event) => {
+              if (event.clipboardData.files.length && settings && !locked) {
+                event.preventDefault();
+                addFiles([...event.clipboardData.files]);
+              }
+            }}
+            onKeyDown={(event) => {
+              if (suggestions.keyDown(event)) {
+                event.stopPropagation();
+                return;
+              }
+              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                void submit();
+              }
+            }}
+          />
+          <span id={`${inputId}-hint`} className="sr-only">
+            Enter to send. Shift+Enter for a new line. Your draft is kept if you close this card.
+          </span>
+          {recorder.inline ?? (
+            <div className="chat-composer-tools">
+              <EmojiButton
+                disabled={locked}
+                onSelect={chooseEmoji}
+                onSendGif={(gif, query) => void submit({ gif, query })}
+                onOpenChange={setEmojiOpen}
+                returnFocus={input}
+              />
+              {recorder.button}
+              {sendable && (
+                <button
+                  type="submit"
+                  className="chat-composer-send"
+                  aria-label={draft.command ? "Retry send" : replyTarget ? "Send reply" : `Send to @${username}`}
+                  title="Send"
+                  disabled={!canSend}
+                  // Keep the keyboard open: tapping send must not blur the draft.
+                  onMouseDown={(event) => event.preventDefault()}
+                >
+                  <Send size={16} aria-hidden="true" />
+                </button>
+              )}
+            </div>
           )}
-        </div>
-      </form>
+        </form>
+      )}
       {status && (
         <p className="chat-profile-status" role="status">
           {status}
