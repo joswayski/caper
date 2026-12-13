@@ -130,6 +130,8 @@ pub struct VoicePreview {
     seed: StrataSeed,
 }
 
+// A window holds at most one, so the recording's inline waveform meter can stay unboxed.
+#[allow(clippy::large_enum_variant)]
 pub enum Rec {
     Recording(Recording),
     Dictation(Dictation),
