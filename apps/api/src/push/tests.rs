@@ -6125,6 +6125,79 @@ async fn scheduled_replies_and_forwards_send_as_replies_and_forwards(pool: PgPoo
 
 #[sqlx::test(migrations = "./migrations")]
 #[ignore = "requires disposable loopback DATABASE_URL and CHAT_TEST_VALKEY_URL"]
+async fn scheduled_messages_wait_for_the_authors_earlier_one_in_that_conversation(pool: PgPool) {
+    let h = harness(&pool).await;
+    let alice = person(&pool, "alice").await;
+    let bob = person(&pool, "bob").await;
+    let (space_id, _) = space(&pool, &alice, &[&bob]).await;
+    let general = channel(&pool, space_id, "general", false, &[&alice, &bob]).await;
+    let random = channel(&pool, space_id, "random", false, &[&alice, &bob]).await;
+    let chat = Chat::new(
+        pool.clone(),
+        redis::Client::open(std::env::var("CHAT_TEST_VALKEY_URL").unwrap()).unwrap(),
+    );
+    let at = (Utc::now() + TimeDelta::hours(1)).to_rfc3339();
+    for (who, channel, text) in [
+        (&alice, &general, "first"),
+        (&alice, &general, "second"),
+        (&alice, &random, "elsewhere"),
+        (&bob, &general, "bob's"),
+    ] {
+        let path = format!("/api/chat/channels/{channel}/scheduled");
+        let body = json!({"clientMessageId": Uuid::new_v4(), "text": text, "sendAt": at,
+                          "timeZone": "America/New_York"});
+        let (status, item) = call(&h.app, "POST", &path, None, Some(&who.chat), body).await;
+        assert_eq!(status, StatusCode::OK, "{item}");
+    }
+    // All are due, but Alice's first in general is retrying after a busy send.
+    sqlx::query("UPDATE public.scheduled_messages SET send_at=now() - interval '1 minute'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE public.scheduled_messages SET attempts=1, retry_at=now() + interval '1 minute'
+         WHERE text='first'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    while crate::scheduled::send_due(&chat).await.unwrap() {}
+    let status = |text: &'static str| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, String>(
+                "SELECT status FROM public.scheduled_messages WHERE text=$1",
+            )
+            .bind(text)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    assert_eq!(status("first").await, "pending");
+    assert_eq!(status("second").await, "pending", "must not overtake first");
+    assert_eq!(status("elsewhere").await, "sent");
+    assert_eq!(status("bob's").await, "sent");
+
+    // Once the retry goes out, the second follows it in channel order.
+    sqlx::query("UPDATE public.scheduled_messages SET retry_at=now() WHERE text='first'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    while crate::scheduled::send_due(&chat).await.unwrap() {}
+    let order: Vec<String> = sqlx::query_scalar(
+        "SELECT sm.text FROM public.scheduled_messages sm JOIN public.messages m ON m.id=sm.message_id
+         WHERE sm.user_id=$1 AND sm.text IN ('first','second') ORDER BY m.channel_seq",
+    )
+    .bind(alice.id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(order, vec!["first", "second"]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires disposable loopback DATABASE_URL and CHAT_TEST_VALKEY_URL"]
 async fn web_push_encrypts_to_closed_browsers_and_waits_out_open_tabs(pool: PgPool) {
     let mut h = harness(&pool).await;
     let (base, browser) = mock().await;

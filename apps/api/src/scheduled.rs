@@ -31,8 +31,11 @@ pub(crate) const MAX_PENDING: i64 = 100;
 pub(crate) const MAX_AHEAD_DAYS: i64 = 120;
 /// Busy or rate-limited sends are retried this many times before failing.
 const MAX_ATTEMPTS: i16 = 8;
-/// How often each replica looks for due messages.
+/// How often each sender looks for due messages.
 const POLL: Duration = Duration::from_secs(2);
+/// Senders per replica. Each holds a pool connection while it sends, so this
+/// stays well under the default pool of 5.
+const SENDERS: usize = 2;
 
 /// Scheduling needs the conversation's chat session, like sending.
 pub(crate) fn chat_routes() -> Router<AppState> {
@@ -733,22 +736,25 @@ async fn time_zones(
     })))
 }
 
-/// Each API replica sends the messages that are due, claiming them one at a
-/// time so replicas never send the same one.
+/// Each API replica runs `SENDERS` loops that send the messages that are due,
+/// each claiming one at a time so no two loops send the same one.
 pub(crate) fn spawn_sender(chat: Chat) {
-    tokio::spawn(async move {
-        loop {
-            match send_due(&chat).await {
-                Ok(true) => continue,
-                Ok(false) => {}
-                Err(()) => tracing::warn!(
-                    event_name = "scheduled_send_retry",
-                    "scheduled send will retry"
-                ),
+    for _ in 0..SENDERS {
+        let chat = chat.clone();
+        tokio::spawn(async move {
+            loop {
+                match send_due(&chat).await {
+                    Ok(true) => continue,
+                    Ok(false) => {}
+                    Err(()) => tracing::warn!(
+                        event_name = "scheduled_send_retry",
+                        "scheduled send will retry"
+                    ),
+                }
+                tokio::time::sleep(POLL).await;
             }
-            tokio::time::sleep(POLL).await;
-        }
-    });
+        });
+    }
 }
 
 type Due = (
@@ -770,6 +776,9 @@ type Due = (
 
 /// Sends the most overdue message, if any is due. `Ok(true)` when one was
 /// handled (sent, failed or put off), so the caller looks for the next.
+/// A message waits while its author's earlier one in the same conversation
+/// is still pending, so concurrent senders keep that author's messages in
+/// order.
 pub(crate) async fn send_due(chat: &Chat) -> Result<bool, ()> {
     let mut tx = chat.pool.begin().await.map_err(|_| ())?;
     let due: Option<Due> = sqlx::query_as(
@@ -781,7 +790,11 @@ pub(crate) async fn send_due(chat: &Chat) -> Result<bool, ()> {
                 sm.forward_channel, sm.forward_message
          FROM public.scheduled_messages sm JOIN public.channels c ON c.id=sm.channel_id
          WHERE sm.status='pending' AND COALESCE(sm.retry_at, sm.send_at) <= now()
-         ORDER BY COALESCE(sm.retry_at, sm.send_at) LIMIT 1
+           AND NOT EXISTS (
+             SELECT 1 FROM public.scheduled_messages e
+             WHERE e.user_id=sm.user_id AND e.channel_id=sm.channel_id AND e.status='pending'
+               AND (e.send_at, e.id) < (sm.send_at, sm.id))
+         ORDER BY COALESCE(sm.retry_at, sm.send_at), sm.id LIMIT 1
          FOR UPDATE OF sm SKIP LOCKED",
     )
     .fetch_optional(&mut *tx)
