@@ -643,23 +643,23 @@ pub struct Composer {
     pub sends: gtk::Box,
 }
 
-/// `[trash] ● 0:07 ▁▃▅▇▅ [Voice note] [done]` in the input row's place,
-/// under the words so far while dictating.
+/// Inline dictation (`[draft?] [Prismatic strata] [■] [↑]`) and iMessage-style
+/// voice note pill (`[0:14] [Botanical strata] [×] [■]` → `[▶/❚❚] [bars] [0:14] [+] [×] [↑]`)
+/// sharing the composer's exact 44 px height for zero layout shift.
 pub struct RecordingBar {
     pub root: gtk::Box,
-    /// The live words' frame: at most three lines, the newest in view.
-    pub words_frame: gtk::ScrolledWindow,
-    pub words: gtk::Label,
-    pub discard: gtk::Button,
-    pub dot: gtk::Box,
+    pub play: gtk::Button,
+    pub play_face: gtk::Stack,
+    pub draft_preview: gtk::Label,
     pub timer: gtk::Label,
-    /// The live input meter (`app::recording` draws it).
+    /// Multi-strata live waveform while recording, or scrubbable bars in preview.
     pub meter: gtk::DrawingArea,
-    /// "Starting microphone…", "Transcribing…" or "Adding to your
-    /// message…" over the meter.
+    /// Delayed anti-flash hint ("Starting microphone…" / "Transcribing…").
     pub note: gtk::Label,
-    pub voice_note: gtk::Button,
-    pub done: gtk::Button,
+    pub resume: gtk::Button,
+    pub discard: gtk::Button,
+    pub stop: gtk::Button,
+    pub send: gtk::Button,
 }
 
 pub struct DictationRow {
@@ -672,79 +672,95 @@ pub struct DictationRow {
 
 impl RecordingBar {
     fn new(images: &Images) -> Self {
-        // Named for the recording; the timer's text reads its length.
-        let outer: gtk::Box = crate::app::named("GtkBox", "Recording voice message");
-        outer.set_orientation(gtk::Orientation::Vertical);
-        outer.set_visible(false);
-        // The words so far, older lines scrolling out of the top.
-        let words = label("", &[]);
-        words.set_wrap(true);
-        words.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-        words.set_xalign(0.0);
-        words.set_margin_top(6);
-        words.set_margin_start(4);
-        words.set_margin_end(4);
-        let words_frame = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .vscrollbar_policy(gtk::PolicyType::External)
-            .propagate_natural_height(true)
-            .child(&words)
-            .build();
-        words_frame.add_css_class("dictation-words");
-        words_frame.set_visible(false);
-        words_frame
-            .vadjustment()
-            .connect_changed(|adjustment| adjustment.set_value(adjustment.upper()));
-        arrive(&words_frame);
-        outer.append(&words_frame);
-        let root = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let root: gtk::Box = crate::app::named("GtkBox", "Voice composer");
+        root.set_orientation(gtk::Orientation::Horizontal);
+        root.set_spacing(8);
         root.add_css_class("recording-bar");
-        outer.append(&root);
-        let discard: gtk::Button = crate::app::named("GtkButton", "Discard dictation");
-        discard.set_child(Some(&images.icon_image(Icon::Trash, "#b9bcbe", 18)));
-        discard.set_tooltip_text(Some("Discard dictation"));
-        discard.add_css_class("flat");
-        discard.set_valign(gtk::Align::Center);
-        root.append(&discard);
-        let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        dot.add_css_class("recording-dot");
-        dot.set_valign(gtk::Align::Center);
-        dot.set_halign(gtk::Align::Center);
-        root.append(&dot);
+        root.set_visible(false);
+
+        let play: gtk::Button = crate::app::named("GtkButton", "Play voice note");
+        let play_face = gtk::Stack::new();
+        play_face.add_named(&images.icon_image(Icon::Play, "#ffffff", 14), Some("play"));
+        play_face.add_named(
+            &images.icon_image(Icon::Pause, "#ffffff", 14),
+            Some("pause"),
+        );
+        play.set_child(Some(&play_face));
+        play.set_tooltip_text(Some("Play voice note"));
+        play.add_css_class("recording-play");
+        play.set_valign(gtk::Align::Center);
+        play.set_visible(false);
+        root.append(&play);
+
+        let draft_preview = label("", &["recording-draft-preview"]);
+        draft_preview.set_xalign(0.0);
+        draft_preview.set_ellipsize(pango::EllipsizeMode::End);
+        draft_preview.set_max_width_chars(28);
+        draft_preview.set_valign(gtk::Align::Center);
+        draft_preview.set_visible(false);
+        root.append(&draft_preview);
+
         let timer = label("0:00", &["recording-timer"]);
+        timer.set_valign(gtk::Align::Center);
+        timer.set_visible(false);
         root.append(&timer);
+
         let meter = gtk::DrawingArea::new();
         meter.set_hexpand(true);
+        meter.set_content_height(30);
         let note = label("", &["muted", "small"]);
         note.set_xalign(0.0);
         note.set_valign(gtk::Align::Center);
+        note.set_visible(false);
         let stage = gtk::Overlay::new();
         stage.set_child(Some(&meter));
         stage.add_overlay(&note);
         stage.set_hexpand(true);
         root.append(&stage);
-        let voice_note: gtk::Button = crate::app::named("GtkButton", "Voice note");
-        voice_note.set_label("Voice note");
-        voice_note.add_css_class("voice-note");
-        voice_note.set_valign(gtk::Align::Center);
-        root.append(&voice_note);
-        let done: gtk::Button = crate::app::named("GtkButton", "Done, insert text");
-        done.set_child(Some(&images.icon_image(Icon::Check, "#f3f4f5", 16)));
-        done.set_tooltip_text(Some("Done, insert text"));
-        done.add_css_class("recording-done");
-        done.set_valign(gtk::Align::Center);
-        root.append(&done);
+
+        let resume: gtk::Button = crate::app::named("GtkButton", "Resume recording");
+        resume.set_child(Some(&images.icon_image(Icon::Plus, "#88bc6a", 16)));
+        resume.set_tooltip_text(Some("Resume recording"));
+        resume.add_css_class("flat");
+        resume.add_css_class("recording-resume");
+        resume.set_valign(gtk::Align::Center);
+        resume.set_visible(false);
+        root.append(&resume);
+
+        let discard: gtk::Button = crate::app::named("GtkButton", "Discard voice note");
+        discard.set_child(Some(&images.icon_image(Icon::Close, "#b9bcbe", 16)));
+        discard.set_tooltip_text(Some("Discard"));
+        discard.add_css_class("flat");
+        discard.set_valign(gtk::Align::Center);
+        discard.set_visible(false);
+        root.append(&discard);
+
+        let stop: gtk::Button = crate::app::named("GtkButton", "Stop and insert text");
+        stop.set_child(Some(&images.icon_image(Icon::Square, "#f4f4f6", 12)));
+        stop.set_tooltip_text(Some("Stop and insert into draft"));
+        stop.add_css_class("recording-stop");
+        stop.set_valign(gtk::Align::Center);
+        root.append(&stop);
+
+        let send: gtk::Button = crate::app::named("GtkButton", "Finish and send");
+        send.set_child(Some(&images.icon_image(Icon::ArrowUp, "#090a0c", 16)));
+        send.set_tooltip_text(Some("Finish and send"));
+        send.add_css_class("recording-send");
+        send.set_valign(gtk::Align::Center);
+        root.append(&send);
+
         Self {
-            root: outer,
-            words_frame,
-            words,
-            discard,
-            dot,
+            root,
+            play,
+            play_face,
+            draft_preview,
             timer,
             meter,
             note,
-            voice_note,
-            done,
+            resume,
+            discard,
+            stop,
+            send,
         }
     }
 }

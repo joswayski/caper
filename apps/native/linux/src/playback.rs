@@ -196,6 +196,12 @@ impl Voice {
         self.tick();
     }
 
+    /// Current playback state `(playing, position_ms)` for a staged/preview recording.
+    pub fn staged_state(&self, prepared: &Arc<Prepared>) -> (bool, Option<u64>) {
+        let (playing, pos, _) = self.state_of(&staged_id(prepared));
+        (playing, pos)
+    }
+
     /// Stops whatever plays and returns its card to idle.
     pub fn stop(&self) {
         let stopped = self.current.borrow_mut().take();

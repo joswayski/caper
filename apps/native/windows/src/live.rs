@@ -3082,6 +3082,42 @@ impl Live {
             .then_some("Remove the voice message to record another")
     }
 
+    /// Uploads a voice note and sends it directly (used by the inline voice-note
+    /// preview pill's Send button). Returns whether the caller should consume its
+    /// reply, never its text.
+    pub fn send_voice_now(
+        &mut self,
+        prepared: Arc<caper_client::uploads::Prepared>,
+        reply: Option<String>,
+    ) -> Result<bool, String> {
+        let (Some(token), Some(settings), Some(channel)) = (
+            self.token.clone(),
+            self.uploads.clone(),
+            self.channel.clone(),
+        ) else {
+            return Err(self.attach_unavailable().into());
+        };
+        let auto_send = Some(crate::uploads::AutoSend {
+            client_id: uuid::Uuid::new_v4().to_string(),
+            chat_token: self
+                .chat_token
+                .clone()
+                .ok_or("The conversation is not connected.")?,
+            reply,
+            sending: false,
+            attempted: false,
+        });
+        self.draft_keys += 1;
+        let mut upload =
+            caper_client::drafts::Upload::recorded(self.draft_keys, channel, None, prepared);
+        upload.restart();
+        self.worker.send(upload.command(token, settings));
+        let mut draft = crate::uploads::Draft::new(upload);
+        draft.auto_send = auto_send;
+        self.drafts.push(draft);
+        Ok(true)
+    }
+
     /// Uploads a recording now. When enabled, it sends alone with the reply.
     /// Returns whether the caller should consume its reply, never its text.
     pub fn stage_voice(

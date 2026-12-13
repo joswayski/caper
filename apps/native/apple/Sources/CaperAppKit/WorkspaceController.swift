@@ -60,7 +60,7 @@ import CaperCore
     private lazy var media = AppKitMediaPresenter(model: model, parent: presentationParent)
     private lazy var pins = AppKitPinsPresenter(model: model)
     private lazy var picker = AppKitComposerPicker(model: model, inThread: inThread)
-    private lazy var voiceComposer = AppKitVoiceComposer(chat: model.chat, inThread: inThread, editor: composer)
+    private lazy var voiceComposer = AppKitVoiceComposer(chat: model.chat, inThread: inThread, editor: composer) { [weak self] in self?.submit() }
     private var wasRecording = false
     private lazy var members = MemberPanel(model: model)
     private lazy var profiles = AppKitProfilePresenter(model: model)
@@ -872,7 +872,7 @@ import CaperCore
             for tool in [attach, gif, emoji] { tool.frame.origin.y = toolY; tool.frame.size = toolSize }
         }
         // Live dictation's words sit above the controls.
-        let recordingHeight: CGFloat = (center - 40 < 300 ? 126 : 42) + voiceComposer.barWordsHeight(width: fieldWidth)
+        let recordingHeight: CGFloat = 42
         voiceComposer.bar.frame = NSRect(x: fieldX, y: fieldBottom - recordingHeight, width: fieldWidth, height: recordingHeight)
         let composerTop = composerField.isHidden && !voiceComposer.bar.isHidden ? voiceComposer.bar.frame.minY : fieldTop
         let attachmentHeight = attachmentTray?.height(for: max(1, center - 40)) ?? 0
@@ -1144,17 +1144,6 @@ import CaperCore
         voiceComposer.button.isHidden = hidden
         if voiceComposer.bar.isHidden == barShown {
             voiceComposer.bar.isHidden = !barShown
-            // The bar and the field swap in place: whichever arrives eases in
-            // (in and out, not a snap) instead of appearing at once.
-            if !hidden, !CaperAccessibility.reduceMotion {
-                for arriving in barShown ? [voiceComposer.bar] : [composerScroll as NSView] {
-                    arriving.wantsLayer = true
-                    let fade = CABasicAnimation(keyPath: "opacity"); fade.fromValue = 0; fade.toValue = 1
-                    fade.duration = barShown ? 0.28 : 0.22
-                    fade.timingFunction = CAMediaTimingFunction(controlPoints: 0.45, 0, 0.2, 1)
-                    arriving.layer?.add(fade, forKey: "voice-swap")
-                }
-            }
         }
         // Return sends in the channel's composer, as on web, Windows and Linux,
         // so it has no Send button; a thread keeps Send reply, shown only while
@@ -1359,11 +1348,14 @@ import CaperCore
         }
         let item = menu.addItem(withTitle: "Upload a file", action: #selector(pickFiles), keyEquivalent: "")
         item.target = self; item.caperSymbol = "arrow.up.doc"; item.isEnabled = count < AttachmentPolicy.maxAttachments
+        let voiceItem = menu.addItem(withTitle: "Voice note", action: #selector(recordVoiceNote), keyEquivalent: "")
+        voiceItem.target = self; voiceItem.caperSymbol = "waveform"; voiceItem.isEnabled = model.chat.canInteract && model.chat.canSendMessages
         menu.autoenablesItems = false
         CaperMenu.show(menu, below: attach)
     }
 
     @objc private func pickFiles() { media.pickFiles(inThread: inThread) }
+    @objc private func recordVoiceNote() { voiceComposer.startVoiceNote() }
 
     /// Schedule message opens the date and time picker; who the
     /// conversation reaches by time zone loads first.

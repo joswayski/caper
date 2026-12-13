@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Camera, FileText, FileUp, Images, Plus, X, type LucideIcon } from "lucide-react";
+import { AudioLines, Camera, FileText, FileUp, Images, Plus, X, type LucideIcon } from "lucide-react";
 import { haptics } from "../haptics.ts";
 import {
   autoUpdate,
@@ -21,7 +21,7 @@ import {
 import { attachCapacity } from "./attach.ts";
 
 interface AttachChoice {
-  id: "camera" | "media" | "files";
+  id: "camera" | "media" | "files" | "voice";
   label: string;
   Icon: LucideIcon;
   accept?: string;
@@ -31,11 +31,12 @@ interface AttachChoice {
 /** Phones keep a photo library apart from their files, so touch layouts offer
  * both (and the camera, where the browser can open one). Elsewhere one
  * unfiltered "Upload a file" covers everything, as on the desktop clients. */
-const touchChoices: AttachChoice[] = [
+const fileChoices: AttachChoice[] = [
   { id: "camera", label: "Camera", Icon: Camera, accept: "image/*,video/*", capture: "environment" },
   { id: "media", label: "Photos and videos", Icon: Images, accept: "image/*,video/*" },
   { id: "files", label: "Files", Icon: FileText },
 ];
+const voiceChoice: AttachChoice = { id: "voice", label: "Voice note", Icon: AudioLines };
 const desktopChoices: AttachChoice[] = [{ id: "files", label: "Upload a file", Icon: FileUp }];
 
 export const touchLayout = () => window.matchMedia("(max-width: 760px), (pointer: coarse)").matches;
@@ -52,6 +53,9 @@ export default function AttachmentPicker({
   title,
   count,
   onAdd,
+  onVoiceNote,
+  voiceNoteDisabled = false,
+  voiceNoteReason,
   onPickingChange,
   onRestoreFocus,
 }: {
@@ -61,6 +65,10 @@ export default function AttachmentPicker({
   /** Files already in this draft. */
   count: number;
   onAdd: (files: File[]) => void;
+  /** Starts an iMessage-style voice note recording in the composer pill. */
+  onVoiceNote?: () => void;
+  voiceNoteDisabled?: boolean;
+  voiceNoteReason?: string;
   onPickingChange?: (picking: boolean) => void;
   onRestoreFocus?: () => void;
 }) {
@@ -83,7 +91,8 @@ export default function AttachmentPicker({
       if (next) {
         const touch = touchLayout();
         setDrawer(touch);
-        setChoices(touch ? touchChoices.filter((choice) => choice.id !== "camera" || hasCamera()) : desktopChoices);
+        const base = touch ? fileChoices.filter((choice) => choice.id !== "camera" || hasCamera()) : desktopChoices;
+        setChoices(onVoiceNote ? [...base, voiceChoice] : base);
         setNudges(0);
       }
       setOpen(next);
@@ -111,6 +120,16 @@ export default function AttachmentPicker({
     });
   };
   const choose = (choice: AttachChoice) => {
+    if (choice.id === "voice") {
+      if (voiceNoteDisabled || !onVoiceNote) {
+        setNudges((value) => value + 1);
+        haptics.refuse();
+        return;
+      }
+      setOpen(false);
+      onVoiceNote();
+      return;
+    }
     if (capacity.full) {
       // Restart the nudge on every attempt, and buzz phones.
       setNudges((value) => value + 1);
@@ -162,21 +181,25 @@ export default function AttachmentPicker({
           </div>
         )}
         <div className="chat-attach-options">
-          {choices.map((choice, index) => (
-            <button
-              key={choice.id}
-              ref={(element) => {
-                items.current[index] = element;
-              }}
-              type="button"
-              aria-disabled={capacity.full || undefined}
-              tabIndex={activeIndex === index || (activeIndex === null && index === 0) ? 0 : -1}
-              {...getItemProps({ onClick: () => choose(choice) })}
-            >
-              <choice.Icon size={drawer ? 22 : 18} aria-hidden="true" />
-              <span>{choice.label}</span>
-            </button>
-          ))}
+          {choices.map((choice, index) => {
+            const itemDisabled = choice.id === "voice" ? voiceNoteDisabled : capacity.full;
+            return (
+              <button
+                key={choice.id}
+                ref={(element) => {
+                  items.current[index] = element;
+                }}
+                type="button"
+                aria-disabled={itemDisabled || undefined}
+                title={choice.id === "voice" ? voiceNoteReason : undefined}
+                tabIndex={activeIndex === index || (activeIndex === null && index === 0) ? 0 : -1}
+                {...getItemProps({ onClick: () => choose(choice) })}
+              >
+                <choice.Icon size={drawer ? 22 : 18} aria-hidden="true" />
+                <span>{choice.label}</span>
+              </button>
+            );
+          })}
         </div>
       </div>
     </FloatingFocusManager>
@@ -196,7 +219,7 @@ export default function AttachmentPicker({
       >
         <Plus size={18} aria-hidden="true" />
       </button>
-      {touchChoices.map((choice) => (
+      {fileChoices.map((choice) => (
         <input
           key={choice.id}
           ref={(element) => {

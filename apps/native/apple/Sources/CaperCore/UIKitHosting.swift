@@ -19,6 +19,7 @@ import UniformTypeIdentifiers
     public static func attachDrawer(chat: ChatModel, inThread: Bool = false, presenter: (() -> UIViewController?)? = nil,
                                     dockInset: CGFloat = 0, dockHeight: CGFloat = 0, dockRoom: @escaping () -> CGFloat = { 0 },
                                     dockMoved: @escaping (CGFloat) -> Void = { _ in }, dockOverflow: @escaping () -> CGFloat = { 0 },
+                                    startVoiceNote: (@MainActor () -> Void)? = nil,
                                     close: (() -> Void)? = nil) -> UIViewController? {
         guard let target = chat.attachmentTarget(inThread: inThread) else { return nil }
         let draft = AttachDrawerDraft(
@@ -27,7 +28,8 @@ import UniformTypeIdentifiers
             remove: { chat.removeAttachmentDraft(id: $0) },
             canSend: { chat.canPressSend(inThread: inThread) },
             send: { Task { await chat.send(inThread: inThread) } },
-            valid: { chat.canAttach && chat.attachmentTarget(inThread: inThread) == target })
+            valid: { chat.canAttach && chat.attachmentTarget(inThread: inThread) == target },
+            startVoiceNote: startVoiceNote)
         let box = WeakController()
         let host = UIKitAttachDrawer(mode: .attach(draft), presenter: presenter, dockInset: dockInset,
                                      dockHeight: dockHeight, dockRoom: dockRoom, dockMoved: dockMoved, dockOverflow: dockOverflow) { if let close { close() } else { box.value?.dismiss(animated: false) } }
@@ -325,7 +327,14 @@ private final class WeakController {
             send: { if current() { await base.send($0) } else { AttachmentStaging.remove($0.fileURL) } },
             stage: { if current() { base.stage($0) } else { AttachmentStaging.remove($0.fileURL) } },
             transcribe: { recording in guard current(), let transcribe = base.transcribe else { throw CancellationError() }; return try await transcribe(recording) },
-            insert: { current() && (base.insert?($0) ?? false) }, liveDictation: base.liveDictation, isCurrent: current)
+            insert: { current() && (base.insert?($0) ?? false) },
+            sendDraft: { if current() { base.sendDraft?() } },
+            liveDictation: base.liveDictation, isCurrent: current)
+    }
+
+    /// Starts an iMessage-style voice note from the `+` attach drawer.
+    public func startVoiceNote() {
+        session.begin(handsFree: true, asVoiceNote: true)
     }
 
     /// While recording, the bar sits above the field, which stays editable.

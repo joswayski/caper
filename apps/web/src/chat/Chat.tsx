@@ -2031,6 +2031,7 @@ export default function Chat({
         getVoiceSendOnStop()
           ? recordVoice(recording, threadRootId, options?.broadcast)
           : stageVoice(recording, threadRootId),
+      onSendVoice: (recording, options) => recordVoice(recording, threadRootId, options?.broadcast),
       sendOnStop,
       blockedReason: staged.some((draft) => draft.voice)
         ? "Remove the voice message to record another"

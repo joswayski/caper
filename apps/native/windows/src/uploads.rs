@@ -1319,7 +1319,7 @@ impl App {
                 }
                 return;
             }
-            Part::Attach => return self.pick_files(),
+            Part::Attach => return self.open_attach_menu(),
             Part::Gif => return self.toggle_gifs(None),
             Part::Emoji => return self.toggle_composer_emoji(None),
             Part::Schedule => return self.open_schedule(),

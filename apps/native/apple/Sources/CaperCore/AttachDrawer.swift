@@ -71,6 +71,8 @@ struct AttachDrawerDraft {
     let send: () -> Void
     /// False once the draft can't take files (conversation changed, uploads off); the drawer closes.
     let valid: () -> Bool
+    /// Starts an inline iMessage-style voice note recording from `+ → Voice note`.
+    var startVoiceNote: (@MainActor () -> Void)? = nil
 }
 
 /// What the drawer is for: adding files to a message draft, or choosing one
@@ -509,6 +511,13 @@ struct AttachDrawer: View {
                 .accessibilityIdentifier("attach-drawer-photos")
             toolbarItem("Files", icon: "paperclip", selected: false) { if full { nudge() } else { showingFiles = true } }
                 .accessibilityIdentifier("attach-drawer-files")
+            if let startVoiceNote = draft?.startVoiceNote {
+                toolbarItem("Voice note", icon: "audio-lines", selected: false) {
+                    close()
+                    startVoiceNote()
+                }
+                .accessibilityIdentifier("attach-drawer-voice-note")
+            }
         }
         .padding(.horizontal, 12).padding(.top, 6).padding(.bottom, 4)
     }

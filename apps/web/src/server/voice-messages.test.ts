@@ -14,12 +14,14 @@ import {
 } from "../chat/types.ts";
 import { AttachmentUpload, voicePreparedFile, type UploadTransport } from "../chat/uploads.ts";
 import { VOICE_BARS, VoiceTranscript } from "../chat/VoiceMessage.tsx";
+import { createStrataSeed, PRISMATIC_PALETTE, strataEnvelope, StrataWave } from "../chat/strata.ts";
 import {
   attachmentLabel,
   attachmentsExcerpt,
   decodeWaveform,
   dictationInsert,
   dictationText,
+  encodeWav,
   encodeWaveform,
   formatVoiceDuration,
   isVoiceAttachment,
@@ -612,4 +614,39 @@ test("dictation posts the recording as is and explains each failure", async (t) 
   }
   fetcher.mockRejectedValueOnce(new TypeError("Failed to fetch"));
   await assert.rejects(transcribeVoice(recording), /connection/);
+});
+
+test("encodeWav produces a valid mono 16-bit RIFF WAV header and voiceFilename maps wav", async () => {
+  assert.equal(voiceFilename("audio/wav"), "voice-message.wav");
+  const samples = new Int16Array([0, 12_000, -12_000, 32_767]);
+  const blob = encodeWav(samples, 24_000);
+  assert.equal(blob.type, "audio/wav");
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  assert.equal(bytes.byteLength, 44 + samples.length * 2);
+  assert.equal(String.fromCharCode(...bytes.slice(0, 4)), "RIFF");
+  assert.equal(String.fromCharCode(...bytes.slice(8, 12)), "WAVE");
+  const view = new DataView(bytes.buffer);
+  assert.equal(view.getUint16(22, true), 1);
+  assert.equal(view.getUint32(24, true), 24_000);
+  assert.equal(view.getInt16(44 + 2, true), 12_000);
+  assert.equal(view.getInt16(44 + 4, true), -12_000);
+});
+
+test("StrataWave randomizes prismatic palette and turbulence with a wider smooth left fade", () => {
+  const seedA = createStrataSeed("prismatic", () => 0.15);
+  const seedB = createStrataSeed("prismatic", () => 0.85);
+  assert.equal(seedA.colors.length, PRISMATIC_PALETTE.length);
+  assert.notDeepEqual(seedA.colors, seedB.colors);
+  assert.notDeepEqual(seedA.turbulence, seedB.turbulence);
+  // Left edge fades smoothly across the left 38%, reaching full height in the middle.
+  assert.equal(strataEnvelope(0), 0);
+  assert.ok(strataEnvelope(0.19) > 0.1 && strataEnvelope(0.19) < 0.7);
+  assert.ok(strataEnvelope(0.5) > 0.99);
+  assert.equal(strataEnvelope(1), 0);
+  const wave = new StrataWave("prismatic", seedA);
+  wave.sample(0.8);
+  assert.equal(wave.step(100, false), 0);
+  const frac = wave.step(114, false);
+  assert.ok(frac > 0.45 && frac < 0.55);
+  assert.equal(wave.step(200, true), 0);
 });

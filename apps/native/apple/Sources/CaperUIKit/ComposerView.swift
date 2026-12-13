@@ -455,51 +455,20 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     /// The rows are folding away; the content leaves when they have.
     private var closingAccessories = false
 
-    /// The microphone and, while it records, the bar above the box. The draft
-    /// stays editable and the keyboard stays up, so typing carries on.
+    /// Inline voice slot: swaps directly without janky fade/slide layout jumps.
     func showVoice(button: UIView?, bar: UIView, recording: Bool) {
         microphone.show(button)
-        microphone.isHidden = button == nil
+        microphone.isHidden = button == nil || recording
         guard recording != showingRecording else { return }
         showingRecording = recording
         voiceTransition += 1
-        let transition = voiceTransition
-        // Opening and closing glide, easing in and out: the box makes room as
-        // the bar fades up into it, and closing fades the bar's last look while
-        // the room folds away. Under Reduce Motion (or offscreen) it simply swaps.
-        let still = UIAccessibility.isReduceMotionEnabled || window == nil
-        let root = superview ?? self
-        if !still { root.layoutIfNeeded() }
         recordingSnapshot?.removeFromSuperview(); recordingSnapshot = nil
-        if !recording, !still, let last = bar.snapshotView(afterScreenUpdates: false) {
-            // The bar leaves its slot now; its picture stays pinned to the top while the slot folds.
-            last.frame = CGRect(origin: .zero, size: recordingBar.bounds.size)
-            last.autoresizingMask = []
-            recordingBar.addSubview(last)
-            recordingSnapshot = last
-        }
         recordingBar.show(recording ? bar : nil)
         recordingBarHeight.isActive = recording
-        recordingBarGap.constant = recording ? 8 : 0
-        guard !still else {
-            recordingBar.isHidden = !recording; recordingBar.alpha = 1; recordingBar.transform = .identity
-            return
-        }
-        recordingBar.isHidden = false
-        if recording {
-            recordingBar.alpha = 0
-            recordingBar.transform = CGAffineTransform(translationX: 0, y: 6)
-        }
-        UIView.animate(withDuration: recording ? 0.28 : 0.22, delay: 0,
-                       options: [.curveEaseInOut, .allowUserInteraction, .beginFromCurrentState]) {
-            self.recordingBar.alpha = recording ? 1 : 0
-            self.recordingBar.transform = .identity
-            root.layoutIfNeeded()
-        } completion: { _ in
-            guard transition == self.voiceTransition, !recording else { return }
-            self.recordingSnapshot?.removeFromSuperview(); self.recordingSnapshot = nil
-            self.recordingBar.isHidden = true; self.recordingBar.alpha = 1
-        }
+        recordingBarGap.constant = recording ? 6 : 0
+        recordingBar.isHidden = !recording
+        recordingBar.alpha = 1
+        recordingBar.transform = .identity
     }
 
     /// The model's draft, written back only when it differs (a send clears it)

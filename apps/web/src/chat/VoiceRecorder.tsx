@@ -1,37 +1,50 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
-import { AudioLines, Check, ChevronUp, CircleAlert, LockKeyhole, Mic, RotateCcw, Square, Trash2 } from "lucide-react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+  type RefObject,
+} from "react";
+import { ArrowUp, CircleAlert, Mic, Pause, Play, Plus, RotateCcw, Square, Trash2, X } from "lucide-react";
 import { haptics } from "../haptics.ts";
 import { callAudio } from "../media/call-audio.ts";
 import type { ComposerInput } from "./MentionTextarea.tsx";
+import { drawPreviewWaveform, StrataWave } from "./strata.ts";
 import {
-  HOLD_TAP_MS,
-  LIVE_BAR_MS,
-  LiveBars,
-  liveBarLevel,
-  liveBarShape,
-  loudness,
+  claimVoicePlayback,
+  decodeWaveform,
   dictationInsert,
+  dictationText,
+  formatVoiceDuration,
+  loudness,
+  MAX_VOICE_MS,
+  mergeVoiceRecordings,
   openLiveDictation,
+  releaseVoicePlayback,
+  resampleWaveform,
   startVoiceRecording,
   stopVoicePlayback,
   transcribeVoice,
-  formatVoiceDuration,
   VoiceRecordingError,
   type LiveDictation,
   type VoiceRecorder,
   type VoiceRecording,
 } from "./voice.ts";
 
-/** What a conversation offers a composer for voice messages. */
+/** What a conversation offers a composer for dictation and voice notes. */
 export interface VoiceComposer {
-  /** A finished recording: staged in the composer, or sent on its own when the
-   * "send as soon as I stop recording" preference is on. */
+  /** Stages or sends a finished voice recording (legacy fallback). */
   onRecorded: (recording: VoiceRecording, options?: { broadcast?: boolean }) => void;
-  /** Whether stopping sends (the preference), for the bar's wording. */
+  /** Sends a voice note directly from the inline preview pill. */
+  onSendVoice?: (recording: VoiceRecording, options?: { broadcast?: boolean }) => void;
+  /** Whether stopping sends (legacy preference). */
   sendOnStop?: boolean;
-  /** Why the microphone can't record right now, such as a staged voice message. */
+  /** Why a voice note can't be recorded right now. */
   blockedReason?: string;
-  /** A send-on-stop recording is uploading or being handed to the send. */
+  /** A voice note is uploading or being handed to send. */
   sending?: boolean;
   /** Its upload failed; Retry sends the same recording again. */
   error?: string;
@@ -39,105 +52,92 @@ export interface VoiceComposer {
   onDiscard?: () => void;
 }
 
-/** Sliding a held recording this far up locks it: it carries on hands-free. */
-const LOCK_PX = 72;
 const HINT_MS = 2_500;
-/** Live meter bars: 3px pills 6px apart, never shorter than a 3px dot. */
-const LIVE_BAR_PX = 3;
-const LIVE_STEP_PX = 6;
-const LIVE_MIN_PX = 3;
-/** A theme colour as `[r, g, b]`: the canvas normalizes any CSS colour to hex or rgba(). */
-function themeRgb(context: CanvasRenderingContext2D, color: string): number[] {
-  context.fillStyle = "#000";
-  context.fillStyle = color.trim() || "#000";
-  const value = String(context.fillStyle);
-  if (value.startsWith("#")) return [1, 3, 5].map((at) => parseInt(value.slice(at, at + 2), 16));
-  return (value.match(/[\d.]+/g) ?? []).slice(0, 3).map(Number);
-}
+/** Delay before showing "Starting mic…" so fast opens never flash for a frame. */
+const STARTING_DELAY_MS = 350;
+/** Delay before spinning the clicked Stop/Send button so fast finishes never flash. */
+const FINISHING_DELAY_MS = 250;
+/** Show a quiet remaining-time warning only in the final 30 s of the 10-minute cap. */
+const CAP_WARN_MS = MAX_VOICE_MS - 30_000;
 
-/** The bar's height changes (opening, closing, words wrapping onto a new
- * line) glide with a gentle ease in and out instead of jumping. */
-const BAR_OPEN_MS = 280;
-const BAR_CLOSE_MS = 200;
-const BAR_EASE = "cubic-bezier(0.45, 0, 0.2, 1)";
-
-const touchLayout = () => window.matchMedia("(max-width: 760px), (pointer: coarse)").matches;
 const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-type Phase = "idle" | "starting" | "recording";
-/** What stopping does: insert the words into the draft, or keep the voice message. */
-type Intent = "dictate" | "voice";
-/** A dictation being transcribed, or one that failed and still holds its audio.
- * `words` (and the recording's length): Done's live words, which the bar keeps
- * showing until they land in the draft, so the bar and the draft swap once. */
-type Dictation = { recording: VoiceRecording; error?: string; words?: string; elapsed?: number };
-/** Hands-free (tap or click, then Stop); a touch still down but not yet a
- * hold, shown like hands-free so a tap never flashes the hold hints; or
- * press-and-hold (release stops, slide up locks). */
-type Mode = "free" | "press" | "hold";
+type Flow =
+  | { kind: "idle" }
+  | { kind: "dictate"; phase: "starting" | "recording" | "finishing"; finishAction?: "draft" | "send" }
+  | { kind: "voice-note"; phase: "starting" | "recording"; base?: VoiceRecording }
+  | { kind: "voice-note-preview"; recording: VoiceRecording; url: string };
+
+type FailedDictation = { recording: VoiceRecording; error: string; sendAfter?: boolean };
 
 /**
- * The composer's microphone. A tap or click dictates: the input row becomes the
- * recording bar (discard, timer, live level, "Voice note" and a pulsing
- * Done) with the words appearing above it as they are spoken, and Done (or
- * Enter) inserts them at the caret. "Voice note" keeps the recording as a voice message instead;
- * Escape discards. Touch layouts press and hold for a voice message instead
- * of a "Voice note" button, as in WhatsApp and Telegram: release stops, and
- * sliding up locks the recording hands-free (then Stop ends it). The bar
- * rises above the draft, which stays editable (the keyboard stays open), and
- * while the words come back the microphone spins. A voice message is staged
- * in the composer, or sent when the person chose "Send voice messages as soon
- * as I stop recording". A failed transcription keeps the audio: retry, or keep
- * it as a voice message. Hearing no words just shakes the field.
+ * Composer microphone and iMessage-style voice note controller.
+ *
+ * - Clicking the microphone dictates inline inside the existing composer box:
+ *   zero layout shift, randomized prismatic Multi-strata Signal Drift waveform,
+ *   silent background live streaming, no timer, and Stop (■ insert into draft)
+ *   + Send (↑ finish and send immediately) anchored where the mic sat.
+ * - Choosing "+ → Voice note" opens a matching 44 px botanical-tinted pill for
+ *   recording, then switches in place to a playable, scrubbable preview pill
+ *   with + Resume (append more audio), × Discard, and ↑ Send.
  */
 export function useVoiceRecorder({
   voice,
   disabled,
+  hasDraft = false,
   returnFocus,
+  onSendText,
 }: {
   voice: VoiceComposer | undefined;
   disabled: boolean;
+  /** Whether the composer currently has non-empty draft text. */
+  hasDraft?: boolean;
   /** The draft: focus returns here and dictated words are inserted at its caret. */
   returnFocus?: RefObject<ComposerInput | null>;
-}): { button: ReactNode; bar: ReactNode; notice: ReactNode; active: boolean } {
-  const [phase, setPhase] = useState<Phase>("idle");
-  const [mode, setMode] = useState<Mode>("free");
-  const [intent, setIntent] = useState<Intent>("dictate");
-  const [dictation, setDictation] = useState<Dictation>();
-  /** The words so far, while dictating. */
-  const [words, setWords] = useState("");
-  const shown = useRef({ words, elapsed: 0 });
-  const live = useRef<LiveDictation>(undefined);
-  const [elapsed, setElapsed] = useState(0);
-  shown.current = { words, elapsed };
-  /** How far a hold has slid up (negative px); the lock follows it. */
-  const [lift, setLift] = useState(0);
+  /** Called by ↑ (Finish and send) after inserting the dictated words into the draft. */
+  onSendText?: (text: string) => void;
+}): {
+  button: ReactNode;
+  inline: ReactNode;
+  voicePill: ReactNode;
+  notice: ReactNode;
+  /** Non-undefined while dictating inline inside `<form>`. */
+  dictating: "empty" | "draft" | undefined;
+  /** True while either dictation or voice-note capture/preview is open. */
+  active: boolean;
+  /** Opens the iMessage-style voice note recorder (invoked from `+` Attach menu). */
+  startVoiceNote: (() => void) | undefined;
+} {
+  const [flow, setFlow] = useState<Flow>({ kind: "idle" });
+  const [failed, setFailed] = useState<FailedDictation>();
   const [error, setError] = useState<string>();
   const [hint, setHint] = useState<string>();
-  /** The bar is folding away after recording ended. */
-  const [leaving, setLeaving] = useState(false);
-  const lastBar = useRef<ReactNode>(null);
-  const recorder = useRef<VoiceRecorder>(undefined);
+  const [elapsed, setElapsed] = useState(0);
+  const [slowStarting, setSlowStarting] = useState(false);
+  const [slowFinishing, setSlowFinishing] = useState(false);
+
+  const flowRef = useRef(flow);
+  flowRef.current = flow;
   const session = useRef(0);
-  const hold = useRef<{
-    id: number;
-    y: number;
-    downAt: number;
-    released: boolean;
-    /** Down for longer than a tap: a voice message. */
-    held: boolean;
-    locked: boolean;
-    timer: ReturnType<typeof setTimeout>;
-  }>(undefined);
-  const meter = useRef<HTMLCanvasElement>(null);
-  const bars = useRef(new LiveBars());
-  /** The press that ends in this click was handled by the pointer, so the click is not a toggle. */
-  const pressed = useRef(false);
+  const recorder = useRef<VoiceRecorder>(undefined);
+  const live = useRef<LiveDictation>(undefined);
   const transcribing = useRef<AbortController>(undefined);
-  const intentRef = useRef(intent);
-  intentRef.current = intent;
-  const onRecorded = useRef(voice?.onRecorded);
-  onRecorded.current = voice?.onRecorded;
+  const strata = useRef<StrataWave>(new StrataWave("prismatic"));
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const onSendTextRef = useRef(onSendText);
+  onSendTextRef.current = onSendText;
+  const voiceRef = useRef(voice);
+  voiceRef.current = voice;
+
+  // Revoke local object URL whenever a preview recording is replaced or unmounted.
+  const previewUrlRef = useRef<string | undefined>(undefined);
+  const setFlowSafe = useCallback((next: Flow) => {
+    const prevUrl = previewUrlRef.current;
+    const nextUrl = next.kind === "voice-note-preview" ? next.url : undefined;
+    if (prevUrl && prevUrl !== nextUrl) URL.revokeObjectURL(prevUrl);
+    previewUrlRef.current = nextUrl;
+    setFlow(next);
+  }, []);
 
   useEffect(() => {
     if (!hint) return;
@@ -145,106 +145,200 @@ export function useVoiceRecorder({
     return () => clearTimeout(timer);
   }, [hint]);
 
-  const reset = useCallback((focus: boolean) => {
-    session.current++;
-    recorder.current = undefined;
-    live.current = undefined;
-    setWords("");
-    clearTimeout(hold.current?.timer);
-    hold.current = undefined;
-    setPhase("idle");
-    bars.current = new LiveBars();
-    setElapsed(0);
-    setLift(0);
-    if (focus) requestAnimationFrame(() => returnFocus?.current?.focus());
-  }, []);
+  // Delay "Starting mic…" so quick opens (<350 ms) never flash.
+  const isStarting = (flow.kind === "dictate" || flow.kind === "voice-note") && flow.phase === "starting";
+  useEffect(() => {
+    if (!isStarting) {
+      setSlowStarting(false);
+      return;
+    }
+    const timer = setTimeout(() => setSlowStarting(true), STARTING_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [isStarting]);
 
-  const discard = useCallback(
-    (focus = true) => {
+  // Delay finishing spinner so quick live-dictation completions (<250 ms) never flash.
+  const isFinishing = flow.kind === "dictate" && flow.phase === "finishing";
+  useEffect(() => {
+    if (!isFinishing) {
+      setSlowFinishing(false);
+      return;
+    }
+    const timer = setTimeout(() => setSlowFinishing(true), FINISHING_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [isFinishing]);
+
+  const resetAll = useCallback(
+    (focus: boolean) => {
+      session.current++;
       recorder.current?.cancel();
+      recorder.current = undefined;
       live.current?.close();
-      reset(focus);
+      live.current = undefined;
+      transcribing.current?.abort();
+      transcribing.current = undefined;
+      setElapsed(0);
+      setFlowSafe({ kind: "idle" });
+      if (focus) requestAnimationFrame(() => returnFocus?.current?.focus());
     },
-    [reset],
+    [returnFocus, setFlowSafe],
   );
 
-  /** `spoken`: the live words, when they came back; otherwise the recording is transcribed. */
-  const insert = useCallback(
-    async (
-      recording: VoiceRecording,
-      spoken?: Promise<string | undefined>,
-      settling?: { words: string; elapsed: number },
-    ) => {
+  const nudgeComposer = useCallback(() => {
+    haptics.refuse();
+    const form = returnFocus?.current?.closest("form");
+    if (!form) return;
+    form.removeAttribute("data-nudge");
+    void form.offsetWidth;
+    form.setAttribute("data-nudge", "");
+    form.addEventListener("animationend", () => form.removeAttribute("data-nudge"), { once: true });
+  }, [returnFocus]);
+
+  const applyDictationText = useCallback(
+    (recording: VoiceRecording, text: string, sendAfter: boolean) => {
+      const input = returnFocus?.current;
+      if (!text) {
+        setFlowSafe({ kind: "idle" });
+        setFailed(undefined);
+        nudgeComposer();
+        return;
+      }
+      if (!input) {
+        setFlowSafe({ kind: "idle" });
+        setFailed({ recording, error: "Could not insert text into the composer.", sendAfter });
+        return;
+      }
+      const start = input.selectionStart;
+      const end = input.selectionEnd;
+      const inserted = dictationText(input.value.slice(0, start), input.value.slice(end), text);
+      const nextFull = `${input.value.slice(0, start)}${inserted}${input.value.slice(end)}`;
+      if (!dictationInsert(input, text)) {
+        setFlowSafe({ kind: "idle" });
+        setFailed({ recording, error: "Messages must be 4,000 characters or fewer.", sendAfter });
+        return;
+      }
+      setFailed(undefined);
+      setFlowSafe({ kind: "idle" });
+      if (sendAfter && onSendTextRef.current) {
+        onSendTextRef.current(nextFull);
+      } else {
+        requestAnimationFrame(() => input.focus());
+      }
+    },
+    [nudgeComposer, returnFocus, setFlowSafe],
+  );
+
+  const transcribeAndApply = useCallback(
+    async (recording: VoiceRecording, spoken: Promise<string | undefined> | undefined, sendAfter: boolean) => {
       transcribing.current?.abort();
       const abort = new AbortController();
       transcribing.current = abort;
-      setDictation({ recording, ...settling });
       try {
         const text = (await spoken) ?? (abort.signal.aborted ? "" : await transcribeVoice(recording, abort.signal));
         if (abort.signal.aborted) return;
-        const input = returnFocus?.current;
-        if (!text) {
-          // Nothing to keep or retry: the microphone is right there, so shake
-          // the field and hand it back.
-          setDictation(undefined);
-          haptics.refuse();
-          const form = input?.closest("form");
-          if (form) {
-            form.removeAttribute("data-nudge");
-            void form.offsetWidth;
-            form.setAttribute("data-nudge", "");
-            form.addEventListener("animationend", () => form.removeAttribute("data-nudge"), { once: true });
-          }
-        } else if (!input || !dictationInsert(input, text))
-          setDictation({ recording, error: "Messages must be 4,000 characters or fewer." });
-        else setDictation(undefined);
+        applyDictationText(recording, text, sendAfter);
       } catch (cause) {
         if (abort.signal.aborted) return;
-        setDictation({ recording, error: cause instanceof Error ? cause.message : "Transcription failed. Try again." });
+        setFlowSafe({ kind: "idle" });
+        setFailed({
+          recording,
+          error: cause instanceof Error ? cause.message : "Transcription failed. Try again.",
+          sendAfter,
+        });
       }
     },
-    [],
+    [applyDictationText, setFlowSafe],
   );
 
-  const finish = useCallback(
-    async (focus: boolean, as: Intent) => {
+  const finishDictation = useCallback(
+    async (action: "draft" | "send") => {
       const current = recorder.current;
-      if (!current) return;
-      // Done asks for the last words straight away; a voice note drops them.
+      if (!current) {
+        resetAll(true);
+        return;
+      }
       const dictated = live.current;
-      const spoken = as === "dictate" ? dictated?.finish() : undefined;
-      // Taken before reset clears them: the bar keeps showing these until they land.
-      const settling = spoken && shown.current.words ? { ...shown.current } : undefined;
-      if (as !== "dictate") dictated?.close();
-      reset(focus);
+      const spoken = dictated?.finish();
+      recorder.current = undefined;
+      live.current = undefined;
+      const id = session.current;
+      setFlowSafe({ kind: "dictate", phase: "finishing", finishAction: action });
       try {
         const recording = await current.stop();
+        if (session.current !== id) {
+          dictated?.close();
+          return;
+        }
         if (!recording) {
           dictated?.close();
-          setHint("Too short to keep. Record for at least a second.");
-        } else if (as === "dictate") void insert(recording, spoken, settling);
-        else onRecorded.current?.(recording);
+          setFlowSafe({ kind: "idle" });
+          requestAnimationFrame(() => returnFocus?.current?.focus());
+          return;
+        }
+        await transcribeAndApply(recording, spoken, action === "send");
       } catch (cause) {
         dictated?.close();
+        if (session.current !== id) return;
+        setFlowSafe({ kind: "idle" });
         setError(cause instanceof Error ? cause.message : "Recording failed. Try again.");
       }
     },
-    [reset, insert],
+    [resetAll, returnFocus, setFlowSafe, transcribeAndApply],
   );
 
-  const start = async (next: Mode) => {
-    if (phase !== "idle" || disabled || !voice || dictation) return;
+  const stopVoiceNoteToPreview = useCallback(async () => {
+    const current = recorder.current;
+    const currentFlow = flowRef.current;
+    if (!current || currentFlow.kind !== "voice-note") {
+      resetAll(true);
+      return;
+    }
+    const base = currentFlow.base;
+    const id = session.current;
+    recorder.current = undefined;
+    try {
+      const recording = await current.stop();
+      if (session.current !== id) return;
+      if (!recording) {
+        if (base) {
+          // Resumed take was <1s: keep the existing preview recording intact.
+          setFlowSafe({ kind: "voice-note-preview", recording: base, url: URL.createObjectURL(base.blob) });
+          return;
+        }
+        setFlowSafe({ kind: "idle" });
+        setHint("Too short to keep. Record for at least a second.");
+        return;
+      }
+      const finalRecording = base ? await mergeVoiceRecordings(base, recording) : recording;
+      if (session.current !== id) return;
+      setElapsed(finalRecording.durationMs);
+      setFlowSafe({
+        kind: "voice-note-preview",
+        recording: finalRecording,
+        url: URL.createObjectURL(finalRecording.blob),
+      });
+    } catch (cause) {
+      if (session.current !== id) return;
+      if (base) {
+        setFlowSafe({ kind: "voice-note-preview", recording: base, url: URL.createObjectURL(base.blob) });
+      } else {
+        setFlowSafe({ kind: "idle" });
+      }
+      setError(cause instanceof Error ? cause.message : "Recording failed. Try again.");
+    }
+  }, [resetAll, setFlowSafe]);
+
+  const startDictation = useCallback(async () => {
+    if (flowRef.current.kind !== "idle" || disabled || !voiceRef.current) return;
     stopVoicePlayback();
     setError(undefined);
     setHint(undefined);
+    setFailed(undefined);
     const id = ++session.current;
-    setMode(next);
-    setIntent("dictate");
-    setPhase("starting");
-    bars.current = new LiveBars();
+    strata.current = new StrataWave("prismatic");
     setElapsed(0);
-    const dictated = openLiveDictation((text) => {
-      if (session.current === id) setWords(text);
+    setFlowSafe({ kind: "dictate", phase: "starting" });
+    const dictated = openLiveDictation(() => {
+      // Stream silently in the background so finishing is nearly instant with no live-text distraction.
     });
     live.current = dictated;
     try {
@@ -252,353 +346,289 @@ export function useVoiceRecorder({
         onPcm: (pcm) => dictated.send(pcm),
         onLevel: (rms) => {
           if (session.current !== id) return;
-          const now = performance.now();
-          bars.current.sample(loudness(rms), now);
-          // Re-render only when the shown second changes; the meter draws itself.
-          const next = now - started.startedAt;
+          strata.current.sample(loudness(rms));
+          const next = performance.now() - started.startedAt;
           setElapsed((shown) => (Math.floor(shown / 1000) === Math.floor(next / 1000) ? shown : next));
         },
         onLimit: (lost) => {
           if (session.current !== id) return;
-          void finish(false, intentRef.current);
-          // What was captured is kept; say why it ended early.
-          if (lost) setError("The microphone disconnected, so the recording stopped.");
+          void finishDictation("draft");
+          if (lost) setError("The microphone disconnected, so dictation stopped.");
         },
       });
-      // Discarded or unmounted while the microphone was starting (for example
-      // during the permission prompt): record nothing.
       if (session.current !== id) {
         started.cancel();
         dictated.close();
         return;
       }
       recorder.current = started;
-      // A press released before the microphone started was a tap: keep recording hands-free.
-      const held = next === "press" && !!hold.current && !hold.current.released;
-      if (next === "press" && !held) setMode("free");
-      setPhase("recording");
-      // A click leaves focus on the microphone: give it back to the draft so
-      // typing carries on (Enter is Done). Touch never moved it, so the
-      // keyboard stays as it was.
-      if (!held && next === "free") requestAnimationFrame(() => returnFocus?.current?.focus());
+      setFlowSafe({ kind: "dictate", phase: "recording" });
     } catch (cause) {
       dictated.close();
       if (session.current !== id) return;
-      reset(false);
+      resetAll(false);
       setError(
         cause instanceof VoiceRecordingError || cause instanceof Error ? cause.message : "Recording failed. Try again.",
       );
     }
-  };
+  }, [disabled, finishDictation, resetAll, setFlowSafe]);
 
-  // Draw the live bars every frame: they scroll smoothly between additions
-  // (reduced motion steps instead), arrive flat at the right and swell, and
-  // pinch and fade toward the left.
+  const startVoiceNote = useCallback(
+    async (base?: VoiceRecording) => {
+      if (disabled || !voiceRef.current) return;
+      if (flowRef.current.kind !== "idle" && flowRef.current.kind !== "voice-note-preview") return;
+      stopVoicePlayback();
+      setError(undefined);
+      setHint(undefined);
+      setFailed(undefined);
+      const id = ++session.current;
+      strata.current = new StrataWave("botanical");
+      const baseMs = base?.durationMs ?? 0;
+      setElapsed(baseMs);
+      setFlowSafe({ kind: "voice-note", phase: "starting", base });
+      try {
+        const started = await startVoiceRecording({
+          onLevel: (rms) => {
+            if (session.current !== id) return;
+            strata.current.sample(loudness(rms));
+            const next = Math.min(MAX_VOICE_MS, baseMs + (performance.now() - started.startedAt));
+            setElapsed((shown) => (Math.floor(shown / 1000) === Math.floor(next / 1000) ? shown : next));
+            if (next >= MAX_VOICE_MS) void stopVoiceNoteToPreview();
+          },
+          onLimit: (lost) => {
+            if (session.current !== id) return;
+            void stopVoiceNoteToPreview();
+            if (lost) setError("The microphone disconnected, so the recording stopped.");
+          },
+        });
+        if (session.current !== id) {
+          started.cancel();
+          return;
+        }
+        recorder.current = started;
+        setFlowSafe({ kind: "voice-note", phase: "recording", base });
+      } catch (cause) {
+        if (session.current !== id) return;
+        if (base) {
+          setFlowSafe({ kind: "voice-note-preview", recording: base, url: URL.createObjectURL(base.blob) });
+        } else {
+          resetAll(false);
+        }
+        setError(
+          cause instanceof VoiceRecordingError || cause instanceof Error
+            ? cause.message
+            : "Recording failed. Try again.",
+        );
+      }
+    },
+    [disabled, resetAll, setFlowSafe, stopVoiceNoteToPreview],
+  );
+
+  // 60 fps Multi-strata canvas loop while dictating or recording a voice note.
+  const drawing =
+    (flow.kind === "dictate" && (flow.phase === "starting" || flow.phase === "recording")) ||
+    (flow.kind === "voice-note" && (flow.phase === "starting" || flow.phase === "recording"));
   useEffect(() => {
-    if (phase !== "recording") return;
+    if (!drawing) return;
     const still = reducedMotion();
     let frame = 0;
-    /** Quiet bars are the theme's muted text; loud ones its text, so they read on light and dark themes. */
-    let palette: { quiet: number[]; loud: number[] } | undefined;
-    const draw = () => {
+    const draw = (now: number) => {
       frame = requestAnimationFrame(draw);
-      const canvas = meter.current;
+      const canvas = canvasRef.current;
       const context = canvas?.getContext("2d");
       if (!canvas || !context) return;
       const width = canvas.clientWidth;
       const height = canvas.clientHeight;
+      if (width <= 0 || height <= 0) return;
       const ratio = window.devicePixelRatio || 1;
-      if (canvas.width !== Math.round(width * ratio) || canvas.height !== Math.round(height * ratio)) {
-        canvas.width = Math.round(width * ratio);
-        canvas.height = Math.round(height * ratio);
+      const targetW = Math.round(width * ratio);
+      const targetH = Math.round(height * ratio);
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
       }
-      if (!palette) {
-        const style = getComputedStyle(canvas);
-        palette = {
-          quiet: themeRgb(context, style.getPropertyValue("--text-muted")),
-          loud: themeRgb(context, style.getPropertyValue("--text")),
-        };
-      }
-      const { quiet, loud } = palette;
       context.setTransform(ratio, 0, 0, ratio, 0, 0);
       context.clearRect(0, 0, width, height);
-      const { values, lastBarAt } = bars.current;
-      if (lastBarAt === undefined) return;
-      const progress = still ? 0 : (performance.now() - lastBarAt) / LIVE_BAR_MS;
-      // The forming bar sits at the right edge from the first reading, so speech
-      // shows at once, and slides one step left until it is complete. Readings
-      // land every 20 ms, so a bar can be late: keep sliding rather than pausing,
-      // and the finished bar lands where the slide has got to (a stall restarts at 3 steps).
-      const shift = Math.min(3, Math.max(0, progress)) * LIVE_STEP_PX;
-      const pending = bars.current.pending;
-      for (let back = 0; back <= values.length; back++) {
-        const x = width - LIVE_BAR_PX - shift - back * LIVE_STEP_PX;
-        if (x < -LIVE_STEP_PX) break;
-        const { scale, alpha } = liveBarShape(x + LIVE_BAR_PX / 2, width);
-        if (alpha < 0.02) continue;
-        const level = liveBarLevel(back === 0 ? pending : values[values.length - back]);
-        const barHeight = Math.max(LIVE_MIN_PX * Math.max(0.6, scale), level * scale * height * 0.94);
-        const barWidth = LIVE_BAR_PX * Math.min(1, Math.max(0.6, scale + 0.4));
-        const warmth = Math.min(1, 0.25 + level * 0.9);
-        const [r, g, b] = quiet.map((from, index) => Math.round(from + (loud[index] - from) * warmth));
-        const left = x + (LIVE_BAR_PX - barWidth) / 2;
-        const top = (height - barHeight) / 2;
-        context.fillStyle = `rgba(${r}, ${g}, ${b}, ${alpha})`;
-        context.beginPath();
-        // Square bars where canvas has no roundRect (Safari before 16).
-        if (context.roundRect) context.roundRect(left, top, barWidth, barHeight, Math.min(barWidth, barHeight) / 2);
-        else context.rect(left, top, barWidth, barHeight);
-        context.fill();
-      }
+      strata.current.draw(context, width, height, now, still);
     };
     frame = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(frame);
-  }, [phase]);
+  }, [drawing]);
 
-  // The hands-free bar's keys: Escape discards and Enter stops, wherever focus is
-  // (the draft keeps focus, so typing carries on).
+  // Keyboard shortcuts while dictating or recording/previewing a voice note.
   useEffect(() => {
-    if (phase === "idle" || mode !== "free") return;
-    const keydown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") discard();
-      // Shift+Enter still adds a line to the draft, which stays editable.
-      else if (event.key === "Enter" && !event.shiftKey && !event.isComposing) void finish(true, intent);
-      else return;
-      event.preventDefault();
-      event.stopPropagation();
+    if (flow.kind === "idle") return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        resetAll(true);
+        return;
+      }
+      if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+        if (flow.kind === "dictate" && flow.phase === "recording") {
+          event.preventDefault();
+          event.stopPropagation();
+          void finishDictation("draft");
+        } else if (flow.kind === "voice-note" && flow.phase === "recording") {
+          event.preventDefault();
+          event.stopPropagation();
+          void stopVoiceNoteToPreview();
+        }
+      }
     };
-    window.addEventListener("keydown", keydown, true);
-    return () => window.removeEventListener("keydown", keydown, true);
-  }, [phase, mode, intent, discard, finish]);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [flow, finishDictation, resetAll, stopVoiceNoteToPreview]);
 
-  // Leaving the conversation never leaves the microphone on.
+  // Never leave the microphone open or object URLs leaked on unmount.
   useEffect(
     () => () => {
       session.current++;
-      if (hold.current) {
-        clearTimeout(hold.current.timer);
-        hold.current = undefined;
-      }
       recorder.current?.cancel();
       live.current?.close();
       transcribing.current?.abort();
+      if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
     },
     [],
   );
 
   useEffect(() => {
-    if (disabled && phase !== "idle") discard(false);
-  }, [disabled]);
+    if (disabled && flowRef.current.kind !== "idle") resetAll(false);
+  }, [disabled, resetAll]);
 
-  const active = phase !== "idle";
-  // A staged voice message only blocks recording another: dictation still works.
-  const blocked = disabled || !!voice?.sending || !!dictation;
-  const voiceBlocked = voice?.blockedReason;
-  const releaseLabel = voice?.sendOnStop ? "Release to send" : "Release to add";
-  /** A dictation's words are on their way: the microphone spins. */
-  const busy = !!dictation && !dictation.error;
-  // Reaching for the microphone initializes the call's noise model, which is
-  // not kept while idle, so the recording starts with it. Never beside a
-  // recording: a second model would compete with the one processing it.
+  const active = flow.kind !== "idle";
+  const blocked = disabled || !!voice?.sending;
   const prepareModel = () => {
     if (!active && !blocked) callAudio().prepare();
   };
-  const micButton = voice ? (
-    <button
-      type="button"
-      className="chat-composer-tool chat-voice-mic"
-      aria-label="Dictate"
-      aria-description={voiceBlocked ? undefined : "Hold to record a voice message"}
-      title="Dictate"
-      data-recording={active || undefined}
-      data-busy={busy || undefined}
-      aria-busy={busy || undefined}
-      disabled={blocked}
-      onPointerEnter={prepareModel}
-      onFocus={prepareModel}
-      onPointerDown={(event) => {
-        pressed.current = false;
-        if (active || blocked || !event.isPrimary || event.button !== 0 || !touchLayout()) return;
-        pressed.current = true;
-        // Keep the keyboard and caret where they are while holding.
-        event.preventDefault();
-        event.currentTarget.setPointerCapture(event.pointerId);
-        const id = event.pointerId;
-        hold.current = {
-          id,
-          y: event.clientY,
-          downAt: performance.now(),
-          released: false,
-          held: false,
-          locked: false,
-          // Still down after a tap's length: a voice message. Show what
-          // releasing and sliding do. Without room for one it stays dictation.
-          timer: setTimeout(() => {
-            const current = hold.current;
-            if (current?.id !== id || current.released || voiceBlocked) return;
-            current.held = true;
-            haptics.hold();
-            setMode("hold");
-            setIntent("voice");
-            // A voice message, not dictation: stop transcribing it.
-            live.current?.close();
-            live.current = undefined;
-            setWords("");
-          }, HOLD_TAP_MS),
-        };
-        setLift(0);
-        void start("press");
-      }}
-      onPointerMove={(event) => {
-        const current = hold.current;
-        if (!current || current.id !== event.pointerId || current.released || !current.held) return;
-        const dy = Math.min(0, event.clientY - current.y);
-        setLift(dy);
-        if (dy < -LOCK_PX) {
-          current.released = true;
-          current.locked = true;
-          clearTimeout(current.timer);
-          haptics.hold();
-          setLift(0);
-          setMode("free");
-        }
-      }}
-      onPointerUp={(event) => {
-        const current = hold.current;
-        if (!current || current.id !== event.pointerId) return;
-        if (current.released) return;
-        current.released = true;
-        clearTimeout(current.timer);
-        setLift(0);
-        // A tap (or a release before the microphone started) dictates
-        // hands-free until Done; releasing a real hold stops the voice message.
-        if (!current.held || !recorder.current) setMode("free");
-        else void finish(false, "voice");
-      }}
-      onPointerCancel={() => {
-        // The browser took the touch: keep recording hands-free rather than lose it.
-        const current = hold.current;
-        if (!current || current.released) return;
-        current.released = true;
-        clearTimeout(current.timer);
-        setLift(0);
-        setMode("free");
-      }}
-      onContextMenu={(event) => event.preventDefault()}
-      onClick={() => {
-        if (pressed.current) {
-          pressed.current = false;
-          return;
-        }
-        if (phase === "idle") void start("free");
-      }}
-    >
-      {/* Transcribing: already sent, so there is nothing to cancel. */}
-      {busy ? <span className="chat-spinner" aria-hidden="true" /> : <Mic size={18} aria-hidden="true" />}
-      {active && mode === "hold" && (
-        <span className="chat-voice-lock" aria-hidden="true">
-          <span style={{ translate: `0 ${(Math.max(-LOCK_PX, lift) / LOCK_PX) * 8}px` }}>
-            <LockKeyhole size={14} />
-          </span>
-          <ChevronUp size={14} style={{ opacity: Math.max(0, 1 + lift / (LOCK_PX / 2)) }} />
-        </span>
-      )}
-    </button>
-  ) : null;
 
-  /** Done's words on their way into the draft: the bar stays, still, until they land. */
-  const settling = busy && dictation.words ? dictation : undefined;
-  const time = formatVoiceDuration(settling?.elapsed ?? elapsed, "floor");
-  // For diagnostics: the call's processing status, or why the browser's is used.
-  const processing = recorder.current?.processing;
-  const dictating = intent === "dictate";
-  const barWords = settling?.words ?? (dictating ? words : "");
-  const open = active || !!settling;
-  const current = !open ? null : (
-    <div
-      className="chat-voice-recorder"
-      data-mode={mode}
-      data-intent={intent}
-      data-processing={processing}
-      role="group"
-      aria-label={dictating ? "Dictating" : "Recording voice message"}
-      // Its buttons never take focus from the draft, so a phone keyboard stays open.
-      onMouseDown={(event) => event.preventDefault()}
-    >
-      {barWords && (
-        <p className="chat-voice-words" aria-live="polite">
-          <span>{barWords}</span>
-        </p>
-      )}
-      {mode === "hold" && (
-        <span className="chat-voice-release" aria-hidden="true">
-          {releaseLabel} · Slide up to lock
-        </span>
-      )}
+  const micButton =
+    voice && flow.kind === "idle" ? (
       <button
         type="button"
-        className="chat-voice-discard"
-        aria-label={dictating ? "Discard dictation" : "Discard voice message"}
-        title="Discard (Esc)"
-        onClick={() => {
-          if (!settling) return discard();
-          transcribing.current?.abort();
-          setDictation(undefined);
-        }}
+        className="chat-composer-tool chat-voice-mic"
+        aria-label="Dictate"
+        title="Dictate"
+        disabled={blocked}
+        onPointerEnter={prepareModel}
+        onFocus={prepareModel}
+        onClick={() => void startDictation()}
       >
-        <Trash2 size={16} aria-hidden="true" />
+        <Mic size={18} aria-hidden="true" />
       </button>
-      <span className="chat-voice-dot" data-live={phase === "recording" || undefined} aria-hidden="true" />
-      <span className="chat-voice-elapsed" role="timer" aria-label={`Recording ${time}`}>
-        {phase === "starting" ? "Starting…" : time}
-      </span>
-      <canvas ref={meter} className="chat-voice-levels" aria-hidden="true" />
-      {/* Touch holds the microphone for a voice message instead. */}
-      {dictating && !settling && !touchLayout() && (
+    ) : null;
+
+  const dictating = flow.kind === "dictate" ? (hasDraft ? "draft" : "empty") : undefined;
+  const remainingCap =
+    flow.kind === "dictate" && elapsed >= CAP_WARN_MS
+      ? formatVoiceDuration(Math.max(0, MAX_VOICE_MS - elapsed), "ceil")
+      : undefined;
+
+  const inline =
+    flow.kind === "dictate" ? (
+      <div
+        className={`chat-dictate-inline${hasDraft ? " chat-dictate-inline-beside" : " chat-dictate-inline-full"}`}
+        role="group"
+        aria-label="Dictating"
+        onMouseDown={(event) => event.preventDefault()}
+      >
+        {flow.phase === "starting" && slowStarting ? (
+          <span className="chat-dictate-hint">Starting mic…</span>
+        ) : (
+          <div className="chat-dictate-wave">
+            <canvas ref={canvasRef} className="chat-dictate-canvas" aria-hidden="true" />
+          </div>
+        )}
+        {remainingCap && <span className="chat-dictate-cap">{remainingCap} left</span>}
         <button
           type="button"
-          className="chat-voice-as-note"
-          title={
-            voiceBlocked ??
-            (voice?.sendOnStop ? "Stop and send as a voice message" : "Stop and keep as a voice message")
-          }
-          disabled={phase !== "recording" || !!voiceBlocked}
-          onClick={() => void finish(!touchLayout(), "voice")}
+          className="chat-dictate-stop"
+          aria-label="Stop and insert into draft"
+          title="Stop and edit (Enter)"
+          disabled={flow.phase === "finishing"}
+          onClick={() => void finishDictation("draft")}
         >
-          <AudioLines size={14} aria-hidden="true" />
-          Voice note
+          {flow.phase === "finishing" && flow.finishAction === "draft" && slowFinishing ? (
+            <span className="chat-spinner" aria-hidden="true" />
+          ) : (
+            <Square size={11} fill="currentColor" aria-hidden="true" />
+          )}
         </button>
-      )}
-      <button
-        type="button"
-        className="chat-voice-stop"
-        aria-label={dictating ? "Done, insert text" : "Stop recording"}
-        title={dictating ? "Insert text (Enter)" : voice?.sendOnStop ? "Stop and send (Enter)" : "Stop (Enter)"}
-        disabled={phase !== "recording"}
-        onClick={() => void finish(!touchLayout(), intent)}
-      >
-        {settling ? (
-          <span className="chat-spinner" aria-hidden="true" />
-        ) : dictating ? (
-          <Check size={16} strokeWidth={2.5} aria-hidden="true" />
-        ) : (
-          <Square size={12} fill="currentColor" aria-hidden="true" />
-        )}
-      </button>
-    </div>
+        <button
+          type="button"
+          className="chat-dictate-send"
+          aria-label="Finish and send message"
+          title="Finish and send"
+          disabled={flow.phase === "finishing"}
+          onClick={() => void finishDictation("send")}
+        >
+          {flow.phase === "finishing" && flow.finishAction === "send" && slowFinishing ? (
+            <span className="chat-spinner" aria-hidden="true" />
+          ) : (
+            <ArrowUp size={16} strokeWidth={2.4} aria-hidden="true" />
+          )}
+        </button>
+      </div>
+    ) : null;
+
+  const sendPreviewRecording = useCallback(
+    (recording: VoiceRecording) => {
+      stopVoicePlayback();
+      setFlowSafe({ kind: "idle" });
+      if (voiceRef.current?.onSendVoice) voiceRef.current.onSendVoice(recording);
+      else voiceRef.current?.onRecorded(recording);
+    },
+    [setFlowSafe],
   );
-  // Closing keeps the bar's last look while it fades and folds away.
-  if (current) lastBar.current = current;
-  const [wasOpen, setWasOpen] = useState(open);
-  if (open !== wasOpen) {
-    setWasOpen(open);
-    setLeaving(!open);
-  }
-  const bar =
-    open || leaving ? (
-      <VoiceBarSlot leaving={!open} onLeft={() => setLeaving(false)}>
-        {current ?? lastBar.current}
-      </VoiceBarSlot>
+
+  const voicePill =
+    flow.kind === "voice-note" ? (
+      <div
+        className="chat-voice-pill-bar"
+        role="group"
+        aria-label="Recording voice note"
+        onMouseDown={(event) => event.preventDefault()}
+      >
+        <span className="chat-voice-pill-duration" role="timer">
+          {formatVoiceDuration(elapsed, "floor")}
+        </span>
+        {flow.phase === "starting" && slowStarting ? (
+          <span className="chat-dictate-hint">Starting mic…</span>
+        ) : (
+          <div className="chat-voice-pill-wave">
+            <canvas ref={canvasRef} className="chat-dictate-canvas" aria-hidden="true" />
+          </div>
+        )}
+        <button
+          type="button"
+          className="chat-voice-pill-discard"
+          aria-label="Discard voice note"
+          title="Discard (Esc)"
+          onClick={() => resetAll(true)}
+        >
+          <X size={16} aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          className="chat-voice-pill-stop"
+          aria-label="Stop and preview voice note"
+          title="Stop to preview (Enter)"
+          disabled={flow.phase === "starting"}
+          onClick={() => void stopVoiceNoteToPreview()}
+        >
+          <Square size={11} fill="currentColor" aria-hidden="true" />
+        </button>
+      </div>
+    ) : flow.kind === "voice-note-preview" ? (
+      <VoiceNotePreviewPill
+        recording={flow.recording}
+        url={flow.url}
+        canResume={flow.recording.durationMs < MAX_VOICE_MS - 2_000}
+        onResume={() => void startVoiceNote(flow.recording)}
+        onDiscard={() => resetAll(true)}
+        onSend={() => sendPreviewRecording(flow.recording)}
+      />
     ) : null;
 
   const notice = (
@@ -626,39 +656,34 @@ export function useVoiceRecorder({
       {voice?.sending && !voice.error && (
         <p className="chat-voice-status" role="status">
           <span className="chat-spinner" aria-hidden="true" />
-          Sending voice message…
+          Sending voice note…
         </p>
       )}
-      {busy && (
-        <p className="sr-only" role="status">
-          Transcribing…
-        </p>
-      )}
-      {dictation?.error && (
+      {failed && (
         <div className="chat-voice-card" data-error={true} role="alert">
           <span className="chat-voice-card-badge" aria-hidden="true">
             <CircleAlert size={16} />
           </span>
           <span className="chat-voice-card-text">
             <strong>Couldn’t transcribe that</strong>
-            <span>{dictation.error}</span>
+            <span>{failed.error}</span>
           </span>
           <span className="chat-voice-card-actions">
-            {!voiceBlocked && (
-              <button
-                type="button"
-                className="chat-voice-pill"
-                data-primary={true}
-                onClick={() => {
-                  setDictation(undefined);
-                  onRecorded.current?.(dictation.recording);
-                }}
-              >
-                <AudioLines size={14} aria-hidden="true" />
-                {voice?.sendOnStop ? "Send as voice note" : "Keep as voice note"}
-              </button>
-            )}
-            <button type="button" className="chat-voice-pill" onClick={() => void insert(dictation.recording)}>
+            <button
+              type="button"
+              className="chat-voice-pill"
+              data-primary={true}
+              onClick={() => {
+                const retry = failed;
+                setFailed(undefined);
+                setFlowSafe({
+                  kind: "dictate",
+                  phase: "finishing",
+                  finishAction: retry.sendAfter ? "send" : "draft",
+                });
+                void transcribeAndApply(retry.recording, undefined, !!retry.sendAfter);
+              }}
+            >
               <RotateCcw size={14} aria-hidden="true" />
               Retry
             </button>
@@ -667,7 +692,7 @@ export function useVoiceRecorder({
               className="chat-voice-card-discard"
               aria-label="Discard"
               title="Discard"
-              onClick={() => setDictation(undefined)}
+              onClick={() => setFailed(undefined)}
             >
               <Trash2 size={16} aria-hidden="true" />
             </button>
@@ -681,77 +706,207 @@ export function useVoiceRecorder({
       )}
     </>
   );
-  return { button: micButton, bar, notice, active };
+
+  return {
+    button: micButton,
+    inline,
+    voicePill,
+    notice,
+    dictating,
+    active,
+    startVoiceNote: voice ? () => void startVoiceNote() : undefined,
+  };
 }
 
-/**
- * Holds the recording bar above the draft. Its height follows the bar's with
- * an ease in and out, so the composer grows smoothly as the bar opens and as
- * the words wrap onto new lines; `leaving` (showing the bar's last look) fades
- * and folds it away, then calls `onLeft`.
- */
-function VoiceBarSlot({ leaving, onLeft, children }: { leaving: boolean; onLeft: () => void; children: ReactNode }) {
-  const slot = useRef<HTMLDivElement>(null);
-  const closing = useRef(leaving);
-  closing.current = leaving;
-  const left = useRef(onLeft);
-  left.current = onLeft;
-  useLayoutEffect(() => {
-    const element = slot.current;
-    const content = element?.firstElementChild as HTMLElement | null;
-    if (!element || !content) return;
-    let shown = 0;
-    let running: Animation | undefined;
-    const observer = new ResizeObserver(() => {
-      if (closing.current) return;
-      const to = content.offsetHeight + parseFloat(getComputedStyle(content).marginBottom || "0");
-      // From wherever a running glide has got to.
-      const from = running ? element.getBoundingClientRect().height : shown;
-      shown = to;
-      running?.cancel();
-      if (reducedMotion() || Math.abs(from - to) < 1) return;
-      element.style.overflow = "clip";
-      const animation = element.animate([{ height: `${from}px` }, { height: `${to}px` }], {
-        duration: BAR_OPEN_MS,
-        easing: BAR_EASE,
+/** Playable, scrubbable inline preview pill for a recorded voice note, with + Resume and ↑ Send. */
+function VoiceNotePreviewPill({
+  recording,
+  url,
+  canResume,
+  onResume,
+  onDiscard,
+  onSend,
+}: {
+  recording: VoiceRecording;
+  url: string;
+  canResume: boolean;
+  onResume: () => void;
+  onDiscard: () => void;
+  onSend: () => void;
+}) {
+  const audioRef = useRef<HTMLAudioElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [playing, setPlaying] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const duration = recording.durationMs;
+  const peaks = useMemo(() => resampleWaveform(decodeWaveform(recording.waveform), 48), [recording.waveform]);
+
+  const drawWave = useCallback(
+    (ratio: number) => {
+      const canvas = canvasRef.current;
+      const ctx = canvas?.getContext("2d");
+      if (!canvas || !ctx) return;
+      const w = canvas.clientWidth;
+      const h = canvas.clientHeight;
+      if (w <= 0 || h <= 0) return;
+      const dpr = window.devicePixelRatio || 1;
+      if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+        canvas.width = Math.round(w * dpr);
+        canvas.height = Math.round(h * dpr);
+      }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+      const style = getComputedStyle(canvas);
+      const played = style.getPropertyValue("--accent-soft-text").trim() || "#b9d9a3";
+      const unplayed = style.getPropertyValue("--text-muted").trim() || "rgba(185, 217, 163, 0.35)";
+      drawPreviewWaveform(ctx, w, h, peaks, ratio, {
+        played,
+        unplayed: unplayed.startsWith("#") ? `${unplayed}59` : unplayed,
       });
-      running = animation;
-      animation.onfinish = () => {
-        if (running !== animation) return;
-        running = undefined;
-        element.style.overflow = "";
-      };
-    });
-    observer.observe(content);
+    },
+    [peaks],
+  );
+
+  useEffect(() => {
+    drawWave(progress);
+  }, [drawWave, progress]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const observer = new ResizeObserver(() => drawWave(progress));
+    observer.observe(canvas);
+    return () => observer.disconnect();
+  }, [drawWave, progress]);
+
+  useEffect(() => {
+    if (!playing) return;
+    let frame = 0;
+    const tick = () => {
+      frame = requestAnimationFrame(tick);
+      const el = audioRef.current;
+      if (!el || !duration) return;
+      const next = Math.min(1, (el.currentTime * 1_000) / duration);
+      setProgress(next);
+    };
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+  }, [playing, duration]);
+
+  useEffect(() => {
+    const el = audioRef.current;
     return () => {
-      observer.disconnect();
-      running?.cancel();
+      if (!el) return;
+      el.pause();
+      releaseVoicePlayback(el);
     };
   }, []);
-  useLayoutEffect(() => {
-    const element = slot.current;
-    if (!leaving || !element) return;
-    if (reducedMotion()) {
-      left.current();
+
+  const togglePlay = () => {
+    const el = audioRef.current;
+    if (!el) return;
+    haptics.tap();
+    if (!el.paused) {
+      el.pause();
       return;
     }
-    element.style.overflow = "clip";
-    const animation = element.animate(
-      [
-        { height: `${element.getBoundingClientRect().height}px`, opacity: 1 },
-        { height: "0px", opacity: 0 },
-      ],
-      { duration: BAR_CLOSE_MS, easing: BAR_EASE, fill: "forwards" },
-    );
-    animation.onfinish = () => left.current();
-    return () => {
-      animation.cancel();
-      element.style.overflow = "";
-    };
-  }, [leaving]);
+    claimVoicePlayback(el);
+    void el.play().catch(() => setPlaying(false));
+  };
+
+  const scrub = (event: ReactPointerEvent<HTMLCanvasElement>) => {
+    const bounds = event.currentTarget.getBoundingClientRect();
+    if (!bounds.width || !duration) return;
+    const next = Math.min(1, Math.max(0, (event.clientX - bounds.left) / bounds.width));
+    setProgress(next);
+    const el = audioRef.current;
+    if (el && Number.isFinite(el.duration) && el.duration > 0) {
+      el.currentTime = next * el.duration;
+    } else if (el) {
+      el.currentTime = (next * duration) / 1_000;
+    }
+  };
+
+  const shownMs = playing ? Math.max(0, duration * (1 - progress)) : duration;
+
   return (
-    <div ref={slot} className="chat-voice-slot" data-leaving={leaving || undefined} inert={leaving}>
-      {children}
+    <div
+      className="chat-voice-pill-bar chat-voice-pill-preview"
+      role="group"
+      aria-label="Voice note preview"
+      onMouseDown={(event) => event.preventDefault()}
+    >
+      <audio
+        ref={audioRef}
+        src={url}
+        preload="metadata"
+        onPlay={() => setPlaying(true)}
+        onPause={() => setPlaying(false)}
+        onEnded={() => {
+          setPlaying(false);
+          setProgress(0);
+        }}
+      />
+      <button
+        type="button"
+        className="chat-voice-pill-play"
+        aria-label={playing ? "Pause voice note preview" : "Play voice note preview"}
+        onClick={togglePlay}
+      >
+        {playing ? (
+          <Pause size={13} fill="currentColor" aria-hidden="true" />
+        ) : (
+          <Play size={13} fill="currentColor" aria-hidden="true" />
+        )}
+      </button>
+      <canvas
+        ref={canvasRef}
+        className="chat-voice-pill-scrub"
+        role="slider"
+        tabIndex={0}
+        aria-label="Voice note preview position"
+        aria-valuemin={0}
+        aria-valuemax={Math.round(duration / 1000)}
+        aria-valuenow={Math.round((progress * duration) / 1000)}
+        onPointerDown={(event) => {
+          event.currentTarget.setPointerCapture(event.pointerId);
+          scrub(event);
+        }}
+        onPointerMove={(event) => {
+          if (event.buttons === 1) scrub(event);
+        }}
+      />
+      <span className="chat-voice-pill-duration">{formatVoiceDuration(shownMs, playing ? "ceil" : "round")}</span>
+      {canResume && (
+        <button
+          type="button"
+          className="chat-voice-pill-resume"
+          aria-label="Resume recording"
+          title="Record more onto this voice note"
+          onClick={onResume}
+        >
+          <Plus size={14} aria-hidden="true" />
+          <span className="chat-voice-pill-resume-label">Resume</span>
+        </button>
+      )}
+      <button
+        type="button"
+        className="chat-voice-pill-discard"
+        aria-label="Discard voice note"
+        title="Discard (Esc)"
+        onClick={onDiscard}
+      >
+        <X size={16} aria-hidden="true" />
+      </button>
+      <button
+        type="button"
+        className="chat-voice-pill-send"
+        aria-label="Send voice note"
+        title="Send voice note"
+        onClick={onSend}
+      >
+        <ArrowUp size={16} strokeWidth={2.4} aria-hidden="true" />
+      </button>
     </div>
   );
 }

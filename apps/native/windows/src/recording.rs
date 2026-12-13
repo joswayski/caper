@@ -1,50 +1,65 @@
-//! Dictation and voice messages from the composer, as on the egui desktop.
-//! The microphone ("Dictate", beside GIF) replaces the composer with a
-//! recording bar: Discard, a live dot and timer, the input meter, "Voice
-//! note" and "Done, insert text". While recording, the audio streams to
-//! live dictation and the words so far show above the controls; Done
-//! inserts its final words at the caret (transcribing the recording with
-//! `POST /api/dictation` when live dictation has none); "Voice note" keeps
-//! it as a voice message instead, staged with the composer's files (it
-//! uploads at once, so transcription starts, and goes with the next Send).
-//! While the words come back the bar says "Transcribing…" (the recording is
-//! already sent, so there is nothing to cancel); a failed dictation offers
-//! Retry, Keep as voice note and Discard. Escape
-//! discards and Enter finishes; the recorder stops itself at 10:00. A
-//! recording belongs to its conversation: leaving it discards it.
+//! Inline dictation and iMessage-style voice notes in the composer.
+//!
+//! The microphone (`Dictate`) records inline inside the existing composer shell
+//! with zero layout shift: no timer, no live italic transcription stack, and no
+//! "Voice note" toggle. A 60 fps Multi-strata Signal Drift waveform with a
+//! per-session randomized prismatic palette spans the open input area (or sits
+//! beside existing draft text), with Stop (`■`, insert into draft) and Send
+//! (`↑`, transcribe and send immediately) anchored right where the microphone
+//! sits.
+//!
+//! Voice notes live under `+` → `Voice note`: a botanical-tinted inline pill
+//! records with a live timer and Multi-strata waveform, then stops into an
+//! inline playable preview with `+ Resume` (appending another take), Discard,
+//! and `↑ Send`.
 use crate::gfx::{self, Gfx, fill_round, rect, stroke_round};
 use crate::icons::{self, Icon};
 use crate::overlay::Rect;
 use crate::{App, EV_SCREEN};
 use caper_client::uploads::{Body, Prepared};
-use caper_client::voice_note::{self, LiveDictation, LiveMeter, Recorder, RecorderEvent};
+use caper_client::voice_note::{
+    self, LiveDictation, Recorder, RecorderEvent, StrataMeter, StrataTheme,
+};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D_RECT_F, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW,
+    D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_GRADIENT_STOP,
+};
 use windows::Win32::Graphics::Direct2D::*;
-use windows::Win32::Graphics::DirectWrite::IDWriteTextLayout;
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 use windows::core::Result;
+use windows_numerics::Vector2;
 
-/// Reads the recorder and moves the meter while the microphone is open.
+/// Reads the recorder and steps the Multi-strata waveform at 60 fps.
 pub const TIMER_RECORDING: usize = 15;
-/// The bar's height, in the composer's place.
-pub const BAR_H: f32 = 48.0;
-const DONE: f32 = 32.0;
-const NOTE_W: f32 = 88.0;
+/// Composer shell height (matches a single-line composer to prevent layout shift).
+pub const BAR_H: f32 = 44.0;
+const BTN: f32 = 30.0;
 const BUTTON_H: f32 = 28.0;
-/// The live words' inset from the bar's sides and top.
-const WORDS_X: f32 = 14.0;
-const WORDS_TOP: f32 = 8.0;
+/// Delay before showing "Starting microphone…" so fast mic startups never flash.
+const STARTING_HINT_DELAY: Duration = Duration::from_millis(350);
+/// Delay before showing "Transcribing…" so fast live dictation finishes cleanly.
+const FINISHING_HINT_DELAY: Duration = Duration::from_millis(250);
 
-/// The bar's controls (and its status text, for UI Automation).
+/// Recording mode inside the composer shell.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    /// Mic button: inline prismatic dictation (`■` insert / `↑` send).
+    Dictate,
+    /// `+` → Voice note: botanical recording → inline playable preview pill.
+    VoiceNote,
+}
+
+/// Interactive controls (and status text for UI Automation).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RPart {
-    /// Discard while recording or after a failure.
     Discard,
     Status,
-    VoiceNote,
-    Done,
+    Play,
+    Resume,
+    Stop,
+    Send,
     Retry,
     Keep,
 }
@@ -61,31 +76,34 @@ impl RPart {
 
 pub struct Recording {
     channel: String,
+    mode: Mode,
     recorder: Recorder,
-    /// When the microphone opened; the timer counts from here.
+    /// Duration already recorded from earlier voice-note takes (for `+ Resume`).
+    prefix_duration: Duration,
+    /// When the microphone opened; elapsed counts from here.
     started: Option<Instant>,
-    /// Done or Voice note (or 10:00): waiting for the encoded file.
-    sending: bool,
-    /// "Voice note": keep this one as a voice message.
-    as_voice: bool,
-    meter: LiveMeter,
-    /// The words so far; `None` signed out or once it is a voice note
-    /// (closed).
+    /// When Stop / Send was pressed (or 10:00 hit).
+    stopping_at: Option<Instant>,
+    /// Dictation only: after transcription finishes, send immediately (`↑`).
+    send_after: bool,
+    meter: StrataMeter,
+    /// Live dictation stream (silent in UI, kept warm for fast finish).
     live: Option<LiveDictation>,
-    /// The words shown (read each tick, only while dictating), and when
-    /// they first showed.
-    words: String,
-    words_at: Option<Instant>,
-    /// When the bar opened: it eases in from here.
+    /// When the session opened (used for anti-flash delay).
     opened: Instant,
 }
 
 impl Recording {
     fn elapsed(&self) -> Duration {
-        self.started
+        let current = self
+            .started
             .map(|started| started.elapsed())
-            .unwrap_or_default()
-            .min(voice_note::MAX_DURATION)
+            .unwrap_or_default();
+        (self.prefix_duration + current).min(voice_note::MAX_DURATION)
+    }
+
+    fn sending(&self) -> bool {
+        self.stopping_at.is_some()
     }
 }
 
@@ -96,14 +114,25 @@ pub struct Dictation {
     channel: String,
     prepared: Arc<Prepared>,
     error: Option<String>,
-    /// Live dictation's final words, for the first attempt only (Retry
-    /// transcribes the recording).
+    /// Whether the user clicked `↑` (finish & send immediately).
+    send_after: bool,
+    /// When transcription began (for the 250 ms anti-flash delay).
+    started_at: Instant,
+    /// Live dictation's final words, for the first attempt only.
     live: Option<LiveDictation>,
+}
+
+/// A stopped voice note ready for inline playback, `+ Resume`, Discard, or `↑ Send`.
+pub struct VoicePreview {
+    channel: String,
+    prepared: Arc<Prepared>,
+    samples: Vec<i16>,
 }
 
 pub enum Rec {
     Recording(Recording),
     Dictation(Dictation),
+    VoicePreview(VoicePreview),
 }
 
 impl Rec {
@@ -111,6 +140,7 @@ impl Rec {
         match self {
             Rec::Recording(r) => &r.channel,
             Rec::Dictation(d) => &d.channel,
+            Rec::VoicePreview(v) => &v.channel,
         }
     }
 }
@@ -187,85 +217,299 @@ pub(crate) fn live_levels(
     Ok(())
 }
 
-use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
+/// Draws the 4-layer Multi-strata Signal Drift waveform with a horizontal
+/// gradient across the session's randomized palette (`PRISMATIC_PALETTE` for
+/// inline dictation, `BOTANICAL_PALETTE` for voice notes).
+pub(crate) fn draw_strata_wave(
+    g: &Gfx,
+    dc: &ID2D1DeviceContext,
+    r: D2D_RECT_F,
+    meter: &StrataMeter,
+    frac: f32,
+    t: f32,
+) -> Result<()> {
+    let width = r.right - r.left;
+    let height = r.bottom - r.top;
+    if width <= 4.0 || height <= 4.0 {
+        return Ok(());
+    }
+    let factory = unsafe { g.d2d.GetFactory()? };
+    let mid_y = r.top + height / 2.0;
+    let pts = ((width / 4.5).round() as usize).clamp(32, 96);
+    let dx = width / (pts - 1) as f32;
+
+    // 5-stop horizontal gradient across the session's randomized palette,
+    // fading smoothly from 0 alpha on the left edge.
+    let colors = meter.seed.colors;
+    let make_grad = |opacity: f32, fade_left: bool| -> Result<ID2D1LinearGradientBrush> {
+        let stops = [
+            D2D1_GRADIENT_STOP {
+                position: 0.0,
+                color: gfx::color(colors[0], if fade_left { 0.0 } else { opacity * 0.25 }),
+            },
+            D2D1_GRADIENT_STOP {
+                position: 0.24,
+                color: gfx::color(colors[0], opacity * 0.55),
+            },
+            D2D1_GRADIENT_STOP {
+                position: 0.48,
+                color: gfx::color(colors[1], opacity),
+            },
+            D2D1_GRADIENT_STOP {
+                position: 0.72,
+                color: gfx::color(colors[2], opacity),
+            },
+            D2D1_GRADIENT_STOP {
+                position: 0.88,
+                color: gfx::color(colors[3], opacity),
+            },
+            D2D1_GRADIENT_STOP {
+                position: 1.0,
+                color: gfx::color(colors[4], opacity * 0.92),
+            },
+        ];
+        unsafe {
+            let collection = ID2D1RenderTarget::CreateGradientStopCollection(
+                dc,
+                &stops,
+                D2D1_GAMMA_2_2,
+                D2D1_EXTEND_MODE_CLAMP,
+            )?;
+            dc.CreateLinearGradientBrush(
+                &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                    startPoint: Vector2 {
+                        X: r.left,
+                        Y: mid_y,
+                    },
+                    endPoint: Vector2 {
+                        X: r.right,
+                        Y: mid_y,
+                    },
+                },
+                None,
+                &collection,
+            )
+        }
+    };
+
+    unsafe { dc.PushAxisAlignedClip(&r, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
+
+    // Faint horizon line
+    let horizon = make_grad(0.18, true)?;
+    unsafe {
+        dc.DrawLine(
+            Vector2 {
+                X: r.left,
+                Y: mid_y,
+            },
+            Vector2 {
+                X: r.right,
+                Y: mid_y,
+            },
+            &horizon,
+            1.0,
+            None,
+        );
+    }
+
+    // 4 nested strata from outermost (3) to innermost (0)
+    let fill_alphas = [0.68_f32, 0.42, 0.24, 0.13];
+    let edge_alphas = [0.78_f32, 0.50, 0.30, 0.16];
+    for k in (0..4).rev() {
+        let profile = meter.profile(k, pts, height, frac, t);
+        let fill_brush = make_grad(fill_alphas[k], true)?;
+        let edge_brush = make_grad(edge_alphas[k], true)?;
+
+        let path = unsafe { factory.CreatePathGeometry()? };
+        let sink = unsafe { path.Open()? };
+        unsafe {
+            sink.BeginFigure(
+                Vector2 {
+                    X: r.left,
+                    Y: mid_y - profile[0],
+                },
+                D2D1_FIGURE_BEGIN_FILLED,
+            );
+            for (i, amp) in profile.iter().enumerate().skip(1) {
+                sink.AddLine(Vector2 {
+                    X: r.left + i as f32 * dx,
+                    Y: mid_y - amp,
+                });
+            }
+            for (i, amp) in profile.iter().enumerate().rev() {
+                sink.AddLine(Vector2 {
+                    X: r.left + i as f32 * dx,
+                    Y: mid_y + amp,
+                });
+            }
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            sink.Close()?;
+            dc.FillGeometry(&path, &fill_brush, None);
+        }
+
+        // Crisp upper & lower contour edges
+        for sign in [-1.0_f32, 1.0_f32] {
+            let line = unsafe { factory.CreatePathGeometry()? };
+            let ls = unsafe { line.Open()? };
+            unsafe {
+                ls.BeginFigure(
+                    Vector2 {
+                        X: r.left,
+                        Y: mid_y + sign * profile[0],
+                    },
+                    D2D1_FIGURE_BEGIN_HOLLOW,
+                );
+                for (i, amp) in profile.iter().enumerate().skip(1) {
+                    ls.AddLine(Vector2 {
+                        X: r.left + i as f32 * dx,
+                        Y: mid_y + sign * amp,
+                    });
+                }
+                ls.EndFigure(D2D1_FIGURE_END_OPEN);
+                ls.Close()?;
+                dc.DrawGeometry(&line, &edge_brush, if k == 0 { 1.35 } else { 0.9 }, None);
+            }
+        }
+    }
+
+    unsafe { dc.PopAxisAlignedClip() };
+    Ok(())
+}
+
+/// Draws static botanical preview waveform bars for a stopped voice note.
+fn draw_preview_bars(
+    dc: &ID2D1DeviceContext,
+    r: D2D_RECT_F,
+    peaks: &[u8],
+    progress: f32,
+) -> Result<()> {
+    let width = r.right - r.left;
+    let height = r.bottom - r.top;
+    if width <= 4.0 || height <= 4.0 {
+        return Ok(());
+    }
+    let bar_w = 2.5_f32;
+    let step = 5.0_f32;
+    let count = ((width / step).floor() as usize).clamp(8, 96);
+    let levels = voice_note::bars(peaks, count);
+    let mid_y = r.top + height / 2.0;
+    let played = unsafe { dc.CreateSolidColorBrush(&gfx::color(0x77A659, 0.95), None)? };
+    let unplayed = unsafe { dc.CreateSolidColorBrush(&gfx::color(0x77A659, 0.34), None)? };
+    let total_w = (count.saturating_sub(1) as f32) * step + bar_w;
+    let x0 = r.left + ((width - total_w) * 0.5).max(0.0);
+    for (i, lvl) in levels.iter().enumerate() {
+        let h = (3.0_f32).max(lvl.clamp(0.0, 1.0) * (height - 6.0));
+        let x = x0 + i as f32 * step;
+        let frac = (i as f32 + 0.5) / count.max(1) as f32;
+        let brush = if frac <= progress { &played } else { &unplayed };
+        fill_round(
+            dc,
+            rect(x, mid_y - h / 2.0, x + bar_w, mid_y + h / 2.0),
+            bar_w / 2.0,
+            brush,
+        );
+    }
+    Ok(())
+}
 
 impl App {
-    /// The bar for the open conversation, while one is shown there.
+    /// The inline recording/preview state for the open conversation.
     pub fn rec(&self) -> Option<&Rec> {
         self.rec
             .as_ref()
             .filter(|r| self.ids.open.as_deref() == Some(r.channel()))
     }
 
-    /// Why the microphone can't record here, or None when it can:
-    /// recordings go wherever files can be attached, one at a time.
+    /// Why the microphone can't record here, or None when it can.
     pub fn mic_blocked(&self) -> Option<&'static str> {
         let live = self.live.as_ref()?;
         if !live.can_attach() {
             Some(live.attach_unavailable())
-        } else if self.profile_recording_active() || matches!(self.rec, Some(Rec::Recording(_))) {
-            Some("Finish the current voice message first")
+        } else if self.profile_recording_active()
+            || matches!(self.rec, Some(Rec::Recording(_) | Rec::VoicePreview(_)))
+        {
+            Some("Finish the current recording first")
         } else if matches!(self.rec, Some(Rec::Dictation(_))) {
             Some("Finish the current dictation first")
         } else if self.gifs.is_some() {
             Some("Close the GIF picker first")
         } else {
-            let drafts = live.open_drafts();
-            if drafts.iter().any(|d| d.upload.voice().is_some()) {
-                Some("Remove the voice message to record another")
-            } else if drafts.len() >= caper_client::uploads::MAX_ATTACHMENTS {
-                Some("Remove a file to add a voice message")
-            } else {
-                None
-            }
+            None
         }
     }
 
-    /// The microphone's click: it opens and dictates, stopping any voice
-    /// message that plays.
+    /// Starts inline dictation from the composer's microphone button.
     pub fn start_recording(&mut self) {
         if self.mic_blocked().is_some() {
             return;
         }
+        self.begin_recording(Mode::Dictate, Vec::new(), Duration::ZERO);
+    }
+
+    /// Starts an iMessage-style voice note from the `+` attach menu.
+    pub fn start_voice_note(&mut self) {
+        if self.mic_blocked().is_some() || !self.voice_note_allowed() {
+            return;
+        }
+        self.begin_recording(Mode::VoiceNote, Vec::new(), Duration::ZERO);
+    }
+
+    /// Resumes recording onto an existing stopped voice-note preview (`+ Resume`).
+    pub fn resume_voice_note(&mut self) {
+        let Some(Rec::VoicePreview(prev)) = self.rec.take() else {
+            return;
+        };
+        self.playback.stop();
+        let prefix_dur = Duration::from_millis(prev.prepared.duration_ms.unwrap_or(0));
+        self.begin_recording(Mode::VoiceNote, prev.samples, prefix_dur);
+    }
+
+    fn begin_recording(&mut self, mode: Mode, prefix: Vec<i16>, prefix_duration: Duration) {
         let (Some(channel), Some(live)) = (self.ids.open.clone(), &self.live) else {
             return;
         };
         self.status = None;
         self.playback.stop();
-        // The words show on the clock's next step.
-        let dictation = live
-            .profile_session()
-            .map(|(_, api, token)| LiveDictation::start(api.base(), token, || {}));
+        let dictation = if mode == Mode::Dictate {
+            live.profile_session()
+                .map(|(_, api, token)| LiveDictation::start(api.base(), token, || {}))
+        } else {
+            None
+        };
         let p = &live.voice.preferences;
-        let recorder = Recorder::start(
+        let recorder = Recorder::start_with_prefix(
+            prefix,
             p.input.clone(),
             p.input_percent,
             p.processing_strength,
             dictation.as_ref(),
             || {},
         );
+        let theme = match mode {
+            Mode::Dictate => StrataTheme::Prismatic,
+            Mode::VoiceNote => StrataTheme::Botanical,
+        };
         self.rec = Some(Rec::Recording(Recording {
             channel,
+            mode,
             recorder,
+            prefix_duration,
             started: None,
-            sending: false,
-            as_voice: false,
-            meter: LiveMeter::default(),
+            stopping_at: None,
+            send_after: false,
+            meter: StrataMeter::new(theme),
             live: dictation,
-            words: String::new(),
-            words_at: None,
             opened: Instant::now(),
         }));
         self.rec_changed();
     }
 
-    /// The bar appeared, went or changed: the composer's slot is laid out
-    /// and drawn again, and the clock runs while the microphone is open.
+    /// Updates composer layout and arms the 60 fps waveform timer while recording.
     fn rec_changed(&mut self) {
-        let recording = matches!(self.rec, Some(Rec::Recording(_)));
+        let needs_timer = matches!(self.rec, Some(Rec::Recording(_) | Rec::Dictation(_)));
         unsafe {
-            if recording {
-                SetTimer(Some(self.hwnd), TIMER_RECORDING, 33, None);
+            if needs_timer {
+                SetTimer(Some(self.hwnd), TIMER_RECORDING, 16, None);
             } else {
                 let _ = KillTimer(Some(self.hwnd), TIMER_RECORDING);
             }
@@ -280,64 +524,38 @@ impl App {
         self.need = true;
     }
 
-    /// Trash, Cancel, Discard or Escape: dropping the recorder closes the
-    /// microphone and live dictation's socket, and nothing is uploaded; a
-    /// late transcript matches no key.
+    /// Discards any active dictation, voice-note recording, or voice-note preview.
     pub fn discard_recording(&mut self) {
+        if matches!(self.rec, Some(Rec::VoicePreview(_))) {
+            self.playback.stop();
+        }
         if self.rec.take().is_some() {
             self.rec_changed();
+            self.set_composer_focus(true);
         }
     }
 
-    /// Done (`as_voice` false) or "Voice note": stop, then transcribe or
-    /// keep once encoded.
-    pub fn finish_recording(&mut self, as_voice: bool) {
+    /// Stops recording.
+    /// - For dictation: `send_after = false` (`■`) inserts into the draft;
+    ///   `send_after = true` (`↑`) inserts and sends immediately.
+    /// - For voice notes: stops into the inline playable preview pill.
+    pub fn finish_recording(&mut self, send_after: bool) {
         if let Some(Rec::Recording(r)) = &mut self.rec
             && r.started.is_some()
-            && !r.sending
+            && !r.sending()
         {
-            r.sending = true;
-            r.as_voice |= as_voice;
+            r.stopping_at = Some(Instant::now());
+            r.send_after = r.mode == Mode::Dictate && send_after;
             r.recorder.finish();
-            // Done asks for the last words at once; a voice note drops them.
-            if r.as_voice {
-                r.live = None;
-            } else if let Some(live) = &r.live {
+            if let Some(live) = &r.live {
                 live.finish();
             }
         }
-        self.words_tick();
         self.dirty.composer = true;
         self.need = true;
     }
 
-    /// Reads the words so far into the bar while dictating (none once
-    /// stopped); the bar grows or shrinks with their lines.
-    fn words_tick(&mut self) {
-        let Some(Rec::Recording(r)) = &mut self.rec else {
-            return;
-        };
-        let words = r
-            .live
-            .as_ref()
-            .filter(|_| r.started.is_some() && !r.sending)
-            .map(LiveDictation::words)
-            .unwrap_or_default();
-        if words == r.words {
-            return;
-        }
-        if r.words.is_empty() {
-            r.words_at = Some(Instant::now());
-        }
-        r.words = words;
-        let (_, _, bw, _) = self.box_rect();
-        if (self.rec_height(bw) - self.box_h).abs() > 0.01 {
-            self.dirty.layout = true;
-            self.events |= EV_SCREEN;
-        }
-    }
-
-    /// The clock's step: the recorder's news, then the live meter.
+    /// 60 fps tick: polls recorder events and advances the Multi-strata waveform.
     pub fn recording_tick(&mut self) {
         loop {
             let event = match &self.rec {
@@ -347,19 +565,19 @@ impl App {
             let Some(event) = event else { break };
             self.recorder_event(event);
         }
+        let now = Instant::now();
         if let Some(Rec::Recording(r)) = &mut self.rec
             && r.started.is_some()
-            && !r.sending
+            && !r.sending()
         {
             let level = voice_note::perceptual(r.recorder.level());
-            r.meter.sample(level, Instant::now());
-            // The recorder stops itself at 10:00; the message goes on as
-            // Done would.
+            r.meter.sample(level);
+            let reduced = !crate::files::motion();
+            r.meter.step(now, reduced);
             if r.elapsed() >= voice_note::MAX_DURATION {
-                r.sending = true;
+                r.stopping_at = Some(now);
             }
         }
-        self.words_tick();
         if self.rec().is_some() {
             self.dirty.composer = true;
             self.need = true;
@@ -376,32 +594,44 @@ impl App {
                 self.need = true;
                 return;
             }
-            // Under a second is a tap: nothing is uploaded.
-            RecorderEvent::TooShort => self.rec = None,
+            RecorderEvent::TooShort => {
+                self.rec = None;
+                self.set_composer_focus(true);
+            }
             RecorderEvent::Failed(error) => {
                 self.rec = None;
                 self.status = Some((error, true));
                 self.dirty.header = true;
+                self.set_composer_focus(true);
             }
             RecorderEvent::Ready(prepared) => {
                 let Some(Rec::Recording(r)) = self.rec.take() else {
                     return;
                 };
                 let lost = r.recorder.input_lost();
+                let samples = r.recorder.take_samples();
                 let prepared = Arc::new(*prepared);
-                if r.as_voice {
-                    self.keep_voice(prepared);
-                } else {
-                    self.rec = Some(Rec::Dictation(Dictation {
-                        key: 0,
-                        channel: r.channel,
-                        prepared,
-                        error: None,
-                        live: r.live,
-                    }));
-                    self.send_dictation();
+                match r.mode {
+                    Mode::VoiceNote => {
+                        self.rec = Some(Rec::VoicePreview(VoicePreview {
+                            channel: r.channel,
+                            prepared,
+                            samples,
+                        }));
+                    }
+                    Mode::Dictate => {
+                        self.rec = Some(Rec::Dictation(Dictation {
+                            key: 0,
+                            channel: r.channel,
+                            prepared,
+                            error: None,
+                            send_after: r.send_after,
+                            started_at: Instant::now(),
+                            live: r.live,
+                        }));
+                        self.send_dictation();
+                    }
                 }
-                // What was recorded is kept; say why it ended early.
                 if lost {
                     self.status = Some((voice_note::INPUT_LOST.into(), true));
                     self.dirty.header = true;
@@ -409,6 +639,25 @@ impl App {
             }
         }
         self.rec_changed();
+    }
+
+    /// Uploads and immediately sends the stopped voice-note preview (`↑ Send`).
+    fn send_voice_preview(&mut self) {
+        let Some(Rec::VoicePreview(prev)) = self.rec.take() else {
+            return;
+        };
+        self.playback.stop();
+        let reply = self.reply.as_ref().map(|r| r.target.id.clone());
+        if let Some(live) = &mut self.live {
+            match live.send_voice_now(prev.prepared, reply) {
+                Ok(true) => self.cancel_reply(),
+                Ok(false) => {}
+                Err(e) => self.attach_error = Some(e),
+            }
+        }
+        self.drafts_changed();
+        self.rec_changed();
+        self.set_composer_focus(true);
     }
 
     /// Stage by default; auto-send consumes only this recording and its reply.
@@ -442,13 +691,14 @@ impl App {
             Some(key) => {
                 d.key = key;
                 d.error = None;
+                d.started_at = Instant::now();
             }
             None => d.error = Some(voice_note::dictation_error(Some(401)).into()),
         }
     }
 
-    /// The server's answer: the words go in at the composer's caret when
-    /// its conversation is open.
+    /// The server's answer: inserts words into the composer (and sends immediately
+    /// if the user clicked `↑`).
     pub fn dictated(&mut self, key: u64, result: std::result::Result<String, Option<u16>>) {
         let Some(Rec::Dictation(d)) = &self.rec else {
             return;
@@ -456,10 +706,10 @@ impl App {
         if d.key != key {
             return;
         }
+        let send_after = d.send_after;
         let here = self.ids.open.as_deref() == Some(d.channel.as_str());
         let failure = match result {
             Err(status) => Some(voice_note::dictation_error(status).to_owned()),
-            // Nothing to keep or retry: the microphone shakes and is ready again.
             Ok(words) if words.trim().is_empty() => {
                 self.rec = None;
                 crate::icon_motion::shake(
@@ -484,7 +734,11 @@ impl App {
             None => {
                 self.rec = None;
                 self.rec_changed();
-                self.set_composer_focus(true);
+                if send_after {
+                    let _ = self.send();
+                } else {
+                    self.set_composer_focus(true);
+                }
             }
         }
     }
@@ -507,43 +761,17 @@ impl App {
         true
     }
 
-    /// The words so far laid out for a bar `bw` wide, and the height they
-    /// take above its controls: at most three lines, and the space above
-    /// them. None without words.
-    fn words_layout(&self, bw: f32) -> Option<(IDWriteTextLayout, f32)> {
-        let Some(Rec::Recording(r)) = self.rec() else {
-            return None;
-        };
-        if r.words.is_empty() {
-            return None;
-        }
-        let layout = self
-            .g
-            .layout(
-                &gfx::wide(&r.words),
-                &self.g.formats.dictation,
-                (bw - 2.0 * WORDS_X).max(1.0),
-            )
-            .ok()?;
-        let m = gfx::metrics(&layout);
-        let line = m.height / m.lineCount.max(1) as f32;
-        Some((layout, WORDS_TOP + m.height.min(3.0 * line)))
+    /// Constant composer height (no layout shift when entering/leaving dictation).
+    pub fn rec_height(&self, _bw: f32) -> f32 {
+        BAR_H
     }
 
-    /// The bar's height for a composer `bw` wide: its controls, under the
-    /// words so far while dictating.
-    pub fn rec_height(&self, bw: f32) -> f32 {
-        BAR_H + self.words_layout(bw).map_or(0.0, |(_, h)| h)
-    }
-
-    /// The bar's parts, composer-local, for a composer `bw` wide.
+    /// Interactive parts inside the composer shell, composer-local.
     pub fn rec_layout(&self, bw: f32) -> Vec<(RPart, D2D_RECT_F)> {
         let Some(rec) = self.rec() else {
             return Vec::new();
         };
-        // The controls sit under the words.
-        let top = self.words_layout(bw).map_or(0.0, |(_, h)| h);
-        let cy = top + BAR_H / 2.0;
+        let cy = BAR_H / 2.0;
         let mut out = Vec::new();
         let width = |text: &str| {
             self.g
@@ -551,7 +779,6 @@ impl App {
                 .map_or(60.0, |l| gfx::metrics(&l).widthIncludingTrailingWhitespace)
                 + 20.0
         };
-        // Text buttons from the right edge.
         let mut right = bw - 7.0;
         let mut push_right = |out: &mut Vec<_>, part, text: &str| {
             let w = width(text);
@@ -559,24 +786,65 @@ impl App {
                 part,
                 rect(right - w, cy - BUTTON_H / 2.0, right, cy + BUTTON_H / 2.0),
             ));
-            right -= w + 8.0;
+            right -= w + 6.0;
         };
         match rec {
-            Rec::Recording(_) => {
-                out.push((RPart::Discard, rect(7.0, cy - 14.0, 35.0, cy + 14.0)));
-                let done = rect(bw - 7.0 - DONE, cy - DONE / 2.0, bw - 7.0, cy + DONE / 2.0);
-                let note = rect(
-                    done.left - 8.0 - NOTE_W,
-                    cy - DONE / 2.0,
-                    done.left - 8.0,
-                    cy + DONE / 2.0,
+            Rec::Recording(r) if r.mode == Mode::Dictate => {
+                // Anchored right where the Mic button sits: [■ Stop] [↑ Send]
+                let send = rect(bw - 7.0 - BTN, cy - BTN / 2.0, bw - 7.0, cy + BTN / 2.0);
+                let stop = rect(
+                    send.left - 6.0 - BTN,
+                    cy - BTN / 2.0,
+                    send.left - 6.0,
+                    cy + BTN / 2.0,
                 );
                 out.push((
                     RPart::Status,
-                    rect(43.0, top + 8.0, note.left - 8.0, top + BAR_H - 8.0),
+                    rect(14.0, 6.0, stop.left - 10.0, BAR_H - 6.0),
                 ));
-                out.push((RPart::VoiceNote, note));
-                out.push((RPart::Done, done));
+                out.push((RPart::Stop, stop));
+                out.push((RPart::Send, send));
+            }
+            Rec::Recording(_) => {
+                // Botanical voice-note recording pill: [0:14] [wave] [× Discard] [■ Stop]
+                let stop = rect(bw - 7.0 - BTN, cy - BTN / 2.0, bw - 7.0, cy + BTN / 2.0);
+                let discard = rect(
+                    stop.left - 6.0 - BTN,
+                    cy - BTN / 2.0,
+                    stop.left - 6.0,
+                    cy + BTN / 2.0,
+                );
+                out.push((
+                    RPart::Status,
+                    rect(14.0, 6.0, discard.left - 8.0, BAR_H - 6.0),
+                ));
+                out.push((RPart::Discard, discard));
+                out.push((RPart::Stop, stop));
+            }
+            Rec::VoicePreview(_) => {
+                // Inline playable preview: [▶/❚❚] [wave] [0:14] [+ Resume] [×] [↑ Send]
+                let play = rect(8.0, cy - BTN / 2.0, 8.0 + BTN, cy + BTN / 2.0);
+                let send = rect(bw - 7.0 - BTN, cy - BTN / 2.0, bw - 7.0, cy + BTN / 2.0);
+                let discard = rect(
+                    send.left - 6.0 - BTN,
+                    cy - BTN / 2.0,
+                    send.left - 6.0,
+                    cy + BTN / 2.0,
+                );
+                let resume = rect(
+                    discard.left - 6.0 - BTN,
+                    cy - BTN / 2.0,
+                    discard.left - 6.0,
+                    cy + BTN / 2.0,
+                );
+                out.push((RPart::Play, play));
+                out.push((
+                    RPart::Status,
+                    rect(play.right + 8.0, 6.0, resume.left - 8.0, BAR_H - 6.0),
+                ));
+                out.push((RPart::Resume, resume));
+                out.push((RPart::Discard, discard));
+                out.push((RPart::Send, send));
             }
             Rec::Dictation(d) => {
                 if d.error.is_some() {
@@ -586,75 +854,99 @@ impl App {
                     }
                     push_right(&mut out, RPart::Retry, "Retry");
                 }
-                out.push((RPart::Status, rect(14.0, 8.0, right, BAR_H - 8.0)));
+                out.push((RPart::Status, rect(14.0, 6.0, right, BAR_H - 6.0)));
             }
         }
         out
     }
 
-    fn voice_note_allowed(&self) -> bool {
+    pub fn voice_note_allowed(&self) -> bool {
         self.live
             .as_ref()
             .is_some_and(|l| l.voice_note_blocked().is_none())
     }
 
-    /// What a part says to screen readers (and the status line's text).
+    /// Screen-reader labels and status copy.
     pub fn rec_label(&self, part: RPart) -> String {
         let Some(rec) = self.rec() else {
             return String::new();
         };
         match (rec, part) {
-            (Rec::Recording(_), RPart::Discard) => "Discard dictation".into(),
+            (Rec::Recording(r), RPart::Discard) => match r.mode {
+                Mode::Dictate => "Discard dictation".into(),
+                Mode::VoiceNote => "Discard voice note".into(),
+            },
+            (Rec::Recording(r), RPart::Stop) => match r.mode {
+                Mode::Dictate => "Stop and insert into draft".into(),
+                Mode::VoiceNote => "Stop to preview voice note".into(),
+            },
+            (Rec::Recording(_), RPart::Send) => "Finish and send".into(),
             (Rec::Recording(r), RPart::Status) => {
                 if r.started.is_none() {
-                    "Starting microphone\u{2026}".into()
-                } else if r.sending && !r.as_voice {
-                    "Transcribing\u{2026}".into()
-                } else if r.sending {
-                    "Adding to your message\u{2026}".into()
-                } else {
-                    let time = voice_note::duration_label(r.elapsed().as_millis() as u64);
-                    if r.words.is_empty() {
-                        format!("Recording voice message, {time}")
+                    if r.opened.elapsed() >= STARTING_HINT_DELAY {
+                        "Starting microphone\u{2026}".into()
                     } else {
-                        format!("Recording voice message, {time}. {}", r.words)
+                        String::new()
                     }
+                } else if let Some(at) = r.stopping_at {
+                    if at.elapsed() >= FINISHING_HINT_DELAY {
+                        if r.mode == Mode::Dictate {
+                            "Transcribing\u{2026}".into()
+                        } else {
+                            "Preparing voice note\u{2026}".into()
+                        }
+                    } else {
+                        String::new()
+                    }
+                } else if r.mode == Mode::VoiceNote {
+                    let time = voice_note::duration_label(r.elapsed().as_millis() as u64);
+                    format!("Recording voice note, {time}")
+                } else {
+                    "Dictating".into()
                 }
             }
-            (Rec::Recording(_), RPart::VoiceNote) => "Voice note".into(),
-            (Rec::Recording(_), RPart::Done) => "Done, insert text".into(),
+            (Rec::VoicePreview(v), RPart::Play) => {
+                let playing = self.playback.view().is_some_and(|view| {
+                    view.playing && view.id == crate::playback::staged_id(&v.prepared)
+                });
+                if playing {
+                    "Pause voice note".into()
+                } else {
+                    "Play voice note".into()
+                }
+            }
+            (Rec::VoicePreview(_), RPart::Resume) => "Resume recording".into(),
+            (Rec::VoicePreview(_), RPart::Discard) => "Discard voice note".into(),
+            (Rec::VoicePreview(_), RPart::Send) => "Send voice note".into(),
+            (Rec::VoicePreview(v), RPart::Status) => {
+                let dur = voice_note::duration_label(v.prepared.duration_ms.unwrap_or(0));
+                format!("Voice note preview, {dur}")
+            }
             (Rec::Dictation(d), RPart::Status) => match &d.error {
                 Some(e) => format!("Couldn\u{2019}t insert your words. {e}"),
-                None => "Transcribing\u{2026}".into(),
+                None if d.started_at.elapsed() >= FINISHING_HINT_DELAY => {
+                    "Transcribing\u{2026}".into()
+                }
+                None => String::new(),
             },
             (Rec::Dictation(_), RPart::Discard) => "Discard".into(),
             (_, RPart::Retry) => "Retry".into(),
-            (_, RPart::Keep) => if self
-                .live
-                .as_ref()
-                .is_some_and(|l| l.preferences.voice_send_on_stop())
-            {
-                "Send as voice note"
-            } else {
-                "Keep as voice note"
-            }
-            .into(),
+            (_, RPart::Keep) => "Keep as voice note".into(),
             _ => String::new(),
         }
     }
 
     pub fn rec_enabled(&self, part: RPart) -> bool {
         match (self.rec(), part) {
-            (Some(Rec::Recording(r)), RPart::VoiceNote) => {
-                r.started.is_some() && !r.sending && self.voice_note_allowed()
+            (Some(Rec::Recording(r)), RPart::Stop | RPart::Send) => {
+                r.started.is_some() && !r.sending()
             }
-            (Some(Rec::Recording(r)), RPart::Done) => r.started.is_some() && !r.sending,
             (Some(_), _) => true,
             (None, _) => false,
         }
     }
 
-    /// The bar's parts in client DIPs.
+    /// Interactive parts in client DIPs.
     pub fn rec_parts(&self) -> Vec<(RPart, Rect)> {
         let (bx, by, bw, _) = self.box_rect();
         self.rec_layout(bw)
@@ -668,7 +960,7 @@ impl App {
             .collect()
     }
 
-    /// The bar's enabled button under (x, y).
+    /// The enabled button under (x, y).
     pub fn rec_at(&self, x: f32, y: f32) -> Option<RPart> {
         self.rec_parts()
             .into_iter()
@@ -678,15 +970,26 @@ impl App {
             .map(|(p, _)| p)
     }
 
-    /// A click (or UIA Invoke) on one of the bar's buttons.
+    /// A click (or UIA Invoke) on an inline recording or preview control.
     pub fn rec_activate(&mut self, part: RPart) {
         if !self.rec_enabled(part) {
             return;
         }
         match part {
             RPart::Discard => self.discard_recording(),
-            RPart::VoiceNote => self.finish_recording(true),
-            RPart::Done => self.finish_recording(false),
+            RPart::Stop => self.finish_recording(false),
+            RPart::Send => match self.rec() {
+                Some(Rec::Recording(_)) => self.finish_recording(true),
+                Some(Rec::VoicePreview(_)) => self.send_voice_preview(),
+                _ => {}
+            },
+            RPart::Play => {
+                if let Some(Rec::VoicePreview(v)) = self.rec() {
+                    let prepared = v.prepared.clone();
+                    self.play_staged(&prepared);
+                }
+            }
+            RPart::Resume => self.resume_voice_note(),
             RPart::Retry => {
                 self.send_dictation();
                 self.rec_changed();
@@ -710,22 +1013,25 @@ impl App {
         }
     }
 
-    /// Escape discards and Enter finishes while the bar shows; whether the
-    /// key was taken.
+    /// Escape discards silently; Enter stops dictation into the draft (or sends a voice preview).
     pub fn rec_key(&mut self, enter: bool) -> bool {
         match self.rec() {
             Some(Rec::Recording(_)) if enter => self.finish_recording(false),
+            Some(Rec::VoicePreview(_)) if enter => self.send_voice_preview(),
             Some(_) if !enter => self.discard_recording(),
             _ => return false,
         }
         true
     }
 
-    /// The conversation changed: a recording made elsewhere is discarded;
-    /// a dictation waits for its conversation.
+    /// Conversation changed: active recordings and voice previews are discarded.
     pub fn rec_follow(&mut self) {
         if let Some(Rec::Recording(r)) = &self.rec
             && self.ids.open.as_deref() != Some(r.channel.as_str())
+        {
+            self.discard_recording();
+        } else if let Some(Rec::VoicePreview(v)) = &self.rec
+            && self.ids.open.as_deref() != Some(v.channel.as_str())
         {
             self.discard_recording();
         } else {
@@ -733,81 +1039,45 @@ impl App {
         }
     }
 
-    /// Draws the bar `bw` wide over the composer's slot.
-    /// The bar eases in and out as it opens (a fade and a 4 DIP rise over
-    /// 280 ms) instead of appearing at once; still when animations are off.
+    /// Draws the inline dictation / voice-note pill directly inside the composer shell
+    /// with zero layout shift and no jarring enter/exit slide animation.
     pub fn draw_rec(&self, g: &Gfx, dc: &ID2D1DeviceContext, bw: f32) -> Result<()> {
-        let shown = match self.rec() {
-            Some(Rec::Recording(r)) if crate::files::motion() => {
-                ease_in_out(r.opened.elapsed().as_secs_f64() / 0.28) as f32
-            }
-            _ => 1.0,
-        };
-        if shown >= 1.0 {
-            return self.draw_rec_body(g, dc, bw);
-        }
-        unsafe { dc.Clear(Some(&D2D1_COLOR_F::default())) };
-        let mut before = windows_numerics::Matrix3x2::default();
-        unsafe {
-            dc.GetTransform(&mut before);
-            dc.SetTransform(
-                &(windows_numerics::Matrix3x2::translation(0.0, 4.0 * (1.0 - shown)) * before),
-            );
-            dc.PushLayer(
-                &D2D1_LAYER_PARAMETERS1 {
-                    contentBounds: rect(0.0, 0.0, bw, 10_000.0),
-                    opacity: shown,
-                    maskTransform: windows_numerics::Matrix3x2::identity(),
-                    ..Default::default()
-                },
-                None,
-            );
-        }
-        let drawn = self.draw_rec_body(g, dc, bw);
-        unsafe {
-            dc.PopLayer();
-            dc.SetTransform(&before);
-        }
-        drawn
-    }
-
-    fn draw_rec_body(&self, g: &Gfx, dc: &ID2D1DeviceContext, bw: f32) -> Result<()> {
         let Some(rec) = self.rec() else {
             return Ok(());
         };
         unsafe { dc.Clear(Some(&D2D1_COLOR_F::default())) };
-        let words = self.words_layout(bw);
-        let top = words.as_ref().map_or(0.0, |(_, h)| *h);
-        let body = rect(0.5, 0.5, bw - 0.5, top + BAR_H - 0.5);
-        fill_round(
-            dc,
-            body,
-            crate::theme::RADIUS_COMPOSER,
-            &g.solid(crate::theme::surface_composer())?,
+        let body = rect(0.5, 0.5, bw - 0.5, BAR_H - 0.5);
+        let is_voice_note = matches!(
+            rec,
+            Rec::Recording(Recording {
+                mode: Mode::VoiceNote,
+                ..
+            }) | Rec::VoicePreview(_)
         );
-        stroke_round(dc, body, crate::theme::RADIUS_COMPOSER, &g.brushes.border);
-        // The words so far in muted italics, the newest line at the bottom
-        // and older ones clipped at the top; they fade in (at once when
-        // animations are off).
-        if let (Some((layout, _)), Rec::Recording(r)) = (&words, rec) {
-            let alpha = match r.words_at {
-                Some(at) if crate::files::motion() => {
-                    crate::motion::ease(at.elapsed().as_secs_f64() / crate::motion::FAST) as f32
-                }
-                _ => 1.0,
-            };
-            let brush = unsafe {
-                dc.CreateSolidColorBrush(&gfx::color(crate::theme::text_muted(), alpha), None)?
-            };
-            let clip = rect(WORDS_X, WORDS_TOP, bw - WORDS_X, top);
-            unsafe { dc.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_ALIASED) };
-            let height = gfx::metrics(layout).height;
-            crate::text::draw(dc, layout, WORDS_X, top - height, &brush);
-            unsafe { dc.PopAxisAlignedClip() };
+        if is_voice_note {
+            fill_round(
+                dc,
+                body,
+                crate::theme::RADIUS_COMPOSER,
+                &g.solid(crate::theme::surface_composer())?,
+            );
+            let tint = unsafe { dc.CreateSolidColorBrush(&gfx::color(0x638E46, 0.14), None)? };
+            fill_round(dc, body, crate::theme::RADIUS_COMPOSER, &tint);
+            let border = unsafe { dc.CreateSolidColorBrush(&gfx::color(0x77A659, 0.42), None)? };
+            stroke_round(dc, body, crate::theme::RADIUS_COMPOSER, &border);
+        } else {
+            fill_round(
+                dc,
+                body,
+                crate::theme::RADIUS_COMPOSER,
+                &g.solid(crate::theme::surface_composer())?,
+            );
+            stroke_round(dc, body, crate::theme::RADIUS_COMPOSER, &g.brushes.border);
         }
+
         let parts = self.rec_layout(bw);
         let at = |p: RPart| parts.iter().find(|(q, _)| *q == p).map(|(_, r)| *r);
-        let cy = top + BAR_H / 2.0;
+        let cy = BAR_H / 2.0;
         let state = |p: RPart| {
             if !self.rec_enabled(p) {
                 0
@@ -817,16 +1087,147 @@ impl App {
                 1
             }
         };
+
+        let now = Instant::now();
         match rec {
-            Rec::Recording(r) => {
-                if let Some(d) = at(RPart::Discard) {
-                    if self.rec_hover == Some(RPart::Discard) {
-                        fill_round(dc, d, crate::theme::RADIUS_PILL, &g.brushes.hover);
+            Rec::Recording(r) if r.mode == Mode::Dictate => {
+                let status = at(RPart::Status).unwrap_or(rect(14.0, 6.0, bw - 80.0, BAR_H - 6.0));
+                let mut wave_left = status.left;
+                // Keep existing draft text visible on the left when non-empty.
+                let draft = String::from_utf16_lossy(&self.composer.text);
+                if !draft.trim().is_empty() {
+                    let max_draft_w = ((status.right - status.left) * 0.48).max(60.0);
+                    let dl = g.layout(
+                        &gfx::wide(draft.trim()),
+                        &self.g.formats.direct_note,
+                        max_draft_w,
+                    )?;
+                    let dm = gfx::metrics(&dl);
+                    let clip = rect(status.left, 4.0, status.left + max_draft_w, BAR_H - 4.0);
+                    unsafe { dc.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_ALIASED) };
+                    crate::text::draw(dc, &dl, status.left, cy - dm.height / 2.0, &g.brushes.text);
+                    unsafe { dc.PopAxisAlignedClip() };
+                    wave_left =
+                        (status.left + dm.widthIncludingTrailingWhitespace.min(max_draft_w) + 12.0)
+                            .min(status.right - 64.0);
+                }
+                let wave_rect = rect(wave_left, 5.0, status.right, BAR_H - 5.0);
+                let live = r.started.is_some() && !r.sending();
+                let hint = self.rec_label(RPart::Status);
+                if live || hint.is_empty() {
+                    let reduced = !crate::files::motion();
+                    let (frac, t) = r.meter.phase(now, reduced);
+                    draw_strata_wave(g, dc, wave_rect, &r.meter, frac, t)?;
+                } else {
+                    let l = g.layout(&gfx::wide(&hint), &g.formats.direct_note, 1e6)?;
+                    let m = gfx::metrics(&l);
+                    crate::text::draw(dc, &l, wave_left, cy - m.height / 2.0, &g.brushes.muted);
+                }
+
+                // [■ Stop] (insert into draft)
+                if let Some(s_rect) = at(RPart::Stop) {
+                    let st = state(RPart::Stop);
+                    if st == 2 {
+                        fill_round(dc, s_rect, crate::theme::RADIUS_PILL, &g.brushes.hover);
+                    } else {
+                        fill_round(
+                            dc,
+                            s_rect,
+                            crate::theme::RADIUS_PILL,
+                            &g.solid(crate::theme::surface_raised())?,
+                        );
                     }
+                    stroke_round(dc, s_rect, crate::theme::RADIUS_PILL, &g.brushes.border);
+                    let k = BTN * 0.28;
                     icons::draw(
                         dc,
-                        Icon::Trash,
-                        rect(d.left + 5.0, d.top + 5.0, d.right - 5.0, d.bottom - 5.0),
+                        Icon::Square,
+                        rect(
+                            s_rect.left + k,
+                            s_rect.top + k,
+                            s_rect.right - k,
+                            s_rect.bottom - k,
+                        ),
+                        crate::theme::text(),
+                        if st > 0 { 0.92 } else { 0.45 },
+                    );
+                }
+                // [↑ Send] (finish and send immediately)
+                if let Some(s_rect) = at(RPart::Send) {
+                    let st = state(RPart::Send);
+                    let fill = if st == 0 {
+                        crate::theme::surface_raised()
+                    } else if st == 2 {
+                        crate::theme::action_hover()
+                    } else {
+                        crate::theme::action()
+                    };
+                    fill_round(dc, s_rect, crate::theme::RADIUS_PILL, &g.solid(fill)?);
+                    let k = BTN * 0.24;
+                    icons::draw(
+                        dc,
+                        Icon::ArrowUp,
+                        rect(
+                            s_rect.left + k,
+                            s_rect.top + k,
+                            s_rect.right - k,
+                            s_rect.bottom - k,
+                        ),
+                        if st > 0 {
+                            crate::theme::on_action()
+                        } else {
+                            crate::theme::text_muted()
+                        },
+                        if st > 0 { 1.0 } else { 0.45 },
+                    );
+                }
+            }
+            Rec::Recording(r) => {
+                // Botanical Voice Note recording pill: [0:14] [Botanical strata] [×] [■]
+                let status = at(RPart::Status).unwrap_or(rect(14.0, 6.0, bw - 80.0, BAR_H - 6.0));
+                let timer = voice_note::duration_label(r.elapsed().as_millis() as u64);
+                let tl = g.layout(&gfx::wide(&timer), &g.formats.menu_title, 1e6)?;
+                let tm = gfx::metrics(&tl);
+                let green_brush = g.solid(0x88BC6A)?;
+                crate::text::draw(dc, &tl, status.left, cy - tm.height / 2.0, &green_brush);
+                let wave_rect = rect(
+                    status.left + tm.widthIncludingTrailingWhitespace.max(32.0) + 10.0,
+                    5.0,
+                    status.right,
+                    BAR_H - 5.0,
+                );
+                let live = r.started.is_some() && !r.sending();
+                let hint = self.rec_label(RPart::Status);
+                if live || hint.is_empty() || r.started.is_none() {
+                    let reduced = !crate::files::motion();
+                    let (frac, t) = r.meter.phase(now, reduced);
+                    draw_strata_wave(g, dc, wave_rect, &r.meter, frac, t)?;
+                } else {
+                    let l = g.layout(&gfx::wide(&hint), &g.formats.direct_note, 1e6)?;
+                    let m = gfx::metrics(&l);
+                    crate::text::draw(
+                        dc,
+                        &l,
+                        wave_rect.left,
+                        cy - m.height / 2.0,
+                        &g.brushes.muted,
+                    );
+                }
+
+                if let Some(d_rect) = at(RPart::Discard) {
+                    if self.rec_hover == Some(RPart::Discard) {
+                        fill_round(dc, d_rect, crate::theme::RADIUS_PILL, &g.brushes.hover);
+                    }
+                    let k = BTN * 0.25;
+                    icons::draw(
+                        dc,
+                        Icon::Close,
+                        rect(
+                            d_rect.left + k,
+                            d_rect.top + k,
+                            d_rect.right - k,
+                            d_rect.bottom - k,
+                        ),
                         if self.rec_hover == Some(RPart::Discard) {
                             crate::theme::text()
                         } else {
@@ -835,103 +1236,177 @@ impl App {
                         1.0,
                     );
                 }
-                let live = r.started.is_some() && !r.sending;
-                let dot = D2D1_ELLIPSE {
-                    point: windows_numerics::Vector2 { X: 48.0, Y: cy },
-                    radiusX: 4.5,
-                    radiusY: 4.5,
-                };
-                let color = if live {
-                    crate::theme::terracotta_bright()
-                } else {
-                    crate::theme::text_muted()
-                };
-                unsafe { dc.FillEllipse(&dot, &g.solid(color)?) };
-                let timer = voice_note::duration_label(r.elapsed().as_millis() as u64);
-                let t = g.layout(&gfx::wide(&timer), &g.formats.menu_title, 1e6)?;
-                let tm = gfx::metrics(&t);
-                crate::text::draw(dc, &t, 59.0, cy - tm.height / 2.0, &g.brushes.text);
-                let status = at(RPart::Status).unwrap_or(rect(0.0, 0.0, 0.0, 0.0));
-                let meter = rect(
-                    59.0 + tm.widthIncludingTrailingWhitespace.max(30.0) + 8.0,
-                    top + 8.0,
-                    status.right,
-                    top + BAR_H - 8.0,
-                );
-                if live {
-                    let levels: Vec<f32> = r.meter.bars.iter().copied().collect();
-                    let scroll = if crate::files::motion() {
-                        r.meter.scroll(Instant::now())
+                if let Some(s_rect) = at(RPart::Stop) {
+                    let st = state(RPart::Stop);
+                    let fill = if st == 0 {
+                        crate::theme::surface_raised()
+                    } else if st == 2 {
+                        0x4E7835
                     } else {
-                        0.0
+                        0x638E46
                     };
-                    live_levels(dc, meter, &levels, r.meter.pending(), scroll)?;
-                } else {
-                    let note = self.rec_label(RPart::Status);
-                    let l = g.layout(&gfx::wide(&note), &g.formats.direct_note, 1e6)?;
-                    let m = gfx::metrics(&l);
-                    crate::text::draw(dc, &l, meter.left, cy - m.height / 2.0, &g.brushes.muted);
-                }
-                if let Some(n) = at(RPart::VoiceNote) {
-                    let s = state(RPart::VoiceNote);
-                    if s == 2 {
-                        fill_round(dc, n, crate::theme::RADIUS_PILL, &g.brushes.hover);
-                    }
-                    stroke_round(dc, n, crate::theme::RADIUS_PILL, &g.brushes.border);
-                    let l = g.layout(&gfx::wide("Voice note"), &g.formats.menu_title, 1e6)?;
-                    let m = gfx::metrics(&l);
-                    let brush = if s == 0 {
-                        &g.brushes.muted
-                    } else {
-                        &g.brushes.text
-                    };
-                    crate::text::draw(
-                        dc,
-                        &l,
-                        n.left + (n.right - n.left - m.widthIncludingTrailingWhitespace) / 2.0,
-                        cy - m.height / 2.0,
-                        brush,
-                    );
-                }
-                if let Some(d) = at(RPart::Done) {
-                    let s = state(RPart::Done);
-                    if s > 0 {
-                        let fill = if s == 2 {
-                            crate::theme::terracotta()
-                        } else {
-                            crate::theme::terracotta_bright()
-                        };
-                        fill_round(dc, d, crate::theme::RADIUS_PILL, &g.solid(fill)?);
-                    }
-                    let k = DONE * 0.25;
+                    fill_round(dc, s_rect, crate::theme::RADIUS_PILL, &g.solid(fill)?);
+                    let k = BTN * 0.28;
                     icons::draw(
                         dc,
-                        Icon::Check,
-                        rect(d.left + k, d.top + k, d.right - k, d.bottom - k),
-                        if s > 0 {
-                            0xFFFFFF
-                        } else {
+                        Icon::Square,
+                        rect(
+                            s_rect.left + k,
+                            s_rect.top + k,
+                            s_rect.right - k,
+                            s_rect.bottom - k,
+                        ),
+                        0xFFFFFF,
+                        if st > 0 { 1.0 } else { 0.45 },
+                    );
+                }
+            }
+            Rec::VoicePreview(v) => {
+                // Botanical Voice Note preview pill: [▶/❚❚] [bars] [0:14] [+ Resume] [×] [↑ Send]
+                let view = self
+                    .playback
+                    .view()
+                    .filter(|pv| pv.id == crate::playback::staged_id(&v.prepared));
+                let playing = view.as_ref().is_some_and(|pv| pv.playing);
+                let total_ms = v.prepared.duration_ms.unwrap_or(0);
+                let pos_ms = view.as_ref().and_then(|pv| pv.position).unwrap_or(0);
+                let progress = if total_ms > 0 {
+                    (pos_ms as f32 / total_ms as f32).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+
+                if let Some(p_rect) = at(RPart::Play) {
+                    let fill = if self.rec_hover == Some(RPart::Play) {
+                        0x4E7835
+                    } else {
+                        0x638E46
+                    };
+                    fill_round(dc, p_rect, crate::theme::RADIUS_PILL, &g.solid(fill)?);
+                    let k = BTN * 0.27;
+                    icons::draw(
+                        dc,
+                        if playing { Icon::Pause } else { Icon::Play },
+                        rect(
+                            p_rect.left + k,
+                            p_rect.top + k,
+                            p_rect.right - k,
+                            p_rect.bottom - k,
+                        ),
+                        0xFFFFFF,
+                        1.0,
+                    );
+                }
+
+                let status = at(RPart::Status).unwrap_or(rect(46.0, 6.0, bw - 120.0, BAR_H - 6.0));
+                let shown_ms = if playing { pos_ms } else { total_ms };
+                let dur = voice_note::duration_label(shown_ms);
+                let dl = g.layout(&gfx::wide(&dur), &g.formats.menu_title, 1e6)?;
+                let dm = gfx::metrics(&dl);
+                let time_w = dm.widthIncludingTrailingWhitespace.max(30.0);
+                let bars_rect = rect(
+                    status.left,
+                    6.0,
+                    (status.right - time_w - 8.0).max(status.left + 20.0),
+                    BAR_H - 6.0,
+                );
+                let peaks = v.prepared.waveform.as_deref().unwrap_or(&[]);
+                draw_preview_bars(dc, bars_rect, peaks, progress)?;
+                let green_brush = g.solid(0x88BC6A)?;
+                crate::text::draw(
+                    dc,
+                    &dl,
+                    status.right - time_w,
+                    cy - dm.height / 2.0,
+                    &green_brush,
+                );
+
+                // [+ Resume]
+                if let Some(r_rect) = at(RPart::Resume) {
+                    if self.rec_hover == Some(RPart::Resume) {
+                        fill_round(dc, r_rect, crate::theme::RADIUS_PILL, &g.brushes.hover);
+                    }
+                    let k = BTN * 0.25;
+                    icons::draw(
+                        dc,
+                        Icon::Plus,
+                        rect(
+                            r_rect.left + k,
+                            r_rect.top + k,
+                            r_rect.right - k,
+                            r_rect.bottom - k,
+                        ),
+                        if self.rec_hover == Some(RPart::Resume) {
                             crate::theme::text()
+                        } else {
+                            0x88BC6A
                         },
-                        if s > 0 { 1.0 } else { 0.5 },
+                        1.0,
+                    );
+                }
+                // [× Discard]
+                if let Some(d_rect) = at(RPart::Discard) {
+                    if self.rec_hover == Some(RPart::Discard) {
+                        fill_round(dc, d_rect, crate::theme::RADIUS_PILL, &g.brushes.hover);
+                    }
+                    let k = BTN * 0.25;
+                    icons::draw(
+                        dc,
+                        Icon::Close,
+                        rect(
+                            d_rect.left + k,
+                            d_rect.top + k,
+                            d_rect.right - k,
+                            d_rect.bottom - k,
+                        ),
+                        if self.rec_hover == Some(RPart::Discard) {
+                            crate::theme::text()
+                        } else {
+                            crate::theme::text_muted()
+                        },
+                        1.0,
+                    );
+                }
+                // [↑ Send]
+                if let Some(s_rect) = at(RPart::Send) {
+                    let fill = if self.rec_hover == Some(RPart::Send) {
+                        crate::theme::action_hover()
+                    } else {
+                        crate::theme::action()
+                    };
+                    fill_round(dc, s_rect, crate::theme::RADIUS_PILL, &g.solid(fill)?);
+                    let k = BTN * 0.24;
+                    icons::draw(
+                        dc,
+                        Icon::ArrowUp,
+                        rect(
+                            s_rect.left + k,
+                            s_rect.top + k,
+                            s_rect.right - k,
+                            s_rect.bottom - k,
+                        ),
+                        crate::theme::on_action(),
+                        1.0,
                     );
                 }
             }
             Rec::Dictation(d) => {
-                let status = at(RPart::Status).unwrap_or(rect(14.0, 8.0, bw - 14.0, BAR_H - 8.0));
+                let status = at(RPart::Status).unwrap_or(rect(14.0, 6.0, bw - 14.0, BAR_H - 6.0));
                 let text = self.rec_label(RPart::Status);
-                let l = g.layout(
-                    &gfx::wide(&text),
-                    &g.formats.direct_note,
-                    (status.right - status.left).max(1.0),
-                )?;
-                let m = gfx::metrics(&l);
-                let brush = if d.error.is_some() {
-                    &g.brushes.error
-                } else {
-                    &g.brushes.muted
-                };
-                crate::text::draw(dc, &l, status.left, cy - m.height / 2.0, brush);
+                if !text.is_empty() {
+                    let l = g.layout(
+                        &gfx::wide(&text),
+                        &g.formats.direct_note,
+                        (status.right - status.left).max(1.0),
+                    )?;
+                    let m = gfx::metrics(&l);
+                    let brush = if d.error.is_some() {
+                        &g.brushes.error
+                    } else {
+                        &g.brushes.muted
+                    };
+                    crate::text::draw(dc, &l, status.left, cy - m.height / 2.0, brush);
+                }
                 for part in [RPart::Retry, RPart::Keep, RPart::Discard] {
                     if let Some(r) = at(part) {
                         let label = self.rec_label(part);
@@ -949,24 +1424,4 @@ impl App {
         }
         Ok(())
     }
-}
-
-/// Eases in and out, cubic-bezier(0.45, 0, 0.2, 1) (web's `--ease-in-out`).
-fn ease_in_out(t: f64) -> f64 {
-    let t = t.clamp(0.0, 1.0);
-    if t == 0.0 || t == 1.0 {
-        return t;
-    }
-    let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
-    for _ in 0..20 {
-        let u = (lo + hi) / 2.0;
-        let x = 3.0 * (1.0 - u).powi(2) * u * 0.45 + 3.0 * (1.0 - u) * u * u * 0.2 + u * u * u;
-        if x < t {
-            lo = u;
-        } else {
-            hi = u;
-        }
-    }
-    let u = (lo + hi) / 2.0;
-    3.0 * (1.0 - u) * u * u + u * u * u
 }

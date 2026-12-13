@@ -765,6 +765,7 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
                                                          dockRoom: { [weak self] in self.map { $0.notices.view.frame.minY - $0.collection.frame.minY } ?? 0 },
                                                          dockMoved: { [weak composer] in composer?.drawerDidMove($0) },
                                                          dockOverflow: { [weak composer] in composer?.drawerOverflow ?? 0 },
+                                                         startVoiceNote: { [weak self] in self?.voice.startVoiceNote() },
                                                          close: { [weak composer] in composer?.hideDrawer(keyboard: false) }) else { return }
             composer.showDrawer(drawer)
         }

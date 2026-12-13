@@ -3972,106 +3972,88 @@ button.version-copy:hover label {
   text-decoration: underline;
 }
 
-/* A composer's voice recording, in place of its input row: discard, the
-   live dot and timer, the input meter, "Voice note" and Done. */
+/* Inline dictation & iMessage-style voice note pill in the composer slot.
+   Zero layout shift and no fade/slide transitions that flash or bounce. */
 .recording-bar {
   min-height: 40px;
-  padding: 0 0 0 0;
-  /* It eases in and out in place of the input row instead of snapping in
-     (GTK holds it still when animations are off). */
-  animation: recording-bar-in 280ms cubic-bezier(0.45, 0, 0.2, 1);
+  padding: 0 2px;
 }
 
-/* The input row eases back in when the recording bar leaves. */
-.composer-line {
-  animation: caper-fade-in 220ms cubic-bezier(0.45, 0, 0.2, 1);
+.recording-bar.voice-note-pill {
+  background: alpha(#638e46, 0.14);
+  border: 1px solid alpha(#77a659, 0.42);
+  border-radius: 14px;
+  padding: 0 6px;
 }
 
-@keyframes recording-bar-in {
-  from {
-    opacity: 0;
-    transform: translateY(4px);
-  }
-}
-
-.recording-dot {
-  min-width: 10px;
-  min-height: 10px;
-  border-radius: 999px;
-  background: @caper_text_muted;
-}
-
-.recording-dot.live {
-  background: @caper_terracotta_bright;
+.recording-draft-preview {
+  color: @caper_text;
+  font-size: 14px;
+  padding-left: 6px;
 }
 
 .recording-timer {
-  color: @caper_text;
+  color: #88bc6a;
   font-size: 13px;
   font-weight: 700;
   font-feature-settings: "tnum";
+  padding-left: 4px;
 }
 
-button.voice-note {
-  min-height: 32px;
-  min-width: 88px;
-  padding: 0 8px;
-  border-radius: 10px;
-  border: 1px solid @caper_border;
-  background: transparent;
-  box-shadow: none;
-  color: @caper_text;
-  font-size: 12px;
-  font-weight: 700;
-}
-
-button.voice-note:hover {
-  background: @caper_surface_hover;
-}
-
-/* Done: terracotta while live, with a ring that grows and fades each
-   second (still when animations are off). */
-@keyframes recording-ring {
-  from {
-    box-shadow: 0 0 0 0 alpha(@caper_terracotta_bright, 0.55);
-  }
-  to {
-    box-shadow: 0 0 0 7px alpha(@caper_terracotta_bright, 0);
-  }
-}
-
-button.recording-done {
-  min-width: 32px;
-  min-height: 32px;
+button.recording-play {
+  min-width: 30px;
+  min-height: 30px;
   padding: 0;
-  border-radius: 10px;
+  border-radius: 999px;
   border: none;
-  background: @caper_terracotta_bright;
+  background: #638e46;
 }
 
-button.recording-done:not(:disabled) {
-  animation: recording-ring 1s cubic-bezier(0.33, 1, 0.68, 1) infinite;
+button.recording-play:hover {
+  background: #4e7835;
 }
 
-button.recording-done:active {
-  background: @caper_terracotta;
-}
-
-button.recording-done:disabled {
+button.recording-stop {
+  min-width: 30px;
+  min-height: 30px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid @caper_border;
   background: @caper_surface_raised;
 }
 
-/* The words so far while dictating, above the bar's controls: muted
-   italics, the newest line in view and at most three (older ones scroll
-   out of the top). They fade in (not without animations). */
-.dictation-words {
-  color: @caper_text_muted;
-  font-style: italic;
-  background: transparent;
+button.recording-stop:hover {
+  background: @caper_surface_hover;
 }
 
-.dictation-words.arriving {
-  animation: caper-fade-in 140ms cubic-bezier(0.16, 1, 0.3, 1);
+.voice-note-pill button.recording-stop {
+  border: none;
+  background: #638e46;
+}
+
+.voice-note-pill button.recording-stop:hover {
+  background: #4e7835;
+}
+
+button.recording-send {
+  min-width: 30px;
+  min-height: 30px;
+  padding: 0;
+  border-radius: 999px;
+  border: none;
+  background: @caper_text;
+}
+
+button.recording-send:disabled {
+  background: @caper_surface_raised;
+  opacity: 0.45;
+}
+
+button.recording-resume {
+  min-width: 30px;
+  min-height: 30px;
+  padding: 0;
+  border-radius: 999px;
 }
 
 @keyframes caper-fade-in {
