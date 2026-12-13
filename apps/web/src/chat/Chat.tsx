@@ -23,7 +23,7 @@ import { Virtuoso, type VirtuosoHandle, type ListProps, type ContextProp } from 
 import { ChatClient, initialChatView, rememberedAccountSession, type PendingChatMessage } from "./client.ts";
 import { subscribeProfiles } from "../account/profiles.ts";
 import { setConversationTitle } from "../account/app-badge.ts";
-import { shellPoll } from "../account/shell-poll.ts";
+import { shellPoll, wakeGapMs } from "../account/shell-poll.ts";
 import type { ReactionSave } from "./MessageReactions.tsx";
 import MessageActions, {
   preloadReactionPicker,
@@ -1017,14 +1017,22 @@ export default function Chat({
   }, [state.phase, state.hasNewer, readCursor, channelId, readActive, visitReady, markedUnread]);
 
   useEffect(() => {
+    let lastAt = 0;
     const refresh = () => {
-      if (readActive && document.visibilityState === "visible") void clientRef.current?.refreshUnreadThreads();
+      if (!readActive || document.visibilityState !== "visible") return;
+      lastAt = Date.now();
+      void clientRef.current?.refreshUnreadThreads();
+    };
+    // Like the sidebar: with the live feed up, returning to the tab needs no
+    // refresh within `wakeGapMs`.
+    const wake = () => {
+      if (Date.now() - lastAt >= wakeGapMs()) refresh();
     };
     refresh();
-    document.addEventListener("visibilitychange", refresh);
+    document.addEventListener("visibilitychange", wake);
     const stopPoll = shellPoll(refresh);
     return () => {
-      document.removeEventListener("visibilitychange", refresh);
+      document.removeEventListener("visibilitychange", wake);
       stopPoll();
     };
   }, [channelId, readActive, signedIn]);

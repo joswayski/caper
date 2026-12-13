@@ -59,7 +59,7 @@ import { watchBrowserNotifications } from "../account/browser-notifications";
 import EmojiButton from "../chat/EmojiButton";
 import { emojiAsset, emojiCode } from "../chat/emoji";
 import { shellPoll, wakeGapMs } from "../account/shell-poll";
-import { setApplicationBadge, UNREAD_CHANGED } from "../account/app-badge";
+import { setApplicationBadge, UNREAD_CHANGED, unreadChanged } from "../account/app-badge";
 import { watchLiveUpdates } from "../account/live-updates";
 import {
   getProfiles,
@@ -3374,11 +3374,22 @@ export default function Spaces({
   const channelReadAt = useRef(new Map<string, number>());
   const unreadAccount = useRef(account?.id);
   unreadAccount.current = account?.id;
+  // What a read acknowledgement can still change: an unread snapshot in
+  // flight may predate it, and only counted conversations change the counts.
+  const unreadLoads = useRef(0);
+  const unreadCounted = useRef({ unreadSpaces, badgeCount });
+  unreadCounted.current = { unreadSpaces, badgeCount };
+  const readChangesUnread = (channelId?: string) =>
+    unreadLoads.current > 0 ||
+    unreadCounted.current.badgeCount > 0 ||
+    (channelId !== undefined &&
+      unreadCounted.current.unreadSpaces.some((space) => space.channels.some((item) => item.id === channelId)));
   const refreshUnread = useCallback(
     async (starting = false) => {
       const accountId = account?.id;
       if (!accountId) return;
       const revision = ++unreadRevision.current;
+      unreadLoads.current++;
       try {
         const result = await (starting ? startingUnreadSpaces() : listUnreadSpaces());
         if (unreadAccount.current === accountId && unreadRevision.current === revision) {
@@ -3398,6 +3409,8 @@ export default function Spaces({
         )
           setApplicationBadge(0);
         /* Keep the last known indicators during an outage. */
+      } finally {
+        unreadLoads.current--;
       }
     },
     [account?.id],
@@ -3410,14 +3423,22 @@ export default function Spaces({
     // Nothing unread, or not known yet: the inbox loads when it opens.
     if (badgeCount === 0) return setInboxAhead(undefined);
     let current = true;
-    listInbox("all", true).then(
-      (page) => {
-        if (current) setInboxAhead({ ...page, loadedAt: Date.now(), accountId });
-      },
-      () => {},
-    );
+    // A hidden tab can't open the inbox: load ahead once it shows again.
+    const load = () => {
+      if (document.hidden) return;
+      document.removeEventListener("visibilitychange", load);
+      listInbox("all", true).then(
+        (page) => {
+          if (current) setInboxAhead({ ...page, loadedAt: Date.now(), accountId });
+        },
+        () => {},
+      );
+    };
+    document.addEventListener("visibilitychange", load);
+    load();
     return () => {
       current = false;
+      document.removeEventListener("visibilitychange", load);
     };
   }, [account?.id, badgeCount, inboxOpen]);
   useEffect(() => {
@@ -4136,7 +4157,9 @@ export default function Spaces({
     const latest = directs.find((item) => item.id === conversation.id);
     if (latest && BigInt(latest.readSeq) >= BigInt(seq)) return;
     void readDirectConversation(conversation.id, seq)
-      .then(() =>
+      .then(() => {
+        // Reading along at the live end changes no count: skip the snapshot.
+        if (readChangesUnread()) unreadChanged();
         setDirects((current) =>
           current.map((item) =>
             item.id === conversation.id
@@ -4147,8 +4170,8 @@ export default function Spaces({
                 }
               : item,
           ),
-        ),
-      )
+        );
+      })
       .catch(() => undefined);
   };
 
@@ -4170,9 +4193,12 @@ export default function Spaces({
       void readChannel(spaceId, channelId, seq)
         .then(() => {
           if (unreadAccount.current !== accountId) return;
-          unreadRevision.current++;
           const previous = channelReads.current.get(channelId) ?? "0";
           channelReads.current.set(channelId, BigInt(previous) > BigInt(seq) ? previous : seq);
+          // Reading along at the live end changes no count: skip the snapshot.
+          if (!readChangesUnread(channelId)) return;
+          unreadRevision.current++;
+          unreadChanged();
           setUnreadSpaces((current) =>
             current
               .map((space) =>
@@ -4207,6 +4233,7 @@ export default function Spaces({
     const conversation = directView?.conversation;
     if (!conversation) return;
     await readDirectConversation(conversation.id, seq, true);
+    unreadChanged();
     setDirects((current) =>
       current.map((item) =>
         item.id === conversation.id && BigInt(item.readSeq) > BigInt(seq) ? { ...item, readSeq: seq } : item,
@@ -4222,6 +4249,7 @@ export default function Spaces({
     clearTimeout(channelReadsPending.current.get(channelId)?.timer);
     channelReadsPending.current.delete(channelId);
     await readChannel(spaceId, channelId, seq, true);
+    unreadChanged();
     channelReads.current.set(channelId, seq);
     void refreshUnread();
   };
@@ -4270,13 +4298,20 @@ export default function Spaces({
     if (link) void openMessageLink(link);
   }, [loading, account?.id]);
 
+  // A pointer sweeping down the sidebar prefetches only the row it rests on,
+  // not every row it crosses.
+  const prefetchTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const prefetchSoon = (run: () => void) => {
+    clearTimeout(prefetchTimer.current);
+    prefetchTimer.current = setTimeout(run, 100);
+  };
   const prefetch = (spaceId: string, channelId?: string) => {
     if (spaceId === detail?.space.id && (!channelId || channelId === view?.channelId)) return;
-    void navigation.current.prepare(spaceId, channelId).catch(() => undefined);
+    prefetchSoon(() => void navigation.current.prepare(spaceId, channelId).catch(() => undefined));
   };
   const prefetchDirect = (conversation?: DirectConversation) => {
     if (conversation && conversation.id !== directId && conversation.id !== pendingDirect)
-      directCache.current.prefetch(conversation.id);
+      prefetchSoon(() => directCache.current.prefetch(conversation.id));
   };
 
   useEffect(() => {

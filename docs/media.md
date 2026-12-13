@@ -693,8 +693,9 @@ Every client follows the same rules:
 1. The device copy above stays the instant, offline source. Each local edit
    marks that draft *dirty* and saves it about a second after typing stops,
    immediately when leaving the conversation or thread, when the app goes to the
-   background, and on send (which saves empty text). Saves for one draft go one
-   at a time, in order; a save that fails stays dirty and retries with the next
+   background, and on send (which saves empty text, unless the server is known
+   to hold nothing for that draft). Saves for one draft go one at a time, in
+   order; a save that fails stays dirty and retries with the next
    edit or reconnect. A save's response counts as applied (rule 2), so its own
    `draft.updated` echo changes nothing.
 2. A server draft (from `GET` or `draft.updated`) applies unless the draft is
