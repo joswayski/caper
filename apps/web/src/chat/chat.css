@@ -8523,7 +8523,7 @@ a.chat-draft-preview {
   color: var(--terracotta-bright);
   font-weight: 700;
 }
-.chat-schedule-dialog .chat-schedule-cal-day[data-today]:not([data-selected])::after {
+.chat-schedule-dialog .chat-schedule-cal-day[data-today]::after {
   content: "";
   position: absolute;
   bottom: 4px;
@@ -8537,6 +8537,9 @@ a.chat-draft-preview {
   color: var(--on-action);
   font-weight: 700;
   opacity: 1;
+}
+.chat-schedule-dialog .chat-schedule-cal-day[data-today][data-selected]::after {
+  background: var(--on-action);
 }
 @media (hover: hover) {
   .chat-schedule-dialog .chat-schedule-cal-day:not(:disabled, [data-selected]):hover {

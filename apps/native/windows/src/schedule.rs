@@ -1054,10 +1054,10 @@ impl Dialog {
                         &g.brushes.text
                     };
                     let l = layout(g, &day_text, fmt, w)?;
-                    let ty = y + (h - height(&l)) / 2.0
-                        - if cell.is_today && !selected { 1.5 } else { 0.0 };
+                    let ty = y + (h - height(&l)) / 2.0 - if cell.is_today { 1.5 } else { 0.0 };
                     crate::text::draw(dc, &l, x + (w - width(&l)) / 2.0, ty, brush);
-                    if cell.is_today && !selected {
+                    // The dot stays on a selected today, in the selection's ink.
+                    if cell.is_today {
                         let dot = D2D1_ELLIPSE {
                             point: Vector2 {
                                 X: x + w / 2.0,
@@ -1066,7 +1066,12 @@ impl Dialog {
                             radiusX: 2.0,
                             radiusY: 2.0,
                         };
-                        unsafe { dc.FillEllipse(&dot, &g.brushes.terracotta_bright) };
+                        let ink = if selected {
+                            &g.brushes.on_action
+                        } else {
+                            &g.brushes.terracotta_bright
+                        };
+                        unsafe { dc.FillEllipse(&dot, ink) };
                     }
                 }
                 Part::Schedule(TIME_LABEL) => {

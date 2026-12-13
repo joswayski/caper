@@ -527,6 +527,7 @@ function ScheduleCalendar({
               className="chat-schedule-cal-day"
               data-outside={outside || undefined}
               data-today={isToday || undefined}
+              aria-current={isToday ? "date" : undefined}
               data-selected={isSelected || undefined}
               aria-pressed={isSelected}
               aria-label={`${day.year}-${pad(day.month)}-${pad(day.day)}`}
