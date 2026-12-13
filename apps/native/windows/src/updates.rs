@@ -13,7 +13,9 @@ use std::time::Instant;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::IDWriteTextFormat;
-use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsIconic, KillTimer, SetTimer};
+use windows::Win32::UI::WindowsAndMessaging::{
+    ASFW_ANY, AllowSetForegroundWindow, GetForegroundWindow, IsIconic, KillTimer, SetTimer,
+};
 use windows::core::{Interface, Result};
 use windows_numerics::{Matrix3x2, Vector2};
 
@@ -747,9 +749,18 @@ impl App {
                     .as_ref()
                     .and_then(|d| d.update.as_ref())
                     .is_some_and(|u| u.can_apply);
+                let in_front = unsafe { GetForegroundWindow() } == self.hwnd;
                 if !can_apply {
                     crate::open_link(DOWNLOAD_URL);
-                } else if self.updates.apply() {
+                } else if self.updates.apply(in_front, None) {
+                    // Windows keeps a background process, such as the
+                    // updater's reopened Caper, from taking the foreground
+                    // unless the app in front allows it. Input elsewhere
+                    // meanwhile takes the permission back.
+                    if in_front {
+                        // SAFETY: a plain call with no pointers.
+                        let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+                    }
                     // The reopened Caper joins the call this leaves.
                     if let Some(live) = &mut self.live {
                         live.save_rejoin();

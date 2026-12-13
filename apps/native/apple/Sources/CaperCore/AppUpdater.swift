@@ -246,6 +246,21 @@ import Observation
         alert.runModal()
     }
 
+    /// Saved when Caper was the active app at Restart to update.
+    static let reopenInFrontKey = "reopen-in-front-v1"
+
+    /// Whether this launch is the copy a restart to update reopened while
+    /// Caper was in front (read once). macOS may refuse focus to an app the
+    /// background updater opened, so the caller still orders its window
+    /// above the others. A record older than 10 minutes is a restart that
+    /// never reopened.
+    public static func takeReopenInFront(defaults: UserDefaults = .standard) -> Bool {
+        let savedAt = defaults.double(forKey: reopenInFrontKey)
+        defaults.removeObject(forKey: reopenInFrontKey)
+        let age = Date().timeIntervalSince1970 - savedAt
+        return savedAt > 0 && age >= 0 && age < 10 * 60
+    }
+
     /// Starts the updater, which waits for this process to exit, then quits.
     private func restart() {
         guard let updater else { return }
@@ -258,6 +273,12 @@ import Observation
         ]
         do {
             try process.run()
+            if NSApp.isActive {
+                UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.reopenInFrontKey)
+                // Lets the reopened copy take focus, if macOS still honors it
+                // once this one has quit.
+                if let id = Bundle.main.bundleIdentifier { NSApp.yieldActivation(toApplicationWithBundleIdentifier: id) }
+            }
             NSApp.terminate(nil)
         } catch {
             inform("Update failed", "Could not start the update: \(error.localizedDescription)")

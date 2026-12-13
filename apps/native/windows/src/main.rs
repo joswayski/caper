@@ -7941,6 +7941,10 @@ fn main() -> Result<()> {
         if !placement.is_some_and(|p| restore_placement(hwnd, p)) {
             let _ = ShowWindow(hwnd, if people { SW_SHOWMAXIMIZED } else { SW_SHOW });
         }
+        // Caper was in front when it restarted to update.
+        if caper_client::updates::reopened_in_front() {
+            let _ = SetForegroundWindow(hwnd);
+        }
         let mut clock = true;
         loop {
             let mut msg = MSG::default();

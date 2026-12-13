@@ -93,6 +93,9 @@ final class CaperAppKitApp: NSObject, NSApplicationDelegate, NSMenuItemValidatio
         installMenus()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        // Caper was in front when it restarted to update: on top even if
+        // macOS keeps another app active.
+        if updater != nil, AppUpdater.takeReopenInFront() { window.orderFrontRegardless() }
         pendingLinks.forEach(model.openInviteLink); pendingLinks = []
         Task { await model.start() }
         if updater != nil { Task { await model.rejoinAfterUpdate() } }

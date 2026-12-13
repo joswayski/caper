@@ -268,9 +268,14 @@ trusts only the public keys compiled into it.
   [patch updates](../../docs/media.md#desktop-patch-updates).
 - **Restart to update** hands off to an independent updater that waits for
   Caper to quit, verifies the download's SHA-256 (and, on Mac, its Developer ID
-  team), swaps in the new copy and reopens it. On failure it reopens the
-  existing copy and logs to `caper-updater.log` (Linux: `$XDG_STATE_HOME/caper`
-  or `~/.local/state/caper`; elsewhere the temporary directory).
+  team), swaps in the new copy and reopens it. When Caper was the active app,
+  the reopened copy comes to the front: Windows lets it take the foreground,
+  Linux passes it an activation token (`XDG_ACTIVATION_TOKEN`,
+  `DESKTOP_STARTUP_ID`), and Mac records `reopen-in-front-v1` so it orders its
+  window above others even if macOS keeps another app active. On failure it
+  reopens the existing copy and logs to `caper-updater.log` (Linux:
+  `$XDG_STATE_HOME/caper` or `~/.local/state/caper`; elsewhere the temporary
+  directory).
 - In a call it reads **Restart and rejoin call**: the client saves the call
   (`rejoin-call-v1`) and the reopened copy joins it again once its channel or
   DM loads, opening its space if another is open. A record older than 10

@@ -64,6 +64,32 @@ fn link(text: &str, url: &str, classes: &[&str]) -> gtk::LinkButton {
     button
 }
 
+/// Permission for the copy a restart to update reopens to take focus, when a
+/// Caper window is the active one. Without it Wayland compositors and X11
+/// focus-stealing prevention leave the reopened window behind others. GTK
+/// reads it from the environment the updater passes on.
+fn front_token(window: &impl IsA<gtk::Widget>) -> Option<String> {
+    let active = gtk::Window::list_toplevels().iter().any(|w| {
+        w.downcast_ref::<gtk::Window>()
+            .is_some_and(|w| w.is_active())
+    });
+    if !active {
+        return None;
+    }
+    // X11 names the launched app in its startup notification.
+    let info = gtk::gio::AppInfo::create_from_commandline(
+        "caper",
+        Some("Caper"),
+        gtk::gio::AppInfoCreateFlags::SUPPORTS_STARTUP_NOTIFICATION,
+    )
+    .ok()?;
+    window
+        .display()
+        .app_launch_context()
+        .startup_notify_id(Some(&info), &[])
+        .map(Into::into)
+}
+
 /// A version that opens its commit: its text, then the shared
 /// external-link icon, with one underline under both on hover. The icon
 /// cross-fades from muted to bright with the text (style.css).
@@ -873,7 +899,11 @@ impl App {
                 gtk::show_uri(Some(&app.ui.window), updates::DOWNLOAD_URL, 0);
                 return;
             }
-            let applied = app.updates.borrow_mut().apply();
+            let token = front_token(&app.ui.window);
+            let applied = app
+                .updates
+                .borrow_mut()
+                .apply(token.is_some(), token.as_deref());
             if applied {
                 // The new build will not repeat these highlights.
                 if let Some(sequence) = sequence {

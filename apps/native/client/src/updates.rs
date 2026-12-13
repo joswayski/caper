@@ -373,11 +373,28 @@ impl Updates {
 
     /// Starts the updater, which waits for this process to exit. The caller
     /// closes the window once this succeeds.
-    pub fn apply(&mut self) -> bool {
+    ///
+    /// `in_front` says Caper was the active app, so the copy the updater
+    /// reopens comes to the front (see [`reopened_in_front`]). On Linux,
+    /// `activation_token` is the window system's permission for it to take
+    /// focus; GTK in the reopened copy uses it for its first window.
+    pub fn apply(&mut self, in_front: bool, activation_token: Option<&str>) -> bool {
         let Some(install) = &self.install else {
             return false;
         };
         let mut command = Command::new(&install.updater);
+        // The updater and the copy it reopens inherit these.
+        if in_front {
+            command.env(REOPEN_IN_FRONT, "1");
+        } else {
+            command.env_remove(REOPEN_IN_FRONT);
+        }
+        for name in ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"] {
+            match activation_token {
+                Some(token) => command.env(name, token),
+                None => command.env_remove(name),
+            };
+        }
         command
             .arg("apply")
             .arg("--current-build")
@@ -398,6 +415,16 @@ impl Updates {
             }
         }
     }
+}
+
+/// Set for the updater by a Caper that was in front when it restarted to
+/// update, and inherited by the copy the updater reopens.
+const REOPEN_IN_FRONT: &str = "CAPER_REOPEN_IN_FRONT";
+
+/// Whether this copy was reopened by a restart to update while Caper was in
+/// front, so it should bring its window to the front.
+pub fn reopened_in_front() -> bool {
+    std::env::var_os(REOPEN_IN_FRONT).is_some()
 }
 
 fn build_number() -> Option<u64> {
