@@ -3609,6 +3609,11 @@ final class APIClientTests: XCTestCase {
                     return (200, Data(#"{"spaces":[],"feedbackWaiting":0}"#.utf8))
                 }
                 if request.url?.path == "/api/blocks" { return (200, Data(#"{"blocks":[]}"#.utf8)) }
+                if request.url?.path == "/api/drafts" {
+                    return request.httpMethod == "GET"
+                        ? (200, Data(#"{"drafts":[]}"#.utf8))
+                        : (200, Data(#"{"channelId":"chan00000001","threadRootId":null,"text":"Unrelated draft","updatedAt":"2026-11-27T18:00:01.000000Z"}"#.utf8))
+                }
                 if request.httpMethod == "GET", request.url?.path == "/api/dms" { return (200, Data(#"{"conversations":[]}"#.utf8)) }
                 XCTAssertEqual(request.url?.path, "/api/dms", "privacy refusal must happen before upload or send")
                 return (403, Data(#"{"error":"server wording","code":"\#(code)"}"#.utf8))
@@ -3626,6 +3631,11 @@ final class APIClientTests: XCTestCase {
                 return (200, Data(#"{"spaces":[],"feedbackWaiting":0}"#.utf8))
             }
             if request.url?.path == "/api/blocks" { return (200, Data(#"{"blocks":[]}"#.utf8)) }
+            if request.url?.path == "/api/drafts" {
+                return request.httpMethod == "GET"
+                    ? (200, Data(#"{"drafts":[]}"#.utf8))
+                    : (200, Data(#"{"channelId":"chan00000001","threadRootId":null,"text":"Unrelated draft","updatedAt":"2026-11-27T18:00:01.000000Z"}"#.utf8))
+            }
             if request.httpMethod == "GET" { return (200, Data(#"{"conversations":[]}"#.utf8)) }
             return (200, Data(#"{"id":"dm0000000002","peer":{"id":"new000000001","username":"jordan","displayName":"Someone else"},"lastSeq":"0","readSeq":"0"}"#.utf8))
         }

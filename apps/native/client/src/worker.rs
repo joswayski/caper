@@ -4265,7 +4265,10 @@ mod tests {
         assert_eq!(read[1].0, "3", "the held read is the newest");
         assert!(read[1].1 >= std::time::Duration::from_secs(1));
         server.join().unwrap();
-        assert_eq!(*bodies.lock().unwrap(), [r#"{"seq":"1"}"#, r#"{"seq":"3"}"#]);
+        assert_eq!(
+            *bodies.lock().unwrap(),
+            [r#"{"seq":"1"}"#, r#"{"seq":"3"}"#]
+        );
     }
 
     #[test]
