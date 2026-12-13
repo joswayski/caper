@@ -749,7 +749,7 @@ public struct CaperClickerView: View {
                 let dt = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
                 engine.tick(dt: dt)
                 sinceSave += dt
-                if sinceSave >= 2 {
+                if sinceSave >= 10 {
                     sinceSave = 0
                     engine.save()
                 }

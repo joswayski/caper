@@ -35,6 +35,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import chat.caper.android.model.Account
 import chat.caper.android.ui.*
 import chat.caper.android.voice.ScreenVideo
@@ -249,7 +252,12 @@ internal fun screenShareToggleLabel(sharing: Boolean, full: Boolean, maxShares: 
 /** "Still sharing?": answer within the time left, or the share stops. */
 @Composable internal fun ShareCheckDialog(deadline: Long) {
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(deadline) { while (true) { now = System.currentTimeMillis(); delay(1_000) } }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(deadline, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) { now = System.currentTimeMillis(); delay(1_000) }
+        }
+    }
     val seconds = ((deadline - now + 999) / 1_000).coerceAtLeast(0)
     Dialog({}, DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false)) {
         Surface(Modifier.widthIn(max = 380.dp).semantics { paneTitle = "Still sharing your screen?" }, color = SurfaceRaised, shape = CardShape, border = BorderStroke(1.dp, Border)) {

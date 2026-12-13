@@ -296,6 +296,15 @@ function rememberIcon(url: string, colors: Glow | null) {
   iconCache.set(url, colors);
 }
 
+let iconSampleContext: CanvasRenderingContext2D | null | undefined;
+function getIconSampleContext() {
+  if (iconSampleContext !== undefined) return iconSampleContext;
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 24;
+  iconSampleContext = canvas.getContext("2d", { willReadFrequently: true });
+  return iconSampleContext;
+}
+
 function sampleIcon(url: string, done: () => void) {
   if (iconCache.has(url)) return;
   rememberIcon(url, null);
@@ -304,10 +313,9 @@ function sampleIcon(url: string, done: () => void) {
   image.decoding = "async";
   image.onload = () => {
     try {
-      const canvas = document.createElement("canvas");
-      canvas.width = canvas.height = 24;
-      const context = canvas.getContext("2d", { willReadFrequently: true });
+      const context = getIconSampleContext();
       if (!context) return;
+      context.clearRect(0, 0, 24, 24);
       context.drawImage(image, 0, 0, 24, 24);
       const colors = iconColors(context.getImageData(0, 0, 24, 24).data);
       if (colors) {
@@ -316,6 +324,7 @@ function sampleIcon(url: string, done: () => void) {
       }
     } catch {
       // Tainted or undecodable pictures keep the default Caper green glow.
+      iconSampleContext = undefined;
     }
   };
   image.src = url;
@@ -750,7 +759,10 @@ const SpaceGlow = memo(function SpaceGlow({
     if (room) room.dataset.navGlow = sideSetup ? "on" : "off";
     let railLost = false;
     let sideLost = false;
-    const probe = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+    const probeCanvas = document.createElement("canvas");
+    probeCanvas.width = 1;
+    probeCanvas.height = 1;
+    const probe = probeCanvas.getContext("2d", { willReadFrequently: true });
     const reduced = matchMedia("(prefers-reduced-motion: reduce)");
     const narrow = matchMedia("(max-width: 760px)");
     const colorScheme = matchMedia("(prefers-color-scheme: dark)");
@@ -815,7 +827,8 @@ const SpaceGlow = memo(function SpaceGlow({
     let lastSideTransform = "";
     let lastHidden: boolean | undefined;
     const tileBuffer = new Float32Array(MAX_TILES);
-    const active = () => !document.hidden && document.hasFocus();
+    let inView = true;
+    const active = () => inView && !document.hidden && document.hasFocus();
 
     const cancelScheduled = () => {
       if (frame) {
@@ -1246,6 +1259,20 @@ const SpaceGlow = memo(function SpaceGlow({
     // or changing the selection, so re-measure then and let the row pill retract.
     const collapse = new MutationObserver(wake);
     if (panel) collapse.observe(panel, { subtree: true, attributes: true, attributeFilter: ["data-collapsed"] });
+    let intersection: IntersectionObserver | undefined;
+    if (typeof IntersectionObserver !== "undefined") {
+      intersection = new IntersectionObserver((entries) => {
+        const visible = entries.some((entry) => entry.isIntersecting);
+        if (visible === inView) return;
+        inView = visible;
+        if (inView) wake();
+        else {
+          cancelScheduled();
+          last = 0;
+        }
+      });
+      intersection.observe(rail);
+    }
     railList.addEventListener("scroll", onScrollSync, { passive: true });
     panel?.addEventListener("scroll", onScrollSync, { passive: true, capture: true });
     window.addEventListener("resize", wake);
@@ -1298,6 +1325,7 @@ const SpaceGlow = memo(function SpaceGlow({
       cancelScheduled();
       themeObserver.disconnect();
       resize.disconnect();
+      intersection?.disconnect();
       collapse.disconnect();
       railList.removeEventListener("scroll", onScrollSync);
       panel?.removeEventListener("scroll", onScrollSync, true);

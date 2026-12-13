@@ -162,6 +162,14 @@ let revision = 0;
 const listeners = new Set<() => void>();
 const none: Profiles = new Map();
 
+function trimMap<V>(map: Map<string, V>) {
+  while (map.size > MAX_PROFILES) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
 function changed(next: Map<string, ProfileUpdate>) {
   while (next.size > MAX_PROFILES) {
     const oldest = next.keys().next().value;
@@ -169,11 +177,7 @@ function changed(next: Map<string, ProfileUpdate>) {
     next.delete(oldest);
     revisions.delete(oldest);
   }
-  while (revisions.size > MAX_PROFILES) {
-    const oldest = revisions.keys().next().value;
-    if (oldest === undefined) break;
-    revisions.delete(oldest);
-  }
+  trimMap(revisions);
   profiles = next;
   for (const listener of listeners) listener();
 }
@@ -200,10 +204,15 @@ export function profileRevision() {
 
 export function receiveProfile(update: ProfileUpdate) {
   revision++;
+  revisions.delete(update.id);
   revisions.set(update.id, revision);
+  trimMap(revisions);
   const existing = profiles.get(update.id);
   if (existing && same(existing, update) && existing.admin === update.admin) return;
-  changed(new Map(profiles).set(update.id, update));
+  const next = new Map(profiles);
+  next.delete(update.id);
+  next.set(update.id, update);
+  changed(next);
 }
 
 const same = (a: ProfileUpdate, b: ProfileUpdate) =>
@@ -236,6 +245,7 @@ export function observeProfiles(
     };
     if (same(current, fresh)) continue;
     next ??= new Map(profiles);
+    next.delete(person.id);
     next.set(person.id, fresh);
   }
   if (next) changed(next);

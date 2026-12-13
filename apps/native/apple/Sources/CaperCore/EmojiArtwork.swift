@@ -146,15 +146,12 @@ enum EmojiArtwork {
         private var sheetReleaseScheduled = false
 
         init() {
-            #if os(macOS)
+            #if os(macOS) || os(iOS)
+            // Drop cached bitmaps and sheets on background/memory-pressure trim
+            // so a suspended iOS app or idle Mac window doesn't hold mapped sheets.
             _ = NotificationCenter.default.addObserver(forName: BackgroundMemoryTrim.notification, object: nil, queue: nil) { [weak self] _ in
-                self?.cache.removeAllObjects()
-            }
-            #elseif os(iOS)
-            // A suspended app runs no timer, so sheets decoded just before
-            // leaving would stay mapped until it comes back.
-            _ = NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil) { [weak self] _ in
                 guard let self else { return }
+                cache.removeAllObjects()
                 lock.lock(); defer { lock.unlock() }
                 sheetCache.removeAllObjects()
             }

@@ -358,6 +358,15 @@ impl Application {
             .await
     }
 
+    pub(super) fn ready_channel(&self, id: &str) -> Option<Arc<ChannelFeed>> {
+        self.channels
+            .lock()
+            .unwrap()
+            .get(id)
+            .filter(|feed| *feed.registered.borrow())
+            .cloned()
+    }
+
     pub(super) fn channel(&self, id: &str) -> Arc<ChannelFeed> {
         let feed = self
             .channels
@@ -986,12 +995,22 @@ enum Frame {
 }
 
 enum OutFrame {
+    /// Frames that may carry `avatarAsset`/`iconAsset`/`emojiAsset` and need URL signing.
     Json(Value),
-    PreSignedEvent { id: String, event_json: Arc<str> },
+    /// Frames guaranteed to carry no picture assets; serialize directly without tree walk.
+    RawJson(Value),
+    PreSignedEvent {
+        id: String,
+        event_json: Arc<str>,
+    },
 }
 
 async fn send(out: &mpsc::Sender<OutFrame>, value: Value) -> Result<(), ()> {
     send_frame(out, OutFrame::Json(value)).await
+}
+
+async fn send_raw(out: &mpsc::Sender<OutFrame>, value: Value) -> Result<(), ()> {
+    send_frame(out, OutFrame::RawJson(value)).await
 }
 
 async fn send_frame(out: &mpsc::Sender<OutFrame>, frame: OutFrame) -> Result<(), ()> {
@@ -1042,6 +1061,7 @@ async fn serve(socket: WebSocket, state: Gateway, mut identity: Identity) {
                 OutFrame::Json(event) => {
                     crate::pictures::sign_frame(event, signer.as_deref()).to_string()
                 }
+                OutFrame::RawJson(event) => event.to_string(),
                 OutFrame::PreSignedEvent { id, event_json } => {
                     let id_json = serde_json::to_string(&id).expect("string serializes");
                     let mut text = String::with_capacity(28 + id_json.len() + event_json.len());
@@ -1075,9 +1095,9 @@ async fn serve(socket: WebSocket, state: Gateway, mut identity: Identity) {
     let mut activity_reported: Option<(tokio::time::Instant, u64)> = None;
     // The last presence renewal that succeeded, and the input age it stored.
     let mut renewed: Option<(tokio::time::Instant, u64)> = None;
-    let _ = send(&out, json!({"type":"hello","idleTimeoutSeconds":state.application.idle_seconds.max(1),"serverTime":chrono::Utc::now().timestamp_millis()})).await;
+    let _ = send_raw(&out, json!({"type":"hello","idleTimeoutSeconds":state.application.idle_seconds.max(1),"serverTime":chrono::Utc::now().timestamp_millis()})).await;
     if *drain.borrow_and_update() {
-        let _ = send(&out, json!({"type":"migrating"})).await;
+        let _ = send_raw(&out, json!({"type":"migrating"})).await;
         deadline = Some(tokio::time::Instant::now() + HANDOFF_WINDOW);
     }
     loop {
@@ -1087,7 +1107,7 @@ async fn serve(socket: WebSocket, state: Gateway, mut identity: Identity) {
         tokio::select! {
             _ = async { match deadline { Some(at) => tokio::time::sleep_until(at).await, None => std::future::pending().await } } => break,
             _ = drain.changed(), if deadline.is_none() => {
-                if send(&out, json!({"type":"migrating"})).await.is_err() { break; }
+                if send_raw(&out, json!({"type":"migrating"})).await.is_err() { break; }
                 deadline = Some(tokio::time::Instant::now() + HANDOFF_WINDOW);
             }
             _ = timer.tick() => {
@@ -1110,7 +1130,7 @@ async fn serve(socket: WebSocket, state: Gateway, mut identity: Identity) {
                         result => if refused(result) { break; },
                     }
                 }
-                if send(&out, json!({"type":"heartbeat"})).await.is_err() { break; }
+                if send_raw(&out, json!({"type":"heartbeat"})).await.is_err() { break; }
             }
             _ = commands.join_next(), if !commands.is_empty() => {}
             frame = source.next() => {
@@ -1168,7 +1188,7 @@ async fn serve(socket: WebSocket, state: Gateway, mut identity: Identity) {
                                 _ => Err(invalid()),
                             };
                             if let Err(error) = result {
-                                let _ = send(&out, json!({"type":"error","id":subscription.id,"status":error.status.as_u16(),"error":error.message})).await;
+                                let _ = send_raw(&out, json!({"type":"error","id":subscription.id,"status":error.status.as_u16(),"error":error.message})).await;
                             }
                         }));
                     }
@@ -1210,6 +1230,11 @@ fn refused(renewal: Result<(), ApiError>) -> bool {
 
 async fn event(out: &mpsc::Sender<OutFrame>, id: &str, value: Value) -> Result<(), ApiError> {
     send(out, event_frame(id, value))
+        .await
+        .map_err(|_| chat::unavailable())
+}
+async fn raw_event(out: &mpsc::Sender<OutFrame>, id: &str, value: Value) -> Result<(), ApiError> {
+    send_raw(out, event_frame(id, value))
         .await
         .map_err(|_| chat::unavailable())
 }
@@ -1276,7 +1301,7 @@ async fn pre_signed_event(
     .map_err(|_| chat::unavailable())
 }
 async fn subscribed(out: &mpsc::Sender<OutFrame>, id: &str) -> Result<(), ApiError> {
-    send(out, json!({"type":"subscribed","id":id}))
+    send_raw(out, json!({"type":"subscribed","id":id}))
         .await
         .map_err(|_| chat::unavailable())
 }
@@ -1377,7 +1402,7 @@ async fn notification_subscription(
             }
             for (id, payload) in rows {
                 if let Some(payload) = payload {
-                    event(out, &sub.id, payload).await?;
+                    raw_event(out, &sub.id, payload).await?;
                 }
                 after = id;
             }
@@ -1386,7 +1411,7 @@ async fn notification_subscription(
         // then only checkpoint new IDs, including suppressed notifications,
         // without skipping identity checks.
         if checkpoint != Some(after) {
-            event(
+            raw_event(
                 out,
                 &sub.id,
                 json!({"type":"ready","cursor":after.to_string()}),
@@ -1420,7 +1445,7 @@ async fn replay(
 ) -> Result<(), ApiError> {
     let channel = sub.channel_id.as_deref().ok_or_else(invalid)?;
     if *after > access.last_seq || access.last_seq - *after > REPLAY_LIMIT {
-        event(out, &sub.id, json!({"type":"resync_required"})).await?;
+        raw_event(out, &sub.id, json!({"type":"resync_required"})).await?;
         return Err(invalid());
     }
     // Access was just checked for the first batch; recheck before each later one.
@@ -1443,19 +1468,30 @@ async fn replay(
                 )
             })
             .unzip();
-        crate::pictures::enrich_people(&state.chat.pool, &mut payloads)
-            .await
+        if crate::assets::has_reply_references(&payloads) {
+            let (pictures, replies) = tokio::try_join!(
+                crate::pictures::load_people(&state.chat.pool, &payloads),
+                crate::assets::load_reply_attachments(&state.chat.pool, &payloads),
+            )
             .map_err(|_| chat::unavailable())?;
-        crate::assets::reply_attachments(&state.chat.pool, &mut payloads)
-            .await
+            crate::pictures::apply_people(&mut payloads, &pictures);
+            crate::assets::apply_reply_attachments(&mut payloads, &replies);
+            // Stored events still name files a later edit replaced.
+            crate::assets::conceal_retired(&state.chat.pool, &mut payloads)
+                .await
+                .map_err(|_| chat::unavailable())?;
+        } else {
+            let (pictures, retired) = tokio::try_join!(
+                crate::pictures::load_people(&state.chat.pool, &payloads),
+                crate::assets::load_retired(&state.chat.pool, &payloads),
+            )
             .map_err(|_| chat::unavailable())?;
-        // Stored events still name files a later edit replaced.
-        crate::assets::conceal_retired(&state.chat.pool, &mut payloads)
-            .await
-            .map_err(|_| chat::unavailable())?;
+            crate::pictures::apply_people(&mut payloads, &pictures);
+            crate::assets::apply_retired(&mut payloads, &retired);
+        }
         for (seq, payload) in seqs.into_iter().zip(payloads) {
             if seq != *after + 1 {
-                event(out, &sub.id, json!({"type":"resync_required"})).await?;
+                raw_event(out, &sub.id, json!({"type":"resync_required"})).await?;
                 return Err(invalid());
             }
             event(
@@ -1467,7 +1503,7 @@ async fn replay(
             *after = seq;
         }
     }
-    event(
+    raw_event(
         out,
         &sub.id,
         json!({"type":"ready","cursor":after.to_string()}),
@@ -1485,21 +1521,44 @@ async fn chat_subscription(
     out: &mpsc::Sender<OutFrame>,
 ) -> Result<(), ApiError> {
     let channel = sub.channel_id.as_deref().ok_or_else(invalid)?;
-    identity.check_channel(state, channel).await?;
-    let feed = state.application.channel(channel);
-    let enrolled = feed.enroll(identity);
-    let mut events = feed.events.subscribe();
-    let mut heads = feed.head.subscribe();
-    let mut registered = feed.registered.subscribe();
     let mut auth = identity.auth.clone();
-    tokio::time::timeout(Duration::from_secs(5), registered.wait_for(|ready| *ready))
-        .await
-        .map_err(|_| chat::unavailable())?
-        .map_err(|_| chat::unavailable())?;
+    // When this pod is already subscribed to the channel's Valkey topic, attach
+    // the in-memory broadcast receiver before checking access (no Valkey/map
+    // side effect on denial) so `access.last_seq` is captured after subscribe
+    // and we avoid a redundant second `check_channel` round trip.
+    let (feed, mut events, mut heads, access, mut checked) =
+        if let Some(feed) = state.application.ready_channel(channel) {
+            let events = feed.events.subscribe();
+            let heads = feed.head.subscribe();
+            let access = identity.check_channel(state, channel).await?;
+            let checked = tokio::time::Instant::now();
+            if *feed.registered.borrow() {
+                (feed, events, heads, access, checked)
+            } else {
+                let mut registered = feed.registered.subscribe();
+                tokio::time::timeout(Duration::from_secs(5), registered.wait_for(|ready| *ready))
+                    .await
+                    .map_err(|_| chat::unavailable())?
+                    .map_err(|_| chat::unavailable())?;
+                let access = identity.check_channel(state, channel).await?;
+                (feed, events, heads, access, tokio::time::Instant::now())
+            }
+        } else {
+            identity.check_channel(state, channel).await?;
+            let feed = state.application.channel(channel);
+            let events = feed.events.subscribe();
+            let heads = feed.head.subscribe();
+            let mut registered = feed.registered.subscribe();
+            tokio::time::timeout(Duration::from_secs(5), registered.wait_for(|ready| *ready))
+                .await
+                .map_err(|_| chat::unavailable())?
+                .map_err(|_| chat::unavailable())?;
+            let access = identity.check_channel(state, channel).await?;
+            (feed, events, heads, access, tokio::time::Instant::now())
+        };
+    let enrolled = feed.enroll(identity);
     let mut check = delayed_interval(Duration::from_secs(10));
     let mut after = chat::cursor(sub.after.as_deref().unwrap_or("0"))?;
-    let access = identity.check_channel(state, channel).await?;
-    let mut checked = tokio::time::Instant::now();
     replay(state, identity, sub, access, out, &mut after).await?;
     subscribed(out, &sub.id).await?;
     loop {
@@ -1762,7 +1821,7 @@ async fn presence_subscription(
             let members = Value::Array(values);
             let serialized = members.to_string();
             if last.as_deref() != Some(serialized.as_str()) {
-                event(out, &sub.id, presence_snapshot(members)).await?;
+                raw_event(out, &sub.id, presence_snapshot(members)).await?;
                 if last.is_none() {
                     subscribed(out, &sub.id).await?;
                 }

@@ -61,22 +61,9 @@ pub(super) async fn locked_channel_permissions(
     user: Option<i64>,
     writing: bool,
 ) -> Result<(i64, i64, bool, Option<i64>), ApiError> {
-    let space: Option<i64> =
-        sqlx::query_scalar("SELECT space_id FROM public.channels WHERE external_id=$1")
-            .bind(channel)
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(database_error)?
-            .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "channel not found"))?;
     // Shared for writers too: the channel lock below orders this channel, and
     // membership changes still wait for (and block) every holder.
-    if let Some(space) = space {
-        sqlx::query("SELECT id FROM public.spaces WHERE id=$1 FOR SHARE")
-            .bind(space)
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(database_error)?;
-    }
+    let space = lock_channel_space(&mut *tx, channel).await?;
     // Lock first; a subsequent statement gets the post-wait permissions snapshot.
     let row: Option<(i64, i64)> = sqlx::query_as(if writing {
         "SELECT id,last_seq FROM public.channels WHERE external_id=$1 FOR UPDATE"
@@ -89,12 +76,13 @@ pub(super) async fn locked_channel_permissions(
     .map_err(database_error)?;
     let row = row.ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "channel not found"))?;
     let allowed: Option<Option<i64>> = sqlx::query_scalar(
-        "SELECT CASE WHEN c.space_id IS NULL THEN NULL ELSE NULLIF(public.channel_permissions(c.id,$2),0) END
+        "SELECT NULLIF(p.bits,0)
          FROM public.channels c LEFT JOIN public.spaces s ON s.id=c.space_id
+         CROSS JOIN LATERAL (SELECT CASE WHEN c.space_id IS NULL OR $2::bigint IS NULL THEN NULL ELSE public.channel_permissions(c.id,$2) END AS bits OFFSET 0) p
          WHERE c.id=$1 AND c.deleted_at IS NULL AND $2::bigint IS NOT NULL
            AND ((s.deleted_at IS NULL AND NOT s.demo
                  AND EXISTS(SELECT 1 FROM public.space_members sm WHERE sm.space_id=s.id AND sm.user_id=$2 AND sm.deleted_at IS NULL)
-                 AND public.can_view_channel(c.id,$2)
+                 AND p.bits&1<>0
                  AND (NOT $3 OR EXISTS(SELECT 1 FROM public.channel_joins cj WHERE cj.channel_id=c.id AND cj.user_id=$2 AND cj.deleted_at IS NULL)))
                 OR (c.space_id IS NULL AND EXISTS(SELECT 1 FROM public.direct_conversations d
                     JOIN public.users lo ON lo.id=d.low_user_id JOIN public.users hi ON hi.id=d.high_user_id

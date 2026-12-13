@@ -165,6 +165,7 @@ pub const MENU_ICON_COLOR: &str = "#b9bcbe";
 
 thread_local! {
     static MENU_ICONS: RefCell<HashMap<Icon, gdk::Texture>> = RefCell::default();
+    static LUCIDE_ICONS: RefCell<HashMap<(String, String), gdk::Texture>> = RefCell::default();
 }
 
 /// Gives a `gio::MenuItem` `icon` (in `MENU_ICON_COLOR`), which
@@ -225,6 +226,14 @@ impl Avatar {
 
 const MAX_PICTURES: usize = 512;
 const MAX_ANIMATED_PICTURES: usize = 64;
+const MAX_ANIMATED_BYTES: usize = 32 * 1024 * 1024;
+
+fn animation_bytes(frames: &AnimationFrames) -> usize {
+    frames
+        .iter()
+        .map(|(texture, _)| texture.width() as usize * texture.height() as usize * 4)
+        .sum()
+}
 
 #[derive(Default)]
 struct Pictures {
@@ -267,16 +276,22 @@ impl Pictures {
     }
 
     fn trim(&mut self) {
-        while self.animations.len() > MAX_ANIMATED_PICTURES {
-            let Some(oldest) = self
+        let mut animated_bytes: usize = self
+            .animations
+            .values()
+            .map(|frames| animation_bytes(frames))
+            .sum();
+        while self.animations.len() > MAX_ANIMATED_PICTURES || animated_bytes > MAX_ANIMATED_BYTES {
+            let Some((oldest, bytes)) = self
                 .animations
-                .keys()
-                .min_by_key(|k| self.used.get(*k).copied().unwrap_or(0))
-                .cloned()
+                .iter()
+                .min_by_key(|(k, _)| self.used.get(*k).copied().unwrap_or(0))
+                .map(|(k, frames)| (k.clone(), animation_bytes(frames)))
             else {
                 break;
             };
             self.animations.remove(&oldest);
+            animated_bytes = animated_bytes.saturating_sub(bytes);
         }
         while self.ready.len() > MAX_PICTURES {
             let Some(oldest) = self
@@ -586,10 +601,11 @@ impl Images {
         let animate = motion();
         let whole = pictures.whole.contains(asset);
         let want_glow = !whole && pictures.want_glow.contains(asset);
+        let cairo_format = gtk::check_version(4, 14, 0).is_none();
         let (api, signals) = (self.api.clone(), self.signals.clone());
         let (asset, url) = (asset.to_owned(), url.to_owned());
         std::thread::spawn(move || {
-            let image = api
+            let mut image = api
                 .fetch_media(&url)
                 .ok()
                 .and_then(|bytes| {
@@ -607,10 +623,24 @@ impl Images {
                     .and_then(|frames| frames.first())
                     .and_then(|(first, _)| glow_for(first))
             });
+            if cairo_format && let Some(frames) = &mut image {
+                for (frame, _) in frames {
+                    for pixel in frame.pixels.as_chunks_mut::<4>().0 {
+                        pixel.swap(0, 2);
+                        let alpha = u16::from(pixel[3]);
+                        if alpha < 255 {
+                            for channel in &mut pixel[..3] {
+                                *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
+                            }
+                        }
+                    }
+                }
+            }
             let _ = signals.try_send(Signal::Picture {
                 generation,
                 asset,
                 url,
+                premultiplied_bgra: cairo_format,
                 image,
                 glow: glow_colors,
                 edge,
@@ -637,6 +667,30 @@ impl Images {
         precomputed_glow: Option<Option<[caper_client::space_glow::Rgb; 2]>>,
         edge: u32,
     ) {
+        self.loaded_with_format(
+            generation,
+            asset,
+            url,
+            false,
+            frames,
+            precomputed_glow,
+            edge,
+        );
+    }
+
+    /// Like [`Self::loaded`], accepting frames already converted to
+    /// premultiplied BGRA on the background fetch thread.
+    #[allow(clippy::too_many_arguments)]
+    pub fn loaded_with_format(
+        &self,
+        generation: u64,
+        asset: String,
+        url: String,
+        premultiplied_bgra: bool,
+        frames: Option<caper_client::pictures::Frames>,
+        precomputed_glow: Option<Option<[caper_client::space_glow::Rgb; 2]>>,
+        edge: u32,
+    ) {
         let mut pictures = self.pictures.borrow_mut();
         if generation != pictures.generation {
             return;
@@ -649,7 +703,8 @@ impl Images {
             frames
                 .into_iter()
                 .map(|(image, delay)| {
-                    crate::media::texture_owned(image, false).map(|texture| (texture, delay))
+                    crate::media::texture_owned(image, premultiplied_bgra)
+                        .map(|texture| (texture, delay))
                 })
                 .collect()
         });
@@ -802,15 +857,27 @@ impl Images {
 /// A Lucide icon the shared set lacks, from its SVG elements (`elements`),
 /// stroked in `color` (`#rrggbb`). Screen readers skip it, as `icon_image`.
 pub fn lucide_image(elements: &str, color: &str, size: i32) -> gtk::Image {
-    let svg = format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" \
-         fill=\"none\" stroke=\"{color}\" stroke-width=\"2\" stroke-linecap=\"round\" \
-         stroke-linejoin=\"round\">{elements}</svg>"
-    );
+    let texture = LUCIDE_ICONS.with_borrow_mut(|icons| {
+        let key = (elements.to_owned(), color.to_owned());
+        if let Some(texture) = icons.get(&key) {
+            return Some(texture.clone());
+        }
+        let svg = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" \
+             fill=\"none\" stroke=\"{color}\" stroke-width=\"2\" stroke-linecap=\"round\" \
+             stroke-linejoin=\"round\">{elements}</svg>"
+        );
+        let texture = render_svg(svg.as_bytes(), ICON_EDGE)?;
+        if icons.len() >= 256 {
+            icons.clear();
+        }
+        icons.insert(key, texture.clone());
+        Some(texture)
+    });
     let image = gtk::Image::builder()
         .accessible_role(gtk::AccessibleRole::Presentation)
         .build();
-    if let Some(texture) = render_svg(svg.as_bytes(), ICON_EDGE) {
+    if let Some(texture) = texture {
         image.set_paintable(Some(&texture));
     }
     image.set_pixel_size(size);

@@ -134,6 +134,9 @@ enum Entry<T> {
         /// The texture's pixel bytes.
         bytes: usize,
         animation: Option<Animation>,
+        /// A GIF/WebP that decoded to a single frame: CPU `Animation` frames
+        /// were dropped to save RAM, and `Media::gif` must not evict/refetch it.
+        static_gif: bool,
     },
     Failed {
         url: Option<String>,
@@ -325,6 +328,10 @@ impl<T: Textures> Media<T> {
                 self.fresh.insert(id, fresh);
             }
         }
+        const MAX_FRESH: usize = 512;
+        while self.fresh.len() > MAX_FRESH {
+            self.fresh.pop_first();
+        }
         let (id, fallback) = self
             .open_after_refresh
             .take_if(|(id, _)| requested.contains(id))?;
@@ -374,6 +381,7 @@ impl<T: Textures> Media<T> {
                         used: self.frame,
                         bytes: blurred.pixels.len(),
                         animation: None,
+                        static_gif: false,
                     },
                 );
                 self.local.insert(cover_id.clone());
@@ -391,6 +399,10 @@ impl<T: Textures> Media<T> {
                 Entry::Loading { gif: true, .. }
                     | Entry::Ready {
                         animation: Some(_),
+                        ..
+                    }
+                    | Entry::Ready {
+                        static_gif: true,
                         ..
                     }
             )
@@ -411,6 +423,7 @@ impl<T: Textures> Media<T> {
                 used: self.frame,
                 bytes: image.pixels.len(),
                 animation: None,
+                static_gif: false,
             },
         );
         self.evict_dirty = true;
@@ -494,6 +507,7 @@ impl<T: Textures> Media<T> {
             self.images.get(id),
             Some(Entry::Ready {
                 animation: None,
+                static_gif: false,
                 ..
             })
         ) {
@@ -502,23 +516,30 @@ impl<T: Textures> Media<T> {
         if let Some(Entry::Ready {
             texture,
             used,
-            animation: Some(animation),
+            animation,
+            static_gif,
             ..
         }) = self.images.get_mut(id)
         {
-            *used = self.frame;
-            animation.seen = now;
-            let (index, next) = if playing {
-                animation.frame_at(now.saturating_duration_since(animation.started))
-            } else {
-                (0, Duration::MAX)
-            };
-            if animation.shown != index {
-                textures.update(texture, &animation.frames[index].0);
-                animation.shown = index;
+            if let Some(animation) = animation {
+                *used = self.frame;
+                animation.seen = now;
+                let (index, next) = if playing {
+                    animation.frame_at(now.saturating_duration_since(animation.started))
+                } else {
+                    (0, Duration::MAX)
+                };
+                if animation.shown != index {
+                    textures.update(texture, &animation.frames[index].0);
+                    animation.shown = index;
+                }
+                let next = (playing && animation.frames.len() > 1).then_some(next);
+                return (ImageState::Ready(T::id(texture)), next);
             }
-            let next = (playing && animation.frames.len() > 1).then_some(next);
-            return (ImageState::Ready(T::id(texture)), next);
+            if *static_gif {
+                *used = self.frame;
+                return (ImageState::Ready(T::id(texture)), None);
+            }
         }
         (self.image_request(id, url, true), None)
     }
@@ -610,29 +631,33 @@ impl<T: Textures> Media<T> {
                         );
                         continue;
                     };
-                    if gif {
+                    let first_bytes = frames[0].0.pixels.len();
+                    let (animation, static_gif) = if gif && frames.len() > 1 {
                         self.has_animated = true;
-                    }
+                        let bytes = frames.iter().map(|(image, _)| image.pixels.len()).sum();
+                        let duration_nanos = frames.iter().map(|(_, delay)| delay.as_nanos()).sum();
+                        (
+                            Some(Animation {
+                                frames,
+                                duration_nanos,
+                                started: now,
+                                shown: 0,
+                                seen: now,
+                                bytes,
+                            }),
+                            false,
+                        )
+                    } else {
+                        (None, gif)
+                    };
                     self.images.insert(
                         fetched.id,
                         Entry::Ready {
                             texture,
                             used: self.frame,
-                            bytes: frames[0].0.pixels.len(),
-                            animation: gif.then(|| {
-                                let bytes =
-                                    frames.iter().map(|(image, _)| image.pixels.len()).sum();
-                                let duration_nanos =
-                                    frames.iter().map(|(_, delay)| delay.as_nanos()).sum();
-                                Animation {
-                                    frames,
-                                    duration_nanos,
-                                    started: now,
-                                    shown: 0,
-                                    seen: now,
-                                    bytes,
-                                }
-                            }),
+                            bytes: first_bytes,
+                            animation,
+                            static_gif,
                         },
                     );
                 }
@@ -861,7 +886,7 @@ impl<T: Textures> Media<T> {
             }
         }
         // Cap failed/refresh/retried metadata so long sessions don't leak unboundedly.
-        const MAX_FAILED: usize = 512;
+        const MAX_FAILED: usize = 256;
         if failed > MAX_FAILED {
             let excess = failed - MAX_FAILED;
             let drop_ids: Vec<String> = self
@@ -1550,5 +1575,39 @@ mod tests {
             ),
             Some(signed(NOW + 90_000))
         );
+    }
+
+    #[test]
+    fn single_frame_gif_drops_cpu_animation_without_refetching() {
+        let mut textures = Counting::default();
+        let mut media = media();
+        let url = signed(NOW);
+        let now = Instant::now();
+        assert_eq!(
+            media.gif(&mut textures, "still_gif", Some(&url), true, now),
+            (ImageState::Loading, None)
+        );
+        media.poll(&mut textures, now);
+        media
+            .sender
+            .send(Fetched {
+                generation: media.generation,
+                id: "still_gif".into(),
+                result: Ok(vec![(filled([4, 4], RED), Duration::from_millis(100))]),
+            })
+            .unwrap();
+        media.poll(&mut textures, now);
+        assert!(matches!(
+            media.images.get("still_gif"),
+            Some(Entry::Ready {
+                animation: None,
+                static_gif: true,
+                ..
+            })
+        ));
+        let (state, next) = media.gif(&mut textures, "still_gif", Some(&url), true, now);
+        assert!(matches!(state, ImageState::Ready(_)));
+        assert_eq!(next, None);
+        assert_eq!(textures.creates, ["still_gif"]);
     }
 }

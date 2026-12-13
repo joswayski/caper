@@ -36,6 +36,8 @@ pub(super) struct AudioDialog {
     shown_samples: RefCell<String>,
     /// Set while the dialog itself moves a control, so its handler skips.
     syncing: Rc<Cell<bool>>,
+    /// 80 ms meter timer, armed only while a mic or speaker test is active.
+    meter_timer: RefCell<Option<glib::SourceId>>,
 }
 
 struct Picker {
@@ -227,7 +229,7 @@ impl App {
                         voice.set_master_gain(percent);
                     }
                 }
-                app.save_voice();
+                app.save_voice_soon();
             });
             pickers.push(Picker {
                 input,
@@ -335,7 +337,7 @@ impl App {
                 let gain = voice.preferences.input_percent;
                 voice.set_input_processing(gain, strength);
             }
-            app.save_voice();
+            app.save_voice_soon();
             app.render_audio();
         });
         let weak = Rc::downgrade(self);
@@ -426,13 +428,25 @@ impl App {
             samples,
             shown_samples: RefCell::default(),
             syncing,
+            meter_timer: RefCell::default(),
         });
         self.render_audio();
         window.present();
-        // It ends with its own window, so reopening never runs two.
+    }
+
+    /// Arms the 80 ms meter timer while a mic or speaker test is running;
+    /// when both are idle the timer stops itself.
+    fn ensure_audio_meter(self: &Rc<Self>, dialog: &AudioDialog) {
+        let active = {
+            let voice = self.voice.borrow();
+            !matches!(voice.microphone, MicrophoneState::Idle) || voice.speaker_testing
+        };
+        if !active || dialog.meter_timer.borrow().is_some() {
+            return;
+        }
         let weak = Rc::downgrade(self);
-        let own = window.downgrade();
-        glib::timeout_add_local(METER, move || {
+        let own = dialog.window.downgrade();
+        let id = glib::timeout_add_local(METER, move || {
             let Some(app) = weak.upgrade() else {
                 return glib::ControlFlow::Break;
             };
@@ -444,20 +458,21 @@ impl App {
             {
                 return glib::ControlFlow::Break;
             }
-            let active_before = {
-                let voice = app.voice.borrow();
-                !matches!(voice.microphone, MicrophoneState::Idle) || voice.speaker_testing
-            };
             app.receive_reports();
-            let active_after = {
+            app.render_audio();
+            let still_active = {
                 let voice = app.voice.borrow();
                 !matches!(voice.microphone, MicrophoneState::Idle) || voice.speaker_testing
             };
-            if active_before || active_after {
-                app.render_audio();
+            if !still_active {
+                if let Some(open) = app.audio.borrow().as_ref() {
+                    *open.meter_timer.borrow_mut() = None;
+                }
+                return glib::ControlFlow::Break;
             }
             glib::ControlFlow::Continue
         });
+        *dialog.meter_timer.borrow_mut() = Some(id);
     }
 
     /// Closing ends any test, as on the desktop.
@@ -465,6 +480,9 @@ impl App {
         let Some(dialog) = self.audio.borrow_mut().take() else {
             return;
         };
+        if let Some(id) = dialog.meter_timer.borrow_mut().take() {
+            id.remove();
+        }
         {
             let mut voice = self.voice.borrow_mut();
             if !matches!(voice.microphone, MicrophoneState::Idle) {
@@ -475,6 +493,7 @@ impl App {
             }
         }
         self.save_voice();
+        self.prefs.flush();
         dialog.window.destroy();
     }
 
@@ -592,6 +611,7 @@ impl App {
             .microphone_error
             .set_visible(!microphone_error.is_empty());
         drop(voice);
+        self.ensure_audio_meter(dialog);
 
         let (recorded, playing, processing) = match state {
             MicrophoneState::Ready(recorded) => (Some(recorded), None, false),
@@ -716,6 +736,8 @@ impl App {
             }
             glib::ControlFlow::Continue
         });
+        let prefs_flush = self.prefs.clone();
+        popover.connect_closed(move |_| prefs_flush.flush());
         super::popup(&popover, anchor.upcast_ref());
     }
 
@@ -858,7 +880,7 @@ impl App {
                         }
                     }
                 }
-                app.save_voice();
+                app.save_voice_soon();
             });
             body.append(&scale);
         }

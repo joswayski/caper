@@ -2007,9 +2007,16 @@ impl App {
             && self.gifs_watched();
         // Tiles stepping aside for a dragged one draw every frame; the
         // plate follows its tile wherever the drag has it.
-        if self.space_drag_animating() {
+        let dragging = self.space_drag_animating();
+        if dragging {
             self.dirty.rail = true;
             self.need = true;
+        }
+        if !dragging && !self.dirty.rail && !self.dirty.sidebar && self.glow.is_still(animate) {
+            if !animate {
+                let _ = self.glow.pace(false);
+            }
+            return;
         }
         let offsets = self.space_offsets();
         let space_tiles: Vec<f32> = (0..self.c.spaces.len())

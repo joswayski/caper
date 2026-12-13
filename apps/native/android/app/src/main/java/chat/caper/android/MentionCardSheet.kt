@@ -29,6 +29,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import chat.caper.android.ui.*
 import chat.caper.android.data.AttachmentEdit
 import chat.caper.android.model.AppUiState
@@ -69,7 +70,7 @@ import kotlinx.coroutines.launch
     val canEditProfile = card.self && account != null && account.id == card.id && viewModel != null
     val id = card.id
     val person = card.id ?: "@${card.username?.lowercase(java.util.Locale.ROOT)}"
-    val profileDraft = viewModel?.profileDrafts?.state?.collectAsState()?.value?.get(person) ?: ProfileMessageDraft()
+    val profileDraft = viewModel?.profileDrafts?.state?.collectAsStateWithLifecycle()?.value?.get(person) ?: ProfileMessageDraft()
     val idle = pending == null && !profileDraft.sending
     val blocked = id != null && state?.blockedIds?.contains(id) == true
     val accountId = state?.account?.id

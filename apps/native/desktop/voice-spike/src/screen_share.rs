@@ -3,7 +3,7 @@
 //! WebRTC video source (plus a local BGRA preview frame), and echo-free
 //! computer/application sound loopback on Windows and Linux.
 
-use super::{OwnScreenPreview, ScreenFrame};
+use super::{FramePool, OwnScreenPreview, ScreenFrame};
 use libwebrtc::audio_frame::AudioFrame;
 use libwebrtc::audio_source::native::NativeAudioSource;
 use libwebrtc::desktop_capturer::{
@@ -104,16 +104,14 @@ pub fn share_choices() -> Vec<ShareChoice> {
     choices
 }
 
-/// Downscales a BGRA desktop frame to fit `(max_w, max_h)` preserving aspect
-/// ratio and forcing opaque alpha (`0xFF`).
-pub(crate) fn scale_bgra(
+fn scaled_dims(
     data: &[u8],
     stride: usize,
     src_w: u32,
     src_h: u32,
     max_w: u32,
     max_h: u32,
-) -> Option<(u32, u32, Vec<u8>)> {
+) -> Option<(u32, u32)> {
     if src_w < 2 || src_h < 2 || max_w < 2 || max_h < 2 || stride < src_w as usize * 4 {
         return None;
     }
@@ -125,27 +123,87 @@ pub(crate) fn scale_bgra(
         .min(1.0);
     let dst_w = ((f64::from(src_w) * scale).round() as u32).max(2);
     let dst_h = ((f64::from(src_h) * scale).round() as u32).max(2);
-    let dst_w_usize = dst_w as usize;
-    let dst_h_usize = dst_h as usize;
-    let src_w_usize = src_w as usize;
-    let src_h_usize = src_h as usize;
-    let mut pixels = vec![0u8; dst_w_usize * dst_h_usize * 4];
-    // Precompute source byte offsets once per frame instead of dividing per pixel.
-    let xs: Vec<usize> = (0..dst_w_usize)
-        .map(|x| ((x * src_w_usize) / dst_w_usize) * 4)
-        .collect();
-    for y in 0..dst_h_usize {
-        let sy = (y * src_h_usize) / dst_h_usize;
-        let src_row = &data[sy * stride..sy * stride + src_w_usize * 4];
-        let dst_row = &mut pixels[y * dst_w_usize * 4..(y + 1) * dst_w_usize * 4];
-        for (x, &s) in xs.iter().enumerate() {
-            let d = x * 4;
-            dst_row[d] = src_row[s];
-            dst_row[d + 1] = src_row[s + 1];
-            dst_row[d + 2] = src_row[s + 2];
-            dst_row[d + 3] = 0xFF;
+    Some((dst_w, dst_h))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fill_scaled_bgra(
+    data: &[u8],
+    stride: usize,
+    src_w: u32,
+    src_h: u32,
+    dst_w: u32,
+    dst_h: u32,
+    sx_lut: &mut Vec<usize>,
+    pixels: &mut [u8],
+) {
+    let (src_w, src_h, dst_w, dst_h) = (
+        src_w as usize,
+        src_h as usize,
+        dst_w as usize,
+        dst_h as usize,
+    );
+    sx_lut.clear();
+    sx_lut.reserve(dst_w);
+    for x in 0..dst_w {
+        sx_lut.push(((x * src_w) / dst_w) * 4);
+    }
+    for y in 0..dst_h {
+        let sy = (y * src_h) / dst_h;
+        let src_row = &data[sy * stride..sy * stride + src_w * 4];
+        let dst_row = &mut pixels[y * dst_w * 4..(y + 1) * dst_w * 4];
+        for (dst_px, &s) in dst_row.as_chunks_mut::<4>().0.iter_mut().zip(sx_lut.iter()) {
+            dst_px[0] = src_row[s];
+            dst_px[1] = src_row[s + 1];
+            dst_px[2] = src_row[s + 2];
+            dst_px[3] = 0xFF;
         }
     }
+}
+
+/// Downscales a BGRA desktop frame to fit `(max_w, max_h)` preserving aspect
+/// ratio and forcing opaque alpha (`0xFF`).
+pub(crate) fn scale_bgra(
+    data: &[u8],
+    stride: usize,
+    src_w: u32,
+    src_h: u32,
+    max_w: u32,
+    max_h: u32,
+) -> Option<(u32, u32, Vec<u8>)> {
+    let (dst_w, dst_h) = scaled_dims(data, stride, src_w, src_h, max_w, max_h)?;
+    let mut sx_lut = Vec::with_capacity(dst_w as usize);
+    let mut pixels = vec![0u8; dst_w as usize * dst_h as usize * 4];
+    fill_scaled_bgra(
+        data,
+        stride,
+        src_w,
+        src_h,
+        dst_w,
+        dst_h,
+        &mut sx_lut,
+        &mut pixels,
+    );
+    Some((dst_w, dst_h, pixels))
+}
+
+/// Downscales a BGRA desktop frame into a pooled `Arc<Vec<u8>>` reusing `sx_lut`
+/// and unshared pool slots for zero steady-state allocations.
+#[allow(clippy::too_many_arguments)]
+fn scale_bgra_pooled(
+    data: &[u8],
+    stride: usize,
+    src_w: u32,
+    src_h: u32,
+    max_w: u32,
+    max_h: u32,
+    pool: &mut FramePool,
+    sx_lut: &mut Vec<usize>,
+) -> Option<(u32, u32, Arc<Vec<u8>>)> {
+    let (dst_w, dst_h) = scaled_dims(data, stride, src_w, src_h, max_w, max_h)?;
+    let pixels = pool.fill(dst_w as usize * dst_h as usize * 4, |dst| {
+        fill_scaled_bgra(data, stride, src_w, src_h, dst_w, dst_h, sx_lut, dst);
+    });
     Some((dst_w, dst_h, pixels))
 }
 
@@ -952,6 +1010,8 @@ fn capture(
         .checked_sub(Duration::from_secs(1))
         .unwrap_or_else(Instant::now);
     let mut scratch = None;
+    let mut preview_pool = FramePool::default();
+    let mut sx_lut = Vec::new();
     capturer.start_capture(selected, move |result| match result {
         Ok(frame) => {
             let Some(buffer) = i420(&frame, max_height, &mut scratch) else {
@@ -963,13 +1023,15 @@ fn capture(
             if let Some(sink) = &preview
                 && sink.is_observed()
                 && last_preview.elapsed() >= Duration::from_millis(33)
-                && let Some((pw, ph, pixels)) = scale_bgra(
+                && let Some((pw, ph, pixels)) = scale_bgra_pooled(
                     frame.data(),
                     frame.stride() as usize,
                     frame.width() as u32,
                     frame.height() as u32,
                     960,
                     540,
+                    &mut preview_pool,
+                    &mut sx_lut,
                 )
             {
                 last_preview = Instant::now();
@@ -978,7 +1040,7 @@ fn capture(
                     *guard = Some(ScreenFrame {
                         width: pw,
                         height: ph,
-                        pixels: Arc::new(pixels),
+                        pixels,
                         sequence,
                     });
                 }
@@ -1098,5 +1160,23 @@ mod tests {
 
         control.stop();
         assert!(!control.wait(Duration::from_secs(5), &mut seq));
+    }
+
+    #[test]
+    fn frame_pool_reuses_unshared_buffers_and_never_aliases_held_frames() {
+        let mut pool = super::FramePool::default();
+        let first = pool.fill(16, |dst| dst.fill(1));
+        let first_ptr = first.as_ptr();
+        // Consumer drops `first`: next fill reuses the exact allocation.
+        drop(first);
+        let reused = pool.fill(16, |dst| dst.fill(2));
+        assert_eq!(reused.as_ptr(), first_ptr);
+        assert!(reused.iter().all(|&b| b == 2));
+
+        // While consumer holds `reused`, subsequent fill gets a distinct buffer.
+        let second = pool.fill(16, |dst| dst.fill(3));
+        assert_ne!(second.as_ptr(), reused.as_ptr());
+        assert!(reused.iter().all(|&b| b == 2));
+        assert!(second.iter().all(|&b| b == 3));
     }
 }

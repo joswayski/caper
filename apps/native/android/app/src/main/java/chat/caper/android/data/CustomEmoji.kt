@@ -38,11 +38,15 @@ internal fun customEmojiLabel(custom: CustomEmoji?): String = ":${custom?.name?.
 /** What a picker, label or screen reader calls a reaction: the glyph, or `:name:` for a custom emoji. */
 internal fun reactionLabel(emoji: String, custom: CustomEmoji?): String = if (isCustomEmojiKey(emoji)) customEmojiLabel(custom) else emoji
 
+private val EmojiExtensionRegex = Regex("\\.[^.]*$")
+private val EmojiInvalidCharsRegex = Regex("[^a-z0-9_]+")
+private val ValidEmojiNameRegex = Regex("^[a-z0-9_]{2,32}$")
+
 /** `party_parrot` from `Party Parrot!.gif`; empty when nothing usable is left. */
 internal fun suggestedEmojiName(filename: String): String = filename
-    .replace(Regex("\\.[^.]*$"), "")
+    .replace(EmojiExtensionRegex, "")
     .lowercase(Locale.ROOT)
-    .replace(Regex("[^a-z0-9_]+"), "_")
+    .replace(EmojiInvalidCharsRegex, "_")
     .trim('_')
     .take(32)
 
@@ -60,7 +64,7 @@ internal fun typedEmojiName(value: String): String = buildString {
 
 /** The name to send: trimmed, without the colons or underscores around it, lowercased. */
 internal fun normalizedEmojiName(value: String): String = value.trim().trim(':', '_').lowercase(Locale.ROOT)
-internal fun validEmojiName(name: String): Boolean = Regex("^[a-z0-9_]{2,32}$").matches(name)
+internal fun validEmojiName(name: String): Boolean = ValidEmojiNameRegex.matches(name)
 
 /** Picker search: a custom emoji's name, also with its underscores read as spaces. */
 internal fun customEmojiMatches(name: String, term: String): Boolean {

@@ -1288,11 +1288,20 @@ pub fn start(
                     generation,
                     asset,
                     url,
+                    premultiplied_bgra,
                     image,
                     glow,
                     edge,
                 } => {
-                    app.images.loaded(generation, asset, url, image, glow, edge);
+                    app.images.loaded_with_format(
+                        generation,
+                        asset,
+                        url,
+                        premultiplied_bgra,
+                        image,
+                        glow,
+                        edge,
+                    );
                     app.rendered_members.borrow_mut().take();
                     // Pictures arrive in bursts (a space's avatars): one
                     // sidebar rebuild after the burst, not one per picture.

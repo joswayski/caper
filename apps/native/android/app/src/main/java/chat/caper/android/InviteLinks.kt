@@ -31,6 +31,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import chat.caper.android.data.DEFAULT_INVITE_EXPIRY_NUMBER
 import chat.caper.android.data.DEFAULT_INVITE_EXPIRY_UNIT
 import chat.caper.android.data.DEFAULT_INVITE_MAX_USES
@@ -60,7 +63,13 @@ import kotlinx.coroutines.delay
     var copied by remember(detail.space.id) { mutableStateOf(false) }
     var settings by remember(detail.space.id) { mutableStateOf(false) }
     var now by remember { mutableStateOf(Instant.now()) }
-    LaunchedEffect(Unit) { while (true) { delay(30_000); now = Instant.now() } }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            now = Instant.now()
+            while (true) { delay(30_000); now = Instant.now() }
+        }
+    }
     fun prepare() {
         preparing = true; error = null; copied = false
         viewModel.ensureDefaultInviteLink(initialChannelId, { code = it.code; preparing = false }) { error = it; preparing = false }

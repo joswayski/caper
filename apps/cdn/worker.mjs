@@ -101,10 +101,11 @@ function etagMatches(header, etag) {
   });
 }
 
-/** The patched head of a GIF that loops forever, or null to leave it alone (not a GIF, or cut short). */
-export function loopingGifHead(head) {
+/** Inspects a GIF header: `{ done, patched }`, where `done` stops streaming reads. */
+function inspectGifHead(head) {
+  if (head.length < 13) return { done: false, patched: null };
   const text = String.fromCharCode(...head.subarray(0, 6));
-  if (head.length < 13 || (text !== "GIF87a" && text !== "GIF89a")) return null;
+  if (text !== "GIF87a" && text !== "GIF89a") return { done: true, patched: null };
   const table = head[10] & 0x80 ? 3 << ((head[10] & 7) + 1) : 0;
   let at = 13 + table;
   while (at < head.length) {
@@ -116,9 +117,10 @@ export function loopingGifHead(head) {
       patched.set(head.subarray(13 + table), 13 + table + LOOP_FOREVER.length);
       // GIF87a has no extensions.
       patched.set(encoder.encode("GIF89a"));
-      return patched;
+      return { done: true, patched };
     }
-    if (head[at] !== 0x21 || at + 2 >= head.length) return null;
+    if (head[at] !== 0x21) return { done: true, patched: null };
+    if (at + 2 >= head.length) return { done: false, patched: null };
     if (
       head[at + 1] === 0xff &&
       head[at + 2] === 11 &&
@@ -127,17 +129,23 @@ export function loopingGifHead(head) {
       head[at + 15] === 1 &&
       at + 17 < head.length
     ) {
+      if (head[at + 16] === 0 && head[at + 17] === 0) return { done: true, patched: null };
       const patched = head.slice();
       patched[at + 16] = 0;
       patched[at + 17] = 0;
-      return patched;
+      return { done: true, patched };
     }
     // Skip the extension's sub-blocks.
     at += 2;
     while (at < head.length && head[at] !== 0) at += head[at] + 1;
     at += 1;
   }
-  return null;
+  return { done: false, patched: null };
+}
+
+/** The patched head of a GIF that loops forever, or null to leave it alone (not a GIF, already looping, or cut short). */
+export function loopingGifHead(head) {
+  return inspectGifHead(head).patched;
 }
 
 /** `body` (a GIF of `size` bytes) set to loop forever: its new body and size. */
@@ -160,8 +168,9 @@ async function loopingGif(body, size) {
       buffer.set(next.value, read);
       read = needed;
     }
-    patched = loopingGifHead(buffer.subarray(0, read));
-    if (patched) break;
+    const inspected = inspectGifHead(buffer.subarray(0, read));
+    patched = inspected.patched;
+    if (inspected.done) break;
   }
   const head = buffer.subarray(0, read);
   const first = patched ?? head;
@@ -245,13 +254,37 @@ export default {
           const isGif = hit.headers.get("content-type") === "image/gif";
           const ifRange = request.headers.get("if-range");
           const ifRangeOk = !ifRange || etagMatches(ifRange, hit.headers.get("etag"));
-          if (!isGif && ifRangeOk) {
+          if (!isGif && ifRangeOk && (hit.status === 206 || hit.status === 416)) {
             const response = new Response(hit.body, hit);
             response.headers.set("cache-control", hit.status === 416 ? "no-store" : browserCache(expires, now));
             response.headers.set("access-control-allow-origin", "*");
             return response;
           }
-          hit.body?.cancel?.().catch(() => {});
+          // Cached looping GIFs satisfy Range requests directly with 200 (GIF
+          // offsets shift after patching), avoiding a double R2 GET.
+          if (isGif && hit.headers.has("x-caper-gif-loop")) {
+            if (hit.status === 200) {
+              const response = new Response(hit.body, hit);
+              response.headers.set("cache-control", browserCache(expires, now));
+              response.headers.set("access-control-allow-origin", "*");
+              return response;
+            }
+            hit.body?.cancel?.().catch(() => {});
+            const fullHit = await cache.match(cacheKey);
+            if (
+              fullHit &&
+              fullHit.headers.get("content-type") === "image/gif" &&
+              fullHit.headers.has("x-caper-gif-loop")
+            ) {
+              const response = new Response(fullHit.body, fullHit);
+              response.headers.set("cache-control", browserCache(expires, now));
+              response.headers.set("access-control-allow-origin", "*");
+              return response;
+            }
+            fullHit?.body?.cancel?.().catch(() => {});
+          } else {
+            hit.body?.cancel?.().catch(() => {});
+          }
         }
       } else if (!ranged) {
         const hit = await cache.match(cacheKey);

@@ -68,32 +68,29 @@ struct Totals {
     /// Fast flings that made the Caper dizzy across all clients.
     caper_flings: i64,
     /// Triggered Caper emotions across all clients, most frequent first.
-    #[sqlx(skip)]
-    caper_moods: Vec<CaperMoodCount>,
+    caper_moods: sqlx::types::Json<Vec<CaperMoodCount>>,
     /// Countries with the most Caper squishes, most first.
-    #[sqlx(skip)]
-    caper_countries: Vec<CaperCountryCount>,
+    caper_countries: sqlx::types::Json<Vec<CaperCountryCount>>,
     /// The five most used standard emoji, most first. Custom emoji are only
     /// counted: their names and images belong to their spaces.
-    #[sqlx(skip)]
-    top_reactions: Vec<TopReaction>,
+    top_reactions: sqlx::types::Json<Vec<TopReaction>>,
     updated_at: chrono::DateTime<chrono::Utc>,
 }
 
-#[derive(Clone, Serialize, sqlx::FromRow)]
+#[derive(Clone, Serialize, Deserialize)]
 struct TopReaction {
     emoji: String,
     count: i64,
 }
 
-#[derive(Clone, Serialize, sqlx::FromRow)]
+#[derive(Clone, Serialize, Deserialize)]
 struct CaperCountryCount {
     /// ISO 3166-1 alpha-2, as Cloudflare reports it.
     country: String,
     squishes: i64,
 }
 
-#[derive(Clone, Serialize, sqlx::FromRow)]
+#[derive(Clone, Serialize, Deserialize)]
 struct CaperMoodCount {
     mood: String,
     count: i64,
@@ -442,30 +439,33 @@ pub(super) async fn account_squishes(
     Ok(Json(row.unwrap_or_default()))
 }
 
-/// Messages that count: not deleted and not in the retired demo space.
-macro_rules! live_messages {
-    () => {
-        "WITH live AS (
+async fn query(pool: &PgPool) -> Result<Totals, sqlx::Error> {
+    // All time, in one query with single passes over messages, reactions,
+    // voice_sessions and screen_shares. Deleted rows, the Caper team account
+    // and the retired public demo space are excluded; reactions and attachments
+    // count only on live messages. Open voice stays, shares and views count up
+    // to now.
+    sqlx::query_as(
+        "WITH live AS MATERIALIZED (
              SELECT m.id FROM public.messages m
              JOIN public.channels c ON c.id=m.channel_id
              LEFT JOIN public.spaces s ON s.id=c.space_id
              WHERE m.deleted_at IS NULL AND NOT coalesce(s.demo,false)
-         )"
-    };
-}
-
-async fn query(pool: &PgPool) -> Result<Totals, sqlx::Error> {
-    // All time. Deleted rows, the Caper team account and the retired public
-    // demo space are excluded; reactions and attachments count only on
-    // messages that are. Open voice stays, shares and views count up to now.
-    let mut totals: Totals = sqlx::query_as(concat!(
-        live_messages!(),
-        ", files AS (
+         ), files AS (
              SELECT count(*) FILTER (WHERE a.voice) AS voice_messages,
                     count(*) FILTER (WHERE NOT a.voice) AS attachments
              FROM public.assets a JOIN live ON live.id=a.message_id
              WHERE a.deleted_at IS NULL AND a.retired_at IS NULL
-         ), stays AS (
+         ), reaction_counts AS MATERIALIZED (
+             SELECT r.emoji, count(*) AS cnt
+             FROM public.message_reactions r JOIN live ON live.id=r.message_id
+             WHERE r.deleted_at IS NULL
+             GROUP BY r.emoji
+         ), reaction_totals AS (
+             SELECT coalesce(sum(cnt), 0)::int8 AS reactions,
+                    coalesce(sum(cnt) FILTER (WHERE emoji LIKE 'custom:%'), 0)::int8 AS custom_reactions
+             FROM reaction_counts
+         ), stays AS MATERIALIZED (
              -- A stay that starts after every earlier stay in its channel
              -- ended starts a new call.
              SELECT channel_id, joined_at, coalesce(left_at, now()) AS ended,
@@ -485,6 +485,11 @@ async fn query(pool: &PgPool) -> Result<Totals, sqlx::Error> {
                     coalesce(floor(extract(epoch FROM max(length))/60), 0)::int8 AS longest_voice_call_minutes
              FROM (SELECT max(ended) - min(joined_at) AS length
                    FROM numbered GROUP BY channel_id, call) each_call
+         ), shares AS (
+             SELECT count(*) AS screen_shares,
+                    coalesce(floor(extract(epoch FROM sum(coalesce(ended_at, now()) - started_at))/60), 0)::int8 AS screen_share_minutes,
+                    coalesce(floor(extract(epoch FROM max(coalesce(ended_at, now()) - started_at))/60), 0)::int8 AS longest_screen_share_minutes
+             FROM public.screen_shares
          )
          SELECT
              (SELECT count(*) FROM public.users WHERE deleted_at IS NULL AND NOT team_account) AS accounts,
@@ -492,58 +497,35 @@ async fn query(pool: &PgPool) -> Result<Totals, sqlx::Error> {
              (SELECT count(*) FROM public.channels c JOIN public.spaces s ON s.id=c.space_id
               WHERE c.deleted_at IS NULL AND s.deleted_at IS NULL AND NOT s.demo) AS channels,
              (SELECT count(*) FROM live) AS messages,
-             (SELECT count(*) FROM public.message_reactions r JOIN live ON live.id=r.message_id
-              WHERE r.deleted_at IS NULL) AS reactions,
-             (SELECT count(*) FROM public.message_reactions r JOIN live ON live.id=r.message_id
-              WHERE r.deleted_at IS NULL AND r.emoji LIKE 'custom:%') AS custom_reactions,
+             reaction_totals.reactions,
+             reaction_totals.custom_reactions,
              (SELECT count(*) FROM public.space_emojis e JOIN public.spaces s ON s.id=e.space_id
               WHERE e.deleted_at IS NULL AND s.deleted_at IS NULL AND NOT s.demo) AS custom_emojis,
              files.voice_messages, files.attachments,
-             (SELECT coalesce(floor(extract(epoch FROM sum(coalesce(left_at, now()) - joined_at))/60), 0)::int8
-              FROM public.voice_sessions) AS voice_minutes,
+             (SELECT coalesce(floor(extract(epoch FROM sum(ended - joined_at))/60), 0)::int8
+              FROM stays) AS voice_minutes,
              calls.voice_calls, calls.voice_call_minutes, calls.longest_voice_call_minutes,
-             (SELECT count(*) FROM public.screen_shares) AS screen_shares,
-             (SELECT coalesce(floor(extract(epoch FROM sum(coalesce(ended_at, now()) - started_at))/60), 0)::int8
-              FROM public.screen_shares) AS screen_share_minutes,
+             shares.screen_shares,
+             shares.screen_share_minutes,
              (SELECT coalesce(floor(extract(epoch FROM sum(coalesce(ended_at, now()) - started_at))/60), 0)::int8
               FROM public.screen_share_views) AS screen_watch_minutes,
-             (SELECT coalesce(floor(extract(epoch FROM max(coalesce(ended_at, now()) - started_at))/60), 0)::int8
-              FROM public.screen_shares) AS longest_screen_share_minutes,
+             shares.longest_screen_share_minutes,
              (SELECT coalesce(sum(squishes), 0)::int8 FROM public.caper_squish_countries) AS caper_squishes,
              (SELECT coalesce(sum(flings), 0)::int8 FROM public.caper_squish_totals) AS caper_flings,
+             coalesce((SELECT jsonb_agg(jsonb_build_object('mood', mood, 'count', total) ORDER BY total DESC, mood ASC)
+                       FROM public.caper_squish_moods WHERE total > 0), '[]'::jsonb) AS caper_moods,
+             coalesce((SELECT jsonb_agg(jsonb_build_object('country', country, 'squishes', squishes) ORDER BY squishes DESC, country ASC)
+                       FROM (SELECT country, squishes FROM public.caper_squish_countries
+                             WHERE squishes > 0 ORDER BY squishes DESC, country ASC LIMIT $1) top_countries), '[]'::jsonb) AS caper_countries,
+             coalesce((SELECT jsonb_agg(jsonb_build_object('emoji', emoji, 'count', cnt) ORDER BY cnt DESC, emoji)
+                       FROM (SELECT emoji, cnt FROM reaction_counts
+                             WHERE emoji NOT LIKE 'custom:%' ORDER BY cnt DESC, emoji LIMIT 5) top_emoji), '[]'::jsonb) AS top_reactions,
              now() AS updated_at
-         FROM files, calls"
-    ))
-    .fetch_one(pool)
-    .await?;
-    totals.top_reactions = sqlx::query_as(concat!(
-        live_messages!(),
-        " SELECT r.emoji, count(*) AS count
-          FROM public.message_reactions r JOIN live ON live.id=r.message_id
-          WHERE r.deleted_at IS NULL AND r.emoji NOT LIKE 'custom:%'
-          GROUP BY r.emoji ORDER BY count DESC, r.emoji LIMIT 5"
-    ))
-    .fetch_all(pool)
-    .await?;
-    totals.caper_moods = sqlx::query_as(
-        "SELECT mood, total AS count
-         FROM public.caper_squish_moods
-         WHERE total > 0
-         ORDER BY total DESC, mood ASC",
-    )
-    .fetch_all(pool)
-    .await?;
-    totals.caper_countries = sqlx::query_as(
-        "SELECT country, squishes
-         FROM public.caper_squish_countries
-         WHERE squishes > 0
-         ORDER BY squishes DESC, country ASC
-         LIMIT $1",
+         FROM files, reaction_totals, calls, shares",
     )
     .bind(TOP_COUNTRIES)
-    .fetch_all(pool)
-    .await?;
-    Ok(totals)
+    .fetch_one(pool)
+    .await
 }
 
 fn unavailable() -> ApiError {

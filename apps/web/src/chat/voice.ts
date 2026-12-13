@@ -31,29 +31,78 @@ const FLOOR_DB = -50;
 /** Per-device preference: send as soon as recording stops, instead of staging
  * the voice message in the composer. Off by default. */
 const SEND_ON_STOP = "caper:voice-send-on-stop";
-let sendOnStop = false;
-export function getVoiceSendOnStop(): boolean {
+let cachedSendOnStop: boolean | undefined;
+let sendOnStopStorageFailed = false;
+const sendOnStopListeners = new Set<() => void>();
+
+function readSendOnStopFromStorage(): boolean {
   try {
     return localStorage.getItem(SEND_ON_STOP) === "on";
   } catch {
-    return sendOnStop;
+    return cachedSendOnStop ?? false;
   }
 }
+
+export function getVoiceSendOnStop(): boolean {
+  if (typeof window === "undefined") return cachedSendOnStop ?? false;
+  if (sendOnStopListeners.size > 0 || sendOnStopStorageFailed) {
+    if (cachedSendOnStop === undefined) cachedSendOnStop = readSendOnStopFromStorage();
+    return cachedSendOnStop;
+  }
+  return readSendOnStopFromStorage();
+}
+
+function notifySendOnStop() {
+  for (const listener of sendOnStopListeners) listener();
+}
+
+function onSendOnStopEvent() {
+  const next = sendOnStopStorageFailed ? (cachedSendOnStop ?? false) : readSendOnStopFromStorage();
+  if (next === cachedSendOnStop) return;
+  cachedSendOnStop = next;
+  notifySendOnStop();
+}
+
+function onSendOnStopStorage(event: StorageEvent) {
+  if (event.key != null && event.key !== SEND_ON_STOP) return;
+  const next = readSendOnStopFromStorage();
+  if (next === cachedSendOnStop) return;
+  cachedSendOnStop = next;
+  notifySendOnStop();
+}
+
 export function setVoiceSendOnStop(enabled: boolean) {
-  sendOnStop = enabled;
+  let failed = false;
   try {
     localStorage.setItem(SEND_ON_STOP, enabled ? "on" : "off");
   } catch {
     /* The in-memory preference still works. */
+    failed = true;
   }
-  if (typeof window !== "undefined") window.dispatchEvent(new Event(SEND_ON_STOP));
+  sendOnStopStorageFailed = failed;
+  const prev = cachedSendOnStop;
+  if (sendOnStopListeners.size > 0 || failed) cachedSendOnStop = enabled;
+  if (typeof window !== "undefined") {
+    if (sendOnStopListeners.size > 0 && prev !== enabled) notifySendOnStop();
+    window.dispatchEvent(new Event(SEND_ON_STOP));
+  }
 }
+
 export function subscribeVoiceSendOnStop(changed: () => void) {
-  window.addEventListener(SEND_ON_STOP, changed);
-  window.addEventListener("storage", changed);
+  if (typeof window === "undefined") return () => {};
+  if (sendOnStopListeners.size === 0) {
+    if (!sendOnStopStorageFailed) cachedSendOnStop = readSendOnStopFromStorage();
+    window.addEventListener(SEND_ON_STOP, onSendOnStopEvent);
+    window.addEventListener("storage", onSendOnStopStorage);
+  }
+  sendOnStopListeners.add(changed);
   return () => {
-    window.removeEventListener(SEND_ON_STOP, changed);
-    window.removeEventListener("storage", changed);
+    sendOnStopListeners.delete(changed);
+    if (sendOnStopListeners.size === 0) {
+      window.removeEventListener(SEND_ON_STOP, onSendOnStopEvent);
+      window.removeEventListener("storage", onSendOnStopStorage);
+      if (!sendOnStopStorageFailed) cachedSendOnStop = undefined;
+    }
   };
 }
 

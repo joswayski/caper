@@ -1812,19 +1812,26 @@ pub fn shade_nav(frame: &NavFrame, px: f32, py: f32, pixel: f32) -> [f32; 4] {
 
 /// Rasterises a horizontal + vertical slice (`x_start..x_start + width`,
 /// `y_start..y_start + rows`, in device pixels at `scale` per point) of the
-/// unified navigation glow as premultiplied RGBA8. Per-scanline X-span culling
-/// skips empty background pixels so CPU rendering stays well within 120 Hz.
-pub fn render_nav_slice(
+/// unified navigation glow into `out` as premultiplied RGBA8 (or BGRA8 when
+/// `bgra` is true), reusing `out`'s allocation across frames. Per-scanline
+/// X-span culling skips empty background pixels so CPU rendering stays well
+/// within 120 Hz.
+#[allow(clippy::too_many_arguments)]
+pub fn render_nav_slice_into(
     frame: &NavFrame,
     scale: f32,
     x_start: usize,
     width: usize,
     y_start: usize,
     rows: usize,
-) -> Vec<u8> {
-    let mut out = vec![0u8; width * rows * 4];
+    bgra: bool,
+    out: &mut Vec<u8>,
+) {
+    let len = width * rows * 4;
+    out.clear();
+    out.resize(len, 0);
     if width == 0 || rows == 0 {
-        return out;
+        return;
     }
     let scene = NavScene::new(frame, 1.0 / scale);
     let clip_x0 = x_start as f32 / scale;
@@ -1847,9 +1854,11 @@ pub fn render_nav_slice(
             for (offset, px) in cols.iter_mut().enumerate() {
                 let gx = (x_start + c0 + offset) as f32 / scale + 0.5 / scale;
                 let c = scene.shade_px(scratch, gx);
-                for (o, v) in px.iter_mut().zip(c) {
-                    *o = (v * 255.0 + 0.5) as u8;
-                }
+                let r = (c[0] * 255.0 + 0.5) as u8;
+                let g = (c[1] * 255.0 + 0.5) as u8;
+                let b = (c[2] * 255.0 + 0.5) as u8;
+                let a = (c[3] * 255.0 + 0.5) as u8;
+                *px = if bgra { [b, g, r, a] } else { [r, g, b, a] };
             }
         }
     };
@@ -1864,9 +1873,25 @@ pub fn render_nav_slice(
         }),
         _ => {
             let mut scratch = NavLine::default();
-            paint(&mut scratch, 0, &mut out);
+            paint(&mut scratch, 0, out);
         }
     }
+}
+
+/// Rasterises a horizontal + vertical slice (`x_start..x_start + width`,
+/// `y_start..y_start + rows`, in device pixels at `scale` per point) of the
+/// unified navigation glow as premultiplied RGBA8. Per-scanline X-span culling
+/// skips empty background pixels so CPU rendering stays well within 120 Hz.
+pub fn render_nav_slice(
+    frame: &NavFrame,
+    scale: f32,
+    x_start: usize,
+    width: usize,
+    y_start: usize,
+    rows: usize,
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    render_nav_slice_into(frame, scale, x_start, width, y_start, rows, false, &mut out);
     out
 }
 
@@ -2339,5 +2364,19 @@ mod tests {
             (a - b).abs() < 12.0,
             "variation should stay subtle: {a} vs {b}"
         );
+    }
+
+    #[test]
+    fn nav_slice_into_bgra_reuses_buffer_and_swaps_red_blue() {
+        let f = nav_frame(27.0, 140.0, 1.0, 1.0);
+        let rgba = render_nav_slice(&f, 2.0, 100, 40, 240, 60);
+        let mut buf = vec![0xAA; 40 * 60 * 4];
+        let ptr = buf.as_ptr();
+        render_nav_slice_into(&f, 2.0, 100, 40, 240, 60, true, &mut buf);
+        assert_eq!(buf.as_ptr(), ptr, "reused existing allocation");
+        assert_eq!(buf.len(), rgba.len());
+        for (r_px, b_px) in rgba.as_chunks::<4>().0.iter().zip(buf.as_chunks::<4>().0) {
+            assert_eq!(*b_px, [r_px[2], r_px[1], r_px[0], r_px[3]]);
+        }
     }
 }

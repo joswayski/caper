@@ -1,4 +1,5 @@
-import { type ReactNode, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { lazy, type ReactNode, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { LazyBoundary } from "../components/LazyBoundary.tsx";
 import { Ban, ChevronDown, Ellipsis, MessageCircle, UserPlus, X } from "lucide-react";
 import {
   autoUpdate,
@@ -28,8 +29,9 @@ import { getProfiles, getServerProfiles, subscribeProfiles } from "../account/pr
 import { canEditProfile, editProfile } from "../account/profile-editor.ts";
 import { pictureUrl } from "../account/pictures.ts";
 import ProfileComposer from "./ProfileComposer.tsx";
-import MediaViewer from "./MediaViewer.tsx";
 import type { ComposerInput } from "./MentionTextarea.tsx";
+
+const MediaViewer = lazy(() => import("./MediaViewer.tsx"));
 
 export interface MentionCardTarget {
   person: MentionCardPerson;
@@ -407,22 +409,24 @@ function MentionCardPanel({ target, onClose, onMessage, onBlock, spaces = [], ex
         )}
       </FloatingPortal>
       {pictureAnchor && original && person.avatarAsset && (
-        <MediaViewer
-          key={person.avatarAsset}
-          attachments={[
-            {
-              id: person.avatarAsset,
-              kind: "image",
-              contentType: "image/*",
-              name: `${title}’s profile picture`,
-              size: 0,
-              url: original,
-            },
-          ]}
-          attachmentId={person.avatarAsset}
-          anchor={pictureAnchor}
-          onClose={closePicture}
-        />
+        <LazyBoundary resetKey={person.avatarAsset}>
+          <MediaViewer
+            key={person.avatarAsset}
+            attachments={[
+              {
+                id: person.avatarAsset,
+                kind: "image",
+                contentType: "image/*",
+                name: `${title}’s profile picture`,
+                size: 0,
+                url: original,
+              },
+            ]}
+            attachmentId={person.avatarAsset}
+            anchor={pictureAnchor}
+            onClose={closePicture}
+          />
+        </LazyBoundary>
       )}
     </FloatingNode>
   );

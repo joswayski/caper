@@ -53,6 +53,7 @@ struct PictureFrames: View {
     /// A muted space's icon steps back.
     var pictureOpacity: Double = 1
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @State private var started = Date()
 
     var body: some View {
@@ -62,7 +63,7 @@ struct PictureFrames: View {
                 if let first = frames.images.first, reduceMotion || !frames.animated {
                     Image(decorative: first, scale: 1).resizable().scaledToFill()
                 } else if frames.animated {
-                    TimelineView(.animation(minimumInterval: 0.02)) { timeline in
+                    TimelineView(.animation(minimumInterval: 0.02, paused: scenePhase != .active)) { timeline in
                         let index = MediaViewerPolicy.frameIndex(at: timeline.date.timeIntervalSince(started), durations: frames.durations)
                         Image(decorative: frames.images[index], scale: 1).resizable().scaledToFill()
                     }

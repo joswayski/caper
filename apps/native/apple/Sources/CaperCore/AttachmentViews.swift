@@ -106,6 +106,11 @@ private final class CachedAttachmentImage: NSObject {
     init(_ image: CGImage) { self.image = image }
 }
 
+private final class CachedAttachmentAnimation: NSObject {
+    let animation: AttachmentOriginal
+    init(_ animation: AttachmentOriginal) { self.animation = animation }
+}
+
 /// Decoded attachment images cached by attachment id and variant, never by
 /// URL, so refreshed signatures reuse what is already on screen. Decoding is
 /// ImageIO, which reads WebP (lossy and lossless), AVIF (since iOS 16/macOS
@@ -114,8 +119,10 @@ private final class CachedAttachmentImage: NSObject {
 final class AttachmentImageLoader: @unchecked Sendable {
     static let shared = AttachmentImageLoader()
     private let cache = NSCache<NSString, CachedAttachmentImage>()
+    private let animationCache = NSCache<NSString, CachedAttachmentAnimation>()
     private let inFlightLock = NSLock()
     private var inFlight: [String: Task<CGImage, Error>] = [:]
+    private var inFlightFrames: [String: Task<AttachmentOriginal, Error>] = [:]
     /// Keys of cached viewer originals, under `inFlightLock`; NSCache can't list its keys.
     private var originalKeys: Set<String> = []
     private var trimObserver: NSObjectProtocol?
@@ -133,9 +140,13 @@ final class AttachmentImageLoader: @unchecked Sendable {
         session = URLSession(configuration: configuration)
         #if os(iOS)
         cache.totalCostLimit = 80 * 1024 * 1024
+        animationCache.totalCostLimit = 24 * 1024 * 1024
+        animationCache.countLimit = 16
         animationFiles.totalCostLimit = 24 * 1024 * 1024
         #else
         cache.totalCostLimit = 160 * 1024 * 1024
+        animationCache.totalCostLimit = 64 * 1024 * 1024
+        animationCache.countLimit = 32
         animationFiles.totalCostLimit = 64 * 1024 * 1024
         #endif
         #if os(macOS) || os(iOS)
@@ -158,6 +169,7 @@ final class AttachmentImageLoader: @unchecked Sendable {
             return originalKeys
         }
         for key in keys { cache.removeObject(forKey: key as NSString) }
+        animationCache.removeAllObjects()
     }
 
     /// A remounted message must paint its previous pixels before its task starts.
@@ -251,29 +263,43 @@ final class AttachmentImageLoader: @unchecked Sendable {
     /// `animationFiles` under `file` (default `key`), which loads of the same
     /// file at other sizes share.
     func loadFrames(key: String, url: URL, maxPixelSize: Int, animationByteLimit: Int? = nil, file: String? = nil) async throws -> AttachmentOriginal {
+        if let hit = animationCache.object(forKey: key as NSString)?.animation { return hit }
         if let hit = cached(key) { return AttachmentOriginal(images: [hit], durations: []) }
-        let fileKey = (file ?? key) as NSString
-        let kept = animationFiles.object(forKey: fileKey)
-        let data: Data
-        if let kept { data = kept as Data } else { data = try await fetch(url) }
-        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else { throw AttachmentLoadError.undecodable }
-        if let animation = try Self.decodeAnimation(source, maxPixelSize: maxPixelSize, maxFrames: Self.maxAnimationFrames,
-                                                    byteLimit: animationByteLimit ?? Self.maxAnimationBytes) {
-            if kept == nil {
-                let compact = data.withUnsafeBytes { Data($0) }
-                animationFiles.setObject(compact as NSData, forKey: fileKey, cost: compact.count)
+        let task: Task<AttachmentOriginal, Error> = inFlightLock.withLock {
+            if let existing = inFlightFrames[key] { return existing }
+            let created = Task<AttachmentOriginal, Error> {
+                defer {
+                    self.inFlightLock.withLock { _ = self.inFlightFrames.removeValue(forKey: key) }
+                }
+                let fileKey = (file ?? key) as NSString
+                let kept = self.animationFiles.object(forKey: fileKey)
+                let data: Data
+                if let kept { data = kept as Data } else { data = try await self.fetch(url) }
+                guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else { throw AttachmentLoadError.undecodable }
+                if let animation = try Self.decodeAnimation(source, maxPixelSize: maxPixelSize, maxFrames: Self.maxAnimationFrames,
+                                                            byteLimit: animationByteLimit ?? Self.maxAnimationBytes) {
+                    if kept == nil {
+                        let compact = data.withUnsafeBytes { Data($0) }
+                        self.animationFiles.setObject(compact as NSData, forKey: fileKey, cost: compact.count)
+                    }
+                    if key.hasSuffix(":inline-gif"), let first = animation.images.first {
+                        // Keep only a still for transitions; caching it as `key` would stop future playback.
+                        // `cachedPreview` reads only inline posters, so viewer and KLIPY frames keep none.
+                        self.cache.setObject(CachedAttachmentImage(first), forKey: "poster:\(key)" as NSString, cost: first.bytesPerRow * first.height)
+                    }
+                    let cost = animation.images.reduce(0) { $0 + $1.bytesPerRow * $1.height }
+                    self.animationCache.setObject(CachedAttachmentAnimation(animation), forKey: key as NSString, cost: cost)
+                    return animation
+                }
+                guard let image = Self.decodeStill(source, maxPixelSize: maxPixelSize) else { throw AttachmentLoadError.undecodable }
+                self.cache.setObject(CachedAttachmentImage(image), forKey: key as NSString, cost: image.bytesPerRow * image.height)
+                if key.hasSuffix(":original") { self.inFlightLock.withLock { _ = self.originalKeys.insert(key) } }
+                return AttachmentOriginal(images: [image], durations: [])
             }
-            if key.hasSuffix(":inline-gif"), let first = animation.images.first {
-                // Keep only a still for transitions; caching it as `key` would stop future playback.
-                // `cachedPreview` reads only inline posters, so viewer and KLIPY frames keep none.
-                cache.setObject(CachedAttachmentImage(first), forKey: "poster:\(key)" as NSString, cost: first.bytesPerRow * first.height)
-            }
-            return animation
+            inFlightFrames[key] = created
+            return created
         }
-        guard let image = Self.decodeStill(source, maxPixelSize: maxPixelSize) else { throw AttachmentLoadError.undecodable }
-        cache.setObject(CachedAttachmentImage(image), forKey: key as NSString, cost: image.bytesPerRow * image.height)
-        if key.hasSuffix(":original") { inFlightLock.withLock { _ = originalKeys.insert(key) } }
-        return AttachmentOriginal(images: [image], durations: [])
+        return try await task.value
     }
 
     /// Every frame of an animated GIF, WebP or PNG, each at most

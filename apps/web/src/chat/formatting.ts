@@ -99,6 +99,20 @@ const PLAIN_RUN_FLAGS = {
 let lastFormattedText: string | undefined;
 let lastFormattedResult: { runs: FormattedRun[]; styles: number[]; sourceIndices: number[] } | undefined;
 
+function makeRun(text: string, style: number): FormattedRun {
+  return {
+    text,
+    bold: (style & styleBits.bold) !== 0,
+    italic: (style & styleBits.italic) !== 0,
+    underline: (style & styleBits.underline) !== 0,
+    strikethrough: (style & styleBits.strikethrough) !== 0,
+    spoiler: (style & styleBits.spoiler) !== 0,
+    quote: (style & styleBits.quote) !== 0,
+    code: (style & styleBits.code) !== 0,
+    codeBlock: (style & styleBits.codeBlock) !== 0,
+  };
+}
+
 /** A small Markdown subset, as Discord writes it: **bold**, _italic_ / *italic*,
  * __underline__, ~~strikethrough~~, ||spoiler||, `code`, `> ` quoted lines, and
  * fenced ``` code blocks. Delimiters must enclose non-whitespace. Different styles
@@ -109,30 +123,32 @@ let lastFormattedResult: { runs: FormattedRun[]; styles: number[]; sourceIndices
 export function formattedRuns(text: string): FormattedRun[] {
   if (!text) return [];
   if (!FORMAT_TRIGGER_RE.test(text)) return [{ text, ...PLAIN_RUN_FLAGS }];
-  return formattedMessage(text).runs;
+  if (text === lastFormattedText && lastFormattedResult) return lastFormattedResult.runs;
+  return parseFormatted(text, false).runs;
 }
 
 /** Visible UTF-16 characters mapped back to the stored message, for composer selections. */
 export function formattedMessage(text: string) {
   if (text === lastFormattedText && lastFormattedResult) return lastFormattedResult;
-  if (!text) {
-    const empty = { runs: [] as FormattedRun[], styles: [] as number[], sourceIndices: [] as number[] };
-    lastFormattedText = text;
-    lastFormattedResult = empty;
-    return empty;
-  }
+  const result = parseFormatted(text, true);
+  lastFormattedText = text;
+  lastFormattedResult = result;
+  return result;
+}
+
+function parseFormatted(text: string, trackIndices: boolean) {
+  if (!text.length) return { runs: [] as FormattedRun[], styles: [] as number[], sourceIndices: [] as number[] };
   if (!FORMAT_TRIGGER_RE.test(text)) {
-    const length = text.length;
+    const runs = [{ text, ...PLAIN_RUN_FLAGS }];
+    if (!trackIndices) return { runs, styles: [] as number[], sourceIndices: [] as number[] };
+    const len = text.length;
     const styles: number[] = [];
     const sourceIndices: number[] = [];
-    for (let i = 0; i < length; i++) {
+    for (let i = 0; i < len; i++) {
       styles.push(0);
       sourceIndices.push(i);
     }
-    const plain = { runs: [{ text, ...PLAIN_RUN_FLAGS }], styles, sourceIndices };
-    lastFormattedText = text;
-    lastFormattedResult = plain;
-    return plain;
+    return { runs, styles, sourceIndices };
   }
   const runs: FormattedRun[] = [];
   const styles: number[] = [];
@@ -164,29 +180,21 @@ export function formattedMessage(text: string) {
     // `***`, `~~~`, `|||` and `` `` `` stay literal; underscores follow word rules.
     return marker[0] === "_" || (text[index - 1] !== marker[0] && text[index + marker.length] !== marker[0]);
   };
-  let lastRunStyle = -1;
+  let lastStyle = -1;
   const append = (start: number, end: number, style: number) => {
     if (start >= end) return;
     const value = text.slice(start, end);
-    for (let index = start; index < end; index++) {
-      sourceIndices.push(index);
-      styles.push(style);
+    if (trackIndices) {
+      for (let index = start; index < end; index++) {
+        sourceIndices.push(index);
+        styles.push(style);
+      }
     }
-    const last = runs.at(-1);
-    if (last && lastRunStyle === style) last.text += value;
-    else {
-      lastRunStyle = style;
-      runs.push({
-        text: value,
-        bold: !!(style & 1),
-        italic: !!(style & 2),
-        underline: !!(style & 4),
-        strikethrough: !!(style & 8),
-        spoiler: !!(style & 16),
-        quote: !!(style & 32),
-        code: !!(style & 64),
-        codeBlock: !!(style & 128),
-      });
+    if (runs.length > 0 && lastStyle === style) {
+      runs[runs.length - 1].text += value;
+    } else {
+      lastStyle = style;
+      runs.push(makeRun(value, style));
     }
   };
   // Single-underscore italic delimiters may not touch a word character inside the
@@ -284,10 +292,7 @@ export function formattedMessage(text: string) {
     const [, lineEnd, lineQuoted] = lines[index - 1];
     if (index < lines.length) append(lineEnd, lineEnd + 1, lineQuoted && lines[index][2] ? styleBits.quote : 0);
   }
-  const result = { runs, styles, sourceIndices };
-  lastFormattedText = text;
-  lastFormattedResult = result;
-  return result;
+  return { runs, styles, sourceIndices };
 }
 
 /** A whole link may be styled, but a delimiter must never split its address. */

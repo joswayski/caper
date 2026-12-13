@@ -31,6 +31,16 @@ const CONTROLS: i32 = 52;
 /// How long a seek waits for the bar to settle while it is dragged.
 const SEEK_SETTLE: Duration = Duration::from_millis(150);
 
+thread_local! {
+    /// Video frames are opaque BGRA; GTK 4.14+ copies premultiplied BGRA
+    /// straight into Cairo without per-pixel conversion.
+    static VIDEO_FORMAT: gdk::MemoryFormat = if gtk::check_version(4, 14, 0).is_none() {
+        gdk::MemoryFormat::B8g8r8a8Premultiplied
+    } else {
+        gdk::MemoryFormat::B8g8r8a8
+    };
+}
+
 struct Stage {
     attachment: Attachment,
     streams: Rc<Streams>,
@@ -47,6 +57,10 @@ struct Stage {
     /// The seek bar's value while it is dragged, and the pending seek.
     scrub: Cell<Option<f64>>,
     seek: RefCell<Option<glib::SourceId>>,
+    /// Last rendered controls state, skipping redundant GTK mutations at 30–60 fps.
+    last_time_secs: Cell<Option<(u64, u64)>>,
+    last_volume: Cell<f64>,
+    last_seek: Cell<f64>,
 }
 
 struct Controls {
@@ -134,6 +148,9 @@ pub fn stage(images: &Images, attachment: &Attachment, width: i32, height: i32) 
         hidden: Cell::new(false),
         scrub: Cell::new(None),
         seek: RefCell::default(),
+        last_time_secs: Cell::new(None),
+        last_volume: Cell::new(1.0),
+        last_seek: Cell::new(0.0),
     });
     stage.connect();
     // Clicking the picture plays or pauses.
@@ -292,6 +309,7 @@ impl Stage {
                 return glib::Propagation::Proceed;
             };
             stage.scrub.set(Some(value));
+            stage.last_seek.set(value);
             if let Some(pending) = stage.seek.take() {
                 pending.remove();
             }
@@ -452,12 +470,13 @@ impl Stage {
             let mut player = self.player.borrow_mut();
             let player = player.as_mut()?;
             let frame = &self.frame;
-            let next = player.update_owned(|[width, height], rgba| {
+            let format = VIDEO_FORMAT.with(|f| *f);
+            let next = player.update_recycled(|[width, height], bgra| {
                 let texture = gdk::MemoryTexture::new(
                     width as i32,
                     height as i32,
-                    gdk::MemoryFormat::R8g8b8a8,
-                    &glib::Bytes::from_owned(rgba),
+                    format,
+                    &glib::Bytes::from_owned(bgra),
                     width * 4,
                 );
                 frame.set_paintable(Some(&texture));
@@ -484,14 +503,23 @@ impl Stage {
         let state = player.state();
         let shown = self.frame.paintable().is_some();
         let spinning = !shown && player.error().is_none();
-        self.spinner.set_visible(spinning);
-        self.spinner.set_spinning(spinning);
+        if self.spinner.is_visible() != spinning {
+            self.spinner.set_visible(spinning);
+        }
+        if self.spinner.is_spinning() != spinning {
+            self.spinner.set_spinning(spinning);
+        }
         if let Some(error) = player.error() {
             self.notice.set_label(error);
         }
-        self.notice.set_visible(player.error().is_some());
-        self.glyph
-            .set_visible(shown && matches!(state, State::Paused | State::Ended));
+        let notice_vis = player.error().is_some();
+        if self.notice.is_visible() != notice_vis {
+            self.notice.set_visible(notice_vis);
+        }
+        let glyph_vis = shown && matches!(state, State::Paused | State::Ended);
+        if self.glyph.is_visible() != glyph_vis {
+            self.glyph.set_visible(glyph_vis);
+        }
         let Some(controls) = &self.controls else {
             return;
         };
@@ -499,10 +527,14 @@ impl Stage {
         swap(&controls.play, &controls.pause, playing);
         let muted = player.muted() || player.volume() == 0.0;
         swap(&controls.mute, &controls.unmute, muted);
-        if !muted {
-            controls.volume.set_value(f64::from(player.volume()));
+        let vol = if !muted {
+            f64::from(player.volume())
         } else {
-            controls.volume.set_value(0.0);
+            0.0
+        };
+        if (self.last_volume.get() - vol).abs() > 1e-6 {
+            self.last_volume.set(vol);
+            controls.volume.set_value(vol);
         }
         let duration = player.duration_ms().unwrap_or(0);
         let position = self
@@ -510,13 +542,21 @@ impl Stage {
             .get()
             .map_or(player.position_ms(), |at| at.max(0.0) as u64);
         if self.scrub.get().is_none() {
-            controls.seek.set_value(position as f64);
+            let seek = position as f64;
+            if (self.last_seek.get() - seek).abs() >= 1.0 {
+                self.last_seek.set(seek);
+                controls.seek.set_value(seek);
+            }
         }
-        controls.time.set_label(&format!(
-            "{} / {}",
-            player::time_label(position),
-            player::time_label(duration)
-        ));
+        let time_secs = (position / 1000, duration / 1000);
+        if self.last_time_secs.get() != Some(time_secs) {
+            self.last_time_secs.set(Some(time_secs));
+            controls.time.set_label(&format!(
+                "{} / {}",
+                player::time_label(position),
+                player::time_label(duration)
+            ));
+        }
     }
 }
 

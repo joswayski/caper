@@ -171,7 +171,7 @@ pub fn apply(
                 fs::create_dir_all(parent)?;
             }
             let output = fs::File::create_new(&target)?;
-            let mut output = Hashing::new(io::BufWriter::new(output));
+            let mut output = Hashing::new(io::BufWriter::with_capacity(64 * 1024, output));
             match source {
                 Source::Copy { base } => {
                     let mut input = open_base(install, base)?;
@@ -190,7 +190,9 @@ pub fn apply(
                 }
                 Source::Full { offset, length } => {
                     seek_data(&mut bundle, data_start, *offset, *length)?;
-                    let mut decoder = bzip2::read::BzDecoder::new((&mut bundle).take(*length));
+                    let limited =
+                        io::BufReader::with_capacity(64 * 1024, (&mut bundle).take(*length));
+                    let mut decoder = bzip2::read::BzDecoder::new(limited);
                     io::copy(&mut (&mut decoder).take(size + 1), &mut output)?;
                 }
             }
@@ -692,7 +694,7 @@ pub fn generate(
         .ok()
         .filter(|length| *length <= MAX_HEADER_BYTES)
         .ok_or_else(|| error("patch header is too large"))?;
-    let mut file = io::BufWriter::new(fs::File::create_new(output)?);
+    let mut file = io::BufWriter::with_capacity(64 * 1024, fs::File::create_new(output)?);
     file.write_all(MAGIC)?;
     file.write_all(&length.to_le_bytes())?;
     file.write_all(&json)?;
@@ -733,8 +735,8 @@ fn extract(
     let unix_modes = layout != Layout::WindowsFolder;
     match layout {
         Layout::MacBundle | Layout::WindowsFolder => {
-            let mut zip =
-                zip::ZipArchive::new(fs::File::open(archive)?).map_err(io::Error::other)?;
+            let reader = io::BufReader::with_capacity(64 * 1024, fs::File::open(archive)?);
+            let mut zip = zip::ZipArchive::new(reader).map_err(io::Error::other)?;
             for index in 0..zip.len() {
                 let mut entry = zip.by_index(index).map_err(io::Error::other)?;
                 let name = entry
@@ -762,8 +764,8 @@ fn extract(
             }
         }
         Layout::LinuxTarball => {
-            let mut tarball =
-                tar::Archive::new(flate2::read::GzDecoder::new(fs::File::open(archive)?));
+            let reader = io::BufReader::with_capacity(64 * 1024, fs::File::open(archive)?);
+            let mut tarball = tar::Archive::new(flate2::read::GzDecoder::new(reader));
             for entry in tarball.entries()? {
                 let mut entry = entry?;
                 let name = entry

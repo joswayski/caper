@@ -40,6 +40,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import chat.caper.android.data.EmojiPolicy
 import chat.caper.android.data.PictureException
 import chat.caper.android.data.PreparedPicture
@@ -120,7 +121,7 @@ private enum class AddEmojiStage { Idle, Preparing, Saving }
 @Composable internal fun AddEmojiDialog(viewModel: CaperViewModel, initialSpaceId: String?, close: () -> Unit) {
     val emojiSpaces by remember(viewModel) {
         viewModel.state.map { it.emojiSpaces }.distinctUntilChanged()
-    }.collectAsState(initial = viewModel.state.value.emojiSpaces)
+    }.collectAsStateWithLifecycle(initialValue = viewModel.state.value.emojiSpaces)
     val allowed = remember(emojiSpaces) { emojiSpaces.orEmpty().filter { it.canCreate } }
     val epoch = remember { viewModel.accountEpoch }
     val context = LocalContext.current

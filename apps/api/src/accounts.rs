@@ -186,10 +186,20 @@ pub async fn load(pool: &PgPool, user_id: i64) -> Result<Option<User>, sqlx::Err
 /// The quick-reaction bar for an account with no reactions of its own.
 pub(crate) const DEFAULT_QUICK_REACTIONS: [&str; 3] = ["👍", "❤️", "😂"];
 
+/// Fills up to three quick reactions with [`DEFAULT_QUICK_REACTIONS`].
+pub(crate) fn fill_default_quick_reactions(emoji: &mut Vec<String>) {
+    for default in DEFAULT_QUICK_REACTIONS {
+        if emoji.len() < 3 && !emoji.iter().any(|used| used == default) {
+            emoji.push(default.to_owned());
+        }
+    }
+}
+
 /// An account's three most used Unicode reactions in the last 30 days, counting
 /// each message once (toggling one reaction on and off is one use) and breaking
 /// ties by the most recent. Defaults fill the rest, so there are always three.
 /// Custom emoji stay in the picker: one can be removed or lose its space.
+#[cfg(test)]
 pub(crate) async fn quick_reactions(
     connection: &mut sqlx::PgConnection,
     user_id: i64,
@@ -202,11 +212,7 @@ pub(crate) async fn quick_reactions(
     .bind(user_id)
     .fetch_all(connection)
     .await?;
-    for default in DEFAULT_QUICK_REACTIONS {
-        if emoji.len() < 3 && !emoji.iter().any(|used| used == default) {
-            emoji.push(default.to_owned());
-        }
-    }
+    fill_default_quick_reactions(&mut emoji);
     Ok(emoji)
 }
 

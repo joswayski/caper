@@ -1,10 +1,12 @@
-import { useCallback, useContext, useEffect, useRef, useState } from "react";
+import { lazy, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { LazyBoundary } from "../components/LazyBoundary.tsx";
 import { useReducedMotion } from "../components/Picture.tsx";
 import GifImage from "./GifImage.tsx";
 import { gifLabel, gifOf, type ChatGif } from "./klipy.ts";
 import { MediaPreviewContext } from "./MediaPreviewContext.ts";
-import MediaViewer from "./MediaViewer.tsx";
 import type { ChatAttachment } from "./types.ts";
+
+const MediaViewer = lazy(() => import("./MediaViewer.tsx"));
 
 /** Longer-edge caps: GIFs share the inline media size, stickers stay small. */
 const GIF_EDGE = 300;
@@ -114,7 +116,9 @@ function MessageGifBody({ gif }: { gif: ChatGif }) {
         )}
       </button>
       {anchor && (
-        <MediaViewer attachments={[attachment]} attachmentId={attachment.id} anchor={anchor} onClose={close} />
+        <LazyBoundary resetKey={attachment.id}>
+          <MediaViewer attachments={[attachment]} attachmentId={attachment.id} anchor={anchor} onClose={close} />
+        </LazyBoundary>
       )}
     </>
   );

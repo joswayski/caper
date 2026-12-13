@@ -34,6 +34,8 @@ const MAX_STRING: usize = 4096;
 const CONCURRENCY: usize = 16;
 /// Composer previews per account per minute.
 const PREVIEWS_PER_MINUTE: u32 = 30;
+const PREVIEW_WINDOW: Duration = Duration::from_secs(60);
+const MAX_PREVIEW_KEYS: usize = 4096;
 
 pub(crate) struct Embeds {
     client: reqwest::Client,
@@ -121,10 +123,27 @@ impl Embeds {
     }
 
     fn allow_preview(&self, user: i64) -> bool {
+        self.allow_preview_at(user, Instant::now())
+    }
+
+    fn allow_preview_at(&self, user: i64, now: Instant) -> bool {
         let mut previews = self.previews.lock().unwrap();
-        let now = Instant::now();
-        previews.retain(|_, (start, _)| now.duration_since(*start) < Duration::from_secs(60));
-        let (_, count) = previews.entry(user).or_insert((now, 0));
+        if previews.len() >= MAX_PREVIEW_KEYS && !previews.contains_key(&user) {
+            previews.retain(|_, (start, _)| now.duration_since(*start) < PREVIEW_WINDOW);
+            if previews.len() >= MAX_PREVIEW_KEYS
+                && let Some(oldest) = previews
+                    .iter()
+                    .min_by_key(|(_, (start, _))| *start)
+                    .map(|(k, _)| *k)
+            {
+                previews.remove(&oldest);
+            }
+        }
+        let (start, count) = previews.entry(user).or_insert((now, 0));
+        if now.duration_since(*start) >= PREVIEW_WINDOW {
+            *start = now;
+            *count = 0;
+        }
         *count += 1;
         *count <= PREVIEWS_PER_MINUTE
     }

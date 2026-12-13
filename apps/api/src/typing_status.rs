@@ -23,7 +23,7 @@ struct Input {
 }
 
 /// `{emojis, verb}`; `verb` is null for the plain "typing".
-fn status_json(emojis: &[String], verb: Option<&str>) -> Value {
+pub(crate) fn status_json(emojis: &[String], verb: Option<&str>) -> Value {
     json!({"emojis": emojis, "verb": verb})
 }
 

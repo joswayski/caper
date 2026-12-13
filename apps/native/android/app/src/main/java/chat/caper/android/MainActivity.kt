@@ -101,6 +101,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.graphicsLayer
@@ -2525,21 +2526,30 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
     val colors = MaterialTheme.colorScheme
     val box = if (!enabled) colors.onSurface.copy(alpha = 0.38f) else if (checked) colors.primary else colors.onSurfaceVariant
     val check = if (enabled) colors.onPrimary else colors.surface
-    androidx.compose.foundation.Canvas(Modifier.padding(12.dp).size(24.dp).padding(2.dp)) {
-        val corner = androidx.compose.ui.geometry.CornerRadius(RadiusSmall.toPx())
-        if (checked) {
-            drawRoundRect(box, cornerRadius = corner)
-            drawPath(Path().apply {
+    Box(
+        Modifier.padding(12.dp).size(24.dp).padding(2.dp).drawWithCache {
+            val corner = androidx.compose.ui.geometry.CornerRadius(RadiusSmall.toPx())
+            val strokeWidth = 2.dp.toPx()
+            val checkStroke = Stroke(strokeWidth, cap = StrokeCap.Square)
+            val borderStroke = Stroke(strokeWidth)
+            val inset = 1.dp.toPx()
+            val borderTopLeft = Offset(inset, inset)
+            val borderSize = Size(size.width - 2 * inset, size.height - 2 * inset)
+            val checkPath = Path().apply {
                 moveTo(size.width * 0.2f, size.height * 0.5f)
                 lineTo(size.width * 0.4f, size.height * 0.7f)
                 lineTo(size.width * 0.8f, size.height * 0.3f)
-            }, check, style = Stroke(2.dp.toPx(), cap = StrokeCap.Square))
-        } else {
-            val inset = 1.dp.toPx()
-            drawRoundRect(box, topLeft = Offset(inset, inset), size = Size(size.width - 2 * inset, size.height - 2 * inset),
-                cornerRadius = corner, style = Stroke(2.dp.toPx()))
-        }
-    }
+            }
+            onDrawBehind {
+                if (checked) {
+                    drawRoundRect(box, cornerRadius = corner)
+                    drawPath(checkPath, check, style = checkStroke)
+                } else {
+                    drawRoundRect(box, topLeft = borderTopLeft, size = borderSize, cornerRadius = corner, style = borderStroke)
+                }
+            }
+        },
+    )
 }
 
 @Composable private fun ThreadConversation(
@@ -5098,18 +5108,36 @@ private class PickerChoice(val key: String, val entry: EmojiEntry?, val custom: 
     }
 }
 
+private val ReplySocketCupPath by lazy {
+    Path().apply {
+        moveTo(-12f, -2.4f); quadraticTo(-13f, 0f, -12f, 2.4f)
+        lineTo(-1f, 4.5f); lineTo(-1f, -4.5f); close()
+    }
+}
+private val ReplySocketCupBrush = Brush.verticalGradient(
+    0f to Color(0xFF646B70), 0.32f to Color(0xFFA2A9AD), 0.55f to Color(0xFF70787D), 1f to Color(0xFF30363A),
+    startY = -4.5f, endY = 4.5f,
+)
+private val ReplySocketBorderStroke = Stroke(0.6f)
+private val ReplySocketRingStroke = Stroke(0.8f)
+private val ReplySocketSheenColor = Color(0xFFC3C8CB).copy(alpha = 0.35f)
+private val ReplySocketSheenStart = Offset(-11f, -1.6f)
+private val ReplySocketSheenEnd = Offset(-3f, -3f)
+private val ReplySocketOuterColor = Color(0xFF252A2D)
+private val ReplySocketOuterOffset = Offset(-2.6f, -4.5f)
+private val ReplySocketOuterSize = Size(3.2f, 9f)
+private val ReplySocketInnerColor = Color(0xFF151719)
+private val ReplySocketInnerOffset = Offset(-1.7f, -3.4f)
+private val ReplySocketInnerSize = Size(1.4f, 6.8f)
+
 private fun DrawScope.replySocket(position: Offset, angle: Float) {
     withTransform({ translate(position.x, position.y); rotate(angle, Offset.Zero); scale(this@replySocket.density, this@replySocket.density, Offset.Zero) }) {
-        val cup = Path().apply {
-            moveTo(-12f, -2.4f); quadraticTo(-13f, 0f, -12f, 2.4f)
-            lineTo(-1f, 4.5f); lineTo(-1f, -4.5f); close()
-        }
-        drawPath(cup, Brush.verticalGradient(0f to Color(0xFF646B70), 0.32f to Color(0xFFA2A9AD), 0.55f to Color(0xFF70787D), 1f to Color(0xFF30363A), startY = -4.5f, endY = 4.5f))
-        drawPath(cup, Border, style = Stroke(0.6f))
-        drawLine(Color(0xFFC3C8CB).copy(alpha = 0.35f), Offset(-11f, -1.6f), Offset(-3f, -3f), strokeWidth = 0.6f)
-        drawOval(Color(0xFF252A2D), Offset(-2.6f, -4.5f), Size(3.2f, 9f))
-        drawOval(Terracotta, Offset(-2.6f, -4.5f), Size(3.2f, 9f), style = Stroke(0.8f))
-        drawOval(Color(0xFF151719), Offset(-1.7f, -3.4f), Size(1.4f, 6.8f))
+        drawPath(ReplySocketCupPath, ReplySocketCupBrush)
+        drawPath(ReplySocketCupPath, Border, style = ReplySocketBorderStroke)
+        drawLine(ReplySocketSheenColor, ReplySocketSheenStart, ReplySocketSheenEnd, strokeWidth = 0.6f)
+        drawOval(ReplySocketOuterColor, ReplySocketOuterOffset, ReplySocketOuterSize)
+        drawOval(Terracotta, ReplySocketOuterOffset, ReplySocketOuterSize, style = ReplySocketRingStroke)
+        drawOval(ReplySocketInnerColor, ReplySocketInnerOffset, ReplySocketInnerSize)
     }
 }
 
@@ -5260,6 +5288,7 @@ internal const val DELETED_REPLY = "Original message was deleted."
     val context = LocalContext.current
     // The chosen time format (Automatic follows the system's 24-hour setting).
     val hour24 = rememberHour24()
+    val formattedTime = remember(createdAt, hour24) { timeLabel(createdAt, hour24) }
     // TalkBack keeps reading the name; the click label names the action.
     val profile = if (openAuthor == null) Modifier else Modifier
         .clickable(role = Role.Button, onClickLabel = "Open profile for $author", onClick = openAuthor)
@@ -5274,7 +5303,7 @@ internal const val DELETED_REPLY = "Original message was deleted."
         if (grouped) Box(
             // The empty avatar column still names the author and time for screen readers.
             Modifier.width(34.dp).clearAndSetSemantics {
-                contentDescription = listOfNotNull(author, ADMIN_BADGE.takeIf { admin }, "Guest".takeIf { guest }, timeLabel(createdAt, hour24).ifEmpty { null }).joinToString(", ")
+                contentDescription = listOfNotNull(author, ADMIN_BADGE.takeIf { admin }, "Guest".takeIf { guest }, formattedTime.ifEmpty { null }).joinToString(", ")
             },
             contentAlignment = Alignment.TopCenter,
         ) {
@@ -5287,7 +5316,7 @@ internal const val DELETED_REPLY = "Original message was deleted."
                 Text(author, Modifier.weight(1f, fill = false).then(profile), fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (admin) { Spacer(Modifier.width(7.dp)); AdminBadge() }
                 if (guest) { Spacer(Modifier.width(7.dp)); Surface(color = Color.Transparent, border = BorderStroke(1.dp, Border), shape = SmallShape) { Text("GUEST", Modifier.padding(horizontal = 5.dp, vertical = 2.dp), color = TextMuted, fontSize = 8.sp, fontWeight = FontWeight.Bold) } }
-                Spacer(Modifier.width(7.dp)); Text(timeLabel(createdAt, hour24), color = TextMuted, fontSize = 10.sp)
+                Spacer(Modifier.width(7.dp)); Text(formattedTime, color = TextMuted, fontSize = 10.sp)
                 if (edited) { Spacer(Modifier.width(7.dp)); Text("(edited)", Modifier.clickable(onClickLabel = "Open message history", onClick = openHistory), color = TextMuted, fontSize = 10.sp) }
             }
             // A grouped row's "(edited)" follows its text instead.
@@ -5316,12 +5345,16 @@ internal const val DELETED_REPLY = "Original message was deleted."
                                 }
                                 is chat.caper.android.data.ParsedMessageBlock.Prose -> {
                                     val isLast = idx == parsedBlocks.lastIndex
-                                    val chunkMentions = mentions
-                                        .filter { it.start >= block.start && it.end <= block.end }
-                                        .map { it.copy(start = it.start - block.start, end = it.end - block.start) }
-                                    val chunkLinks = links
-                                        .filter { it.start >= block.start && it.end <= block.end }
-                                        .map { it.copy(start = it.start - block.start, end = it.end - block.start) }
+                                    val chunkMentions = remember(mentions, block.start, block.end) {
+                                        mentions
+                                            .filter { it.start >= block.start && it.end <= block.end }
+                                            .map { it.copy(start = it.start - block.start, end = it.end - block.start) }
+                                    }
+                                    val chunkLinks = remember(links, block.start, block.end) {
+                                        links
+                                            .filter { it.start >= block.start && it.end <= block.end }
+                                            .map { it.copy(start = it.start - block.start, end = it.end - block.start) }
+                                    }
                                     val annotated = remember(block.text, chunkMentions, linked, chunkLinks, inlineEdited && isLast, uriHandler, revealed) {
                                         messageText(
                                             block.text, chunkMentions, linked, chunkLinks,
@@ -5346,24 +5379,26 @@ internal const val DELETED_REPLY = "Original message was deleted."
                         }
                     }
                 } else {
-                    val blocks = remember(text) { chat.caper.android.data.formattedMessage(text).runs.any { it.spoiler || it.quote } }
-                    if (mentions.isEmpty() && links.isEmpty() && !inlineEdited && !blocks) Text(remember(text) { messageText(text, emptyList()) }, color = if (pending) TextMuted else MessageText, fontSize = 14.sp, lineHeight = 21.sp)
+                    val formatted = remember(text) { chat.caper.android.data.formattedMessage(text) }
+                    val spoilerRanges = remember(formatted) { formatted.ranges(chat.caper.android.data.FormatStyle.SPOILER) }
+                    val blocks = remember(formatted) { formatted.runs.any { it.spoiler || it.quote } }
+                    if (mentions.isEmpty() && links.isEmpty() && !inlineEdited && !blocks) Text(remember(text, formatted, spoilerRanges) { messageText(text, emptyList(), preformatted = formatted, precomputedSpoilers = spoilerRanges) }, color = if (pending) TextMuted else MessageText, fontSize = 14.sp, lineHeight = 21.sp)
                     else {
                         // Pills and links are link annotations: their tap is consumed before the row's long-press handler sees it.
                         val open by rememberUpdatedState(openMention)
                         val history by rememberUpdatedState(openHistory)
                         val uriHandler = LocalUriHandler.current
                         val linked = if (openMention == null) null else entries
-                        val annotated = remember(text, mentions, linked, links, inlineEdited, uriHandler, revealed) {
+                        val annotated = remember(text, formatted, spoilerRanges, mentions, linked, links, inlineEdited, uriHandler, revealed) {
                             messageText(text, mentions, linked, links, { user -> open?.invoke(user) }, { openExternalLink(uriHandler, it) }, if (inlineEdited) ({ history() }) else null,
-                                revealed) { revealed = revealed + it }
+                                revealed, preformatted = formatted, precomputedSpoilers = spoilerRanges) { revealed = revealed + it }
                         }
                         // Nothing inside a hidden spoiler can be opened, from the text or from TalkBack.
-                        val people = remember(text, mentions, linked, revealed) {
-                            linked?.let { mentions.filterNot { inHiddenSpoiler(text, revealed, it.start, it.end) }.mapNotNull { span -> mentionedUser(span, it) }.distinct() }.orEmpty()
+                        val people = remember(formatted, spoilerRanges, mentions, linked, revealed) {
+                            linked?.let { mentions.filterNot { inHiddenSpoiler(formatted, spoilerRanges, revealed, it.start, it.end) }.mapNotNull { span -> mentionedUser(span, it) }.distinct() }.orEmpty()
                         }
-                        val shownLinks = remember(text, links, revealed) {
-                            links.filterNot { inHiddenSpoiler(text, revealed, it.start, it.end) }
+                        val shownLinks = remember(formatted, spoilerRanges, links, revealed) {
+                            links.filterNot { inHiddenSpoiler(formatted, spoilerRanges, revealed, it.start, it.end) }
                         }
                         val actions = remember(people, shownLinks, inlineEdited, text, uriHandler, mentionLabel) {
                             people.map { user -> CustomAccessibilityAction("Open profile for ${mentionLabel(user)}") { open?.invoke(user); true } } +
@@ -5380,9 +5415,13 @@ internal const val DELETED_REPLY = "Original message was deleted."
                 }
             }
             if (!deleted) gif?.let { MessageGif(it) }
-            if (!deleted) {
-                val caption = remember(author, createdAt, hour24) {
-                    listOf(author, timeLabel(createdAt, hour24)).filter { it.isNotEmpty() }.joinToString(" · ")
+            if (!deleted && attachments.isNotEmpty()) {
+                val caption = remember(author, formattedTime) {
+                    when {
+                        author.isEmpty() -> formattedTime
+                        formattedTime.isEmpty() -> author
+                        else -> "$author · $formattedTime"
+                    }
                 }
                 MessageAttachments(
                     attachments, pending, onAttachmentFailed, attachmentProgress, localAttachmentPreviews,
@@ -5601,12 +5640,16 @@ internal fun insertEmojiAtSelection(value: TextFieldValue, emoji: String): TextF
 internal fun messageText(
     text: String, mentions: List<MentionSpan>, entries: List<MessageMention>? = null, links: List<LinkRange> = emptyList(),
     open: (MessageMention) -> Unit = {}, openLink: (String) -> Unit = {}, openHistory: (() -> Unit)? = null,
-    revealed: Set<Int> = emptySet(), quiet: Boolean = false, reveal: (Int) -> Unit = {},
+    revealed: Set<Int> = emptySet(), quiet: Boolean = false,
+    preformatted: chat.caper.android.data.FormattedMessage? = null,
+    precomputedSpoilers: List<IntRange>? = null,
+    reveal: (Int) -> Unit = {},
 ) = buildAnnotatedString {
-    val formatted = chat.caper.android.data.formattedMessage(text)
+    val formatted = preformatted ?: chat.caper.android.data.formattedMessage(text)
+    val spoilers = precomputedSpoilers ?: formatted.ranges(chat.caper.android.data.FormatStyle.SPOILER)
     val quotes = formatted.ranges(chat.caper.android.data.FormatStyle.QUOTE)
     val rendered = quoteBreaks(formatted.text, quotes)
-    val shownLinks = links.filterNot { inHiddenSpoiler(text, revealed, it.start, it.end) }
+    val shownLinks = links.filterNot { inHiddenSpoiler(formatted, spoilers, revealed, it.start, it.end) }
     val renderedLinks = shownLinks.map { it.copy(start = formatted.displayed(it.start), end = formatted.displayed(it.end)) }
     var cursor = 0
     renderedLinks.forEach { link ->
@@ -5621,7 +5664,7 @@ internal fun messageText(
     fun renderedOffset(offset: Int) = offset + renderedLinks.count { it.start < offset }
     fun displayed(offset: Int) = renderedOffset(formatted.displayed(offset))
     mentions.forEach { span ->
-        if (inHiddenSpoiler(text, revealed, span.start, span.end)) return@forEach
+        if (inHiddenSpoiler(formatted, spoilers, revealed, span.start, span.end)) return@forEach
         // With [entries], a person's pill is a link (focusable, Enter-activatable; 32% while hovered, focused or pressed).
         val user = entries?.takeIf { !quiet }?.let { mentionedUser(span, it) }
         if (quiet) addStyle(QuietMentionPill, displayed(span.start), displayed(span.end))
@@ -5635,7 +5678,7 @@ internal fun messageText(
         run.spanStyle()?.let { addStyle(it, renderedOffset(runOffset), renderedOffset(runOffset + run.text.length)) }
         runOffset += run.text.length
     }
-    formatted.ranges(chat.caper.android.data.FormatStyle.SPOILER).forEachIndexed { index, range ->
+    spoilers.forEachIndexed { index, range ->
         val start = renderedOffset(range.first)
         val end = renderedOffset(range.last + 1)
         if (index in revealed) addStringAnnotation(SpoilerText, SPOILER_SHOWN, start, end)
@@ -5653,13 +5696,24 @@ internal fun messageText(
     }
 }
 
+/** Whether source range [start]..[end] of [formatted] touches a spoiler in [spoilers] not in [revealed]. */
+internal fun inHiddenSpoiler(
+    formatted: chat.caper.android.data.FormattedMessage,
+    spoilers: List<IntRange>,
+    revealed: Set<Int>,
+    start: Int,
+    end: Int,
+): Boolean {
+    if (spoilers.isEmpty()) return false
+    val from = formatted.displayed(start)
+    val to = formatted.displayed(end)
+    return spoilers.withIndex().any { (index, range) -> index !in revealed && from <= range.last && to > range.first }
+}
+
 /** Whether source range [start]..[end] of message [text] touches a spoiler (by index) not in [revealed]. */
 internal fun inHiddenSpoiler(text: String, revealed: Set<Int>, start: Int, end: Int): Boolean {
     val formatted = chat.caper.android.data.formattedMessage(text)
-    val from = formatted.displayed(start)
-    val to = formatted.displayed(end)
-    return formatted.ranges(chat.caper.android.data.FormatStyle.SPOILER)
-        .withIndex().any { (index, range) -> index !in revealed && from <= range.last && to > range.first }
+    return inHiddenSpoiler(formatted, formatted.ranges(chat.caper.android.data.FormatStyle.SPOILER), revealed, start, end)
 }
 
 private val HiddenSpoiler = TextLinkStyles(SpanStyle(color = Color.Transparent), focusedStyle = SpanStyle(color = Color.Transparent, background = TerracottaWash))
@@ -6797,8 +6851,9 @@ internal fun canEditRejectedMessage(draft: String, rejectedText: String): Boolea
     Button(action, enabled = !busy && canSubmit, shape = MaterialTheme.shapes.small, colors = primaryButtonColors()) { PendingLabel(label, pendingLabel, busy) }
 }
 
+private val UsernameRegex = Regex("^[a-z0-9_]{3,32}$")
 private fun normalizeUsername(value: String) = value.lowercase().filter { it in 'a'..'z' || it in '0'..'9' || it == '_' }.take(32)
-internal fun usernameValid(username: String) = Regex("^[a-z0-9_]{3,32}$").matches(username)
+internal fun usernameValid(username: String) = UsernameRegex.matches(username)
 
 /** Web's MemberManager checks before inviting [username] to a space or, with [channel], a private channel. */
 internal fun memberInviteError(username: String, members: List<Member>, invitations: List<Member>, channel: Boolean): String? = when {
@@ -6826,13 +6881,14 @@ internal fun profileValid(username: String, displayName: String, saved: String? 
         displayName.codePointCount(0, displayName.length) <= 64 && displayName.none { it.isISOControl() } &&
         displayNameError(displayName, saved) == null
 private fun String.codePointTake(max: Int): String = if (codePointCount(0, length) <= max) this else substring(0, offsetByCodePoints(0, max))
-private fun localDate(value: String, zoneId: ZoneId): LocalDate? = runCatching { Instant.parse(value).atZone(zoneId).toLocalDate() }.getOrNull()
+private fun localDate(value: String, zoneId: ZoneId): LocalDate? =
+    chat.caper.android.data.parseTimestampInstant(value)?.atZone(zoneId)?.toLocalDate()
 internal fun sameLocalDay(first: String, second: String, zoneId: ZoneId = ZoneId.systemDefault()): Boolean =
     localDate(first, zoneId)?.let { it == localDate(second, zoneId) } == true
 internal fun fullDateLabel(
     value: String, zoneId: ZoneId = ZoneId.systemDefault(), locale: Locale = Locale.getDefault(),
     order: DateOrder = DateFormatStore.order,
-): String = runCatching { fullDate(Instant.parse(value).atZone(zoneId), order, locale) }.getOrDefault("")
+): String = chat.caper.android.data.parseTimestampInstant(value)?.let { fullDate(it.atZone(zoneId), order, locale) }.orEmpty()
 // Message times follow the chosen time format (`TimeFormatStore`, Automatic = the system's 12/24-hour setting); AM/PM uses the current locale.
 /**
  * A header's time: "1:43 PM" today, "Yesterday at 1:43 PM", then "11/28/26, 1:43 PM",
@@ -6845,19 +6901,18 @@ internal fun timeLabel(
     zoneId: ZoneId = ZoneId.systemDefault(),
     locale: Locale = Locale.getDefault(),
     order: DateOrder = DateFormatStore.order,
-): String = runCatching {
-    val at = Instant.parse(value).atZone(zoneId)
+): String {
+    val at = chat.caper.android.data.parseTimestampInstant(value)?.atZone(zoneId) ?: return ""
     val clock = clockTime(at, hour24, locale)
-    when (ChronoUnit.DAYS.between(at.toLocalDate(), today)) {
+    return when (ChronoUnit.DAYS.between(at.toLocalDate(), today)) {
         in Long.MIN_VALUE..0L -> clock
         1L -> "Yesterday at $clock"
         else -> "${numericDate(at, order, locale)}, $clock"
     }
-}.getOrDefault("")
+}
 /** A grouped row's hover time, without AM/PM ("8:28"; "20:28" in 24-hour time). */
-private fun shortTimeLabel(value: String, hour24: Boolean): String = runCatching {
-    shortClockTime(Instant.parse(value).atZone(ZoneId.systemDefault()), hour24)
-}.getOrDefault("")
+private fun shortTimeLabel(value: String, hour24: Boolean): String =
+    chat.caper.android.data.parseTimestampInstant(value)?.let { shortClockTime(it.atZone(ZoneId.systemDefault()), hour24) }.orEmpty()
 
 @Composable
 private fun DirectUnreadBadge(count: Long?) {

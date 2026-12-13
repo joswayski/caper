@@ -21,10 +21,10 @@ import java.util.concurrent.ConcurrentHashMap
 private val patternFormatters = ConcurrentHashMap<Pair<String, Locale>, DateTimeFormatter>()
 private val localizedFormatters = ConcurrentHashMap<Pair<FormatStyle, Locale>, DateTimeFormatter>()
 
-private fun patternFormatter(pattern: String, locale: Locale): DateTimeFormatter =
+internal fun patternFormatter(pattern: String, locale: Locale): DateTimeFormatter =
     patternFormatters.getOrPut(pattern to locale) { DateTimeFormatter.ofPattern(pattern, locale) }
 
-private fun localizedFormatter(style: FormatStyle, locale: Locale): DateTimeFormatter =
+internal fun localizedFormatter(style: FormatStyle, locale: Locale): DateTimeFormatter =
     localizedFormatters.getOrPut(style to locale) { DateTimeFormatter.ofLocalizedDate(style).withLocale(locale) }
 
 /** The reader's date order, the same values on every client. [Auto] follows the system locale. */

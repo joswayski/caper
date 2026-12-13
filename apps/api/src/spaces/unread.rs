@@ -12,65 +12,78 @@ pub(super) async fn list(
     // Only channels whose stream moved past the read position are checked.
     // Count messages, not stream events; the two sets below are disjoint.
     // `mentionCount` is the subset that @mentions or replies to the reader.
-    let rows: Vec<(String, String, i64, i64, i64, i64)> = sqlx::query_as(
-        "WITH visible AS (
-          SELECT s.external_id AS space,c.id,c.external_id AS channel,COALESCE(r.seq,0) AS read_seq,
-                 EXISTS(SELECT 1 FROM public.channel_joins cj
-                        WHERE cj.channel_id=c.id AND cj.user_id=$1 AND cj.deleted_at IS NULL) AS joined
-          FROM public.space_members sm JOIN public.spaces s ON s.id=sm.space_id
-          JOIN public.channels c ON c.space_id=s.id
-          LEFT JOIN public.channel_reads r ON r.channel_id=c.id AND r.user_id=$1
-          WHERE sm.user_id=$1 AND sm.deleted_at IS NULL AND s.deleted_at IS NULL AND NOT s.demo
-            AND c.deleted_at IS NULL AND c.last_seq>COALESCE(r.seq,0)
-            AND public.can_view_channel(c.id,$1)
-        ), mentioned AS (
-          -- Few messages mention any one person: find them once through
-          -- messages_mentions instead of walking each unread history. OFFSET 0
-          -- keeps the planner from pushing the per-channel join into this scan.
-          SELECT v.id,max(m.channel_seq) AS seq,count(*) AS unread_count
-          FROM (SELECT channel_id,channel_seq,session_id,thread_root_id,broadcast FROM public.messages
-                WHERE forward_source_id IS NULL AND deleted_at IS NULL
-                  AND NOT EXISTS(SELECT 1 FROM public.notification_inbox_reads ir WHERE ir.user_id=$1 AND ir.item_id='m:' || messages.id AND ir.revoked_at IS NULL)
-                  AND payload->'content'->'mentions' @> jsonb_build_array(jsonb_build_object('type','user','id',$2::text))
-                OFFSET 0) m
-          JOIN visible v ON v.id=m.channel_id AND m.channel_seq>v.read_seq
-          JOIN public.chat_sessions cs ON cs.id=m.session_id
-          JOIN public.users author ON author.id=cs.user_id AND author.deleted_at IS NULL
-          WHERE cs.user_id<>$1 AND NOT (v.joined AND (m.thread_root_id IS NULL OR m.broadcast))
-            AND NOT EXISTS(SELECT 1 FROM public.user_blocks b
-                 WHERE b.blocker_id=$1 AND b.blocked_id=cs.user_id AND b.deleted_at IS NULL)
-          GROUP BY v.id
+    let pool = pool(&state)?;
+    let unread_fut = async {
+        sqlx::query_as::<_, (String, String, i64, i64, i64, i64)>(
+            "WITH visible AS (
+              SELECT s.external_id AS space,c.id,c.external_id AS channel,COALESCE(r.seq,0) AS read_seq,
+                     EXISTS(SELECT 1 FROM public.channel_joins cj
+                            WHERE cj.channel_id=c.id AND cj.user_id=$1 AND cj.deleted_at IS NULL) AS joined
+              FROM public.space_members sm JOIN public.spaces s ON s.id=sm.space_id
+              JOIN public.channels c ON c.space_id=s.id
+              LEFT JOIN public.channel_reads r ON r.channel_id=c.id AND r.user_id=$1
+              WHERE sm.user_id=$1 AND sm.deleted_at IS NULL AND s.deleted_at IS NULL AND NOT s.demo
+                AND c.deleted_at IS NULL AND c.last_seq>COALESCE(r.seq,0)
+                AND public.can_view_channel(c.id,$1)
+            ), mentioned AS (
+              -- Few messages mention any one person: find them once through
+              -- messages_mentions instead of walking each unread history. OFFSET 0
+              -- keeps the planner from pushing the per-channel join into this scan.
+              SELECT v.id,max(m.channel_seq) AS seq,count(*) AS unread_count
+              FROM (SELECT channel_id,channel_seq,session_id,thread_root_id,broadcast FROM public.messages
+                    WHERE forward_source_id IS NULL AND deleted_at IS NULL
+                      AND NOT EXISTS(SELECT 1 FROM public.notification_inbox_reads ir WHERE ir.user_id=$1 AND ir.item_id='m:' || messages.id AND ir.revoked_at IS NULL)
+                      AND payload->'content'->'mentions' @> jsonb_build_array(jsonb_build_object('type','user','id',$2::text))
+                    OFFSET 0) m
+              JOIN visible v ON v.id=m.channel_id AND m.channel_seq>v.read_seq
+              JOIN public.chat_sessions cs ON cs.id=m.session_id
+              JOIN public.users author ON author.id=cs.user_id AND author.deleted_at IS NULL
+              WHERE cs.user_id<>$1 AND NOT (v.joined AND (m.thread_root_id IS NULL OR m.broadcast))
+                AND NOT EXISTS(SELECT 1 FROM public.user_blocks b
+                     WHERE b.blocker_id=$1 AND b.blocked_id=cs.user_id AND b.deleted_at IS NULL)
+              GROUP BY v.id
+            )
+            SELECT v.space,v.channel,GREATEST(latest.seq,mention.seq),v.read_seq,
+                   COALESCE(latest.unread_count,0)+COALESCE(mention.unread_count,0),
+                   COALESCE(latest.mention_count,0)+COALESCE(mention.unread_count,0)
+            FROM visible v
+            LEFT JOIN LATERAL (
+              -- Mentions and replies to the reader drive the rail's count badge.
+              SELECT max(m.channel_seq) AS seq,count(*) AS unread_count,
+                     count(*) FILTER (WHERE m.forward_source_id IS NULL AND (
+                       m.payload->'content'->'mentions' @> jsonb_build_array(jsonb_build_object('type','user','id',$2::text))
+                       OR m.payload->'replyTo'->'author'->>'id'=$2::text)) AS mention_count
+              FROM public.messages m
+              JOIN public.chat_sessions cs ON cs.id=m.session_id
+              JOIN public.users author ON author.id=cs.user_id AND author.deleted_at IS NULL
+              WHERE v.joined AND m.channel_id=v.id AND m.channel_seq>v.read_seq AND m.deleted_at IS NULL
+                AND (m.thread_root_id IS NULL OR m.broadcast) AND cs.user_id<>$1
+                -- Join messages never count as unread.
+                AND m.payload->'content'->>'event' IS NULL
+                AND NOT EXISTS(SELECT 1 FROM public.notification_inbox_reads ir WHERE ir.user_id=$1 AND ir.item_id='m:' || m.id AND ir.revoked_at IS NULL)
+                AND NOT EXISTS(SELECT 1 FROM public.user_blocks b
+                     WHERE b.blocker_id=$1 AND b.blocked_id=cs.user_id AND b.deleted_at IS NULL)
+            ) latest ON true
+            LEFT JOIN mentioned mention ON mention.id=v.id
+            WHERE latest.seq IS NOT NULL OR mention.seq IS NOT NULL
+            ORDER BY v.space,v.channel",
         )
-        SELECT v.space,v.channel,GREATEST(latest.seq,mention.seq),v.read_seq,
-               COALESCE(latest.unread_count,0)+COALESCE(mention.unread_count,0),
-               COALESCE(latest.mention_count,0)+COALESCE(mention.unread_count,0)
-        FROM visible v
-        LEFT JOIN LATERAL (
-          -- Mentions and replies to the reader drive the rail's count badge.
-          SELECT max(m.channel_seq) AS seq,count(*) AS unread_count,
-                 count(*) FILTER (WHERE m.forward_source_id IS NULL AND (
-                   m.payload->'content'->'mentions' @> jsonb_build_array(jsonb_build_object('type','user','id',$2::text))
-                   OR m.payload->'replyTo'->'author'->>'id'=$2::text)) AS mention_count
-          FROM public.messages m
-          JOIN public.chat_sessions cs ON cs.id=m.session_id
-          JOIN public.users author ON author.id=cs.user_id AND author.deleted_at IS NULL
-          WHERE v.joined AND m.channel_id=v.id AND m.channel_seq>v.read_seq AND m.deleted_at IS NULL
-            AND (m.thread_root_id IS NULL OR m.broadcast) AND cs.user_id<>$1
-            -- Join messages never count as unread.
-            AND m.payload->'content'->>'event' IS NULL
-            AND NOT EXISTS(SELECT 1 FROM public.notification_inbox_reads ir WHERE ir.user_id=$1 AND ir.item_id='m:' || m.id AND ir.revoked_at IS NULL)
-            AND NOT EXISTS(SELECT 1 FROM public.user_blocks b
-                 WHERE b.blocker_id=$1 AND b.blocked_id=cs.user_id AND b.deleted_at IS NULL)
-        ) latest ON true
-        LEFT JOIN mentioned mention ON mention.id=v.id
-        WHERE latest.seq IS NOT NULL OR mention.seq IS NOT NULL
-        ORDER BY v.space,v.channel",
-    )
-    .bind(principal.user.id)
-    .bind(&principal.user.external_id)
-    .fetch_all(pool(&state)?)
-    .await
-    .map_err(database_error)?;
+        .bind(principal.user.id)
+        .bind(&principal.user.external_id)
+        .fetch_all(pool)
+        .await
+        .map_err(database_error)
+    };
+    let badge_fut = async {
+        crate::push::badge::count(pool, principal.user.id)
+            .await
+            .map_err(database_error)
+    };
+    let (rows, feedback_waiting, badge_count) = tokio::try_join!(
+        unread_fut,
+        crate::feedback::waiting_count(pool, principal.user.id),
+        badge_fut,
+    )?;
     let mut spaces: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     for (space, channel, seq, read_seq, unread_count, mention_count) in rows {
         spaces
@@ -78,15 +91,7 @@ pub(super) async fn list(
             .or_default()
             .push(json!({"id":channel,"lastSeq":seq.to_string(),"readSeq":read_seq.to_string(),"unreadCount":unread_count,"mentionCount":mention_count}));
     }
-    // Independent reads on separate pool connections; errors keep their order.
-    let database = pool(&state)?;
-    let (feedback_waiting, badge_count) = tokio::join!(
-        crate::feedback::waiting_count(database, principal.user.id),
-        crate::push::badge::count(database, principal.user.id),
-    );
-    let feedback_waiting = feedback_waiting?;
-    let badge_count = badge_count.map_err(database_error)?;
-    crate::push::badge::seen(pool(&state)?, &principal.token_hash, badge_count).await;
+    crate::push::badge::seen(pool, &principal.token_hash, badge_count).await;
     Ok(Json(
         json!({"spaces":spaces.into_iter().map(|(id,channels)|json!({"id":id,"channels":channels})).collect::<Vec<_>>(),
             "feedbackWaiting": feedback_waiting, "badgeCount": badge_count}),

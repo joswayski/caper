@@ -1,4 +1,5 @@
-import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, memo, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { LazyBoundary } from "../components/LazyBoundary.tsx";
 import {
   FloatingFocusManager,
   FloatingOverlay,
@@ -19,8 +20,12 @@ import { fullTimestamp } from "./dates.ts";
 import { attachmentsOf, isChatMessage, sequence, type ChatMessage } from "./types.ts";
 import { MessageAttachments } from "./Attachments.tsx";
 import MessageGif from "./MessageGif.tsx";
-import MediaViewer, { type ViewAttachment, type ViewerTarget } from "./MediaViewer.tsx";
-import { ScheduleButton } from "./ScheduleMessage.tsx";
+import type { ViewAttachment, ViewerTarget } from "./MediaViewer.tsx";
+
+const MediaViewer = lazy(() => import("./MediaViewer.tsx"));
+const ScheduleButton = lazy(() =>
+  import("./ScheduleMessage.tsx").then((module) => ({ default: module.ScheduleButton })),
+);
 
 export interface ForwardTarget {
   messageId: string;
@@ -435,11 +440,13 @@ export function ForwardPicker({
         )}
         <div className="chat-forward-actions">
           {onSchedule && !command && (
-            <ScheduleButton
-              channelId={selected.length === 1 ? selected[0]!.id : undefined}
-              disabled={!selected.length || sending || Array.from(note).length > 4000}
-              onSchedule={schedule}
-            />
+            <LazyBoundary>
+              <ScheduleButton
+                channelId={selected.length === 1 ? selected[0]!.id : undefined}
+                disabled={!selected.length || sending || Array.from(note).length > 4000}
+                onSchedule={schedule}
+              />
+            </LazyBoundary>
           )}
           <button
             type="button"
@@ -452,15 +459,17 @@ export function ForwardPicker({
         </div>
       </div>
       {viewer && (
-        <MediaViewer
-          attachments={attachmentsOf(original)}
-          attachmentId={viewer.attachmentId}
-          anchor={viewer.anchor}
-          author={original.author.name}
-          sentAt={original.createdAt}
-          onClose={closeViewer}
-          onHideSpoiler={viewer.onHideSpoiler}
-        />
+        <LazyBoundary resetKey={viewer.attachmentId}>
+          <MediaViewer
+            attachments={attachmentsOf(original)}
+            attachmentId={viewer.attachmentId}
+            anchor={viewer.anchor}
+            author={original.author.name}
+            sentAt={original.createdAt}
+            onClose={closeViewer}
+            onHideSpoiler={viewer.onHideSpoiler}
+          />
+        </LazyBoundary>
       )}
     </ForwardDialog>
   );
@@ -595,15 +604,17 @@ export function ForwardConversation({
         )}
       </div>
       {viewer && viewed && (
-        <MediaViewer
-          attachments={attachmentsOf(viewed)}
-          attachmentId={viewer.attachmentId}
-          anchor={viewer.anchor}
-          author={viewed.author.name}
-          sentAt={viewed.createdAt}
-          onClose={closeViewer}
-          onHideSpoiler={viewer.onHideSpoiler}
-        />
+        <LazyBoundary resetKey={viewer.attachmentId}>
+          <MediaViewer
+            attachments={attachmentsOf(viewed)}
+            attachmentId={viewer.attachmentId}
+            anchor={viewer.anchor}
+            author={viewed.author.name}
+            sentAt={viewed.createdAt}
+            onClose={closeViewer}
+            onHideSpoiler={viewer.onHideSpoiler}
+          />
+        </LazyBoundary>
       )}
     </ForwardDialog>
   );

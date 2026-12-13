@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   autoUpdate,
   flip,
@@ -55,7 +55,6 @@ type HomeProps = {
 const relativeTimeFormatter = new Intl.RelativeTimeFormat("en", { numeric: "always" });
 
 export default function Home({ account, initialNow, latestChanges, downloadPlatform }: HomeProps) {
-  const [now, setNow] = useState(initialNow);
   const [platform, setPlatform] = useState(downloadPlatform);
   const isLinux = platform === "linux" || platform === "linux-deb";
   const download =
@@ -76,12 +75,6 @@ export default function Home({ account, initialNow, latestChanges, downloadPlatf
         maxTouchPoints: navigator.maxTouchPoints,
       }),
     );
-  }, []);
-
-  useEffect(() => {
-    setNow(Date.now());
-    const interval = window.setInterval(() => setNow(Date.now()), 60_000);
-    return () => window.clearInterval(interval);
   }, []);
 
   return (
@@ -139,21 +132,7 @@ export default function Home({ account, initialNow, latestChanges, downloadPlatf
 
       <section className="latest-changes shell" aria-labelledby="latest-changes-heading">
         <h2 id="latest-changes-heading">Latest changes</h2>
-        {latestChanges.length > 0 ? (
-          <ol>
-            {latestChanges.map((change, index) => (
-              <li key={`${change.sha}:${index}`}>
-                <a href={change.url} target="_blank" rel="noreferrer">
-                  {change.title}
-                </a>
-                {change.body && <p>{change.body}</p>}
-                <time dateTime={change.committedAt}>{formatRelativeTime(change.committedAt, now)}</time>
-              </li>
-            ))}
-          </ol>
-        ) : (
-          <p className="latest-changes-empty">No recent changes to show.</p>
-        )}
+        <LatestChangesList latestChanges={latestChanges} initialNow={initialNow} />
         <footer className="mt-10 flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-border pt-6 text-xs text-content-muted">
           <a href="/docs" className="text-content-muted no-underline hover:text-content hover:underline">
             Docs
@@ -389,25 +368,114 @@ function GitHubIcon() {
   );
 }
 
+function LatestChangesList({
+  latestChanges,
+  initialNow,
+}: {
+  latestChanges: readonly LatestChange[];
+  initialNow: number;
+}) {
+  const [now, setNow] = useState(initialNow);
+
+  useEffect(() => {
+    if (!latestChanges.length) return;
+    let interval: number | undefined;
+
+    const stop = () => {
+      if (interval !== undefined) {
+        window.clearInterval(interval);
+        interval = undefined;
+      }
+    };
+
+    const start = () => {
+      setNow(Date.now());
+      if (document.hidden || interval !== undefined) return;
+      interval = window.setInterval(() => setNow(Date.now()), 60_000);
+    };
+
+    const onVisibility = () => {
+      if (document.hidden) stop();
+      else start();
+    };
+
+    start();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      stop();
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [latestChanges.length]);
+
+  if (latestChanges.length === 0) {
+    return <p className="latest-changes-empty">No recent changes to show.</p>;
+  }
+
+  return (
+    <ol>
+      {latestChanges.map((change, index) => (
+        <li key={`${change.sha}:${index}`}>
+          <a href={change.url} target="_blank" rel="noreferrer">
+            {change.title}
+          </a>
+          {change.body && <p>{change.body}</p>}
+          <time dateTime={change.committedAt}>{formatRelativeTime(change.committedAt, now)}</time>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
 function Rolodex({ words }: { words: readonly string[] }) {
   const [index, setIndex] = useState(0);
+  const ref = useRef<HTMLSpanElement>(null);
 
   useEffect(() => {
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
-    if (reducedMotion.matches) return;
+    let inView = true;
+    let interval: number | undefined;
 
-    const interval = window.setInterval(() => {
-      if (!document.hidden) setIndex((current) => (current + 1) % words.length);
-    }, 2400);
+    const sync = () => {
+      const shouldRun = inView && !document.hidden && !reducedMotion.matches;
+      if (shouldRun) {
+        if (interval === undefined) {
+          interval = window.setInterval(() => {
+            setIndex((current) => (current + 1) % words.length);
+          }, 2400);
+        }
+      } else if (interval !== undefined) {
+        window.clearInterval(interval);
+        interval = undefined;
+      }
+    };
 
-    return () => window.clearInterval(interval);
+    let observer: IntersectionObserver | undefined;
+    if (ref.current && typeof IntersectionObserver !== "undefined") {
+      observer = new IntersectionObserver((entries) => {
+        const visible = entries.some((entry) => entry.isIntersecting);
+        if (visible === inView) return;
+        inView = visible;
+        sync();
+      });
+      observer.observe(ref.current);
+    }
+
+    sync();
+    document.addEventListener("visibilitychange", sync);
+    reducedMotion.addEventListener("change", sync);
+    return () => {
+      if (interval !== undefined) window.clearInterval(interval);
+      observer?.disconnect();
+      document.removeEventListener("visibilitychange", sync);
+      reducedMotion.removeEventListener("change", sync);
+    };
   }, [words.length]);
 
   const longestWord = words.reduce((longest, word) => (word.length > longest.length ? word : longest));
   const previousIndex = (index + words.length - 1) % words.length;
 
   return (
-    <span className="rolodex" aria-hidden="true">
+    <span ref={ref} className="rolodex" aria-hidden="true">
       <span className="rolodex-sizer">{longestWord}</span>
       {words.map((word, wordIndex) => {
         const state = wordIndex === index ? "current" : wordIndex === previousIndex ? "exit" : "idle";

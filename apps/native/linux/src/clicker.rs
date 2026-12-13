@@ -644,63 +644,120 @@ pub fn open_window(parent: &gtk::Window, on_report: Rc<dyn Fn(u32, u32)>) {
     refresh();
 
     let ticks = Rc::new(Cell::new(0_u32));
-    {
+    let timer: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
+    let last_tick = Rc::new(Cell::new(Instant::now()));
+    let sync_timer: Rc<dyn Fn()> = {
         let win_weak = window.downgrade();
         let game_tick = game.clone();
         let banner_tick = banner.clone();
         let refresh_tick = refresh.clone();
         let ticks = ticks.clone();
-        // The game advances by the time that really passed, so throttled or
-        // late timers don't stall production.
-        let last_tick = Cell::new(Instant::now());
-        glib::timeout_add_local(Duration::from_millis(100), move || {
-            let Some(window) = win_weak.upgrade() else {
-                return glib::ControlFlow::Break;
+        let timer = timer.clone();
+        let last_tick = last_tick.clone();
+        Rc::new(move || {
+            let Some(win) = win_weak.upgrade() else {
+                if let Some(id) = timer.borrow_mut().take() {
+                    id.remove();
+                }
+                return;
             };
             // Rests while Caper is in the background or the Clicker is
             // minimized, as on Windows; the next tick catches up on the time
             // that passed.
-            let minimized = window
+            let minimized = win
                 .surface()
-                .and_then(|surface| surface.downcast::<gtk::gdk::Toplevel>().ok())
-                .is_some_and(|toplevel| {
-                    toplevel
-                        .state()
-                        .contains(gtk::gdk::ToplevelState::MINIMIZED)
-                });
+                .and_then(|s| s.downcast::<gtk::gdk::Toplevel>().ok())
+                .is_some_and(|top| top.state().contains(gtk::gdk::ToplevelState::MINIMIZED));
             let foreground = gtk::Window::list_toplevels().iter().any(|top| {
                 top.downcast_ref::<gtk::Window>()
                     .is_some_and(|top| top.is_active())
             });
-            if minimized || !foreground {
-                return glib::ControlFlow::Continue;
-            }
-            let now = Instant::now();
-            let dt = now.duration_since(last_tick.replace(now)).as_secs_f64();
-            let unlocked = game_tick.borrow_mut().tick(dt);
-            if let Some(ach) = unlocked.last() {
-                show(&banner_tick, format!("Badge unlocked: {}!", ach.name));
-            }
-            let expired = banner_tick
-                .borrow()
-                .as_ref()
-                .is_some_and(|(_, at)| at.elapsed() >= BANNER_SEC);
-            if expired {
-                *banner_tick.borrow_mut() = None;
-            }
-            let count = ticks.get().wrapping_add(1);
-            ticks.set(count);
-            if count.is_multiple_of(20) {
+            let active = foreground && !minimized;
+            if !active {
+                if let Some(id) = timer.borrow_mut().take() {
+                    id.remove();
+                }
                 save_if_changed_async(&game_tick.borrow());
+                return;
             }
-            refresh_tick();
-            glib::ControlFlow::Continue
+            if timer.borrow().is_some() {
+                return;
+            }
+            let win_weak = win.downgrade();
+            let game_tick = game_tick.clone();
+            let banner_tick = banner_tick.clone();
+            let refresh_tick = refresh_tick.clone();
+            let ticks = ticks.clone();
+            let timer_done = timer.clone();
+            let last_tick = last_tick.clone();
+            // The game advances by the time that really passed, so paused or
+            // throttled timers catch up seamlessly when focused again.
+            let id = glib::timeout_add_local(Duration::from_millis(100), move || {
+                if win_weak.upgrade().is_none() {
+                    *timer_done.borrow_mut() = None;
+                    return glib::ControlFlow::Break;
+                }
+                let now = Instant::now();
+                let dt = now.duration_since(last_tick.replace(now)).as_secs_f64();
+                let unlocked = game_tick.borrow_mut().tick(dt);
+                if let Some(ach) = unlocked.last() {
+                    show(&banner_tick, format!("Badge unlocked: {}!", ach.name));
+                }
+                let expired = banner_tick
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|(_, at)| at.elapsed() >= BANNER_SEC);
+                if expired {
+                    *banner_tick.borrow_mut() = None;
+                }
+                let count = ticks.get().wrapping_add(1);
+                ticks.set(count);
+                if count.is_multiple_of(20) {
+                    save_if_changed_async(&game_tick.borrow());
+                }
+                refresh_tick();
+                glib::ControlFlow::Continue
+            });
+            *timer.borrow_mut() = Some(id);
+        })
+    };
+
+    {
+        let sync = sync_timer.clone();
+        window.connect_is_active_notify(move |_| sync());
+    }
+    let parent_sig = {
+        let sync = sync_timer.clone();
+        Cell::new(Some(parent.connect_is_active_notify(move |_| sync())))
+    };
+    let parent_weak = parent.downgrade();
+    {
+        let sync = sync_timer.clone();
+        let watched = Rc::new(Cell::new(false));
+        window.connect_map(move |win| {
+            if !watched.replace(true)
+                && let Some(toplevel) = win
+                    .surface()
+                    .and_then(|s| s.downcast::<gtk::gdk::Toplevel>().ok())
+            {
+                let sync_state = sync.clone();
+                toplevel.connect_state_notify(move |_| sync_state());
+            }
+            sync();
         });
     }
 
     {
         let game_close = game;
         window.connect_close_request(move |_| {
+            if let Some(id) = timer.borrow_mut().take() {
+                id.remove();
+            }
+            if let Some(sig) = parent_sig.take()
+                && let Some(parent) = parent_weak.upgrade()
+            {
+                parent.disconnect(sig);
+            }
             save_if_changed(&game_close.borrow());
             glib::Propagation::Proceed
         });

@@ -242,7 +242,8 @@ fn check(options: &Options) -> Result<()> {
             patch: None,
         });
     };
-    let manifest = fetch_manifest(key, compiled_mldsa_public_key())?;
+    let client = http()?;
+    let manifest = fetch_manifest(&client, key, compiled_mldsa_public_key())?;
     let can_apply = options.install.as_deref().map(|install| {
         Layout::for_platform(platform).is_some_and(|layout| install::can_replace(layout, install))
     });
@@ -250,23 +251,15 @@ fn check(options: &Options) -> Result<()> {
     // Older clients omit the revision and keep their existing signed changelog.
     let highlights = if manifest.update_for(platform, current).is_some() {
         options.current_revision.as_deref().map(|revision| {
-            let result = (|| {
-                ensure_tls_provider();
-                let client = reqwest::blocking::Client::builder()
-                    .https_only(true)
-                    .timeout(Duration::from_secs(5))
-                    .user_agent("caper-updater-highlights")
-                    .build()?;
-                release_highlights_from(
-                    &client,
-                    "https://caper.chat/api/whats-new",
-                    platform.split('-').next().unwrap_or(platform),
-                    revision,
-                    current,
-                    &manifest.commit,
-                )
-            })();
-            result.unwrap_or_else(|_: Box<dyn std::error::Error>| ReleaseHighlights {
+            release_highlights_from(
+                &client,
+                "https://caper.chat/api/whats-new",
+                platform.split('-').next().unwrap_or(platform),
+                revision,
+                current,
+                &manifest.commit,
+            )
+            .unwrap_or_else(|_: Box<dyn std::error::Error>| ReleaseHighlights {
                 notes:
                     "Release highlights aren’t available yet. You can still install this update."
                         .into(),
@@ -406,7 +399,8 @@ fn apply(options: &Options, args: &[OsString]) -> Result<()> {
     // still reopen the working install instead of leaving Caper closed.
     let result = (|| -> Result<()> {
         let key = PUBLIC_KEY.ok_or("this build has no update key")?;
-        let manifest = fetch_manifest(key, compiled_mldsa_public_key())?;
+        let client = http()?;
+        let manifest = fetch_manifest(&client, key, compiled_mldsa_public_key())?;
         let artifact = manifest
             .update_for(platform, current)
             .ok_or("no newer build for this platform")?;
@@ -416,7 +410,7 @@ fn apply(options: &Options, args: &[OsString]) -> Result<()> {
         let download_folder = private_temp_folder("caper-update-")?;
         let stage = install::sibling(&install, "update")?;
         let replacement = prepare(
-            &http()?,
+            &client,
             &Target {
                 layout,
                 platform,
@@ -475,8 +469,7 @@ fn prepare(
     if let Some(patch) = artifact.patch_from(current) {
         let patched = (|| -> Result<PathBuf> {
             let file = downloads.join(format!("caper-patch-{current}-{build}"));
-            download(client, &patch.url, patch.size, &file)?;
-            let digest = install::sha256_file(&file)?;
+            let digest = download(client, &patch.url, patch.size, &file)?;
             if digest != patch.sha256 {
                 return Err(
                     format!("patch checksum {digest} does not match the signed manifest").into(),
@@ -507,8 +500,7 @@ fn prepare(
         }
     }
     let archive = downloads.join(format!("caper-update-{build}"));
-    download(client, &artifact.url, artifact.size, &archive)?;
-    let digest = install::sha256_file(&archive)?;
+    let digest = download(client, &artifact.url, artifact.size, &archive)?;
     if digest != artifact.sha256 {
         return Err(
             format!("download checksum {digest} does not match the signed manifest").into(),
@@ -670,14 +662,17 @@ fn http() -> Result<reqwest::blocking::Client> {
         .build()?)
 }
 
-fn fetch_manifest(public_key: &str, mldsa_public_key: Option<&str>) -> Result<Manifest> {
-    let client = http()?;
+fn fetch_manifest(
+    client: &reqwest::blocking::Client,
+    public_key: &str,
+    mldsa_public_key: Option<&str>,
+) -> Result<Manifest> {
     let key = manifest::decode_public_key(public_key)?;
     let mldsa_key = mldsa_public_key
         .map(manifest::decode_mldsa_public_key)
         .transpose()?;
     fetch_manifest_from(
-        &client,
+        client,
         &key,
         mldsa_key.as_ref(),
         CACHED_MANIFEST_URL,
@@ -995,17 +990,35 @@ impl std::fmt::Display for RateLimited {
 
 impl std::error::Error for RateLimited {}
 
-fn download(client: &reqwest::blocking::Client, url: &str, size: u64, target: &Path) -> Result<()> {
+fn download(
+    client: &reqwest::blocking::Client,
+    url: &str,
+    size: u64,
+    target: &Path,
+) -> Result<String> {
+    use sha2::{Digest, Sha256};
     if size > MAX_ARCHIVE_BYTES {
         return Err("update archive is too large".into());
     }
-    let response = client.get(url).send()?.error_for_status()?;
-    let mut file = fs::File::create_new(target)?;
-    let copied = io::copy(&mut response.take(size + 1), &mut file)?;
+    let mut response = client.get(url).send()?.error_for_status()?.take(size + 1);
+    let mut writer = io::BufWriter::with_capacity(64 * 1024, fs::File::create_new(target)?);
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    let mut copied = 0u64;
+    loop {
+        let read = response.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+        writer.write_all(&buffer[..read])?;
+        copied += read as u64;
+    }
+    writer.flush()?;
     if copied != size {
         return Err(format!("downloaded {copied} bytes, expected {size}").into());
     }
-    Ok(())
+    Ok(delta::hex(&hasher.finalize()))
 }
 
 fn sign(options: &Options) -> Result<()> {

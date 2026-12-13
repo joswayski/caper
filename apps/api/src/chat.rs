@@ -387,17 +387,56 @@ async fn deliver(
     cdn: Option<&CdnSigner>,
     messages: &mut [Value],
 ) -> Result<(), ApiError> {
-    assets::reply_attachments(pool, messages)
-        .await
+    if assets::has_reply_references(messages) {
+        let (pictures, replies) = tokio::try_join!(
+            crate::pictures::load_people(pool, messages),
+            assets::load_reply_attachments(pool, messages),
+        )
         .map_err(database_error)?;
-    assets::mark_deleted(pool, messages).await?;
-    crate::pictures::enrich_people(pool, messages)
-        .await
-        .map_err(database_error)?;
+        crate::pictures::apply_people(messages, &pictures);
+        assets::apply_reply_attachments(messages, &replies);
+        assets::mark_deleted(pool, messages).await?;
+    } else {
+        let (pictures, gone) = tokio::try_join!(
+            async {
+                crate::pictures::load_people(pool, messages)
+                    .await
+                    .map_err(database_error)
+            },
+            assets::load_deleted(pool, messages),
+        )?;
+        crate::pictures::apply_people(messages, &pictures);
+        assets::apply_deleted(messages, &gone);
+    }
     for message in messages.iter_mut() {
         *message = assets::sign_attachments(std::mem::take(message), cdn);
     }
     Ok(())
+}
+
+/// Looks up a channel's space and takes a shared space lock in one statement,
+/// matching membership mutations' space -> channel lock order so the following
+/// statement reads a fresh READ COMMITTED permissions snapshot after waiting.
+pub(super) async fn lock_channel_space(
+    tx: &mut sqlx::PgConnection,
+    channel: &str,
+) -> Result<Option<i64>, ApiError> {
+    sqlx::query_scalar(
+        "WITH target AS (
+             SELECT space_id FROM public.channels WHERE external_id=$1
+         ), locked AS MATERIALIZED (
+             SELECT s.id FROM public.spaces s
+             WHERE s.id=(SELECT space_id FROM target) FOR SHARE
+         )
+         SELECT t.space_id FROM target t
+         LEFT JOIN locked l ON l.id=t.space_id
+         WHERE t.space_id IS NULL OR l.id IS NOT NULL",
+    )
+    .bind(channel)
+    .fetch_optional(tx)
+    .await
+    .map_err(database_error)?
+    .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "channel not found"))
 }
 
 /// A history or thread window without attachment URL signing.
@@ -427,21 +466,7 @@ async fn signed_conversation_window(
     let mut tx = pool.begin().await.map_err(database_error)?;
     // Membership edits lock the space first. Read permissions only after this
     // lock is granted so a waiting history request cannot use revoked grants.
-    let space_id: Option<i64> =
-        sqlx::query_scalar("SELECT space_id FROM public.channels WHERE external_id=$1")
-            .bind(channel)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(database_error)?
-            .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "channel not found"))?;
-    if let Some(space_id) = space_id {
-        sqlx::query("SELECT id FROM public.spaces WHERE id=$1 FOR SHARE")
-            .bind(space_id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(database_error)?
-            .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "channel not found"))?;
-    }
+    lock_channel_space(&mut tx, channel).await?;
     // Members read as usual. The feedback team may also read a conversation
     // where someone asked for it, as a visitor who has not joined.
     let access: Option<(i64, i64, Option<i64>, bool)> = sqlx::query_as(
@@ -925,8 +950,16 @@ async fn send(
 /// mascot until the next refresh.
 pub(crate) async fn with_pictures(pool: &PgPool, payload: Value) -> Value {
     let mut payload = [payload];
-    let _ = assets::reply_attachments(pool, &mut payload).await;
-    let _ = crate::pictures::enrich_people(pool, &mut payload).await;
+    let (pictures, replies) = tokio::join!(
+        crate::pictures::load_people(pool, &payload),
+        assets::load_reply_attachments(pool, &payload),
+    );
+    if let Ok(pictures) = pictures {
+        crate::pictures::apply_people(&mut payload, &pictures);
+    }
+    if let Ok(replies) = replies {
+        assets::apply_reply_attachments(&mut payload, &replies);
+    }
     let [payload] = payload;
     payload
 }
@@ -1304,34 +1337,21 @@ pub(crate) async fn send_as(
         ));
     }
     let (session_id, author_id, name, user_id, avatar_id, _) = sender;
-    let space_id: Option<i64> =
-        sqlx::query_scalar("SELECT space_id FROM public.channels WHERE external_id=$1")
-            .bind(channel)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(database_error)?
-            .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "channel not found"))?;
     // Membership mutations lock the space first. Take that lock in a separate
     // statement so the access query gets a fresh READ COMMITTED snapshot after
     // waiting; a predicate in the locking query can see pre-removal grants.
     // Shared, so writes in other channels of the space are not serialized
     // behind this one; the channel row lock below orders this channel.
-    if let Some(space_id) = space_id {
-        sqlx::query("SELECT id FROM public.spaces WHERE id=$1 FOR SHARE")
-            .bind(space_id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(database_error)?
-            .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "channel not found"))?;
-    }
+    let space_id = lock_channel_space(&mut *tx, channel).await?;
     // The third column is the sender's channel bits (`permissions::holds`).
     let row: Option<(i64, i64, Option<i64>)> = sqlx::query_as(
-        "SELECT c.id,c.last_seq,CASE WHEN c.space_id IS NULL THEN NULL ELSE NULLIF(public.channel_permissions(c.id,$2),0) END
+        "SELECT c.id,c.last_seq,NULLIF(p.bits,0)
          FROM public.channels c LEFT JOIN public.spaces s ON s.id=c.space_id
+         CROSS JOIN LATERAL (SELECT CASE WHEN c.space_id IS NULL OR $2::bigint IS NULL THEN NULL ELSE public.channel_permissions(c.id,$2) END AS bits OFFSET 0) p
          WHERE c.external_id=$1 AND c.deleted_at IS NULL AND $2::bigint IS NOT NULL
            AND ((s.deleted_at IS NULL AND NOT s.demo
                  AND EXISTS(SELECT 1 FROM public.space_members sm WHERE sm.space_id=s.id AND sm.user_id=$2 AND sm.deleted_at IS NULL)
-                 AND public.can_view_channel(c.id,$2)
+                 AND p.bits&1<>0
                  AND EXISTS(SELECT 1 FROM public.channel_joins cj WHERE cj.channel_id=c.id AND cj.user_id=$2 AND cj.deleted_at IS NULL))
                 OR (c.space_id IS NULL AND EXISTS(SELECT 1 FROM public.direct_conversations d
                     JOIN public.users lo ON lo.id=d.low_user_id JOIN public.users hi ON hi.id=d.high_user_id
@@ -1731,28 +1751,15 @@ async fn persist_reaction(
     // Match message creation's space -> channel lock order. In particular, a
     // membership revocation which won the space lock cannot be bypassed using
     // a snapshot taken while this request was waiting.
-    let space_id: Option<i64> =
-        sqlx::query_scalar("SELECT space_id FROM public.channels WHERE external_id=$1")
-            .bind(channel)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(database_error)?
-            .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "channel not found"))?;
-    if let Some(space_id) = space_id {
-        sqlx::query("SELECT id FROM public.spaces WHERE id=$1 FOR SHARE")
-            .bind(space_id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(database_error)?
-            .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "channel not found"))?;
-    }
+    let space_id = lock_channel_space(&mut tx, channel).await?;
     let access: Option<(i64, i64, Option<i64>)> = sqlx::query_as(
-        "SELECT c.id,c.last_seq,CASE WHEN c.space_id IS NULL THEN NULL ELSE NULLIF(public.channel_permissions(c.id,$2),0) END
+        "SELECT c.id,c.last_seq,NULLIF(p.bits,0)
          FROM public.channels c LEFT JOIN public.spaces s ON s.id=c.space_id
+         CROSS JOIN LATERAL (SELECT CASE WHEN c.space_id IS NULL OR $2::bigint IS NULL THEN NULL ELSE public.channel_permissions(c.id,$2) END AS bits OFFSET 0) p
          WHERE c.external_id=$1 AND c.deleted_at IS NULL AND $2::bigint IS NOT NULL
            AND ((s.deleted_at IS NULL AND NOT s.demo
                  AND EXISTS(SELECT 1 FROM public.space_members sm WHERE sm.space_id=s.id AND sm.user_id=$2 AND sm.deleted_at IS NULL)
-                 AND public.can_view_channel(c.id,$2)
+                 AND p.bits&1<>0
                  AND EXISTS(SELECT 1 FROM public.channel_joins cj WHERE cj.channel_id=c.id AND cj.user_id=$2 AND cj.deleted_at IS NULL))
                 OR (c.space_id IS NULL AND EXISTS(SELECT 1 FROM public.direct_conversations d
                     JOIN public.users lo ON lo.id=d.low_user_id JOIN public.users hi ON hi.id=d.high_user_id
@@ -1904,28 +1911,15 @@ async fn persist_pin(
     let (_, author_id, name, user_id, avatar_id, _) = authorize_sender(&mut tx, token).await?;
     // Match the space -> channel lock order of membership edits/reactions.
     // Read permissions after waiting, never from a pre-revocation snapshot.
-    let space_id: Option<i64> =
-        sqlx::query_scalar("SELECT space_id FROM public.channels WHERE external_id=$1")
-            .bind(channel)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(database_error)?
-            .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "channel not found"))?;
-    if let Some(space_id) = space_id {
-        sqlx::query("SELECT id FROM public.spaces WHERE id=$1 FOR SHARE")
-            .bind(space_id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(database_error)?
-            .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "channel not found"))?;
-    }
+    let space_id = lock_channel_space(&mut tx, channel).await?;
     let access: Option<(i64, i64, Option<i64>)> = sqlx::query_as(
-        "SELECT c.id,c.last_seq,CASE WHEN c.space_id IS NULL THEN NULL ELSE NULLIF(public.channel_permissions(c.id,$2),0) END
+        "SELECT c.id,c.last_seq,NULLIF(p.bits,0)
          FROM public.channels c LEFT JOIN public.spaces s ON s.id=c.space_id
+         CROSS JOIN LATERAL (SELECT CASE WHEN c.space_id IS NULL OR $2::bigint IS NULL THEN NULL ELSE public.channel_permissions(c.id,$2) END AS bits OFFSET 0) p
          WHERE c.external_id=$1 AND c.deleted_at IS NULL AND $2::bigint IS NOT NULL
            AND ((s.deleted_at IS NULL AND NOT s.demo
                  AND EXISTS(SELECT 1 FROM public.space_members sm WHERE sm.space_id=s.id AND sm.user_id=$2 AND sm.deleted_at IS NULL)
-                 AND public.can_view_channel(c.id,$2)
+                 AND p.bits&1<>0
                  AND EXISTS(SELECT 1 FROM public.channel_joins cj WHERE cj.channel_id=c.id AND cj.user_id=$2 AND cj.deleted_at IS NULL))
                 OR (c.space_id IS NULL AND EXISTS(SELECT 1 FROM public.direct_conversations d
                     JOIN public.users lo ON lo.id=d.low_user_id JOIN public.users hi ON hi.id=d.high_user_id

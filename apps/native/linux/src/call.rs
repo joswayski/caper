@@ -185,6 +185,11 @@ impl App {
             .set(super::audio::PREFERENCES, &self.voice.borrow().preferences);
     }
 
+    pub(super) fn save_voice_soon(&self) {
+        self.prefs
+            .set_soon(super::audio::PREFERENCES, &self.voice.borrow().preferences);
+    }
+
     /// Reads the call's reports. An input choice they forget, because its
     /// device is gone, is forgotten in the saved preferences too.
     pub(super) fn receive_reports(&self) {
@@ -600,6 +605,9 @@ impl App {
         }
         let busy = !matches!(voice.state.phase, Phase::Idle);
         drop(voice);
+        if self.audio.borrow().is_some() {
+            self.render_audio();
+        }
         if busy {
             self.voice_tick();
         }

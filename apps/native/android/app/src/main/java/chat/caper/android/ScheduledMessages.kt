@@ -9,7 +9,6 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.ZonedDateTime
-import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 import java.time.temporal.ChronoUnit
 import java.util.Locale
@@ -54,7 +53,7 @@ internal fun scheduleWhen(at: Instant, zone: ZoneId, hour24: Boolean, now: Insta
         0L -> "Today at $clock"
         1L -> "Tomorrow at $clock"
         in 2L..6L -> "${time.dayOfWeek.getDisplayName(TextStyle.FULL, locale)} at $clock"
-        else -> "${DateTimeFormatter.ofPattern(if (time.year == today.year) "MMM d" else "MMM d, yyyy", locale).format(time)} at $clock"
+        else -> "${chat.caper.android.data.patternFormatter(if (time.year == today.year) "MMM d" else "MMM d, yyyy", locale).format(time)} at $clock"
     }
 }
 

@@ -267,11 +267,8 @@ public enum ScheduleTime {
         if targetParts.year == refParts.year && targetParts.month == refParts.month && targetParts.day == refParts.day {
             return time
         }
-        let day = DateFormatter()
-        day.locale = locale
-        day.timeZone = target
-        day.dateFormat = "EEE, MMM d"
-        return "\(day.string(from: date)), \(time)"
+        let day = CaperDates.patterned(date, "EEE, MMM d", locale: locale, timeZone: target)
+        return "\(day), \(time)"
     }
 
     /// "Today at 1:00 PM", "Tomorrow at 9:00 AM", "Friday at 9:00 AM" within
@@ -284,12 +281,9 @@ public enum ScheduleTime {
             return "Tomorrow at \(clock)"
         }
         let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: date)).day ?? 0
-        let day = DateFormatter()
-        day.locale = locale
-        day.timeZone = zone
         let sameYear = calendar.component(.year, from: date) == calendar.component(.year, from: now)
-        day.setLocalizedDateFormatFromTemplate(days > 1 && days < 7 ? "EEEE" : sameYear ? "MMMd" : "yMMMd")
-        return "\(day.string(from: date)) at \(clock)"
+        let template = days > 1 && days < 7 ? "EEEE" : sameYear ? "MMMd" : "yMMMd"
+        return "\(CaperDates.localizedTemplate(date, template: template, locale: locale, timeZone: zone)) at \(clock)"
     }
 
     /// How far the picked day is from today, in calendar days on `zone`'s

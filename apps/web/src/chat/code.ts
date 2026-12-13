@@ -147,6 +147,8 @@ export type MessageBlock =
 
 /** Splits `text` into alternating prose and fenced code block segments. */
 export function parseMessageBlocks(text: string): MessageBlock[] {
+  if (!text.length) return [];
+  if (!text.includes("```")) return [{ kind: "prose", text, start: 0, end: text.length }];
   const lines: [number, number][] = [];
   for (let start = 0; ;) {
     const newline = text.indexOf("\n", start);

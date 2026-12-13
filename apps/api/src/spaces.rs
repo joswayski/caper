@@ -704,53 +704,64 @@ async fn list_spaces(
     State(state): State<AppState>,
     Extension(principal): Extension<Principal>,
 ) -> Result<Json<Value>, ApiError> {
-    let spaces: Vec<Space> = sqlx::query_as::<_, (String, String, String, Option<String>, bool, i64)>(
-        "SELECT s.external_id, s.name, owner.external_id, s.icon_asset, s.official, public.space_permissions(s.id, $1)
-         FROM public.space_members sm JOIN public.spaces s ON s.id = sm.space_id
-         JOIN public.users owner ON owner.id = s.owner_id
-         WHERE sm.user_id = $1 AND sm.deleted_at IS NULL AND s.deleted_at IS NULL AND NOT s.demo
-         ORDER BY sm.rail_position NULLS LAST, lower(s.name), s.id",
-    )
-    .bind(principal.user.id)
-    .fetch_all(pool(&state)?)
-    .await
-    .map_err(database_error)?
-    .into_iter()
-    .map(|(id, name, owner_id, icon_asset, official, held)| Space {
-        id,
-        name,
-        owner_id,
-        icon_asset,
-        official,
-        permissions: Some(held.to_string()),
-    })
-    .collect();
+    let pool = pool(&state)?;
+    let user_id = principal.user.id;
+    let spaces_fut = async {
+        let rows = sqlx::query_as::<_, (String, String, String, Option<String>, bool, i64)>(
+            "SELECT s.external_id, s.name, owner.external_id, s.icon_asset, s.official, public.space_permissions(s.id, $1)
+             FROM public.space_members sm JOIN public.spaces s ON s.id = sm.space_id
+             JOIN public.users owner ON owner.id = s.owner_id
+             WHERE sm.user_id = $1 AND sm.deleted_at IS NULL AND s.deleted_at IS NULL AND NOT s.demo
+             ORDER BY sm.rail_position NULLS LAST, lower(s.name), s.id",
+        )
+        .bind(user_id)
+        .fetch_all(pool)
+        .await
+        .map_err(database_error)?;
+        Ok::<Vec<Space>, ApiError>(
+            rows.into_iter()
+                .map(|(id, name, owner_id, icon_asset, official, held)| Space {
+                    id,
+                    name,
+                    owner_id,
+                    icon_asset,
+                    official,
+                    permissions: Some(held.to_string()),
+                })
+                .collect(),
+        )
+    };
     // Owners are the only inviters; share their public identity, never the member list.
-    let invitations: Vec<Value> = sqlx::query_as::<_, (String, String, String, String, String, Option<String>)>(
-        "SELECT s.external_id,s.name,o.external_id,o.username,o.display_name,s.icon_asset FROM public.space_invitations i
-         JOIN public.spaces s ON s.id=i.space_id JOIN public.users o ON o.id=s.owner_id
-         WHERE i.user_id=$1 AND i.status='pending' AND i.updated_at > now()-interval '7 days'
-           AND s.deleted_at IS NULL AND NOT s.demo
-           -- A block in either direction hides the invitation: blocking an owner
-           -- declines it, and an owner's block withdraws it until they unblock.
-           AND NOT EXISTS(SELECT 1 FROM public.user_blocks b WHERE b.deleted_at IS NULL
-             AND ((b.blocker_id=$1 AND b.blocked_id=s.owner_id) OR (b.blocker_id=s.owner_id AND b.blocked_id=$1)))
-         ORDER BY i.updated_at DESC,s.id",
-    )
-    .bind(principal.user.id)
-    .fetch_all(pool(&state)?)
-    .await
-    .map_err(database_error)?
-    .into_iter()
-    .map(|(id, name, owner_id, username, display_name, icon_asset)| {
-        let mut invitation = json!({"id":id,"name":name,"ownerId":owner_id,
-            "inviter":{"username":username,"displayName":display_name}});
-        if let Some(icon) = icon_asset {
-            invitation["iconAsset"] = json!(icon);
-        }
-        invitation
-    })
-    .collect();
+    let invitations_fut = async {
+        let rows = sqlx::query_as::<_, (String, String, String, String, String, Option<String>)>(
+            "SELECT s.external_id,s.name,o.external_id,o.username,o.display_name,s.icon_asset FROM public.space_invitations i
+             JOIN public.spaces s ON s.id=i.space_id JOIN public.users o ON o.id=s.owner_id
+             WHERE i.user_id=$1 AND i.status='pending' AND i.updated_at > now()-interval '7 days'
+               AND s.deleted_at IS NULL AND NOT s.demo
+               -- A block in either direction hides the invitation: blocking an owner
+               -- declines it, and an owner's block withdraws it until they unblock.
+               AND NOT EXISTS(SELECT 1 FROM public.user_blocks b WHERE b.deleted_at IS NULL
+                 AND ((b.blocker_id=$1 AND b.blocked_id=s.owner_id) OR (b.blocker_id=s.owner_id AND b.blocked_id=$1)))
+             ORDER BY i.updated_at DESC,s.id",
+        )
+        .bind(user_id)
+        .fetch_all(pool)
+        .await
+        .map_err(database_error)?;
+        Ok::<Vec<Value>, ApiError>(
+            rows.into_iter()
+                .map(|(id, name, owner_id, username, display_name, icon_asset)| {
+                    let mut invitation = json!({"id":id,"name":name,"ownerId":owner_id,
+                        "inviter":{"username":username,"displayName":display_name}});
+                    if let Some(icon) = icon_asset {
+                        invitation["iconAsset"] = json!(icon);
+                    }
+                    invitation
+                })
+                .collect(),
+        )
+    };
+    let (spaces, invitations) = tokio::try_join!(spaces_fut, invitations_fut)?;
     Ok(Json(
         json!({"spaces":spaces,"invitations":invitations,"limits":state.config.space_limits}),
     ))
@@ -966,11 +977,23 @@ async fn get_space(
                 .collect(),
         )
     };
+    // Run independent read queries in two small concurrent batches to cut
+    // round-trip latency without exhausting the 5-connection pool.
+    let (channels, categories, invitations) =
+        tokio::try_join!(channels_fut, categories_fut, invitations_fut)?;
+    let private_channels: Vec<&str> = channels
+        .iter()
+        .filter(|channel| channel.private)
+        .map(|channel| channel.id.as_str())
+        .collect();
     // Who can read each private channel you can see (Administrators and grants),
-    // so member lists can lead with the channel's own people. Pre-filter to
-    // candidate viewers (owner, administrators, explicit grants/overwrites)
-    // before invoking can_view_channel instead of scanning every space member.
+    // so member lists can lead with the channel's own people. Skip the query
+    // entirely when no visible channels are private; otherwise reuse the
+    // already-authorized private channel IDs and pre-filter candidate viewers.
     let channel_members_fut = async {
+        if private_channels.is_empty() {
+            return Ok::<serde_json::Map<String, Value>, ApiError>(serde_json::Map::new());
+        }
         let rows = sqlx::query_as::<_, (String, Vec<String>)>(
             "SELECT c.external_id, ARRAY(
                  SELECT u.external_id FROM public.space_members sm JOIN public.users u ON u.id=sm.user_id
@@ -1012,11 +1035,10 @@ async fn get_space(
                    AND public.can_view_channel(c.id,u.id)
                  ORDER BY u.id)
              FROM public.channels c JOIN public.spaces s ON s.id=c.space_id
-             WHERE c.space_id=$1 AND c.private AND c.deleted_at IS NULL
-               AND public.can_view_channel(c.id,$2)",
+             WHERE c.space_id=$1 AND c.external_id=ANY($2) AND c.private AND c.deleted_at IS NULL",
         )
         .bind(space_id)
-        .bind(user_id)
+        .bind(&private_channels)
         .fetch_all(pool)
         .await
         .map_err(database_error)?;
@@ -1026,22 +1048,10 @@ async fn get_space(
                 .collect(),
         )
     };
-    // Run independent read queries in two small concurrent batches to cut
-    // round-trip latency without exhausting the 5-connection pool.
-    let (channels, categories, invitations) =
-        tokio::try_join!(channels_fut, categories_fut, invitations_fut)?;
-    let has_private = channels.iter().any(|channel| channel.private);
-    let channel_members_or_empty = async {
-        if has_private {
-            channel_members_fut.await
-        } else {
-            Ok(serde_json::Map::new())
-        }
-    };
     let (members, roles, channel_members) = tokio::try_join!(
         members(pool, space_id, None, None, MEMBER_PAGE),
         roles::space_roles(pool, space_id),
-        channel_members_or_empty,
+        channel_members_fut,
     )?;
     let member_count = if (members.len() as i64) < MEMBER_PAGE {
         members.len() as i64
@@ -1495,15 +1505,23 @@ async fn list_members(
     if search.is_some_and(|q| q.chars().count() > 64) {
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "search too long"));
     }
-    let mut page = members(pool, id, query.after.as_deref(), search, limit + 1).await?;
+    let (mut page, total) = if query.after.is_none() && search.is_none() {
+        let page = members(pool, id, None, None, limit + 1).await?;
+        let total = if page.len() as i64 <= limit {
+            page.len() as i64
+        } else {
+            member_count(pool, id).await?
+        };
+        (page, total)
+    } else {
+        tokio::try_join!(
+            members(pool, id, query.after.as_deref(), search, limit + 1),
+            member_count(pool, id),
+        )?
+    };
     let has_more = page.len() as i64 > limit;
     page.truncate(limit as usize);
     let next = next_member_cursor(&page, has_more);
-    let total = if query.after.is_none() && search.is_none() && !has_more {
-        page.len() as i64
-    } else {
-        member_count(pool, id).await?
-    };
     Ok(Json(
         json!({"members":page,"next":next,"memberCount":total}),
     ))
@@ -1882,37 +1900,105 @@ async fn list_channel_members(
         permissions::VIEW_SETTINGS | permissions::MANAGE_ROLES,
     )
     .await?;
-    let rows: Vec<Member> = sqlx::query_as::<_, (String, i16, Option<String>, String, String, bool, bool)>(
-        "SELECT u.external_id,u.avatar_id,u.avatar_asset,u.username,u.display_name,s.owner_id=u.id,EXISTS(SELECT 1 FROM public.feedback_team f WHERE f.user_id=u.id AND f.deleted_at IS NULL)
-         FROM public.space_members sm JOIN public.users u ON u.id=sm.user_id
-         JOIN public.spaces s ON s.id=sm.space_id
-         WHERE sm.space_id=$2 AND sm.deleted_at IS NULL AND u.deleted_at IS NULL
-           AND public.can_view_channel($1,u.id)
-         ORDER BY (s.owner_id=u.id) DESC,lower(u.username),u.id",
-    )
-    .bind(channel_id)
-    .bind(space_id)
-    .fetch_all(pool)
-    .await
-    .map_err(database_error)?
-    .into_iter()
-    .map(|(id, avatar_id, avatar_asset, username, display_name, owner, admin)| Member {
-        id,
-        avatar_id,
-        avatar_asset,
-        username,
-        display_name,
-        owner,
-        admin,
-        role_ids: Vec::new(),
-    })
-    .collect();
-    let invitations: Vec<Value> = sqlx::query_as::<_,(String,i16,Option<String>,String,String,bool)>(
-        "SELECT u.external_id,u.avatar_id,u.avatar_asset,u.username,u.display_name,EXISTS(SELECT 1 FROM public.feedback_team f WHERE f.user_id=u.id AND f.deleted_at IS NULL) FROM public.channel_invitations i
-         JOIN public.users u ON u.id=i.user_id JOIN public.space_members sm ON sm.user_id=u.id AND sm.space_id=$2 AND sm.deleted_at IS NULL
-         WHERE i.channel_id=$1 AND i.status='pending' AND i.updated_at > now()-interval '7 days' AND u.deleted_at IS NULL ORDER BY i.updated_at,u.id"
-    ).bind(channel_id).bind(space_id).fetch_all(pool).await.map_err(database_error)?
-        .into_iter().map(|(id,avatar_id,avatar_asset,username,display_name,admin)|json!(Member{id,avatar_id,avatar_asset,username,display_name,owner:false,admin,role_ids:Vec::new()})).collect();
+    let rows_fut = async {
+        let rows = sqlx::query_as::<_, (String, i16, Option<String>, String, String, bool, bool)>(
+            "SELECT u.external_id,u.avatar_id,u.avatar_asset,u.username,u.display_name,s.owner_id=u.id,EXISTS(SELECT 1 FROM public.feedback_team f WHERE f.user_id=u.id AND f.deleted_at IS NULL)
+             FROM public.channels c
+             JOIN public.spaces s ON s.id=c.space_id
+             JOIN public.space_members sm ON sm.space_id=s.id
+             JOIN public.users u ON u.id=sm.user_id
+             WHERE c.id=$1 AND c.space_id=$2 AND sm.deleted_at IS NULL AND u.deleted_at IS NULL
+               AND (
+                   NOT c.private
+                   OR u.id = s.owner_id
+                   OR EXISTS (
+                       SELECT 1 FROM public.channel_members cm
+                       WHERE cm.channel_id=c.id AND cm.user_id=u.id AND cm.deleted_at IS NULL
+                   )
+                   OR EXISTS (
+                       SELECT 1 FROM public.channel_overwrites o
+                       WHERE o.channel_id=c.id AND o.user_id=u.id AND o.deleted_at IS NULL AND o.allow & 1 <> 0
+                   )
+                   OR EXISTS (
+                       SELECT 1 FROM public.space_member_roles mr
+                       JOIN public.space_roles r ON r.id=mr.role_id AND r.deleted_at IS NULL
+                       WHERE mr.space_id=c.space_id AND mr.user_id=u.id AND mr.deleted_at IS NULL
+                         AND (
+                             r.permissions & 65536 <> 0
+                             OR EXISTS (
+                                 SELECT 1 FROM public.channel_overwrites o
+                                 WHERE o.channel_id=c.id AND o.role_id=r.id AND o.deleted_at IS NULL AND o.allow & 1 <> 0
+                             )
+                         )
+                   )
+                   OR EXISTS (
+                       SELECT 1 FROM public.space_roles er
+                       WHERE er.space_id=c.space_id AND er.everyone AND er.deleted_at IS NULL
+                         AND (
+                             er.permissions & 65536 <> 0
+                             OR EXISTS (
+                                 SELECT 1 FROM public.channel_overwrites o
+                                 WHERE o.channel_id=c.id AND o.role_id=er.id AND o.deleted_at IS NULL AND o.allow & 1 <> 0
+                             )
+                         )
+                   )
+               )
+               AND public.can_view_channel(c.id,u.id)
+             ORDER BY (s.owner_id=u.id) DESC,lower(u.username),u.id",
+        )
+        .bind(channel_id)
+        .bind(space_id)
+        .fetch_all(pool)
+        .await
+        .map_err(database_error)?;
+        Ok::<Vec<Member>, ApiError>(
+            rows.into_iter()
+                .map(
+                    |(id, avatar_id, avatar_asset, username, display_name, owner, admin)| Member {
+                        id,
+                        avatar_id,
+                        avatar_asset,
+                        username,
+                        display_name,
+                        owner,
+                        admin,
+                        role_ids: Vec::new(),
+                    },
+                )
+                .collect(),
+        )
+    };
+    let invitations_fut = async {
+        let rows = sqlx::query_as::<_, (String, i16, Option<String>, String, String, bool)>(
+            "SELECT u.external_id,u.avatar_id,u.avatar_asset,u.username,u.display_name,EXISTS(SELECT 1 FROM public.feedback_team f WHERE f.user_id=u.id AND f.deleted_at IS NULL) FROM public.channel_invitations i
+             JOIN public.users u ON u.id=i.user_id JOIN public.space_members sm ON sm.user_id=u.id AND sm.space_id=$2 AND sm.deleted_at IS NULL
+             WHERE i.channel_id=$1 AND i.status='pending' AND i.updated_at > now()-interval '7 days' AND u.deleted_at IS NULL ORDER BY i.updated_at,u.id",
+        )
+        .bind(channel_id)
+        .bind(space_id)
+        .fetch_all(pool)
+        .await
+        .map_err(database_error)?;
+        Ok::<Vec<Value>, ApiError>(
+            rows.into_iter()
+                .map(
+                    |(id, avatar_id, avatar_asset, username, display_name, admin)| {
+                        json!(Member {
+                            id,
+                            avatar_id,
+                            avatar_asset,
+                            username,
+                            display_name,
+                            owner: false,
+                            admin,
+                            role_ids: Vec::new(),
+                        })
+                    },
+                )
+                .collect(),
+        )
+    };
+    let (rows, invitations) = tokio::try_join!(rows_fut, invitations_fut)?;
     Ok(Json(json!({"members":rows,"invitations":invitations})))
 }
 

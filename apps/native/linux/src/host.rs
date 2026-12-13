@@ -22,6 +22,7 @@ pub enum Signal {
         generation: u64,
         asset: String,
         url: String,
+        premultiplied_bgra: bool,
         image: Option<caper_client::pictures::Frames>,
         /// Precomputed space-icon glow colours, only for space icons.
         glow: Option<Option<[caper_client::space_glow::Rgb; 2]>>,

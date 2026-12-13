@@ -14,7 +14,7 @@
 //! again until the server signs a new one.
 use caper_client::api::Api;
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -108,6 +108,7 @@ struct Cache {
     tx: Sender<Loaded>,
     rx: Receiver<Loaded>,
     mascots: HashMap<u16, Option<ID2D1Bitmap1>>,
+    mascot_order: VecDeque<u16>,
     /// Decoded premultiplied BGRA pictures awaiting their bitmaps, then the bitmaps.
     decoded: HashMap<String, Vec<BgraFrame>>,
     pictures: HashMap<String, std::rc::Rc<Picture>>,
@@ -137,6 +138,7 @@ impl Default for Cache {
             tx,
             rx,
             mascots: HashMap::new(),
+            mascot_order: VecDeque::new(),
             decoded: HashMap::new(),
             pictures: HashMap::new(),
             used: HashMap::new(),
@@ -471,11 +473,15 @@ fn picture_frame(
         if let Some(existing) = c.mascots.get(&index) {
             return existing.clone().map(|b| (b, false, None));
         }
-        if c.mascots.len() >= MAX_MASCOTS {
-            c.mascots.clear();
+        while c.mascots.len() >= MAX_MASCOTS {
+            let Some(oldest) = c.mascot_order.pop_front() else {
+                break;
+            };
+            c.mascots.remove(&oldest);
         }
         let created = mascot(dc, index);
         c.mascots.insert(index, created.clone());
+        c.mascot_order.push_back(index);
         created.map(|b| (b, false, None))
     })
 }
@@ -751,6 +757,7 @@ pub fn release_hidden() {
         c.pictures.clear();
         c.decoded.clear();
         c.mascots.clear();
+        c.mascot_order.clear();
         c.used.clear();
     });
 }

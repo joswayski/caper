@@ -94,6 +94,65 @@ fun AppUiState.staleProfiles(fetched: List<ProfilePerson>, cached: Collection<Ch
 }
 
 /**
+ * Reuses previously resolved collections from [previousResolved] whenever [previousRaw] holds the
+ * exact same [account] and field references, avoiding full-state traversals on unrelated emissions
+ * (typing, presence, voice roster, upload progress, drafts, etc.) while remaining bit-for-bit
+ * identical to [AppUiState.withAccountProfile].
+ */
+internal fun AppUiState.withAccountProfile(previousRaw: AppUiState?, previousResolved: AppUiState?): AppUiState {
+    val own = account ?: return this
+    if (own.username == null || own.displayName == null) return this
+    if (previousRaw != null && previousResolved != null &&
+        previousRaw.account === own &&
+        previousRaw.selectedSpace === selectedSpace &&
+        previousRaw.channelGrants === channelGrants &&
+        previousRaw.pendingChannelInvitations === pendingChannelInvitations &&
+        previousRaw.pendingSpaceInvitations === pendingSpaceInvitations &&
+        previousRaw.directConversations === directConversations &&
+        previousRaw.selectedDirectId == selectedDirectId &&
+        previousRaw.selectedChannel === selectedChannel &&
+        previousRaw.people === people &&
+        previousRaw.blocks === blocks &&
+        previousRaw.messages === messages &&
+        previousRaw.pinnedMessages === pinnedMessages &&
+        previousRaw.pendingMessage === pendingMessage &&
+        previousRaw.pinIntents === pinIntents &&
+        previousRaw.replyTargets === replyTargets &&
+        previousRaw.typingAuthors === typingAuthors &&
+        previousRaw.feedback === feedback &&
+        previousRaw.visit === visit
+    ) {
+        if (previousResolved === previousRaw) return this
+        return copy(
+            account = previousResolved.account,
+            selectedSpace = previousResolved.selectedSpace,
+            channelGrants = previousResolved.channelGrants,
+            pendingChannelInvitations = previousResolved.pendingChannelInvitations,
+            pendingSpaceInvitations = previousResolved.pendingSpaceInvitations,
+            directConversations = previousResolved.directConversations,
+            selectedChannel = previousResolved.selectedChannel,
+            people = previousResolved.people,
+            blocks = previousResolved.blocks,
+            messages = previousResolved.messages,
+            pinnedMessages = previousResolved.pinnedMessages,
+            pendingMessage = previousResolved.pendingMessage,
+            pinIntents = previousResolved.pinIntents,
+            replyTargets = previousResolved.replyTargets,
+            typingAuthors = previousResolved.typingAuthors,
+            feedback = previousResolved.feedback,
+            visit = previousResolved.visit,
+        )
+    }
+    val reuse = previousRaw != null && previousResolved != null && previousRaw.account === own
+    return withPerson(
+        own.profile(),
+        keepSignedUrls = true,
+        previousRaw = if (reuse) previousRaw else null,
+        previousResolved = if (reuse) previousResolved else null,
+    )
+}
+
+/**
  * Every retained copy of [person] by account ID: the signed-in account, space and channel
  * members and invitations, DM peers (and the open DM's title), people suggestions, blocked
  * accounts, message authors including pins, thread participants, forwarded originals and reply
@@ -101,20 +160,42 @@ fun AppUiState.staleProfiles(fetched: List<ProfilePerson>, cached: Collection<Ch
  * and pictures change; message text, cursors and selection never do. Pure; see
  * [withAccountProfile] for your own account.
  */
-fun AppUiState.withPerson(person: ProfilePerson, keepSignedUrls: Boolean = false): AppUiState {
+fun AppUiState.withPerson(person: ProfilePerson, keepSignedUrls: Boolean = false): AppUiState =
+    withPerson(person, keepSignedUrls, previousRaw = null, previousResolved = null)
+
+private fun AppUiState.withPerson(
+    person: ProfilePerson,
+    keepSignedUrls: Boolean,
+    previousRaw: AppUiState?,
+    previousResolved: AppUiState?,
+): AppUiState {
     val id = person.id
     fun picture(asset: String?, url: String?) = person.picture(asset, url, keepSignedUrls)
-    fun member(value: Member) = if (value.id != id) value else {
+    fun member(value: Member): Member {
+        if (value.id != id) return value
+        val username = person.username ?: value.username
+        val displayName = person.displayName ?: value.displayName
+        val avatarId = person.avatarId ?: value.avatarId
         val (asset, url) = picture(value.avatarAsset, value.avatarUrl)
-        value.copy(username = person.username ?: value.username, displayName = person.displayName ?: value.displayName,
-            avatarId = person.avatarId ?: value.avatarId, avatarAsset = asset, avatarUrl = url, admin = person.admin ?: value.admin).retaining(value)
+        val admin = person.admin ?: value.admin
+        if (username == value.username && displayName == value.displayName && avatarId == value.avatarId &&
+            asset == value.avatarAsset && url == value.avatarUrl && admin == value.admin) return value
+        return value.copy(username = username, displayName = displayName, avatarId = avatarId, avatarAsset = asset, avatarUrl = url, admin = admin)
     }
-    fun peer(value: DirectPeer) = if (value.id != id) value else {
+    fun peer(value: DirectPeer): DirectPeer {
+        if (value.id != id) return value
+        val username = person.username ?: value.username
+        val displayName = person.displayName ?: value.displayName
+        val avatarId = person.avatarId ?: value.avatarId
         val (asset, url) = picture(value.avatarAsset, value.avatarUrl)
-        value.copy(username = person.username ?: value.username, displayName = person.displayName ?: value.displayName,
-            avatarId = person.avatarId ?: value.avatarId, avatarAsset = asset, avatarUrl = url, admin = person.admin ?: value.admin).retaining(value)
+        val admin = person.admin ?: value.admin
+        if (username == value.username && displayName == value.displayName && avatarId == value.avatarId &&
+            asset == value.avatarAsset && url == value.avatarUrl && admin == value.admin) return value
+        return value.copy(username = username, displayName = displayName, avatarId = avatarId, avatarAsset = asset, avatarUrl = url, admin = admin)
     }
-    val directs = directConversations.mapRetaining { conversation ->
+    val directs = if (previousRaw != null && previousResolved != null && directConversations === previousRaw.directConversations) {
+        previousResolved.directConversations
+    } else directConversations.mapRetaining { conversation ->
         val group = conversation.group
         when {
             group != null -> {
@@ -122,57 +203,113 @@ fun AppUiState.withPerson(person: ProfilePerson, keepSignedUrls: Boolean = false
                 // An unnamed group is titled with the other members' names, in the order they joined.
                 if (members === group.members) conversation else conversation.copy(group = group.withMembers(members, account?.id))
             }
-            conversation.peer?.id == id -> conversation.copy(peer = peer(conversation.peer)).retaining(conversation)
+            conversation.peer?.id == id -> {
+                val updated = peer(conversation.peer)
+                if (updated === conversation.peer) conversation else conversation.copy(peer = updated)
+            }
             else -> conversation
         }
     }
     // A DM is titled with its peer's display name, a group with its title.
     val open = selectedChannel
-    val openDirect = directs.firstOrNull { it.id == selectedDirectId }
-    val channel = if (open != null && open.direct && openDirect != null && openDirect.people.any { it.id == id }) open.copy(name = openDirect.title).retaining(open) else open
-    val nextAccount = account?.let { own ->
+    val channel = if (previousRaw != null && previousResolved != null &&
+        open === previousRaw.selectedChannel && selectedDirectId == previousRaw.selectedDirectId && directs === previousResolved.directConversations) {
+        previousResolved.selectedChannel
+    } else {
+        val openDirect = directs.firstOrNull { it.id == selectedDirectId }
+        if (open != null && open.direct && openDirect != null && openDirect.people.any { it.id == id } && openDirect.title != open.name) {
+            open.copy(name = openDirect.title)
+        } else open
+    }
+    val nextAccount = if (previousRaw != null && previousResolved != null && account === previousRaw.account) {
+        previousResolved.account
+    } else account?.let { own ->
         if (own.id != id) own else {
+            val username = person.username ?: own.username
+            val displayName = person.displayName ?: own.displayName
+            val avatarId = person.avatarId ?: own.avatarId
             val (asset, url) = picture(own.avatarAsset, own.avatarUrl)
-            own.copy(username = person.username ?: own.username, displayName = person.displayName ?: own.displayName,
-                avatarId = person.avatarId ?: own.avatarId, avatarAsset = asset, avatarUrl = url).retaining(own)
+            if (username == own.username && displayName == own.displayName && avatarId == own.avatarId &&
+                asset == own.avatarAsset && url == own.avatarUrl) own
+            else own.copy(username = username, displayName = displayName, avatarId = avatarId, avatarAsset = asset, avatarUrl = url)
         }
     }
-    val nextSelectedSpace = selectedSpace?.let { detail ->
+    val nextSelectedSpace = if (previousRaw != null && previousResolved != null && selectedSpace === previousRaw.selectedSpace) {
+        previousResolved.selectedSpace
+    } else selectedSpace?.let { detail ->
         val members = detail.members.mapRetaining(::member)
         if (members === detail.members) detail else detail.copy(members = members)
     }
-    val nextChannelGrants = channelGrants.mapRetaining(::member)
-    val nextPendingChannelInvitations = pendingChannelInvitations.mapRetaining(::member)
-    val nextPendingSpaceInvitations = pendingSpaceInvitations.mapRetaining(::member)
-    val nextPeople = people?.mapRetaining { value ->
+    val nextChannelGrants = if (previousRaw != null && previousResolved != null && channelGrants === previousRaw.channelGrants) {
+        previousResolved.channelGrants
+    } else channelGrants.mapRetaining(::member)
+    val nextPendingChannelInvitations = if (previousRaw != null && previousResolved != null && pendingChannelInvitations === previousRaw.pendingChannelInvitations) {
+        previousResolved.pendingChannelInvitations
+    } else pendingChannelInvitations.mapRetaining(::member)
+    val nextPendingSpaceInvitations = if (previousRaw != null && previousResolved != null && pendingSpaceInvitations === previousRaw.pendingSpaceInvitations) {
+        previousResolved.pendingSpaceInvitations
+    } else pendingSpaceInvitations.mapRetaining(::member)
+    val nextPeople = if (previousRaw != null && previousResolved != null && people === previousRaw.people) {
+        previousResolved.people
+    } else people?.mapRetaining { value ->
         if (value.id != id) value else {
+            val username = person.username ?: value.username
+            val displayName = person.displayName ?: value.displayName
+            val avatarId = person.avatarId ?: value.avatarId
             val (asset, url) = picture(value.avatarAsset, value.avatarUrl)
-            value.copy(username = person.username ?: value.username, displayName = person.displayName ?: value.displayName,
-                avatarId = person.avatarId ?: value.avatarId, avatarAsset = asset, avatarUrl = url, admin = person.admin ?: value.admin).retaining(value)
+            val admin = person.admin ?: value.admin
+            if (username == value.username && displayName == value.displayName && avatarId == value.avatarId &&
+                asset == value.avatarAsset && url == value.avatarUrl && admin == value.admin) value
+            else value.copy(username = username, displayName = displayName, avatarId = avatarId, avatarAsset = asset, avatarUrl = url, admin = admin)
         }
     }
-    val nextBlocks = blocks.mapRetaining { value ->
+    val nextBlocks = if (previousRaw != null && previousResolved != null && blocks === previousRaw.blocks) {
+        previousResolved.blocks
+    } else blocks.mapRetaining { value ->
         if (value.id != id) value else {
+            val username = person.username ?: value.username
+            val displayName = person.displayName ?: value.displayName
+            val avatarId = person.avatarId ?: value.avatarId
             val (asset, url) = picture(value.avatarAsset, value.avatarUrl)
-            value.copy(username = person.username ?: value.username, displayName = person.displayName ?: value.displayName,
-                avatarId = person.avatarId ?: value.avatarId, avatarAsset = asset, avatarUrl = url).retaining(value)
+            if (username == value.username && displayName == value.displayName && avatarId == value.avatarId &&
+                asset == value.avatarAsset && url == value.avatarUrl) value
+            else value.copy(username = username, displayName = displayName, avatarId = avatarId, avatarAsset = asset, avatarUrl = url)
         }
     }
-    val nextMessages = messages.mapRetaining { it.withPerson(person, keepSignedUrls) }
-    val nextPinnedMessages = pinnedMessages.mapRetaining { it.withPerson(person, keepSignedUrls) }
-    val nextPendingMessage = pendingMessage?.let { pending ->
+    val nextMessages = if (previousRaw != null && previousResolved != null && messages === previousRaw.messages) {
+        previousResolved.messages
+    } else messages.mapRetaining { it.withPerson(person, keepSignedUrls) }
+    val nextPinnedMessages = if (previousRaw != null && previousResolved != null && pinnedMessages === previousRaw.pinnedMessages) {
+        previousResolved.pinnedMessages
+    } else pinnedMessages.mapRetaining { it.withPerson(person, keepSignedUrls) }
+    val nextPendingMessage = if (previousRaw != null && previousResolved != null && pendingMessage === previousRaw.pendingMessage) {
+        previousResolved.pendingMessage
+    } else pendingMessage?.let { pending ->
         val author = pending.author?.withPerson(person, keepSignedUrls)
         if (author === pending.author) pending else pending.copy(author = author)
     }
-    val nextPinIntents = pinIntents.mapValuesRetaining { intent ->
-        intent.copy(message = intent.message.withPerson(person, keepSignedUrls), pin = intent.pin?.let { it.copy(author = it.author.withPerson(person, keepSignedUrls)) }).retaining(intent)
+    val nextPinIntents = if (previousRaw != null && previousResolved != null && pinIntents === previousRaw.pinIntents) {
+        previousResolved.pinIntents
+    } else pinIntents.mapValuesRetaining { intent ->
+        val nextMessage = intent.message.withPerson(person, keepSignedUrls)
+        val nextPin = intent.pin?.let { p ->
+            val pa = p.author.withPerson(person, keepSignedUrls)
+            if (pa === p.author) p else p.copy(author = pa)
+        }
+        if (nextMessage === intent.message && nextPin === intent.pin) intent else intent.copy(message = nextMessage, pin = nextPin)
     }
-    val nextReplyTargets = replyTargets.mapValuesRetaining { reply ->
+    val nextReplyTargets = if (previousRaw != null && previousResolved != null && replyTargets === previousRaw.replyTargets) {
+        previousResolved.replyTargets
+    } else replyTargets.mapValuesRetaining { reply ->
         val author = reply.author.withPerson(person, keepSignedUrls)
         if (author === reply.author) reply else reply.copy(author = author)
     }
-    val nextTypingAuthors = typingAuthors.mapRetaining { it.withPerson(person, keepSignedUrls) }
-    val nextFeedback = if (feedback.reports.none { it.reporter.id == id }) feedback else {
+    val nextTypingAuthors = if (previousRaw != null && previousResolved != null && typingAuthors === previousRaw.typingAuthors) {
+        previousResolved.typingAuthors
+    } else typingAuthors.mapRetaining { it.withPerson(person, keepSignedUrls) }
+    val nextFeedback = if (previousRaw != null && previousResolved != null && feedback === previousRaw.feedback) {
+        previousResolved.feedback
+    } else if (feedback.reports.none { it.reporter.id == id }) feedback else {
         val reports = feedback.reports.mapRetaining { report ->
             if (report.reporter.id != id) report else {
                 val reporter = report.reporter.withPerson(person, keepSignedUrls)
@@ -181,7 +318,9 @@ fun AppUiState.withPerson(person: ProfilePerson, keepSignedUrls: Boolean = false
         }
         if (reports === feedback.reports) feedback else feedback.copy(reports = reports)
     }
-    val nextVisit = visit?.let { visiting ->
+    val nextVisit = if (previousRaw != null && previousResolved != null && visit === previousRaw.visit) {
+        previousResolved.visit
+    } else visit?.let { visiting ->
         val reporter = visiting.reporter
         if (reporter != null && reporter.id == id) {
             val updated = reporter.withPerson(person, keepSignedUrls)
@@ -226,13 +365,6 @@ fun AppUiState.withPerson(person: ProfilePerson, keepSignedUrls: Boolean = false
         visit = nextVisit,
     )
 }
-
-/**
- * The view model resolves your own profile ([AppUiState.withAccountProfile]) on every state
- * emission, so copies that end up equal stay the same instances: equality checks stay cheap,
- * and lists in which nobody changed are not rebuilt.
- */
-private fun <T> T.retaining(previous: T): T = if (this == previous) previous else this
 
 /** [transform] applied to each item, or this same list when it returned every item unchanged. */
 internal inline fun <T> List<T>.mapRetaining(transform: (T) -> T): List<T> {
@@ -309,28 +441,41 @@ fun ChatMessage.withPerson(person: ProfilePerson, keepSignedUrls: Boolean = fals
 
 fun Reactor.withPerson(person: ProfilePerson): Reactor {
     if (id != person.id) return this
+    val nextUsername = person.username ?: username
+    val nextDisplayName = person.displayName ?: displayName
+    val nextAvatarId = person.avatarId ?: avatarId
     val (asset, url) = person.picture(avatarAsset, avatarUrl, keepSignedUrl = false)
-    return copy(username = person.username ?: username, displayName = person.displayName ?: displayName,
-        avatarId = person.avatarId ?: avatarId, avatarAsset = asset, avatarUrl = url)
+    if (nextUsername == username && nextDisplayName == displayName && nextAvatarId == avatarId &&
+        asset == avatarAsset && url == avatarUrl) return this
+    return copy(username = nextUsername, displayName = nextDisplayName, avatarId = nextAvatarId, avatarAsset = asset, avatarUrl = url)
 }
 
 /** Who reacted, with [person]'s current name and picture. */
-fun ReactorList.withPerson(person: ProfilePerson): ReactorList =
-    if (reactions.none { group -> group.authors.any { it.id == person.id } }) this
-    else copy(reactions = reactions.map { group -> group.copy(authors = group.authors.map { it.withPerson(person) }) })
+fun ReactorList.withPerson(person: ProfilePerson): ReactorList {
+    val next = reactions.mapRetaining { group ->
+        val authors = group.authors.mapRetaining { it.withPerson(person) }
+        if (authors === group.authors) group else group.copy(authors = authors)
+    }
+    return if (next === reactions) this else copy(reactions = next)
+}
 
 fun FeedbackReporter.withPerson(person: ProfilePerson, keepSignedUrls: Boolean = false): FeedbackReporter {
     if (id != person.id) return this
+    val nextUsername = person.username ?: username
+    val nextDisplayName = person.displayName ?: displayName
+    val nextAvatarId = person.avatarId ?: avatarId
     val (asset, url) = person.picture(avatarAsset, avatarUrl, keepSignedUrls)
-    return copy(username = person.username ?: username, displayName = person.displayName ?: displayName,
-        avatarId = person.avatarId ?: avatarId, avatarAsset = asset, avatarUrl = url)
+    if (nextUsername == username && nextDisplayName == displayName && nextAvatarId == avatarId &&
+        asset == avatarAsset && url == avatarUrl) return this
+    return copy(username = nextUsername, displayName = nextDisplayName, avatarId = nextAvatarId, avatarAsset = asset, avatarUrl = url)
 }
 
 /** A loaded or cached conversation page with [person]'s current name and picture. */
-fun ChatHistory.withPerson(person: ProfilePerson, keepSignedUrls: Boolean = false): ChatHistory = copy(
-    messages = messages.map { it.withPerson(person, keepSignedUrls) },
-    pinnedMessages = pinnedMessages.map { it.withPerson(person, keepSignedUrls) },
-)
+fun ChatHistory.withPerson(person: ProfilePerson, keepSignedUrls: Boolean = false): ChatHistory {
+    val nextMessages = messages.mapRetaining { it.withPerson(person, keepSignedUrls) }
+    val nextPinned = pinnedMessages.mapRetaining { it.withPerson(person, keepSignedUrls) }
+    return if (nextMessages === messages && nextPinned === pinnedMessages) this else copy(messages = nextMessages, pinnedMessages = nextPinned)
+}
 
 /**
  * `space.updated`: that space's name and icon in the rail, invitations, the open space (header,

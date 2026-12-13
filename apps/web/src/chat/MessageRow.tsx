@@ -372,8 +372,10 @@ export interface MessageRowProps {
   dateTimeFormatter: Formatter;
   /** The divider's day, which the time's hover label leads with. */
   dayFormatter: Formatter;
-  /** Profile-card display names by account, most specific first. */
+  /** Profile-card display names by account, most specific first; omitted when the message has no user mentions. */
   mentionNames?: ReadonlyMap<string, string>;
+  /** Pre-validated attachments from the caller, avoiding a second `attachmentsOf` pass per row. */
+  validAttachments?: ChatAttachment[];
   /** Only rows with files receive these. */
   attachmentProgress?: Record<string, number>;
   freshUrls?: FreshUrls;
@@ -415,6 +417,7 @@ function MessageRowView({
   dateTimeFormatter,
   dayFormatter,
   mentionNames,
+  validAttachments,
   attachmentProgress,
   freshUrls,
   localPreviews,
@@ -448,13 +451,17 @@ function MessageRowView({
   latestMessage.current = message;
   const rawAttachments = "content" in message ? message.content.attachments : message.attachments;
   const attachments = useMemo(() => {
+    if (validAttachments !== undefined) {
+      if (!validAttachments.length) return EMPTY_ATTACHMENTS;
+      return "content" in message ? withFreshUrls(validAttachments, freshUrls) : validAttachments;
+    }
     if (!rawAttachments?.length) return EMPTY_ATTACHMENTS;
     if ("content" in message) {
       const valid = attachmentsOf(message);
       return valid.length ? withFreshUrls(valid, freshUrls) : EMPTY_ATTACHMENTS;
     }
     return rawAttachments;
-  }, [rawAttachments, freshUrls, pending]);
+  }, [validAttachments, rawAttachments, freshUrls, pending]);
   const rawEmbeds = "content" in message ? (message.content as { embeds?: unknown }).embeds : message.embeds;
   const embeds = useMemo(() => {
     if (deleted || !Array.isArray(rawEmbeds) || !rawEmbeds.length) return EMPTY_EMBEDS;
@@ -915,10 +922,10 @@ const MessageTools = memo(function MessageTools({
   // The action buttons are always in the row, for Tab and screen readers, but
   // hidden until the pointer or focus is in it. Their icons were a third of each
   // row's elements, so only a row that shows its buttons draws them.
-  const latestQuick = useQuickReactions();
   const [engaged, setEngaged] = useState(false);
   useImperativeHandle(ref, () => ({ setEngaged }), []);
   const tools = useSyncExternalStore(subscribeToolsShown, toolsAlwaysShown, () => false) || engaged || !!actionMode;
+  const latestQuick = useQuickReactions();
   // A new quick-reaction list waits until the pointer and focus leave, so a
   // button never moves under them.
   const [quickReactions, setQuickReactions] = useState(latestQuick);

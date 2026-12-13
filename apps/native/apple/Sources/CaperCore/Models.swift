@@ -1608,7 +1608,7 @@ public struct PendingMessage: Equatable, Sendable {
     /// Ids join the server's idempotency hash, so retries resend the same ids.
     public var attachmentIDs: [String] { attachments.map(\.id) }
 
-    public init(id: String, text: String, attachments: [ChatAttachment] = [], createdAt: String = ISO8601DateFormatter().string(from: Date()),
+    public init(id: String, text: String, attachments: [ChatAttachment] = [], createdAt: String = CaperDates.formatISO8601(Date()),
                 threadRootId: String? = nil, broadcast: Bool = false, replyTo: MessageReply? = nil, gif: ChatGif? = nil, suppressEmbeds: Bool = false,
                 embeds: [ChatEmbed] = []) {
         self.id = id

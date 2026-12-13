@@ -60,7 +60,15 @@ unsafe fn string(env: *mut JNIEnv, text: jstring) -> Option<String> {
     if len == 0 {
         return Some(String::new());
     }
-    let mut units = vec![0u16; len as usize];
+    let len_usize = len as usize;
+    const STACK_UNITS: usize = 256;
+    if len_usize <= STACK_UNITS {
+        let mut stack = [0u16; STACK_UNITS];
+        // SAFETY: `stack` has room for `len` UTF-16 units (`len <= STACK_UNITS`).
+        unsafe { region(env, text, 0, len, stack.as_mut_ptr()) };
+        return Some(String::from_utf16_lossy(&stack[..len_usize]));
+    }
+    let mut units = vec![0u16; len_usize];
     // SAFETY: `units` holds exactly `len` UTF-16 units.
     unsafe { region(env, text, 0, len, units.as_mut_ptr()) };
     Some(String::from_utf16_lossy(&units))

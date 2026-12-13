@@ -180,7 +180,9 @@ export function draftMentionSegments(
 
 /** Splits message text into plain runs and mentions the server resolved. */
 export function mentionSegments(text: string, mentions: ChatMention[] | undefined): MentionSegment[] {
-  if (!text.includes("@")) return text ? [{ text, mention: false }] : [{ text: "", mention: false }];
+  if (!text.includes("@")) {
+    return text || !Array.isArray(mentions) || !mentions.length ? [{ text, mention: false }] : [];
+  }
   const resolved = new Map<string, MentionedUser | undefined>();
   for (const mention of mentionList(mentions)) {
     if (mention.type === "user" && typeof mention.username === "string" && typeof mention.id === "string") {

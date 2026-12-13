@@ -24,7 +24,7 @@ async fn dispatch(
         .ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, "sign in required"))?;
     state.media_channel = Some(channel);
     state.media_session = Some(Sha256::digest(token.as_bytes()).to_vec());
-    state.check_media_access().await?;
+    let bits = state.check_media_access_bits().await?;
     let mut monitor = false;
     if let Some(token) = request
         .headers()
@@ -52,7 +52,7 @@ async fn dispatch(
         _ => 0,
     };
     if required != 0 {
-        state.require_media_permission(required).await?;
+        permissions::require(bits, required)?;
     }
     // Reuse every signaling handler, including monitor and TURN lifecycles. The
     // channel is server-selected state, never a client-supplied provider session.
@@ -78,32 +78,91 @@ async fn dispatch(
 static MEDIA_ROUTER: std::sync::LazyLock<Router<AppState>> = std::sync::LazyLock::new(media_routes);
 
 impl AppState {
-    pub(super) async fn check_media_access(&self) -> Result<(), ApiError> {
+    /// Verifies the account session, channel participation, DM voice eligibility,
+    /// and resolves space channel permission bits in one SQL round trip.
+    /// Returns `None` for DMs, the public room, or feedback-team visitors
+    /// (`NULLIF(bits, 0)`), matching [`require_media_permission`].
+    async fn check_media_access_bits(&self) -> Result<Option<i64>, ApiError> {
         let Some(channel) = &self.media_channel else {
-            return Ok(());
+            return Ok(None);
         };
         let pool = self.database.as_ref().ok_or_else(chat::unavailable)?;
         let session = self
             .media_session
             .as_deref()
             .ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, "sign in required"))?;
-        let user = crate::spaces::session_user(pool, session).await?;
-        let access = crate::spaces::channel_participation(pool, channel, Some(user)).await?;
-        // Outside a space, only a DM that may hold a call has voice.
-        if access.space_id.is_none()
-            && !sqlx::query_scalar::<_, bool>("SELECT public.direct_call_member($1,$2)")
-                .bind(access.id)
-                .bind(user)
-                .fetch_one(pool)
-                .await
-                .map_err(|_| chat::unavailable())?
-        {
+        let (session_ok, access_ok, voice_ok, bits): (bool, bool, Option<bool>, Option<i64>) =
+            sqlx::query_as(
+                "WITH caller AS (
+                     SELECT u.id FROM public.account_sessions a
+                     JOIN public.users u ON u.id = a.user_id
+                     WHERE a.token_hash = $2 AND a.revoked_at IS NULL AND a.expires_at > now()
+                       AND u.deleted_at IS NULL AND u.username IS NOT NULL AND u.display_name IS NOT NULL
+                 ), channel_row AS (
+                     SELECT c.id, c.space_id, s.deleted_at AS space_deleted_at, s.demo AS space_demo
+                     FROM public.channels c
+                     LEFT JOIN public.spaces s ON s.id = c.space_id
+                     WHERE c.external_id = $1 AND c.deleted_at IS NULL
+                 )
+                 SELECT caller.id IS NOT NULL,
+                        access.id IS NOT NULL,
+                        access.voice_ok,
+                        access.bits
+                 FROM (SELECT 1) AS _
+                 LEFT JOIN caller ON true
+                 LEFT JOIN LATERAL (
+                     SELECT cr.id,
+                            (cr.space_id IS NOT NULL OR public.direct_call_member(cr.id, caller.id)) AS voice_ok,
+                            CASE WHEN cr.space_id IS NULL THEN NULL ELSE NULLIF(p.bits, 0) END AS bits
+                     FROM channel_row cr
+                     CROSS JOIN LATERAL (
+                         SELECT CASE WHEN cr.space_id IS NULL THEN NULL
+                                     ELSE public.channel_permissions(cr.id, caller.id) END AS bits
+                         OFFSET 0
+                     ) p
+                     WHERE caller.id IS NOT NULL
+                       AND (
+                         (cr.space_id IS NOT NULL AND cr.space_deleted_at IS NULL AND NOT cr.space_demo
+                          AND EXISTS (SELECT 1 FROM public.space_members sm
+                                      WHERE sm.space_id = cr.space_id AND sm.user_id = caller.id AND sm.deleted_at IS NULL)
+                          AND p.bits & 1 <> 0
+                          AND EXISTS (SELECT 1 FROM public.channel_joins cj
+                                      WHERE cj.channel_id = cr.id AND cj.user_id = caller.id AND cj.deleted_at IS NULL))
+                         OR (cr.space_id IS NULL AND EXISTS (
+                             SELECT 1 FROM public.direct_conversations d
+                             JOIN public.users lo ON lo.id = d.low_user_id
+                             JOIN public.users hi ON hi.id = d.high_user_id
+                             WHERE d.channel_id = cr.id AND caller.id IN (d.low_user_id, d.high_user_id)
+                               AND lo.deleted_at IS NULL AND hi.deleted_at IS NULL))
+                         OR (cr.space_id IS NULL AND public.direct_group_member(cr.id, caller.id))
+                         OR ((cr.space_id IS NULL OR (cr.space_deleted_at IS NULL AND NOT cr.space_demo))
+                             AND public.feedback_access(cr.id, caller.id))
+                       )
+                     LIMIT 1
+                 ) access ON true",
+            )
+            .bind(channel)
+            .bind(session)
+            .fetch_one(pool)
+            .await
+            .map_err(|_| chat::unavailable())?;
+        if !session_ok {
+            return Err(ApiError::new(StatusCode::UNAUTHORIZED, "unauthorized"));
+        }
+        if !access_ok {
+            return Err(crate::spaces::not_found());
+        }
+        if voice_ok != Some(true) {
             return Err(ApiError::new(
                 StatusCode::NOT_FOUND,
                 "voice channel not found",
             ));
         }
-        Ok(())
+        Ok(bits)
+    }
+
+    pub(super) async fn check_media_access(&self) -> Result<(), ApiError> {
+        self.check_media_access_bits().await.map(|_| ())
     }
 
     /// 403 `missing permission` unless this account holds `bits` in this

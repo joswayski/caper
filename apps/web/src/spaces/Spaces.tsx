@@ -347,6 +347,81 @@ function trackMenu(menu: HTMLDetailsElement) {
   menuObservers.set(menu, observer);
 }
 
+/** Lazily mounts a sidebar `<details>` popover menu body only while open, preserving placement and focus. */
+function LazyChannelMenu({
+  className,
+  summaryLabel,
+  summaryTitle,
+  children,
+}: {
+  className: string;
+  summaryLabel: string;
+  summaryTitle: string;
+  children: () => ReactNode;
+}) {
+  const detailsRef = useRef<HTMLDetailsElement>(null);
+  const [open, setOpen] = useState(false);
+  useLayoutEffect(() => {
+    const menu = detailsRef.current;
+    if (!menu) return;
+    if (open && menu.open) trackMenu(menu);
+    return () => {
+      menuObservers.get(menu)?.disconnect();
+      menuObservers.delete(menu);
+    };
+  }, [open]);
+  return (
+    <details
+      ref={detailsRef}
+      className={className}
+      onToggle={(event) => {
+        const isOpen = event.currentTarget.open;
+        if (!isOpen) trackMenu(event.currentTarget);
+        setOpen(isOpen);
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && event.currentTarget.open) {
+          // Handled here, so an open thread does not also close.
+          event.preventDefault();
+          event.currentTarget.open = false;
+          event.currentTarget.querySelector("summary")?.focus();
+        }
+      }}
+      onBlur={leaveMenu}
+    >
+      <summary className="channel-manage" aria-label={summaryLabel} title={summaryTitle}>
+        <MoreHorizontal aria-hidden="true" />
+      </summary>
+      {open && (
+        <div className="space-actions" popover="manual">
+          {children()}
+        </div>
+      )}
+    </details>
+  );
+}
+
+/** Preserves the input array's referential identity when `map` returns every element unchanged. */
+function sameOrMapped<T>(list: T[], map: (item: T) => T): T[] {
+  let next: T[] | undefined;
+  for (let i = 0; i < list.length; i++) {
+    const mapped = map(list[i]);
+    if (mapped !== list[i]) {
+      if (!next) next = list.slice(0, i);
+      next.push(mapped);
+    } else if (next) {
+      next.push(mapped);
+    }
+  }
+  return next ?? list;
+}
+
+const EMPTY_SPACE_DETAIL: SpaceDetail = {
+  space: { id: "", name: "Direct messages", ownerId: "" },
+  channels: [],
+  members: [],
+};
+
 /** What a space menu's items open, in the header and beside a rail tile. */
 type SpaceAction = "browse" | "invite" | "settings" | "leave";
 
@@ -3253,52 +3328,39 @@ const DirectNavigation = memo(function DirectNavigation({
                       )
                     )}
                   </button>
-                  <details
+                  <LazyChannelMenu
                     className="channel-menu direct-menu"
-                    onToggle={(event) => trackMenu(event.currentTarget)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Escape" && event.currentTarget.open) {
-                        // Handled here, so an open thread does not also close.
-                        event.preventDefault();
-                        event.currentTarget.open = false;
-                        event.currentTarget.querySelector("summary")?.focus();
-                      }
-                    }}
-                    onBlur={leaveMenu}
+                    summaryLabel={`Options for ${title}`}
+                    summaryTitle={`Conversation options for ${title}`}
                   >
-                    <summary
-                      className="channel-manage"
-                      aria-label={`Options for ${title}`}
-                      title={`Conversation options for ${title}`}
-                    >
-                      <MoreHorizontal aria-hidden="true" />
-                    </summary>
-                    <div className="space-actions" popover="manual">
-                      <DirectNotificationItems
-                        loaded={notifications.loaded}
-                        off={conversationNotifications?.level === "nothing"}
-                        mutedUntil={conversationNotifications?.mutedUntil ?? null}
-                        onChange={(change) =>
-                          onSaveNotifications(errorKey, () => changeDirectNotifications(conversation.id, change))
-                        }
-                      />
-                      {conversation.group && (
-                        <button
-                          type="button"
-                          aria-haspopup="dialog"
-                          onClick={(event) => {
-                            const menu = event.currentTarget.closest("details")!;
-                            menu.open = false;
-                            menu.querySelector("summary")?.focus();
-                            onLeaveGroup(conversation);
-                          }}
-                        >
-                          <LogOut aria-hidden="true" />
-                          Leave group
-                        </button>
-                      )}
-                    </div>
-                  </details>
+                    {() => (
+                      <>
+                        <DirectNotificationItems
+                          loaded={notifications.loaded}
+                          off={conversationNotifications?.level === "nothing"}
+                          mutedUntil={conversationNotifications?.mutedUntil ?? null}
+                          onChange={(change) =>
+                            onSaveNotifications(errorKey, () => changeDirectNotifications(conversation.id, change))
+                          }
+                        />
+                        {conversation.group && (
+                          <button
+                            type="button"
+                            aria-haspopup="dialog"
+                            onClick={(event) => {
+                              const menu = event.currentTarget.closest("details")!;
+                              menu.open = false;
+                              menu.querySelector("summary")?.focus();
+                              onLeaveGroup(conversation);
+                            }}
+                          >
+                            <LogOut aria-hidden="true" />
+                            Leave group
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </LazyChannelMenu>
                 </div>
                 {notificationError === errorKey && (
                   <p className="space-sidebar-error notification-error" role="alert">
@@ -3499,10 +3561,12 @@ export default function Spaces({
   const [directSnapshots, setDirects] = useState<DirectConversation[]>(initialDirects ?? []);
   const directs = useMemo(
     () =>
-      directSnapshots.map((conversation): DirectConversation => {
+      sameOrMapped(directSnapshots, (conversation): DirectConversation => {
         if (conversation.group) {
-          const members = conversation.group.members.map((member) => withLatestProfile(member, account, profiles));
-          return members.every((member, index) => member === conversation.group.members[index])
+          const members = sameOrMapped(conversation.group.members, (member) =>
+            withLatestProfile(member, account, profiles),
+          );
+          return members === conversation.group.members
             ? conversation
             : { ...conversation, group: { ...conversation.group, members } };
         }
@@ -3552,7 +3616,7 @@ export default function Spaces({
   // Loaded once signed in and again whenever a DM or one of those dialogs opens.
   const [peopleSnapshot, setPeople] = useState<Person[]>();
   const people = useMemo(
-    () => peopleSnapshot?.map((person) => withLatestProfile(person, account, profiles)),
+    () => peopleSnapshot && sameOrMapped(peopleSnapshot, (person) => withLatestProfile(person, account, profiles)),
     [peopleSnapshot, account, profiles],
   );
   const directId = directView?.conversation.id;
@@ -3579,19 +3643,37 @@ export default function Spaces({
       current = false;
     };
   }, [directId, account?.id, peopleDialog]);
-  const detailSnapshot =
-    view?.detail ??
-    (!spaces.length
-      ? { space: { id: "", name: "Direct messages", ownerId: "" }, channels: [], members: [] }
-      : undefined);
-  const detail = useMemo(
-    () =>
-      detailSnapshot && {
-        ...detailSnapshot,
-        members: detailSnapshot.members.map((member) => withLatestProfile(member, account, profiles)),
-      },
-    [detailSnapshot, account, profiles],
-  );
+  const detailSnapshot = view?.detail ?? (!spaces.length ? EMPTY_SPACE_DETAIL : undefined);
+  const detail = useMemo(() => {
+    if (!detailSnapshot) return undefined;
+    const members = sameOrMapped(detailSnapshot.members, (member) => withLatestProfile(member, account, profiles));
+    return members === detailSnapshot.members ? detailSnapshot : { ...detailSnapshot, members };
+  }, [detailSnapshot, account, profiles]);
+  const unreadChannelIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const space of unreadSpaces) {
+      for (const entry of space.channels) ids.add(entry.id);
+    }
+    return ids;
+  }, [unreadSpaces]);
+  const { joinedChannels, uncategorized, channelsByCategory } = useMemo(() => {
+    const joined: Channel[] = [];
+    const categoryIds = new Set(detail?.categories?.map((category) => category.id));
+    const uncat: Channel[] = [];
+    const byCategory = new Map<string, Channel[]>();
+    for (const item of detail?.channels ?? []) {
+      if (item.joined === false) continue;
+      joined.push(item);
+      if (!item.categoryId || !categoryIds.has(item.categoryId)) {
+        uncat.push(item);
+      } else {
+        let bucket = byCategory.get(item.categoryId);
+        if (!bucket) byCategory.set(item.categoryId, (bucket = []));
+        bucket.push(item);
+      }
+    }
+    return { joinedChannels: joined, uncategorized: uncat, channelsByCategory: byCategory };
+  }, [detail?.channels, detail?.categories]);
   const navigation = useRef(createSpaceNavigation());
   // Keep roster snapshots across panel unmounts, but never across accounts.
   const presenceSnapshots = useMemo(() => new Map<string, Record<string, PresenceStatus>>(), [account?.id]);
@@ -5404,32 +5486,10 @@ export default function Spaces({
       </StatusPage>
     );
 
-  const joinedChannels = detail.channels.filter((item) => item.joined !== false);
-  const categoryIds = new Set((detail.categories ?? []).map((category) => category.id));
-  const uncategorized: typeof joinedChannels = [];
-  const channelsByCategory = new Map<string, typeof joinedChannels>();
-  for (const item of joinedChannels) {
-    if (!item.categoryId || !categoryIds.has(item.categoryId)) {
-      uncategorized.push(item);
-    } else {
-      let bucket = channelsByCategory.get(item.categoryId);
-      if (!bucket) {
-        bucket = [];
-        channelsByCategory.set(item.categoryId, bucket);
-      }
-      bucket.push(item);
-    }
-  }
   const collapsedCategorySet = new Set(collapsedCategories);
+  const unreadSpaceIds = new Set(unreadSpaces.map((space) => space.id));
   const spaceNotifications = overrideFor(notifications, { spaceId: detail.space.id });
   const spaceMuted = isMuted(spaceNotifications?.mutedUntil);
-  const unreadSpaceIds = new Set<string>();
-  const unreadChannelKeys = new Set<string>();
-  for (const space of unreadSpaces) {
-    unreadSpaceIds.add(space.id);
-    for (const entry of space.channels) unreadChannelKeys.add(`${space.id}:${entry.id}`);
-  }
-  const channelUnread = (spaceId: string, channelId: string) => unreadChannelKeys.has(`${spaceId}:${channelId}`);
   const directListed = (conversation: DirectConversation) =>
     !isMuted(overrideFor(notifications, { conversationId: conversation.id })?.mutedUntil) &&
     !(conversation.peer && blockedIds.has(conversation.peer.id)) &&
@@ -5453,11 +5513,11 @@ export default function Spaces({
     if (modal) return;
     if (event.altKey && !event.ctrlKey && !event.metaKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
       // The sidebar's conversations in its order: this space's channels, then your
-      // notes and DMs (requests stay behind their toggle). Built lazily on keypress.
+      // notes and DMs (requests stay behind their toggle). Built lazily on shortcut press.
       const sidebarOrder = [
         ...joinedChannels.map((item) => ({
           id: item.id,
-          unread: channelUnread(detail.space.id, item.id),
+          unread: unreadChannelIds.has(item.id),
           open: () => choose(detail.space.id, item.id),
         })),
         ...[...(selfDirect ? [selfDirect] : []), ...directs.filter((item) => item !== selfDirect)]
@@ -5501,7 +5561,7 @@ export default function Spaces({
           key: `channel:${item.id}`,
           name: item.name,
           detail: spaceDetail.space.name,
-          unread: channelUnread(spaceDetail.space.id, item.id),
+          unread: unreadChannelIds.has(item.id),
           icon: item.private ? <LockKeyhole aria-hidden="true" /> : <Hash aria-hidden="true" />,
           open: () => choose(spaceDetail.space.id, item.id),
         });
@@ -5569,7 +5629,7 @@ export default function Spaces({
       {browseOpen && (
         <BrowseChannelsDialog
           detail={detail}
-          unread={(channelId) => unreadSpaces.some((space) => space.channels.some((entry) => entry.id === channelId))}
+          unread={(channelId) => unreadChannelIds.has(channelId)}
           onClose={() => setBrowseOpen(false)}
           onPreview={(item) => choose(detail.space.id, item.id)}
           onManage={
@@ -5796,7 +5856,7 @@ export default function Spaces({
             {item.private ? <LockKeyhole aria-hidden="true" /> : <Hash aria-hidden="true" />}
             <span>{item.name}</span>
             {item.private && <span className="sr-only">, private</span>}
-            {unreadSpaces.some((space) => space.channels.some((entry) => entry.id === item.id)) && (
+            {unreadChannelIds.has(item.id) && (
               <>
                 <i className="channel-unread" aria-hidden="true" />
                 <span className="sr-only">, unread activity</span>
@@ -5812,77 +5872,70 @@ export default function Spaces({
           </button>
           {voice?.join}
           {!detail.space.demo && (
-            <details
+            <LazyChannelMenu
               className="channel-menu"
-              onToggle={(event) => trackMenu(event.currentTarget)}
-              onKeyDown={(event) => {
-                if (event.key === "Escape" && event.currentTarget.open) {
-                  // Handled here, so an open thread does not also close.
-                  event.preventDefault();
-                  event.currentTarget.open = false;
-                  event.currentTarget.querySelector("summary")?.focus();
-                }
-              }}
-              onBlur={leaveMenu}
+              summaryLabel={`Manage ${item.name}`}
+              summaryTitle={`Manage ${item.name}`}
             >
-              <summary className="channel-manage" aria-label={`Manage ${item.name}`} title={`Manage ${item.name}`}>
-                <MoreHorizontal aria-hidden="true" />
-              </summary>
-              <div className="space-actions" popover="manual">
-                {has(permissions, "CREATE_INVITES") && !item.private && (
-                  <button
-                    type="button"
-                    onClick={(event) => {
-                      closeMenu(event.currentTarget.closest("details")!);
-                      setInviteChannelId(item.id);
-                      setDialog("invite-people");
+              {() => (
+                <>
+                  {has(permissions, "CREATE_INVITES") && !item.private && (
+                    <button
+                      type="button"
+                      onClick={(event) => {
+                        closeMenu(event.currentTarget.closest("details")!);
+                        setInviteChannelId(item.id);
+                        setDialog("invite-people");
+                      }}
+                    >
+                      <UserPlus aria-hidden="true" />
+                      Invite people…
+                    </button>
+                  )}
+                  <LevelNotificationItems
+                    noun="channel"
+                    loaded={notifications.loaded}
+                    level={itemNotifications?.level ?? null}
+                    inherited={inheritedLevel(notifications, { spaceId: detail.space.id, channelId: item.id })}
+                    mutedUntil={itemNotifications?.mutedUntil ?? null}
+                    mutedWithSpace={spaceMuted}
+                    onChange={(change) => {
+                      const spaceId = detail.space.id;
+                      saveNotifications(`channel:${item.id}`, () =>
+                        changeChannelNotifications(spaceId, item.id, change),
+                      );
                     }}
-                  >
-                    <UserPlus aria-hidden="true" />
-                    Invite people…
-                  </button>
-                )}
-                <LevelNotificationItems
-                  noun="channel"
-                  loaded={notifications.loaded}
-                  level={itemNotifications?.level ?? null}
-                  inherited={inheritedLevel(notifications, { spaceId: detail.space.id, channelId: item.id })}
-                  mutedUntil={itemNotifications?.mutedUntil ?? null}
-                  mutedWithSpace={spaceMuted}
-                  onChange={(change) => {
-                    const spaceId = detail.space.id;
-                    saveNotifications(`channel:${item.id}`, () => changeChannelNotifications(spaceId, item.id, change));
-                  }}
-                />
-                {channelSettings && (
+                  />
+                  {channelSettings && (
+                    <button
+                      type="button"
+                      onClick={(event) => {
+                        const menu = event.currentTarget.closest("details")!;
+                        menu.open = false;
+                        menu.querySelector("summary")?.focus();
+                        setManageChannel(item);
+                      }}
+                    >
+                      <Settings aria-hidden="true" />
+                      Channel settings
+                    </button>
+                  )}
                   <button
                     type="button"
+                    disabled={membershipPending}
                     onClick={(event) => {
                       const menu = event.currentTarget.closest("details")!;
                       menu.open = false;
                       menu.querySelector("summary")?.focus();
-                      setManageChannel(item);
+                      setLeavingChannel(item);
                     }}
                   >
-                    <Settings aria-hidden="true" />
-                    Channel settings
+                    <LogOut aria-hidden="true" />
+                    Leave channel
                   </button>
-                )}
-                <button
-                  type="button"
-                  disabled={membershipPending}
-                  onClick={(event) => {
-                    const menu = event.currentTarget.closest("details")!;
-                    menu.open = false;
-                    menu.querySelector("summary")?.focus();
-                    setLeavingChannel(item);
-                  }}
-                >
-                  <LogOut aria-hidden="true" />
-                  Leave channel
-                </button>
-              </div>
-            </details>
+                </>
+              )}
+            </LazyChannelMenu>
           )}
         </div>
       );

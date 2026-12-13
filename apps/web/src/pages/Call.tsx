@@ -6,6 +6,7 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -71,8 +72,9 @@ import { sessionDuration } from "../media/session-duration";
 import { playVoiceSound, startVoiceRing, voiceSoundFor, type VoiceSoundState } from "../media/voice-sounds";
 import type { CallViewState, Participant } from "../media/types";
 import { DEFAULT_VOICE_PROCESSING_STRENGTH } from "../media/voice-processing";
-import MicPlayback, { SpeakerTest } from "./MicPlayback";
-import AudioDiagnostics from "./AudioDiagnostics";
+const MicPlayback = lazy(() => import("./MicPlayback"));
+const SpeakerTest = lazy(() => import("./MicPlayback").then((module) => ({ default: module.SpeakerTest })));
+const AudioDiagnostics = lazy(() => import("./AudioDiagnostics"));
 import AudioDevicePicker from "./AudioDevicePicker";
 import VoiceActivity from "./VoiceActivity";
 import { Speaking, SpeakingStore } from "./speaking";
@@ -2715,34 +2717,140 @@ export default function Call({
   // A DM that can hold a call offers it from its header: start or join it there,
   // or hang up while you are in it.
   const inThisCall = !!channel && !idle && voiceChannel?.id === channel.id;
-  const callButton = channel?.direct && !voiceless && (
-    <Tooltip
-      content={
-        inThisCall
-          ? "Leave call"
-          : joinUnavailable
-            ? available === false
-              ? "Calls aren’t available right now."
-              : "Checking call availability…"
-            : inVoiceHere > 0
-              ? "Join the call"
-              : "Start a call"
-      }
-    >
-      <button
-        type="button"
-        className="member-list-toggle call-toggle"
-        data-active={inThisCall ? "" : undefined}
-        aria-label={inThisCall ? "Leave call" : inVoiceHere > 0 ? "Join the call" : "Start a call"}
-        aria-disabled={!inThisCall && joinBlocked}
-        onPointerEnter={() => {
-          if (!inThisCall) prepareJoin(channel.id);
-        }}
-        onClick={() => (inThisCall ? leave() : joinChannel(channel.id))}
-      >
-        {inThisCall ? <PhoneOff aria-hidden="true" /> : <Phone aria-hidden="true" />}
-      </button>
-    </Tooltip>
+  const callActionsRef = useRef({ prepareJoin, leave, joinChannel, changeMembers: members.change });
+  callActionsRef.current = { prepareJoin, leave, joinChannel, changeMembers: members.change };
+  const channelIdForCall = channel?.id;
+  const isDirectChannel = !!channel?.direct;
+  const callButton = useMemo(
+    () =>
+      isDirectChannel && !voiceless && channelIdForCall ? (
+        <Tooltip
+          content={
+            inThisCall
+              ? "Leave call"
+              : joinUnavailable
+                ? available === false
+                  ? "Calls aren’t available right now."
+                  : "Checking call availability…"
+                : inVoiceHere > 0
+                  ? "Join the call"
+                  : "Start a call"
+          }
+        >
+          <button
+            type="button"
+            className="member-list-toggle call-toggle"
+            data-active={inThisCall ? "" : undefined}
+            aria-label={inThisCall ? "Leave call" : inVoiceHere > 0 ? "Join the call" : "Start a call"}
+            aria-disabled={!inThisCall && joinBlocked}
+            onPointerEnter={() => {
+              if (!inThisCall) callActionsRef.current.prepareJoin(channelIdForCall);
+            }}
+            onClick={() =>
+              inThisCall ? callActionsRef.current.leave() : callActionsRef.current.joinChannel(channelIdForCall)
+            }
+          >
+            {inThisCall ? <PhoneOff aria-hidden="true" /> : <Phone aria-hidden="true" />}
+          </button>
+        </Tooltip>
+      ) : (
+        false
+      ),
+    [isDirectChannel, voiceless, channelIdForCall, inThisCall, joinUnavailable, available, inVoiceHere, joinBlocked],
+  );
+  const chatComposerBanner = useMemo(
+    () =>
+      // Phones show the conversation alone, so voice errors come with it.
+      inlineVoiceError && voiceError && !audioPanel ? (
+        <>
+          {composerBanner}
+          <p className="voice-error voice-error-inline" role="alert">
+            <span>{voiceError}</span>
+            <button
+              type="button"
+              aria-label="Dismiss voice error"
+              title="Dismiss"
+              onClick={() => setVoiceError(undefined)}
+            >
+              <X aria-hidden="true" />
+            </button>
+          </p>
+        </>
+      ) : (
+        composerBanner
+      ),
+    [inlineVoiceError, voiceError, audioPanel, composerBanner],
+  );
+  const chatHeaderLeading = useMemo(
+    () =>
+      onNavigationToggle && (
+        <button className="navigation-toggle" type="button" aria-label="Back to Browse" onClick={onNavigationToggle}>
+          <ArrowLeft aria-hidden="true" />
+        </button>
+      ),
+    [onNavigationToggle],
+  );
+  const chatHeaderMenu = useMemo(
+    () =>
+      (membersPanel || headerMenuItems) && (
+        <>
+          {membersPanel && (
+            <button
+              type="button"
+              aria-expanded={membersVisible}
+              aria-controls={membersVisible ? "space-member-list" : undefined}
+              onClick={() => callActionsRef.current.changeMembers(!membersVisible)}
+            >
+              <Users aria-hidden="true" />
+              {membersVisible ? "Hide members" : "Members"}
+              {memberCount != null && <small>{memberCount}</small>}
+            </button>
+          )}
+          {headerMenuItems}
+        </>
+      ),
+    [membersPanel, headerMenuItems, membersVisible, memberCount],
+  );
+  const chatHeaderActions = useMemo(
+    () => (
+      <div className="voice-actions">
+        {!audioPanel && actionError && (
+          <div className="room-error chat-refresh-error" role="alert">
+            {actionError}
+          </div>
+        )}
+        {channelJoined && channelActions}
+        {callButton}
+        {onGroupSettings && (
+          <Tooltip content="Group settings">
+            <button
+              type="button"
+              className="member-list-toggle"
+              aria-label="Group settings"
+              aria-haspopup="dialog"
+              onClick={onGroupSettings}
+            >
+              <Users aria-hidden="true" />
+            </button>
+          </Tooltip>
+        )}
+        {membersPanel && (
+          <Tooltip content={membersVisible ? "Hide member list" : "Show member list"}>
+            <button
+              type="button"
+              className="member-list-toggle"
+              aria-label={membersVisible ? "Hide member list" : "Show member list"}
+              aria-expanded={membersVisible}
+              aria-controls={membersVisible ? "space-member-list" : undefined}
+              onClick={() => callActionsRef.current.changeMembers(!membersVisible)}
+            >
+              <Users aria-hidden="true" />
+            </button>
+          </Tooltip>
+        )}
+      </div>
+    ),
+    [audioPanel, actionError, channelJoined, channelActions, callButton, onGroupSettings, membersPanel, membersVisible],
   );
   let navigation: ReactNode;
   if (typeof channelNavigation === "function") navigation = channelNavigation(voiceFor, liveNow);
@@ -3140,27 +3248,7 @@ export default function Call({
               readOnly={!channelJoined}
               access={channel?.access}
               composerNotice={channelActions}
-              composerBanner={
-                // Phones show the conversation alone, so voice errors come with it.
-                inlineVoiceError && voiceError && !audioPanel ? (
-                  <>
-                    {composerBanner}
-                    <p className="voice-error voice-error-inline" role="alert">
-                      <span>{voiceError}</span>
-                      <button
-                        type="button"
-                        aria-label="Dismiss voice error"
-                        title="Dismiss"
-                        onClick={() => setVoiceError(undefined)}
-                      >
-                        <X aria-hidden="true" />
-                      </button>
-                    </p>
-                  </>
-                ) : (
-                  composerBanner
-                )
-              }
+              composerBanner={chatComposerBanner}
               onBlockAuthor={onBlockAuthor}
               onOnlineChange={onChatOnlineChange}
               onThreadChange={threadChange}
@@ -3182,77 +3270,11 @@ export default function Call({
               showTitle={!!channel || embedded}
               onAuthorChange={setChatAuthor}
               onLocalPresenceChange={accountPresence ? undefined : setLocalPresence}
-              headerLeading={
-                onNavigationToggle && (
-                  <button
-                    className="navigation-toggle"
-                    type="button"
-                    aria-label="Back to Browse"
-                    onClick={onNavigationToggle}
-                  >
-                    <ArrowLeft aria-hidden="true" />
-                  </button>
-                )
-              }
+              headerLeading={chatHeaderLeading}
               headerBelow={voiceStrip}
               headerSubtitle={headerSubtitle}
-              headerMenu={
-                (membersPanel || headerMenuItems) && (
-                  <>
-                    {membersPanel && (
-                      <button
-                        type="button"
-                        aria-expanded={membersVisible}
-                        aria-controls={membersVisible ? "space-member-list" : undefined}
-                        onClick={() => members.change(!membersVisible)}
-                      >
-                        <Users aria-hidden="true" />
-                        {membersVisible ? "Hide members" : "Members"}
-                        {memberCount != null && <small>{memberCount}</small>}
-                      </button>
-                    )}
-                    {headerMenuItems}
-                  </>
-                )
-              }
-              headerActions={
-                <div className="voice-actions">
-                  {!audioPanel && actionError && (
-                    <div className="room-error chat-refresh-error" role="alert">
-                      {actionError}
-                    </div>
-                  )}
-                  {channelJoined && channelActions}
-                  {callButton}
-                  {onGroupSettings && (
-                    <Tooltip content="Group settings">
-                      <button
-                        type="button"
-                        className="member-list-toggle"
-                        aria-label="Group settings"
-                        aria-haspopup="dialog"
-                        onClick={onGroupSettings}
-                      >
-                        <Users aria-hidden="true" />
-                      </button>
-                    </Tooltip>
-                  )}
-                  {membersPanel && (
-                    <Tooltip content={membersVisible ? "Hide member list" : "Show member list"}>
-                      <button
-                        type="button"
-                        className="member-list-toggle"
-                        aria-label={membersVisible ? "Hide member list" : "Show member list"}
-                        aria-expanded={membersVisible}
-                        aria-controls={membersVisible ? "space-member-list" : undefined}
-                        onClick={() => members.change(!membersVisible)}
-                      >
-                        <Users aria-hidden="true" />
-                      </button>
-                    </Tooltip>
-                  )}
-                </div>
-              }
+              headerMenu={chatHeaderMenu}
+              headerActions={chatHeaderActions}
             />
           )}
         </div>
@@ -3533,7 +3555,9 @@ export default function Call({
                       onChange={setOutputVolume}
                     />
                   </div>
-                  <SpeakerTest output={output} volume={outputVolume} />
+                  <LazyBoundary>
+                    <SpeakerTest output={output} volume={outputVolume} />
+                  </LazyBoundary>
                 </div>
               </div>
               {actionPending && (
@@ -3547,19 +3571,23 @@ export default function Call({
                 </button>
               )}
               {state.monitorStream && !actionPending && (
-                <MicPlayback
-                  key={`${state.noiseSuppression}:${deviceId}`}
-                  stream={state.monitorStream}
-                  output={output}
-                  volume={outputVolume}
-                  processingStrength={state.voiceProcessingStrength ?? DEFAULT_VOICE_PROCESSING_STRENGTH}
-                  onProcessingStrengthChange={(strength) => clientRef.current?.setVoiceProcessingStrength(strength)}
-                />
+                <LazyBoundary resetKey={`${state.noiseSuppression}:${deviceId}`}>
+                  <MicPlayback
+                    key={`${state.noiseSuppression}:${deviceId}`}
+                    stream={state.monitorStream}
+                    output={output}
+                    volume={outputVolume}
+                    processingStrength={state.voiceProcessingStrength ?? DEFAULT_VOICE_PROCESSING_STRENGTH}
+                    onProcessingStrengthChange={(strength) => clientRef.current?.setVoiceProcessingStrength(strength)}
+                  />
+                </LazyBoundary>
               )}
               {account?.debugEnabled && (
                 <details>
                   <summary>Audio diagnostics</summary>
-                  <AudioDiagnostics client={clientRef.current} />
+                  <LazyBoundary>
+                    <AudioDiagnostics client={clientRef.current} />
+                  </LazyBoundary>
                 </details>
               )}
             </>

@@ -656,9 +656,54 @@ fn retire(transceivers: &[RtpTransceiver]) {
     }
 }
 
-/// A decoded frame as BGRA rows: width, height and pixels, written into
-/// `pixels` (a spare frame's buffer, or empty) without zeroing it first.
-fn bgra_picture(buffer: &dyn VideoBuffer, mut pixels: Vec<u8>) -> Option<(u32, u32, Vec<u8>)> {
+/// Small fixed-size ring of `Arc<Vec<u8>>` pixel buffers. Reuses a slot
+/// whenever no UI consumer still holds it (`Arc::strong_count == 1`),
+/// eliminating steady-state heap allocations during 1080p screen-share
+/// rendering and local preview scaling.
+#[derive(Default)]
+pub(crate) struct FramePool {
+    slots: [Option<Arc<Vec<u8>>>; 3],
+    next: usize,
+}
+
+impl FramePool {
+    /// Runs `fill` on a `&mut [u8]` of `len` bytes (reusing a pooled buffer
+    /// when unshared) and returns the filled buffer as an `Arc<Vec<u8>>`.
+    pub(crate) fn fill(&mut self, len: usize, fill: impl FnOnce(&mut [u8])) -> Arc<Vec<u8>> {
+        for offset in 0..self.slots.len() {
+            let idx = (self.next + offset) % self.slots.len();
+            if self.slots[idx]
+                .as_ref()
+                .is_some_and(|slot| Arc::strong_count(slot) == 1)
+            {
+                let mut arc = self.slots[idx].take().expect("checked");
+                if let Some(buf) = Arc::get_mut(&mut arc) {
+                    if buf.len() != len {
+                        buf.resize(len, 0);
+                    }
+                    fill(buf);
+                    self.slots[idx] = Some(Arc::clone(&arc));
+                    self.next = (idx + 1) % self.slots.len();
+                    return arc;
+                }
+                self.slots[idx] = Some(arc);
+            }
+        }
+        let mut buf = vec![0u8; len];
+        fill(&mut buf);
+        let arc = Arc::new(buf);
+        let idx = self.next;
+        self.slots[idx] = Some(Arc::clone(&arc));
+        self.next = (idx + 1) % self.slots.len();
+        arc
+    }
+}
+
+/// A decoded frame as BGRA rows: width, height and pooled pixels.
+fn bgra_picture(
+    buffer: &dyn VideoBuffer,
+    pool: &mut FramePool,
+) -> Option<(u32, u32, Arc<Vec<u8>>)> {
     let converted;
     let i420 = match buffer.as_i420() {
         Some(i420) => i420,
@@ -671,16 +716,15 @@ fn bgra_picture(buffer: &dyn VideoBuffer, mut pixels: Vec<u8>) -> Option<(u32, u
     if width == 0 || height == 0 {
         return None;
     }
-    // `to_argb` writes every byte of a `width * 4` stride, so only growth
-    // needs filling.
-    pixels.resize(width as usize * height as usize * 4, 0);
-    i420.to_argb(
-        VideoFormatType::ARGB,
-        &mut pixels,
-        width * 4,
-        width as i32,
-        height as i32,
-    );
+    let pixels = pool.fill(width as usize * height as usize * 4, |dst| {
+        i420.to_argb(
+            VideoFormatType::ARGB,
+            dst,
+            width * 4,
+            width as i32,
+            height as i32,
+        );
+    });
     Some((width, height, pixels))
 }
 
@@ -856,6 +900,9 @@ pub struct JoinControl {
     processing_diagnostics: Arc<Mutex<Option<AudioProcessingDiagnostics>>>,
     playback: Arc<Mutex<PlaybackState>>,
     activity: Arc<Mutex<ActivityLog>>,
+    /// Incremented whenever [`Self::record_loud`] records a loud audio window
+    /// so the 10 Hz poll skips locking and cloning maps while quiet.
+    activity_rev: Arc<AtomicU64>,
     /// Runs once with the media token as soon as the server admits the join,
     /// so the caller can open its live updates while media is still connecting.
     issued: Arc<Mutex<Option<IssuedHook>>>,
@@ -1110,6 +1157,7 @@ impl JoinControl {
                 silenced: true,
             })),
             activity: Arc::new(Mutex::new(ActivityLog::default())),
+            activity_rev: Arc::new(AtomicU64::new(0)),
             issued: Arc::new(Mutex::new(None)),
             screens: Arc::new(Mutex::new(BTreeMap::new())),
             own_screen: OwnScreenPreview::new(),
@@ -1163,35 +1211,23 @@ impl JoinControl {
             .name("caper-remote-video".into())
             .spawn(move || {
                 let mut sequence = 0_u64;
-                // Replaced frames, reused once the viewer lets go of them, so
-                // a share does not allocate a full frame per decoded frame.
-                let mut spares: Vec<Arc<Vec<u8>>> = Vec::new();
+                let mut pool = FramePool::default();
                 while let Ok(buffer) = rx.recv() {
-                    let spare = spares
-                        .iter()
-                        .position(|pixels| Arc::strong_count(pixels) == 1)
-                        .and_then(|index| Arc::try_unwrap(spares.swap_remove(index)).ok())
-                        .unwrap_or_default();
-                    let Some((width, height, pixels)) = bgra_picture(buffer.as_ref(), spare) else {
+                    let Some((width, height, pixels)) = bgra_picture(buffer.as_ref(), &mut pool)
+                    else {
                         continue;
                     };
                     sequence += 1;
                     if let Ok(mut screens) = screens.lock() {
-                        let replaced = screens.insert(
+                        screens.insert(
                             track_id.clone(),
                             ScreenFrame {
                                 width,
                                 height,
-                                pixels: Arc::new(pixels),
+                                pixels,
                                 sequence,
                             },
                         );
-                        if let Some(replaced) = replaced {
-                            spares.push(replaced.pixels);
-                            if spares.len() > 2 {
-                                spares.remove(0);
-                            }
-                        }
                     }
                 }
             })
@@ -1245,6 +1281,12 @@ impl JoinControl {
         }
     }
 
+    /// Monotonic counter bumped whenever any local or remote track records a
+    /// loud audio window.
+    pub fn activity_revision(&self) -> u64 {
+        self.activity_rev.load(Ordering::Acquire)
+    }
+
     /// Last loud 32 ms window of the published microphone and of each
     /// current remote track, mapped to its roster owner.
     pub fn voice_activity(&self) -> VoiceActivity {
@@ -1282,6 +1324,7 @@ impl JoinControl {
                 }
                 None => log.local = Some(now),
             }
+            self.activity_rev.fetch_add(1, Ordering::Release);
         }
     }
 

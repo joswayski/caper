@@ -269,3 +269,21 @@ async fn cards_are_stored_on_the_current_revision_and_its_replay_event(pool: sql
         .unwrap();
     assert!(!apply(&chat, &job, vec![]).await.unwrap());
 }
+
+#[test]
+fn preview_rate_limit_caps_entries_and_resets_window() {
+    let embeds = Embeds::new("https://embed.test/v1/unfurl".into(), "s".repeat(32));
+    let start = Instant::now();
+    for _ in 0..PREVIEWS_PER_MINUTE {
+        assert!(embeds.allow_preview_at(1, start));
+    }
+    assert!(!embeds.allow_preview_at(1, start + Duration::from_secs(10)));
+    assert!(embeds.allow_preview_at(1, start + PREVIEW_WINDOW + Duration::from_secs(1)));
+
+    // Filling past MAX_PREVIEW_KEYS stays bounded by evicting stale/oldest entries.
+    let t = start + PREVIEW_WINDOW + Duration::from_secs(2);
+    for user in 0..(MAX_PREVIEW_KEYS as i64 + 64) {
+        assert!(embeds.allow_preview_at(user, t + Duration::from_nanos(user as u64)));
+    }
+    assert!(embeds.previews.lock().unwrap().len() <= MAX_PREVIEW_KEYS);
+}

@@ -16,7 +16,7 @@
 
 import { contentType, discard, fetchableUrl, safeFetch } from "./safe-fetch.mjs";
 import { playerPage, playPath } from "./player.mjs";
-import { DIRECT_MEDIA_HOSTS, instagramFiles, tiktokItem, tiktokPlayUrl, unfurl } from "./sites.mjs";
+import { DIRECT_MEDIA_HOSTS, instagramFiles, tiktokItem, tiktokMediaFromItem, unfurl } from "./sites.mjs";
 
 const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif"]);
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
@@ -169,6 +169,18 @@ async function cached(origin, kind, value, ttl, ctx, produce) {
   return result;
 }
 
+function seedCache(origin, kind, value, result, ttl, ctx) {
+  const cache = globalThis.caches?.default;
+  if (!cache || !result) return;
+  const write = cacheKey(origin, kind, value).then((key) => {
+    const entry = new Response(JSON.stringify(result), {
+      headers: { "content-type": "application/json", "cache-control": `max-age=${ttl}` },
+    });
+    return cache.put(key, entry);
+  });
+  ctx?.waitUntil?.(write.catch(() => {}));
+}
+
 async function handleUnfurl(request, env, ctx, origin) {
   const token = request.headers.get("authorization")?.replace(/^Bearer /, "");
   if (!(await sameSecret(token, env.EMBED_API_SECRET))) return respond(401, { error: "unauthorized" });
@@ -196,7 +208,9 @@ async function handleUnfurl(request, env, ctx, origin) {
       });
     }
   }
-  const raw = await unfurl(url);
+  const raw = await unfurl(url, {
+    onMediaCache: (kind, id, data) => seedCache(origin, kind, id, data, TIKTOK_TTL, ctx),
+  });
   const signed = raw ? await signMedia(raw, origin, env.EMBED_MEDIA_SECRET) : null;
   const payload = JSON.stringify({ embed: signed });
   if (cache) {
@@ -291,12 +305,7 @@ async function proxyImage(target, request, ctx) {
 async function tiktok(id, origin, ctx) {
   return cached(origin, "tiktok-v1", id, TIKTOK_TTL, ctx, async () => {
     const item = await tiktokItem(id);
-    if (!item) return null;
-    return {
-      play: tiktokPlayUrl(item),
-      cover: item.video?.cover || item.video?.originCover || null,
-      images: (item.imagePost?.images ?? []).map((image) => image.imageURL?.urlList?.[0] ?? null),
-    };
+    return item ? tiktokMediaFromItem(item) : null;
   });
 }
 

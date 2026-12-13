@@ -832,6 +832,10 @@ public final class AppModel {
     /// The poll loop's current wait; cancelling it makes the loop look again
     /// (`pollSoon`, a changed interval) instead of waking four times a second.
     @ObservationIgnored private var shellPollWait: Task<Void, Never>?
+    /// Periodic shell polling pauses when backgrounded or the Mac window closes;
+    /// live desktop notifications still refresh unread state via `scheduleUnreadRefresh`.
+    @ObservationIgnored private var shellPollingPaused = false
+    @ObservationIgnored private var shellPollingStarted = false
     @ObservationIgnored var shellPollInterval: (live: Duration, offline: Duration) = (.seconds(60), .seconds(15))
     #if os(iOS)
     /// iPhone's notifications feed rides the profiles socket (the Mac's has its own).
@@ -1209,7 +1213,7 @@ public final class AppModel {
     /// One sleep for the rest of the interval, which
     /// `notificationFeedChanged` cancels to have it look again.
     private func nextShellPollWait(attempt: Int, since started: ContinuousClock.Instant) -> Task<Void, Never>? {
-        guard generation == attempt, !pollSoon else { return nil }
+        guard generation == attempt, !pollSoon, !shellPollingPaused else { return nil }
         let interval = notificationFeedLive ? shellPollInterval.live : shellPollInterval.offline
         let left = interval - (ContinuousClock.now - started)
         guard left > .zero else { return nil }
@@ -1355,6 +1359,8 @@ public final class AppModel {
         clearNavigationCache(); lastChannelBySpace = [:]
         voice.leaveImmediately()
         directMessageRefreshTask?.cancel(); directMessageRefreshTask = nil
+        shellPollWait?.cancel(); shellPollWait = nil
+        shellPollingStarted = false
         profileMessageDrafts.values.forEach { $0.discard() }
         profileMessageDrafts = [:]
         activityExpanded = [:]
@@ -2388,8 +2394,18 @@ public final class AppModel {
 
     public func applicationActivityChanged(active: Bool) {
         foreground = active
+        shellPollingPaused = !active
         MessageLinkCards.shared.setPaused(!active)
-        if active { receiveShares() } else { refreshShareRecents(); chat.flushDraftSaves() }
+        if active {
+            receiveShares()
+        } else {
+            directMessageRefreshTask?.cancel()
+            directMessageRefreshTask = nil
+            shellPollWait?.cancel()
+            shellPollWait = nil
+            refreshShareRecents()
+            chat.flushDraftSaves()
+        }
         if active, account != nil {
             chat.refreshDraftUploads()
             markSelectedDirectRead()
@@ -2397,6 +2413,10 @@ public final class AppModel {
             Task { await refreshVoiceActivity(); await refreshDirectMessages(); await refreshUnreadSpaces() }
             refreshNotificationSettingsIfStale()
             refreshMembership()
+            if shellPollingStarted, directMessageRefreshTask == nil {
+                pollSoon = false
+                startShellPollLoop(immediate: false)
+            }
         }
     }
 
@@ -2625,48 +2645,73 @@ public final class AppModel {
         desktopNotifications.start()
         #endif
         startProfileUpdates()
-        directMessageRefreshTask?.cancel()
-        let attempt = generation
+        shellPollingStarted = true
         Task { [weak self] in await self?.refreshBlocks() }
         // After sign-in (every path starts here), like the block list.
         Task { [weak self] in await self?.loadNotificationSettings() }
         if isFeedbackTeam { Task { [weak self] in await self?.refreshFeedback() } }
+        startShellPollLoop(prefetched: prefetched, immediate: true)
+    }
+
+    private func startShellPollLoop(prefetched: WorkspacePrefetch? = nil, immediate: Bool) {
+        directMessageRefreshTask?.cancel()
+        shellPollWait?.cancel(); shellPollWait = nil
+        if shellPollingPaused && prefetched == nil {
+            directMessageRefreshTask = nil
+            return
+        }
+        let attempt = generation
         directMessageRefreshTask = Task { [weak self] in
             // Sign-in has just loaded the spaces; membership waits for the next pass.
-            var reconcile = false
+            var reconcile = !immediate
             // The open space a pass last fetched, and whether the next pass
             // fetches it: while the feed stays live, `space.permissions`
             // reports every change to it, so only the list is polled.
-            var checkedSpaceID: String?
+            var checkedSpaceID: String? = immediate ? nil : self?.detail?.space.id
             var withDetail = true
             var launch = prefetched
+            var runNow = immediate
             while !Task.isCancelled {
-                // The launch's DM list is already in flight: show it first.
-                if let first = launch {
-                    launch = nil
-                    await self?.refreshDirectMessages(prefetched: first)
-                    await self?.refreshVoiceActivity()
-                } else {
-                    await self?.refreshVoiceActivity()
-                    await self?.refreshDirectMessages()
+                if runNow {
+                    // The launch's DM list is already in flight: show it first.
+                    if let first = launch {
+                        launch = nil
+                        await self?.refreshDirectMessages(prefetched: first)
+                        await self?.refreshVoiceActivity()
+                    } else {
+                        await self?.refreshVoiceActivity()
+                        await self?.refreshDirectMessages()
+                    }
+                    await self?.refreshUnreadSpaces()
+                    if reconcile {
+                        withDetail = withDetail || self?.detail?.space.id != checkedSpaceID
+                        if withDetail { checkedSpaceID = self?.detail?.space.id }
+                        self?.refreshMembership(withDetail: withDetail)
+                    }
+                    reconcile = true
                 }
-                await self?.refreshUnreadSpaces()
-                if reconcile {
-                    withDetail = withDetail || self?.detail?.space.id != checkedSpaceID
-                    if withDetail { checkedSpaceID = self?.detail?.space.id }
-                    self?.refreshMembership(withDetail: withDetail)
+                runNow = true
+                guard let self, self.generation == attempt, !self.shellPollingPaused else {
+                    if let self, self.generation == attempt, self.shellPollingPaused {
+                        self.directMessageRefreshTask = nil
+                    }
+                    return
                 }
-                reconcile = true
                 // Every 60 seconds while the notifications feed is live, else 15;
                 // the feed coming back cuts the wait short.
                 let started = ContinuousClock.now
-                while !Task.isCancelled, let wait = self?.nextShellPollWait(attempt: attempt, since: started) {
+                while !Task.isCancelled, let wait = self.nextShellPollWait(attempt: attempt, since: started) {
                     await withTaskCancellationHandler { await wait.value } onCancel: { wait.cancel() }
                 }
                 // Coming back (`pollSoon`) fetches it for what the gap missed.
-                withDetail = self?.pollSoon == true || self?.notificationFeedLive != true
-                self?.pollSoon = false
-                guard self?.generation == attempt else { return }
+                withDetail = self.pollSoon || !self.notificationFeedLive
+                self.pollSoon = false
+                guard self.generation == attempt, !self.shellPollingPaused else {
+                    if self.generation == attempt, self.shellPollingPaused {
+                        self.directMessageRefreshTask = nil
+                    }
+                    return
+                }
             }
         }
     }
@@ -6440,7 +6485,7 @@ public final class ChatModel {
         failedPinActions[messageID] = nil
         let requestGeneration = generation
         mutations.pins[messageID] = MessageMutations.PinIntent(message: message,
-            pin: active ? MessagePin(author: session.author, createdAt: ISO8601DateFormatter().string(from: Date())) : nil)
+            pin: active ? MessagePin(author: session.author, createdAt: CaperDates.formatISO8601(Date())) : nil)
         defer { if generation == requestGeneration { pendingPins.remove(messageID); mutations.pins[messageID] = nil } }
         do {
             let event = try await api.setPin(channelID: channelID, messageID: messageID, sessionToken: session.token, active: active)
@@ -7290,7 +7335,49 @@ public final class ChatModel {
         loading = false; sending = false; liveState = .disconnected
     }
 
+    /// Parses a canonical non-negative base-10 sequence without allocating a
+    /// `String` to check for leading zeroes or signs.
+    private static func canonicalSeq(_ seq: String) -> UInt64? {
+        let bytes = seq.utf8
+        guard let first = bytes.first else { return nil }
+        if first == 48 { return bytes.count == 1 ? 0 : nil }
+        guard first >= 49 && first <= 57 else { return nil }
+        var value = UInt64(first - 48)
+        for byte in bytes.dropFirst() {
+            guard byte >= 48 && byte <= 57 else { return nil }
+            let (multiplied, overflow1) = value.multipliedReportingOverflow(by: 10)
+            if overflow1 { return nil }
+            let (added, overflow2) = multiplied.addingReportingOverflow(UInt64(byte - 48))
+            if overflow2 { return nil }
+            value = added
+        }
+        return value
+    }
+
+    private static func compareSeq(_ lhs: String, _ rhs: String) -> ComparisonResult? {
+        if let a = canonicalSeq(lhs), let b = canonicalSeq(rhs) {
+            if a < b { return .orderedAscending }
+            if a > b { return .orderedDescending }
+            return .orderedSame
+        }
+        return try? Sequence.compare(lhs, rhs)
+    }
+
     private func merge(_ incoming: [ChatMessage]) {
+        if incoming.count == 1, let single = incoming.first,
+           single.threadRootId == nil, single.thread == nil,
+           !single.isDeleted, (single.revision ?? 1) == 1,
+           pendingReactions[single.id]?.isEmpty ?? true,
+           !messageSnapshots.contains(where: { $0.id == single.id }),
+           !pinnedMessageSnapshots.contains(where: { $0.id == single.id }),
+           messageSnapshots.last.map({ Self.compareSeq($0.seq, single.seq) == .orderedAscending }) ?? true {
+            seedSnapshots(incoming)
+            pinSnapshots.seed(incoming)
+            forwardSnapshots.seed(incoming)
+            editSnapshots.seed(incoming)
+            messageSnapshots.append(overlaySnapshots(single))
+            return
+        }
         seedSnapshots(incoming)
         pinSnapshots.seed(incoming)
         forwardSnapshots.seed(incoming)
@@ -7315,7 +7402,7 @@ public final class ChatModel {
         // incoming message over all loaded history. A value that is not a
         // canonical sequence keeps the full comparison.
         let keyed = byID.values.map { message -> (UInt64?, ChatMessage) in
-            (UInt64(message.seq).flatMap { String($0) == message.seq ? $0 : nil }, message)
+            (Self.canonicalSeq(message.seq), message)
         }
         messages = keyed.sorted { left, right in
             if let a = left.0, let b = right.0 { return a < b }

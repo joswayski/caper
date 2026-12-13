@@ -2141,7 +2141,11 @@ impl Api {
         {
             return Err(None);
         }
-        let mut bytes = Vec::new();
+        const MAX_PREALLOC: usize = 8 * 1024 * 1024;
+        let capacity = response
+            .content_length()
+            .map_or(0, |length| (length as usize).min(MAX_PREALLOC));
+        let mut bytes = Vec::with_capacity(capacity);
         std::io::Read::read_to_end(
             &mut std::io::Read::take(response, MAX_MEDIA_BYTES + 1),
             &mut bytes,

@@ -306,8 +306,8 @@ impl Video {
             return (false, false, None);
         };
         let mut shown = false;
-        let mut next = player.update(|size, rgba| {
-            show_frame(dc, &mut self.frame, size, rgba);
+        let mut next = player.update(|size, bgra| {
+            show_frame(dc, &mut self.frame, size, bgra);
             shown = true;
         });
         if animated && player.state() == State::Ended {
@@ -1028,15 +1028,15 @@ fn set_clipboard_image(hwnd: HWND, copied: &Copied) -> bool {
     }
 }
 
-/// Uploads one video frame (unmultiplied RGBA; video is opaque) to `frame`
-/// without cloning `rgba` or running per-pixel alpha division.
+/// Uploads one video frame (opaque BGRA from FFmpeg) directly to `frame`
+/// without copying or swizzling.
 fn show_frame(
     dc: &ID2D1DeviceContext,
     frame: &mut Option<ID2D1Bitmap1>,
     size: [usize; 2],
-    rgba: &[u8],
+    bgra: &[u8],
 ) {
-    crate::files::update_rgba(dc, frame, size, rgba);
+    crate::files::update_bgra(dc, frame, size, bgra);
 }
 
 impl App {
@@ -1101,7 +1101,6 @@ impl App {
         {
             proxy.remove(&local);
         }
-        crate::files::clear_frame_scratch();
     }
 
     /// After the window, the file shown or what loaded changed.

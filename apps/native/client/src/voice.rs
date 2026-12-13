@@ -386,6 +386,18 @@ fn active_speaking(activity: &VoiceActivity, now: Instant) -> SpeakingSet {
     (local, participants)
 }
 
+/// Earliest `Instant` when any currently active speaker will fall silent if no
+/// newer loud window arrives.
+fn next_speaking_release(activity: &VoiceActivity, now: Instant) -> Option<Instant> {
+    activity
+        .local
+        .into_iter()
+        .chain(activity.participants.values().copied())
+        .filter(|loud| now.saturating_duration_since(*loud) < SPEAKING_RELEASE)
+        .map(|loud| loud + SPEAKING_RELEASE)
+        .min()
+}
+
 pub struct Voice {
     pub state: CallState,
     pub participants: Vec<Participant>,
@@ -824,6 +836,8 @@ impl Voice {
             let mut next_snapshot = Instant::now();
             let mut next_diagnostics = Instant::now();
             let mut speaking: SpeakingSet = (false, BTreeSet::new());
+            let mut last_activity_rev = 0_u64;
+            let mut speaking_expires_at: Option<Instant> = None;
             let mut inputs = None;
             let mut next_inputs = Instant::now();
             let mut next_turn = session
@@ -1040,15 +1054,23 @@ impl Voice {
                     }
                 }
                 if ready && !control.is_cancelled() {
-                    let current = control.voice_activity();
-                    let next_speaking = active_speaking(&current, Instant::now());
-                    if next_speaking != speaking {
-                        speaking = next_speaking.clone();
-                        report(
-                            &events,
-                            &repaint,
-                            Report::Activity(generation, current, next_speaking),
-                        );
+                    let rev = control.activity_revision();
+                    let now = Instant::now();
+                    let any_speaking = speaking.0 || !speaking.1.is_empty();
+                    let expired = speaking_expires_at.is_some_and(|at| now >= at);
+                    if rev != last_activity_rev || (any_speaking && expired) {
+                        last_activity_rev = rev;
+                        let current = control.voice_activity();
+                        let next_speaking = active_speaking(&current, now);
+                        speaking_expires_at = next_speaking_release(&current, now);
+                        if next_speaking != speaking {
+                            speaking = next_speaking.clone();
+                            report(
+                                &events,
+                                &repaint,
+                                Report::Activity(generation, current, next_speaking),
+                            );
+                        }
                     }
                 }
                 if control.take_capture_failure() {

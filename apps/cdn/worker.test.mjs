@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { test } from "vitest";
-import worker, { sign } from "./worker.mjs";
+import worker, { loopingGifHead, sign } from "./worker.mjs";
 
 const SECRET = "0123456789abcdef0123456789abcdef";
 
@@ -349,5 +349,81 @@ test("signingKey evicts rejected importKey promises from its cache", async () =>
     assert.equal(calls, 2);
   } finally {
     crypto.subtle.importKey = originalImportKey;
+  }
+});
+
+test("loopingGifHead returns null when the GIF already loops forever", () => {
+  assert.equal(loopingGifHead(gif(netscape(0))), null);
+  const patched = loopingGifHead(gif(netscape(5)));
+  assert.ok(patched);
+  assert.deepEqual([...patched], [...gif(netscape(0))]);
+});
+
+test("ranged GIF requests hit edge cache directly without R2 GETs while ranged PNGs still return 206", async () => {
+  const prevCaches = globalThis.caches;
+  let getCalls = 0;
+  let canceledPng = false;
+  const cachedResponses = new Map();
+  globalThis.caches = {
+    default: {
+      async match(req) {
+        const entry = cachedResponses.get(req.url);
+        return entry ? entry() : null;
+      },
+      async put() {},
+    },
+  };
+  try {
+    const countingEnv = {
+      ...env,
+      MEDIA: {
+        ...env.MEDIA,
+        async get(key, opts) {
+          getCalls += 1;
+          return env.MEDIA.get(key, opts);
+        },
+      },
+    };
+    const looped = gif(netscape(0));
+    cachedResponses.set("https://cdn.test/original/once", () => {
+      return new Response(looped, {
+        headers: {
+          "content-type": "image/gif",
+          "content-length": String(looped.length),
+          etag: 'W/"original/once"',
+          "x-caper-gif-loop": "1",
+        },
+      });
+    });
+    cachedResponses.set("https://cdn.test/original/abc", () => {
+      return new Response(
+        new ReadableStream({
+          cancel() {
+            canceledPng = true;
+          },
+        }),
+        { headers: { "content-type": "image/png", "content-length": "10", etag: '"original/abc"' } },
+      );
+    });
+
+    const rangedGif = await worker.fetch(
+      new Request(await signed("original/once"), { headers: { range: "bytes=0-3" } }),
+      countingEnv,
+    );
+    assert.equal(rangedGif.status, 200);
+    assert.equal(getCalls, 0);
+    assert.deepEqual([...new Uint8Array(await rangedGif.arrayBuffer())], [...looped]);
+
+    const rangedPng = await worker.fetch(
+      new Request(await signed("original/abc"), { headers: { range: "bytes=2-5" } }),
+      countingEnv,
+    );
+    assert.equal(rangedPng.status, 206);
+    assert.equal(rangedPng.headers.get("content-range"), "bytes 2-5/10");
+    assert.equal(await rangedPng.text(), "2345");
+    assert.equal(getCalls, 1);
+    assert.equal(canceledPng, true);
+  } finally {
+    globalThis.caches = prevCaches;
   }
 });

@@ -29,6 +29,55 @@ const DIRTY_PREFIX = "caper:draft-dirty:";
 
 /** Kept when storage is unavailable (private windows, a blocked or full store). */
 const drafts = new Map<string, string>();
+const DRAFT_WRITE_DEBOUNCE_MS = 250;
+const pendingDraftWrites = new Map<string, string | undefined>();
+const pendingThreadWrites = new Map<string, Record<string, ThreadDraft>>();
+const dirtyCache = new Map<string, Set<string>>();
+let draftWriteTimer: ReturnType<typeof setTimeout> | undefined;
+let storageFlushAttached = false;
+
+function onPendingVisibilityChange() {
+  if (typeof document !== "undefined" && document.visibilityState === "hidden") flushDraftStorage();
+}
+
+function attachStorageFlushListeners() {
+  if (storageFlushAttached || typeof window === "undefined") return;
+  storageFlushAttached = true;
+  if (typeof document !== "undefined") document.addEventListener("visibilitychange", onPendingVisibilityChange);
+  window.addEventListener("pagehide", flushDraftStorage);
+}
+
+function detachStorageFlushListeners() {
+  if (!storageFlushAttached || typeof window === "undefined") return;
+  storageFlushAttached = false;
+  if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onPendingVisibilityChange);
+  window.removeEventListener("pagehide", flushDraftStorage);
+}
+
+/** Flushes debounced draft writes to localStorage immediately. */
+export function flushDraftStorage() {
+  if (draftWriteTimer !== undefined) {
+    clearTimeout(draftWriteTimer);
+    draftWriteTimer = undefined;
+  }
+  detachStorageFlushListeners();
+  if (pendingDraftWrites.size) {
+    for (const [key, value] of pendingDraftWrites) store(DRAFT_PREFIX + key, value);
+    pendingDraftWrites.clear();
+  }
+  if (pendingThreadWrites.size) {
+    for (const [accountId, kept] of pendingThreadWrites) {
+      store(THREAD_PREFIX + accountId, Object.keys(kept).length ? JSON.stringify(kept) : undefined);
+    }
+    pendingThreadWrites.clear();
+  }
+}
+
+function scheduleDraftWrite() {
+  attachStorageFlushListeners();
+  if (draftWriteTimer !== undefined) clearTimeout(draftWriteTimer);
+  draftWriteTimer = setTimeout(flushDraftStorage, DRAFT_WRITE_DEBOUNCE_MS);
+}
 
 function storage() {
   try {
@@ -55,53 +104,33 @@ function store(key: string, value: string | undefined) {
   }
 }
 
-const pendingWrites = new Map<string, string | undefined>();
-let writeTimer: ReturnType<typeof setTimeout> | undefined;
-let flushListenersAttached = false;
-
-function flushPendingStorage() {
-  if (writeTimer !== undefined) {
-    clearTimeout(writeTimer);
-    writeTimer = undefined;
-  }
-  if (!pendingWrites.size) return;
-  for (const [key, value] of pendingWrites) store(key, value);
-  pendingWrites.clear();
-}
-
-function scheduleStore(key: string, value: string | undefined) {
-  pendingWrites.set(key, value);
-  if (typeof window !== "undefined" && !flushListenersAttached) {
-    flushListenersAttached = true;
-    window.addEventListener("pagehide", flushPendingStorage);
-    document.addEventListener("visibilitychange", () => {
-      if (document.hidden) flushPendingStorage();
-    });
-  }
-  if (writeTimer !== undefined) clearTimeout(writeTimer);
-  writeTimer = setTimeout(flushPendingStorage, 250);
-}
-
 /** `key` is `<account>:<conversation>`. */
-export const readDraft = (key: string) => {
-  const cached = drafts.get(key);
-  if (cached !== undefined) return cached;
-  const saved = stored(DRAFT_PREFIX + key);
-  if (saved) drafts.set(key, saved);
-  return saved ?? "";
-};
+export const readDraft = (key: string) =>
+  pendingDraftWrites.has(key)
+    ? (pendingDraftWrites.get(key) ?? "")
+    : (stored(DRAFT_PREFIX + key) ?? drafts.get(key) ?? "");
 
 export function saveDraft(key: string, text: string) {
   if (text) drafts.set(key, text);
   else drafts.delete(key);
-  pendingWrites.delete(DRAFT_PREFIX + key);
+  pendingDraftWrites.delete(key);
   store(DRAFT_PREFIX + key, text || undefined);
 }
 
 /** Logout: the account's drafts leave this browser, so the next account never sees them. */
 export function forgetDrafts(accountId: string) {
-  flushPendingStorage();
-  for (const key of drafts.keys()) if (key.startsWith(`${accountId}:`)) drafts.delete(key);
+  const prefix = `${accountId}:`;
+  for (const key of drafts.keys()) if (key.startsWith(prefix)) drafts.delete(key);
+  for (const key of pendingDraftWrites.keys()) if (key.startsWith(prefix)) pendingDraftWrites.delete(key);
+  pendingThreadWrites.delete(accountId);
+  dirtyCache.delete(accountId);
+  if (!pendingDraftWrites.size && !pendingThreadWrites.size) {
+    if (draftWriteTimer !== undefined) {
+      clearTimeout(draftWriteTimer);
+      draftWriteTimer = undefined;
+    }
+    detachStorageFlushListeners();
+  }
   threadDrafts.delete(accountId);
   store(THREAD_PREFIX + accountId, undefined);
   store(DIRTY_PREFIX + accountId, undefined);
@@ -109,8 +138,8 @@ export function forgetDrafts(accountId: string) {
   const local = storage();
   if (!local) return;
   try {
-    const prefix = `${DRAFT_PREFIX}${accountId}:`;
-    for (const key of Object.keys(local)) if (key.startsWith(prefix)) local.removeItem(key);
+    const storagePrefix = `${DRAFT_PREFIX}${accountId}:`;
+    for (const key of Object.keys(local)) if (key.startsWith(storagePrefix)) local.removeItem(key);
   } catch {
     /* Nothing more to remove. */
   }
@@ -317,6 +346,7 @@ const threadDrafts = new Map<string, Record<string, ThreadDraft>>();
 
 /** `accountId` is undefined for the signed-out simulation, which keeps nothing. */
 export function readThreadDrafts(accountId: string | undefined): Record<string, ThreadDraft> {
+  if (accountId && pendingThreadWrites.has(accountId)) return pendingThreadWrites.get(accountId)!;
   const key = accountId ?? "";
   const cached = threadDrafts.get(key);
   if (cached !== undefined) return cached;
@@ -351,7 +381,7 @@ export function saveThreadDrafts(accountId: string | undefined, next: Record<str
   const kept = Object.fromEntries(Object.entries(next).filter(([, draft]) => draft.text));
   threadDrafts.set(accountId ?? "", kept);
   if (accountId) {
-    pendingWrites.delete(THREAD_PREFIX + accountId);
+    pendingThreadWrites.delete(accountId);
     store(THREAD_PREFIX + accountId, Object.keys(kept).length ? JSON.stringify(kept) : undefined);
   }
 }
@@ -373,14 +403,23 @@ export function watchServerDrafts(listener: (draft: AppliedDraft) => void) {
 
 function deviceDrafts(accountId: string): DeviceDrafts {
   const conversationKey = (channelId: string) => `${accountId}:${channelId}`;
-  const dirty = () => {
-    try {
-      const parsed: unknown = JSON.parse(stored(DIRTY_PREFIX + accountId) ?? "[]");
-      return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string") : [];
-    } catch {
-      return [];
+  const dirtySet = () => {
+    let ids = dirtyCache.get(accountId);
+    if (!ids) {
+      ids = new Set<string>();
+      try {
+        const parsed: unknown = JSON.parse(stored(DIRTY_PREFIX + accountId) ?? "[]");
+        if (Array.isArray(parsed)) {
+          for (const id of parsed) if (typeof id === "string") ids.add(id);
+        }
+      } catch {
+        /* Corrupt dirty list starts empty. */
+      }
+      dirtyCache.set(accountId, ids);
     }
+    return ids;
   };
+  const dirty = () => [...dirtySet()];
   const text = ({ channelId, threadRootId }: DraftRef) =>
     threadRootId ? (readThreadDrafts(accountId)[threadRootId]?.text ?? "") : readDraft(conversationKey(channelId));
   return {
@@ -440,7 +479,8 @@ function deviceDrafts(accountId: string): DeviceDrafts {
     },
     dirtyIds: dirty,
     setDirty(id, value) {
-      const ids = new Set(dirty());
+      const ids = dirtySet();
+      if (ids.has(id) === value) return;
       if (value) ids.add(id);
       else ids.delete(id);
       store(DIRTY_PREFIX + accountId, ids.size ? JSON.stringify([...ids]) : undefined);
@@ -449,9 +489,13 @@ function deviceDrafts(accountId: string): DeviceDrafts {
 }
 
 function flushOnLeave() {
-  if (document.visibilityState === "hidden") active?.sync.flush();
+  if (document.visibilityState === "hidden") {
+    flushDraftStorage();
+    active?.sync.flush();
+  }
 }
 function flushOnHide() {
+  flushDraftStorage();
   active?.sync.flush();
 }
 
@@ -475,6 +519,7 @@ export function connectDraftSync(accountId: string, api: DraftSyncApi) {
   return {
     sync,
     disconnect() {
+      flushDraftStorage();
       sync.stop();
       if (active !== current) return;
       active = undefined;
@@ -504,19 +549,18 @@ export function receiveServerDraft(value: unknown) {
 
 /** Saves drafts still waiting for typing to stop (leaving a conversation or thread). */
 export function flushDraftSync() {
-  flushPendingStorage();
+  flushDraftStorage();
   active?.sync.flush();
 }
 
 /** The composer for `key` (`<account>:<conversation>`) was edited here. */
 export function editDraft(key: string, text: string) {
-  if (text) {
-    drafts.set(key, text);
-    scheduleStore(DRAFT_PREFIX + key, text);
+  if (!text) {
+    saveDraft(key, "");
   } else {
-    drafts.delete(key);
-    pendingWrites.delete(DRAFT_PREFIX + key);
-    store(DRAFT_PREFIX + key, undefined);
+    drafts.set(key, text);
+    pendingDraftWrites.set(key, text);
+    scheduleDraftWrite();
   }
   if (active && key.startsWith(`${active.accountId}:`))
     active.sync.edited({ channelId: key.slice(active.accountId.length + 1), threadRootId: null });
@@ -525,16 +569,15 @@ export function editDraft(key: string, text: string) {
 /** A thread reply was edited here; `broadcast` stays on this device. */
 export function editThreadDraft(accountId: string | undefined, channelId: string, rootId: string, draft: ThreadDraft) {
   if (!accountId) return;
-  const current = readThreadDrafts(accountId);
-  const next = { ...current };
-  if (draft.text) next[rootId] = { ...draft, channelId };
-  else delete next[rootId];
-  threadDrafts.set(accountId, next);
-  const serialized = Object.keys(next).length ? JSON.stringify(next) : undefined;
-  if (draft.text) scheduleStore(THREAD_PREFIX + accountId, serialized);
-  else {
-    pendingWrites.delete(THREAD_PREFIX + accountId);
-    store(THREAD_PREFIX + accountId, serialized);
+  const next = { ...readThreadDrafts(accountId), [rootId]: { ...draft, channelId } };
+  const kept = Object.fromEntries(Object.entries(next).filter(([, item]) => item.text));
+  threadDrafts.set(accountId, kept);
+  if (!draft.text) {
+    pendingThreadWrites.delete(accountId);
+    store(THREAD_PREFIX + accountId, Object.keys(kept).length ? JSON.stringify(kept) : undefined);
+  } else {
+    pendingThreadWrites.set(accountId, kept);
+    scheduleDraftWrite();
   }
   if (active?.accountId === accountId) active.sync.edited({ channelId, threadRootId: rootId });
 }

@@ -2101,6 +2101,30 @@ fn attachment_ids(payloads: &[Value]) -> Vec<String> {
         .collect()
 }
 
+/// Loads external IDs of any retired attachments referenced in `payloads`.
+pub(crate) async fn load_retired<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    payloads: &[Value],
+) -> Result<Vec<String>, sqlx::Error> {
+    let ids = attachment_ids(payloads);
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    sqlx::query_scalar(
+        "SELECT external_id FROM public.assets WHERE external_id = ANY($1) AND retired_at IS NOT NULL",
+    )
+    .bind(&ids)
+    .fetch_all(executor)
+    .await
+}
+
+/// Applies retired attachment IDs returned by [`load_retired`].
+pub(crate) fn apply_retired(payloads: &mut [Value], retired: &[String]) {
+    if !retired.is_empty() {
+        conceal(payloads, |id| retired.iter().any(|r| r == id));
+    }
+}
+
 /// Replayed and published events are stored as they were sent. Files an edit
 /// has since replaced become placeholders for every viewer (one indexed query
 /// per batch); that edit's own event then delivers the current files.
@@ -2108,19 +2132,8 @@ pub(crate) async fn conceal_retired<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     payloads: &mut [Value],
 ) -> Result<(), sqlx::Error> {
-    let ids = attachment_ids(payloads);
-    if ids.is_empty() {
-        return Ok(());
-    }
-    let retired: Vec<String> = sqlx::query_scalar(
-        "SELECT external_id FROM public.assets WHERE external_id = ANY($1) AND retired_at IS NOT NULL",
-    )
-    .bind(&ids)
-    .fetch_all(executor)
-    .await?;
-    if !retired.is_empty() {
-        conceal(payloads, |id| retired.iter().any(|r| r == id));
-    }
+    let retired = load_retired(executor, payloads).await?;
+    apply_retired(payloads, &retired);
     Ok(())
 }
 
@@ -2167,15 +2180,17 @@ pub(crate) async fn edit_sources(
         .collect())
 }
 
-/// Reply media and mentions are projected at delivery, never frozen in the
-/// stored quote. Old replies gain previews and mention highlights too; edits,
-/// processing and deletion use the source's current files. References were
-/// authorized when the reply was sent. Quoted mentions only highlight; they
-/// sit outside `content`, so they never notify or count as unread mentions.
-pub(crate) async fn reply_attachments<'e>(
+pub(crate) fn has_reply_references(payloads: &[Value]) -> bool {
+    payloads
+        .iter()
+        .any(|payload| payload.get("message").unwrap_or(payload)["replyTo"]["id"].is_string())
+}
+
+/// Loads reply source contents for `payloads` without mutating `payloads`.
+pub(crate) async fn load_reply_attachments<'e>(
     executor: impl sqlx::PgExecutor<'e>,
-    payloads: &mut [Value],
-) -> Result<(), sqlx::Error> {
+    payloads: &[Value],
+) -> Result<Vec<(String, String, Value)>, sqlx::Error> {
     let ids: Vec<String> = payloads
         .iter()
         .filter_map(|payload| {
@@ -2185,16 +2200,20 @@ pub(crate) async fn reply_attachments<'e>(
         })
         .collect();
     if ids.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
-    let sources: Vec<(String, String, Value)> = sqlx::query_as(
+    sqlx::query_as(
         "SELECT m.external_id,c.external_id,m.payload->'content' FROM public.messages m
          JOIN public.channels c ON c.id=m.channel_id
          WHERE m.external_id=ANY($1) AND m.deleted_at IS NULL",
     )
     .bind(&ids)
     .fetch_all(executor)
-    .await?;
+    .await
+}
+
+/// Applies reply source contents loaded by [`load_reply_attachments`].
+pub(crate) fn apply_reply_attachments(payloads: &mut [Value], sources: &[(String, String, Value)]) {
     for payload in payloads {
         let message = if payload.get("message").is_some() {
             &mut payload["message"]
@@ -2225,39 +2244,62 @@ pub(crate) async fn reply_attachments<'e>(
             }
         }
     }
+}
+
+/// Reply media and mentions are projected at delivery, never frozen in the
+/// stored quote. Old replies gain previews and mention highlights too; edits,
+/// processing and deletion use the source's current files. References were
+/// authorized when the reply was sent. Quoted mentions only highlight; they
+/// sit outside `content`, so they never notify or count as unread mentions.
+pub(crate) async fn reply_attachments<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    payloads: &mut [Value],
+) -> Result<(), sqlx::Error> {
+    if !has_reply_references(payloads) {
+        return Ok(());
+    }
+    let sources = load_reply_attachments(executor, payloads).await?;
+    apply_reply_attachments(payloads, &sources);
     Ok(())
 }
 
-/// Marks history attachments whose files were deleted, so clients show a
-/// placeholder instead of a broken link before the objects are purged.
-pub(crate) async fn mark_deleted(pool: &PgPool, messages: &mut [Value]) -> Result<(), ApiError> {
-    const LISTS: [&str; 3] = [
-        "/content/attachments",
-        "/forward/message/content/attachments",
-        "/replyTo/attachments",
-    ];
+const DELETED_ATTACHMENT_LISTS: [&str; 3] = [
+    "/content/attachments",
+    "/forward/message/content/attachments",
+    "/replyTo/attachments",
+];
+
+/// Loads external IDs of deleted attachments referenced in `messages`.
+pub(crate) async fn load_deleted(
+    pool: &PgPool,
+    messages: &[Value],
+) -> Result<Vec<String>, ApiError> {
     let ids: Vec<String> = messages
         .iter()
-        .flat_map(|m| LISTS.iter().filter_map(|p| m.pointer(p)))
+        .flat_map(|m| DELETED_ATTACHMENT_LISTS.iter().filter_map(|p| m.pointer(p)))
         .filter_map(Value::as_array)
         .flatten()
         .filter_map(|a| a.get("id").and_then(Value::as_str).map(str::to_owned))
         .collect();
     if ids.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
-    let gone: Vec<String> = sqlx::query_scalar(
+    sqlx::query_scalar(
         "SELECT external_id FROM public.assets WHERE external_id = ANY($1) AND deleted_at IS NOT NULL",
     )
     .bind(&ids)
     .fetch_all(pool)
     .await
-    .map_err(|_| crate::chat::unavailable())?;
+    .map_err(|_| crate::chat::unavailable())
+}
+
+/// Applies deleted attachment IDs returned by [`load_deleted`].
+pub(crate) fn apply_deleted(messages: &mut [Value], gone: &[String]) {
     if gone.is_empty() {
-        return Ok(());
+        return;
     }
     for message in messages.iter_mut() {
-        for pointer in LISTS {
+        for pointer in DELETED_ATTACHMENT_LISTS {
             let Some(list) = message.pointer_mut(pointer).and_then(Value::as_array_mut) else {
                 continue;
             };
@@ -2272,6 +2314,13 @@ pub(crate) async fn mark_deleted(pool: &PgPool, messages: &mut [Value]) -> Resul
             }
         }
     }
+}
+
+/// Marks history attachments whose files were deleted, so clients show a
+/// placeholder instead of a broken link before the objects are purged.
+pub(crate) async fn mark_deleted(pool: &PgPool, messages: &mut [Value]) -> Result<(), ApiError> {
+    let gone = load_deleted(pool, messages).await?;
+    apply_deleted(messages, &gone);
     Ok(())
 }
 
@@ -2439,17 +2488,19 @@ impl PurgeSweep {
         };
         // Unsent deleted rows must still wait for UNSENT_RELEASE_SECONDS before
         // delete_objects marks purged_at=now(), matching purge()'s quota guard.
-        // Uploaded rows clean their temporary staging keys once and stamp
-        // staging_purged_at so historical assets are not re-deleted forever.
+        // Both deleted unsent rows and uploaded rows stamp staging_purged_at
+        // once all upload URLs have expired and their objects are cleaned, so
+        // historical rows are not re-swept forever.
         let rows: Vec<(i64, String, bool, bool, Option<String>)> = sqlx::query_as(
             "SELECT id, external_id, preview_content_type IS NOT NULL,
                     deleted_at IS NOT NULL AND message_id IS NULL,
                     CASE WHEN uploaded_at IS NULL THEN multipart_upload_id END
              FROM public.assets
-             WHERE ((deleted_at IS NOT NULL AND message_id IS NULL
-                     AND (purged_at IS NOT NULL OR created_at < now() - make_interval(secs => $3)))
-                    OR (uploaded_at IS NOT NULL AND staging_purged_at IS NULL
-                        AND created_at < now() - make_interval(secs => $3)))
+             WHERE staging_purged_at IS NULL
+               AND ((deleted_at IS NOT NULL AND message_id IS NULL
+                     AND (purged_at IS NOT NULL OR COALESCE(upload_active_at, created_at) < now() - make_interval(secs => $3)))
+                    OR (uploaded_at IS NOT NULL
+                        AND COALESCE(upload_active_at, created_at) < now() - make_interval(secs => $3)))
                AND id > $1 AND id <= $2
              ORDER BY id LIMIT 25",
         )
@@ -2508,7 +2559,21 @@ impl PurgeSweep {
             .await
             .map_err(|_| ())?;
         }
-        delete_objects(assets, deleted).await?;
+        let (done_deleted, _) = delete_objects_inner(assets, deleted).await?;
+        if !done_deleted.is_empty() {
+            // Only retire rows whose presigned upload URLs have expired so a
+            // still-live URL cannot recreate an object after its final sweep.
+            sqlx::query(
+                "UPDATE public.assets SET staging_purged_at=now()
+                 WHERE id = ANY($1) AND staging_purged_at IS NULL
+                   AND COALESCE(upload_active_at, created_at) < now() - make_interval(secs => $2)",
+            )
+            .bind(&done_deleted)
+            .bind(UNSENT_RELEASE_SECONDS as f64)
+            .execute(&assets.pool)
+            .await
+            .map_err(|_| ())?;
+        }
         if failed { Err(()) } else { Ok(()) }
     }
 }
@@ -2554,6 +2619,14 @@ pub(crate) async fn purge(assets: &Assets) -> Result<usize, ()> {
 type PurgeRow = (i64, String, bool, Option<String>);
 
 async fn delete_objects(assets: &Assets, rows: Vec<PurgeRow>) -> Result<usize, ()> {
+    let (_, purged) = delete_objects_inner(assets, rows).await?;
+    Ok(purged)
+}
+
+async fn delete_objects_inner(
+    assets: &Assets,
+    rows: Vec<PurgeRow>,
+) -> Result<(Vec<i64>, usize), ()> {
     let attempted = rows.len();
     let done: Vec<i64> = futures_util::stream::iter(rows)
         .map(|(id, external, preview, upload_id)| async move {
@@ -2612,7 +2685,7 @@ async fn delete_objects(assets: &Assets, rows: Vec<PurgeRow>) -> Result<usize, (
             "asset objects purged"
         );
     }
-    Ok(purged)
+    Ok((done, purged))
 }
 
 #[cfg(test)]

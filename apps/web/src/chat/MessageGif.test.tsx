@@ -33,7 +33,10 @@ test("GIFs and stickers open their original in the media viewer; failed MP4 fall
       if (kind === "gif") {
         const video = container.querySelector("video")!;
         expect(video.autoplay && video.loop && video.muted).toBe(true);
-        await act(async () => container.querySelector("button")!.click());
+        await act(async () => {
+          container.querySelector("button")!.click();
+          await import("./MediaViewer.tsx");
+        });
         expect(document.querySelector<HTMLVideoElement>(".chat-viewer video")?.src).toBe(video.src);
         expect(video.autoplay).toBe(false);
         await act(async () => document.querySelector<HTMLElement>('[aria-label="Close viewer"]')!.click());
@@ -43,7 +46,10 @@ test("GIFs and stickers open their original in the media viewer; failed MP4 fall
       }
       const button = container.querySelector("button")!;
       expect(button.getAttribute("aria-label")).toBe("Open Test animation in viewer");
-      await act(async () => button.click());
+      await act(async () => {
+        button.click();
+        await import("./MediaViewer.tsx");
+      });
       const viewer = document.querySelector(".chat-viewer")!;
       expect(viewer).not.toBeNull();
       expect(viewer.querySelector("img")?.src).toBe(image);

@@ -113,9 +113,27 @@ internal fun mergeMessages(
     }.sortedBySeq()
 }
 
-/** Sorted by sequence, parsing each once rather than twice per comparison (stable, like `sortedBy`). */
+private fun isCanonicalUnsignedSeq(value: String): Boolean {
+    if (value.isEmpty()) return false
+    if (value.length == 1) return value[0] in '0'..'9'
+    if (value[0] !in '1'..'9') return false
+    for (i in 1 until value.length) if (value[i] !in '0'..'9') return false
+    return true
+}
+
+/** Zero-allocation comparison for canonical decimal sequence strings, with [BigInteger] fallback. */
+internal fun compareSeqStrings(a: String, b: String): Int {
+    if (a == b) return 0
+    if (isCanonicalUnsignedSeq(a) && isCanonicalUnsignedSeq(b)) {
+        val len = a.length.compareTo(b.length)
+        return if (len != 0) len else a.compareTo(b)
+    }
+    return BigInteger(a).compareTo(BigInteger(b))
+}
+
+/** Sorted by sequence without allocating per-element [BigInteger]s (stable, like `sortedBy`). */
 internal fun Iterable<ChatMessage>.sortedBySeq(): List<ChatMessage> =
-    map { BigInteger(it.seq) to it }.sortedBy { it.first }.map { it.second }
+    sortedWith { a, b -> compareSeqStrings(a.seq, b.seq) }
 
 /** Returns false when a new unseen message would exceed the bound and needs a resync. */
 internal fun cacheUnseenReaction(

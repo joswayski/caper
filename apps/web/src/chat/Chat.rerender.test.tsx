@@ -485,24 +485,29 @@ test("rows follow the account's quick reactions without re-rendering message bod
     <Chat name="Viewer" signedIn identityReady accountId="viewer" channelId="channel" initialHistory={history} />,
   );
   await act(async () => {
+    fixture.clients.at(-1)!.emit({ phase: "ready", author: { id: "viewer", name: "Viewer", isGuest: false } });
     await getAccount();
     fixture.clients.at(-1)!.emit({ phase: "ready", author: history.messages[0].author });
     await new Promise((resolve) => setTimeout(resolve, 50));
   });
   const settled = counts();
-  const quickLabels = () =>
-    [...container.querySelectorAll(".chat-message-tools")[0]!.querySelectorAll(".chat-quick-reaction")].map((button) =>
-      button.getAttribute("aria-label"),
+  const rowQuickLabels = () =>
+    [...container.querySelectorAll(".chat-message[data-message-key]")].map((row) =>
+      [...row.querySelectorAll<HTMLButtonElement>(".chat-quick-reaction")].map((button) =>
+        button.getAttribute("aria-label"),
+      ),
     );
-  expect(quickLabels()).toEqual(["React with 🔥", "React with 🎉", "React with 🙌"]);
+  expect(rowQuickLabels()[0]).toEqual(["React with 🔥", "React with 🎉", "React with 🙌"]);
   // A refresh returns the same list as a new array: no row re-renders.
   await act(async () => void (await getAccount()));
   expect(counts()).toEqual(settled);
-  // A new most-used emoji updates MessageTools without re-rendering message bodies.
+  // A new most-used emoji reaches every row's toolbar without re-rendering the row body.
   quickReactions = ["🎉", "🔥", "🙌"];
   await act(async () => void (await getAccount()));
   expect(counts()).toEqual(settled);
-  expect(quickLabels()).toEqual(["React with 🎉", "React with 🔥", "React with 🙌"]);
+  for (const labels of rowQuickLabels()) {
+    expect(labels).toEqual(["React with 🎉", "React with 🔥", "React with 🙌"]);
+  }
 });
 
 test("Up in an empty composer edits your newest message, and Escape closes the editor", async () => {

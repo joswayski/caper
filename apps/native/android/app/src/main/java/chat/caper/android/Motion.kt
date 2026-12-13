@@ -96,9 +96,21 @@ internal fun Modifier.displacement(motion: TimelineDisplacement, list: LazyListS
 internal fun Modifier.recede(list: LazyListState, key: Any, enabled: Boolean): Modifier =
     if (!enabled) this else graphicsLayer {
         val info = list.layoutInfo
-        val item = info.visibleItemsInfo.firstOrNull { it.key == key } ?: return@graphicsLayer
+        val visible = info.visibleItemsInfo
+        if (visible.isEmpty()) return@graphicsLayer
         // Item offsets and the viewport's end share one space (reverseLayout is off): the list's top padding is before 0.
         val rest = info.viewportEndOffset - info.afterContentPadding
+        val zoneStart = rest - 16.dp.toPx()
+        var item: androidx.compose.foundation.lazy.LazyListItemInfo? = null
+        for (i in visible.lastIndex downTo 0) {
+            val candidate = visible[i]
+            if (candidate.key == key) {
+                item = candidate
+                break
+            }
+            if (candidate.offset + candidate.size <= zoneStart) break
+        }
+        if (item == null) return@graphicsLayer
         val top = item.offset + item.size - size.height
         val t = ((rest + 24.dp.toPx() - top) / 40.dp.toPx()).coerceIn(0f, 1f)
         if (t < 1f) {

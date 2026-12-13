@@ -56,6 +56,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
+private val ExternalIdRegex = Regex("^[A-Za-z0-9]{12}$")
+
 class CaperViewModel(application: Application) : AndroidViewModel(application) {
     private val api = CaperApi()
     private val activityMutable = MutableStateFlow(ActivityInboxState())
@@ -277,8 +279,14 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     }
     private val tokens = TokenStore(application)
     private val mutable = MutableStateFlow(AppUiState())
-    val state: StateFlow<AppUiState> = mutable.map { it.withAccountProfile() }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, mutable.value)
+    private var lastProfileRaw: AppUiState? = null
+    private var lastProfileResolved: AppUiState? = null
+    val state: StateFlow<AppUiState> = mutable.map { raw ->
+        val resolved = raw.withAccountProfile(lastProfileRaw, lastProfileResolved)
+        lastProfileRaw = raw
+        lastProfileResolved = resolved
+        resolved
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, mutable.value)
     private var accountToken: String? = null
     private var chatToken: String? = null
     private var chatAuthor: ChatAuthor? = null
@@ -840,7 +848,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         conversationId: String?, spaceId: String?, channelId: String?,
         kind: String? = null, messageId: String? = null, threadRootId: String? = null,
     ) {
-        val id = Regex("^[A-Za-z0-9]{12}$")
+        val id = ExternalIdRegex
         val routeRevision = ++notificationRouteRevision
         pendingInvitationIntent = null
         consumeNotificationInvitation()
@@ -2541,7 +2549,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
      * unanswered request lapses after 30 s.
      */
     fun requestCallJoin(conversationId: String) {
-        if (!Regex("^[A-Za-z0-9]{12}$").matches(conversationId)) return
+        if (!ExternalIdRegex.matches(conversationId)) return
         IncomingCalls.cancel(getApplication(), conversationId)
         mutable.value = mutable.value.copy(callJoinRequest = conversationId)
         callJoinTimeout?.cancel()
@@ -4748,9 +4756,25 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     private fun addMessage(message: ChatMessage) {
         if (message.channelId != mutable.value.selectedChannel?.id) return
         if (message.threadRootId != null) refreshThreadUnread()
-        val messages = authoritativeMessages()
         // The send this confirms keeps the card its row already showed until the server's own arrive.
         val shown = pendingSends.matching(message)?.let { withPendingEmbeds(message, it.embeds) } ?: message
+        val current = mutable.value.messages
+        val lastSeq = current.lastOrNull()?.seq
+        if (shown.threadRootId == null && shown.thread == null &&
+            shown.id !in unloadedReactions && shown.id !in unloadedAttachments && shown.id !in unloadedEmbeds &&
+            shown.id !in pinSnapshots && shown.id !in forwardSnapshots && shown.id !in editSnapshots &&
+            shown.id !in authoritativeReactionMessages && shown.id !in reactionIntents &&
+            shown.id !in emptiedThreads &&
+            (lastSeq == null || compareSeqStrings(shown.seq, lastSeq) > 0) &&
+            current.none { it.id == shown.id }
+        ) {
+            val appended = overlayPin(shown, null, pinSnapshotCursor)
+            mutable.value = mutable.value.copy(messages = current + appended)
+            confirmPending(message)
+            markConversationRead(message.channelId, message.seq)
+            return
+        }
+        val messages = authoritativeMessages()
         mutable.value = mutable.value.copy(messages = projectMessages(mergeTimelinePins(mergeMessages(messages, listOf(shown), unloadedReactions, unloadedAttachments, unseenEmbeds = unloadedEmbeds, emptiedThreads = emptiedThreads))))
         confirmPending(message)
         markConversationRead(message.channelId, message.seq)

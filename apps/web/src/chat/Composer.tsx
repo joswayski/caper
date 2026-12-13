@@ -1,4 +1,6 @@
 import {
+  lazy,
+  memo,
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
@@ -9,6 +11,7 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
+import { LazyBoundary } from "../components/LazyBoundary.tsx";
 import { Send } from "lucide-react";
 import AttachmentPicker from "./AttachmentPicker.tsx";
 import { DraftAttachments, type DraftAttachment, type DraftEditing } from "./Attachments.tsx";
@@ -24,7 +27,10 @@ import MentionTextarea, { type ComposerInput } from "./MentionTextarea.tsx";
 import type { MentionCandidate } from "./mentions.ts";
 import { MAX_ATTACHMENTS } from "./uploads.ts";
 import { useVoiceRecorder, type VoiceComposer } from "./VoiceRecorder.tsx";
-import { ScheduleDialogModal } from "./ScheduleMessage.tsx";
+
+const ScheduleDialogModal = lazy(() =>
+  import("./ScheduleMessage.tsx").then((module) => ({ default: module.ScheduleDialogModal })),
+);
 
 /** Files picked for the next message; the conversation owns their uploads. */
 export interface ComposerAttachments {
@@ -179,7 +185,21 @@ export function UploadWaitNotice() {
   );
 }
 
-export default function Composer({
+/** Counts Unicode code points without allocating a temporary array of single-character strings. */
+export function countCodePoints(text: string): number {
+  let count = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) i++;
+    }
+    count++;
+  }
+  return count;
+}
+
+const Composer = memo(function Composer({
   ref,
   channelName,
   draftKey,
@@ -373,7 +393,8 @@ export default function Composer({
       setValidationError("Messages must be 4,000 characters or fewer.");
     }
   };
-  const characterCount = Array.from(draft).length;
+  // UTF-16 length is always >= code-point count, so short drafts never reach COUNTER_START.
+  const characterCount = draft.length < COUNTER_START ? draft.length : countCodePoints(draft);
   /** Send shows only with something to send: text, files, a voice message or a send to retry. */
   const sendable = !!draft.trim() || !!attachments?.drafts.length || !!(pendingSend && !pendingSend.threadRootId);
   const showsSchedule = !!onSchedule;
@@ -597,17 +618,21 @@ export default function Composer({
           </form>
         )}
       </div>
-      {showsSchedule && (
-        <ScheduleDialogModal
-          open={scheduleOpen}
-          channelId={channelId}
-          onClose={() => {
-            setScheduleOpen(false);
-            composerRef.current?.focus();
-          }}
-          onSchedule={schedule}
-        />
+      {showsSchedule && scheduleOpen && (
+        <LazyBoundary>
+          <ScheduleDialogModal
+            open
+            channelId={channelId}
+            onClose={() => {
+              setScheduleOpen(false);
+              composerRef.current?.focus();
+            }}
+            onSchedule={schedule}
+          />
+        </LazyBoundary>
       )}
     </>
   );
-}
+});
+
+export default Composer;

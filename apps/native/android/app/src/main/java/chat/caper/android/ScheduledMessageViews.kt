@@ -46,7 +46,6 @@ import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.ZonedDateTime
-import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.time.temporal.ChronoUnit
 import kotlinx.coroutines.delay
@@ -188,7 +187,7 @@ private class ScheduleZones(val audience: ScheduleAudience, val theirs: Boolean,
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 OutlinedButton({ pickingDate = true }, Modifier.fillMaxWidth().semantics { stateDescription = "Date" }, shape = MaterialTheme.shapes.small,
                     colors = neutralOutlinedButtonColors(), border = BorderStroke(1.dp, Border)) {
-                    Text(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).format(date), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(chat.caper.android.data.localizedFormatter(FormatStyle.MEDIUM, java.util.Locale.getDefault()).format(date), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 // "Today", "Tomorrow", "In 4 days": the picked day from today, both in the picked zone.
                 Text(dayHint(date, now.atZone(zone).toLocalDate()), Modifier.padding(start = 4.dp), color = TextMuted, fontSize = 12.sp)

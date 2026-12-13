@@ -404,6 +404,12 @@ impl Glow {
         self.drift_due = true;
     }
 
+    /// Whether the glow is currently resting without needing a frame step.
+    pub fn is_still(&self, animate: bool) -> bool {
+        let visible = animate && (self.space_y.is_some() || self.row_y.is_some());
+        !visible || !(self.moving || self.last.is_some() || self.since_select() < 1.2)
+    }
+
     /// How often the glow wants frames. Runs at display refresh during hops
     /// and selection glints; at rest the last frame stays (matching web and
     /// Apple), and a scroll, resize, focus or theme change draws again.
@@ -506,6 +512,7 @@ thread_local! {
     /// What each slot's bitmap was rendered from (`slice_key`).
     static KEYS: std::cell::RefCell<[Vec<u32>; 2]> =
         const { std::cell::RefCell::new([Vec::new(), Vec::new()]) };
+    static PIXELS: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Every input of a slice's pixels. A resting glow repaints (hover, the call
@@ -690,24 +697,25 @@ fn render_slice(
     (x0_px, width_px, top_px, rows): (usize, usize, usize, usize),
     slot: usize,
 ) -> Result<ID2D1Bitmap1> {
-    let mut pixels = space_glow::render_nav_slice(frame, scale, x0_px, width_px, top_px, rows);
-    for px in pixels.as_chunks_mut::<4>().0 {
-        px.swap(0, 2);
-    }
     let (w, h) = (width_px as u32, rows as u32);
-    BITMAPS.with_borrow_mut(|cache| -> Result<ID2D1Bitmap1> {
-        if let Some(bmp) = cache[slot].as_ref() {
-            let size = unsafe { bmp.GetPixelSize() };
-            if size.width == w
-                && size.height == h
-                && unsafe { bmp.CopyFromMemory(None, pixels.as_ptr().cast(), w * 4) }.is_ok()
-            {
-                return Ok(bmp.clone());
+    PIXELS.with_borrow_mut(|pixels| -> Result<ID2D1Bitmap1> {
+        space_glow::render_nav_slice_into(
+            frame, scale, x0_px, width_px, top_px, rows, true, pixels,
+        );
+        BITMAPS.with_borrow_mut(|cache| -> Result<ID2D1Bitmap1> {
+            if let Some(bmp) = cache[slot].as_ref() {
+                let size = unsafe { bmp.GetPixelSize() };
+                if size.width == w
+                    && size.height == h
+                    && unsafe { bmp.CopyFromMemory(None, pixels.as_ptr().cast(), w * 4) }.is_ok()
+                {
+                    return Ok(bmp.clone());
+                }
             }
-        }
-        let bmp = crate::gfx::bitmap_on(dc, w, h, &pixels)?;
-        cache[slot] = Some(bmp.clone());
-        Ok(bmp)
+            let bmp = crate::gfx::bitmap_on(dc, w, h, pixels)?;
+            cache[slot] = Some(bmp.clone());
+            Ok(bmp)
+        })
     })
 }
 
@@ -721,6 +729,7 @@ pub fn release() {
         keys[0].clear();
         keys[1].clear();
     });
+    PIXELS.with_borrow_mut(|pixels| *pixels = Vec::new());
 }
 
 #[cfg(test)]

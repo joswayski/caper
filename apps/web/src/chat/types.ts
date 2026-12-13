@@ -327,10 +327,20 @@ export function isChatMessage(value: unknown): value is ChatMessage {
   );
 }
 
+const EMPTY_CHAT_ATTACHMENTS: ChatAttachment[] = [];
+const validatedAttachmentsCache = new WeakMap<readonly unknown[], ChatAttachment[]>();
+
 /** Attachments safe to render. Malformed entries are skipped rather than
  * rejecting the message, so one bad file never breaks a history page. */
 export function attachmentsOf(message: Pick<ChatMessage, "content">): ChatAttachment[] {
-  return (message.content.attachments ?? []).filter(isChatAttachment);
+  const raw = message.content.attachments;
+  if (!raw?.length) return EMPTY_CHAT_ATTACHMENTS;
+  const cached = validatedAttachmentsCache.get(raw);
+  if (cached) return cached;
+  const valid = raw.filter(isChatAttachment);
+  const result = valid.length ? valid : EMPTY_CHAT_ATTACHMENTS;
+  validatedAttachmentsCache.set(raw, result);
+  return result;
 }
 
 export function isChatAttachment(value: unknown): value is ChatAttachment {

@@ -64,8 +64,14 @@ export function emojiNames(names: string[], cldrLabel?: string) {
   return [...new Set(aliases.filter((name) => name !== preferred)), preferred];
 }
 
+const PRELOAD_BATCH_SIZE = 16;
 const imagePreloads = new Map<string, Promise<void>>();
 export function preloadEmojiImages(category = "smileys_people") {
+  const connection =
+    typeof navigator !== "undefined"
+      ? (navigator as Navigator & { connection?: { saveData?: boolean } }).connection
+      : undefined;
+  if (connection?.saveData) return Promise.resolve();
   const cached = imagePreloads.get(category);
   if (cached) return cached;
   // Keep the existing immutable opening-grid manifest unchanged.
@@ -74,13 +80,15 @@ export function preloadEmojiImages(category = "smileys_people") {
     .then(async (response) => {
       if (!response.ok) throw new Error("Emoji preload unavailable.");
       const unified: string[] = await response.json();
-      await Promise.all(
-        unified.map((code) => {
-          const image = new Image();
-          image.src = emojiAsset(code);
-          return image.decode();
-        }),
-      );
+      for (let i = 0; i < unified.length; i += PRELOAD_BATCH_SIZE) {
+        await Promise.all(
+          unified.slice(i, i + PRELOAD_BATCH_SIZE).map((code) => {
+            const image = new Image();
+            image.src = emojiAsset(code);
+            return image.decode();
+          }),
+        );
+      }
     })
     .catch(() => {
       imagePreloads.delete(category);

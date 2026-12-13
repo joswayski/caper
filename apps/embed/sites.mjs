@@ -260,11 +260,21 @@ async function tiktokId(url) {
   return TIKTOK_POST.exec(landed.pathname)?.[1] ?? null;
 }
 
-async function readTikTok(url) {
+export function tiktokMediaFromItem(item) {
+  return {
+    play: tiktokPlayUrl(item),
+    cover: item.video?.cover || item.video?.originCover || null,
+    images: (item.imagePost?.images ?? []).map((image) => image.imageURL?.urlList?.[0] ?? null),
+  };
+}
+
+async function readTikTok(url, options) {
   const id = await tiktokId(url);
   if (!id) return null;
   const item = await tiktokItem(id);
-  return item ? embed(url.href, site(url, "TikTok"), tiktokBlocks(item, id)) : null;
+  if (!item) return null;
+  options?.onMediaCache?.("tiktok-v1", id, tiktokMediaFromItem(item));
+  return embed(url.href, site(url, "TikTok"), tiktokBlocks(item, id));
 }
 
 // Players. These sites only offer their own player; the card shows their
@@ -757,10 +767,7 @@ export function instagramBlocks(item, code) {
   return blocks;
 }
 
-/** What /instagram/{code}/… on the Worker serves: fresh media addresses. */
-export async function instagramFiles(code) {
-  const item = await instagramItem(code);
-  if (!item) return null;
+export function instagramFilesFromItem(item) {
   return {
     avatar: httpsUrl(item.user?.profile_pic_url) ?? null,
     media: instagramMedia(item).map(({ image, video }) => ({
@@ -770,16 +777,31 @@ export async function instagramFiles(code) {
   };
 }
 
-async function readInstagram(url) {
+/** What /instagram/{code}/… on the Worker serves: fresh media addresses. */
+export async function instagramFiles(code) {
+  const item = await instagramItem(code);
+  return item ? instagramFilesFromItem(item) : null;
+}
+
+async function readInstagram(url, options) {
   const code = instagramShortcode(url);
   const item = code && (await instagramItem(code).catch(() => null));
-  if (item?.user && item.code === code) return embed(url.href, site(url, "Instagram"), instagramBlocks(item, code));
+  if (item?.user && item.code === code) {
+    options?.onMediaCache?.("instagram-v1", code, instagramFilesFromItem(item));
+    return embed(url.href, site(url, "Instagram"), instagramBlocks(item, code));
+  }
   const found = await generic(url);
   return found ? tidyInstagram(found) : null;
 }
 
 const READERS = [
-  { domains: X_DOMAINS, read: (url) => X_STATUS.exec(url.pathname) && readX(url, X_STATUS.exec(url.pathname)) },
+  {
+    domains: X_DOMAINS,
+    read: (url) => {
+      const match = X_STATUS.exec(url.pathname);
+      return match && readX(url, match);
+    },
+  },
   { domains: ["tiktok.com"], read: readTikTok },
   { domains: ["youtube.com", "youtu.be", "youtube-nocookie.com"], read: readYouTube },
   { domains: ["vimeo.com"], read: readVimeo },
@@ -790,11 +812,11 @@ const READERS = [
 ];
 
 // Never throws: a site that fails or refuses simply gets no preview.
-export async function unfurl(url) {
+export async function unfurl(url, options) {
   const host = hostOf(url);
   const reader = READERS.find((candidate) => onDomain(host, candidate.domains));
   try {
-    const result = reader ? await reader.read(url) : null;
+    const result = reader ? await reader.read(url, options) : null;
     // X pages carry no preview tags, so a missing or deleted post stays bare.
     if (result || reader?.domains === X_DOMAINS) return result || null;
     return await generic(url);

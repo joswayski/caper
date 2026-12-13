@@ -34,6 +34,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import chat.caper.android.data.ActivityFilter
 import chat.caper.android.data.ActivityItem
@@ -52,7 +53,7 @@ private data class ActivityInboxAccountSlice(
 
 /** A modal inbox keeps the underlying chat draft and voice call mounted. */
 @Composable internal fun ActivityInboxEntry(viewModel: CaperViewModel, modifier: Modifier = Modifier.padding(horizontal = 16.dp), onOpened: () -> Unit) {
-    val inbox by viewModel.activityInbox.collectAsState()
+    val inbox by viewModel.activityInbox.collectAsStateWithLifecycle()
     var shown by remember { mutableStateOf(false) }
     Row(modifier.fillMaxWidth().heightIn(min = 40.dp).clip(MaterialTheme.shapes.small)
         .clickable(role = Role.Button) { shown = true }.padding(horizontal = 9.dp),
@@ -70,7 +71,7 @@ private data class ActivityInboxAccountSlice(
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable internal fun ActivityInboxModal(shown: Boolean, onDismiss: () -> Unit, viewModel: CaperViewModel, onOpened: () -> Unit) {
     if (!shown) return
-    val inbox by viewModel.activityInbox.collectAsState()
+    val inbox by viewModel.activityInbox.collectAsStateWithLifecycle()
     val accountSlice by remember(viewModel) {
         viewModel.state.map {
             ActivityInboxAccountSlice(
@@ -79,7 +80,7 @@ private data class ActivityInboxAccountSlice(
                 blockedIds = it.blockedIds,
             )
         }.distinctUntilChanged()
-    }.collectAsState(initial = viewModel.state.value.let {
+    }.collectAsStateWithLifecycle(initialValue = viewModel.state.value.let {
         ActivityInboxAccountSlice(it.chatAuthorId ?: it.account?.id, it.directConversations, it.blockedIds)
     })
     val epoch = viewModel.accountEpoch
@@ -91,13 +92,16 @@ private data class ActivityInboxAccountSlice(
         viewModel.setActivityVisible(true)
         onDispose { viewModel.setActivityVisible(false) }
     }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(lifecycle) {
         // Rows (or "all caught up") loaded ahead, or a load on its way, show at once and refresh in place.
         val loaded = viewModel.activityInbox.value
         viewModel.loadActivity(poll = loaded.loading || loaded.loaded || loaded.items.isNotEmpty())
+        var first = true
         // The 15-second refresh runs only while Caper is in front: in the background
-        // nothing wakes, and the first tick after its return polls again.
+        // nothing wakes, and returning to foreground refreshes once and resumes polling.
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            if (first) first = false
+            else if (!viewModel.activityInbox.value.loading) viewModel.loadActivity(poll = true)
             while (true) {
                 delay(15_000)
                 if (!viewModel.activityInbox.value.loading) viewModel.loadActivity(poll = true)
@@ -255,10 +259,10 @@ internal fun activityLocation(item: ActivityItem): String =
     val person = item.draftKey
     val draft by remember(viewModel, person) {
         viewModel.profileDrafts.state.map { it[person] ?: ProfileMessageDraft() }.distinctUntilChanged()
-    }.collectAsState(initial = viewModel.profileDrafts.state.value[person] ?: ProfileMessageDraft())
+    }.collectAsStateWithLifecycle(initialValue = viewModel.profileDrafts.state.value[person] ?: ProfileMessageDraft())
     val capabilities by remember(viewModel) {
         viewModel.state.map { it.uploadsEnabled to (it.klipy != null) }.distinctUntilChanged()
-    }.collectAsState(initial = viewModel.state.value.let { it.uploadsEnabled to (it.klipy != null) })
+    }.collectAsStateWithLifecycle(initialValue = viewModel.state.value.let { it.uploadsEnabled to (it.klipy != null) })
     val epoch = viewModel.accountEpoch
     val current = { viewModel.accountEpoch == epoch }
     DisposableEffect(person, epoch) { onDispose { pickerInteraction(false) } }

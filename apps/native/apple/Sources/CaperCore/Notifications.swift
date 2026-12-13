@@ -470,11 +470,8 @@ public enum DoNotDisturbLabels {
         if let tomorrow = calendar.date(byAdding: .day, value: 1, to: now), calendar.isDate(date, inSameDayAs: tomorrow) {
             return "Until tomorrow at \(clock)"
         }
-        let day = DateFormatter()
-        day.locale = locale
-        day.timeZone = calendar.timeZone
-        day.setLocalizedDateFormatFromTemplate("EEE")
-        return "Until \(day.string(from: date)) \(clock)"
+        let day = CaperDates.localizedTemplate(date, template: "EEE", locale: locale, timeZone: calendar.timeZone)
+        return "Until \(day) \(clock)"
     }
 
     /// Settings' status line: "Off" or "On · Until 3:45 PM".

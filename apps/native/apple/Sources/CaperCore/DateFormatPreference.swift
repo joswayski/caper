@@ -350,7 +350,7 @@ public enum CaperDates {
         return nil
     }
 
-    private static func patterned(_ date: Date, _ pattern: String, locale: Locale, timeZone: TimeZone) -> String {
+    static func patterned(_ date: Date, _ pattern: String, locale: Locale, timeZone: TimeZone) -> String {
         formatters.string(date, key: "=\(pattern)|\(locale.identifier)|\(timeZone.identifier)") {
             let formatter = DateFormatter()
             formatter.locale = locale
@@ -391,6 +391,37 @@ public enum CaperDates {
         isoLock.withLock {
             isoWhole.string(from: date)
         }
+    }
+
+    /// Formats `date` using a cached localized template (`"EEE"`, `"EEEE"`, `"MMMd"`, `"yMMMd"`).
+    static func localizedTemplate(_ date: Date, template: String, locale: Locale, timeZone: TimeZone) -> String {
+        formatters.string(date, key: "t|\(template)|\(locale.identifier)|\(timeZone.identifier)") {
+            let formatter = DateFormatter()
+            formatter.locale = locale
+            formatter.timeZone = timeZone
+            formatter.setLocalizedDateFormatFromTemplate(template)
+            return formatter
+        }
+    }
+
+    private static let utcDateLock = NSLock()
+    nonisolated(unsafe) private static let utcDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter
+    }()
+
+    /// Formats a UTC `yyyy-MM-dd` calendar date without allocating a new formatter.
+    static func utcDateString(_ date: Date) -> String {
+        utcDateLock.withLock { utcDateFormatter.string(from: date) }
+    }
+
+    /// Parses a UTC `yyyy-MM-dd` calendar date without allocating a new formatter.
+    static func parseUTCDate(_ text: String) -> Date? {
+        utcDateLock.withLock { utcDateFormatter.date(from: text) }
     }
 
     /// Formats a UTC RFC 3339 timestamp with fractional seconds without allocating a new formatter.

@@ -120,6 +120,8 @@ data class KlipyAdRequest(
  * No Caper credential ever goes here. [userAgent] is the system WebView's, which KLIPY uses to
  * serve mobile ads.
  */
+private val KlipyLocaleRegex = Regex("^[a-z]{2}$")
+
 class KlipyClient(
     private val client: OkHttpClient,
     private val base: HttpUrl = "https://api.klipy.com/api/v1/".toHttpUrl(),
@@ -141,7 +143,7 @@ class KlipyClient(
             addQueryParameter("per_page", "24")
             addQueryParameter("customer_id", config.customerId)
             addQueryParameter("content_filter", "off")
-            locale?.lowercase(java.util.Locale.ROOT)?.takeIf { Regex("^[a-z]{2}$").matches(it) }?.let { addQueryParameter("locale", it) }
+            locale?.lowercase(java.util.Locale.ROOT)?.takeIf { KlipyLocaleRegex.matches(it) }?.let { addQueryParameter("locale", it) }
             ads?.appendTo(this)
         }.build()
         val request = Request.Builder().url(url).get().apply { userAgent?.let { header("User-Agent", it) } }.build()

@@ -176,11 +176,11 @@ class CaperApi(
     /** [markUnread]: Mark unread, which may move the read position back to [seq]. */
     suspend fun markThreadRead(token: String, channel: String, root: String, seq: String, markUnread: Boolean = false) {
         require(messageId.matches(root)) { "Invalid message ID." }
-        require(Regex("^(0|[1-9][0-9]*)$").matches(seq)) { "Invalid read sequence." }
+        require(canonicalSeq.matches(seq)) { "Invalid read sequence." }
         request<Unit>("/api/chat/channels/${channel.pathId()}/messages/$root/thread/read", "PUT", token, readBody(seq, markUnread))
     }
     suspend fun markChannelRead(token: String, space: String, channel: String, seq: String, markUnread: Boolean = false) {
-        require(Regex("^(0|[1-9][0-9]*)$").matches(seq)) { "Invalid read sequence." }
+        require(canonicalSeq.matches(seq)) { "Invalid read sequence." }
         request<Unit>("/api/spaces/${space.pathId()}/channels/${channel.pathId()}/read", "POST", token, readBody(seq, markUnread))
     }
     private fun readBody(seq: String, markUnread: Boolean) =
@@ -248,7 +248,7 @@ class CaperApi(
         }.toString(),
     )
     suspend fun markDirectConversationRead(token: String, id: String, seq: String, markUnread: Boolean = false) {
-        require(Regex("^(0|[1-9][0-9]*)$").matches(seq)) { "Invalid read sequence." }
+        require(canonicalSeq.matches(seq)) { "Invalid read sequence." }
         request<Unit>("/api/dms/${id.pathId()}/read", "POST", token, readBody(seq, markUnread))
     }
     /**
@@ -413,7 +413,7 @@ class CaperApi(
         require(listOfNotNull(before, after, around).size <= 1) { "Use one history anchor." }
         if (around != null) { require(messageId.matches(around)); return "?around=$around" }
         val cursor = before ?: after ?: return ""
-        require(Regex("^(0|[1-9][0-9]*)$").matches(cursor)) { "Invalid history cursor." }
+        require(canonicalSeq.matches(cursor)) { "Invalid history cursor." }
         return "?${if (before != null) "before" else "after"}=$cursor"
     }
     suspend fun thread(token: String?, channel: String, root: String, before: String? = null, after: String? = null, around: String? = null): ThreadHistory {
@@ -427,7 +427,7 @@ class CaperApi(
         return page
     }
     private fun validatedHistory(history: ChatHistory, expectedChannel: String? = history.channel?.id): ChatHistory {
-        require(Regex("^(0|[1-9][0-9]*)$").matches(history.cursor) && history.cursor.toLongOrNull() != null) { "Invalid history cursor." }
+        require(canonicalSeq.matches(history.cursor) && history.cursor.toLongOrNull() != null) { "Invalid history cursor." }
         val channel = requireNotNull(expectedChannel) { "History channel is missing." }
         history.messages.forEach { it.validated(channel) }
         history.pinnedMessages.forEach { it.validated(channel) }
@@ -452,10 +452,10 @@ class CaperApi(
 
     suspend fun forwardedConversation(token: String, source: ChatMessage, before: String? = null): ForwardConversation {
         require(messageId.matches(source.id)) { "Invalid message ID." }
-        before?.let { require(Regex("^(0|[1-9][0-9]*)$").matches(it)) { "Invalid cursor." } }
+        before?.let { require(canonicalSeq.matches(it)) { "Invalid cursor." } }
         val conversation: ForwardConversation = get("/api/chat/channels/${source.channelId.pathId()}/forwards/${source.id}/thread" + (before?.let { "?before=$it" } ?: ""), token)
         checked("Couldn’t open this conversation.") {
-            require(Regex("^(0|[1-9][0-9]*)$").matches(conversation.cursor)) { "Invalid source cursor." }
+            require(canonicalSeq.matches(conversation.cursor)) { "Invalid source cursor." }
             conversation.root?.let { it.validated(it.channelId) }
             conversation.messages.forEach { it.validated(it.channelId) }
         }
@@ -999,6 +999,7 @@ class CaperApi(
 }
 
 private val externalId = Regex("^[A-Za-z0-9]{12}$")
+private val canonicalSeq = Regex("^(0|[1-9][0-9]*)$")
 /** Attachments have 16-character IDs; profile pictures and space icons 20 (the API's `pictures::ID_LENGTH`). */
 private val assetId = Regex("^[A-Za-z0-9]{16}([A-Za-z0-9]{4})?$")
 fun String.assetPathId(): String = also { require(assetId.matches(it)) { "Invalid file ID." } }

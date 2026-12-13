@@ -6,7 +6,6 @@ import java.time.Duration
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import java.util.Locale
 import kotlinx.serialization.json.JsonObject
@@ -184,7 +183,7 @@ internal fun dndEndLabel(
     return when (end.toLocalDate()) {
         today -> "Until $time"
         today.plusDays(1) -> "Until tomorrow at $time"
-        else -> "Until ${DateTimeFormatter.ofPattern("EEE", locale).format(end)} $time"
+        else -> "Until ${patternFormatter("EEE", locale).format(end)} $time"
     }
 }
 

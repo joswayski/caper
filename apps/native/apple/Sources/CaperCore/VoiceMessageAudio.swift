@@ -416,11 +416,15 @@ final class VoiceMessageRecorder {
         let live = self.live
         self.live = nil
         recorder?.stop()
-        // Stops the microphone, writes the processed tail (and live dictation's) and closes the file.
-        capture?.finish()
+        let activeCapture = capture
+        // Stop the microphone synchronously before releasing the audio session in `reset()`,
+        // then drain the processed tail off the main actor.
+        activeCapture?.stopInput()
         let fallback = readings
         fileURL = nil
         reset()
+        // Writes the processed tail (and live dictation's) and closes the file.
+        await activeCapture?.finish()
         // After the tail: Stop/Send asks for the last words straight away.
         let kept = keepingLive ? live : nil
         if let kept { kept.finish() } else { live?.close() }
@@ -610,6 +614,11 @@ private struct VoiceProcessorBox: @unchecked Sendable {
     let processor: CaperVoiceNoteProcessor?
 }
 
+/// Transfers a freshly created `LiveDictationPCM` onto the writer queue.
+private struct LivePCMBox: @unchecked Sendable {
+    let pcm: LiveDictationPCM
+}
+
 /// The one buffer a conversion may still take; nil flushes the converter.
 final class VoiceConverterInput {
     private var buffer: AVAudioPCMBuffer?
@@ -644,6 +653,7 @@ final class ProcessedVoiceCapture: @unchecked Sendable {
     /// The engine stopped for good (main actor).
     private var stopped = false
     private var closed = false
+    private var finished = false
 
     private let queue = DispatchQueue(label: "chat.caper.voice-message-writer", qos: .userInitiated)
     private var file: AVAudioFile?
@@ -721,11 +731,14 @@ final class ProcessedVoiceCapture: @unchecked Sendable {
     @MainActor func start() async throws {
         engine.prepare()
         try engine.start()
-        let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now() + .milliseconds(10), repeating: .milliseconds(10), leeway: .milliseconds(5))
-        timer.setEventHandler { [weak self] in self?.drain(final: false) }
-        queue.sync { self.timer = timer }
-        timer.resume()
+        queue.async { [weak self] in
+            guard let self, self.writing else { return }
+            let timer = DispatchSource.makeTimerSource(queue: self.queue)
+            timer.schedule(deadline: .now() + .milliseconds(10), repeating: .milliseconds(10), leeway: .milliseconds(5))
+            timer.setEventHandler { [weak self] in self?.drain(final: false) }
+            self.timer = timer
+            timer.resume()
+        }
         var waited = 0
         while processor.capturedFrames == 0 && waited < 50 {
             try? await Task.sleep(for: .milliseconds(10))
@@ -769,30 +782,57 @@ final class ProcessedVoiceCapture: @unchecked Sendable {
     /// written. False when it can't be converted.
     @MainActor func stream(to dictation: LiveDictation) -> Bool {
         guard !closed, let pcm = LiveDictationPCM(inputSampleRate: format.sampleRate, send: { dictation.send($0) }) else { return false }
-        queue.sync { live = pcm }
+        let box = LivePCMBox(pcm: pcm)
+        queue.async { [self] in
+            if writing { live = box.pcm }
+        }
         return true
     }
 
     /// Stops sending audio to live dictation.
-    @MainActor func stopStreaming() { queue.sync { live = nil } }
+    @MainActor func stopStreaming() {
+        queue.async { [self] in live = nil }
+    }
 
-    /// Stops the microphone, writes what is left and closes the file.
-    @MainActor func finish() { close(keeping: true) }
-
-    /// Stops the microphone and closes the file without finishing it.
-    @MainActor func discard() { close(keeping: false) }
-
-    @MainActor private func close(keeping: Bool) {
+    /// Stops the microphone synchronously on the main actor before finishing
+    /// the file asynchronously on the writer queue.
+    @MainActor func stopInput() {
         guard !closed else { return }
         closed = true
         engine.stop()
+    }
+
+    /// Stops the microphone, writes what is left and closes the file.
+    @MainActor func finish() async {
+        stopInput()
+        guard !finished else { return }
+        finished = true
         let dropped = processor.droppedFrames
-        queue.sync {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            queue.async { [self] in
+                timer?.cancel(); timer = nil
+                drain(final: true)
+                writing = false
+                live = nil
+                // Releasing the file finishes the MP4.
+                file = nil
+                continuation.resume()
+            }
+        }
+        if dropped > 0 { voiceMessageLog.notice("Voice message writer fell behind: \(dropped, privacy: .public) frames dropped") }
+    }
+
+    /// Stops the microphone and closes the file without finishing it.
+    @MainActor func discard() {
+        stopInput()
+        guard !finished else { return }
+        finished = true
+        let dropped = processor.droppedFrames
+        queue.async { [self] in
             timer?.cancel(); timer = nil
-            if keeping { drain(final: true) }
             writing = false
             live = nil
-            // Releasing the file finishes the MP4.
+            // Releasing the file closes the handle off the main actor.
             file = nil
         }
         if dropped > 0 { voiceMessageLog.notice("Voice message writer fell behind: \(dropped, privacy: .public) frames dropped") }

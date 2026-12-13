@@ -32,8 +32,6 @@ pub const TIMER_FINE_RELEASE: usize = 63;
 thread_local! {
     /// When a GIF frame was last scheduled and the HWND holding `TIMER_FINE_RELEASE`.
     static FINE_TIMERS: std::cell::Cell<Option<(Instant, isize)>> = const { std::cell::Cell::new(None) };
-    /// Reused scratch buffer for GIF/video RGBA→BGRA uploads on the UI thread.
-    static FRAME: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Arms timer `id` for a GIF frame due in `next`. Windows' default 15.6 ms
@@ -93,46 +91,18 @@ pub fn release_fine_timers_now() {
     }
 }
 
-/// Frees the reused RGBA→BGRA frame scratch buffer when playback stops.
-pub fn clear_frame_scratch() {
-    FRAME.with_borrow_mut(|pixels| {
-        pixels.clear();
-        pixels.shrink_to_fit();
-    });
-}
-
 /// Direct2D bitmaps for the shared media cache.
 pub struct D2d(pub ID2D1DeviceContext);
 
-/// Unmultiplied RGBA to premultiplied BGRA into a reused buffer, fast-pathing
-/// fully opaque and transparent pixels.
-fn bgra_into(rgba: &[u8], out: &mut Vec<u8>) {
-    out.clear();
-    out.reserve(rgba.len());
-    for p in rgba.as_chunks::<4>().0 {
-        let a = p[3];
-        if a == 255 {
-            out.extend_from_slice(&[p[2], p[1], p[0], 255]);
-        } else if a == 0 {
-            out.extend_from_slice(&[0, 0, 0, 0]);
-        } else {
-            let a32 = u32::from(a);
-            let m = |c: u8| ((u32::from(c) * a32 + 127) / 255) as u8;
-            out.extend_from_slice(&[m(p[2]), m(p[1]), m(p[0]), a]);
-        }
-    }
-}
-
-/// Uploads unmultiplied RGBA pixels into `frame` (reusing the bitmap when
-/// dimensions match) using the shared thread-local scratch buffer instead of
-/// copying `rgba`.
-pub fn update_rgba(
+/// Uploads premultiplied (or opaque) BGRA pixels directly into `frame`
+/// (reusing the bitmap when dimensions match) with zero CPU swizzle or scratch copy.
+pub fn update_bgra(
     dc: &ID2D1DeviceContext,
     frame: &mut Option<ID2D1Bitmap1>,
     size: [usize; 2],
-    rgba: &[u8],
+    bgra: &[u8],
 ) {
-    if size[0] == 0 || size[1] == 0 || rgba.len() < size[0] * size[1] * 4 {
+    if size[0] == 0 || size[1] == 0 || bgra.len() < size[0] * size[1] * 4 {
         return;
     }
     let (w, h) = (size[0] as u32, size[1] as u32);
@@ -141,17 +111,14 @@ pub fn update_rgba(
         let s = b.GetPixelSize();
         s.width == w && s.height == h
     });
-    FRAME.with_borrow_mut(|pixels| {
-        bgra_into(&rgba[..expected], pixels);
-        match frame {
-            Some(b) if same => unsafe {
-                let _ = b.CopyFromMemory(None, pixels.as_ptr().cast(), w * 4);
-            },
-            _ => {
-                *frame = crate::gfx::bitmap_on(dc, w, h, pixels).ok();
-            }
+    match frame {
+        Some(b) if same => unsafe {
+            let _ = b.CopyFromMemory(None, bgra.as_ptr().cast(), w * 4);
+        },
+        _ => {
+            *frame = crate::gfx::bitmap_on(dc, w, h, &bgra[..expected]).ok();
         }
-    });
+    }
 }
 
 impl Textures for D2d {

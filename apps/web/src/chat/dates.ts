@@ -58,41 +58,93 @@ export function localeDateOrder(locale?: string): Exclude<DateFormat, "auto"> {
   return at("day") < at("month") ? "dmy" : "mdy";
 }
 const DATE_FORMAT_EVENT = "caper:date-format";
+let cachedDateFormat: DateFormat | undefined;
+let dateFormatStorageFailed = false;
+const dateFormatListeners = new Set<() => void>();
 
-export function loadDateFormat(): DateFormat {
+function readDateFormatFromStorage(): DateFormat {
   if (typeof window === "undefined") return "auto";
   try {
     const saved = window.localStorage.getItem(DATE_FORMAT_STORAGE_KEY);
     return DATE_FORMATS.some((format) => format.id === saved) ? (saved as DateFormat) : "auto";
   } catch {
-    return "auto";
+    return cachedDateFormat ?? "auto";
   }
 }
 
+export function loadDateFormat(): DateFormat {
+  if (typeof window === "undefined") return "auto";
+  if (dateFormatListeners.size > 0 || dateFormatStorageFailed) {
+    if (cachedDateFormat === undefined) cachedDateFormat = readDateFormatFromStorage();
+    return cachedDateFormat;
+  }
+  return readDateFormatFromStorage();
+}
+
+function getDateFormatSnapshot(): DateFormat {
+  if (typeof window === "undefined") return "auto";
+  if (cachedDateFormat === undefined) cachedDateFormat = readDateFormatFromStorage();
+  return cachedDateFormat;
+}
+
+const notifyDateFormat = () => {
+  for (const listener of dateFormatListeners) listener();
+};
+
+const onDateFormatEvent = () => {
+  const next = dateFormatStorageFailed ? (cachedDateFormat ?? "auto") : readDateFormatFromStorage();
+  if (next === cachedDateFormat) return;
+  cachedDateFormat = next;
+  notifyDateFormat();
+};
+
+const onDateFormatStorage = (event: StorageEvent) => {
+  if (event.key !== null && event.key !== DATE_FORMAT_STORAGE_KEY) return;
+  const next = readDateFormatFromStorage();
+  if (next === cachedDateFormat) return;
+  cachedDateFormat = next;
+  notifyDateFormat();
+};
+
 export function saveDateFormat(format: DateFormat) {
+  let failed = false;
   try {
     if (format === "auto") window.localStorage.removeItem(DATE_FORMAT_STORAGE_KEY);
     else window.localStorage.setItem(DATE_FORMAT_STORAGE_KEY, format);
   } catch {
     // Private mode: the choice lasts until reload.
+    failed = true;
   }
-  window.dispatchEvent(new Event(DATE_FORMAT_EVENT));
+  dateFormatStorageFailed = failed;
+  const prev = cachedDateFormat;
+  if (dateFormatListeners.size > 0 || failed) cachedDateFormat = format;
+  if (typeof window !== "undefined") {
+    if (dateFormatListeners.size > 0 && prev !== format) notifyDateFormat();
+    window.dispatchEvent(new Event(DATE_FORMAT_EVENT));
+  }
 }
 
 function subscribeDateFormat(listener: () => void) {
-  const onStorage = (event: StorageEvent) => {
-    if (event.key === DATE_FORMAT_STORAGE_KEY) listener();
-  };
-  window.addEventListener(DATE_FORMAT_EVENT, listener);
-  window.addEventListener("storage", onStorage);
+  if (typeof window === "undefined") return () => {};
+  if (dateFormatListeners.size === 0) {
+    if (!dateFormatStorageFailed) cachedDateFormat = readDateFormatFromStorage();
+    window.addEventListener(DATE_FORMAT_EVENT, onDateFormatEvent);
+    window.addEventListener("storage", onDateFormatStorage);
+  }
+  dateFormatListeners.add(listener);
   return () => {
-    window.removeEventListener(DATE_FORMAT_EVENT, listener);
-    window.removeEventListener("storage", onStorage);
+    dateFormatListeners.delete(listener);
+    if (dateFormatListeners.size === 0) {
+      window.removeEventListener(DATE_FORMAT_EVENT, onDateFormatEvent);
+      window.removeEventListener("storage", onDateFormatStorage);
+      if (!dateFormatStorageFailed) cachedDateFormat = undefined;
+    }
   };
 }
 
 /** The saved date order, re-rendering when it changes here or in another tab. */
-export const useDateFormat = () => useSyncExternalStore(subscribeDateFormat, loadDateFormat, () => "auto" as const);
+export const useDateFormat = () =>
+  useSyncExternalStore(subscribeDateFormat, getDateFormatSnapshot, () => "auto" as const);
 
 /** The reader's clock, a per-device choice under Settings → Appearance next to the date order. */
 export type TimeFormat = "auto" | "12h" | "24h";
@@ -103,6 +155,9 @@ export const TIME_FORMATS: ReadonlyArray<{ id: TimeFormat; label: string }> = [
 ];
 export const TIME_FORMAT_STORAGE_KEY = "caper.timeFormat.v1";
 const TIME_FORMAT_EVENT = "caper:time-format";
+let cachedTimeFormat: TimeFormat | undefined;
+let timeFormatStorageFailed = false;
+const timeFormatListeners = new Set<() => void>();
 
 /** Settings' example time, 1:45 PM today: the afternoon shows which clock it is. */
 export const timeFormatSample = (now = new Date()) =>
@@ -114,40 +169,89 @@ export function localeTimeFormat(locale?: string): Exclude<TimeFormat, "auto"> {
   return cycle === "h23" || cycle === "h24" ? "24h" : "12h";
 }
 
-export function loadTimeFormat(): TimeFormat {
+function readTimeFormatFromStorage(): TimeFormat {
   if (typeof window === "undefined") return "auto";
   try {
     const saved = window.localStorage.getItem(TIME_FORMAT_STORAGE_KEY);
     return TIME_FORMATS.some((format) => format.id === saved) ? (saved as TimeFormat) : "auto";
   } catch {
-    return "auto";
+    return cachedTimeFormat ?? "auto";
   }
 }
 
+export function loadTimeFormat(): TimeFormat {
+  if (typeof window === "undefined") return "auto";
+  if (timeFormatListeners.size > 0 || timeFormatStorageFailed) {
+    if (cachedTimeFormat === undefined) cachedTimeFormat = readTimeFormatFromStorage();
+    return cachedTimeFormat;
+  }
+  return readTimeFormatFromStorage();
+}
+
+function getTimeFormatSnapshot(): TimeFormat {
+  if (typeof window === "undefined") return "auto";
+  if (cachedTimeFormat === undefined) cachedTimeFormat = readTimeFormatFromStorage();
+  return cachedTimeFormat;
+}
+
+const notifyTimeFormat = () => {
+  for (const listener of timeFormatListeners) listener();
+};
+
+const onTimeFormatEvent = () => {
+  const next = timeFormatStorageFailed ? (cachedTimeFormat ?? "auto") : readTimeFormatFromStorage();
+  if (next === cachedTimeFormat) return;
+  cachedTimeFormat = next;
+  notifyTimeFormat();
+};
+
+const onTimeFormatStorage = (event: StorageEvent) => {
+  if (event.key !== null && event.key !== TIME_FORMAT_STORAGE_KEY) return;
+  const next = readTimeFormatFromStorage();
+  if (next === cachedTimeFormat) return;
+  cachedTimeFormat = next;
+  notifyTimeFormat();
+};
+
 export function saveTimeFormat(format: TimeFormat) {
+  let failed = false;
   try {
     if (format === "auto") window.localStorage.removeItem(TIME_FORMAT_STORAGE_KEY);
     else window.localStorage.setItem(TIME_FORMAT_STORAGE_KEY, format);
   } catch {
     // Private mode: the choice lasts until reload.
+    failed = true;
   }
-  window.dispatchEvent(new Event(TIME_FORMAT_EVENT));
+  timeFormatStorageFailed = failed;
+  const prev = cachedTimeFormat;
+  if (timeFormatListeners.size > 0 || failed) cachedTimeFormat = format;
+  if (typeof window !== "undefined") {
+    if (timeFormatListeners.size > 0 && prev !== format) notifyTimeFormat();
+    window.dispatchEvent(new Event(TIME_FORMAT_EVENT));
+  }
 }
 
 function subscribeTimeFormat(listener: () => void) {
-  const onStorage = (event: StorageEvent) => {
-    if (event.key === TIME_FORMAT_STORAGE_KEY) listener();
-  };
-  window.addEventListener(TIME_FORMAT_EVENT, listener);
-  window.addEventListener("storage", onStorage);
+  if (typeof window === "undefined") return () => {};
+  if (timeFormatListeners.size === 0) {
+    if (!timeFormatStorageFailed) cachedTimeFormat = readTimeFormatFromStorage();
+    window.addEventListener(TIME_FORMAT_EVENT, onTimeFormatEvent);
+    window.addEventListener("storage", onTimeFormatStorage);
+  }
+  timeFormatListeners.add(listener);
   return () => {
-    window.removeEventListener(TIME_FORMAT_EVENT, listener);
-    window.removeEventListener("storage", onStorage);
+    timeFormatListeners.delete(listener);
+    if (timeFormatListeners.size === 0) {
+      window.removeEventListener(TIME_FORMAT_EVENT, onTimeFormatEvent);
+      window.removeEventListener("storage", onTimeFormatStorage);
+      if (!timeFormatStorageFailed) cachedTimeFormat = undefined;
+    }
   };
 }
 
 /** The saved clock, re-rendering when it changes here or in another tab. */
-export const useTimeFormat = () => useSyncExternalStore(subscribeTimeFormat, loadTimeFormat, () => "auto" as const);
+export const useTimeFormat = () =>
+  useSyncExternalStore(subscribeTimeFormat, getTimeFormatSnapshot, () => "auto" as const);
 
 /**
  * Time-only options (`timeStyle` or `hour`, plus `second`) in the reader's clock. Automatic keeps them;

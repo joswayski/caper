@@ -63,12 +63,7 @@ public struct DesktopUpdate: Equatable, Sendable {
 
     /// People know when they updated, not which build: "October 18, 2026".
     public var releasedLabel: String? {
-        guard let released else { return nil }
-        let parser = DateFormatter()
-        parser.locale = Locale(identifier: "en_US_POSIX")
-        parser.timeZone = TimeZone(identifier: "UTC")
-        parser.dateFormat = "yyyy-MM-dd"
-        guard let date = parser.date(from: released) else { return nil }
+        guard let released, let date = CaperDates.parseUTCDate(released) else { return nil }
         var utc = Calendar.current
         if let zone = TimeZone(identifier: "UTC") { utc.timeZone = zone }
         return CaperDates.written(date, .long, calendar: utc)

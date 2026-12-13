@@ -33,8 +33,8 @@ internal fun groupsWithPrevious(
 ): Boolean {
     if (previous == null || authorId == null || previous.author.id != authorId || isJoin(previous) || previous.call != null) return false
     if (threadContext || previous.id == threadRootId || previous.id == jumpTarget) return false
-    val before = instant(previous.createdAt) ?: return false
-    val after = instant(createdAt) ?: return false
+    val before = parseTimestampInstant(previous.createdAt) ?: return false
+    val after = parseTimestampInstant(createdAt) ?: return false
     if (Duration.between(before, after).abs() > GROUP_WINDOW) return false
     return before.atZone(zoneId).toLocalDate() == after.atZone(zoneId).toLocalDate()
 }
@@ -54,4 +54,19 @@ internal fun groupsWithPrevious(
 /** A "joined the space" message, which the server posts as the newcomer. */
 internal fun isJoin(message: ChatMessage): Boolean = message.content.event == "joined"
 
-private fun instant(value: String): Instant? = runCatching { Instant.parse(value) }.getOrNull()
+private val parsedInstantCache = object : LinkedHashMap<String, Instant>(256, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Instant>?): Boolean = size > 2048
+}
+
+/** Bounded LRU cache for RFC 3339 message timestamps, safe in both Android and JVM unit tests. */
+internal fun parseTimestampInstant(value: String): Instant? {
+    if (value.isEmpty()) return null
+    synchronized(parsedInstantCache) {
+        parsedInstantCache[value]?.let { return it }
+    }
+    val parsed = runCatching { Instant.parse(value) }.getOrNull() ?: return null
+    synchronized(parsedInstantCache) {
+        parsedInstantCache[value] = parsed
+    }
+    return parsed
+}

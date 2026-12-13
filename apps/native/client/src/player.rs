@@ -1,5 +1,5 @@
 //! In-app video and voice playback. The bundled FFmpeg decodes in two processes: video
-//! as raw RGBA frames at a constant rate, audio as 48 kHz stereo float PCM.
+//! as raw BGRA frames at a constant rate, audio as 48 kHz stereo float PCM.
 //! Audio plays through rodio and is the clock; frames show when the clock
 //! reaches them. Without audio, a wall clock stands in. Seeking restarts both
 //! decoders at the new time.
@@ -60,6 +60,30 @@ pub struct Player {
     session: Option<Session>,
     error: Option<String>,
     audio_only: bool,
+}
+
+/// Owns a decoded BGRA video frame buffer and returns it to the decoder's
+/// recycle channel when dropped (e.g. when `glib::Bytes::from_owned` releases
+/// the previous texture), eliminating per-frame heap allocations during playback.
+pub struct RecycledFrame {
+    pixels: Option<Vec<u8>>,
+    recycle: Option<SyncSender<Vec<u8>>>,
+}
+
+impl AsRef<[u8]> for RecycledFrame {
+    fn as_ref(&self) -> &[u8] {
+        self.pixels.as_deref().unwrap_or(&[])
+    }
+}
+
+impl Drop for RecycledFrame {
+    fn drop(&mut self) {
+        if let Some(pixels) = self.pixels.take()
+            && let Some(recycle) = &self.recycle
+        {
+            let _ = recycle.try_send(pixels);
+        }
+    }
 }
 
 struct Frame {
@@ -327,7 +351,7 @@ impl Player {
     }
 
     /// Advance to the frame for the current time, handing it to `show`
-    /// (its size and unpremultiplied RGBA) and recycling its buffer afterward;
+    /// (its size and opaque BGRA pixels) and recycling its buffer afterward;
     /// returns when to redraw.
     pub fn update(&mut self, mut show: impl FnMut([usize; 2], &[u8])) -> Option<Duration> {
         let (shown, next) = self.take_due_frame()?;
@@ -340,12 +364,33 @@ impl Player {
         next
     }
 
-    /// Like [`Self::update`], handing ownership of the decoded RGBA `Vec<u8>`
-    /// to `show` (e.g. for zero-copy `glib::Bytes::from_owned`).
+    /// Like [`Self::update`], handing ownership of the decoded BGRA `Vec<u8>`
+    /// to `show`.
     pub fn update_owned(&mut self, mut show: impl FnMut([usize; 2], Vec<u8>)) -> Option<Duration> {
         let (shown, next) = self.take_due_frame()?;
         if let Some(frame) = shown {
             show(self.size, frame.pixels);
+        }
+        next
+    }
+
+    /// Like [`Self::update_owned`], handing ownership of a [`RecycledFrame`]
+    /// (opaque BGRA pixels) to `show` so wrappers like `glib::Bytes::from_owned`
+    /// return the buffer to the decoder thread when dropped.
+    pub fn update_recycled(
+        &mut self,
+        mut show: impl FnMut([usize; 2], RecycledFrame),
+    ) -> Option<Duration> {
+        let (shown, next) = self.take_due_frame()?;
+        if let Some(frame) = shown {
+            let recycle = self.session.as_ref().map(|session| session.recycle.clone());
+            show(
+                self.size,
+                RecycledFrame {
+                    pixels: Some(frame.pixels),
+                    recycle,
+                },
+            );
         }
         next
     }
@@ -384,10 +429,10 @@ impl Session {
             .args(["-map", "0:v:0", "-an", "-sn"])
             .args([
                 "-vf",
-                &format!("scale={width}:{height}:flags=bilinear,format=rgba"),
+                &format!("scale={width}:{height}:flags=bilinear,format=bgra"),
             ])
             .args(["-r", &format!("{}", player.fps), "-fps_mode", "cfr"])
-            .args(["-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"])
+            .args(["-f", "rawvideo", "-pix_fmt", "bgra", "pipe:1"])
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
@@ -821,6 +866,24 @@ mod tests {
         assert_eq!(source.next(), None);
         assert_eq!(played.load(Ordering::Relaxed), 2);
         assert!(finished.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn recycled_frame_returns_buffer_on_drop_and_is_send_static() {
+        fn assert_bytes_owner<T: AsRef<[u8]> + Send + 'static>() {}
+        assert_bytes_owner::<RecycledFrame>();
+
+        let (tx, rx) = mpsc::sync_channel(2);
+        let buf = vec![10, 20, 30, 255];
+        let ptr = buf.as_ptr();
+        let frame = RecycledFrame {
+            pixels: Some(buf),
+            recycle: Some(tx),
+        };
+        assert_eq!(frame.as_ref(), &[10, 20, 30, 255]);
+        drop(frame);
+        let returned = rx.try_recv().expect("buffer recycled on drop");
+        assert_eq!(returned.as_ptr(), ptr);
     }
 
     /// Real decoding (`CAPER_FFMPEG`): frames arrive at the clip's size and

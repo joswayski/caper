@@ -1,4 +1,6 @@
 import {
+  lazy,
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -8,6 +10,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
+import { LazyBoundary } from "../components/LazyBoundary.tsx";
 import { flushSync } from "react-dom";
 import { ArrowRight, ChevronDown, MoreHorizontal, Pin, UserPlus, X } from "lucide-react";
 import {
@@ -30,12 +33,10 @@ import MessageActions, {
   refreshQuickReactions,
   type MessageActionTarget,
 } from "./MessageActions.tsx";
-import ReactorsPanel, { type ReactorsTarget } from "./ReactorsPanel.tsx";
+import type { ReactorsTarget } from "./ReactorsPanel.tsx";
 import ThreadPanel from "./ThreadPanel.tsx";
 import MessageEditor from "./MessageEditor.tsx";
-import DeleteMessage from "./DeleteMessage.tsx";
 import { lastEditableMessage } from "./edits.ts";
-import MessageHistory from "./MessageHistory.tsx";
 import MessageSkeleton from "./MessageSkeleton.tsx";
 import MessageGif from "./MessageGif.tsx";
 import { MessageEmbeds } from "./Embeds.tsx";
@@ -78,10 +79,9 @@ import {
   type GeneralChatHistory,
 } from "./types.ts";
 import { MessageAttachments, type DraftAttachment, type DraftEditing, type LocalPreview } from "./Attachments.tsx";
-import MediaViewer, { type ViewerTarget } from "./MediaViewer.tsx";
+import type { ViewerTarget } from "./MediaViewer.tsx";
 import { MediaPreviewContext } from "./MediaPreviewContext.ts";
 import { SendPendingContext } from "./SendPendingContext.ts";
-import { loadReactionPicker } from "./LazyReactionPicker.tsx";
 import JumpToLatest from "./JumpToLatest.tsx";
 import DropOverlay from "./DropOverlay.tsx";
 import { carriesFiles } from "./drop.ts";
@@ -110,8 +110,31 @@ import Avatar, { type AvatarPerson } from "../components/Avatar";
 import GroupAvatar from "../components/GroupAvatar";
 import SquishyCaper from "../components/SquishyCaper";
 import Composer, { type ComposerHandle } from "./Composer.tsx";
-import { ScheduledBar } from "./ScheduleMessage.tsx";
-import { deviceTimeZone, receiveScheduled, scheduleWhenInSentence } from "./scheduled.ts";
+import {
+  deviceTimeZone,
+  getScheduled,
+  receiveScheduled,
+  scheduleWhenInSentence,
+  subscribeScheduled,
+} from "./scheduled.ts";
+
+const MediaViewer = lazy(() => import("./MediaViewer.tsx"));
+const ReactorsPanel = lazy(() => import("./ReactorsPanel.tsx"));
+const DeleteMessage = lazy(() => import("./DeleteMessage.tsx"));
+const MessageHistory = lazy(() => import("./MessageHistory.tsx"));
+const LazyScheduledBar = lazy(() =>
+  import("./ScheduleMessage.tsx").then((module) => ({ default: module.ScheduledBar })),
+);
+
+function ScheduledBarSlot({ channelId }: { channelId?: string }) {
+  const all = useSyncExternalStore(subscribeScheduled, getScheduled, getScheduled);
+  if (!channelId || !all.some((item) => item.channelId === channelId)) return null;
+  return (
+    <LazyBoundary resetKey={channelId}>
+      <LazyScheduledBar channelId={channelId} />
+    </LazyBoundary>
+  );
+}
 import { useTimelineKeyboardDismiss } from "./useTimelineKeyboardDismiss.ts";
 import {
   applyServerFiles,
@@ -360,7 +383,9 @@ function PinsDialog({
   );
 }
 
-export default function Chat({
+const EMPTY_DRAFTS: DraftAttachment[] = [];
+
+function Chat({
   name,
   signedIn,
   accountId,
@@ -878,19 +903,18 @@ export default function Chat({
     () => true,
     () => false,
   );
-  useEffect(() => {
-    if (!state.author || readOnly) return;
-    // Warm the code/data after chat settles, without mounting the picker or
-    // fetching the image catalog. Opening still handles a failed import.
-    const timer = setTimeout(() => {
-      void loadReactionPicker().catch(() => {});
-    }, 1_000);
-    return () => clearTimeout(timer);
-  }, [state.author?.id, readOnly]);
   const [drafts, setDrafts] = useState<DraftAttachment[]>([]);
   const [attachErrors, setAttachErrors] = useState<Record<string, string | undefined>>({});
-  const channelDrafts = drafts.filter((draft) => !draft.threadRootId);
-  const threadDrafts = drafts.filter((draft) => draft.threadRootId === state.thread?.rootId && !!draft.threadRootId);
+  const channelDrafts = useMemo(() => {
+    const list = drafts.filter((draft) => !draft.threadRootId);
+    return list.length ? list : EMPTY_DRAFTS;
+  }, [drafts]);
+  const activeThreadRoot = state.thread?.rootId;
+  const threadDrafts = useMemo(() => {
+    if (!activeThreadRoot) return EMPTY_DRAFTS;
+    const list = drafts.filter((draft) => draft.threadRootId === activeThreadRoot);
+    return list.length ? list : EMPTY_DRAFTS;
+  }, [drafts, activeThreadRoot]);
   /** Composers ("channel" or a thread root) whose send waits for its files to upload. */
   const uploadWaits = useRef(new Set<string>());
   const [uploadWaiting, setUploadWaiting] = useState<Record<string, boolean | undefined>>({});
@@ -1558,7 +1582,7 @@ export default function Chat({
   };
 
   // Saving an edit uploads the original again with it; the tile shows the result.
-  const draftEditing: DraftEditing = {
+  const draftEditing = useLatestActions<DraftEditing>({
     source: (key) => uploads.current.get(key)?.source,
     // A file staged on another device: edit a downloaded copy of it.
     remote: (key) => !!uploads.current.get(key)?.synced,
@@ -1608,7 +1632,7 @@ export default function Chat({
       updateDraft(key, { edit, localUrl, thumbnailUrl, error: undefined });
       void upload.setEdit(edit).catch(() => {});
     },
-  };
+  });
 
   const refreshUrls = useCallback((ids: string[]) => {
     void refreshAttachmentUrls(ids).then((urls) => {
@@ -1682,10 +1706,12 @@ export default function Chat({
     sentinel.setAttribute("aria-hidden", "true");
     sentinel.style.cssText = "position:fixed;top:0;left:0;width:0;height:0;visibility:hidden;pointer-events:none";
     const anchorOffset = () => {
+      const bounds = scroller.getBoundingClientRect();
+      const scale = bounds.height / scroller.offsetHeight || 1;
       const rows = new Map<string, number>();
       for (const row of scroller.querySelectorAll<HTMLElement>(".chat-message[data-message-key]")) {
-        const offset = messageOffset(scroller, row.dataset.messageKey!, row);
-        if (offset !== undefined) rows.set(row.dataset.messageKey!, offset);
+        const key = row.dataset.messageKey;
+        if (key) rows.set(key, (row.getBoundingClientRect().top - bounds.top) / scale);
       }
       const offset = rows.get(anchor.key);
       if (offset !== undefined) {
@@ -2336,6 +2362,7 @@ export default function Chat({
       const pending = !("content" in message);
       const run = pending ? undefined : (inThread ? threadRuns : channelRuns).get(message.clientMessageId);
       const attachments = "content" in message ? attachmentsOf(message) : message.attachments;
+      const hasUserMentions = !pending && !!message.content.mentions?.some((mention) => mention.type === "user");
       // The percentages change on every tick; only a row still processing a file shows them.
       const processing = !!attachments?.some((attachment) => attachment.status === "processing");
       // A pending thread reply shows its status beside the thread composer.
@@ -2380,11 +2407,8 @@ export default function Chat({
           timeFormatter={timeFormatter}
           dateTimeFormatter={dateTimeFormatter}
           dayFormatter={dividerFormatter}
-          mentionNames={
-            "content" in message && message.content.mentions?.some((mention) => mention.type === "user")
-              ? mentionNames
-              : undefined
-          }
+          mentionNames={hasUserMentions ? mentionNames : undefined}
+          validAttachments={attachments}
           attachmentProgress={processing ? state.attachmentProgress : undefined}
           freshUrls={rowFreshUrls}
           localPreviews={rowLocalPreviews}
@@ -2430,6 +2454,105 @@ export default function Chat({
       state.sendRejected,
       rejectedEditBlocked,
       rowActions,
+    ],
+  );
+  const composerCallbacks = useLatestActions({
+    onSend: (text: string, preview?: { suppressEmbeds?: boolean; embeds?: ChatEmbed[] }) =>
+      sendDraft(text, undefined, false, preview),
+    onSendGif: (gif: ChatGif, query: string) => sendGif(gif, query),
+    onSchedule: (text: string, at: number, timeZone: string, options: { suppressEmbeds?: boolean }) =>
+      scheduleDraft(text, at, timeZone, options),
+    onPreviewChange: () => {
+      if (allowFollow.current) carryTimeline();
+    },
+    onEditLast: () => editLast(),
+    onCancelReply: () => setReplyTarget("channel", undefined),
+    onAdd: (files: File[]) => addFiles(files),
+    onRemove: (key: string) => removeDraft(key),
+    onRetry: (key: string) => retryUpload(key),
+    onToggleSpoiler: (key: string) => toggleSpoiler(key),
+    onVoiceRecorded: (recording: VoiceRecording, options?: { broadcast?: boolean }) =>
+      getVoiceSendOnStop() ? recordVoice(recording, undefined, options?.broadcast) : stageVoice(recording, undefined),
+    onSendVoice: (recording: VoiceRecording, options?: { broadcast?: boolean }) =>
+      recordVoice(recording, undefined, options?.broadcast),
+    onVoiceRetry: () => void sendVoice("channel"),
+    onVoiceDiscard: () => discardVoice("channel"),
+  });
+  const channelReplyTarget = replyTargets.channel;
+  const channelReplyHidden =
+    !!channelReplyTarget && blockedIds.has(channelReplyTarget.author.id) && channelReplyTarget.author.id !== viewerId;
+  const channelReplyDraft = useMemo(
+    () =>
+      channelReplyTarget ? (
+        <ReplyDraft
+          reference={channelReplyTarget}
+          hidden={channelReplyHidden}
+          onCancel={composerCallbacks.onCancelReply}
+        />
+      ) : undefined,
+    [channelReplyTarget, channelReplyHidden, composerCallbacks],
+  );
+  const channelVoiceStatus = voiceSends.channel;
+  const channelVoiceBlockedReason = useMemo(
+    () =>
+      channelDrafts.some((draft) => draft.voice)
+        ? "Remove the voice message to record another"
+        : channelDrafts.length >= MAX_ATTACHMENTS
+          ? `You can attach up to ${MAX_ATTACHMENTS} files.`
+          : undefined,
+    [channelDrafts],
+  );
+  const channelVoice = useMemo<VoiceComposer | undefined>(() => {
+    if (!signedIn || readOnly) return undefined;
+    return {
+      onRecorded: composerCallbacks.onVoiceRecorded,
+      onSendVoice: composerCallbacks.onSendVoice,
+      sendOnStop,
+      blockedReason: channelVoiceBlockedReason,
+      sending: !!channelVoiceStatus && !channelVoiceStatus.error,
+      error: channelVoiceStatus?.error,
+      onRetry: composerCallbacks.onVoiceRetry,
+      onDiscard: composerCallbacks.onVoiceDiscard,
+    };
+  }, [signedIn, readOnly, composerCallbacks, sendOnStop, channelVoiceBlockedReason, channelVoiceStatus]);
+  const channelAttachmentsActive = (signedIn && access.attach) || channelDrafts.length > 0;
+  const channelAttachmentsDisabledReason =
+    compression === null || state.phase === "error" || readOnly || !signedIn
+      ? "File uploads are unavailable"
+      : "Checking file uploads…";
+  const channelAttachmentsError = attachErrors.channel;
+  const channelSendWaiting = !!uploadWaiting.channel;
+  const channelHasPendingSend = !!state.pendingSend;
+  const channelAttachments = useMemo(
+    () =>
+      channelAttachmentsActive
+        ? {
+            enabled: canAttach,
+            // Like every client: checking while settings or the conversation load, else unavailable.
+            disabledReason: channelAttachmentsDisabledReason,
+            drafts: channelDrafts,
+            error: channelAttachmentsError,
+            sendWaiting: channelSendWaiting,
+            onAdd: composerCallbacks.onAdd,
+            onRemove: composerCallbacks.onRemove,
+            onRetry: composerCallbacks.onRetry,
+            onToggleSpoiler: composerCallbacks.onToggleSpoiler,
+            // A pending send carries these files; editing would cancel them under it.
+            editing: channelHasPendingSend ? undefined : draftEditing,
+            voice: channelVoice,
+          }
+        : undefined,
+    [
+      channelAttachmentsActive,
+      canAttach,
+      channelAttachmentsDisabledReason,
+      channelDrafts,
+      channelAttachmentsError,
+      channelSendWaiting,
+      composerCallbacks,
+      channelHasPendingSend,
+      draftEditing,
+      channelVoice,
     ],
   );
   const markListReady = useCallback(() => setListReady(true), []);
@@ -2490,19 +2613,21 @@ export default function Chat({
   const pinsOpen = showPins && state.phase === "ready";
   // Opened from pins, the viewer renders inside that dialog, which then treats it as its own layer.
   const viewer = viewerTarget && viewerSource && (
-    <MediaViewer
-      // Forwarded originals have no URL refresh, like their inline previews.
-      attachments={
-        viewerTarget.forwarded ? attachmentsOf(viewerSource) : withFreshUrls(attachmentsOf(viewerSource), freshUrls)
-      }
-      attachmentId={viewerTarget.attachmentId}
-      anchor={viewerTarget.anchor}
-      author={viewerSource.author.name}
-      sentAt={viewerSource.createdAt}
-      onClose={closeViewer}
-      onExpired={viewerTarget.forwarded ? undefined : refreshUrls}
-      onHideSpoiler={viewerTarget.onHideSpoiler}
-    />
+    <LazyBoundary resetKey={`${viewerSource.id}:${viewerTarget.attachmentId}`}>
+      <MediaViewer
+        // Forwarded originals have no URL refresh, like their inline previews.
+        attachments={
+          viewerTarget.forwarded ? attachmentsOf(viewerSource) : withFreshUrls(attachmentsOf(viewerSource), freshUrls)
+        }
+        attachmentId={viewerTarget.attachmentId}
+        anchor={viewerTarget.anchor}
+        author={viewerSource.author.name}
+        sentAt={viewerSource.createdAt}
+        onClose={closeViewer}
+        onExpired={viewerTarget.forwarded ? undefined : refreshUrls}
+        onHideSpoiler={viewerTarget.onHideSpoiler}
+      />
+    </LazyBoundary>
   );
 
   const headingAlerts = (state.phase === "ready" && !!state.error) || !!pinError;
@@ -3103,13 +3228,15 @@ export default function Chat({
             />
           )}
           {reactorsTarget && reactorsMessage && state.channelId && (
-            <ReactorsPanel
-              key={reactorsMessage.id}
-              channelId={state.channelId}
-              message={reactorsMessage}
-              target={reactorsTarget}
-              onClose={closeReactors}
-            />
+            <LazyBoundary resetKey={reactorsMessage.id}>
+              <ReactorsPanel
+                key={reactorsMessage.id}
+                channelId={state.channelId}
+                message={reactorsMessage}
+                target={reactorsTarget}
+                onClose={closeReactors}
+              />
+            </LazyBoundary>
           )}
           {forwardTarget && forwardMessage && !forwardMessage.deletedAt && (
             <ForwardPicker
@@ -3200,7 +3327,7 @@ export default function Chat({
                     </button>
                   </p>
                 )}
-              {signedIn && <ScheduledBar channelId={channelId} />}
+              {signedIn && <ScheduledBarSlot channelId={channelId} />}
               {state.sessionError && (
                 <p className="chat-inline-error" role="alert">
                   {state.sessionError}{" "}
@@ -3213,17 +3340,7 @@ export default function Chat({
                 ref={composerRef}
                 channelName={channelName}
                 draftKey={draftKey}
-                replyDraft={
-                  replyTargets.channel ? (
-                    <ReplyDraft
-                      reference={replyTargets.channel}
-                      hidden={
-                        blockedIds.has(replyTargets.channel.author.id) && replyTargets.channel.author.id !== viewerId
-                      }
-                      onCancel={() => setReplyTarget("channel", undefined)}
-                    />
-                  ) : undefined
-                }
+                replyDraft={channelReplyDraft}
                 direct={direct}
                 disabled={state.phase !== "ready"}
                 identityReady={identityReady}
@@ -3232,38 +3349,17 @@ export default function Chat({
                 pendingSend={state.pendingSend}
                 authorId={state.author?.id}
                 mentionMembers={mentionMembers}
-                onSend={(text, preview) => sendDraft(text, undefined, false, preview)}
+                onSend={composerCallbacks.onSend}
                 linkPreviews={signedIn}
-                onSendGif={signedIn && canSend && access.attach ? (gif, query) => sendGif(gif, query) : undefined}
-                onSchedule={signedIn && canSend ? scheduleDraft : undefined}
+                onSendGif={signedIn && canSend && access.attach ? composerCallbacks.onSendGif : undefined}
+                onSchedule={signedIn && canSend ? composerCallbacks.onSchedule : undefined}
                 channelId={channelId}
                 onTyping={setTyping}
                 onResize={keepLatestInView}
-                onPreviewChange={() => allowFollow.current && carryTimeline()}
+                onPreviewChange={composerCallbacks.onPreviewChange}
                 onDraftPresence={setHasDraft}
-                onEditLast={() => editLast()}
-                attachments={
-                  (signedIn && access.attach) || channelDrafts.length
-                    ? {
-                        enabled: canAttach,
-                        // Like every client: checking while settings or the conversation load, else unavailable.
-                        disabledReason:
-                          compression === null || state.phase === "error" || readOnly || !signedIn
-                            ? "File uploads are unavailable"
-                            : "Checking file uploads…",
-                        drafts: channelDrafts,
-                        error: attachErrors.channel,
-                        sendWaiting: !!uploadWaiting.channel,
-                        onAdd: addFiles,
-                        onRemove: removeDraft,
-                        onRetry: retryUpload,
-                        onToggleSpoiler: toggleSpoiler,
-                        // A pending send carries these files; editing would cancel them under it.
-                        editing: state.pendingSend ? undefined : draftEditing,
-                        voice: voiceFor(),
-                      }
-                    : undefined
-                }
+                onEditLast={composerCallbacks.onEditLast}
+                attachments={channelAttachments}
               />
             </div>
           )}
@@ -3328,22 +3424,28 @@ export default function Chat({
           />
         )}
         {state.phase === "ready" && !readOnly && deleteMessage && !deleteMessage.deletedAt && clientRef.current && (
-          <DeleteMessage
-            key={deleteMessage.id}
-            message={deleteMessage}
-            onDelete={() => clientRef.current!.deleteMessage(deleteMessage.id)}
-            onClose={() => setDeleteTarget(undefined)}
-          />
+          <LazyBoundary resetKey={deleteMessage.id}>
+            <DeleteMessage
+              key={deleteMessage.id}
+              message={deleteMessage}
+              onDelete={() => clientRef.current!.deleteMessage(deleteMessage.id)}
+              onClose={() => setDeleteTarget(undefined)}
+            />
+          </LazyBoundary>
         )}
         {state.phase === "ready" && historyMessage && !historyMessage.deletedAt && (
-          <MessageHistory
-            key={`${historyMessage.id}:${historyMessage.revision ?? 1}`}
-            message={historyMessage}
-            onClose={() => setHistoryTarget(undefined)}
-          />
+          <LazyBoundary resetKey={`${historyMessage.id}:${historyMessage.revision ?? 1}`}>
+            <MessageHistory
+              key={`${historyMessage.id}:${historyMessage.revision ?? 1}`}
+              message={historyMessage}
+              onClose={() => setHistoryTarget(undefined)}
+            />
+          </LazyBoundary>
         )}
         {!pinsOpen && viewer}
       </div>
     </SendPendingContext>
   );
 }
+
+export default memo(Chat);

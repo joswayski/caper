@@ -16,11 +16,64 @@ use std::sync::LazyLock;
 
 const SOURCES: &str = include_str!("inbox.sql");
 
+struct Sections {
+    visible: &'static str,
+    visible_dms: &'static str,
+    my_threads: &'static str,
+    message_activity: &'static str,
+    mine: &'static str,
+    reaction_activity: &'static str,
+    pending_direct: &'static str,
+    pending_invitations: &'static str,
+}
+
+fn sections() -> Sections {
+    let section = |name: &str| {
+        let marker = format!("-- section: {name}\n");
+        let start = SOURCES
+            .find(&marker)
+            .unwrap_or_else(|| panic!("missing inbox.sql section {name}"))
+            + marker.len();
+        let rest = &SOURCES[start..];
+        let end = rest.find("\n-- section: ").unwrap_or(rest.len());
+        rest[..end].trim()
+    };
+    Sections {
+        visible: section("visible"),
+        visible_dms: section("visible_dms"),
+        my_threads: section("my_threads"),
+        message_activity: section("message_activity"),
+        mine: section("mine"),
+        reaction_activity: section("reaction_activity"),
+        pending_direct: section("pending_direct"),
+        pending_invitations: section("pending_invitations"),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Scope {
-    All,
     Unread,
     ByIds,
 }
+
+const UNREAD_MESSAGES: &str = "CROSS JOIN LATERAL (
+        SELECT * FROM public.messages m
+        WHERE v.last_seq>v.read_seq AND m.channel_id=v.id AND m.channel_seq>v.read_seq AND m.deleted_at IS NULL
+        UNION ALL
+        SELECT m.* FROM my_threads mt
+        JOIN public.messages m ON m.thread_root_id=mt.root_id AND m.thread_root_id IS NOT NULL
+            AND m.channel_id=v.id AND m.channel_seq<=v.read_seq AND m.deleted_at IS NULL
+        LEFT JOIN public.thread_reads tr ON tr.thread_root_id=mt.root_id AND tr.user_id=$1
+        WHERE v.joined AND mt.channel_id=v.id AND m.channel_seq>COALESCE(tr.seq, 0)) m";
+
+const UNREAD_REACTIONS: &str = "CROSS JOIN LATERAL (
+        SELECT r.id, r.created_at, r.user_id, r.emoji, r.seq
+        FROM public.message_reactions r
+        WHERE r.message_id=m.id AND r.deleted_at IS NULL AND r.user_id<>$1 AND r.seq IS NULL
+        UNION ALL
+        SELECT r.id, r.created_at, r.user_id, r.emoji, r.seq
+        FROM public.message_reactions r
+        WHERE v.last_seq>v.read_seq AND r.message_id=m.id AND r.deleted_at IS NULL AND r.user_id<>$1 AND r.seq>v.read_seq) r";
 
 /// Activity sources. `Unread` reads only messages that can be unread:
 /// those after the conversation's read position (skipped when `last_seq <= read_seq`),
@@ -28,37 +81,197 @@ enum Scope {
 /// instead of the conversation's whole history. `ByIds` targets explicit `m:`/`r:` IDs
 /// via primary-key lookups so marking items read never scans full history.
 fn sources(scope: Scope) -> String {
-    let (messages, reaction) = match scope {
-        Scope::Unread => (
-            "CROSS JOIN LATERAL (
-        SELECT * FROM public.messages m
-        WHERE v.last_seq>v.read_seq AND m.channel_id=v.id AND m.channel_seq>v.read_seq AND m.deleted_at IS NULL
-        UNION ALL
-        SELECT m.* FROM public.messages m
-        WHERE v.joined AND m.channel_id=v.id AND m.thread_root_id IS NOT NULL
-            AND m.channel_seq<=v.read_seq AND m.deleted_at IS NULL
-            AND m.thread_root_id IN (
-                SELECT DISTINCT COALESCE(p.thread_root_id, p.id)
-                FROM public.chat_sessions ps
-                JOIN public.messages p ON p.session_id=ps.id
-                WHERE ps.user_id=$1 AND p.channel_id=v.id)
-            AND m.channel_seq>COALESCE(
-                (SELECT tr.seq FROM public.thread_reads tr
-                 WHERE tr.thread_root_id=m.thread_root_id AND tr.user_id=$1), 0)) m",
-            "r.seq IS NULL OR r.seq>v.read_seq",
-        ),
-        Scope::All => (
-            "JOIN public.messages m ON m.channel_id=v.id AND m.deleted_at IS NULL",
-            "true",
-        ),
+    let s = sections();
+    let (messages, reaction_join) = match scope {
+        Scope::Unread => (UNREAD_MESSAGES, UNREAD_REACTIONS),
         Scope::ByIds => (
             "JOIN public.messages m ON m.id=ANY($3::bigint[]) AND m.channel_id=v.id AND m.deleted_at IS NULL",
-            "r.id=ANY($4::bigint[])",
+            "JOIN public.message_reactions r ON r.id=ANY($4::bigint[]) AND r.message_id=m.id AND r.deleted_at IS NULL AND r.user_id<>$1",
         ),
     };
-    SOURCES
-        .replace("{messages}", messages)
-        .replace("{reaction_scope}", reaction)
+    let mut ctes = vec![format!("visible AS (\n{}\n)", s.visible)];
+    if scope == Scope::Unread {
+        ctes.push(format!("my_threads AS (\n{}\n)", s.my_threads));
+    }
+    ctes.push(format!(
+        "message_activity AS (\n{}\n)",
+        s.message_activity
+            .replace("{messages}", messages)
+            .replace("{message_tail}", "")
+    ));
+    ctes.push(format!("mine AS MATERIALIZED (\n{}\n)", s.mine));
+    ctes.push(format!(
+        "reaction_activity AS (\n{}\n)",
+        s.reaction_activity
+            .replace("{reaction_join}", reaction_join)
+            .replace("{reaction_tail}", "")
+    ));
+    ctes.push(format!(
+        "pending AS (\n{}\nUNION ALL\n{}\n)",
+        s.pending_direct, s.pending_invitations
+    ));
+    ctes.push(
+        "sources AS (SELECT * FROM message_activity UNION ALL SELECT * FROM reaction_activity UNION ALL SELECT * FROM pending)".to_owned(),
+    );
+    ctes.push(
+        "activity AS (SELECT sources.*, sources.unread AND reads.item_id IS NULL AS is_unread \
+         FROM sources LEFT JOIN public.notification_inbox_reads reads \
+         ON reads.user_id=$1 AND reads.item_id=sources.id AND reads.revoked_at IS NULL)"
+            .to_owned(),
+    );
+    format!("WITH {}", ctes.join(", "))
+}
+
+/// Paginated inbox query pruned to only the source branches `filter` can match.
+/// Each branch pushes the exact cursor predicate, unread filter (when `unread`),
+/// and `LIMIT 41` before merging so `Scope::All` never materializes full history.
+fn list_sql(unread: bool, filter: Filter) -> String {
+    let s = sections();
+    let needs_messages = matches!(
+        filter,
+        Filter::All | Filter::Dms | Filter::Mentions | Filter::Threads
+    );
+    let needs_reactions = matches!(filter, Filter::All | Filter::Dms | Filter::Reactions);
+    let needs_pending_direct = matches!(filter, Filter::All | Filter::Dms | Filter::Invitations);
+    let needs_pending_invitations = matches!(filter, Filter::All | Filter::Invitations);
+    let needs_visible = needs_messages || needs_reactions;
+
+    let mut ctes = Vec::new();
+    let mut branches = Vec::new();
+
+    if needs_visible {
+        let visible_sql = if matches!(filter, Filter::Dms) {
+            s.visible_dms
+        } else {
+            s.visible
+        };
+        ctes.push(format!("visible AS (\n{visible_sql}\n)"));
+    }
+    if unread && needs_messages {
+        ctes.push(format!("my_threads AS (\n{}\n)", s.my_threads));
+    }
+    if needs_messages {
+        let messages = if unread {
+            UNREAD_MESSAGES
+        } else {
+            "JOIN public.messages m ON m.channel_id=v.id AND m.deleted_at IS NULL"
+        };
+        let mut tail = String::new();
+        match filter {
+            Filter::Mentions => {
+                tail.push_str(
+                    "\n    AND m.forward_source_id IS NULL \
+                     AND m.payload->'content'->'mentions' @> jsonb_build_array(jsonb_build_object('type','user','id',(SELECT external_id FROM public.users WHERE id=$1)))",
+                );
+            }
+            Filter::Threads => {
+                tail.push_str("\n    AND m.thread_root_id IS NOT NULL");
+            }
+            _ => {}
+        }
+        if unread {
+            tail.push_str(
+                "\n    AND (m.thread_root_id IS NULL OR m.channel_seq>COALESCE(tr.seq,0)) \
+                 AND (m.channel_seq>v.read_seq OR (m.thread_root_id IS NOT NULL AND participation.mine)) \
+                 AND NOT EXISTS(SELECT 1 FROM public.notification_inbox_reads reads \
+                     WHERE reads.user_id=$1 AND reads.item_id='m:' || m.id AND reads.revoked_at IS NULL)",
+            );
+        }
+        tail.push_str(
+            "\n    AND ($2::timestamptz IS NULL OR (m.created_at<=$2 AND (m.created_at,'m:' || m.id)<($2,$3::text))) \
+             ORDER BY m.created_at DESC,('m:' || m.id) DESC LIMIT 41",
+        );
+        ctes.push(format!(
+            "message_activity AS (\n{}\n)",
+            s.message_activity
+                .replace("{messages}", messages)
+                .replace("{message_tail}", &tail)
+        ));
+        branches.push("SELECT * FROM message_activity");
+    }
+    if needs_reactions {
+        ctes.push(format!("mine AS MATERIALIZED (\n{}\n)", s.mine));
+        let reaction_join = if unread {
+            UNREAD_REACTIONS
+        } else {
+            "JOIN public.message_reactions r ON r.message_id=m.id AND r.deleted_at IS NULL AND r.user_id<>$1"
+        };
+        let mut tail = String::new();
+        if unread {
+            tail.push_str(
+                "\n    AND (r.seq IS NULL OR r.seq>v.read_seq) \
+                 AND NOT EXISTS(SELECT 1 FROM public.notification_inbox_reads reads \
+                     WHERE reads.user_id=$1 AND reads.item_id='r:' || r.id AND reads.revoked_at IS NULL)",
+            );
+        }
+        tail.push_str(
+            "\n    AND ($2::timestamptz IS NULL OR (r.created_at<=$2 AND (r.created_at,'r:' || r.id)<($2,$3::text))) \
+             ORDER BY r.created_at DESC,('r:' || r.id) DESC LIMIT 41",
+        );
+        ctes.push(format!(
+            "reaction_activity AS (\n{}\n)",
+            s.reaction_activity
+                .replace("{reaction_join}", reaction_join)
+                .replace("{reaction_tail}", &tail)
+        ));
+        branches.push("SELECT * FROM reaction_activity");
+    }
+    if needs_pending_direct || needs_pending_invitations {
+        let raw = match (needs_pending_direct, needs_pending_invitations) {
+            (true, true) => format!("{}\nUNION ALL\n{}", s.pending_direct, s.pending_invitations),
+            (true, false) => s.pending_direct.to_owned(),
+            (false, true) => s.pending_invitations.to_owned(),
+            (false, false) => unreachable!(),
+        };
+        let unread_guard = if unread {
+            " AND NOT EXISTS(SELECT 1 FROM public.notification_inbox_reads reads \
+              WHERE reads.user_id=$1 AND reads.item_id=p.id AND reads.revoked_at IS NULL)"
+        } else {
+            ""
+        };
+        ctes.push(format!(
+            "pending AS (SELECT * FROM (\n{raw}\n) p \
+             WHERE ($2::timestamptz IS NULL OR (p.created_at<=$2 AND (p.created_at,p.id)<($2,$3::text))){unread_guard} \
+             ORDER BY p.created_at DESC,p.id DESC LIMIT 41)"
+        ));
+        branches.push("SELECT * FROM pending");
+    }
+    ctes.push(format!("sources AS ({})", branches.join(" UNION ALL ")));
+    if unread {
+        ctes.push("activity AS (SELECT sources.*, true AS is_unread FROM sources)".to_owned());
+    } else {
+        ctes.push(
+            "activity AS (SELECT sources.*, sources.unread AND reads.item_id IS NULL AS is_unread \
+             FROM sources LEFT JOIN public.notification_inbox_reads reads \
+             ON reads.user_id=$1 AND reads.item_id=sources.id AND reads.revoked_at IS NULL)"
+                .to_owned(),
+        );
+    }
+    format!(
+        "WITH {}
+        SELECT COALESCE((SELECT jsonb_agg(item ORDER BY created_at DESC,id DESC) FROM (
+          SELECT a.created_at,a.id,jsonb_build_object(
+            'id',a.id,'kind',a.kind,'createdAt',a.created_at,'unread',a.is_unread,
+            'actorId',actor.external_id,'actorName',COALESCE(actor.display_name,actor.username,'Caper member'),'avatarId',actor.avatar_id,
+            'body',left(COALESCE(m.payload->'content'->>'text',''),280),'emoji',a.emoji,
+            'customEmoji',CASE WHEN e.id IS NOT NULL THEN jsonb_build_object('id',e.external_id,'name',e.name,'emojiAsset',e.asset_id) END,
+            'spaceId',s.external_id,'spaceName',s.name,
+            'channelId',CASE WHEN a.space_id IS NOT NULL THEN c.external_id END,'channelName',c.name,
+            'conversationId',CASE WHEN a.space_id IS NULL THEN c.external_id END,
+            'messageId',m.external_id,'threadRootId',root.external_id) AS item
+          FROM activity a JOIN public.users actor ON actor.id=a.actor_id
+          LEFT JOIN public.messages m ON m.id=a.message_id
+          LEFT JOIN public.messages root ON root.id=m.thread_root_id
+          LEFT JOIN public.channels c ON c.id=a.channel_id
+          LEFT JOIN public.spaces s ON s.id=a.space_id
+          LEFT JOIN public.space_emojis e ON a.emoji LIKE 'custom:%' AND e.external_id=substr(a.emoji,8)
+          WHERE ({})
+            AND ($2::timestamptz IS NULL OR (a.created_at,a.id)<($2,$3::text))
+          ORDER BY a.created_at DESC,a.id DESC LIMIT 41
+        ) page),'[]'::jsonb)",
+        ctes.join(", "),
+        filter.condition()
+    )
 }
 
 static COUNT_SQL: LazyLock<String> = LazyLock::new(|| {
@@ -89,37 +302,10 @@ const FILTERS: [Filter; 6] = [
 ];
 
 static LIST_SQL: LazyLock<[[String; 6]; 2]> = LazyLock::new(|| {
-    let build = |unread: bool| {
-        let base = sources(if unread { Scope::Unread } else { Scope::All });
-        FILTERS.map(|filter| {
-            format!(
-                "{base}
-        SELECT jsonb_build_object('unreadCount',(SELECT count(*) FROM activity WHERE is_unread),
-          'items',COALESCE((SELECT jsonb_agg(item ORDER BY created_at DESC,id DESC) FROM (
-            SELECT a.created_at,a.id,jsonb_build_object(
-              'id',a.id,'kind',a.kind,'createdAt',a.created_at,'unread',a.is_unread,
-              'actorId',actor.external_id,'actorName',COALESCE(actor.display_name,actor.username,'Caper member'),'avatarId',actor.avatar_id,
-              'body',left(COALESCE(m.payload->'content'->>'text',''),280),'emoji',a.emoji,
-              'customEmoji',CASE WHEN e.id IS NOT NULL THEN jsonb_build_object('id',e.external_id,'name',e.name,'emojiAsset',e.asset_id) END,
-              'spaceId',s.external_id,'spaceName',s.name,
-              'channelId',CASE WHEN a.space_id IS NOT NULL THEN c.external_id END,'channelName',c.name,
-              'conversationId',CASE WHEN a.space_id IS NULL THEN c.external_id END,
-              'messageId',m.external_id,'threadRootId',root.external_id) AS item
-            FROM activity a JOIN public.users actor ON actor.id=a.actor_id
-            LEFT JOIN public.messages m ON m.id=a.message_id
-            LEFT JOIN public.messages root ON root.id=m.thread_root_id
-            LEFT JOIN public.channels c ON c.id=a.channel_id
-            LEFT JOIN public.spaces s ON s.id=a.space_id
-            LEFT JOIN public.space_emojis e ON a.emoji LIKE 'custom:%' AND e.external_id=substr(a.emoji,8)
-            WHERE ({}) AND (NOT $2 OR a.is_unread)
-              AND ($3::timestamptz IS NULL OR (a.created_at,a.id)<($3,$4::text))
-            ORDER BY a.created_at DESC,a.id DESC LIMIT 41
-          ) page),'[]'::jsonb))",
-                filter.condition()
-            )
-        })
-    };
-    [build(false), build(true)]
+    [
+        FILTERS.map(|filter| list_sql(false, filter)),
+        FILTERS.map(|filter| list_sql(true, filter)),
+    ]
 });
 
 const PAGE_SIZE: usize = 40;
@@ -201,20 +387,19 @@ async fn list(
         })
         .transpose()?;
     let pool = pool(&state)?;
-    // Count and page share one statement/snapshot, including concurrent reads.
+    // Run the unread badge total (always Scope::Unread) concurrently with the
+    // pruned, branch-limited page query so Scope::All never scans history twice.
     let sql = &LIST_SQL[usize::from(query.unread)][query.filter.index()];
-    let result: Value = sqlx::query_scalar(sql)
-        .bind(principal.user.id)
-        .bind(query.unread)
-        .bind(cursor.as_ref().map(|c| c.0))
-        .bind(cursor.as_ref().map(|c| &c.1))
-        .fetch_one(pool)
-        .await
-        .map_err(database_error)?;
-    let mut result = result;
-    let items = result["items"]
-        .as_array_mut()
-        .expect("SQL returns an array");
+    let (unread_count, mut items_value) = tokio::try_join!(
+        count(pool, principal.user.id),
+        sqlx::query_scalar::<_, Value>(sql)
+            .bind(principal.user.id)
+            .bind(cursor.as_ref().map(|c| c.0))
+            .bind(cursor.as_ref().map(|c| &c.1))
+            .fetch_one(pool),
+    )
+    .map_err(database_error)?;
+    let items = items_value.as_array_mut().expect("SQL returns an array");
     let next = if items.len() > PAGE_SIZE {
         items.truncate(PAGE_SIZE);
         let last = &items[PAGE_SIZE - 1];
@@ -225,8 +410,11 @@ async fn list(
     } else {
         None
     };
-    result["nextCursor"] = json!(next);
-    Ok(Json(result))
+    Ok(Json(json!({
+        "unreadCount": unread_count,
+        "items": items_value,
+        "nextCursor": next,
+    })))
 }
 
 #[derive(Deserialize)]
@@ -348,9 +536,44 @@ mod tests {
         .collect();
         assert_eq!(extract_read_ids(&ids), (vec![42, 100], vec![99]));
         assert!(COUNT_SQL.contains("v.last_seq>v.read_seq"));
+        assert!(COUNT_SQL.contains("r.seq IS NULL"));
+        assert!(COUNT_SQL.contains("mine AS MATERIALIZED"));
+        assert!(COUNT_SQL.contains("m.thread_root_id IS NOT NULL AND v.joined"));
         assert!(READ_SQL.contains("m.id=ANY($3::bigint[])"));
         assert!(READ_SQL.contains("r.id=ANY($4::bigint[])"));
         assert_eq!(LIST_SQL[0].len(), 6);
         assert_eq!(LIST_SQL[1].len(), 6);
+        for scope in 0..2 {
+            // Invitations skips messages, reactions, and visible channels.
+            let inv = &LIST_SQL[scope][Filter::Invitations.index()];
+            assert!(!inv.contains("message_activity"));
+            assert!(!inv.contains("reaction_activity"));
+            assert!(!inv.contains("mine AS MATERIALIZED"));
+            assert!(!inv.contains("visible AS"));
+            // Reactions skips messages and pending invitations.
+            let react = &LIST_SQL[scope][Filter::Reactions.index()];
+            assert!(!react.contains("message_activity"));
+            assert!(react.contains("mine AS MATERIALIZED"));
+            assert!(!react.contains("pending AS"));
+            // Mentions and Threads skip reactions and pending invitations.
+            for filter in [Filter::Mentions, Filter::Threads] {
+                let sql = &LIST_SQL[scope][filter.index()];
+                assert!(!sql.contains("reaction_activity"));
+                assert!(!sql.contains("mine AS MATERIALIZED"));
+                assert!(!sql.contains("pending AS"));
+            }
+            // DMs restricts visible to space_id IS NULL and skips space/channel invitations.
+            let dms = &LIST_SQL[scope][Filter::Dms.index()];
+            assert!(dms.contains("c.space_id IS NULL"));
+            assert!(!dms.contains("space_invitations"));
+            assert!(!dms.contains("channel_invitations"));
+            // All filters push cursor pre-filter and LIMIT 41 into active branches.
+            for filter in FILTERS {
+                let sql = &LIST_SQL[scope][filter.index()];
+                assert!(sql.contains("LIMIT 41"));
+                assert!(sql.contains("<=$2"));
+                assert!(!sql.contains("unreadCount"));
+            }
+        }
     }
 }

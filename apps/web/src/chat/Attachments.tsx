@@ -26,7 +26,7 @@ import {
 import { Check, EyeOff, FileText, FileWarning, Link, Maximize2, Pencil, Play, RotateCw, X } from "lucide-react";
 import { LazyBoundary } from "../components/LazyBoundary.tsx";
 import GifImage from "./GifImage.tsx";
-import MediaViewer, { type ViewAttachment, type ViewerEditing } from "./MediaViewer.tsx";
+import type { ViewAttachment, ViewerEditing } from "./MediaViewer.tsx";
 import { MediaPreviewContext } from "./MediaPreviewContext.ts";
 import type { AttachmentEdit, EditTool } from "./edit.ts";
 import { attachmentView, type ChatAttachment } from "./types.ts";
@@ -36,6 +36,7 @@ import { VoiceMessage, VoicePlayer } from "./VoiceMessage.tsx";
 import { useDraftTrayMotion } from "./useDraftTrayMotion.ts";
 
 const AttachmentEditor = lazy(() => import("./AttachmentEditor.tsx"));
+const MediaViewer = lazy(() => import("./MediaViewer.tsx"));
 
 const MAX_WIDTH = 360;
 const MAX_HEIGHT = 300;
@@ -1137,13 +1138,15 @@ export function DraftAttachments({
         <ul className="chat-draft-ghosts" ref={motion.ghosts} aria-hidden="true" />
       </div>
       {viewing && media.some((attachment) => attachment.id === viewing.key) && (
-        <MediaViewer
-          attachments={media}
-          attachmentId={viewing.key}
-          anchor={viewing.anchor}
-          editing={viewerEditing}
-          onClose={closeViewer}
-        />
+        <LazyBoundary resetKey={viewing.key}>
+          <MediaViewer
+            attachments={media}
+            attachmentId={viewing.key}
+            anchor={viewing.anchor}
+            editing={viewerEditing}
+            onClose={closeViewer}
+          />
+        </LazyBoundary>
       )}
       {edited?.editable && editedSource && editing && onRemove && (
         <LazyBoundary resetKey={edited.key}>

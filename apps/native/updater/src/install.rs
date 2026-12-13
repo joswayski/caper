@@ -11,7 +11,7 @@
 
 use std::{
     fs,
-    io::{self, Read},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     thread,
     time::Duration,
@@ -128,7 +128,7 @@ pub fn unpack(layout: Layout, archive: &Path, stage: &Path) -> io::Result<PathBu
             Ok(stage.to_path_buf())
         }
         Layout::LinuxTarball => {
-            let file = fs::File::open(archive)?;
+            let file = io::BufReader::with_capacity(64 * 1024, fs::File::open(archive)?);
             let mut tarball = tar::Archive::new(flate2::read::GzDecoder::new(file));
             tarball.set_preserve_permissions(true);
             // unpack() refuses entries that would escape `stage`.
@@ -157,7 +157,8 @@ pub fn create_stage(stage: &Path) -> io::Result<()> {
 }
 
 fn unzip(archive: &Path, stage: &Path) -> io::Result<()> {
-    let mut zip = zip::ZipArchive::new(fs::File::open(archive)?).map_err(io::Error::other)?;
+    let reader = io::BufReader::with_capacity(64 * 1024, fs::File::open(archive)?);
+    let mut zip = zip::ZipArchive::new(reader).map_err(io::Error::other)?;
     for index in 0..zip.len() {
         let mut entry = zip.by_index(index).map_err(io::Error::other)?;
         // enclosed_name() rejects absolute paths and `..` components.
@@ -172,8 +173,9 @@ fn unzip(archive: &Path, stage: &Path) -> io::Result<()> {
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent)?;
         }
-        let mut output = fs::File::create(&target)?;
+        let mut output = io::BufWriter::with_capacity(64 * 1024, fs::File::create(&target)?);
         io::copy(&mut entry, &mut output)?;
+        output.flush()?;
     }
     Ok(())
 }

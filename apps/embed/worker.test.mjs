@@ -642,3 +642,81 @@ test("readText flushes trailing UTF-8 at EOF and TikTok stops reading after rehy
   assert.equal(pulledTrailing, false);
   assert.equal(canceled, true);
 });
+
+test("unfurl seeds tiktok-v1 and instagram-v1 caches so immediate media requests avoid re-fetching upstream", async () => {
+  const store = new Map();
+  const waiting = [];
+  vi.stubGlobal("caches", {
+    default: {
+      async match(key) {
+        const saved = store.get(key.url);
+        return saved ? new Response(saved.body, { headers: saved.headers }) : null;
+      },
+      async put(key, value) {
+        store.set(key.url, { body: await value.text(), headers: new Headers(value.headers) });
+      },
+    },
+  });
+  const ctx = { waitUntil: (promise) => waiting.push(promise) };
+
+  const seen = serve({
+    "https://www.tiktok.com/@i/video/6718335390845095173": html(fixture("tiktok-video.html")),
+    "https://www.tiktok.com/aweme/v1/play/": new Response(null, {
+      status: 302,
+      headers: { location: "https://v16m-default.tiktokcdn-us.com/abc/video.mp4" },
+    }),
+    "https://i.instagram.com/api/graphql/": new Response(fixture("instagram-carousel.json"), {
+      headers: { "content-type": "text/javascript; charset=utf-8" },
+    }),
+  });
+
+  // 1. TikTok unfurl seeds tiktok-v1; immediate /m/{sig}/tiktok/.../video hits cache.
+  const tiktokUnfurl = await worker.fetch(
+    new Request("https://embed.test/v1/unfurl", {
+      method: "POST",
+      headers: { authorization: `Bearer ${env.EMBED_API_SECRET}`, "content-type": "application/json" },
+      body: JSON.stringify({ url: "https://www.tiktok.com/@scout2015/video/6718335390845095173" }),
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(tiktokUnfurl.status, 200);
+  const { embed: tiktokEmbed } = await tiktokUnfurl.json();
+  await Promise.all(waiting.splice(0));
+  const tiktokPageFetchesBefore = seen.filter((r) => r.url.startsWith("https://www.tiktok.com/@i/video/")).length;
+  assert.equal(tiktokPageFetchesBefore, 1);
+
+  const videoBlock = tiktokEmbed.blocks.find((b) => b.type === "video");
+  const tiktokVideoResp = await worker.fetch(new Request(videoBlock.url), env, ctx);
+  assert.equal(tiktokVideoResp.status, 302);
+  assert.equal(
+    seen.filter((r) => r.url.startsWith("https://www.tiktok.com/@i/video/")).length,
+    1,
+    "immediate TikTok video resolution should reuse the seeded cache",
+  );
+
+  // 2. Instagram unfurl seeds instagram-v1; immediate /m/{sig}/instagram/.../video/0 hits cache.
+  const igUnfurl = await worker.fetch(
+    new Request("https://embed.test/v1/unfurl", {
+      method: "POST",
+      headers: { authorization: `Bearer ${env.EMBED_API_SECRET}`, "content-type": "application/json" },
+      body: JSON.stringify({ url: "https://www.instagram.com/p/DaQanvRgP-q/" }),
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(igUnfurl.status, 200);
+  const { embed: igEmbed } = await igUnfurl.json();
+  await Promise.all(waiting.splice(0));
+  const igFetchesBefore = seen.filter((r) => r.url.startsWith("https://i.instagram.com/api/graphql/")).length;
+  assert.equal(igFetchesBefore, 1);
+
+  const igVideoBlock = igEmbed.blocks.find((b) => b.type === "video");
+  const igVideoResp = await worker.fetch(new Request(igVideoBlock.url), env, ctx);
+  assert.equal(igVideoResp.status, 302);
+  assert.equal(
+    seen.filter((r) => r.url.startsWith("https://i.instagram.com/api/graphql/")).length,
+    1,
+    "immediate Instagram video resolution should reuse the seeded cache",
+  );
+});

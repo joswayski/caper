@@ -74,29 +74,26 @@ pub(super) async fn listed(
     sqlx::query_scalar(
         "SELECT conversation FROM (
          SELECT jsonb_build_object('id',c.external_id,'peer',jsonb_build_object('id',u.external_id,'username',u.username,'displayName',u.display_name,'avatarId',u.avatar_id,'avatarAsset',u.avatar_asset,'team',u.team_account,'admin',EXISTS(SELECT 1 FROM public.feedback_team f WHERE f.user_id=u.id AND f.deleted_at IS NULL)),'lastSeq',c.last_seq::text,'readSeq',COALESCE(r.seq,0)::text,
-                'unreadCount',CASE WHEN d.accepted_at IS NOT NULL AND c.last_seq>COALESCE(r.seq,0) THEN (SELECT count(*) FROM public.messages m
+                'unreadCount',CASE WHEN d.accepted_at IS NOT NULL AND NOT blk.blocked AND c.last_seq>COALESCE(r.seq,0) THEN (SELECT count(*) FROM public.messages m
                   JOIN public.chat_sessions author ON author.id=m.session_id
                   WHERE m.channel_id=c.id AND m.channel_seq>COALESCE(r.seq,0)
                     AND m.deleted_at IS NULL AND author.user_id<>$1
                     AND (m.thread_root_id IS NULL OR m.broadcast)
-                    AND NOT EXISTS(SELECT 1 FROM public.notification_inbox_reads ir WHERE ir.user_id=$1 AND ir.item_id='m:' || m.id AND ir.revoked_at IS NULL)
-                    AND NOT EXISTS(SELECT 1 FROM public.user_blocks b WHERE b.blocker_id=$1 AND b.blocked_id=u.id AND b.deleted_at IS NULL)) ELSE 0 END,
+                    AND NOT EXISTS(SELECT 1 FROM public.notification_inbox_reads ir WHERE ir.user_id=$1 AND ir.item_id='m:' || m.id AND ir.revoked_at IS NULL)) ELSE 0 END,
                 'status',CASE WHEN d.accepted_at IS NOT NULL THEN 'accepted' WHEN d.requested_by=$1 THEN 'outgoing' ELSE 'incoming' END,
-                'blocked',EXISTS(SELECT 1 FROM public.user_blocks b WHERE b.blocker_id=$1 AND b.blocked_id=u.id AND b.deleted_at IS NULL)) AS conversation,
+                'blocked',blk.blocked) AS conversation,
            COALESCE((SELECT max(m.created_at) FROM public.messages m WHERE m.channel_id=c.id),d.created_at) AS active, c.id
          FROM public.direct_conversations d JOIN public.channels c ON c.id=d.channel_id
          JOIN public.users u ON u.id=CASE WHEN d.low_user_id=$1 THEN d.high_user_id ELSE d.low_user_id END
          LEFT JOIN public.direct_reads r ON r.channel_id=c.id AND r.user_id=$1
+         CROSS JOIN LATERAL (SELECT EXISTS(SELECT 1 FROM public.user_blocks b WHERE b.blocker_id=$1 AND b.blocked_id=u.id AND b.deleted_at IS NULL) AS blocked) blk
          WHERE $1 IN (d.low_user_id,d.high_user_id) AND c.deleted_at IS NULL AND u.deleted_at IS NULL
            AND (d.accepted_at IS NOT NULL OR d.requested_by=$1 OR d.declined_at IS NULL)
            AND ($2::text IS NULL OR c.external_id=$2)
          UNION ALL
          -- Members in the order they joined, the caller included.
          SELECT jsonb_build_object('id',c.external_id,
-                'group',jsonb_build_object('name',g.name,'title',public.direct_group_title(c.id,$1),'ownerId',owner.external_id,
-                  'members',(SELECT jsonb_agg(jsonb_build_object('id',u.external_id,'username',u.username,'displayName',u.display_name,'avatarId',u.avatar_id,'avatarAsset',u.avatar_asset,'admin',EXISTS(SELECT 1 FROM public.feedback_team f WHERE f.user_id=u.id AND f.deleted_at IS NULL)) ORDER BY gm.id)
-                    FROM public.direct_group_members gm JOIN public.users u ON u.id=gm.user_id AND u.deleted_at IS NULL
-                    WHERE gm.channel_id=c.id AND gm.deleted_at IS NULL)),
+                'group',jsonb_build_object('name',g.name,'title',grp.title,'ownerId',owner.external_id,'members',grp.members),
                 'lastSeq',c.last_seq::text,'readSeq',COALESCE(r.seq,0)::text,
                 'unreadCount',CASE WHEN c.last_seq>COALESCE(r.seq,0) THEN (SELECT count(*) FROM public.messages m
                   JOIN public.chat_sessions author ON author.id=m.session_id
@@ -107,11 +104,18 @@ pub(super) async fn listed(
                     AND NOT EXISTS(SELECT 1 FROM public.user_blocks b WHERE b.blocker_id=$1 AND b.blocked_id=author.user_id AND b.deleted_at IS NULL)) ELSE 0 END,
                 'status','accepted','blocked',false),
            COALESCE((SELECT max(m.created_at) FROM public.messages m WHERE m.channel_id=c.id),g.created_at), c.id
-         FROM public.direct_groups g JOIN public.channels c ON c.id=g.channel_id
+         FROM public.direct_group_members mine
+         JOIN public.direct_groups g ON g.channel_id=mine.channel_id
+         JOIN public.channels c ON c.id=g.channel_id
          JOIN public.users owner ON owner.id=g.owner_id
          LEFT JOIN public.direct_reads r ON r.channel_id=c.id AND r.user_id=$1
-         WHERE $3 AND c.deleted_at IS NULL AND ($2::text IS NULL OR c.external_id=$2)
-           AND c.id IN (SELECT gm.channel_id FROM public.direct_group_members gm WHERE gm.user_id=$1 AND gm.deleted_at IS NULL)
+         CROSS JOIN LATERAL (
+           SELECT jsonb_agg(jsonb_build_object('id',u.external_id,'username',u.username,'displayName',u.display_name,'avatarId',u.avatar_id,'avatarAsset',u.avatar_asset,'admin',EXISTS(SELECT 1 FROM public.feedback_team f WHERE f.user_id=u.id AND f.deleted_at IS NULL)) ORDER BY gm.id) AS members,
+                  COALESCE(g.name, string_agg(u.display_name, ', ' ORDER BY gm.id) FILTER (WHERE gm.user_id IS DISTINCT FROM $1), 'Empty group') AS title
+           FROM public.direct_group_members gm JOIN public.users u ON u.id=gm.user_id AND u.deleted_at IS NULL
+           WHERE gm.channel_id=c.id AND gm.deleted_at IS NULL
+         ) grp
+         WHERE $3 AND mine.user_id=$1 AND mine.deleted_at IS NULL AND c.deleted_at IS NULL AND ($2::text IS NULL OR c.external_id=$2)
          ) listed ORDER BY active DESC, id DESC",
     ).bind(user).bind(only).bind(groups).fetch_all(pool).await.map_err(|_| chat::unavailable())
 }
@@ -201,12 +205,20 @@ async fn lookup(
         ));
     }
     let pool = pool(&state)?;
-    let (peer, _) = resolve_recipient(pool, principal.user.id, &input.username).await?;
+    let (username, team) =
+        normalize_and_limit_recipient(pool, principal.user.id, &input.username).await?;
     let person = sqlx::query_scalar(
         "SELECT jsonb_build_object('id',u.external_id,'username',u.username,'displayName',u.display_name,'avatarId',u.avatar_id,'avatarAsset',u.avatar_asset,'admin',EXISTS(SELECT 1 FROM public.feedback_team f WHERE f.user_id=u.id AND f.deleted_at IS NULL))
-         FROM public.users u WHERE u.id=$1 AND u.deleted_at IS NULL",
-    ).bind(peer).fetch_optional(pool).await.map_err(|_| chat::unavailable())?
-        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "account not found"))?;
+         FROM public.users u
+         WHERE (CASE WHEN $2 THEN u.team_account ELSE u.username=$1 END)
+           AND u.display_name IS NOT NULL AND u.deleted_at IS NULL",
+    )
+    .bind(&username)
+    .bind(team)
+    .fetch_optional(pool)
+    .await
+    .map_err(|_| chat::unavailable())?
+    .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "account not found"))?;
     Ok(Json(person))
 }
 
@@ -232,11 +244,11 @@ async fn create(
     conversation(pool(&state)?, principal.user.id, &id).await
 }
 
-async fn resolve_recipient(
+async fn normalize_and_limit_recipient(
     pool: &PgPool,
     user: i64,
     username: &str,
-) -> Result<(i64, bool), ApiError> {
+) -> Result<(String, bool), ApiError> {
     let username = username.trim().trim_start_matches('@').to_ascii_lowercase();
     if username.is_empty()
         || username.len() > 32
@@ -254,6 +266,15 @@ async fn resolve_recipient(
     lookup_rate_limit(pool, user).await?;
     // Every team name (@feedback, @caper, @admin, ...) opens the Caper DM.
     let team = crate::mentions::FEEDBACK_ALIASES.contains(&username.as_str());
+    Ok((username, team))
+}
+
+async fn resolve_recipient(
+    pool: &PgPool,
+    user: i64,
+    username: &str,
+) -> Result<(i64, bool), ApiError> {
+    let (username, team) = normalize_and_limit_recipient(pool, user, username).await?;
     let peer: i64 = sqlx::query_scalar("SELECT id FROM public.users WHERE (CASE WHEN $2 THEN team_account ELSE username=$1 END) AND display_name IS NOT NULL AND deleted_at IS NULL")
         .bind(&username).bind(team).fetch_optional(pool).await.map_err(|_|chat::unavailable())?
         .ok_or_else(||ApiError::new(StatusCode::NOT_FOUND,"account not found"))?;

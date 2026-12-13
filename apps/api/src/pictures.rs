@@ -683,6 +683,44 @@ pub(crate) async fn remove_icon(
     Ok(Json(crate::spaces::summary(pool, id).await?))
 }
 
+/// Loads every person's current custom picture (`avatarAsset`) referenced in
+/// `values` without mutating `values`, so callers can run it concurrently with
+/// independent attachment lookups.
+pub(crate) async fn load_people<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    values: &[Value],
+) -> Result<std::collections::HashMap<String, String>, sqlx::Error> {
+    let mut ids = std::collections::HashSet::new();
+    for value in values {
+        people(value, &mut |id| {
+            ids.insert(id.to_owned());
+        });
+    }
+    if ids.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
+    let ids: Vec<String> = ids.into_iter().collect();
+    Ok(sqlx::query_as(
+        "SELECT external_id, avatar_asset FROM public.users
+         WHERE external_id = ANY($1) AND avatar_asset IS NOT NULL AND deleted_at IS NULL",
+    )
+    .bind(&ids)
+    .fetch_all(executor)
+    .await?
+    .into_iter()
+    .collect())
+}
+
+/// Applies the map returned by [`load_people`] to `values`.
+pub(crate) fn apply_people(
+    values: &mut [Value],
+    pictures: &std::collections::HashMap<String, String>,
+) {
+    for value in values.iter_mut() {
+        set_pictures(value, pictures);
+    }
+}
+
 /// Sets every person's current custom picture (`avatarAsset`) in messages
 /// and events by account ID, including nested people: thread participants,
 /// reply and forward authors. Stored payloads never keep a picture, so a
@@ -691,29 +729,19 @@ pub(crate) async fn enrich_people<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     values: &mut [Value],
 ) -> Result<(), sqlx::Error> {
-    let mut ids = std::collections::HashSet::new();
-    for value in values.iter() {
-        people(value, &mut |id| {
-            ids.insert(id.to_owned());
-        });
-    }
-    if ids.is_empty() {
-        return Ok(());
-    }
-    let ids: Vec<String> = ids.into_iter().collect();
-    let pictures: std::collections::HashMap<String, String> = sqlx::query_as(
-        "SELECT external_id, avatar_asset FROM public.users
-         WHERE external_id = ANY($1) AND avatar_asset IS NOT NULL AND deleted_at IS NULL",
-    )
-    .bind(&ids)
-    .fetch_all(executor)
-    .await?
-    .into_iter()
-    .collect();
-    for value in values.iter_mut() {
-        set_pictures(value, &pictures);
+    let pictures = load_people(executor, values).await?;
+    if !pictures.is_empty() || values.iter().any(has_person) {
+        apply_people(values, &pictures);
     }
     Ok(())
+}
+
+fn has_person(value: &Value) -> bool {
+    match value {
+        Value::Object(object) => person(object).is_some() || object.values().any(has_person),
+        Value::Array(items) => items.iter().any(has_person),
+        _ => false,
+    }
 }
 
 /// `enrich_people` without its query, for a payload whose only person is `id`
