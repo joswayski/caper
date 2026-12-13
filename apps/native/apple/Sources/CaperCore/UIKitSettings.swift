@@ -14,6 +14,9 @@ import UIKit
     private let username = UIKitMessageDialog.label("", size: 12)
     private let pauseStatus = UIKitMessageDialog.label("", size: 12)
     private let sendOnStop = UISwitch()
+    /// Your call's input and output volume: they apply now in a call and to the next one.
+    private let inputGain = UISlider(), outputGain = UISlider()
+    private let inputGainLabel = UIKitMessageDialog.label(""), outputGainLabel = UIKitMessageDialog.label("")
     private var audioTest: UIButton!
     private var connection: UIButton!
     private var diagnostics: UIButton!
@@ -165,10 +168,16 @@ import UIKit
         let sendRow = UIStackView(arrangedSubviews: [sendLabel, sendOnStop]); sendRow.spacing = 10; sendRow.alignment = .center
         sendRow.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         let sendDetail = Self.label(VoiceMessage.sendOnStopDetail); sendDetail.textColor = UIColor(CaperTheme.muted)
+        for (slider, label, identifier) in [(inputGain, "Input volume", "settings-input-volume"), (outputGain, "Output volume", "settings-output-volume")] {
+            slider.minimumValue = 0; slider.maximumValue = 200; slider.tintColor = UIColor(CaperTheme.terracottaBright)
+            slider.accessibilityLabel = label; slider.accessibilityIdentifier = identifier
+            slider.addTarget(self, action: #selector(gainChanged(_:)), for: .valueChanged)
+            slider.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        }
         audioTest = Self.button("Audio test") { [weak self] in self?.open(.audio) }
         connection = Self.button("Connection details") { [weak self] in self?.open(.connection) }
         diagnostics = Self.button("Audio diagnostics") { [weak self] in self?.open(.diagnostics) }
-        section("Voice & audio", [sendRow, sendDetail, audioTest, connection, diagnostics])
+        section("Voice & audio", [sendRow, sendDetail, inputGainLabel, inputGain, outputGainLabel, outputGain, audioTest, connection, diagnostics])
 
         // Privacy & blocked accounts
         let privacy = Self.button("Privacy and blocked accounts") { [weak self] in
@@ -236,11 +245,20 @@ import UIKit
             choice.isSelected = format == timeFormat
             choice.isHidden = !format.isListed(selected: timeFormat)
         }
+        let voice = model.voice
+        inputGain.value = Float(voice.inputGain); outputGain.value = Float(voice.outputGain)
+        inputGain.accessibilityValue = "\(voice.inputGain)%"; outputGain.accessibilityValue = "\(voice.outputGain)%"
+        inputGainLabel.text = "Input volume · \(voice.inputGain)%"; outputGainLabel.text = "Output volume · \(voice.outputGain)%"
         audioTest.isEnabled = model.voice.phase != .leaving
         connection.isHidden = model.voice.phase != .connected
         // In a call; the Audio test has its own, while it captures.
         diagnostics.isHidden = account?.debugEnabled != true || model.voice.phase != .connected
         renderTypingStatus()
+    }
+
+    @objc private func gainChanged(_ slider: UISlider) {
+        let value = Int(slider.value.rounded())
+        if slider === inputGain { model.voice.setInputGain(value) } else { model.voice.setOutputGain(value) }
     }
 
     // MARK: Typing status

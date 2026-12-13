@@ -103,7 +103,7 @@ class VoiceRosterUiTest {
         compose.onNodeWithText("In #design · 2 people").assertExists()
         compose.onNodeWithText("Fixture Owner (you)").assertExists()
         compose.onNodeWithText("Deafened").assertExists()
-        compose.onNodeWithContentDescription("Audio controls for Fixture Owner").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Your audio controls").assertExists()
         compose.onNodeWithContentDescription("Audio controls for Remote Voice").assertExists()
 
         compose.runOnIdle { voice.value = voice.value.copy(locallyMutedParticipants = setOf("self", "remote")) }
@@ -121,6 +121,21 @@ class VoiceRosterUiTest {
         compose.onNodeWithContentDescription("Remote Voice volume").assertExists()
         compose.onNodeWithContentDescription("Mute Remote Voice for me").assertExists()
         for (label in listOf("User volume", "Mute for me")) {
+            compose.onNodeWithText(label).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { getLayout ->
+                val layouts = mutableListOf<TextLayoutResult>()
+                assertTrue(getLayout(layouts))
+                assertEquals(TextColor, layouts.single().layoutInput.style.color)
+            }
+        }
+
+        // Your own row opens your Input and Output volume instead, with no hint.
+        compose.onNodeWithContentDescription("Your audio controls").performClick()
+        compose.onNodeWithContentDescription("Your audio settings").assertExists()
+        compose.onNodeWithContentDescription("Input volume").assertExists()
+        compose.onNodeWithContentDescription("Output volume").assertExists()
+        compose.onNodeWithText("User volume").assertDoesNotExist()
+        compose.onNodeWithText("Only changes what you hear.").assertDoesNotExist()
+        for (label in listOf("Input volume", "Output volume")) {
             compose.onNodeWithText(label).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { getLayout ->
                 val layouts = mutableListOf<TextLayoutResult>()
                 assertTrue(getLayout(layouts))

@@ -102,6 +102,8 @@ pub(super) struct SettingsDialog {
     paper_card: gtk::Button,
     startup_error: gtk::Label,
     voice_send: gtk::Switch,
+    /// Input volume and Output volume.
+    volumes: [gtk::Scale; 2],
     connection: gtk::Button,
     diagnostics: gtk::Button,
     dnd_switch: gtk::Switch,
@@ -539,6 +541,18 @@ impl App {
             "Send as soon as you stop recording. When off, recordings stay in the composer so you can review them first.",
         );
         voice_send.set_active(self.voice_send_on_stop());
+        // In a call now, and the next one when idle.
+        let volumes = [true, false].map(|input| {
+            let title = if input {
+                "Input volume"
+            } else {
+                "Output volume"
+            };
+            root.append(&label(title, &["settings-label", "settings-gap"]));
+            let scale = self.own_volume(input);
+            root.append(&scale);
+            scale
+        });
         let audio_buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         audio_buttons.add_css_class("settings-gap");
         let audio_test = gtk::Button::with_label("Audio test");
@@ -732,6 +746,7 @@ impl App {
             paper_card,
             startup_error,
             voice_send,
+            volumes,
             connection,
             diagnostics,
             dnd_switch,
@@ -1318,6 +1333,17 @@ impl App {
             );
         }
         dialog.voice_send.set_active(self.voice_send_on_stop());
+        let volumes = self.voice.try_borrow().map(|voice| {
+            let preferences = &voice.preferences;
+            [preferences.input_percent, preferences.master_percent]
+        });
+        if let Ok(volumes) = volumes {
+            for (scale, value) in dialog.volumes.iter().zip(volumes) {
+                if scale.value().round() as u16 != value {
+                    scale.set_value(f64::from(value));
+                }
+            }
+        }
         dialog.connection.set_visible(
             self.voice
                 .try_borrow()

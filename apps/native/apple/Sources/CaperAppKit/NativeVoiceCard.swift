@@ -694,7 +694,7 @@ import CaperCore
     }
 
     /// In your own call a face opens that person's audio controls (your own
-    /// face, everyone's volume); another room's face opens its chat.
+    /// face, your input and output volume); another room's face opens its chat.
     private func makeFace(id: String?) -> NativeVoiceFace {
         let face = NativeVoiceFace { [weak self] sender in
             guard let self else { return }
@@ -707,8 +707,8 @@ import CaperCore
         return face
     }
 
-    /// Your own call's sub-row opens everyone's volume; its channel row and
-    /// other rooms still open the chat.
+    /// Your own call's sub-row opens everyone's volume (your own when you are
+    /// alone); its channel row and other rooms still open the chat.
     override func mouseDown(with event: NSEvent) {
         guard live else { super.mouseDown(with: event); return }
         if own && subRow.frame.contains(convert(event.locationInWindow, from: nil)) { panels.volume(from: subRow) }
@@ -787,9 +787,9 @@ import CaperCore
         setAccessibilityLabel(person.name + (person.isSelf ? " (you)" : ""))
         setAccessibilityValue(VoicePresentation.state(person))
         setAccessibilityIdentifier("voice-face-\(person.id)")
-        toolTip = person.isSelf ? "Everyone's volume" : "\(person.name)'s volume"
+        toolTip = person.isSelf ? "Your audio settings" : "\(person.name)'s volume"
         setAccessibilityHelp("Open volume controls")
-        setAccessibilityCustomActions([NSAccessibilityCustomAction(name: person.isSelf ? "Show everyone" : "Volume", handler: { [weak self] in self?.showList?(); return true })])
+        setAccessibilityCustomActions([NSAccessibilityCustomAction(name: person.isSelf ? "Your audio settings" : "Volume", handler: { [weak self] in self?.showList?(); return true })])
         needsLayout = true
     }
 

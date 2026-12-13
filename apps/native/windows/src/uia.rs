@@ -1428,7 +1428,11 @@ fn control_type(id: Id) -> UIA_CONTROLTYPE_ID {
         Id::DmItem(_) => UIA_MenuItemControlTypeId,
         Id::DirectOptions(_) | Id::SpaceOptions | Id::ChannelOptions(_) => UIA_ButtonControlTypeId,
         Id::Voice(crate::call::VPart::Status) => UIA_TextControlTypeId,
-        Id::Voice(crate::call::VPart::Volume) => UIA_SliderControlTypeId,
+        Id::Voice(
+            crate::call::VPart::Volume
+            | crate::call::VPart::InputVolume
+            | crate::call::VPart::OutputVolume,
+        ) => UIA_SliderControlTypeId,
         Id::Voice(crate::call::VPart::LocalMute) => UIA_CheckBoxControlTypeId,
         Id::Voice(_) => UIA_ButtonControlTypeId,
         Id::AccountItem(_) => UIA_MenuItemControlTypeId,
@@ -1541,6 +1545,9 @@ fn runtime_id(id: Id) -> [i32; 3] {
         Id::DmItem(k) => (45, k),
         Id::SpaceOptions => (46, 0),
         Id::Voice(crate::call::VPart::Person(k)) => (92, k),
+        Id::Voice(p @ (crate::call::VPart::InputVolume | crate::call::VPart::OutputVolume)) => {
+            (102, p.index())
+        }
         Id::Voice(p) => (48, p.index()),
         Id::ChannelOptions(i) => (47, i),
         Id::AccountItem(k) => (41, k),
@@ -2050,7 +2057,11 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
                 crate::video::Part::Time => false,
                 _ => pattern == UIA_InvokePatternId,
             },
-            Id::Voice(crate::call::VPart::Volume) => pattern == UIA_RangeValuePatternId,
+            Id::Voice(
+                crate::call::VPart::Volume
+                | crate::call::VPart::InputVolume
+                | crate::call::VPart::OutputVolume,
+            ) => pattern == UIA_RangeValuePatternId,
             Id::Voice(crate::call::VPart::LocalMute) => pattern == UIA_TogglePatternId,
             // The space menu's Hide muted channels is a checkbox item.
             Id::DmItem(k) if hide_muted_item(k) => {
@@ -2420,6 +2431,8 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
                                 | crate::call::VPart::Person(_)
                                 | crate::call::VPart::Volume
                                 | crate::call::VPart::LocalMute
+                                | crate::call::VPart::InputVolume
+                                | crate::call::VPart::OutputVolume
                                 | crate::call::VPart::Previous
                                 | crate::call::VPart::Next
                                 | crate::call::VPart::Share
@@ -2995,7 +3008,7 @@ impl IRangeValueProvider_Impl for Node_Impl {
                 Id::Resize(p) => a.pane_rect(p).is_some(),
                 Id::Settings(p) => a.settings.as_ref().is_some_and(|s| s.enabled(p)),
                 Id::Video(c) => a.video_enabled(c),
-                Id::Voice(crate::call::VPart::Volume) => a.call_playback().is_some(),
+                Id::Voice(p) => a.call_slider(p).is_some(),
                 _ => false,
             };
             if !enabled {
@@ -3012,7 +3025,7 @@ impl IRangeValueProvider_Impl for Node_Impl {
                 Id::Resize(p) => a.set_pane_width(p, val as f32, true),
                 Id::Settings(p) => a.set_gauge(p, val.round() as u16, true),
                 Id::Video(c) => a.video_seek(c, (val / max.max(1.0)) as f32),
-                Id::Voice(crate::call::VPart::Volume) => a.set_call_volume(val.round() as u16),
+                Id::Voice(p) => a.set_call_slider(p, val.round() as u16, true),
                 _ => {}
             }
             Ok(())
@@ -3036,7 +3049,7 @@ impl IRangeValueProvider_Impl for Node_Impl {
                 Id::Resize(_) => false,
                 Id::Settings(p) => !a.settings.as_ref().is_some_and(|s| s.enabled(p)),
                 Id::Video(c) => !a.video_enabled(c),
-                Id::Voice(crate::call::VPart::Volume) => a.call_playback().is_none(),
+                Id::Voice(p) => a.call_slider(p).is_none(),
                 _ => true,
             }
             .into())
@@ -3080,6 +3093,7 @@ fn gauge(a: &App, id: Id) -> Option<(u16, u16, u16)> {
         Id::Voice(crate::call::VPart::Volume) => {
             a.call_playback().map(|p| (p.gain_percent, 200, 1))
         }
+        Id::Voice(p) => a.call_slider(p).map(|v| (v, 200, 100)),
         _ => None,
     }
 }

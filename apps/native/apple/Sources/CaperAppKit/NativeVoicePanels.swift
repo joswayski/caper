@@ -15,11 +15,15 @@ import CaperCore
         let list = NativeVoiceParticipants(model: model, channelID: context.channelID, expanding: id) { [weak self] in self?.close() }
         show(list, from: view)
     }
-    /// Another person's audio controls, else everyone's volume list, opened
-    /// straight on the only other person when there is just one.
+    /// That person's audio controls (your own input and output volume for
+    /// yours), else everyone's volume list, opened straight on the only other
+    /// person when there is just one, or on your own when you are alone.
     func volume(from view: NSView, person id: String? = nil) {
-        let others = VoicePresentation.people(model).filter { !$0.isSelf }.map(\.id)
-        let target = id.flatMap { others.contains($0) ? $0 : nil } ?? (others.count == 1 ? others.first : nil)
+        let people = VoicePresentation.people(model)
+        let others = people.filter { !$0.isSelf }.map(\.id)
+        let me = people.first { $0.isSelf }?.id
+        let target = id.flatMap { $0 == me || others.contains($0) ? $0 : nil }
+            ?? (others.count == 1 ? others.first : others.isEmpty ? me : nil)
         participants(from: view, expanding: target)
     }
     func audio(input: Bool, from view: NSView) {
@@ -92,7 +96,7 @@ import CaperCore
                 self.expandedID = self.expandedID == person.id ? nil : person.id
                 self.render()
             }
-            row.update(person, expanded: !person.isSelf && expandedID == person.id)
+            row.update(person, expanded: expandedID == person.id)
             next[person.id] = row; order.append(row)
             if row.superview == nil { rows.addSubview(row) }
         }
@@ -124,16 +128,21 @@ import CaperCore
     private let note = NativeStyle.label("Only changes what you hear.", size: 10)
     private let audio: NativeButton
     private let muted = NSButton(checkboxWithTitle: "Mute for me", target: nil, action: nil)
+    /// Your own row: the slider is your input volume, with output beneath it.
+    private var own = false
     private lazy var slider = NativeVoiceSlider { [weak self] value in
-        guard let self else { return }; self.voice.setParticipantGain(value, participantID: self.id)
+        guard let self else { return }
+        if self.own { self.voice.setInputGain(value) } else { self.voice.setParticipantGain(value, participantID: self.id) }
     }
+    private let output = NativeStyle.label("", size: 12, bold: true)
+    private lazy var outputSlider = NativeVoiceSlider { [weak self] value in self?.voice.setOutputGain(value) }
     private var expanded = false
-    var preferredHeight: CGFloat { expanded ? 156 : 52 }
+    var preferredHeight: CGFloat { expanded ? (own ? 160 : 156) : 52 }
 
     init(voice: VoiceClient, id: String, toggle: @escaping () -> Void) {
         self.voice = voice; self.id = id; audio = NativeButton("Audio ⌄", action: toggle)
         super.init()
-        [avatar, name, status, audio, volume, slider, muted, note].forEach { addSubview($0) }
+        [avatar, name, status, audio, volume, slider, muted, note, output, outputSlider].forEach { addSubview($0) }
         layer?.cornerRadius = CaperTheme.Radius.control
         audio.font = NativeStyle.font(11, bold: true)
         audio.setAccessibilityIdentifier("participant-audio-\(id)")
@@ -152,19 +161,23 @@ import CaperCore
         voice.setParticipantMuted(value, participantID: id)
     }
     func update(_ person: CallPerson, expanded: Bool) {
-        self.expanded = expanded
+        self.expanded = expanded; own = person.isSelf
         name.stringValue = person.name + (person.isSelf ? " (you)" : "")
         name.font = NativeStyle.font(13, bold: person.speaking)
         avatar.update(name: person.name, avatarId: person.avatarID, picture: person.picture)
         status.stringValue = person.locallyMuted ? "You muted \(person.name)" : person.speaking ? "Speaking" : person.sharing ? "Sharing their screen" : person.deafened ? "Deafened" : person.muted ? "Muted" : ""
         status.textColor = person.locallyMuted ? NativeStyle.accent : person.speaking ? NativeStyle.voiceSessionGreen : NativeStyle.muted
         status.setAccessibilityIdentifier(person.locallyMuted ? "participant-local-muted-\(id)" : "participant-status-\(id)")
-        audio.isHidden = person.isSelf
-        audio.setAccessibilityLabel("Audio controls for \(person.name)"); audio.setAccessibilityValue(expanded ? "Expanded" : "Collapsed")
-        [volume, slider, muted, note].forEach { $0.isHidden = !expanded }
-        slider.setAccessibilityLabel("\(person.name) volume")
-        slider.setValue(voice.participantGains[id] ?? 100)
-        volume.stringValue = "User volume · \(slider.integerValue)%"
+        audio.setAccessibilityLabel(own ? "Your audio settings" : "Audio controls for \(person.name)"); audio.setAccessibilityValue(expanded ? "Expanded" : "Collapsed")
+        [volume, slider].forEach { $0.isHidden = !expanded }
+        [muted, note].forEach { $0.isHidden = !expanded || own }
+        [output, outputSlider].forEach { $0.isHidden = !expanded || !own }
+        slider.setAccessibilityLabel(own ? "Input volume" : "\(person.name) volume")
+        slider.setValue(own ? voice.inputGain : voice.participantGains[id] ?? 100)
+        volume.stringValue = "\(own ? "Input" : "User") volume · \(slider.integerValue)%"
+        outputSlider.setAccessibilityLabel("Output volume")
+        outputSlider.setValue(voice.outputGain)
+        output.stringValue = "Output volume · \(outputSlider.integerValue)%"
         muted.state = person.locallyMuted ? .on : .off
         layer?.backgroundColor = expanded ? NativeStyle.raised.cgColor : NSColor.clear.cgColor
         needsLayout = true
@@ -182,6 +195,8 @@ import CaperCore
         muted.sizeToFit()
         muted.frame = NSRect(x: 48, y: 106, width: min(bounds.width - 56, muted.frame.width), height: 20)
         note.frame = NSRect(x: 48, y: 132, width: bounds.width - 56, height: 16)
+        output.frame = NSRect(x: 48, y: 106, width: bounds.width - 56, height: 20)
+        outputSlider.frame = NSRect(x: 48, y: 128, width: bounds.width - 56, height: 24)
     }
 }
 

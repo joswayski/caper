@@ -212,7 +212,7 @@ import XCTest
         XCTAssertNil(roomMore.toolTip, "Read-only occupants must not advertise call controls")
         let ownFace = try XCTUnwrap(button("voice-face-person-3"))
         let firstRemote = try XCTUnwrap(button("voice-face-person-0"))
-        XCTAssertEqual(ownFace.accessibilityCustomActions()?.map(\.name), ["Show everyone"])
+        XCTAssertEqual(ownFace.accessibilityCustomActions()?.map(\.name), ["Your audio settings"])
         XCTAssertEqual(firstRemote.accessibilityCustomActions()?.map(\.name), ["Volume"])
         XCTAssertLessThan(ownFace.frame.minX, firstRemote.frame.minX, "Self leads join order, not speaking order")
 

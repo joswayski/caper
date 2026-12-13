@@ -68,10 +68,14 @@ import kotlinx.coroutines.launch
 
 internal enum class AudioPanel { Test, Connection, Diagnostics }
 
-/** Settings → Voice & audio: sending voice messages on stop, the Audio test, and in a call its connection details and diagnostics. */
+/**
+ * Settings → Voice & audio: sending voice messages on stop, your input and output volume, the Audio test, and in a
+ * call its connection details and diagnostics.
+ */
 @Composable internal fun VoiceAudioSettings(state: AppUiState, voice: VoiceState, open: (AudioPanel) -> Unit) {
     // Off by default: stopping a recording stages it in the composer.
     VoiceSendOnStopSetting()
+    OwnVolumeSliders(voice)
     val testable = voice.phase == VoiceState.Phase.IDLE || voice.phase == VoiceState.Phase.FAILED || voice.phase == VoiceState.Phase.CONNECTED
     MenuButton("Audio test", testable) { open(AudioPanel.Test) }
     val sampled by VoiceCallService.diagnostics.collectAsStateWithLifecycle()
@@ -230,6 +234,39 @@ internal enum class AudioPanel { Test, Connection, Diagnostics }
             }
         }
     }
+}
+
+/**
+ * Your own Input volume and Output volume (0–200%), as in the mute/deafen menus: Settings → Voice & audio and your
+ * row in your call's people list. They apply to the call at once and persist for the next one.
+ */
+@Composable internal fun OwnVolumeSliders(voice: VoiceState) {
+    val context = LocalContext.current
+    val preferences = remember(context) { context.getSharedPreferences("audio", android.content.Context.MODE_PRIVATE) }
+    var gain by remember { mutableIntStateOf(preferences.getInt("inputGain", 100)) }
+    var volume by remember { mutableIntStateOf(preferences.getInt("outputVolume", 100)) }
+    // Follow changes made elsewhere (the Audio test over Settings) while these stay on screen.
+    var seenGain by remember { mutableIntStateOf(voice.inputGain) }
+    var seenVolume by remember { mutableIntStateOf(voice.outputVolume) }
+    LaunchedEffect(voice.inputGain) { if (voice.inputGain != seenGain) { seenGain = voice.inputGain; gain = voice.inputGain } }
+    LaunchedEffect(voice.outputVolume) { if (voice.outputVolume != seenVolume) { seenVolume = voice.outputVolume; volume = voice.outputVolume } }
+    Column {
+        OwnVolumeRow("Input volume", gain)
+        DefaultSlider(gain.toFloat(), { gain = it.toInt(); VoiceCallService.setInputGain(context, gain, persist = false) },
+            Modifier.semantics { contentDescription = "Input volume" }, valueRange = 0f..200f, defaultValue = 100f,
+            onValueChangeFinished = { VoiceCallService.setInputGain(context, gain, persist = true) })
+    }
+    Column {
+        OwnVolumeRow("Output volume", volume)
+        DefaultSlider(volume.toFloat(), { volume = it.toInt(); VoiceCallService.setOutputVolume(context, volume, persist = false) },
+            Modifier.semantics { contentDescription = "Output volume" }, valueRange = 0f..200f, defaultValue = 100f,
+            onValueChangeFinished = { VoiceCallService.setOutputVolume(context, volume, persist = true) })
+    }
+}
+
+/** Like the people list's User volume: the label stays primary on surfaces that tint content muted. */
+@Composable private fun OwnVolumeRow(label: String, value: Int) = Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+    Text(label, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Text); Text("$value%", fontSize = 11.sp, color = TextMuted, style = TabularNumbers)
 }
 
 /** Android exposes one communication route, not independently selectable microphones. */
