@@ -8840,9 +8840,9 @@ impl App {
                 });
             ui.account_status.set_visible(paused.is_some());
             ui.account_moon.set_visible(paused.is_some());
-            ui.account_status.set_tooltip_text(paused.as_deref());
             // Also the profile button's accessible description (GTK 4.8 has no
-            // other way to set one after building).
+            // other way to set one after building). The status label inside
+            // keeps no tooltip of its own: GTK would describe the button by it.
             ui.account_profile.set_tooltip_text(Some(&match &paused {
                 Some(until) => format!("Do Not Disturb · {until}"),
                 None => "Status, Do Not Disturb & Profile".into(),

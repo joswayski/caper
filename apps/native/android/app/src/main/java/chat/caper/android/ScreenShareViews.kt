@@ -44,9 +44,6 @@ import chat.caper.android.voice.ScreenVideo
 import chat.caper.android.voice.VoiceCallService
 import chat.caper.android.voice.VoiceState
 import chat.caper.android.voice.sharers
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import org.webrtc.RendererCommon
 import org.webrtc.SurfaceViewRenderer
