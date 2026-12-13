@@ -833,7 +833,9 @@ devices have not reported a zone. No read access → 404 `conversation not found
 `scheduled_messages` is the queue: there is no separate broker. Every API
 replica runs two sender loops. Each claims the most overdue pending row with
 `FOR UPDATE SKIP LOCKED`, so no two loops take the same one, and looks again
-right away after a send or after two seconds when nothing is due. A loop then
+right away after a send. With nothing to claim, a loop sleeps until the next
+pending row is due (at least two seconds, at most 30), and scheduling or moving
+a message on the same replica wakes it at once. A loop then
 takes the conversation's transaction advisory lock (`731906`); when another
 loop owns it, the loop claims from other conversations instead, so a burst in
 one conversation is drained by one loop without delaying the rest. A row also
@@ -2422,8 +2424,9 @@ one more of those words per second of audio and all of them 300 ms after Done.
    `pending` and queues an `ai_jobs` row, so transcription starts before the
    message is sent; an upload that is never sent is cleaned up as usual and its
    job stops.
-4. The transcriber (one per API pod, leased jobs, three attempts with backoff)
-   converts the stored AAC to 16 kHz mono FLAC, sends it to
+4. The transcriber (one per API pod, leased jobs, three attempts with backoff;
+   woken by the upload, otherwise checking every 30 seconds) converts the
+   stored AAC to 16 kHz mono FLAC, sends it to
    `POST {AI_BASE_URL}/audio/transcriptions` and tries each model in
    `AI_TRANSCRIBE_MODELS` in order until one succeeds.
 5. A transcript that finishes before sending is copied into the message when it

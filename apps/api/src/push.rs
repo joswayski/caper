@@ -764,6 +764,46 @@ pub(crate) fn start(
         platforms = ?push.platforms().iter().map(|p| p.name()).collect::<Vec<_>>(),
         "notification workers starting"
     );
+    // One statement a second finds which queues have work due and wakes
+    // their workers, instead of each worker claiming from its queue every
+    // second. A worker keeps claiming while it finds work, and expansion
+    // wakes delivery itself.
+    let expansions = Arc::new(Notify::new());
+    let badges = Arc::new(Notify::new());
+    let retractions = Arc::new(Notify::new());
+    {
+        let (pool, enabled) = (workers.pool.clone(), workers.push.enabled());
+        let wake = [
+            expansions.clone(),
+            workers.deliveries.clone(),
+            badges.clone(),
+            retractions.clone(),
+        ];
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(1));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tick.tick().await;
+                match sqlx::query_as::<_, (bool, bool, bool, bool)>(DUE)
+                    .bind(enabled)
+                    .fetch_one(&pool)
+                    .await
+                {
+                    Ok(due) => {
+                        for (due, wake) in [due.0, due.1, due.2, due.3].into_iter().zip(&wake) {
+                            if due {
+                                wake.notify_one();
+                            }
+                        }
+                    }
+                    Err(_) => tracing::warn!(
+                        event_name = "notification_queue_check_retry",
+                        "notification queue check will retry"
+                    ),
+                }
+            }
+        });
+    }
     let expansion = workers.clone();
     tokio::spawn(async move {
         loop {
@@ -775,7 +815,7 @@ pub(crate) fn start(
                     "notification expansion will retry"
                 ),
             }
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            expansions.notified().await;
         }
     });
     // Pruning runs beside delivery so a large backlog never delays a send.
@@ -786,14 +826,13 @@ pub(crate) fn start(
             tokio::time::sleep(Duration::from_secs(600)).await;
         }
     });
-    let badges = workers.clone();
+    if !workers.push.enabled() {
+        return Ok(());
+    }
+    let syncing = workers.clone();
     tokio::spawn(async move {
         loop {
-            match if badges.push.enabled() {
-                badge::sync_pending(&badges).await
-            } else {
-                Ok(false)
-            } {
+            match badge::sync_pending(&syncing).await {
                 Ok(true) => continue,
                 Ok(false) => {}
                 Err(()) => tracing::warn!(
@@ -801,17 +840,13 @@ pub(crate) fn start(
                     "badge sync batch will retry"
                 ),
             }
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            badges.notified().await;
         }
     });
-    let retractions = workers.clone();
+    let retracting = workers.clone();
     tokio::spawn(async move {
         loop {
-            match if retractions.push.enabled() {
-                retraction::retract_pending(&retractions).await
-            } else {
-                Ok(false)
-            } {
+            match retraction::retract_pending(&retracting).await {
                 Ok(true) => continue,
                 Ok(false) => {}
                 Err(()) => tracing::warn!(
@@ -819,18 +854,14 @@ pub(crate) fn start(
                     "push retraction batch will retry"
                 ),
             }
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            retractions.notified().await;
         }
     });
     tokio::spawn(async move {
         loop {
             // Never race a batch against a timer: cancelling one mid-send
             // could deliver a notification twice.
-            match if workers.push.enabled() {
-                delivery::deliver_pending(&workers).await
-            } else {
-                Ok(false)
-            } {
+            match delivery::deliver_pending(&workers).await {
                 Ok(true) => continue,
                 Ok(false) => {}
                 Err(()) => tracing::warn!(
@@ -838,14 +869,28 @@ pub(crate) fn start(
                     "push delivery batch will retry"
                 ),
             }
-            tokio::select! {
-                _ = workers.deliveries.notified() => {}
-                _ = tokio::time::sleep(Duration::from_secs(1)) => {}
-            }
+            workers.deliveries.notified().await;
         }
     });
     Ok(())
 }
+
+/// Which queues hold work due now, matching each worker's claim: notification
+/// jobs, then (with push enabled, `$1`) deliveries, badge syncs and
+/// retractions. Each is one partial index probe.
+const DUE: &str = "SELECT
+    EXISTS(SELECT 1 FROM public.notification_jobs
+           WHERE expanded_at IS NULL AND available_at <= now()
+             AND (locked_at IS NULL OR locked_at < now() - interval '2 minutes')),
+    $1 AND EXISTS(SELECT 1 FROM public.notification_deliveries
+           WHERE delivered_at IS NULL AND abandoned_at IS NULL AND available_at <= now()
+             AND (locked_at IS NULL OR locked_at < now() - interval '2 minutes')),
+    $1 AND EXISTS(SELECT 1 FROM public.notification_badge_syncs
+           WHERE pending AND available_at <= now()
+             AND (locked_at IS NULL OR locked_at < now() - interval '2 minutes')),
+    $1 AND EXISTS(SELECT 1 FROM public.notification_retractions
+           WHERE sent_at IS NULL AND abandoned_at IS NULL AND available_at <= now()
+             AND (locked_at IS NULL OR locked_at < now() - interval '2 minutes'))";
 
 /// One outbox row per account-authored message, in its send transaction.
 pub(crate) async fn enqueue(

@@ -24,7 +24,8 @@ const MAX_ATTEMPTS: i16 = 3;
 /// not one of ours.
 const MAX_DOWNLOAD_BYTES: usize = 32 * 1024 * 1024;
 const MAX_TRANSCRIPT_CHARS: usize = 50_000;
-const IDLE: Duration = Duration::from_secs(2);
+/// Uploads wake the transcriber; this catches retries and other replicas' jobs.
+const IDLE: Duration = Duration::from_secs(30);
 
 /// Validates the voice fields of an upload and decodes its waveform.
 pub(super) fn check_upload(
@@ -118,7 +119,7 @@ pub(crate) fn spawn_transcriber(assets: Assets, ai: Ai) {
                     "transcription queue will retry"
                 ),
             }
-            tokio::time::sleep(IDLE).await;
+            let _ = tokio::time::timeout(IDLE, assets.transcripts.notified()).await;
         }
     });
 }

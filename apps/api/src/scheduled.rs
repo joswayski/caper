@@ -31,8 +31,11 @@ pub(crate) const MAX_PENDING: i64 = 100;
 pub(crate) const MAX_AHEAD_DAYS: i64 = 365;
 /// Busy or rate-limited sends are retried this many times before failing.
 const MAX_ATTEMPTS: i16 = 8;
-/// How often each sender looks for due messages.
+/// Senders sleep until the next pending message is due, at least this long
+/// so a due message they can't claim yet is not polled in a busy loop...
 const POLL: Duration = Duration::from_secs(2);
+/// ...and at most this long, in case another replica scheduled one.
+const IDLE: Duration = Duration::from_secs(30);
 /// Senders per replica. Each holds a pool connection while it sends, so this
 /// stays well under the default pool of 5.
 const SENDERS: usize = 2;
@@ -257,6 +260,7 @@ async fn one(
 /// Best effort: devices also reload the list when they reconnect.
 async fn announce(chat: Option<&Chat>, user: i64, item: &Value) {
     if let Some(chat) = chat {
+        chat.scheduled.notify_waiters();
         chat.publish(
             PROFILE_TOPIC,
             &json!({"audience":[user],"event":{"type":"scheduled.updated","scheduled":item}}),
@@ -803,6 +807,11 @@ pub(crate) fn spawn_sender(chat: Chat) {
         let chat = chat.clone();
         tokio::spawn(async move {
             loop {
+                // Listen before reading the next due time, so a message
+                // scheduled in between still wakes this sender.
+                let scheduled = chat.scheduled.notified();
+                tokio::pin!(scheduled);
+                scheduled.as_mut().enable();
                 match send_due(&chat).await {
                     Ok(true) => continue,
                     Ok(false) => {}
@@ -811,7 +820,22 @@ pub(crate) fn spawn_sender(chat: Chat) {
                         "scheduled send will retry"
                     ),
                 }
-                tokio::time::sleep(POLL).await;
+                // Seconds until the next pending message is due; none pending
+                // sleeps the longest, and a failed read looks again soon.
+                let due: Option<f64> = sqlx::query_scalar(
+                    "SELECT EXTRACT(EPOCH FROM min(COALESCE(retry_at, send_at)) - now())::float8
+                     FROM public.scheduled_messages WHERE status='pending'",
+                )
+                .fetch_one(&chat.pool)
+                .await
+                .unwrap_or(Some(0.0));
+                let wait = due.map_or(IDLE, |seconds| {
+                    Duration::from_secs_f64(seconds.clamp(POLL.as_secs_f64(), IDLE.as_secs_f64()))
+                });
+                tokio::select! {
+                    _ = &mut scheduled => {}
+                    _ = tokio::time::sleep(wait) => {}
+                }
             }
         });
     }

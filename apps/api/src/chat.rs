@@ -66,6 +66,8 @@ pub(crate) struct Chat {
     pub pool: PgPool,
     pub broker: redis::Client,
     pub wake: Arc<Notify>,
+    /// Wakes the scheduled senders when a message is scheduled or rescheduled.
+    pub scheduled: Arc<Notify>,
     /// Signs attachment delivery URLs; absent until the CDN is configured.
     pub cdn: Option<Arc<CdnSigner>>,
     /// Link previews; absent until the embed Worker is configured.
@@ -114,6 +116,7 @@ impl Chat {
             pool,
             broker,
             wake: Arc::new(Notify::new()),
+            scheduled: Arc::new(Notify::new()),
             cdn: None,
             embeds: None,
             connection: Arc::new(Mutex::new((0, None))),

@@ -606,7 +606,10 @@ alert, never a live provider send.
   never deleted; settings and overrides are updated in place.
 - Workers run in every API replica when `CHAT_ENABLED` supplies Postgres and
   Valkey. `NOTIFICATIONS_ENABLED` gates only phone delivery and platform
-  advertisement. Bad credentials disable that platform with a
+  advertisement. One statement a second checks which queues (jobs, deliveries,
+  badge syncs, retractions) hold work due under the workers' own claim
+  conditions and wakes only those workers; a worker keeps claiming while it
+  finds work, and expansion wakes delivery at once. Bad credentials disable that platform with a
   `push_platform_unavailable` log instead of stopping the API.
 
 ### Data model

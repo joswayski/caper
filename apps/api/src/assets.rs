@@ -758,6 +758,8 @@ pub(crate) struct Assets {
     compression: Compression,
     /// Voice messages get a transcript (an AI provider is configured).
     transcribe: bool,
+    /// Wakes the transcriber when a voice upload queues a transcript.
+    transcripts: Arc<tokio::sync::Notify>,
 }
 
 impl Assets {
@@ -795,6 +797,7 @@ impl Assets {
             quota_bytes,
             compression: Compression::default(),
             transcribe: false,
+            transcripts: Arc::default(),
         }
     }
 
@@ -1581,6 +1584,9 @@ async fn complete_inner(
         return Err(crate::spaces::not_found());
     }
     tx.commit().await.map_err(database_error)?;
+    if row.transcript_status.as_deref() == Some("pending") {
+        assets.transcripts.notify_one();
+    }
     for (key, _, _) in &checks {
         // The sweep repeats this after the signed PUT expires, including when
         // a late PUT recreates a source after this best-effort immediate erase.
