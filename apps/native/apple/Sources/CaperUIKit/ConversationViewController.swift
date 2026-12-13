@@ -781,11 +781,14 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
             let composer = self.composer
             self.present(UIKitHosting.expressionPicker(chat: self.model.chat) { composer.insert($0) }, animated: true)
         }
-        // Who the conversation reaches by time zone loads before the menu shows.
-        composer.scheduleMenu = { [weak self] in
-            guard let chat = self?.model.chat else { return [] }
-            await chat.loadConversationTimeZones()
-            return self?.scheduleElements() ?? []
+        // Who the conversation reaches by time zone loads before the picker opens.
+        composer.scheduleTapped = { [weak self] in
+            guard let chat = self?.model.chat else { return }
+            Task { @MainActor in
+                await chat.loadConversationTimeZones()
+                guard let self, chat.canSchedule else { return }
+                UIKitSchedule.presentCustomTime(chat: chat, from: self)
+            }
         }
         NSLayoutConstraint.activate([
             composer.topAnchor.constraint(equalTo: typing.bottomAnchor),
@@ -806,17 +809,6 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
             directBar.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             directBar.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
         ])
-    }
-
-    /// Schedule message: presets in the picked zone and Custom time….
-    private func scheduleElements() -> [UIMenuElement] {
-        UIKitSchedule.scheduleMenu(chat: model.chat, toggled: { [weak self] in
-            guard let self else { return }
-            self.composer.refreshScheduleMenu(self.scheduleElements())
-        }, custom: { [weak self] in
-            guard let self else { return }
-            UIKitSchedule.presentCustomTime(chat: self.model.chat, from: self)
-        })
     }
 
     /// Over the timeline, just above the composer, its typing row and its

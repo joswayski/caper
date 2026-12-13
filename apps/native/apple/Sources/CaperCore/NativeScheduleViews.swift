@@ -8,10 +8,10 @@ import SwiftUI
 #endif
 
 // Scheduled messages' native surfaces (docs/media.md, "Scheduled messages >
-// Clients"): the clock button's Schedule message menu, the list under the bar
-// above the composer, the custom time dialog, Edit, and the confirmations of
-// Delete and Send now. The rules and wording come from `ScheduleTime`,
-// `ScheduleMenu` and `ChatModel`.
+// Clients"): the clock button's Schedule message picker, the list under the
+// header above the composer, Edit, and the confirmations of Delete and Send
+// now. The rules and wording come from `ScheduleTime`, `ScheduleMenu` and
+// `ChatModel`.
 
 /// Edit's text, shared by its field and Save; `changed` follows typing.
 @MainActor final class ScheduledEditDraft {
@@ -40,6 +40,42 @@ import SwiftUI
         }
     }
 
+    /// A row's text rendered as sent messages render it (bold, italic,
+    /// underline, strikethrough, inline code, spoilers), its first
+    /// `ScheduleTime.previewLength` characters then "…", with the file count
+    /// after it; nil without text (the row shows `ScheduleTime.rowText`).
+    static func preview(_ message: ScheduledMessage, size: CGFloat = 13) -> NSAttributedString? {
+        let text = message.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        let rendered = NativePresentation.messageText(text, size: size)
+        let result = NSMutableAttributedString(attributedString: rendered)
+        let visible = rendered.string
+        if visible.count > ScheduleTime.previewLength {
+            var head = visible.prefix(ScheduleTime.previewLength)
+            while let last = head.last, last.isWhitespace { head = head.dropLast() }
+            let kept = NSRange(head.startIndex..<head.endIndex, in: visible).length
+            result.deleteCharacters(in: NSRange(location: kept, length: result.length - kept))
+            result.append(NativePresentation.messageText("…", size: size))
+        }
+        let count = message.attachments.count
+        if count > 0 { result.append(NativePresentation.messageText(count == 1 ? " · 1 file" : " · \(count) files", size: size)) }
+        // A label draws no custom fills: spoilers stay hidden, and they and
+        // inline code take their fill as a plain text background.
+        NativePresentation.concealSpoilers(result, revealed: [])
+        #if os(macOS)
+        let codeFill: NSColor = AppKitKit.raised
+        #else
+        let codeFill: UIColor = CaperTheme.UI.raised
+        #endif
+        let whole = NSRange(location: 0, length: result.length)
+        var fills: [(NSRange, Any)] = []
+        result.enumerateAttribute(.inlineCodeFill, in: whole) { value, range, _ in if value != nil { fills.append((range, codeFill)) } }
+        result.enumerateAttribute(.spoilerFill, in: whole) { value, range, _ in if let value { fills.append((range, value)) } }
+        for (range, color) in fills { result.addAttribute(.backgroundColor, value: color, range: range) }
+        result.removeAttribute(.paragraphStyle, range: whole)
+        return result
+    }
+
     static let sendNowTitle = "Send now?"
     static let editTitle = "Edit scheduled message"
     static let editDetail = "It keeps its time."
@@ -57,12 +93,24 @@ import SwiftUI
     static func minute(_ date: Date) -> Date {
         Date(timeIntervalSinceReferenceDate: (date.timeIntervalSinceReferenceDate / 60).rounded(.down) * 60)
     }
+
+    /// Where the picker starts: a rescheduled message's time while still
+    /// ahead, otherwise the next whole hour in `zone`.
+    static func start(rescheduling message: ScheduledMessage?, now: Date, zone: TimeZone) -> Date {
+        if let date = message?.sendDate, date > now { return minute(date) }
+        return ScheduleTime.nextHour(now: now, zone: zone)
+    }
+
+    /// The picker never shows a past time: a pick not after `now` snaps to the next whole hour.
+    static func future(_ date: Date, now: Date, zone: TimeZone) -> Date {
+        minute(date) > now ? date : ScheduleTime.nextHour(now: now, zone: zone)
+    }
 }
 
-/// What a Schedule message menu and its custom time dialog act on: the
-/// conversation composer's message, a listed message being rescheduled, or
-/// the forward picker's forward. Each brings who it reaches by time zone,
-/// its Your time / their time switch and what picking a time does.
+/// What the Schedule message picker acts on: the conversation composer's
+/// message, a listed message being rescheduled, or the forward picker's
+/// forward. Each brings who it reaches by time zone, its Your time / their
+/// time switch and what picking a time does.
 @MainActor struct ScheduleTarget {
     /// Who it reaches by time zone, once loaded.
     let zones: @MainActor @Sendable () -> ConversationTimeZones?
@@ -71,76 +119,28 @@ import SwiftUI
     let setRecipientTime: @MainActor @Sendable (Bool) -> Void
     /// Schedules (or moves) it for a time picked in a zone; errors show in place.
     let schedule: @MainActor @Sendable (Date, TimeZone) async throws -> Void
-    /// A preset's refusal, shown where this target's errors show.
-    let failed: @MainActor @Sendable (Error) -> Void
 
     /// The conversation composer's message; refusals show where the conversation's errors do.
     static func composer(_ chat: ChatModel) -> ScheduleTarget {
         ScheduleTarget(zones: { chat.conversationTimeZones }, recipientTime: { chat.scheduleInRecipientZone },
                        setRecipientTime: { chat.scheduleInRecipientZone = $0 },
-                       schedule: { date, zone in try await chat.schedule(at: date, zone: zone) },
-                       failed: { chat.error = FriendlyError.message(for: $0) })
+                       schedule: { date, zone in try await chat.schedule(at: date, zone: zone) })
     }
 
     /// A listed message, moved to the picked time.
     static func rescheduling(_ message: ScheduledMessage, chat: ChatModel) -> ScheduleTarget {
         ScheduleTarget(zones: { chat.conversationTimeZones }, recipientTime: { chat.scheduleInRecipientZone },
                        setRecipientTime: { chat.scheduleInRecipientZone = $0 },
-                       schedule: { date, zone in try await chat.reschedule(message, to: date, zone: zone) },
-                       failed: { chat.error = FriendlyError.message(for: $0) })
-    }
-
-    /// The menu (and dialog) for this target, now.
-    func menu() -> ScheduleMenu {
-        ScheduleMenu.build(now: Date(), viewer: .current, zones: zones(), recipientTime: recipientTime())
-    }
-
-    /// A preset picked: schedules it, a refusal shown by `failed`.
-    func run(_ date: Date, zone: TimeZone) {
-        Task { @MainActor in
-            do { try await self.schedule(date, zone) } catch { self.failed(error) }
-        }
+                       schedule: { date, zone in try await chat.reschedule(message, to: date, zone: zone) })
     }
 }
 
 #if os(iOS)
-/// The iPhone's Schedule message menu, list, dialog and confirmation.
+/// The iPhone's Schedule message picker, list and confirmations.
 @MainActor public enum UIKitSchedule {
-    /// The clock button's menu: what time it is for a DM recipient across
-    /// zones and the Your time / their time switch, the spread notice, the
-    /// presets and Custom time…. `toggled` refreshes the open menu after the switch.
-    public static func scheduleMenu(chat: ChatModel, toggled: @escaping () -> Void, custom: @escaping () -> Void) -> [UIMenuElement] {
-        scheduleMenu(target: .composer(chat), toggled: toggled, custom: custom)
-    }
-
-    /// The menu for any target, such as the forward picker's forward.
-    static func scheduleMenu(target: ScheduleTarget, toggled: @escaping () -> Void, custom: @escaping () -> Void) -> [UIMenuElement] {
-        let menu = target.menu()
-        var elements: [UIMenuElement] = []
-        let notes: [UIMenuElement] = [menu.heading, menu.notice].compactMap { $0 }.map { note -> UIMenuElement in
-            UIAction(title: note, attributes: .disabled) { _ in }
-        }
-        if !notes.isEmpty { elements.append(UIMenu(options: .displayInline, children: notes)) }
-        if let theirs = menu.recipientTimeLabel {
-            let mine = UIAction(title: menu.yourTimeLabel, attributes: .keepsMenuPresented, state: menu.usesRecipientZone ? .off : .on) { _ in
-                target.setRecipientTime(false); toggled()
-            }
-            let other = UIAction(title: theirs, attributes: .keepsMenuPresented, state: menu.usesRecipientZone ? .on : .off) { _ in
-                target.setRecipientTime(true); toggled()
-            }
-            elements.append(UIMenu(options: [.displayInline, .singleSelection], children: [mine, other]))
-        }
-        var choices: [UIMenuElement] = menu.choices.map { choice -> UIMenuElement in
-            UIAction(title: choice.title, subtitle: choice.detail) { _ in target.run(choice.date, zone: menu.zone) }
-        }
-        choices.append(UIAction(title: "Custom time…", image: UIImage(systemName: "calendar")) { _ in custom() })
-        elements.append(UIMenu(options: .displayInline, children: choices))
-        return elements
-    }
-
-    /// The list under the bar: a row per message (a reply or forward's
-    /// context, its text on up to two lines, then when it sends or why it was
-    /// not sent) and a menu of Send now, Reschedule, Edit and Delete, whose
+    /// The list under its header: a row per message (a reply or forward's
+    /// context, its formatted text on up to two lines, then when it sends or
+    /// why it was not sent) and Send now, Reschedule, Edit and Delete, whose
     /// dialogs open over `presenter`.
     static func listRows(chat: ChatModel, from presenter: UIViewController) -> [UIView] {
         let now = Date(), zone = TimeZone.current
@@ -151,7 +151,13 @@ import SwiftUI
                 label.textColor = CaperTheme.UI.muted
                 lines.append(label)
             }
-            if let text = ScheduleTime.rowText(message) {
+            if let preview = ScheduleActions.preview(message) {
+                let label = UIKitMessageDialog.label("", size: 13)
+                label.attributedText = preview
+                label.accessibilityLabel = NativePresentation.spokenText(preview)
+                label.numberOfLines = 2; label.lineBreakMode = .byTruncatingTail
+                lines.append(label)
+            } else if let text = ScheduleTime.rowText(message) {
                 let label = UIKitMessageDialog.label(text, size: 13)
                 label.numberOfLines = 2; label.lineBreakMode = .byTruncatingTail
                 lines.append(label)
@@ -159,50 +165,67 @@ import SwiftUI
             let detail = UIKitMessageDialog.label(ScheduleTime.rowDetail(message, now: now, in: zone), size: 11, error: message.isFailed)
             if !message.isFailed { detail.textColor = CaperTheme.UI.muted }
             lines.append(detail)
-            let text = UIStackView(arrangedSubviews: lines)
-            text.axis = .vertical; text.spacing = 2
-            var config = UIButton.Configuration.plain()
-            config.image = UIImage(systemName: "ellipsis.circle")
-            config.baseForegroundColor = CaperTheme.UI.muted
-            let more = UIButton(configuration: config)
-            more.accessibilityLabel = "Scheduled message actions"
-            more.showsMenuAsPrimaryAction = true
-            more.menu = UIMenu(children: rowActions(chat: chat, message: message, from: presenter))
-            more.setContentHuggingPriority(.required, for: .horizontal)
-            more.setContentCompressionResistancePriority(.required, for: .horizontal)
-            more.widthAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-            let row = UIStackView(arrangedSubviews: [text, more])
-            row.alignment = .center; row.spacing = 8
+            let spacer = UIView()
+            spacer.setContentHuggingPriority(.init(1), for: .horizontal)
+            let buttons = UIStackView(arrangedSubviews: rowButtons(chat: chat, message: message, from: presenter) + [spacer])
+            buttons.spacing = 4; buttons.alignment = .center
+            let row = UIStackView(arrangedSubviews: lines + [buttons])
+            row.axis = .vertical; row.spacing = 2
+            row.setCustomSpacing(4, after: detail)
             row.accessibilityIdentifier = "scheduled-message-row"
             return row
         }
     }
 
-    /// One row's Send now, Reschedule, Edit and Delete.
-    private static func rowActions(chat: ChatModel, message: ScheduledMessage, from presenter: UIViewController) -> [UIMenuElement] {
+    /// One row's Send now and Reschedule (worded), then Edit and Delete (icons).
+    private static func rowButtons(chat: ChatModel, message: ScheduledMessage, from presenter: UIViewController) -> [UIView] {
         [
-            UIAction(title: "Send now", image: UIImage(systemName: "paperplane")) { [weak presenter] _ in
+            rowButton("Send now", icon: nil) { [weak presenter] in
                 ScheduleActions.sendNow(chat, message) { notice in
                     guard let presenter else { return }
                     presentSendNow(chat: chat, message: message, notice: notice, from: presenter)
                 }
             },
-            UIAction(title: "Reschedule", image: UIImage(systemName: "clock")) { [weak presenter] _ in
+            rowButton("Reschedule", icon: nil) { [weak presenter] in
                 Task { @MainActor in
                     await chat.loadConversationTimeZones()
                     guard let presenter else { return }
                     presentCustomTime(chat: chat, rescheduling: message, from: presenter)
                 }
             },
-            UIAction(title: "Edit", image: UIImage(systemName: "pencil")) { [weak presenter] _ in
+            rowButton("Edit", icon: "pencil") { [weak presenter] in
                 guard let presenter else { return }
                 presentEdit(chat: chat, message: message, from: presenter)
             },
-            UIAction(title: "Delete", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak presenter] _ in
+            rowButton("Delete", icon: "trash") { [weak presenter] in
                 guard let presenter else { return }
                 presentDelete(chat: chat, message: message, from: presenter)
             },
         ]
+    }
+
+    /// A worded button, or an icon-only one (`icon`) named `title` for VoiceOver.
+    private static func rowButton(_ title: String, icon: String?, action: @escaping () -> Void) -> UIButton {
+        var config = UIButton.Configuration.plain()
+        if let icon {
+            config.image = UIImage(systemName: icon, withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .medium))
+        } else {
+            config.title = title
+            config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+                var attributes = incoming
+                attributes.font = UIFont(name: "Figtree-Medium", size: 13) ?? .systemFont(ofSize: 13, weight: .medium)
+                return attributes
+            }
+        }
+        config.baseForegroundColor = CaperTheme.UI.muted
+        config.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 8, bottom: 6, trailing: 8)
+        let button = UIButton(configuration: config, primaryAction: UIAction { _ in action() })
+        button.accessibilityLabel = title
+        button.isPointerInteractionEnabled = true
+        button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        if icon != nil { button.widthAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true }
+        button.setContentHuggingPriority(.required, for: .horizontal)
+        return button
     }
 
     /// Edit: the text in a field with Cancel and Save, as a sheet over `presenter`.
@@ -226,13 +249,13 @@ import SwiftUI
         presenter.present(confirmation, animated: false)
     }
 
-    /// Custom time… (or Reschedule for `message`) as a sheet over `presenter`.
+    /// The Schedule message picker (or Reschedule for `message`) as a sheet over `presenter`.
     public static func presentCustomTime(chat: ChatModel, rescheduling message: ScheduledMessage? = nil, from presenter: UIViewController) {
         let target: ScheduleTarget = if let message { .rescheduling(message, chat: chat) } else { .composer(chat) }
         presentCustomTime(target: target, rescheduling: message, from: presenter)
     }
 
-    /// Custom time… for any target, such as the forward picker's forward.
+    /// The picker for any target, such as the forward picker's forward.
     static func presentCustomTime(target: ScheduleTarget, rescheduling message: ScheduledMessage? = nil, from presenter: UIViewController) {
         guard presenter.presentedViewController == nil else { return }
         let dialog = UIKitScheduleDialog(target: target, message: message, close: { [weak presenter] in
@@ -315,12 +338,12 @@ import SwiftUI
         let now = Date()
         picker.minimumDate = now
         picker.maximumDate = ScheduleTime.latest(from: now)
-        let start = message?.sendDate.flatMap { $0 > now ? $0 : nil }
-            ?? ScheduleTime.time(hour: 9, daysAfter: 1, from: now, in: current.zone) ?? now.addingTimeInterval(3600)
-        picker.date = start
+        picker.date = ScheduleActions.start(rescheduling: message, now: now, zone: current.zone)
         picker.addAction(UIAction { [weak self] _ in
-            self?.status.text = nil
-            self?.render()
+            guard let self else { return }
+            self.status.text = nil
+            self.snapToFuture()
+            self.render()
         }, for: .valueChanged)
         body.addArrangedSubview(picker)
 
@@ -359,10 +382,20 @@ import SwiftUI
         zoneChanged()
     }
 
+    /// A time that is no longer ahead (the minute passed, or today's earlier
+    /// hour was picked) moves to the next whole hour.
+    private func snapToFuture() {
+        let now = Date()
+        picker.minimumDate = now
+        let next = ScheduleActions.future(picker.date, now: now, zone: menu().zone)
+        if next != picker.date { picker.setDate(next, animated: true) }
+    }
+
     /// The picked zone drives the picker and the other side's local times.
     private func zoneChanged() {
         let current = menu()
         picker.timeZone = current.zone
+        snapToFuture()
         heading.text = current.heading; heading.isHidden = current.heading == nil
         render()
     }
@@ -522,41 +555,8 @@ import SwiftUI
 #endif
 
 #if os(macOS)
-/// The Mac's Schedule message menu, list, dialog and confirmation.
+/// The Mac's Schedule message picker, list and confirmations.
 @MainActor public enum AppKitSchedule {
-    /// The clock button's menu (see `UIKitSchedule.scheduleMenu`). `reopen`
-    /// shows it again after the Your time / their time switch.
-    public static func menuItems(chat: ChatModel, reopen: @escaping () -> Void, custom: @escaping () -> Void) -> [CaperMenuItem] {
-        menuItems(target: .composer(chat), reopen: reopen, custom: custom)
-    }
-
-    /// The menu for any target, such as the forward picker's forward.
-    static func menuItems(target: ScheduleTarget, reopen: @escaping () -> Void, custom: @escaping () -> Void) -> [CaperMenuItem] {
-        let menu = target.menu()
-        var items: [CaperMenuItem] = [.note("Schedule message")]
-        if let heading = menu.heading { items.append(.note(heading)) }
-        if let theirs = menu.recipientTimeLabel {
-            items.append(.separator)
-            items.append(.action(menu.yourTimeLabel, selected: !menu.usesRecipientZone, identifier: "schedule-your-time") {
-                target.setRecipientTime(false); reopen()
-            })
-            items.append(.action(theirs, selected: menu.usesRecipientZone, identifier: "schedule-their-time") {
-                target.setRecipientTime(true); reopen()
-            })
-        }
-        items.append(.separator)
-        for choice in menu.choices {
-            items.append(.action(choice.title, detail: choice.detail) { target.run(choice.date, zone: menu.zone) })
-        }
-        items.append(.separator)
-        items.append(.action("Custom time…", identifier: "schedule-custom-time", custom))
-        if let notice = menu.notice {
-            items.append(.separator)
-            items.append(.note(notice))
-        }
-        return items
-    }
-
     /// Edit: the text in a field with Cancel and Save, as a sheet on `parent`'s window.
     static func presentEdit(chat: ChatModel, message: ScheduledMessage, in parent: NSView) {
         present(in: parent, width: 500) { close in AppKitScheduledEditDialog(chat: chat, message: message, close: close) }
@@ -570,13 +570,13 @@ import SwiftUI
         }
     }
 
-    /// Custom time… (or Reschedule for `message`) as a sheet on `parent`'s window.
+    /// The Schedule message picker (or Reschedule for `message`) as a sheet on `parent`'s window.
     public static func presentCustomTime(chat: ChatModel, rescheduling message: ScheduledMessage? = nil, in parent: NSView) {
         let target: ScheduleTarget = if let message { .rescheduling(message, chat: chat) } else { .composer(chat) }
         presentCustomTime(target: target, rescheduling: message, in: parent)
     }
 
-    /// Custom time… for any target, such as the forward picker's forward.
+    /// The picker for any target, such as the forward picker's forward.
     static func presentCustomTime(target: ScheduleTarget, rescheduling message: ScheduledMessage? = nil, in parent: NSView) {
         present(in: parent, width: 396) { close in AppKitScheduleDialog(target: target, message: message, close: close) }
     }
@@ -677,6 +677,8 @@ private struct ScheduleDay: Equatable, Comparable {
     private var tracking: NSTrackingArea?
     private var themeObserver: NSObjectProtocol?
     var onChange: ((Int) -> Void)?
+    /// Focus arrived by keyboard (Tab): only then is the ring drawn, so a click leaves no focused look.
+    private var focusVisible = false
 
     var selectedIndex: Int {
         get { _selectedIndex }
@@ -714,7 +716,7 @@ private struct ScheduleDay: Equatable, Comparable {
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { isEnabled }
     override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: controlHeight) }
-    private var focused: Bool { window?.firstResponder === self && window?.isKeyWindow == true }
+    private var focused: Bool { focusVisible && window?.firstResponder === self && window?.isKeyWindow == true }
 
     private func segmentRect(at index: Int) -> NSRect {
         let pad: CGFloat = 3
@@ -800,8 +802,10 @@ private struct ScheduleDay: Equatable, Comparable {
     }
 
     override func resetCursorRects() { if isEnabled { addCursorRect(bounds, cursor: .pointingHand) } }
-    override func becomeFirstResponder() -> Bool { needsDisplay = true; return super.becomeFirstResponder() }
-    override func resignFirstResponder() -> Bool { needsDisplay = true; return super.resignFirstResponder() }
+    override func becomeFirstResponder() -> Bool {
+        focusVisible = NSApp.currentEvent?.type == .keyDown; needsDisplay = true; return super.becomeFirstResponder()
+    }
+    override func resignFirstResponder() -> Bool { focusVisible = false; needsDisplay = true; return super.resignFirstResponder() }
 }
 
 /// Custom-drawn 7×6 month calendar grid: mathematically centered tabular day
@@ -828,6 +832,8 @@ private struct ScheduleDay: Equatable, Comparable {
     var onStepMonth: ((Int) -> Void)?
 
     private var cells: [Cell] = []
+    /// Focus arrived by keyboard (Tab): only then is the ring drawn, so a click leaves no focused look.
+    private var focusVisible = false
     private var hoveredIndex: Int?
     private var tracking: NSTrackingArea?
     private var themeObserver: NSObjectProtocol?
@@ -861,7 +867,7 @@ private struct ScheduleDay: Equatable, Comparable {
     override var intrinsicContentSize: NSSize {
         NSSize(width: NSView.noIntrinsicMetric, height: Self.headerHeight + CGFloat(Self.rows) * Self.rowHeight)
     }
-    private var focused: Bool { window?.firstResponder === self && window?.isKeyWindow == true }
+    private var focused: Bool { focusVisible && window?.firstResponder === self && window?.isKeyWindow == true }
 
     private func rebuildCells() {
         let startWeekday = ScheduleDay.firstWeekday(year: displayedYear, month: displayedMonth)
@@ -994,6 +1000,7 @@ private struct ScheduleDay: Equatable, Comparable {
         default: delta = nil
         }
         guard let delta else { super.keyDown(with: event); return }
+        if !focusVisible { focusVisible = true; needsDisplay = true }
         let candidate = selected.addingDays(delta)
         if candidate >= minDay && candidate <= maxDay { onSelect?(candidate) }
     }
@@ -1023,8 +1030,10 @@ private struct ScheduleDay: Equatable, Comparable {
         }
     }
 
-    override func becomeFirstResponder() -> Bool { needsDisplay = true; return super.becomeFirstResponder() }
-    override func resignFirstResponder() -> Bool { needsDisplay = true; return super.resignFirstResponder() }
+    override func becomeFirstResponder() -> Bool {
+        focusVisible = NSApp.currentEvent?.type == .keyDown; needsDisplay = true; return super.becomeFirstResponder()
+    }
+    override func resignFirstResponder() -> Bool { focusVisible = false; needsDisplay = true; return super.resignFirstResponder() }
 }
 
 /// Complete inline month calendar (header bar + navigation + 7×6 grid).
@@ -1167,6 +1176,9 @@ private final class AppKitCenteredNumberCell: NSTextFieldCell {
     var onValueChanged: ((Int) -> Void)?
     var onStep: ((Int) -> Void)?
     var onSubmit: (() -> Void)?
+    /// Typing ended (focus left, or Return): the dialog checks the time then,
+    /// not on each key, so a half-typed hour isn't replaced.
+    var onCommit: (() -> Void)?
     private var _numericValue: Int
     private var themeObserver: NSObjectProtocol?
 
@@ -1257,6 +1269,7 @@ private final class AppKitCenteredNumberCell: NSTextFieldCell {
             }
         }
         stringValue = formatted(_numericValue)
+        onCommit?()
         DispatchQueue.main.async { [weak self] in self?.updateBorder() }
     }
 
@@ -1270,8 +1283,9 @@ private final class AppKitCenteredNumberCell: NSTextFieldCell {
             return true
         }
         if commandSelector == #selector(NSResponder.insertNewline(_:)) {
-            controlTextDidEndEditing(Notification(name: NSControl.textDidEndEditingNotification, object: self))
-            onSubmit?()
+            // The dialog's submit ends editing itself, so it sees whether the time snapped.
+            if let onSubmit { onSubmit() }
+            else { controlTextDidEndEditing(Notification(name: NSControl.textDidEndEditingNotification, object: self)) }
             return true
         }
         return false
@@ -1397,9 +1411,7 @@ private final class AppKitCenteredNumberCell: NSTextFieldCell {
 
         let now = Date()
         let initialMenu = ScheduleMenu.build(now: now, viewer: .current, zones: target.zones(), recipientTime: recipientTime)
-        let start = message?.sendDate.flatMap { $0 > now ? $0 : nil }
-            ?? ScheduleTime.presets(now: now, zone: initialMenu.zone).first?.date
-            ?? now.addingTimeInterval(3600)
+        let start = ScheduleActions.start(rescheduling: message, now: now, zone: initialMenu.zone)
         let cal = ScheduleTime.calendar(initialMenu.zone)
         let comps = cal.dateComponents([.year, .month, .day, .hour, .minute], from: start)
         let startDay = ScheduleDay(year: comps.year ?? 2026, month: comps.month ?? 1, day: comps.day ?? 1)
@@ -1447,6 +1459,7 @@ private final class AppKitCenteredNumberCell: NSTextFieldCell {
             guard let self else { return }
             self.selectedDay = day
             self.error.isHidden = true
+            self.snapToFuture()
             self.render()
         }
         rows.append(calendarView)
@@ -1469,6 +1482,7 @@ private final class AppKitCenteredNumberCell: NSTextFieldCell {
                 if (self.hour24 >= 12) != wantPm {
                     self.hour24 = (self.hour24 + 12) % 24
                     self.error.isHidden = true
+                    self.snapToFuture()
                     self.render()
                 }
             }
@@ -1498,8 +1512,10 @@ private final class AppKitCenteredNumberCell: NSTextFieldCell {
             self.hour24 = (self.hour24 + delta + 24) % 24
             self.syncTimeFields()
             self.error.isHidden = true
+            self.snapToFuture()
             self.render()
         }
+        hourField.onCommit = { [weak self] in self?.snapToFuture(); self?.render() }
         hourField.onSubmit = { [weak self] in self?.run() }
 
         minuteField.onValueChanged = { [weak self] value in
@@ -1513,8 +1529,10 @@ private final class AppKitCenteredNumberCell: NSTextFieldCell {
             self.minuteValue = (self.minuteValue + delta + 60) % 60
             self.syncTimeFields()
             self.error.isHidden = true
+            self.snapToFuture()
             self.render()
         }
+        minuteField.onCommit = { [weak self] in self?.snapToFuture(); self?.render() }
         minuteField.onSubmit = { [weak self] in self?.run() }
 
         error.isHidden = true
@@ -1553,6 +1571,26 @@ private final class AppKitCenteredNumberCell: NSTextFieldCell {
         periodSwitch?.selectedIndex = hour24 >= 12 ? 1 : 0
     }
 
+    /// The picker never shows a past time: a day, hour or minute that leaves
+    /// it not after now moves it to the next whole hour in the picked zone.
+    private func snapToFuture() {
+        let zone = menu().zone, now = Date(), picked = pickedDate(in: zone)
+        let next = ScheduleActions.future(picked, now: now, zone: zone)
+        guard next != picked else { return }
+        let comps = ScheduleTime.calendar(zone).dateComponents([.year, .month, .day, .hour, .minute], from: next)
+        selectedDay = ScheduleDay(year: comps.year ?? selectedDay.year, month: comps.month ?? selectedDay.month, day: comps.day ?? selectedDay.day)
+        hour24 = comps.hour ?? hour24
+        minuteValue = comps.minute ?? minuteValue
+        syncTimeFields()
+        calendarView.selected = selectedDay
+    }
+
+    /// A click on the card's empty space leaves the field being typed in, so
+    /// it commits and drops its focused border.
+    override func mouseDown(with event: NSEvent) {
+        if let field = window?.firstResponder as? NSTextView, field.isFieldEditor { window?.makeFirstResponder(nil) }
+    }
+
     private func pickedDate(in zone: TimeZone) -> Date {
         let cal = ScheduleTime.calendar(zone)
         var comps = DateComponents()
@@ -1585,6 +1623,7 @@ private final class AppKitCenteredNumberCell: NSTextFieldCell {
         let maxDay = ScheduleDay.from(ScheduleTime.latest(from: now), in: current.zone)
         calendarView.updateBounds(today: today, minDay: today, maxDay: maxDay)
         calendarView.selected = selectedDay
+        snapToFuture()
         heading.stringValue = current.heading ?? ""; heading.isHidden = current.heading == nil
         render()
     }
@@ -1620,9 +1659,13 @@ private final class AppKitCenteredNumberCell: NSTextFieldCell {
 
     private func run() {
         guard !dismissDisabled else { return }
+        let typed = pickedDate(in: menu().zone)
+        // Ending the typing commits it; a time no longer ahead snaps and is
+        // shown, not scheduled unseen.
         window?.makeFirstResponder(nil)
         let zone = menu().zone
         let date = pickedDate(in: zone)
+        if date != typed { render(); return }
         if let problem = ScheduleTime.problem(date, now: Date()) { show(problem); return }
         dismissDisabled = true; error.isHidden = true; render()
         Task { [weak self, target, close] in
@@ -1649,7 +1692,7 @@ private final class AppKitCenteredNumberCell: NSTextFieldCell {
 /// rows up to `cap`, then it scrolls.
 @MainActor public final class AppKitScheduledList: NSView {
     private let chat: ChatModel
-    private let stack = AppKitKit.stack([], spacing: 12)
+    private let stack = AppKitKit.stack([], spacing: 4)
     private let document = AppKitKitFlippedView()
     private let scroll = NSScrollView()
     private var stackWidth: NSLayoutConstraint!
@@ -1699,7 +1742,8 @@ private final class AppKitCenteredNumberCell: NSTextFieldCell {
         guard !signature.isEmpty else { return 0 }
         let width = max(1, width)
         stackWidth.constant = width
-        for label in wrapping { label.preferredMaxLayoutWidth = width }
+        // Each row pads its text 8 points on both sides inside its hover wash.
+        for label in wrapping { label.preferredMaxLayoutWidth = max(1, width - 16) }
         stack.layoutSubtreeIfNeeded()
         let height = ceil(stack.fittingSize.height)
         document.setFrameSize(NSSize(width: width, height: height))
@@ -1711,7 +1755,15 @@ private final class AppKitCenteredNumberCell: NSTextFieldCell {
         if let context = ScheduleTime.rowContext(message) {
             lines.append(AppKitKit.label(context, size: 11, weight: .bold, color: AppKitKit.muted, wraps: false))
         }
-        if let text = ScheduleTime.rowText(message) {
+        if let preview = ScheduleActions.preview(message) {
+            let label = AppKitKit.label("", size: 13)
+            label.attributedStringValue = preview
+            label.setAccessibilityLabel(NativePresentation.spokenText(preview))
+            label.maximumNumberOfLines = 2
+            label.lineBreakMode = .byWordWrapping
+            label.cell?.truncatesLastVisibleLine = true
+            wrapping.append(label); lines.append(label)
+        } else if let text = ScheduleTime.rowText(message) {
             let label = AppKitKit.label(text, size: 13)
             label.maximumNumberOfLines = 2
             label.lineBreakMode = .byWordWrapping
@@ -1724,14 +1776,25 @@ private final class AppKitCenteredNumberCell: NSTextFieldCell {
         let buttons = NSStackView(views: [
             AppKitKitButton("Send now", kind: .plain) { [weak self] in self?.sendNow(message) },
             AppKitKitButton("Reschedule", kind: .plain) { [weak self] in self?.reschedule(message) },
-            AppKitKitButton("Edit", kind: .plain) { [weak self] in self?.edit(message) },
-            AppKitKitButton("Delete", kind: .plain) { [weak self] in self?.delete(message) },
+            Self.iconButton("Edit", symbol: "pencil") { [weak self] in self?.edit(message) },
+            Self.iconButton("Delete", symbol: "trash") { [weak self] in self?.delete(message) },
         ])
-        buttons.orientation = .horizontal; buttons.spacing = 4
-        let row = AppKitKit.stack(lines + [buttons as NSView], spacing: 2)
+        buttons.orientation = .horizontal; buttons.spacing = 4; buttons.alignment = .centerY
+        let content = AppKitKit.stack(lines + [buttons as NSView], spacing: 2)
+        for line in lines { AppKitKit.fillWidth(line, of: content) }
+        let row = AppKitScheduledRow(content)
         row.setAccessibilityIdentifier("scheduled-message-row")
-        for line in lines { AppKitKit.fillWidth(line, of: row) }
         return row
+    }
+
+    /// Edit and Delete: an icon, named for VoiceOver and its tooltip.
+    private static func iconButton(_ title: String, symbol: String, action: @escaping () -> Void) -> AppKitKitButton {
+        let button = AppKitKitButton("", kind: .plain, icon: symbol, action: action)
+        button.imagePosition = .imageOnly
+        button.setAccessibilityLabel(title); button.toolTip = title
+        NSLayoutConstraint.activate([button.widthAnchor.constraint(equalToConstant: 28),
+                                     button.heightAnchor.constraint(equalToConstant: 28)])
+        return button
     }
 
     private func sendNow(_ message: ScheduledMessage) {
@@ -1753,6 +1816,47 @@ private final class AppKitCenteredNumberCell: NSTextFieldCell {
 
     private func edit(_ message: ScheduledMessage) { AppKitSchedule.presentEdit(chat: chat, message: message, in: self) }
     private func delete(_ message: ScheduledMessage) { AppKitSchedule.presentDelete(chat: chat, message: message, in: self) }
+}
+
+/// One scheduled message in the list: a hover wash behind it while the pointer is over it.
+@MainActor private final class AppKitScheduledRow: NSView {
+    private var tracking: NSTrackingArea?
+    private var hovered = false
+    private var themeObserver: NSObjectProtocol?
+    override var isFlipped: Bool { true }
+
+    init(_ content: NSView) {
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        layer?.cornerRadius = CaperTheme.Radius.item
+        content.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(content)
+        NSLayoutConstraint.activate([
+            content.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            content.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            content.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+            content.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
+        ])
+        themeObserver = NotificationCenter.default.addObserver(
+            forName: CaperThemeStore.didChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.applyHover() }
+        }
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    isolated deinit { if let themeObserver { NotificationCenter.default.removeObserver(themeObserver) } }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
+        addTrackingArea(area); tracking = area
+    }
+    override func mouseEntered(with event: NSEvent) { hovered = true; applyHover() }
+    override func mouseExited(with event: NSEvent) { hovered = false; applyHover() }
+    override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); if window == nil { hovered = false; applyHover() } }
+    private func applyHover() { layer?.backgroundColor = (hovered ? AppKitKit.hoverWash : NSColor.clear).cgColor }
 }
 
 /// Edit on the Mac (see `UIKitScheduledEditDialog`): the text in a field with

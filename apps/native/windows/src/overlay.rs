@@ -2344,7 +2344,7 @@ pub(crate) enum Tone {
 
 impl Tone {
     /// `state`: 0 disabled, 1 rest, 2 hover, 3 pressed.
-    fn colors(self, state: u8) -> (u32, u32, u32) {
+    pub(crate) fn colors(self, state: u8) -> (u32, u32, u32) {
         let p = crate::theme::palette();
         if state == 0 {
             // Disabled steps back to neutral chrome.

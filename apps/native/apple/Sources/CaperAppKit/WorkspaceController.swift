@@ -231,7 +231,7 @@ import CaperCore
     private lazy var send = NativeButton("Send") { [weak self] in self?.submit() }
     /// Schedule message, beside the composer's tools while there is something
     /// to send and no reply is set (the conversation's composer only).
-    private lazy var schedule = NativeButton.icon("Schedule message", symbol: "clock") { [weak self] in self?.showScheduleMenu() }
+    private lazy var schedule = NativeButton.icon("Schedule message", symbol: "clock") { [weak self] in self?.showSchedulePicker() }
     /// The conversation's pending and failed scheduled messages: shows and
     /// hides their list under it, open when the conversation opens.
     private lazy var scheduledBar = NativeButton("") { [weak self] in self?.toggleScheduledList() }
@@ -240,6 +240,8 @@ import CaperCore
     private let scheduledChevron = NSImageView()
     private var scheduledListOpen = true
     private var scheduledListChannel: String?
+    /// `ChatModel.scheduledFromComposer` last seen: a change opens the list.
+    private var scheduledFromComposer = 0
     private var joiningChannelID: String?
     private lazy var join = NativeButton("Join channel", primary: true) { [weak self] in
         guard let self, self.joiningChannelID == nil, let channel = self.model.selectedChannel else { return }
@@ -1171,7 +1173,8 @@ import CaperCore
         let enableSchedule = composer.isEditable && chat.canSchedule
         schedule.isEnabled = enableSchedule
         schedule.toolTip = enableSchedule ? "Schedule message" : "Type a message to schedule"
-        // "Scheduled for …" shows on the bar for a moment, then its summary.
+        // A scheduled forward's "Scheduled for …" shows on the bar for a
+        // moment, then its summary; the composer's own show in the list.
         let barTitle = inThread || hidden ? nil
             : chat.scheduleNotice ?? ScheduleTime.barTitle(chat.scheduledHere, now: Date(), in: .current)
         if scheduledBar.isHidden != (barTitle == nil) { scheduledBar.isHidden = barTitle == nil; view.needsLayout = true }
@@ -1180,6 +1183,7 @@ import CaperCore
         }
         if !inThread {
             if chat.channelID != scheduledListChannel { scheduledListChannel = chat.channelID; scheduledListOpen = true }
+            if chat.scheduledFromComposer != scheduledFromComposer { scheduledFromComposer = chat.scheduledFromComposer; scheduledListOpen = true }
             if scheduledList.update() { view.needsLayout = true }
             let hideList = scheduledBar.isHidden || !scheduledListOpen || chat.scheduledHere.isEmpty
             if scheduledList.isHidden != hideList { scheduledList.isHidden = hideList; view.needsLayout = true }
@@ -1361,24 +1365,15 @@ import CaperCore
 
     @objc private func pickFiles() { media.pickFiles(inThread: inThread) }
 
-    /// Schedule message: who the conversation reaches loads first.
-    private func showScheduleMenu() {
+    /// Schedule message opens the date and time picker; who the
+    /// conversation reaches by time zone loads first.
+    private func showSchedulePicker() {
         let chat = model.chat
         Task { [weak self] in
             await chat.loadConversationTimeZones()
-            guard let self, !self.schedule.isHidden else { return }
-            CaperMenu.show(self.scheduleItems(), below: self.schedule)
+            guard let self, !self.schedule.isHidden, chat.canSchedule else { return }
+            AppKitSchedule.presentCustomTime(chat: chat, in: self.view)
         }
-    }
-
-    private func scheduleItems() -> [CaperMenuItem] {
-        AppKitSchedule.menuItems(chat: model.chat, reopen: { [weak self] in
-            guard let self, !self.schedule.isHidden else { return }
-            CaperMenu.show(self.scheduleItems(), below: self.schedule)
-        }, custom: { [weak self] in
-            guard let self else { return }
-            AppKitSchedule.presentCustomTime(chat: self.model.chat, in: self.view)
-        })
     }
 
     /// The scheduled bar shows and hides the list under it.

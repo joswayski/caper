@@ -17,42 +17,23 @@ import org.junit.Test
 class ScheduledMessagesTest {
     private val newYork = ZoneId.of("America/New_York")
     private fun at(text: String, zone: ZoneId = newYork) = ZonedDateTime.of(java.time.LocalDateTime.parse(text), zone)
-    private fun labels(now: ZonedDateTime, hour24: Boolean = false) = schedulePresets(now, hour24, Locale.US).map { it.label }
-
-    @Test fun `later today is the first of 9, 13 and 18 at least an hour away, if any`() {
-        // Wednesday 2026-12-02.
-        assertEquals("Later today at 9:00 AM", labels(at("2026-12-02T07:59")).first())
-        // 8:01 is less than an hour before 9:00: 1:00 PM instead.
-        assertEquals("Later today at 1:00 PM", labels(at("2026-12-02T08:01")).first())
-        assertEquals("Later today at 1:00 PM", labels(at("2026-12-02T12:00")).first())
-        assertEquals("Later today at 6:00 PM", labels(at("2026-12-02T12:30")).first())
-        // Past 5:00 PM: no Later today.
-        assertEquals(listOf("Tomorrow at 9:00 AM", "Monday at 9:00 AM"), labels(at("2026-12-02T17:01")))
-        // The device's 24-hour setting.
-        assertEquals(listOf("Later today at 13:00", "Tomorrow at 09:00", "Monday at 09:00"), labels(at("2026-12-02T10:00"), hour24 = true))
+    @Test fun `the dialog starts at the next whole hour, strictly after now, in the zone's own hours`() {
+        assertEquals(at("2026-12-02T21:00"), nextWholeHour(at("2026-12-02T20:45")))
+        // Exactly on the hour is not after now: the hour after.
+        assertEquals(at("2026-12-02T22:00"), nextWholeHour(at("2026-12-02T21:00")))
+        assertEquals(at("2026-12-03T00:00"), nextWholeHour(at("2026-12-02T23:30")))
+        // Asia/Kolkata (UTC+5:30) uses its own :00, not UTC's.
+        val kolkata = ZoneId.of("Asia/Kolkata")
+        val next = nextWholeHour(Instant.parse("2026-12-02T15:10:00Z").atZone(kolkata))
+        assertEquals(at("2026-12-02T21:00", kolkata), next)
+        assertEquals(Instant.parse("2026-12-02T15:30:00Z"), next.toInstant())
     }
 
-    @Test fun `Monday is skipped when it is tomorrow and is Next Monday on a Monday`() {
-        val sunday = schedulePresets(at("2026-12-06T20:00"), false, Locale.US)
-        assertEquals(listOf("Tomorrow at 9:00 AM"), sunday.map { it.label })
-        assertEquals(at("2026-12-07T09:00"), sunday.single().at)
-        val monday = schedulePresets(at("2026-12-07T20:00"), false, Locale.US)
-        assertEquals(listOf("Tomorrow at 9:00 AM", "Next Monday at 9:00 AM"), monday.map { it.label })
-        assertEquals(at("2026-12-14T09:00"), monday.last().at)
-        val friday = schedulePresets(at("2026-12-04T20:00"), false, Locale.US)
-        assertEquals("Monday at 9:00 AM", friday.last().label)
-        assertEquals(at("2026-12-07T09:00"), friday.last().at)
-    }
-
-    @Test fun `9 AM is the chosen zone's wall clock across a daylight-saving change`() {
-        // Saturday 2027-03-13, the night New York springs forward: Monday 9:00 AM is EDT (UTC-4), tomorrow's too.
-        val presets = schedulePresets(at("2027-03-13T20:00"), false, Locale.US)
-        assertEquals(Instant.parse("2027-03-14T13:00:00Z"), presets[0].at.toInstant())
-        assertEquals(Instant.parse("2027-03-15T13:00:00Z"), presets[1].at.toInstant())
-        // The same moment picked in Paris (still on winter time): 9:00 CET is 08:00 UTC.
-        val paris = schedulePresets(Instant.parse("2027-03-14T01:00:00Z").atZone(ZoneId.of("Europe/Paris")), false, Locale.US)
-        assertEquals("Later today at 9:00 AM", paris[0].label)
-        assertEquals(Instant.parse("2027-03-14T08:00:00Z"), paris[0].at.toInstant())
+    @Test fun `reschedule starts at the message's time while it is ahead, else the next whole hour`() {
+        val now = at("2026-12-02T20:45").toInstant()
+        assertEquals(at("2026-12-03T09:00"), scheduleDialogStart(at("2026-12-03T09:00").toInstant(), now, newYork))
+        assertEquals(at("2026-12-02T21:00"), scheduleDialogStart(at("2026-12-02T20:00").toInstant(), now, newYork))
+        assertEquals(at("2026-12-02T21:00"), scheduleDialogStart(null, now, newYork))
     }
 
     @Test fun `when words and the confirmation lower-case only today and tomorrow`() {

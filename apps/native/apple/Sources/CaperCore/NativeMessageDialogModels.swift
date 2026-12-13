@@ -94,7 +94,7 @@ import Observation
         return zones.value
     }
 
-    /// Loads who the one chosen destination reaches by time zone before the menu shows.
+    /// Loads who the one chosen destination reaches by time zone before the picker opens.
     func loadScheduleZones() async {
         guard selected.count == 1, let id = selected.first, zones?.channelID != id else { return }
         let loaded = await chat.timeZones(of: id)
@@ -125,17 +125,11 @@ import Observation
         close()
     }
 
-    /// A preset's refusal, shown where the picker's errors show.
-    func scheduleFailed(_ error: Error) {
-        self.error = FriendlyError.message(for: error)
-    }
-
-    /// What the picker's Schedule message menu and dialog act on.
+    /// What the forward picker's Schedule message dialog acts on.
     var scheduleTarget: ScheduleTarget {
         ScheduleTarget(zones: { [weak self] in self?.scheduleZones }, recipientTime: { [weak self] in self?.scheduleInRecipientZone ?? false },
                        setRecipientTime: { [weak self] in self?.scheduleInRecipientZone = $0 },
-                       schedule: { [weak self] date, zone in try await self?.schedule(at: date, zone: zone) },
-                       failed: { [weak self] in self?.scheduleFailed($0) })
+                       schedule: { [weak self] date, zone in try await self?.schedule(at: date, zone: zone) })
     }
     func load() {
         task?.cancel(); error = nil

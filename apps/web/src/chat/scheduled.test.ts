@@ -10,7 +10,7 @@ import {
   receiveScheduled,
   scheduledContext,
   scheduledMessage,
-  schedulePresets,
+  nextHour,
   zoneExamples,
   zonedTime,
 } from "./scheduled.ts";
@@ -36,44 +36,22 @@ describe("zoned times", () => {
   });
 });
 
-describe("schedule presets", () => {
-  const presets = (now: string, zone = NY) =>
-    schedulePresets(Date.parse(now), zone).map((preset) => [preset.label.replace(/\u202f/g, " "), iso(preset.at)]);
+describe("the schedule picker's start", () => {
+  const next = (now: string, zone = NY) => iso(nextHour(Date.parse(now), zone));
 
-  it("offers the first later-today slot an hour away, tomorrow and Monday", () => {
-    // Wednesday 2026-12-02 11:30 EST: 1:00 PM is 90 minutes away.
-    expect(presets("2026-12-02T16:30:00Z")).toEqual([
-      ["Later today at 1:00 PM", "2026-12-02T18:00:00.000Z"],
-      ["Tomorrow at 9:00 AM", "2026-12-03T14:00:00.000Z"],
-      ["Monday at 9:00 AM", "2026-12-07T14:00:00.000Z"],
-    ]);
+  it("rounds up to the next whole hour in the picked zone", () => {
+    // 8:45 PM EST gives 9:00 PM; 9:00 PM exactly gives 10:00 PM.
+    expect(next("2026-12-12T01:45:00Z")).toBe("2026-12-12T02:00:00.000Z");
+    expect(next("2026-12-12T02:00:00Z")).toBe("2026-12-12T03:00:00.000Z");
+    // 11:30 PM rolls into tomorrow's midnight.
+    expect(next("2026-12-12T04:30:00Z")).toBe("2026-12-12T05:00:00.000Z");
+    // Kolkata is UTC+5:30: its whole hour, not UTC's.
+    expect(next("2026-12-01T03:40:00Z", "Asia/Kolkata")).toBe("2026-12-01T04:30:00.000Z");
   });
 
-  it("skips later today within an hour of 6 PM and Monday when it is tomorrow", () => {
-    // Sunday 2026-12-06 17:15 EST.
-    expect(presets("2026-12-06T22:15:00Z")).toEqual([["Tomorrow at 9:00 AM", "2026-12-07T14:00:00.000Z"]]);
-  });
-
-  it("calls a Monday a week away Next Monday", () => {
-    // Monday 2026-11-30 07:20 UTC.
-    expect(presets("2026-11-30T07:20:00Z", "UTC")).toEqual([
-      ["Later today at 9:00 AM", "2026-11-30T09:00:00.000Z"],
-      ["Tomorrow at 9:00 AM", "2026-12-01T09:00:00.000Z"],
-      ["Next Monday at 9:00 AM", "2026-12-07T09:00:00.000Z"],
-    ]);
-  });
-
-  it("uses the chosen zone's calendar, not the device's", () => {
-    // 2026-12-02 23:30 in New York is already Thursday 13:30 in Tokyo.
-    expect(presets("2026-12-03T04:30:00Z", "Asia/Tokyo")[0]).toEqual([
-      "Later today at 6:00 PM",
-      "2026-12-03T09:00:00.000Z",
-    ]);
-  });
-
-  it("puts tomorrow's 9 AM on the right side of a daylight-time change", () => {
-    // Saturday 2026-03-07 20:00 EST; Sunday 9:00 is EDT.
-    expect(presets("2026-03-08T01:00:00Z")[0]).toEqual(["Tomorrow at 9:00 AM", "2026-03-08T13:00:00.000Z"]);
+  it("skips the hour daylight time removes", () => {
+    // 1:30 AM EST on 2026-03-08: 2:00 AM does not exist, so 3:00 AM EDT.
+    expect(next("2026-03-08T06:30:00Z")).toBe("2026-03-08T07:00:00.000Z");
   });
 });
 

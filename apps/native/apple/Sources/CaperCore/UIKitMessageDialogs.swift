@@ -266,19 +266,18 @@ private struct UIKitMessageDialogBridge: UIViewControllerRepresentable {
             placeholder: "Add a note (optional)", identifier: "forward-note", height: 64)
         retry = Self.button("Retry loading") { [state] in state.load() }
         send = Self.button("Forward (0)", primary: true) { [state] in state.send() }
-        // The composer's clock: presets and Custom time…, in the one chosen
+        // The composer's clock: the date and time picker, in the one chosen
         // destination's time zones (none with several).
-        schedule = Self.button("", icon: "clock") {}
-        schedule.accessibilityLabel = "Schedule message"
-        schedule.accessibilityIdentifier = "forward-schedule"
-        schedule.showsMenuAsPrimaryAction = true
-        schedule.menu = UIMenu(title: "Schedule message", children: [UIDeferredMenuElement.uncached { [weak self] completion in
-            guard let self else { completion([]); return }
+        schedule = Self.button("", icon: "clock") { [weak self] in
+            guard let self else { return }
             Task { @MainActor in
                 await self.state.loadScheduleZones()
-                completion(self.scheduleElements())
+                guard self.state.canSchedule else { return }
+                UIKitSchedule.presentCustomTime(target: self.state.scheduleTarget, from: self)
             }
-        }])
+        }
+        schedule.accessibilityLabel = "Schedule message"
+        schedule.accessibilityIdentifier = "forward-schedule"
         schedule.widthAnchor.constraint(equalToConstant: 52).isActive = true
         let actions = UIStackView(arrangedSubviews: [schedule, send]); actions.spacing = 8
         let preview = UIStackView(); preview.axis = .vertical
@@ -289,15 +288,6 @@ private struct UIKitMessageDialogBridge: UIViewControllerRepresentable {
         observe(); state.load()
     }
     @objc private func searchChanged() { state.search = search.text ?? "" }
-    private func scheduleElements() -> [UIMenuElement] {
-        UIKitSchedule.scheduleMenu(target: state.scheduleTarget, toggled: { [weak self] in
-            guard let self else { return }
-            self.schedule.contextMenuInteraction?.updateVisibleMenu { menu in menu.replacingChildren(self.scheduleElements()) }
-        }, custom: { [weak self] in
-            guard let self else { return }
-            UIKitSchedule.presentCustomTime(target: self.state.scheduleTarget, from: self)
-        })
-    }
     override func render() {
         if state.chat.editingContext != context { stop(); close(); return }
         search.isEnabled = state.editable

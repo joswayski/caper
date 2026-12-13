@@ -1,15 +1,15 @@
 //! Scheduled messages (docs/media.md, "Scheduled messages"): the composer's
-//! clock (and the forward picker's, beside Forward) opens Schedule message
-//! (presets, Custom time…, a DM recipient's time and the Your time / Bob's
-//! time switch, or a channel's time-zone notice); the bar above the composer
-//! has the conversation's pending and failed messages under it, open when
-//! the conversation opens, with Send now (which asks first when a DM's
-//! recipient has Do Not Disturb on), Reschedule, Edit (in place) and
-//! Delete. The list itself, presets and zone arithmetic are
-//! `caper_client::scheduled`'s. A child of `app`, so it reads and changes
-//! the app's state.
+//! clock (and the forward picker's, beside Forward) opens the Schedule
+//! message dialog (a calendar and time starting at the next whole hour, a
+//! DM recipient's time and the Your time / Bob's time switch, or who else
+//! it reaches); the bar above the composer has the conversation's pending
+//! and failed messages under it, open when the conversation opens, with
+//! Send now (which asks first when a DM's recipient has Do Not Disturb on),
+//! Reschedule, Edit (in place) and Delete. The list itself and zone
+//! arithmetic are `caper_client::scheduled`'s. A child of `app`, so it
+//! reads and changes the app's state.
 
-use super::{App, Compose, State, close_on_escape, named, popup, rename};
+use super::{App, Compose, State, close_on_escape, named, rename};
 use crate::images::Icon;
 use crate::ui::label;
 use caper_client::gateway::ProfileEvent;
@@ -19,15 +19,19 @@ use caper_client::scheduled::{
 use caper_client::worker::{Command, Event};
 use gtk::{gio, glib, prelude::*};
 use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
-/// The open menu and list, and what they wait for.
+/// The open Schedule message dialog and what takes its conversation's
+/// readers' zones once they load.
+type OpenDialog = (gtk::Window, Rc<dyn Fn(&State)>);
+
+/// The open dialog and list, and what they wait for.
 #[derive(Default)]
 pub(super) struct View {
-    /// The open Schedule message menu, what it schedules, and the
-    /// conversation whose readers' zones it shows (none for a forward to
-    /// several destinations).
-    menu: Option<(gtk::Popover, Target, Option<String>)>,
+    /// The open Schedule message dialog, refreshed as its conversation's
+    /// zones arrive.
+    dialog: Option<OpenDialog>,
     /// The conversation whose list shows under the bar: another one opens
     /// it again and loads that conversation's zones.
     shown: Option<String>,
@@ -39,8 +43,6 @@ pub(super) struct View {
     busy: Option<String>,
     /// What the list's rows were last built from.
     built: Option<Built>,
-    /// The switch is on the recipient's time.
-    theirs: bool,
     /// The schedule on its way, by client message id (one at a time).
     pending: Option<String>,
     /// Advanced per confirmation, so only the latest one hides itself.
@@ -58,7 +60,7 @@ struct Built {
     today: Date,
 }
 
-/// What the menu and the custom time dialog pick a time for.
+/// What the Schedule message dialog picks a time for.
 #[derive(Clone)]
 pub(super) enum Target {
     /// The composer's message (and its reply, if one is set).
@@ -94,24 +96,13 @@ fn mine() -> String {
     scheduled::device_zone().unwrap_or_else(|| scheduled::FALLBACK_ZONE.to_owned())
 }
 
-fn menu_item(text: &str) -> gtk::Button {
-    let button = gtk::Button::with_label(text);
-    button.add_css_class("flat");
-    button.add_css_class("menu-item");
-    if let Some(label) = button.child().and_downcast::<gtk::Label>() {
-        label.set_xalign(0.0);
-        label.set_wrap(true);
-    }
-    button
-}
-
 impl App {
     /// The clock and the bar's clicks.
     pub(super) fn connect_scheduling(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
-        self.ui.composer.schedule.connect_clicked(move |button| {
+        self.ui.composer.schedule.connect_clicked(move |_| {
             if let Some(app) = weak.upgrade() {
-                app.open_schedule_menu(button.upcast_ref(), Target::Compose, None);
+                app.open_schedule(Target::Compose, None);
             }
         });
         let weak = Rc::downgrade(self);
@@ -286,8 +277,8 @@ impl App {
                         view.pending = None;
                         match result {
                             Ok(item) => {
-                                state.scheduled.apply(item.clone());
-                                confirmed = Some((channel, request, item));
+                                state.scheduled.apply(item);
+                                confirmed = Some((channel, request));
                             }
                             Err(error) => state.send_error = Some(error),
                         }
@@ -319,22 +310,26 @@ impl App {
                 _ => {}
             }
         }
-        if let Some((channel, request, item)) = confirmed {
-            self.scheduled_done(&channel, &request, &item);
+        if let Some((channel, request)) = confirmed {
+            self.scheduled_done(&channel, &request);
         }
-        self.refresh_schedule_menu();
+        self.refresh_schedule_dialog();
         self.render();
+    }
+
+    /// The open dialog takes its conversation's readers' zones as they
+    /// load.
+    fn refresh_schedule_dialog(&self) {
+        let Some((_, refresh)) = self.scheduling.borrow().dialog.clone() else {
+            return;
+        };
+        refresh(&self.state.borrow());
     }
 
     /// A schedule was accepted: the composer and its synced draft clear
     /// (its files stay staged for the scheduled message), its reply goes
-    /// as a send's does, and `Scheduled for <when>.` shows briefly.
-    fn scheduled_done(
-        self: &Rc<Self>,
-        channel: &str,
-        request: &ScheduleRequest,
-        item: &ScheduledMessage,
-    ) {
+    /// as a send's does, and the list above the composer opens to show it.
+    fn scheduled_done(self: &Rc<Self>, channel: &str, request: &ScheduleRequest) {
         let here = {
             let mut state = self.state.borrow_mut();
             let before = state.files.len();
@@ -367,11 +362,13 @@ impl App {
         }
         // The cleared draft reaches the account's other devices at once.
         self.flush_drafts(&mut self.state.borrow_mut());
-        self.show_scheduled_for(item.at().unwrap_or(request.send_at));
+        if here {
+            self.scheduling.borrow_mut().collapsed = false;
+        }
     }
 
     /// `Scheduled for <when>.` above the composer, briefly (after the
-    /// composer's message or the forward picker's forwards).
+    /// forward picker's forwards).
     pub(super) fn show_scheduled_for(self: &Rc<Self>, at: Timestamp) {
         self.show_schedule_note(scheduled::confirmation(
             at,
@@ -399,28 +396,19 @@ impl App {
         });
     }
 
-    /// The picker for `channel`: your zone, its readers' zones if known,
-    /// and the switch's side.
+    /// The picker for `channel`: your zone and its readers' zones if known.
     fn picker(&self, state: &State, channel: Option<&str>) -> Picker {
-        let mut picker = Picker::new(
+        Picker::new(
             scheduled::device_zone(),
             channel.and_then(|channel| state.scheduled.zones(channel)),
             Timestamp::now(),
-        );
-        picker.theirs = self.scheduling.borrow().theirs && picker.other.is_some();
-        picker
+        )
     }
 
-    /// Schedule message: up to three presets and Custom time…, with a DM
-    /// recipient's time and switch, or a channel's time-zone notice. For
+    /// Schedule message's clock: the dialog, at once. For
     /// `Target::Forward`, `channel` is the one chosen destination (with
     /// several, no zones show); the composer's is the open conversation.
-    pub(super) fn open_schedule_menu(
-        self: &Rc<Self>,
-        anchor: &gtk::Widget,
-        target: Target,
-        channel: Option<String>,
-    ) {
+    pub(super) fn open_schedule(self: &Rc<Self>, target: Target, channel: Option<String>) {
         let channel = {
             let mut state = self.state.borrow_mut();
             self.report_zone(&mut state);
@@ -441,146 +429,10 @@ impl App {
             }
             channel
         };
-        let old = self.scheduling.borrow_mut().menu.take();
-        if let Some((old, ..)) = old {
-            old.popdown();
-        }
-        let popover = gtk::Popover::new();
-        popover.add_css_class("menu");
-        let app = Rc::downgrade(self);
-        let weak = popover.downgrade();
-        popover.connect_closed(move |_| {
-            if let (Some(app), Some(closed)) = (app.upgrade(), weak.upgrade())
-                && let Ok(mut view) = app.scheduling.try_borrow_mut()
-                && view.menu.as_ref().is_some_and(|(menu, ..)| *menu == closed)
-            {
-                view.menu = None;
-            }
-        });
-        {
-            let mut view = self.scheduling.borrow_mut();
-            view.menu = Some((popover.clone(), target, channel));
-            view.theirs = false;
-        }
-        self.refresh_schedule_menu();
-        popup(&popover, anchor);
+        self.open_schedule_dialog(target, channel, None, false);
     }
 
-    fn refresh_schedule_menu(self: &Rc<Self>) {
-        let Some((popover, target, channel)) = self.scheduling.borrow().menu.clone() else {
-            return;
-        };
-        let picker = self.picker(&self.state.borrow(), channel.as_deref());
-        let (now, hour12) = (Timestamp::now(), hour12());
-        let items = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        items.add_css_class("schedule-menu");
-        let title = label("Schedule message", &["title"]);
-        title.set_xalign(0.0);
-        title.set_margin_start(12);
-        title.set_margin_end(12);
-        title.set_margin_top(6);
-        title.set_margin_bottom(4);
-        items.append(&title);
-        let note = |text: &str| {
-            let line = label(text, &["muted", "small"]);
-            line.set_wrap(true);
-            line.set_max_width_chars(36);
-            line.set_xalign(0.0);
-            line.set_margin_start(12);
-            line.set_margin_end(12);
-            line.set_margin_bottom(4);
-            items.append(&line);
-        };
-        if let Some(line) = picker.their_now(now, hour12) {
-            note(&line);
-        }
-        if let Some((yours, theirs)) = picker.switch() {
-            let row = gtk::Box::new(gtk::Orientation::Horizontal, 2);
-            row.add_css_class("schedule-switch");
-            row.set_homogeneous(true);
-            row.set_margin_start(12);
-            row.set_margin_end(12);
-            row.set_margin_bottom(6);
-            let first = gtk::ToggleButton::with_label(&yours);
-            let second = gtk::ToggleButton::with_label(&theirs);
-            second.set_group(Some(&first));
-            first.set_active(!picker.theirs);
-            second.set_active(picker.theirs);
-            for (button, side) in [(&first, false), (&second, true)] {
-                button.set_hexpand(true);
-                let app = Rc::downgrade(self);
-                button.connect_toggled(move |button| {
-                    if !button.is_active() {
-                        return;
-                    }
-                    let Some(app) = app.upgrade() else { return };
-                    if app.scheduling.borrow().theirs == side {
-                        return;
-                    }
-                    app.scheduling.borrow_mut().theirs = side;
-                    // Not from inside the button's own signal.
-                    glib::idle_add_local_once(move || app.refresh_schedule_menu());
-                });
-                row.append(button);
-            }
-            items.append(&row);
-        }
-        for preset in picker.preset_items(now, hour12) {
-            let button = gtk::Button::new();
-            button.add_css_class("flat");
-            button.add_css_class("menu-item");
-            let stack = gtk::Box::new(gtk::Orientation::Vertical, 2);
-            let title = label(&preset.title, &[]);
-            title.set_xalign(0.0);
-            title.set_wrap(true);
-            stack.append(&title);
-            if let Some(detail) = &preset.detail {
-                let sub = label(detail, &["muted", "small"]);
-                sub.set_xalign(0.0);
-                sub.set_wrap(true);
-                stack.append(&sub);
-            }
-            button.set_child(Some(&stack));
-            let accessible = match &preset.detail {
-                Some(detail) => format!("{} · {detail}", preset.title),
-                None => preset.title.clone(),
-            };
-            rename(button.upcast_ref(), &accessible);
-            let (app, menu, zone, target) = (
-                Rc::downgrade(self),
-                popover.downgrade(),
-                picker.zone().to_owned(),
-                target.clone(),
-            );
-            button.connect_clicked(move |_| {
-                if let Some(menu) = menu.upgrade() {
-                    menu.popdown();
-                }
-                if let Some(app) = app.upgrade() {
-                    app.picked(&target, preset.at, zone.clone());
-                }
-            });
-            items.append(&button);
-        }
-        items.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        let custom = menu_item("Custom time…");
-        let (app, menu, custom_picker) = (Rc::downgrade(self), popover.downgrade(), picker.clone());
-        custom.connect_clicked(move |_| {
-            if let Some(menu) = menu.upgrade() {
-                menu.popdown();
-            }
-            if let Some(app) = app.upgrade() {
-                app.open_schedule_dialog(target.clone(), custom_picker.clone(), None);
-            }
-        });
-        items.append(&custom);
-        if let Some(notice) = &picker.notice {
-            note(notice);
-        }
-        popover.set_child(Some(&items));
-    }
-
-    /// A time was picked (a preset or Custom time…) for `target`, in `zone`.
+    /// A time was picked in the dialog for `target`, in `zone`.
     fn picked(self: &Rc<Self>, target: &Target, at: Timestamp, zone: String) {
         match target {
             Target::Compose => self.schedule_at(at, zone),
@@ -666,16 +518,22 @@ impl App {
         self.render();
     }
 
-    /// Custom time…'s dialog (and Reschedule's): an inline 7×6 month calendar
-    /// (today through a year ahead), centered editable Hour : Minute inputs
-    /// (plus an AM | PM segmented pill in 12-hour mode), optional DM zone
-    /// switch, and a recessed Local time for others card. A past time is
-    /// refused in place.
+    /// The Schedule message dialog (and Reschedule's): a DM recipient's time
+    /// and the Your time / <Name>'s time switch, an inline 7×6 month
+    /// calendar (today through a year ahead), centered editable Hour :
+    /// Minute inputs (plus an AM | PM segmented pill in 12-hour mode), and
+    /// a recessed Local time for others card (or who else it reaches). It
+    /// starts at `existing` while that is ahead, else at the next whole
+    /// hour, and never shows a time that has passed: a committed change
+    /// (or Schedule) that lands there moves to the next whole hour.
+    /// `channel`'s readers' zones refresh it as they load; `theirs` starts
+    /// the switch on the recipient's time.
     fn open_schedule_dialog(
         self: &Rc<Self>,
         target: Target,
-        picker: Picker,
+        channel: Option<String>,
         existing: Option<Timestamp>,
+        theirs: bool,
     ) {
         struct DialogState {
             picker: Picker,
@@ -689,8 +547,43 @@ impl App {
             minute: i8,
         }
 
+        impl DialogState {
+            /// The days on offer as of now, and the chosen time moved to
+            /// the next whole hour if it is no longer ahead.
+            fn settle(&mut self) {
+                let now = Timestamp::now();
+                let (today, max_day) = self.picker.days(now);
+                self.today = today;
+                self.min_day = today;
+                self.max_day = max_day;
+                let chosen = (self.selected, self.hour, self.minute);
+                let snapped = self.picker.snap(chosen.0, chosen.1, chosen.2, now);
+                if snapped != chosen {
+                    self.show(snapped);
+                }
+            }
+
+            /// Chooses `(date, hour, minute)` and shows its month.
+            fn show(&mut self, (date, hour, minute): (Date, i8, i8)) {
+                self.selected = date;
+                self.view_year = date.year();
+                self.view_month = date.month();
+                self.hour = hour;
+                self.minute = minute;
+            }
+
+            /// Today's morning has passed in the picked zone: AM is off.
+            fn morning_passed(&self, now: Timestamp) -> bool {
+                self.selected == self.today
+                    && scheduled::wall_to_utc(self.picker.zone(), self.today, 12, 0)
+                        .is_some_and(|noon| noon <= now)
+            }
+        }
+
         let (now, hour12) = (Timestamp::now(), hour12());
         let reschedule = matches!(target, Target::Reschedule(..));
+        let mut picker = self.picker(&self.state.borrow(), channel.as_deref());
+        picker.theirs = theirs && picker.other.is_some();
         let (today, max_day) = picker.days(now);
         let (start_day, start_hour, start_minute) = picker.initial_for(existing, now);
         let state = Rc::new(RefCell::new(DialogState {
@@ -753,33 +646,11 @@ impl App {
         header.append(&close);
         root.append(&header);
 
-        // Optional 1:1 DM recipient clock + Your time / <Name>'s time segmented switch.
-        let switch_buttons: Option<(gtk::ToggleButton, gtk::ToggleButton)> = {
-            let st = state.borrow();
-            if let Some((yours, theirs)) = st.picker.switch() {
-                let block = gtk::Box::new(gtk::Orientation::Vertical, 8);
-                if let Some(line) = st.picker.their_now(now, hour12) {
-                    let status = label(&line, &["muted", "small"]);
-                    status.set_xalign(0.0);
-                    block.append(&status);
-                }
-                let row = gtk::Box::new(gtk::Orientation::Horizontal, 2);
-                row.add_css_class("schedule-switch");
-                row.set_homogeneous(true);
-                let first = gtk::ToggleButton::with_label(&yours);
-                let second = gtk::ToggleButton::with_label(&theirs);
-                second.set_group(Some(&first));
-                first.set_active(!st.picker.theirs);
-                second.set_active(st.picker.theirs);
-                row.append(&first);
-                row.append(&second);
-                block.append(&row);
-                root.append(&block);
-                Some((first, second))
-            } else {
-                None
-            }
-        };
+        // A 1:1 DM recipient's clock and the Your time / <Name>'s time
+        // switch, rebuilt as the conversation's zones load.
+        let switch_slot = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        switch_slot.set_visible(false);
+        root.append(&switch_slot);
 
         // Inline 7×6 month calendar.
         let calendar = gtk::Box::new(gtk::Orientation::Vertical, 8);
@@ -988,6 +859,7 @@ impl App {
                 if let Some((am, pm)) = &ampm_buttons {
                     am.set_active(st.hour < 12);
                     pm.set_active(st.hour >= 12);
+                    am.set_sensitive(!st.morning_passed(Timestamp::now()));
                 }
                 syncing.set(false);
             })
@@ -1058,13 +930,27 @@ impl App {
             })
         };
 
+        let render_all: Rc<dyn Fn()> = {
+            let (render_calendar, sync_time_widgets, render_locals) = (
+                render_calendar.clone(),
+                sync_time_widgets.clone(),
+                render_locals.clone(),
+            );
+            Rc::new(move || {
+                render_calendar();
+                sync_time_widgets();
+                render_locals();
+            })
+        };
+
+        // The typed hour and minute, then the next whole hour if that time
+        // has passed.
         let commit_entries: Rc<dyn Fn()> = {
-            let (state, hour_entry, minute_entry, sync_time_widgets, render_locals) = (
+            let (state, hour_entry, minute_entry, render_all) = (
                 state.clone(),
                 hour_entry.clone(),
                 minute_entry.clone(),
-                sync_time_widgets.clone(),
-                render_locals.clone(),
+                render_all.clone(),
             );
             Rc::new(move || {
                 {
@@ -1073,70 +959,124 @@ impl App {
                     st.hour = scheduled::commit_hour_input(&h, hour12, st.hour >= 12, st.hour);
                     let m = minute_entry.text();
                     st.minute = scheduled::commit_minute_input(&m, st.minute);
+                    st.settle();
                 }
-                sync_time_widgets();
-                render_locals();
+                render_all();
             })
         };
 
-        // Wire DM zone switch.
-        if let Some((first, second)) = switch_buttons {
-            for (button, side) in [(first, false), (second, true)] {
-                let (state, commit_entries, render_calendar, sync_time_widgets, render_locals) = (
-                    state.clone(),
-                    commit_entries.clone(),
-                    render_calendar.clone(),
-                    sync_time_widgets.clone(),
-                    render_locals.clone(),
-                );
-                button.connect_toggled(move |button| {
-                    if !button.is_active() {
+        // The switch moves the shown time to the other side's clock,
+        // keeping its instant.
+        let on_switch: Rc<dyn Fn(bool)> = {
+            let (state, commit_entries, render_all) =
+                (state.clone(), commit_entries.clone(), render_all.clone());
+            Rc::new(move |side| {
+                if state.borrow().picker.theirs == side {
+                    return;
+                }
+                commit_entries();
+                {
+                    let mut st = state.borrow_mut();
+                    let (sel, hr, min) = (st.selected, st.hour, st.minute);
+                    let moved =
+                        st.picker
+                            .switch_zone_keeping_instant(side, sel, hr, min, Timestamp::now());
+                    st.show(moved);
+                    st.settle();
+                }
+                render_all();
+            })
+        };
+
+        let render_switch: Rc<dyn Fn()> = {
+            let (state, switch_slot, on_switch) =
+                (state.clone(), switch_slot.clone(), on_switch.clone());
+            Rc::new(move || {
+                while let Some(child) = switch_slot.first_child() {
+                    switch_slot.remove(&child);
+                }
+                let st = state.borrow();
+                let Some((yours, theirs)) = st.picker.switch() else {
+                    switch_slot.set_visible(false);
+                    return;
+                };
+                if let Some(line) = st.picker.their_now(Timestamp::now(), hour12) {
+                    let status = label(&line, &["muted", "small"]);
+                    status.set_xalign(0.0);
+                    switch_slot.append(&status);
+                }
+                let row = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+                row.add_css_class("schedule-switch");
+                row.set_homogeneous(true);
+                let first = gtk::ToggleButton::with_label(&yours);
+                let second = gtk::ToggleButton::with_label(&theirs);
+                second.set_group(Some(&first));
+                first.set_active(!st.picker.theirs);
+                second.set_active(st.picker.theirs);
+                for (button, side) in [(&first, false), (&second, true)] {
+                    let on_switch = on_switch.clone();
+                    button.connect_toggled(move |button| {
+                        if button.is_active() {
+                            on_switch(side);
+                        }
+                    });
+                    row.append(button);
+                }
+                switch_slot.append(&row);
+                switch_slot.set_visible(true);
+            })
+        };
+
+        // The conversation's readers' zones, as they load: the switch, the
+        // local times and who else it reaches follow.
+        let refresh: Rc<dyn Fn(&State)> = {
+            let (state, render_switch, render_all) =
+                (state.clone(), render_switch.clone(), render_all.clone());
+            Rc::new(move |app_state: &State| {
+                {
+                    let mut st = state.borrow_mut();
+                    let mut next = Picker::new(
+                        scheduled::device_zone(),
+                        channel
+                            .as_deref()
+                            .and_then(|channel| app_state.scheduled.zones(channel)),
+                        Timestamp::now(),
+                    );
+                    next.theirs = st.picker.theirs && next.other.is_some();
+                    if next == st.picker {
                         return;
                     }
-                    if state.borrow().picker.theirs == side {
-                        return;
-                    }
-                    commit_entries();
+                    // The same instant on the new side's clock.
+                    if next.zone() != st.picker.zone()
+                        && let Some(at) = scheduled::wall_to_utc(
+                            st.picker.zone(),
+                            st.selected,
+                            st.hour,
+                            st.minute,
+                        )
                     {
-                        let mut st = state.borrow_mut();
-                        let now = Timestamp::now();
-                        let (sel, hr, min) = (st.selected, st.hour, st.minute);
-                        let (day, hour, minute) = st
-                            .picker
-                            .switch_zone_keeping_instant(side, sel, hr, min, now);
-                        let (today, max_day) = st.picker.days(now);
-                        st.today = today;
-                        st.min_day = today;
-                        st.max_day = max_day;
-                        st.selected = day;
-                        st.view_year = day.year();
-                        st.view_month = day.month();
-                        st.hour = hour;
-                        st.minute = minute;
+                        st.show(scheduled::wall(at, next.zone()));
                     }
-                    render_calendar();
-                    sync_time_widgets();
-                    render_locals();
-                });
-            }
-        }
+                    st.picker = next;
+                    st.settle();
+                }
+                render_switch();
+                render_all();
+            })
+        };
 
         // Wire calendar navigation buttons.
         {
-            let (state, render_calendar, render_locals) = (
-                state.clone(),
-                render_calendar.clone(),
-                render_locals.clone(),
-            );
+            let (state, render_all) = (state.clone(), render_all.clone());
             today_btn.connect_clicked(move |_| {
                 {
                     let mut st = state.borrow_mut();
                     st.selected = st.today;
                     st.view_year = st.today.year();
                     st.view_month = st.today.month();
+                    st.settle();
                 }
-                render_calendar();
-                render_locals();
+                render_all();
             });
         }
         for (btn, delta) in [(&prev_btn, -1), (&next_btn, 1)] {
@@ -1161,11 +1101,7 @@ impl App {
 
         // Wire day cell clicks.
         for i in 0..42usize {
-            let (state, render_calendar, render_locals) = (
-                state.clone(),
-                render_calendar.clone(),
-                render_locals.clone(),
-            );
+            let (state, render_all) = (state.clone(), render_all.clone());
             cell_widgets[i].0.connect_clicked(move |_| {
                 {
                     let mut st = state.borrow_mut();
@@ -1183,21 +1119,17 @@ impl App {
                     st.selected = cell.date;
                     st.view_year = cell.date.year();
                     st.view_month = cell.date.month();
+                    st.settle();
                 }
-                render_calendar();
-                render_locals();
+                render_all();
             });
         }
 
         // Wire keyboard arrow navigation across the calendar grid.
         {
             let keys = gtk::EventControllerKey::new();
-            let (state, cell_widgets, render_calendar, render_locals) = (
-                state.clone(),
-                cell_widgets.clone(),
-                render_calendar.clone(),
-                render_locals.clone(),
-            );
+            let (state, cell_widgets, render_all) =
+                (state.clone(), cell_widgets.clone(), render_all.clone());
             keys.connect_key_pressed(move |_, key, _, _| {
                 let delta = match key {
                     gtk::gdk::Key::Left | gtk::gdk::Key::KP_Left => -1,
@@ -1216,6 +1148,7 @@ impl App {
                     st.selected = next;
                     st.view_year = next.year();
                     st.view_month = next.month();
+                    st.settle();
                     let cells = scheduled::calendar_cells(
                         st.view_year,
                         st.view_month,
@@ -1223,10 +1156,9 @@ impl App {
                         st.min_day,
                         st.max_day,
                     );
-                    cells.iter().position(|c| c.date == next)
+                    cells.iter().position(|c| c.date == st.selected)
                 };
-                render_calendar();
-                render_locals();
+                render_all();
                 if let Some(idx) = focus_idx {
                     cell_widgets[idx].0.grab_focus();
                 }
@@ -1311,12 +1243,8 @@ impl App {
 
             {
                 let keys = gtk::EventControllerKey::new();
-                let (state, sync_time_widgets, render_locals, minute_weak) = (
-                    state.clone(),
-                    sync_time_widgets.clone(),
-                    render_locals.clone(),
-                    minute_entry.downgrade(),
-                );
+                let (state, render_all, minute_weak) =
+                    (state.clone(), render_all.clone(), minute_entry.downgrade());
                 keys.connect_key_pressed(move |_, key, _, _| match key {
                     gtk::gdk::Key::Up
                     | gtk::gdk::Key::KP_Up
@@ -1334,9 +1262,9 @@ impl App {
                             } else {
                                 st.minute = scheduled::step_minute(st.minute, delta);
                             }
+                            st.settle();
                         }
-                        sync_time_widgets();
-                        render_locals();
+                        render_all();
                         glib::Propagation::Stop
                     }
                     gtk::gdk::Key::colon if is_hour => {
@@ -1352,9 +1280,9 @@ impl App {
                         {
                             let mut st = state.borrow_mut();
                             st.hour = scheduled::set_hour_pm(st.hour, pm);
+                            st.settle();
                         }
-                        sync_time_widgets();
-                        render_locals();
+                        render_all();
                         glib::Propagation::Stop
                     }
                     _ => glib::Propagation::Proceed,
@@ -1365,11 +1293,7 @@ impl App {
             {
                 let scroll =
                     gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
-                let (state, sync_time_widgets, render_locals) = (
-                    state.clone(),
-                    sync_time_widgets.clone(),
-                    render_locals.clone(),
-                );
+                let (state, render_all) = (state.clone(), render_all.clone());
                 scroll.connect_scroll(move |_, _, dy| {
                     if dy.abs() < 0.01 {
                         return glib::Propagation::Proceed;
@@ -1382,9 +1306,9 @@ impl App {
                         } else {
                             st.minute = scheduled::step_minute(st.minute, delta);
                         }
+                        st.settle();
                     }
-                    sync_time_widgets();
-                    render_locals();
+                    render_all();
                     glib::Propagation::Stop
                 });
                 entry.add_controller(scroll);
@@ -1394,8 +1318,8 @@ impl App {
         // Wire AM | PM segmented toggle.
         if let Some((am, pm)) = &ampm_buttons {
             for (button, want_pm) in [(am, false), (pm, true)] {
-                let (state, syncing, render_locals) =
-                    (state.clone(), syncing.clone(), render_locals.clone());
+                let (state, syncing, render_all) =
+                    (state.clone(), syncing.clone(), render_all.clone());
                 button.connect_toggled(move |button| {
                     if syncing.get() || !button.is_active() {
                         return;
@@ -1403,8 +1327,11 @@ impl App {
                     {
                         let mut st = state.borrow_mut();
                         st.hour = scheduled::set_hour_pm(st.hour, want_pm);
+                        st.settle();
                     }
-                    render_locals();
+                    // Not from inside the toggle's own signal.
+                    let render_all = render_all.clone();
+                    glib::idle_add_local_once(move || render_all());
                 });
             }
         }
@@ -1419,6 +1346,8 @@ impl App {
                 commit_entries.clone(),
             );
             Rc::new(move || {
+                // A time that passed while the dialog was open moves to the
+                // next whole hour.
                 commit_entries();
                 let st = state.borrow();
                 match st
@@ -1447,10 +1376,21 @@ impl App {
             entry.connect_activate(move |_| run());
         }
 
-        // Initial render.
-        render_calendar();
-        sync_time_widgets();
-        render_locals();
+        // Initial render, then the zones as they load.
+        render_switch();
+        render_all();
+        self.scheduling.borrow_mut().dialog = Some((window.clone(), refresh));
+        {
+            let app = Rc::downgrade(self);
+            window.connect_destroy(move |window| {
+                if let Some(app) = app.upgrade()
+                    && let Ok(mut view) = app.scheduling.try_borrow_mut()
+                    && view.dialog.as_ref().is_some_and(|(open, _)| open == window)
+                {
+                    view.dialog = None;
+                }
+            });
+        }
 
         let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         buttons.set_margin_top(4);
@@ -1505,9 +1445,9 @@ impl App {
         }
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         type Run = Box<dyn Fn(&Rc<App>)>;
-        let action = |text: &str, run: Run| {
-            let button = gtk::Button::with_label(text);
+        let wire = |button: &gtk::Button, run: Run| {
             button.add_css_class("flat");
+            button.add_css_class("schedule-action");
             button.set_sensitive(!busy);
             let app = Rc::downgrade(self);
             button.connect_clicked(move |_| {
@@ -1515,7 +1455,20 @@ impl App {
                     run(&app);
                 }
             });
-            actions.append(&button);
+            actions.append(button);
+        };
+        let action = |text: &str, run: Run| {
+            let button = gtk::Button::with_label(text);
+            wire(&button, run);
+            button
+        };
+        // Edit and Delete: an icon, named and with a tooltip.
+        let icon_action = |icon: Icon, name: &str, run: Run| {
+            let button: gtk::Button = named("GtkButton", name);
+            button.set_tooltip_text(Some(name));
+            button.set_child(Some(&self.images.icon_image(icon, "#b9bcbe", 16)));
+            button.add_css_class("schedule-icon-action");
+            wire(&button, run);
             button
         };
         if let Some(draft) = editing {
@@ -1592,7 +1545,33 @@ impl App {
             });
         } else {
             if let Some(preview) = item.preview() {
-                let text = label(&preview, &[]);
+                // Formatted as the sent message will be, its spoilers
+                // hidden until clicked.
+                let body = crate::markup::Body::message(&preview, &[]);
+                let revealed = Rc::new(RefCell::new(BTreeSet::new()));
+                let text = label("", &["schedule-preview"]);
+                let show = {
+                    let (body, revealed) = (body.clone(), revealed.clone());
+                    move |text: &gtk::Label| {
+                        let blocks = body.blocks(&revealed.borrow());
+                        let markup: Vec<String> =
+                            blocks.into_iter().map(|(_, markup)| markup).collect();
+                        text.set_markup(&markup.join(" "));
+                    }
+                };
+                show(&text);
+                rename(text.upcast_ref(), &body.plain());
+                text.connect_activate_link(move |text, uri| {
+                    let Some(index) = uri
+                        .strip_prefix(crate::markup::SPOILER_LINK)
+                        .and_then(|index| index.parse().ok())
+                    else {
+                        return glib::Propagation::Proceed;
+                    };
+                    revealed.borrow_mut().insert(index);
+                    show(text);
+                    glib::Propagation::Stop
+                });
                 text.set_xalign(0.0);
                 text.set_wrap(true);
                 text.set_wrap_mode(gtk::pango::WrapMode::WordChar);
@@ -1629,20 +1608,21 @@ impl App {
             action(
                 "Reschedule",
                 Box::new(move |app| {
-                    let mut picker = app.picker(&app.state.borrow(), Some(&moved.channel_id));
-                    picker.theirs = picker
+                    let theirs = app
+                        .picker(&app.state.borrow(), Some(&moved.channel_id))
                         .other
-                        .as_ref()
-                        .is_some_and(|(_, zone)| *zone == moved.time_zone);
+                        .is_some_and(|(_, zone)| zone == moved.time_zone);
                     app.open_schedule_dialog(
                         Target::Reschedule(moved.id.clone()),
-                        picker,
+                        Some(moved.channel_id.clone()),
                         moved.at(),
+                        theirs,
                     );
                 }),
             );
             let (id, text) = (item.id.clone(), item.text.clone());
-            action(
+            icon_action(
+                Icon::Pencil,
                 "Edit",
                 Box::new(move |app| {
                     app.scheduling.borrow_mut().editing = Some((id.clone(), text.clone()));
@@ -1651,11 +1631,12 @@ impl App {
                 }),
             );
             let id = item.id.clone();
-            action(
+            icon_action(
+                Icon::Trash,
                 "Delete",
                 Box::new(move |app| app.confirm_scheduled_delete(id.clone())),
             )
-            .add_css_class("destructive-action");
+            .add_css_class("schedule-delete");
         }
         let when = label(
             &item.when_line(mine, now, hour12),

@@ -4,53 +4,35 @@ import chat.caper.android.data.clockTime
 import chat.caper.android.model.ConversationTimeZones
 import chat.caper.android.model.TimeZoneMembers
 import chat.caper.android.model.ScheduledMessage
-import java.time.DayOfWeek
-import java.time.Duration
 import java.time.Instant
-import java.time.LocalDate
-import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 import java.time.temporal.ChronoUnit
-import java.time.temporal.TemporalAdjusters
 import java.util.Locale
 
-// Scheduled messages (docs/media.md "Scheduled messages"): the Schedule menu's presets, times in a zone, who a
+// Scheduled messages (docs/media.md "Scheduled messages"): the Schedule message dialog's first time, times in a zone, who a
 // message reaches, and the account's pending and failed scheduled messages kept live from the profiles feed.
 
 /** A message can be scheduled up to this many days ahead (the API's limit). */
 internal const val SCHEDULE_MAX_DAYS = 365L
-
-/** One of the Schedule menu's choices: its words and the moment it means. */
-internal data class SchedulePreset(val label: String, val at: ZonedDateTime)
 
 /** "9:00 AM", or "09:00" with the 24-hour time format, as message times are written. */
 internal fun scheduleClock(at: ZonedDateTime, hour24: Boolean, locale: Locale = Locale.getDefault()): String =
     clockTime(at, hour24, locale)
 
 /**
- * Up to three presets in [now]'s zone: Later today at the first of 9:00 AM, 1:00 PM and 6:00 PM at least an hour
- * away (if any), Tomorrow at 9:00 AM, and Monday at 9:00 AM unless Monday is tomorrow. A time a daylight-saving jump
- * skips moves forward by the jump, as clocks do; one shown twice is its first.
+ * The Schedule message dialog's first choice: the next whole hour on [now]'s wall clock, strictly after it (8:45 PM
+ * is 9:00 PM, and 9:00 PM is 10:00 PM). Hours are the zone's own, so Asia/Kolkata's (UTC+5:30) fall on its :00.
  */
-internal fun schedulePresets(now: ZonedDateTime, hour24: Boolean, locale: Locale = Locale.getDefault()): List<SchedulePreset> {
-    val today = now.toLocalDate()
-    fun at(date: LocalDate, hour: Int) = ZonedDateTime.of(date, LocalTime.of(hour, 0), now.zone)
-    val soonest = now.toInstant().plus(Duration.ofHours(1))
-    val presets = mutableListOf<SchedulePreset>()
-    listOf(9, 13, 18).map { at(today, it) }.firstOrNull { !it.toInstant().isBefore(soonest) }
-        ?.let { presets += SchedulePreset("Later today at ${scheduleClock(it, hour24, locale)}", it) }
-    val tomorrow = at(today.plusDays(1), 9)
-    presets += SchedulePreset("Tomorrow at ${scheduleClock(tomorrow, hour24, locale)}", tomorrow)
-    val monday = today.with(TemporalAdjusters.next(DayOfWeek.MONDAY))
-    // On a Monday it is a week away: "Next Monday".
-    val mondayLabel = if (today.dayOfWeek == DayOfWeek.MONDAY) "Next Monday" else "Monday"
-    if (monday != today.plusDays(1)) at(monday, 9).let { presets += SchedulePreset("$mondayLabel at ${scheduleClock(it, hour24, locale)}", it) }
-    return presets
-}
+internal fun nextWholeHour(now: ZonedDateTime): ZonedDateTime = now.truncatedTo(ChronoUnit.HOURS).plusHours(1)
+
+/** Where the dialog starts in [zone]: [initial] (Reschedule's current time) while it is still after [now], else [nextWholeHour]. */
+internal fun scheduleDialogStart(initial: Instant?, now: Instant, zone: ZoneId): ZonedDateTime =
+    initial?.takeIf { it.isAfter(now) }?.atZone(zone)?.truncatedTo(ChronoUnit.MINUTES)?.takeIf { it.toInstant().isAfter(now) }
+        ?: nextWholeHour(now.atZone(zone))
 
 /** The confirmation: "Scheduled for tomorrow at 9:00 AM.", today/tomorrow lower-cased mid-sentence; weekdays and dates keep their capitals. */
 internal fun scheduledConfirmation(at: Instant, zone: ZoneId, hour24: Boolean, now: Instant = Instant.now(), locale: Locale = Locale.getDefault()): String =
@@ -138,7 +120,7 @@ internal fun zoneExamples(zones: List<TimeZoneMembers>, own: ZoneId, now: Instan
 }
 
 /**
- * Who a message reaches, for the Schedule menu and dialog: in a one-to-one DM whose recipient reported a zone
+ * Who a message reaches, for the Schedule message dialog: in a one-to-one DM whose recipient reported a zone
  * with another offset than [own], their [recipientName] and [recipientZone]; elsewhere, how many distinct other
  * UTC offsets ([otherZoneCount], excluding [own]) the readers span now, and groups on those clocks ([examples]).
  */
@@ -264,5 +246,7 @@ internal data class ScheduledState(
     val busy: Set<String> = emptySet(),
     /** A composer's message is being scheduled. */
     val scheduling: Boolean = false,
+    /** Messages scheduled from a composer so far; each one opens its conversation's list. */
+    val scheduledCount: Int = 0,
     val error: String? = null,
 )

@@ -1953,7 +1953,7 @@ export default function Chat({
     const keys = new Set(files.map((draft) => draft.key));
     for (const key of keys) uploads.current.delete(key);
     setDrafts((current) => current.filter((item) => !keys.has(item.key)));
-    setActionStatus(`Scheduled for ${scheduleWhenInSentence(at, deviceTimeZone() ?? timeZone)}.`);
+    // It shows in the scheduled list above the composer, so no confirmation.
     haptics.tap();
   };
 

@@ -31,7 +31,7 @@ const URL_PILL: &str = "underline=\"single\"";
 pub const PERSON: &str = "caper-person:";
 
 /// The link scheme of a hidden spoiler: `caper-spoiler:<index>`.
-const SPOILER_LINK: &str = "caper-spoiler:";
+pub const SPOILER_LINK: &str = "caper-spoiler:";
 
 /// A hidden spoiler, as web's: its text drawn invisibly on the solid border
 /// colour (#24262F).

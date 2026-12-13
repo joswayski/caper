@@ -27,6 +27,7 @@ import Observation
         }
         let button = UIButton(configuration: config)
         button.contentHorizontalAlignment = .leading
+        button.isPointerInteractionEnabled = true
         button.accessibilityIdentifier = "scheduled-messages-bar"
         button.addAction(UIAction { [weak self] _ in self?.toggleScheduledList() }, for: .primaryActionTriggered)
         // The trailing chevron points up while the list is open, as web's.
@@ -65,6 +66,7 @@ import Observation
     private var scheduledListOpen = true
     private var scheduledListChannel: String?
     private var scheduledSignature: [String] = []
+    private var scheduledFromComposer = 0
     public init(model: AppModel, inThread: Bool = false) {
         self.model = model; self.inThread = inThread
         super.init(nibName: nil, bundle: nil)
@@ -131,6 +133,7 @@ import Observation
                 rows.append(row([label(chat.sendRejected ? "A thread reply wasn’t sent." : "A thread reply may not have sent.", error: true),
                     UIKitMessageDialog.button("Review reply") { Task { await chat.openThread(root) } }]))
             }
+            // Scheduled forwards confirm here; the composer's own show in the list.
             if let notice = chat.scheduleNotice { rows.append(label(notice, id: "schedule-notice")) }
         }
         // The scheduled bar and its list stay put (last, nearest the composer); the other rows are rebuilt.
@@ -148,6 +151,8 @@ import Observation
     private func renderScheduledList(shown: Bool) {
         let chat = model.chat
         if chat.channelID != scheduledListChannel { scheduledListChannel = chat.channelID; scheduledListOpen = true }
+        // A message just scheduled from the composer shows in the open list.
+        if chat.scheduledFromComposer != scheduledFromComposer { scheduledFromComposer = chat.scheduledFromComposer; scheduledListOpen = true }
         guard shown else { scheduledList.isHidden = true; return }
         let signature = ScheduleActions.signature(chat.scheduledHere)
         if signature != scheduledSignature {

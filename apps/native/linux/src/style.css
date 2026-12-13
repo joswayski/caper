@@ -1486,7 +1486,8 @@ button.composer-tool {
 }
 
 /* Scheduled messages: the bar above the composer (neutral, like the reply
-   card without its accent) and the brief "Scheduled for …" note. */
+   card without its accent) and the brief "Scheduled for …" note after a
+   scheduled forward. */
 button.scheduled-bar {
   margin: 0 20px 6px;
   padding: 6px 12px;
@@ -1496,12 +1497,12 @@ button.scheduled-bar {
   font-weight: normal;
 }
 
-.schedule-note {
-  padding: 0 20px 4px;
+button.scheduled-bar:hover {
+  background: @caper_surface_hover;
 }
 
-.schedule-menu {
-  min-width: 300px;
+.schedule-note {
+  padding: 0 20px 4px;
 }
 
 .schedule-row {
@@ -1527,6 +1528,33 @@ button.scheduled-bar.open .scheduled-chevron {
 
 .scheduled-list .schedule-row + .schedule-row {
   border-top: 1px solid @caper_border;
+}
+
+.scheduled-list .schedule-row:hover {
+  background: alpha(@caper_surface_hover, 0.5);
+}
+
+/* The rows' actions: Send now and Reschedule in words, Edit and Delete
+   as icons. Each answers the pointer. */
+button.schedule-action {
+  min-height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  color: @caper_text_muted;
+}
+
+button.schedule-action.schedule-icon-action {
+  min-width: 28px;
+  padding: 0;
+}
+
+button.schedule-action:hover:not(:disabled) {
+  background: @caper_surface_hover;
+  color: @caper_text;
+}
+
+button.schedule-action.schedule-delete:hover:not(:disabled) {
+  background: alpha(@caper_danger, 0.16);
 }
 
 .schedule-editor {
@@ -1693,7 +1721,9 @@ entry.schedule-time-input {
   box-shadow: none;
 }
 
-entry.schedule-time-input:focus-within {
+/* Only while a key moved focus here: a field clicked into, or left,
+   keeps its resting border. */
+entry.schedule-time-input:focus-within:focus-visible {
   border-color: @caper_terracotta_bright;
 }
 

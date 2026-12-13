@@ -847,24 +847,22 @@ Every client offers the same flow:
 
 1. A clock button beside the composer's send controls (always visible in
    writable main conversations, disabled until there is something to send,
-   with or without a reply set) opens **Schedule message**: up to three presets and
-   **Custom time…**. Presets: **Later today at …** (the first of 9:00 AM,
-   1:00 PM and 6:00 PM at least an hour away, if any), **Tomorrow at 9:00 AM**
-   and **Monday at 9:00 AM** (skipped when it is tomorrow; **Next Monday at 9:00 AM**
-   on a Monday). Times use the
-   device's 12- or 24-hour setting.
-2. **Custom time…** opens a dialog titled **Schedule message** with an inline
-   date picker (today to a year ahead) and a time control (12- or 24-hour
-   matching the user's setting), plus **Local time for others** when readers sit
-   in other time zones, then **Cancel** and **Schedule message**. It does not
-   repeat the sender's own time zone at the top. A past time is refused in
-   place.
+   with or without a reply set) opens a dialog titled **Schedule message** with
+   an inline date picker (today to a year ahead) and a time control (12- or
+   24-hour matching the user's setting), plus **Local time for others** when
+   readers sit in other time zones, then **Cancel** and **Schedule message**.
+   It does not repeat the sender's own time zone at the top.
+2. The dialog starts at the next whole hour in the picked zone, strictly after
+   now (8:45 PM gives 9:00 PM; 9:00 PM gives 10:00 PM); Reschedule starts at
+   the message's time while it is still ahead. It never shows a past time:
+   days before today are disabled, AM is disabled on today once it is
+   afternoon, and a committed choice that has passed (a day picked, a field
+   left, a value stepped, the zone switched, or Schedule pressed) becomes the
+   next whole hour. Any future minute is allowed.
 3. In a one-to-one DM whose recipient reported a zone with a different offset
-   from yours, the menu and dialog say what time it is for them
-   (`It's 3:12 PM for Dr. Backwood`), each preset shows their local time too
-   (`7:00 AM for Dr. Backwood`, adding a short weekday and date like `Thu, Dec 3, 3:00 AM` when
-   the calendar day differs), a **Your time / <Name>'s time** switch picks the
-   zone the presets and dialog use (and the switch's zone is stored), and the
+   from yours, the dialog says what time it is for them
+   (`It's 3:12 PM for Dr. Backwood`), a **Your time / <Name>'s time** switch
+   picks the zone the dialog uses (and the switch's zone is stored), and the
    dialog previews the opposite side's local time under **Local time for
    others**.
 4. In channels and group DMs, display names stay intact (never split on spaces)
@@ -872,32 +870,32 @@ Every client offers the same flow:
    yours right now (New York and Toronto count once; your own offset is never
    counted). Up to five reader groups on other offsets illustrate the scheduled
    instant, one per offset, busiest first (`Dr. Backwood`, `Dr. Backwood & 1
-   other`, `Dr. Backwood & 4 others`): each preset shows up to two (`7:00 AM for
-   Dr. Backwood · 10:30 PM for Raj & 1 other`) and the custom-time dialog lists
-   their local times in a **Local time for others** card. When two or more other
-   offsets differ from yours (or one other offset has no named example), the
-   menu adds a footer note (`Reaches N other time zones`) and the dialog labels
-   the local-times card with the count.
+   other`, `Dr. Backwood & 4 others`): the dialog lists their local times in a
+   **Local time for others** card, labelled with the count when two or more
+   other offsets differ from yours, or notes `Reaches N other time zones` when
+   none is named.
 5. Scheduling clears the composer, its synced draft and its reply (its files
-   stay staged for the scheduled message) and shows `Scheduled for <when>.`
-   briefly, with `today`/`tomorrow` in lower case
-   (`Scheduled for tomorrow at 9:00 AM.`).
+   stay staged for the scheduled message). The message appears in the
+   scheduled list above the composer, which opens if it was collapsed; no
+   confirmation shows.
 6. The forward picker has the same clock button beside **Forward**, enabled
    once a destination is chosen. A picked time schedules the forward, with its
    note, to each chosen destination (one scheduled message each, with its own
-   retry key), then closes the picker and shows `Scheduled for <when>.`. With
-   exactly one destination, the menu shows that conversation's time zones as in
-   2–4; with several, none.
+   retry key), then closes the picker and shows `Scheduled for <when>.` briefly,
+   with `today`/`tomorrow` in lower case. With exactly one destination, the
+   dialog shows that conversation's time zones as in 3–4; with several, none.
 7. A conversation with pending or failed scheduled messages shows a bar above
    its composer (`1 scheduled message · Tomorrow at 9:00 AM`, or
    `N scheduled messages`; `Not sent` when one failed) with their list under
    it, open when the conversation opens; the bar collapses and reopens it.
    Each row shows `Reply to <name>` or `Forward of <name>'s message` above the
-   text when it is one (`Reply` / `Forward` when the name is null), the first
-   100 characters of the text on up to two lines (`…` when cut; or the file
-   count, or nothing for a forward without a note), when it sends in your time
-   (and the picked zone when that differs) or `Not sent: <failure>`, and
-   **Send now**, **Reschedule**, **Edit** and **Delete**. Edit turns the row's
+   text when it is one (`Reply` / `Forward` when the name is null), the text
+   formatted as it will read once sent, on up to two lines (or the file count,
+   or nothing for a forward without a note), when it sends in your time (and
+   the picked zone when that differs) or `Not sent: <failure>`, and **Send
+   now**, **Reschedule**, and icon buttons **Edit** (pencil) and **Delete**
+   (trash). The bar, rows and buttons show hover states where a pointer can
+   hover. Edit turns the row's
    text into a field with **Cancel** and **Save** (Return saves, Escape
    cancels): it changes the text in place, keeping the time, and works for
    every row, a forward's note included. Delete asks first:

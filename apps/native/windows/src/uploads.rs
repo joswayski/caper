@@ -1322,7 +1322,7 @@ impl App {
             Part::Attach => return self.pick_files(),
             Part::Gif => return self.toggle_gifs(None),
             Part::Emoji => return self.toggle_composer_emoji(None),
-            Part::Schedule => return self.open_schedule_menu(),
+            Part::Schedule => return self.open_schedule(),
             Part::Mic => return self.start_recording(),
             Part::RemovePreview => return self.remove_preview(),
             _ => {}

@@ -5144,8 +5144,11 @@ public final class ChatModel {
     public var scheduleInRecipientZone = false
     /// A schedule request is under way; the clock button waits for it.
     public private(set) var scheduling = false
-    /// "Scheduled for tomorrow at 9:00 AM.", for a few seconds after scheduling.
+    /// "Scheduled for tomorrow at 9:00 AM.", for a few seconds after scheduling a forward.
     public private(set) var scheduleNotice: String?
+    /// Counts the composer's scheduled messages: on a change the list above
+    /// the composer opens, so the new message shows there.
+    public private(set) var scheduledFromComposer = 0
     @ObservationIgnored private var scheduleNoticeToken = UUID()
     /// Changes on sign-out, so a list load from before never lands.
     @ObservationIgnored private var scheduledEpoch = 0
@@ -6938,7 +6941,7 @@ public final class ChatModel {
         loadedTimeZones = (channelID, zones)
     }
 
-    /// The Schedule message menu (and custom time dialog) for the open conversation, now.
+    /// The Schedule message picker for the open conversation, now.
     public func scheduleMenu(now: Date = Date(), viewer: TimeZone = .current) -> ScheduleMenu {
         ScheduleMenu.build(now: now, viewer: viewer, zones: conversationTimeZones, recipientTime: scheduleInRecipientZone)
     }
@@ -6947,7 +6950,8 @@ public final class ChatModel {
     /// reply when one is set) for `date`, picked in `zone`, with the
     /// conversation's chat token. Then the composer, its synced draft and its
     /// reply clear (its uploads stay staged for the scheduled message) and
-    /// `scheduleNotice` shows briefly. Errors are a send's, to show in place.
+    /// the list above the composer opens on it (`scheduledFromComposer`).
+    /// Errors are a send's, to show in place.
     public func schedule(at date: Date, zone: TimeZone) async throws {
         guard !scheduling else { return }
         guard let channelID, let session, showsSchedule else { throw UserFacingError(message: "Not connected to chat. Reconnect, then try again.") }
@@ -6968,7 +6972,7 @@ public final class ChatModel {
                                                       attachmentIDs: ids, spoilerAttachmentIDs: spoilers, suppressEmbeds: suppressEmbeds,
                                                       replyToID: reply, sendAt: date, timeZone: zone.identifier)
         receiveScheduled(scheduled)
-        showScheduleNotice(ScheduleTime.scheduledNotice(scheduled.sendDate ?? date, now: Date(), in: .current))
+        scheduledFromComposer += 1
         // Cleared only while the composer still holds what was scheduled.
         guard generation == expected, self.channelID == channelID, draft == text, composerTarget() == target,
               attachmentFiles().map(\.id) == files.map(\.id), replyTargets["channel"]?.id == reply else { return }

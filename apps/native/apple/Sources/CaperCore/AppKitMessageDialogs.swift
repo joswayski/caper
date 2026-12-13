@@ -87,9 +87,9 @@ import SwiftUI
         retry = AppKitKitButton("Retry loading") { state.load() }
         send = AppKitKitButton("Forward (0)", kind: .primary) { state.send() }
         send.setContentHuggingPriority(.init(1), for: .horizontal)
-        // The composer's clock: presets and Custom time…, in the one chosen
+        // The composer's clock: the date and time picker, in the one chosen
         // destination's time zones (none with several).
-        schedule = AppKitKitButton("", icon: "clock") { [weak self] in self?.showScheduleMenu() }
+        schedule = AppKitKitButton("", icon: "clock") { [weak self] in self?.showSchedulePicker() }
         schedule.imagePosition = .imageOnly
         schedule.setAccessibilityLabel("Schedule message"); schedule.toolTip = "Schedule message"
         schedule.setAccessibilityIdentifier("forward-schedule")
@@ -104,24 +104,14 @@ import SwiftUI
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     func controlTextDidChange(_ notification: Notification) { state.search = search.stringValue }
 
-    /// Who the one chosen destination reaches loads before the menu shows.
-    private func showScheduleMenu() {
+    /// Who the one chosen destination reaches loads before the picker opens.
+    private func showSchedulePicker() {
         Task { [weak self] in
             guard let self else { return }
             await self.state.loadScheduleZones()
             guard self.window != nil, self.state.canSchedule else { return }
-            CaperMenu.show(self.scheduleItems(), below: self.schedule)
-        }
-    }
-
-    private func scheduleItems() -> [CaperMenuItem] {
-        AppKitSchedule.menuItems(target: state.scheduleTarget, reopen: { [weak self] in
-            guard let self, self.window != nil else { return }
-            CaperMenu.show(self.scheduleItems(), below: self.schedule)
-        }, custom: { [weak self] in
-            guard let self else { return }
             AppKitSchedule.presentCustomTime(target: self.state.scheduleTarget, in: self)
-        })
+        }
     }
 
     private func render() {

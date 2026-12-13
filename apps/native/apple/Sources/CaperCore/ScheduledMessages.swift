@@ -1,9 +1,9 @@
 import Foundation
 
 // Scheduled messages (docs/media.md, "Scheduled messages"): the API's shapes,
-// and the pure rules every composer follows (presets, labels, time zones and
-// the list's upserts). `ChatModel` holds the account's list and schedules the
-// composer's draft; the menus and dialogs only present these.
+// and the pure rules every composer follows (the picker's starting time,
+// labels, time zones and the list's upserts). `ChatModel` holds the account's
+// list and schedules the composer's draft; the dialogs only present these.
 
 /// A message written now and sent later by the API: `GET /api/scheduled-messages`,
 /// what scheduling, moving and cancelling return, and `scheduled.updated`.
@@ -218,20 +218,10 @@ public struct ConversationTimeZones: Decodable, Equatable, Sendable {
     }
 }
 
-/// One of the Schedule message menu's presets.
-public struct SchedulePreset: Equatable, Sendable {
-    /// `nextMonday`: today is Monday, so it is a week away.
-    public enum Kind: Equatable, Sendable { case laterToday, tomorrow, monday, nextMonday }
-    public let kind: Kind
-    public let date: Date
-}
-
 /// Times and wording for scheduling, in a given zone and locale.
 public enum ScheduleTime {
     /// The latest a message can be scheduled, in days from now.
     public static let maxDays = 365
-    /// "Later today" needs at least this long before its time.
-    static let laterTodayLead: TimeInterval = 3600
 
     public static func parse(_ text: String) -> Date? { CaperDates.parseISO8601(text) }
     /// RFC 3339 in UTC with milliseconds, as `sendAt` is sent.
@@ -243,31 +233,11 @@ public enum ScheduleTime {
         return calendar
     }
 
-    /// `hour`:00 on the day `days` after `now`'s day in `zone`. Days step
-    /// from noon, so a daylight-saving change never lands on the wrong day.
-    public static func time(hour: Int, daysAfter days: Int, from now: Date, in zone: TimeZone) -> Date? {
-        let calendar = Self.calendar(zone)
-        var day = calendar.dateComponents([.year, .month, .day], from: now)
-        day.hour = 12
-        guard let noon = calendar.date(from: day), let target = calendar.date(byAdding: .day, value: days, to: noon) else { return nil }
-        return calendar.date(bySettingHour: hour, minute: 0, second: 0, of: target)
-    }
-
-    /// Up to three presets in `zone`: Later today (the first of 9:00 AM,
-    /// 1:00 PM and 6:00 PM at least an hour away), Tomorrow at 9:00 AM, and
-    /// Monday at 9:00 AM unless Monday is tomorrow (Next Monday on a Monday).
-    public static func presets(now: Date, zone: TimeZone) -> [SchedulePreset] {
-        var presets: [SchedulePreset] = []
-        let later = [9, 13, 18].compactMap { time(hour: $0, daysAfter: 0, from: now, in: zone) }
-            .first { $0.timeIntervalSince(now) >= laterTodayLead }
-        if let later { presets.append(SchedulePreset(kind: .laterToday, date: later)) }
-        if let tomorrow = time(hour: 9, daysAfter: 1, from: now, in: zone) { presets.append(SchedulePreset(kind: .tomorrow, date: tomorrow)) }
-        // Gregorian weekdays run 1 (Sunday) to 7 (Saturday); Monday is 2.
-        let untilMonday = (9 - calendar(zone).component(.weekday, from: now)) % 7
-        if untilMonday != 1, let monday = time(hour: 9, daysAfter: untilMonday == 0 ? 7 : untilMonday, from: now, in: zone) {
-            presets.append(SchedulePreset(kind: untilMonday == 0 ? .nextMonday : .monday, date: monday))
-        }
-        return presets
+    /// Where the picker starts: the next whole hour on `zone`'s clock,
+    /// strictly after `now` (8:45 PM and 9:00 PM both start at the hour after:
+    /// 9:00 PM and 10:00 PM). A zone half an hour off UTC uses its own hours.
+    public static func nextHour(now: Date, zone: TimeZone) -> Date {
+        calendar(zone).dateInterval(of: .hour, for: now)?.end ?? now.addingTimeInterval(3600)
     }
 
     /// One moment from a date picker's day and a time picker's hour and
@@ -304,16 +274,6 @@ public enum ScheduleTime {
         return "\(day.string(from: date)), \(time)"
     }
 
-    public static func title(_ preset: SchedulePreset, in zone: TimeZone, locale: Locale = .current) -> String {
-        let clock = Self.clock(preset.date, in: zone, locale: locale)
-        switch preset.kind {
-        case .laterToday: return "Later today at \(clock)"
-        case .tomorrow: return "Tomorrow at \(clock)"
-        case .monday: return "Monday at \(clock)"
-        case .nextMonday: return "Next Monday at \(clock)"
-        }
-    }
-
     /// "Today at 1:00 PM", "Tomorrow at 9:00 AM", "Friday at 9:00 AM" within
     /// the week, then "Dec 14 at 9:00 AM" (with the year when it differs).
     public static func when(_ date: Date, now: Date, in zone: TimeZone, locale: Locale = .current) -> String {
@@ -332,7 +292,7 @@ public enum ScheduleTime {
         return "\(day.string(from: date)) at \(clock)"
     }
 
-    /// "Scheduled for tomorrow at 9:00 AM.", shown briefly after scheduling:
+    /// "Scheduled for tomorrow at 9:00 AM.", shown briefly after scheduling a forward:
     /// today and tomorrow are lower case mid-sentence; weekdays and dates keep their capitals.
     public static func scheduledNotice(_ date: Date, now: Date, in zone: TimeZone, locale: Locale = .current) -> String {
         "Scheduled for \(whenInSentence(date, now: now, in: zone, locale: locale))."
@@ -362,7 +322,7 @@ public enum ScheduleTime {
         return "It was going to send \(whenInSentence(date, now: now, in: zone, locale: locale)). " + undone
     }
 
-    /// The custom time dialog's subtitle: "Time zone: Pacific Standard Time".
+    /// The picker's subtitle: "Time zone: Pacific Standard Time".
     public static func zoneSubtitle(_ zone: TimeZone, at date: Date, locale: Locale = .current) -> String {
         let style: NSTimeZone.NameStyle = zone.isDaylightSavingTime(for: date) ? .daylightSaving : .standard
         return "Time zone: \(zone.localizedName(for: style, locale: locale) ?? zone.identifier)"
@@ -452,21 +412,10 @@ public enum ScheduleTime {
     }
 }
 
-/// What the Schedule message menu (and its custom time dialog) shows for one
-/// conversation, now: the DM recipient's time and switch, the notice for
-/// conversations spanning several offsets, and the presets in the picked zone.
+/// What the Schedule message picker shows for one conversation, now: the DM
+/// recipient's time and the Your time / their time switch, the notice for
+/// conversations spanning several offsets, and the zone it picks in.
 public struct ScheduleMenu: Equatable {
-    public struct Choice: Equatable {
-        /// "Tomorrow at 9:00 AM".
-        public let title: String
-        /// The other side's time in a DM across zones: "3:00 PM for Bob" or "3:00 AM for you";
-        /// in a channel, a couple of people elsewhere: "3:00 PM for Bob · 6:00 AM for Dana".
-        public let detail: String?
-        public let date: Date
-        /// What the menu shows: "Tomorrow at 9:00 AM · 3:00 PM for Bob".
-        public var label: String { detail.map { "\(title) · \($0)" } ?? title }
-    }
-
     public struct LocalTimeEntry: Equatable, Sendable {
         public let label: String
         public let time: String
@@ -485,9 +434,8 @@ public struct ScheduleMenu: Equatable {
     public let usesRecipientZone: Bool
     /// In a channel or group DM: groups of readers on other clocks, busiest first.
     public let examples: [ConversationTimeZones.Example]
-    /// The zone the presets and dialog use, and the one stored.
+    /// The zone the picker uses, and the one stored.
     public let zone: TimeZone
-    public let choices: [Choice]
 
     public var yourTimeLabel: String { "Your time" }
     public var recipientTimeLabel: String? { recipientName.map { "\($0)’s time" } }
@@ -501,25 +449,10 @@ public struct ScheduleMenu: Equatable {
         let heading = recipientZone.flatMap { zone in name.map { "It’s \(ScheduleTime.clock(now, in: zone, locale: locale)) for \($0)" } }
         let examples = zones?.examples(viewer: viewer, now: now, limit: 5) ?? []
         let otherZoneCount = recipientZone != nil ? 1 : (zones?.otherOffsetCount(viewer: viewer, now: now) ?? 0)
-        let choices = ScheduleTime.presets(now: now, zone: picked).map { preset in
-            Choice(title: ScheduleTime.title(preset, in: picked, locale: locale),
-                   detail: otherSide(preset.date, recipientZone: recipientZone, name: name, usesRecipient: usesRecipient,
-                                     viewer: viewer, reference: picked, locale: locale)
-                       ?? exampleClocks(preset.date, examples.prefix(2), reference: picked, locale: locale),
-                   date: preset.date)
-        }
         return ScheduleMenu(heading: heading, notice: zones?.spreadNotice(viewer: viewer, now: now),
                             otherZoneCount: otherZoneCount, recipientName: name,
                             recipientZone: name == nil ? nil : recipientZone, usesRecipientZone: usesRecipient,
-                            examples: examples, zone: picked, choices: choices)
-    }
-
-    /// "7:00 AM for Dr. Backwood · 11:00 PM for Carol", or nil without anyone.
-    private static func exampleClocks(_ date: Date, _ examples: ArraySlice<ConversationTimeZones.Example>,
-                                      reference: TimeZone, locale: Locale) -> String? {
-        examples.isEmpty ? nil : examples.map {
-            "\(ScheduleTime.localTime(date, in: $0.zone, relativeTo: reference, locale: locale)) for \($0.label)"
-        }.joined(separator: " · ")
+                            examples: examples, zone: picked)
     }
 
     /// Structured local-time rows for the custom-time dialog's preview card.
@@ -536,22 +469,6 @@ public struct ScheduleMenu: Equatable {
             LocalTimeEntry(label: $0.label,
                            time: ScheduleTime.localTime(date, in: $0.zone, relativeTo: zone, locale: locale))
         }
-    }
-
-    /// A time's other side in a DM across zones, or up to three groups
-    /// elsewhere in a channel, for compact display.
-    public func otherSide(_ date: Date, viewer: TimeZone, locale: Locale = .current) -> String? {
-        Self.otherSide(date, recipientZone: recipientZone, name: recipientName,
-                       usesRecipient: usesRecipientZone, viewer: viewer, reference: zone, locale: locale)
-            ?? Self.exampleClocks(date, examples.prefix(3), reference: zone, locale: locale)
-    }
-
-    private static func otherSide(_ date: Date, recipientZone: TimeZone?, name: String?, usesRecipient: Bool,
-                                  viewer: TimeZone, reference: TimeZone, locale: Locale) -> String? {
-        guard let recipientZone, let name else { return nil }
-        return usesRecipient
-            ? "\(ScheduleTime.localTime(date, in: viewer, relativeTo: reference, locale: locale)) your time"
-            : "\(ScheduleTime.localTime(date, in: recipientZone, relativeTo: reference, locale: locale)) for \(name)"
     }
 }
 

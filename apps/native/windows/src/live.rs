@@ -103,13 +103,11 @@ pub enum Update {
     /// A custom emoji request answered (`caper_client::custom_emoji`).
     Emoji(caper_client::custom_emoji::Outcome),
     /// A schedule was accepted: the composer clears if it still holds its
-    /// text (and its reply, if it was one), and `Scheduled for <when>.`
-    /// shows.
+    /// text (and its reply, if it was one), and the scheduled list opens.
     ScheduledDone {
         channel: String,
         text: String,
         reply: Option<String>,
-        at: caper_client::scheduled::Timestamp,
     },
     /// A change to one scheduled message was answered (`saved`: an
     /// edit's new text was accepted), so its row's buttons are back.
@@ -8873,7 +8871,6 @@ impl Live {
                 self.schedule_pending = None;
                 match result {
                     Ok(item) => {
-                        let at = item.at().unwrap_or(request.send_at);
                         self.scheduled.apply(item);
                         // The scheduled message owns its files now: they
                         // leave the composer without being cancelled.
@@ -8889,7 +8886,6 @@ impl Live {
                             channel,
                             text: request.text,
                             reply: request.reply_to,
-                            at,
                         });
                     }
                     Err(error) => out.push(Update::ScheduleFailed(error)),

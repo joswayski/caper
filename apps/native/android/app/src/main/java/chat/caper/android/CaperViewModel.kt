@@ -3035,7 +3035,8 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                 if (reply != null && mutable.value.selectedChannel?.id == channel.id && mutable.value.replyTargets["channel"]?.id == reply) cancelReply()
                 scheduled()
                 flushDraft(ConversationDrafts.key(target))
-                confirmScheduled(Instant.parse(item.sendAt))
+                // No confirmation: the message shows in the conversation's scheduled list, opened if it was collapsed.
+                scheduledMutable.value = scheduledMutable.value.copy(scheduledCount = scheduledMutable.value.scheduledCount + 1)
             } catch (error: CancellationException) { throw error }
             catch (error: Throwable) {
                 if (error is ApiException && error.status == 401) chatToken = null
@@ -3067,7 +3068,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         return item
     }
 
-    /** `Scheduled for <when>.`, briefly, once a message or forward is scheduled. */
+    /** `Scheduled for <when>.`, briefly, once a forward is scheduled (the composer's show in its scheduled list instead). */
     internal fun confirmScheduled(at: Instant) {
         val hour24 = chat.caper.android.data.TimeFormatStore.hour24(getApplication())
         android.widget.Toast.makeText(getApplication(), scheduledConfirmation(at, java.time.ZoneId.systemDefault(), hour24), android.widget.Toast.LENGTH_SHORT).show()

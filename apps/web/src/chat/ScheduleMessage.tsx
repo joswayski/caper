@@ -1,20 +1,8 @@
-// The Schedule message menu, its custom-time dialog and the bar of a
+// The Schedule message button, its date and time dialog and the bar of a
 // conversation's scheduled messages (docs/media.md, "Scheduled messages").
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import {
-  autoUpdate,
-  flip,
-  FloatingFocusManager,
-  FloatingPortal,
-  offset,
-  shift,
-  useDismiss,
-  useFloating,
-  useInteractions,
-  useRole,
-} from "@floating-ui/react";
-import { CalendarClock, ChevronDown, ChevronLeft, ChevronRight, X } from "lucide-react";
+import { CalendarClock, ChevronDown, ChevronLeft, ChevronRight, Pencil, Trash2, X } from "lucide-react";
 import { useBackdropDismiss } from "../components/dialogBackdrop";
 import { dialogKeyDown } from "../components/dialogKeyboard";
 import {
@@ -24,6 +12,7 @@ import {
   rescheduleMessage,
 } from "../spaces/client.ts";
 import { localeTimeFormat, useTimeFormat } from "./dates.ts";
+import LinkedText from "./LinkedText.tsx";
 import {
   calendarDaysInMonth,
   clockTime,
@@ -34,8 +23,8 @@ import {
   localTimeForOther,
   offsetMinutes,
   otherOffsetCount,
+  nextHour,
   receiveScheduled,
-  schedulePresets,
   scheduleWhen,
   scheduleWhenInSentence,
   subscribeScheduled,
@@ -143,35 +132,6 @@ function RecipientClock({
   );
 }
 
-/** Only shown in the menu when 2+ other time zones (excluding yours) are reached,
- * or when 1 other zone has no named example. */
-function OtherZonesNotice({ audience }: { audience: ScheduleAudience }) {
-  if (audience.recipient) return null;
-  if (audience.otherZones >= 2) {
-    return <p className="chat-schedule-spread">Reaches {audience.otherZones} other time zones</p>;
-  }
-  if (audience.otherZones === 1 && audience.examples.length === 0) {
-    return <p className="chat-schedule-spread">Reaches 1 other time zone</p>;
-  }
-  return null;
-}
-
-/** Preset subline for channels/groups: "7:00 AM for Dr. Backwood · 11:00 PM for Carol". */
-function exampleClocks(at: number, audience: ScheduleAudience, referenceZone: string, limit: number) {
-  return audience.examples
-    .slice(0, limit)
-    .map((example) => `${localTimeForOther(at, example.timeZone, referenceZone)} for ${exampleLabel(example)}`);
-}
-
-/** The same moment on the other clock: "7:00 AM for Dr. Backwood" or "9:00 AM your time". */
-function otherClock(at: number, audience: ScheduleAudience, theirs: boolean, referenceZone: string) {
-  const recipient = audience.recipient;
-  if (!recipient) return;
-  return theirs
-    ? `${localTimeForOther(at, myZone(), referenceZone)} your time`
-    : `${localTimeForOther(at, recipient.timeZone, referenceZone)} for ${recipient.name}`;
-}
-
 /** Local delivery times card inside the custom-time dialog. */
 function LocalTimesCard({
   at,
@@ -234,7 +194,7 @@ function LocalTimesCard({
   );
 }
 
-/** The clock button beside Send and its menu. */
+/** The clock button beside Send: it opens the date and time dialog. */
 export function ScheduleButton({
   channelId,
   disabled,
@@ -249,101 +209,26 @@ export function ScheduleButton({
   returnFocus?: RefObject<HTMLElement | null>;
 }) {
   const [open, setOpen] = useState(false);
-  // Opened with Enter or Space (a click with no pointer detail): focus the
-  // first choice. Opened with the pointer: focus the menu itself, since the
-  // composer's focus ring would otherwise carry over onto the first choice.
-  const [byKeyboard, setByKeyboard] = useState(false);
-  const [custom, setCustom] = useState(false);
   const [theirs, setTheirs] = useState(false);
-  const audience = useAudience(channelId, open || custom);
-  // Read only while the menu is open: the composer re-renders this on every
-  // keystroke, and asking for the device zone builds an Intl formatter.
-  const zone = () => (theirs && audience.recipient ? audience.recipient.timeZone : myZone());
-  const { refs, floatingStyles, context } = useFloating({
-    open,
-    onOpenChange: setOpen,
-    placement: "top-end",
-    strategy: "fixed",
-    middleware: [offset(8), flip(), shift({ padding: 12 })],
-    whileElementsMounted: autoUpdate,
-  });
-  const { getReferenceProps, getFloatingProps } = useInteractions([
-    useDismiss(context),
-    useRole(context, { role: "menu" }),
-  ]);
-  const activeZone = open ? zone() : "";
-  const presets = open ? schedulePresets(Date.now(), activeZone) : [];
-  const pick = (at: number) => {
-    setOpen(false);
-    void onSchedule(at, zone()).catch(() => undefined);
-  };
+  const button = useRef<HTMLButtonElement>(null);
+  const audience = useAudience(channelId, open);
   return (
     <>
       <button
-        ref={refs.setReference}
+        ref={button}
         type="button"
         className="chat-composer-tool chat-composer-schedule"
         aria-label="Schedule message"
         title={title}
-        aria-haspopup="menu"
-        aria-expanded={open}
+        aria-haspopup="dialog"
         disabled={disabled}
         onMouseDown={(event) => event.preventDefault()}
-        {...getReferenceProps({
-          onClick: (event) => {
-            setByKeyboard(event.detail === 0);
-            setOpen(!open);
-          },
-        })}
+        onClick={() => setOpen(true)}
       >
         <CalendarClock size={18} aria-hidden="true" />
       </button>
-      {open && (
-        <FloatingPortal>
-          <FloatingFocusManager
-            context={context}
-            returnFocus={returnFocus ?? true}
-            initialFocus={byKeyboard ? 0 : refs.floating}
-          >
-            <div
-              ref={refs.setFloating}
-              className="chat-schedule-menu"
-              style={floatingStyles}
-              aria-label="Schedule message"
-              {...getFloatingProps()}
-            >
-              <p className="chat-schedule-heading">Schedule message</p>
-              <RecipientClock audience={audience} theirs={theirs} onTheirs={setTheirs} />
-              {presets.map((preset) => (
-                <button key={preset.label} type="button" role="menuitem" onClick={() => pick(preset.at)}>
-                  <span>{preset.label}</span>
-                  {audience.recipient ? (
-                    <small>{otherClock(preset.at, audience, theirs, activeZone)}</small>
-                  ) : (
-                    audience.examples.length > 0 && (
-                      <small>{exampleClocks(preset.at, audience, activeZone, 2).join(" · ")}</small>
-                    )
-                  )}
-                </button>
-              ))}
-              <hr />
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setOpen(false);
-                  setCustom(true);
-                }}
-              >
-                <span>Custom time…</span>
-              </button>
-              <OtherZonesNotice audience={audience} />
-            </div>
-          </FloatingFocusManager>
-        </FloatingPortal>
-      )}
       {/* Outside the composer's form: a dialog's fields must never submit the message. */}
-      {custom &&
+      {open &&
         createPortal(
           <ScheduleDialog
             audience={audience}
@@ -351,8 +236,8 @@ export function ScheduleButton({
             onTheirs={setTheirs}
             confirm="Schedule message"
             onClose={() => {
-              setCustom(false);
-              returnFocus?.current?.focus();
+              setOpen(false);
+              (returnFocus?.current ?? button.current)?.focus();
             }}
             onSchedule={onSchedule}
           />,
@@ -569,7 +454,7 @@ export function ScheduleDialog({
   const is24h = (timeFormat === "auto" ? localeTimeFormat() : timeFormat) === "24h";
   const zone = theirs && audience.recipient ? audience.recipient.timeZone : myZone();
   const [now] = useState(() => Date.now());
-  const start = useMemo(() => initial ?? schedulePresets(now, zone)[0].at, []);
+  const start = useMemo(() => initial ?? nextHour(now, zone), []);
   const startClock = useMemo(() => wallClock(start, zone), [start, zone]);
   const [day, setDay] = useState<DayParts>(() => ({
     year: startClock.year,
@@ -585,6 +470,9 @@ export function ScheduleDialog({
   const backdrop = useBackdropDismiss(onClose, !saving);
   useEffect(() => {
     dialog.current?.showModal();
+    // The box takes focus, not the close button: opened from the composer,
+    // the composer's keyboard focus ring would otherwise carry over onto it.
+    dialog.current?.focus();
   }, []);
 
   // Switching clocks keeps the moment and shows it on the new clock.
@@ -605,6 +493,18 @@ export function ScheduleDialog({
     setMinuteDraft(null);
   }, [zone]);
 
+  // A time that has passed (after picking a day, leaving a field or stepping
+  // a value) becomes the next whole hour; typing waits until the field is left.
+  const snapToNextHour = () => {
+    const next = wallClock(nextHour(Date.now(), zone), zone);
+    setDay({ year: next.year, month: next.month, day: next.day });
+    setHour(next.hour);
+    setMinute(next.minute);
+  };
+  useEffect(() => {
+    if (hourDraft === null && minuteDraft === null && at <= Date.now()) snapToNextHour();
+  }, [at, hourDraft, minuteDraft]);
+
   const today = useMemo(() => {
     const c = wallClock(now, zone);
     return { year: c.year, month: c.month, day: c.day };
@@ -615,6 +515,8 @@ export function ScheduleDialog({
   }, [now, zone]);
 
   const isPm = hour >= 12;
+  // Every AM time today has passed once it is afternoon.
+  const morningPassed = dayKey(day) === dayKey(today) && wallClock(Date.now(), zone).hour >= 12;
   const shownHour = is24h ? pad(hour) : String(hour % 12 || 12);
   const shownMinute = pad(minute);
 
@@ -656,7 +558,10 @@ export function ScheduleDialog({
 
   const submit = async () => {
     if (saving) return;
-    if (at <= Date.now()) return setError("Pick a time in the future.");
+    if (at <= Date.now()) {
+      snapToNextHour();
+      return setError("That time has passed. Pick another.");
+    }
     if (at > Date.now() + MAX_AHEAD_MS) return setError("Schedule up to a year ahead.");
     setSaving(true);
     setError(undefined);
@@ -680,9 +585,18 @@ export function ScheduleDialog({
     <dialog
       ref={dialog}
       className="chat-edit-dialog chat-schedule-dialog"
+      tabIndex={-1}
       aria-labelledby="chat-schedule-heading"
       onKeyDown={dialogKeyDown}
       {...backdrop}
+      // Safari doesn't focus a clicked button, so a field would keep its
+      // focus ring (and its uncommitted draft) after clicking elsewhere.
+      onPointerDown={(event) => {
+        backdrop.onPointerDown(event);
+        const active = document.activeElement;
+        if (active instanceof HTMLInputElement && active !== event.target && dialog.current?.contains(active))
+          active.blur();
+      }}
       onCancel={(event) => {
         event.preventDefault();
         if (!saving) onClose();
@@ -797,6 +711,7 @@ export function ScheduleDialog({
                     type="button"
                     role="radio"
                     aria-checked={checked}
+                    disabled={period === "AM" && morningPassed}
                     onClick={() => {
                       const nextPm = period === "PM";
                       if (nextPm !== isPm) {
@@ -836,10 +751,6 @@ function useConversationScheduled(channelId: string | undefined) {
   return useMemo(() => all.filter((item) => item.channelId === channelId), [all, channelId]);
 }
 
-/** At most 100 characters of a scheduled message, on up to two lines. */
-const PREVIEW = 100;
-const clip = (text: string) => (text.length > PREVIEW ? `${text.slice(0, PREVIEW).trimEnd()}…` : text);
-
 /** Above the composer: this conversation's scheduled messages and their actions. */
 export function ScheduledBar({ channelId }: { channelId?: string }) {
   const items = useConversationScheduled(channelId);
@@ -852,6 +763,12 @@ export function ScheduledBar({ channelId }: { channelId?: string }) {
   const [sending, setSending] = useState<ScheduledMessage>();
   const [theirs, setTheirs] = useState(false);
   const audience = useAudience(channelId, items.length > 0);
+  // A message just scheduled shows in the list, even one you had collapsed.
+  const count = useRef(items.length);
+  useEffect(() => {
+    if (items.length > count.current) setOpen(true);
+    count.current = items.length;
+  }, [items.length]);
   if (!items.length) return null;
   const failed = items.some((item) => item.status === "failed");
   const mine = myZone();
@@ -927,10 +844,11 @@ export function ScheduledBar({ channelId }: { channelId?: string }) {
                   />
                 ) : (
                   (text || filesNote || !context) && (
-                    <p className="chat-scheduled-text" title={text.length > PREVIEW ? text : undefined}>
-                      {clip(text) || filesNote || "Message"}
+                    // Formatted as it will read once sent, clipped to two lines.
+                    <div className="chat-scheduled-text">
+                      {text ? <LinkedText text={text} /> : filesNote || "Message"}
                       {text && filesNote && <span className="chat-scheduled-files"> · {filesNote}</span>}
-                    </p>
+                    </div>
                   )
                 )}
                 <p className="chat-scheduled-when">
@@ -967,16 +885,26 @@ export function ScheduledBar({ channelId }: { channelId?: string }) {
                       </button>
                       <button
                         type="button"
+                        className="chat-scheduled-icon"
+                        aria-label="Edit"
+                        title="Edit"
                         disabled={busy === item.id}
                         onClick={() => {
                           setError(undefined);
                           setEditing({ id: item.id, text: item.text });
                         }}
                       >
-                        Edit
+                        <Pencil size={15} aria-hidden="true" />
                       </button>
-                      <button type="button" disabled={busy === item.id} onClick={() => setDeleting(item)}>
-                        Delete
+                      <button
+                        type="button"
+                        className="chat-scheduled-icon chat-scheduled-delete"
+                        aria-label="Delete"
+                        title="Delete"
+                        disabled={busy === item.id}
+                        onClick={() => setDeleting(item)}
+                      >
+                        <Trash2 size={15} aria-hidden="true" />
                       </button>
                     </>
                   )}

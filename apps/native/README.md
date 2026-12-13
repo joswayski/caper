@@ -54,7 +54,7 @@ against the parity fixture (`scripts/native-parity-fixture.mjs`).
   place. Android has a share target with Sharing Shortcuts; macOS a Share
   extension (iPhone's is built but off until its App ID is registered). See
   [sharing into Caper](../../docs/media.md#sharing-into-caper).
-- Scheduled messages: a clock beside Send offers presets and a custom time,
+- Scheduled messages: a clock beside Send opens a date and time picker,
   with the recipient's local time in DMs and a time-zone notice in channels; a
   bar above the composer lists them with Send now, Reschedule, Edit and Delete.
   See [scheduled messages](../../docs/media.md#scheduled-messages).

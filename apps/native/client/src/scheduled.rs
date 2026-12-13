@@ -2,7 +2,7 @@
 //! written now that the API sends later. This holds what every Rust desktop
 //! client shares: the account's pending and failed list (kept from
 //! `GET /api/scheduled-messages` and `scheduled.updated` events), who a
-//! conversation reaches by time zone, the Schedule message menu's presets,
+//! conversation reaches by time zone, where the schedule picker starts,
 //! wall-clock times in any IANA zone turned into instants (DST-correct, with
 //! jiff's tz database), and the labels the menu, dialog and bar show.
 
@@ -963,63 +963,13 @@ pub fn possessive(name: &str) -> String {
     format!("{name}\u{2019}s time")
 }
 
-/// One of the menu's presets: its label in the zone it was picked in, and
-/// the instant it names.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Preset {
-    pub label: String,
-    pub at: Timestamp,
-}
-
-/// The Schedule message menu's presets in `zone` at `now`: Later today at
-/// the first of 9:00 AM, 1:00 PM and 6:00 PM at least an hour away (if
-/// any), Tomorrow at 9:00 AM, and Monday at 9:00 AM unless Monday is
-/// tomorrow.
-pub fn presets(now: Timestamp, zone: &str, hour12: bool) -> Vec<Preset> {
-    let today = date_in(zone, now);
-    let mut presets = Vec::new();
-    let later = [9, 13, 18].into_iter().find_map(|hour| {
-        let at = wall_to_utc(zone, today, hour, 0)?;
-        (at.duration_since(now) >= SignedDuration::from_hours(1)).then_some((hour, at))
-    });
-    if let Some((hour, at)) = later {
-        presets.push(Preset {
-            label: format!("Later today at {}", clock(hour, 0, hour12)),
-            at,
-        });
-    }
-    let Ok(tomorrow) = today.tomorrow() else {
-        return presets;
-    };
-    if let Some(at) = wall_to_utc(zone, tomorrow, 9, 0) {
-        presets.push(Preset {
-            label: format!("Tomorrow at {}", clock(9, 0, hour12)),
-            at,
-        });
-    }
-    // The next Monday after today; on a Monday it is next week's, a week
-    // away, and says so.
-    let ahead = 7 - today.weekday().to_monday_zero_offset();
-    if ahead > 1
-        && let Ok(monday) = today.checked_add(jiff::Span::new().days(ahead))
-        && let Some(at) = wall_to_utc(zone, monday, 9, 0)
-    {
-        let next = if ahead == 7 { "Next Monday" } else { "Monday" };
-        presets.push(Preset {
-            label: format!("{next} at {}", clock(9, 0, hour12)),
-            at,
-        });
-    }
-    presets
-}
-
-/// One preset in the Schedule message menu, split into its primary label and
-/// optional secondary local-time line for two-line menu rows.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PresetItem {
-    pub title: String,
-    pub detail: Option<String>,
-    pub at: Timestamp,
+/// The next whole hour in `zone` after `now`: 8:45 PM gives 9:00 PM, and
+/// 9:00 PM exactly gives 10:00 PM. Where the picker starts.
+pub fn next_hour(now: Timestamp, zone: &str) -> Timestamp {
+    let (date, hour, _) = wall(now + SignedDuration::from_hours(1), zone);
+    wall_to_utc(zone, date, hour, 0)
+        .filter(|&at| at > now)
+        .unwrap_or(now + SignedDuration::from_hours(1))
 }
 
 /// Content of the custom-time dialog's recessed local-times preview card.
@@ -1091,7 +1041,7 @@ impl Picker {
         }
     }
 
-    /// The zone the presets and dialog use, and that is stored.
+    /// The zone the dialog uses, and that is stored.
     pub fn zone(&self) -> &str {
         match (&self.other, self.theirs) {
             (Some((_, zone)), true) => zone,
@@ -1211,35 +1161,6 @@ impl Picker {
         })
     }
 
-    /// The menu's presets, each with the other side's time when there is
-    /// a recipient on another offset (`Tomorrow at 9:00 AM · 3:00 PM for Bob`),
-    /// or with two people elsewhere in a channel.
-    pub fn presets(&self, now: Timestamp, hour12: bool) -> Vec<Preset> {
-        self.preset_items(now, hour12)
-            .into_iter()
-            .map(|item| Preset {
-                label: match item.detail {
-                    Some(also) => format!("{} · {also}", item.title),
-                    None => item.title,
-                },
-                at: item.at,
-            })
-            .collect()
-    }
-
-    /// The menu's presets split into primary title and optional secondary
-    /// local-time line for two-line desktop menu rows.
-    pub fn preset_items(&self, now: Timestamp, hour12: bool) -> Vec<PresetItem> {
-        presets(now, self.zone(), hour12)
-            .into_iter()
-            .map(|preset| PresetItem {
-                detail: self.other_side(preset.at, hour12, 2),
-                title: preset.label,
-                at: preset.at,
-            })
-            .collect()
-    }
-
     /// The dialog's subtitle: `Time zone: New York (UTC−05:00)`.
     pub fn subtitle(&self, now: Timestamp) -> String {
         format!("Time zone: {}", zone_name(self.zone(), now))
@@ -1254,24 +1175,22 @@ impl Picker {
         (today, last)
     }
 
-    /// Where the dialog starts: the next whole hour at least an hour away.
-    pub fn initial(&self, now: Timestamp) -> (Date, i8, i8) {
-        let (date, hour, _) = wall(now + SignedDuration::from_hours(2), self.zone());
-        (date, hour, 0)
+    /// Where the dialog starts: a still-future `existing` time (Reschedule),
+    /// else the next whole hour.
+    pub fn initial_for(&self, existing: Option<Timestamp>, now: Timestamp) -> (Date, i8, i8) {
+        match existing.filter(|&at| at > now) {
+            Some(at) => wall(at, self.zone()),
+            None => wall(next_hour(now, self.zone()), self.zone()),
+        }
     }
 
-    /// Initial wall-clock `(date, hour, minute)` for the custom-time dialog:
-    /// preserves a still-future `existing` scheduled instant (Reschedule),
-    /// otherwise starts at the first preset (matching Web and macOS) or falls
-    /// back to `initial`.
-    pub fn initial_for(&self, existing: Option<Timestamp>, now: Timestamp) -> (Date, i8, i8) {
-        if let Some(at) = existing.filter(|&at| at > now) {
-            return wall(at, self.zone());
+    /// `(date, hour, minute)` unchanged while it is still ahead of `now`,
+    /// else the next whole hour: the dialog never shows a time that passed.
+    pub fn snap(&self, date: Date, hour: i8, minute: i8, now: Timestamp) -> (Date, i8, i8) {
+        match wall_to_utc(self.zone(), date, hour, minute) {
+            Some(at) if at > now => (date, hour, minute),
+            _ => self.initial_for(None, now),
         }
-        if let Some(first) = presets(now, self.zone(), true).first() {
-            return wall(first.at, self.zone());
-        }
-        self.initial(now)
     }
 
     /// Toggles `Your time` / `<Name>'s time` in the custom-time dialog while
@@ -1388,70 +1307,52 @@ mod tests {
     }
 
     #[test]
-    fn presets_pick_later_today_and_skip_monday_when_it_is_tomorrow() {
-        let labels = |now: &str| -> Vec<(String, Timestamp)> {
-            presets(ts(now), NY, true)
-                .into_iter()
-                .map(|p| (p.label, p.at))
-                .collect()
-        };
-        // Tue Dec 1 2026, 10:30 EST: 1:00 PM is 2½ hours away.
+    fn the_picker_starts_on_the_next_whole_hour_and_never_shows_a_past_time() {
+        let picker = Picker::new(Some(NY.into()), None, ts("2026-12-12T01:45:00Z"));
+        // Fri Dec 11, 8:45 PM EST: 9:00 PM today.
+        let now = ts("2026-12-12T01:45:00Z");
+        assert_eq!(next_hour(now, NY), ts("2026-12-12T02:00:00Z"));
+        assert_eq!(picker.initial_for(None, now), (date(2026, 12, 11), 21, 0));
+        // On the hour, the following one: 9:00 PM gives 10:00 PM.
         assert_eq!(
-            labels("2026-12-01T15:30:00Z"),
-            [
-                ("Later today at 1:00 PM".into(), ts("2026-12-01T18:00:00Z")),
-                ("Tomorrow at 9:00 AM".into(), ts("2026-12-02T14:00:00Z")),
-                ("Monday at 9:00 AM".into(), ts("2026-12-07T14:00:00Z")),
-            ]
+            next_hour(ts("2026-12-12T02:00:00Z"), NY),
+            ts("2026-12-12T03:00:00Z")
         );
-        // 12:00 EST: 1:00 PM is exactly an hour away, so it still counts.
+        // 11:30 PM rolls into tomorrow.
         assert_eq!(
-            labels("2026-12-01T17:00:00Z")[0].1,
-            ts("2026-12-01T18:00:00Z")
+            picker.initial_for(None, ts("2026-12-12T04:30:00Z")),
+            (date(2026, 12, 12), 0, 0)
         );
-        // 12:15 EST: 1:00 PM is 45 minutes away; 6:00 PM is next.
+        // Kolkata is UTC+5:30: its next whole hour, not UTC's.
         assert_eq!(
-            labels("2026-12-01T17:15:00Z")[0],
-            ("Later today at 6:00 PM".into(), ts("2026-12-01T23:00:00Z"))
+            next_hour(ts("2026-12-01T03:40:00Z"), "Asia/Kolkata"),
+            ts("2026-12-01T04:30:00Z")
         );
-        // 5:30 PM EST: nothing left today.
+        // Reschedule keeps a future time and replaces a passed one.
         assert_eq!(
-            labels("2026-12-01T22:30:00Z")
-                .into_iter()
-                .map(|(label, _)| label)
-                .collect::<Vec<_>>(),
-            ["Tomorrow at 9:00 AM", "Monday at 9:00 AM"]
+            picker.initial_for(Some(ts("2026-12-14T14:00:00Z")), now),
+            (date(2026, 12, 14), 9, 0)
         );
-        // Sun Dec 6, 10:00 EST: Monday is tomorrow, so it is skipped.
         assert_eq!(
-            labels("2026-12-06T15:00:00Z"),
-            [
-                ("Later today at 1:00 PM".into(), ts("2026-12-06T18:00:00Z")),
-                ("Tomorrow at 9:00 AM".into(), ts("2026-12-07T14:00:00Z")),
-            ]
+            picker.initial_for(Some(ts("2026-12-11T14:00:00Z")), now),
+            (date(2026, 12, 11), 21, 0)
         );
-        // Mon Nov 30, 8:00 EST: today's 9:00 AM is an hour away; Monday is
-        // next week's, labelled so.
+        // 9:00 AM and 8:45 PM today have passed; 8:50 PM and tomorrow have not.
         assert_eq!(
-            labels("2026-11-30T13:00:00Z"),
-            [
-                ("Later today at 9:00 AM".into(), ts("2026-11-30T14:00:00Z")),
-                ("Tomorrow at 9:00 AM".into(), ts("2026-12-01T14:00:00Z")),
-                ("Next Monday at 9:00 AM".into(), ts("2026-12-07T14:00:00Z")),
-            ]
+            picker.snap(date(2026, 12, 11), 9, 0, now),
+            (date(2026, 12, 11), 21, 0)
         );
-        // Sat Mar 7 2026, 8:00 PM EST: tomorrow and Monday are on EDT.
         assert_eq!(
-            labels("2026-03-08T01:00:00Z"),
-            [
-                ("Tomorrow at 9:00 AM".into(), ts("2026-03-08T13:00:00Z")),
-                ("Monday at 9:00 AM".into(), ts("2026-03-09T13:00:00Z")),
-            ]
+            picker.snap(date(2026, 12, 11), 20, 45, now),
+            (date(2026, 12, 11), 21, 0)
         );
-        // The 24-hour setting.
         assert_eq!(
-            presets(ts("2026-12-01T15:30:00Z"), NY, false)[0].label,
-            "Later today at 13:00"
+            picker.snap(date(2026, 12, 11), 20, 50, now),
+            (date(2026, 12, 11), 20, 50)
+        );
+        assert_eq!(
+            picker.snap(date(2026, 12, 12), 9, 0, now),
+            (date(2026, 12, 12), 9, 0)
         );
     }
 
@@ -1531,20 +1432,16 @@ mod tests {
             Some(("Your time".into(), "Bob\u{2019}s time".into()))
         );
         assert_eq!(
-            picker.presets(now, true)[1].label,
-            "Tomorrow at 9:00 AM · 3:00 PM for Bob"
+            picker.also(ts("2026-12-02T14:00:00Z"), true).as_deref(),
+            Some("3:00 PM for Bob")
         );
         picker.theirs = true;
         assert_eq!(picker.zone(), "Europe/Berlin");
-        // Bob's 9:00 AM tomorrow is 08:00Z, 3:00 AM in New York; Berlin's
-        // 6:00 PM today is still more than an hour away.
-        let presets = picker.presets(now, true);
+        // Bob's 9:00 AM tomorrow is 08:00Z, 3:00 AM in New York.
         assert_eq!(
-            presets[0].label,
-            "Later today at 6:00 PM · 12:00 PM your time"
+            picker.also(ts("2026-12-02T08:00:00Z"), true).as_deref(),
+            Some("3:00 AM your time")
         );
-        assert_eq!(presets[1].at, ts("2026-12-02T08:00:00Z"));
-        assert_eq!(presets[1].label, "Tomorrow at 9:00 AM · 3:00 AM your time");
         assert_eq!(picker.subtitle(now), "Time zone: Berlin (UTC+01:00)");
         // Same offset (Toronto), no zone, or an unknown one: no switch.
         for other in [Some("America/Toronto"), None, Some("Nowhere/Land")] {
@@ -1590,12 +1487,8 @@ mod tests {
             .map(|e| e.label())
             .collect();
         assert_eq!(labels, ["Bob Smith & 4 others", "Raj & 1 other", "Carol"]);
-        // 7:00 AM in New York: presets name two groups, the dialog lists them all.
+        // 7:00 AM in New York: the dialog names three groups.
         let picker = Picker::new(Some(NY.into()), Some(&zones), now);
-        assert_eq!(
-            picker.presets(now, true)[0].label,
-            "Later today at 9:00 AM · 3:00 PM for Bob Smith & 4 others · 7:30 PM for Raj & 1 other"
-        );
         assert_eq!(
             picker.also(ts("2026-12-02T14:00:00Z"), true).as_deref(),
             Some(
@@ -1649,7 +1542,7 @@ mod tests {
             Some("Reaches 1 other time zone")
         );
         // Once that single other zone names someone (e.g. Dr. Backwood), the
-        // banner is suppressed because the presets already show their local time.
+        // banner is suppressed because the dialog already shows their local time.
         let named = ConversationZones {
             zones: vec![ZoneCount {
                 time_zone: "Europe/London".into(),
@@ -1709,8 +1602,6 @@ mod tests {
             picker.custom(date(2027, 12, 1), 12, 0, now),
             Err("Schedule up to a year ahead.")
         );
-        // 10:30 + 2 hours, on the hour.
-        assert_eq!(picker.initial(now), (date(2026, 12, 1), 12, 0));
         assert_eq!(
             picker.confirmation(ts("2026-12-02T14:00:00Z"), now, true),
             "Scheduled for tomorrow at 9:00 AM."
@@ -2155,10 +2046,5 @@ mod tests {
             ch_card.overflow_label().as_deref(),
             Some("+1 more time zone")
         );
-
-        // Split presets separate title and detail cleanly.
-        let split = ch_picker.preset_items(now, true);
-        assert_eq!(split[0].title, "Later today at 1:00 PM");
-        assert!(split[0].detail.as_deref().unwrap().contains("Dr. Backwood"));
     }
 }

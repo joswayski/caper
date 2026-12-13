@@ -1391,9 +1391,8 @@ impl App {
                     channel,
                     text,
                     reply,
-                    at,
                 } => {
-                    self.scheduled_done(&channel, &text, reply.as_deref(), at);
+                    self.scheduled_done(&channel, &text, reply.as_deref());
                 }
                 live::Update::ScheduledSettled { id, saved } => {
                     self.scheduled_settled(&id, saved);

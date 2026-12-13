@@ -2,23 +2,25 @@
 //! other cards over the conversation:
 //!
 //! - the composer's clock (and the forward picker's, beside Forward) opens
-//!   **Schedule message**: up to three two-line presets and Custom time…, with
-//!   a one-to-one DM recipient's time and a Your time / Bob's time segmented
-//!   pill switch, or a channel's quiet other-time-zones footer. From the
-//!   forward picker the picker waits behind the card and comes back when it
-//!   closes;
-//! - Custom time… (and Reschedule) turns the card into an inline 7×6 month
-//!   calendar, centered editable Hour : Minute numeric inputs (plus an AM | PM
+//!   **Schedule message** straight to its date and time picker (as does a
+//!   row's Reschedule): a one-to-one DM recipient's time and a Your time /
+//!   Bob's time segmented pill switch, an inline 7×6 month calendar from
+//!   today, centered editable Hour : Minute numeric inputs (plus an AM | PM
 //!   segmented pill in 12-hour mode), and a recessed Local time for others
-//!   card; a past time is refused in place;
+//!   card (or the quiet other-time-zones note). It starts at the next whole
+//!   hour (Reschedule at the message's time while that is still ahead), and
+//!   a time that has passed snaps to the next whole hour after each change
+//!   and on submit. From the forward picker the picker waits behind the
+//!   card and comes back when it closes;
 //! - the bar above the composer (`App::layout_note`) has the
 //!   conversation's pending and failed messages under it (`Inline`), open
 //!   when the conversation opens and collapsed or reopened by the bar,
-//!   each with Send now (which asks first when a one-to-one DM's
-//!   recipient has Do Not Disturb on), Reschedule, Edit (the row's text
-//!   becomes a field with Cancel and Save) and Delete (which asks first).
+//!   each with its formatted text, Send now (which asks first when a
+//!   one-to-one DM's recipient has Do Not Disturb on), Reschedule, and
+//!   icon buttons Edit (the row's text becomes a field with Cancel and
+//!   Save) and Delete (which asks first).
 //!
-//! The list, presets, calendar grid and zone arithmetic are
+//! The list, calendar grid and zone arithmetic are
 //! `caper_client::scheduled`'s; `Live` keeps the list and sends the requests.
 use crate::composer::{self, Composer};
 use crate::gfx::{self, Gfx, fill_round, rect, stroke_round};
@@ -26,8 +28,8 @@ use crate::icons::{self, Icon};
 use crate::overlay::{Dialog, Kind, Part, Rect, Tone, draw_button, height, layout, width};
 use crate::{App, EV_FOCUS, EV_SCREEN};
 use caper_client::scheduled::{
-    self, CalendarCell, Change, ConversationZones, Date, LocalTimesCard, Picker, PresetItem,
-    ScheduledMessage, Timestamp,
+    self, CalendarCell, Change, ConversationZones, Date, LocalTimesCard, Picker, ScheduledMessage,
+    Timestamp,
 };
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::*;
@@ -38,7 +40,8 @@ use windows::Win32::UI::WindowsAndMessaging::{GetCaretBlinkTime, KillTimer, SetT
 use windows::core::Result;
 use windows_numerics::Vector2;
 
-/// Hides `Scheduled for <when>.` above the composer.
+/// Hides `Scheduled for <when>.` above the composer (after a scheduled
+/// forward).
 pub const TIMER_SCHEDULE_NOTE: usize = 59;
 
 // `Part::Schedule` slots.
@@ -46,7 +49,6 @@ const THEIR_NOW: u16 = 0;
 const NOTICE: u16 = 1;
 const YOURS: u16 = 2;
 const THEIRS: u16 = 3;
-const CUSTOM: u16 = 4;
 const CAL_MONTH: u16 = 5;
 const CAL_TODAY: u16 = 6;
 const CAL_PREV: u16 = 7;
@@ -58,8 +60,6 @@ const MINUTE: u16 = 12;
 const AM: u16 = 13;
 const PM: u16 = 14;
 const LOCALS_CARD: u16 = 15;
-/// Preset `k` (at most three).
-const PRESET: u16 = 20;
 /// Calendar day cell `0..42` (7 columns × 6 rows).
 const CAL_DAY: u16 = 30;
 const CAL_DAY_END: u16 = CAL_DAY + 42;
@@ -78,10 +78,8 @@ const AMPM_W: f32 = 84.0;
 /// What the card shows.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Mode {
-    /// Schedule message's presets and Custom time….
-    Menu,
     /// Inline month calendar, centered time inputs, and Local time for others.
-    Custom,
+    Pick,
     /// "Delete scheduled message?" for this one, and what it says.
     Confirm { id: String, notice: String },
     /// "Send now?" for this one, whose one-to-one DM recipient has Do
@@ -111,7 +109,6 @@ pub struct View {
     behind: Option<Box<Dialog>>,
     picker: Picker,
     hour12: bool,
-    presets: Vec<PresetItem>,
     today: Date,
     min_day: Date,
     max_day: Date,
@@ -128,7 +125,6 @@ pub struct View {
     input_selected: bool,
     /// Laid-out decorative geometry (window coordinates).
     switch_track: Option<Rect>,
-    menu_divider_y: Option<f32>,
     weekdays_rect: Option<Rect>,
     time_divider_y: Option<f32>,
     ampm_track: Option<Rect>,
@@ -151,8 +147,7 @@ impl View {
         let (today, max_day) = picker.days(now);
         let (date, hour, minute) = picker.initial_for(existing, now);
         let cells = scheduled::calendar_cells(date.year(), date.month(), today, today, max_day);
-        let presets = picker.preset_items(now, hour12);
-        let is_custom = mode == Mode::Custom;
+        let is_pick = mode == Mode::Pick;
         Self {
             mode,
             target: Target::Compose,
@@ -160,7 +155,6 @@ impl View {
             behind: None,
             picker,
             hour12,
-            presets,
             today,
             min_day: today,
             max_day,
@@ -172,14 +166,13 @@ impl View {
             minute,
             hour_draft: None,
             minute_draft: None,
-            input_selected: is_custom,
+            input_selected: is_pick,
             switch_track: None,
-            menu_divider_y: None,
             weekdays_rect: None,
             time_divider_y: None,
             ampm_track: None,
             locals_card: None,
-            focus: if is_custom {
+            focus: if is_pick {
                 Part::Schedule(HOUR)
             } else {
                 Part::Close
@@ -198,11 +191,11 @@ impl View {
         );
     }
 
-    /// Rebuilds presets and calendar bounds for the active zone. When `reset`
-    /// is true (e.g. entering Custom from Menu), picks the initial date/time.
+    /// Rebuilds the calendar bounds for the active zone. When `reset` is
+    /// true (the zone changed), picks the initial date/time; either way a
+    /// time that has passed moves to the next whole hour.
     fn rebuild(&mut self, reset: bool, existing: Option<Timestamp>) {
         let now = Timestamp::now();
-        self.presets = self.picker.preset_items(now, self.hour12);
         let (today, max_day) = self.picker.days(now);
         self.today = today;
         self.min_day = today;
@@ -218,6 +211,38 @@ impl View {
             self.minute_draft = None;
         }
         self.sync_cells();
+        if self.mode == Mode::Pick {
+            self.snap();
+        }
+    }
+
+    /// After a committed change (and on submit): a chosen time that is not
+    /// ahead of now moves to the next whole hour, and the calendar starts
+    /// today. Any future minute stays as picked.
+    fn snap(&mut self) {
+        let now = Timestamp::now();
+        let (today, max_day) = self.picker.days(now);
+        let bounds = (today, max_day) != (self.min_day, self.max_day);
+        self.today = today;
+        self.min_day = today;
+        self.max_day = max_day;
+        let (date, hour, minute) = self
+            .picker
+            .snap(self.selected_day, self.hour, self.minute, now);
+        self.hour = hour;
+        self.minute = minute;
+        if date != self.selected_day || bounds {
+            self.selected_day = date;
+            self.view_year = date.year();
+            self.view_month = date.month();
+            self.sync_cells();
+        }
+    }
+
+    /// On today in the afternoon, AM has passed.
+    fn am_passed(&self) -> bool {
+        let (date, hour, _) = scheduled::wall(Timestamp::now(), self.picker.zone());
+        self.selected_day <= date && hour >= 12
     }
 
     fn commit_drafts(&mut self) {
@@ -234,7 +259,7 @@ impl View {
     fn switch_zone(&mut self, theirs: bool) {
         self.commit_drafts();
         let now = Timestamp::now();
-        if self.mode == Mode::Custom {
+        if self.mode == Mode::Pick {
             let (date, hour, minute) = self.picker.switch_zone_keeping_instant(
                 theirs,
                 self.selected_day,
@@ -251,8 +276,8 @@ impl View {
             self.view_month = date.month();
             self.hour = hour;
             self.minute = minute;
-            self.presets = self.picker.preset_items(now, self.hour12);
             self.sync_cells();
+            self.snap();
         } else {
             self.picker.theirs = theirs && self.picker.other.is_some();
             self.rebuild(true, None);
@@ -266,6 +291,7 @@ impl View {
             self.view_month = day.month();
             self.sync_cells();
         }
+        self.snap();
     }
 
     fn step_month(&mut self, delta: i32) {
@@ -287,6 +313,7 @@ impl View {
         self.view_year = self.today.year();
         self.view_month = self.today.month();
         self.sync_cells();
+        self.snap();
     }
 
     fn can_prev(&self) -> bool {
@@ -409,7 +436,7 @@ impl Dialog {
             Part::Title => match (&v.mode, &v.target) {
                 (Mode::Confirm { .. }, _) => "Delete scheduled message?".into(),
                 (Mode::SendNow { .. }, _) => "Send now?".into(),
-                (Mode::Custom, Target::Reschedule(_)) => "Reschedule message".into(),
+                (Mode::Pick, Target::Reschedule(_)) => "Reschedule message".into(),
                 _ => "Schedule message".into(),
             },
             Part::Note => match &v.mode {
@@ -430,7 +457,6 @@ impl Dialog {
                 NOTICE => v.picker.notice.clone().unwrap_or_default(),
                 YOURS => v.picker.switch().map(|s| s.0).unwrap_or_default(),
                 THEIRS => v.picker.switch().map(|s| s.1).unwrap_or_default(),
-                CUSTOM => "Custom time\u{2026}".into(),
                 CAL_MONTH => scheduled::month_year_label(v.view_year, v.view_month),
                 CAL_TODAY => "Today".into(),
                 CAL_PREV => "Previous month".into(),
@@ -465,14 +491,6 @@ impl Dialog {
                         lines.join("\n")
                     })
                     .unwrap_or_default(),
-                k if (PRESET..PRESET + 3).contains(&k) => v
-                    .presets
-                    .get(usize::from(k - PRESET))
-                    .map(|p| match &p.detail {
-                        Some(detail) => format!("{} · {detail}", p.title),
-                        None => p.title.clone(),
-                    })
-                    .unwrap_or_default(),
                 CAL_DAY..CAL_DAY_END => {
                     let i = usize::from(k - CAL_DAY);
                     scheduled::date_label(v.cells[i].date, v.today)
@@ -491,6 +509,7 @@ impl Dialog {
         match p {
             Part::Schedule(CAL_PREV) => v.can_prev(),
             Part::Schedule(CAL_NEXT) => v.can_next(),
+            Part::Schedule(AM) => !v.am_passed(),
             Part::Schedule(k @ CAL_DAY..CAL_DAY_END) => {
                 v.cells[usize::from(k - CAL_DAY)].selectable
             }
@@ -514,6 +533,7 @@ impl Dialog {
         if let Some(v) = &mut self.schedule {
             if v.focus != p && matches!(v.focus, Part::Schedule(k) if is_input(k)) {
                 v.commit_drafts();
+                v.snap();
             }
             v.focus = p;
             v.input_selected = matches!(p, Part::Schedule(k) if is_input(k));
@@ -523,15 +543,13 @@ impl Dialog {
     pub fn relayout_schedule(&mut self, g: &Gfx, w: f32, h: f32) -> Result<()> {
         let mode = self.view().mode.clone();
         let cw = match mode {
-            Mode::Menu => (w - 32.0).clamp(300.0, 344.0),
-            Mode::Custom => (w - 32.0).clamp(320.0, 396.0),
+            Mode::Pick => (w - 32.0).clamp(320.0, 396.0),
             Mode::Confirm { .. } | Mode::SendNow { .. } => (w - 32.0).clamp(300.0, 384.0),
         };
         let inner = cw - 2.0 * PAD;
         let mut parts: Vec<(Part, Rect)> = Vec::new();
         let mut y = 0.0;
         let mut switch_track: Option<Rect> = None;
-        let mut menu_divider_y: Option<f32> = None;
         let mut weekdays_rect: Option<Rect> = None;
         let mut time_divider_y: Option<f32> = None;
         let mut ampm_track: Option<Rect> = None;
@@ -540,10 +558,10 @@ impl Dialog {
         let text_h = |p: Part, format: &IDWriteTextFormat, max_w: f32| -> Result<f32> {
             Ok(height(&layout(g, &self.schedule_name(p), format, max_w)?))
         };
-        let closable = matches!(mode, Mode::Menu | Mode::Custom);
+        let closable = mode == Mode::Pick;
         let title_w = if closable { inner - 36.0 } else { inner };
         parts.push((Part::Title, (0.0, y, title_w, 28.0)));
-        y += if mode == Mode::Custom { 38.0 } else { 34.0 };
+        y += if closable { 38.0 } else { 34.0 };
 
         let place_text = |parts: &mut Vec<(Part, Rect)>, y: &mut f32, p: Part| -> Result<()> {
             if self.schedule_name(p).is_empty() {
@@ -580,44 +598,7 @@ impl Dialog {
         };
 
         match &mode {
-            Mode::Menu => {
-                place_text(&mut parts, &mut y, Part::Schedule(THEIR_NOW))?;
-                if self.view().picker.switch().is_some() {
-                    y += 2.0;
-                    place_switch(&mut parts, &mut y, &mut switch_track);
-                    y += 10.0;
-                }
-                let presets = self.view().presets.clone();
-                for (k, preset) in presets.iter().take(3).enumerate() {
-                    let p = Part::Schedule(PRESET + k as u16);
-                    let title_h = height(&layout(
-                        g,
-                        &preset.title,
-                        &g.formats.direct_name,
-                        inner - 20.0,
-                    )?);
-                    let detail_h = match &preset.detail {
-                        Some(detail) => {
-                            2.0 + height(&layout(g, detail, &g.formats.direct_note, inner - 20.0)?)
-                        }
-                        None => 0.0,
-                    };
-                    let rh = (title_h + detail_h + 16.0).max(BUTTON_H);
-                    parts.push((p, (0.0, y, inner, rh)));
-                    y += rh + 2.0;
-                }
-                y += 4.0;
-                menu_divider_y = Some(y);
-                y += 7.0;
-                parts.push((Part::Schedule(CUSTOM), (0.0, y, inner, BUTTON_H)));
-                y += BUTTON_H;
-                if !self.schedule_name(Part::Schedule(NOTICE)).is_empty() {
-                    y += 8.0;
-                    place_text(&mut parts, &mut y, Part::Schedule(NOTICE))?;
-                    y -= 6.0;
-                }
-            }
-            Mode::Custom => {
+            Mode::Pick => {
                 let has_switch = self.view().picker.switch().is_some();
                 if !self.schedule_name(Part::Schedule(THEIR_NOW)).is_empty() {
                     place_text(&mut parts, &mut y, Part::Schedule(THEIR_NOW))?;
@@ -741,23 +722,21 @@ impl Dialog {
             }
         }
         place_error(&mut parts, &mut y)?;
-        if mode != Mode::Menu {
-            y += 18.0;
-            let pw = (width(&layout(
-                g,
-                &self.schedule_name(Part::Primary),
-                &g.formats.button,
-                1e6,
-            )?) + 28.0)
-                .max(112.0);
-            let cw_btn = width(&layout(g, "Cancel", &g.formats.button, 1e6)?) + 24.0;
-            parts.push((
-                Part::Cancel,
-                (inner - pw - 8.0 - cw_btn, y, cw_btn, BUTTON_H),
-            ));
-            parts.push((Part::Primary, (inner - pw, y, pw, BUTTON_H)));
-            y += BUTTON_H;
-        }
+        y += 18.0;
+        let pw = (width(&layout(
+            g,
+            &self.schedule_name(Part::Primary),
+            &g.formats.button,
+            1e6,
+        )?) + 28.0)
+            .max(112.0);
+        let cw_btn = width(&layout(g, "Cancel", &g.formats.button, 1e6)?) + 24.0;
+        parts.push((
+            Part::Cancel,
+            (inner - pw - 8.0 - cw_btn, y, cw_btn, BUTTON_H),
+        ));
+        parts.push((Part::Primary, (inner - pw, y, pw, BUTTON_H)));
+        y += BUTTON_H;
         let card_h = y + 2.0 * PAD;
         let (cx, cy) = (
             ((w - cw) / 2.0).round(),
@@ -780,7 +759,6 @@ impl Dialog {
         }
         if let Some(v) = &mut self.schedule {
             v.switch_track = switch_track.map(shift_rect);
-            v.menu_divider_y = menu_divider_y.map(|dy| dy + oy);
             v.weekdays_rect = weekdays_rect.map(shift_rect);
             v.time_divider_y = time_divider_y.map(|dy| dy + oy);
             v.ampm_track = ampm_track.map(shift_rect);
@@ -789,7 +767,7 @@ impl Dialog {
         self.parts = parts;
         let focus = self.view().focus;
         if !self.schedule_enabled(focus) {
-            let fallback = if mode == Mode::Custom {
+            let fallback = if mode == Mode::Pick {
                 Part::Schedule(HOUR)
             } else {
                 self.parts
@@ -815,20 +793,6 @@ impl Dialog {
             let tr = rect(tx, ty, tx + tw, ty + th);
             fill_round(dc, tr, crate::theme::RADIUS_PILL, &g.brushes.blackout);
             stroke_round(dc, tr, crate::theme::RADIUS_PILL, &g.brushes.border);
-        }
-        if let Some(dy) = v.menu_divider_y {
-            unsafe {
-                dc.DrawLine(
-                    Vector2 { X: cx + PAD, Y: dy },
-                    Vector2 {
-                        X: cx + cw - PAD,
-                        Y: dy,
-                    },
-                    &g.brushes.border,
-                    1.0,
-                    None,
-                );
-            }
         }
         if let Some((wx, wy, ww, wh)) = v.weekdays_rect {
             let cell_w = (ww - 6.0 * CAL_GAP) / 7.0;
@@ -1089,10 +1053,11 @@ impl Dialog {
                     );
                 }
                 Part::Schedule(HOUR | MINUTE) => {
-                    let active = v.focus == part;
+                    // Only a keyboard-reached field draws the ring; a
+                    // clicked one shows its selection while it takes digits.
                     let r = rect(x, y, x + w, y + h);
                     fill_round(dc, r, crate::theme::RADIUS, &g.brushes.blackout);
-                    if active {
+                    if focused_ring {
                         stroke_round_w(dc, r, crate::theme::RADIUS, &g.brushes.terracotta, 1.5);
                     } else {
                         stroke_round(dc, r, crate::theme::RADIUS, &g.brushes.border);
@@ -1102,7 +1067,7 @@ impl Dialog {
                     let th = height(&l);
                     let tx = x + (w - tw) / 2.0;
                     let ty = y + (h - th) / 2.0;
-                    if active && v.input_selected && !name.is_empty() {
+                    if v.focus == part && v.input_selected && !name.is_empty() {
                         fill_round(
                             dc,
                             rect(tx - 4.0, ty - 1.0, tx + tw + 4.0, ty + th + 1.0),
@@ -1114,11 +1079,12 @@ impl Dialog {
                 }
                 Part::Schedule(k @ (AM | PM)) => {
                     let selected = (k == PM) == (v.hour >= 12);
+                    let enabled = self.schedule_enabled(part);
                     let r = rect(x, y, x + w, y + h);
                     let inner_r = (crate::theme::RADIUS - 3.0).max(4.0);
                     if selected {
                         fill_round(dc, r, inner_r, &g.brushes.raised);
-                    } else if state > 1 {
+                    } else if enabled && state > 1 {
                         fill_round(dc, r, inner_r, &g.brushes.hover);
                     }
                     if focused_ring {
@@ -1137,6 +1103,8 @@ impl Dialog {
                         y + (h - height(&l)) / 2.0,
                         if selected {
                             &g.brushes.text
+                        } else if !enabled {
+                            &muted_disabled
                         } else {
                             &g.brushes.muted
                         },
@@ -1226,71 +1194,6 @@ impl Dialog {
                         crate::text::draw(dc, &extra_l, card_x, ry, &g.brushes.muted);
                     }
                 }
-                Part::Schedule(k) if (PRESET..PRESET + 3).contains(&k) => {
-                    let Some(preset) = v.presets.get(usize::from(k - PRESET)) else {
-                        continue;
-                    };
-                    let r = rect(x, y, x + w, y + h);
-                    if state > 1 {
-                        fill_round(dc, r, crate::theme::RADIUS_ITEM, &g.brushes.hover);
-                    }
-                    if focused_ring {
-                        stroke_round_w(
-                            dc,
-                            r,
-                            crate::theme::RADIUS_ITEM,
-                            &g.brushes.terracotta,
-                            1.5,
-                        );
-                    }
-                    let tw = (w - 20.0).max(40.0);
-                    let title_l = layout(g, &preset.title, &g.formats.direct_name, tw)?;
-                    let title_h = height(&title_l);
-                    if let Some(detail) = &preset.detail {
-                        let detail_l = layout(g, detail, &g.formats.direct_note, tw)?;
-                        let total = title_h + 2.0 + height(&detail_l);
-                        let ty = y + (h - total) / 2.0;
-                        crate::text::draw(dc, &title_l, x + 10.0, ty, &g.brushes.text);
-                        crate::text::draw(
-                            dc,
-                            &detail_l,
-                            x + 10.0,
-                            ty + title_h + 2.0,
-                            &g.brushes.muted,
-                        );
-                    } else {
-                        crate::text::draw(
-                            dc,
-                            &title_l,
-                            x + 10.0,
-                            y + (h - title_h) / 2.0,
-                            &g.brushes.text,
-                        );
-                    }
-                }
-                Part::Schedule(CUSTOM) => {
-                    let r = rect(x, y, x + w, y + h);
-                    if state > 1 {
-                        fill_round(dc, r, crate::theme::RADIUS_ITEM, &g.brushes.hover);
-                    }
-                    if focused_ring {
-                        stroke_round_w(
-                            dc,
-                            r,
-                            crate::theme::RADIUS_ITEM,
-                            &g.brushes.terracotta,
-                            1.5,
-                        );
-                    }
-                    let l = layout(g, &name, &g.formats.direct_name, (w - 20.0).max(40.0))?;
-                    crate::text::draw(
-                        dc,
-                        &l,
-                        x + 10.0,
-                        y + (h - height(&l)) / 2.0,
-                        &g.brushes.text,
-                    );
-                }
                 _ => {}
             }
         }
@@ -1330,8 +1233,8 @@ impl App {
         )
     }
 
-    /// The composer's clock: Schedule message's menu.
-    pub fn open_schedule_menu(&mut self) {
+    /// The composer's clock: Schedule message's date and time picker.
+    pub fn open_schedule(&mut self) {
         if !self.schedule_enabled() {
             return;
         }
@@ -1344,13 +1247,13 @@ impl App {
         live.load_time_zones(&channel);
         let picker = live.schedule_picker(Some(&channel));
         let mut d = Dialog::new(Kind::Schedule, None, Default::default());
-        d.schedule = Some(Box::new(View::new(Mode::Menu, Some(channel), picker, None)));
+        d.schedule = Some(Box::new(View::new(Mode::Pick, Some(channel), picker, None)));
         self.open_dialog(d);
         self.dialog_changed();
         self.events |= EV_FOCUS;
     }
 
-    /// The forward picker's clock: the same menu, with the one chosen
+    /// The forward picker's clock: the same picker, with the one chosen
     /// destination's zones (none with several). The picker (`behind`)
     /// waits under the card and comes back when it closes.
     pub fn open_forward_schedule(&mut self, channel: Option<String>, behind: Dialog) {
@@ -1363,7 +1266,7 @@ impl App {
             live.load_time_zones(channel);
         }
         let picker = live.schedule_picker(channel.as_deref());
-        let mut v = View::new(Mode::Menu, channel, picker, None);
+        let mut v = View::new(Mode::Pick, channel, picker, None);
         v.target = Target::Forward;
         v.behind = Some(Box::new(behind));
         let mut d = Dialog::new(Kind::Schedule, None, Default::default());
@@ -1415,7 +1318,7 @@ impl App {
         self.dialog_changed();
     }
 
-    /// A time was picked (a preset or Custom time…) for `target`, in `zone`.
+    /// A time was picked for `target`, in `zone`.
     fn schedule_picked(&mut self, target: Target, at: Timestamp, zone: String) {
         match target {
             Target::Compose => self.schedule_compose(at, zone),
@@ -1458,8 +1361,10 @@ impl App {
         let Some(v) = self.dialog.as_mut().and_then(|d| d.schedule.as_mut()) else {
             return;
         };
-        if v.hour_draft.is_some() || v.minute_draft.is_some() || v.input_selected {
+        let editing = v.hour_draft.is_some() || v.minute_draft.is_some() || v.input_selected;
+        if editing || v.focus_visible {
             v.commit_drafts();
+            v.snap();
             v.focus_visible = false;
             self.dialog_changed();
         }
@@ -1491,8 +1396,11 @@ impl App {
                 self.dismiss_dialog();
                 return self.send_scheduled_now(&id);
             }
-            (Part::Primary, Mode::Custom) => {
+            (Part::Primary, Mode::Pick) => {
                 v.commit_drafts();
+                // A time that passed while the card was open moves on
+                // rather than being refused.
+                v.snap();
                 let (day, hour, minute) = v.chosen();
                 match v.picker.custom(day, hour, minute, Timestamp::now()) {
                     Ok(at) => {
@@ -1508,43 +1416,28 @@ impl App {
             (Part::Schedule(k @ (YOURS | THEIRS)), _) => {
                 v.switch_zone(k == THEIRS);
             }
-            (Part::Schedule(CUSTOM), _) => {
-                v.mode = Mode::Custom;
-                v.rebuild(true, None);
-                v.focus = Part::Schedule(HOUR);
-                v.input_selected = true;
-                v.focus_visible = from_keyboard;
-            }
-            (Part::Schedule(k), _) if (PRESET..PRESET + 3).contains(&k) => {
-                let Some(preset) = v.presets.get(usize::from(k - PRESET)).cloned() else {
-                    return;
-                };
-                let zone = v.picker.zone().to_owned();
-                let target = v.target.clone();
-                self.dismiss_dialog();
-                return self.schedule_picked(target, preset.at, zone);
-            }
-            (Part::Schedule(CAL_TODAY), Mode::Custom) => {
+            (Part::Schedule(CAL_TODAY), Mode::Pick) => {
                 v.go_today();
                 if from_keyboard && let Some(slot) = v.selected_cell_slot() {
                     v.focus = slot;
                 }
             }
-            (Part::Schedule(CAL_PREV), Mode::Custom) => v.step_month(-1),
-            (Part::Schedule(CAL_NEXT), Mode::Custom) => v.step_month(1),
-            (Part::Schedule(k @ CAL_DAY..CAL_DAY_END), Mode::Custom) => {
+            (Part::Schedule(CAL_PREV), Mode::Pick) => v.step_month(-1),
+            (Part::Schedule(CAL_NEXT), Mode::Pick) => v.step_month(1),
+            (Part::Schedule(k @ CAL_DAY..CAL_DAY_END), Mode::Pick) => {
                 let day = v.cells[usize::from(k - CAL_DAY)].date;
                 v.select_day(day);
                 if let Some(slot) = v.selected_cell_slot() {
                     v.focus = slot;
                 }
             }
-            (Part::Schedule(HOUR | MINUTE), Mode::Custom) => {
+            (Part::Schedule(HOUR | MINUTE), Mode::Pick) => {
                 v.input_selected = true;
             }
-            (Part::Schedule(k @ (AM | PM)), Mode::Custom) => {
+            (Part::Schedule(k @ (AM | PM)), Mode::Pick) => {
                 v.commit_drafts();
                 v.hour = scheduled::set_hour_pm(v.hour, k == PM);
+                v.snap();
             }
             _ => return,
         }
@@ -1552,19 +1445,20 @@ impl App {
         self.events |= EV_FOCUS;
     }
 
-    /// Direct numeric entry and shortcuts on the Custom time inputs.
+    /// Direct numeric entry and shortcuts on the Hour and Minute inputs.
     pub fn schedule_char(&mut self, c: u16) {
         let Some(ch) = char::from_u32(u32::from(c)) else {
             return;
         };
         let Some(d) = &mut self.dialog else { return };
         let Some(v) = d.schedule.as_mut() else { return };
-        if v.mode != Mode::Custom {
+        if v.mode != Mode::Pick {
             return;
         }
         match ch {
             ':' if v.focus == Part::Schedule(HOUR) => {
                 v.commit_drafts();
+                v.snap();
                 v.focus = Part::Schedule(MINUTE);
                 v.input_selected = true;
                 self.dialog_changed();
@@ -1573,8 +1467,13 @@ impl App {
             'a' | 'A' | 'p' | 'P'
                 if v.hour12 && matches!(v.focus, Part::Schedule(HOUR | MINUTE | AM | PM)) =>
             {
+                let pm = matches!(ch, 'p' | 'P');
+                if !pm && v.am_passed() {
+                    return;
+                }
                 v.commit_drafts();
-                v.hour = scheduled::set_hour_pm(v.hour, matches!(ch, 'p' | 'P'));
+                v.hour = scheduled::set_hour_pm(v.hour, pm);
+                v.snap();
                 d.error = None;
                 self.dialog_changed();
             }
@@ -1614,30 +1513,28 @@ impl App {
         }
     }
 
-    /// Scroll wheel stepping when hovering the Hour or Minute input.
+    /// Scroll wheel stepping when hovering the Hour or Minute input (the
+    /// keyboard stays where it was).
     pub fn schedule_wheel(&mut self, hit: Option<Part>, delta: i8) {
         let Some(d) = &mut self.dialog else { return };
         let Some(v) = d.schedule.as_mut() else { return };
-        if v.mode != Mode::Custom {
+        if v.mode != Mode::Pick {
             return;
         }
         match hit {
             Some(Part::Schedule(HOUR)) => {
                 v.commit_drafts();
                 v.hour = scheduled::step_hour(v.hour, delta);
-                v.focus = Part::Schedule(HOUR);
-                v.input_selected = true;
-                d.error = None;
             }
             Some(Part::Schedule(MINUTE)) => {
                 v.commit_drafts();
                 v.minute = scheduled::step_minute(v.minute, delta);
-                v.focus = Part::Schedule(MINUTE);
-                v.input_selected = true;
-                d.error = None;
             }
             _ => return,
         }
+        v.snap();
+        v.focus_visible = false;
+        d.error = None;
         self.dialog_changed();
     }
 
@@ -1652,14 +1549,14 @@ impl App {
         match vk {
             VK_ESCAPE => return self.dismiss_dialog(),
             VK_RETURN => {
-                if mode == Mode::Custom
+                if mode == Mode::Pick
                     && matches!(focus, Part::Schedule(k) if is_input(k) || is_cal_day(k))
                 {
                     return self.schedule_activate_inner(Part::Primary, true);
                 }
                 return self.schedule_activate_inner(focus, true);
             }
-            VK_BACK if mode == Mode::Custom && matches!(focus, Part::Schedule(HOUR | MINUTE)) => {
+            VK_BACK if mode == Mode::Pick && matches!(focus, Part::Schedule(HOUR | MINUTE)) => {
                 if let Some(v) = d.schedule.as_mut() {
                     let is_hour = focus == Part::Schedule(HOUR);
                     if v.input_selected {
@@ -1692,7 +1589,7 @@ impl App {
                 }
             }
             VK_UP | VK_DOWN
-                if mode == Mode::Custom && matches!(focus, Part::Schedule(HOUR | MINUTE)) =>
+                if mode == Mode::Pick && matches!(focus, Part::Schedule(HOUR | MINUTE)) =>
             {
                 let delta = if vk == VK_UP { 1 } else { -1 };
                 if let Some(v) = d.schedule.as_mut() {
@@ -1702,12 +1599,14 @@ impl App {
                     } else {
                         v.minute = scheduled::step_minute(v.minute, delta);
                     }
+                    v.snap();
                     v.input_selected = true;
+                    v.focus_visible = true;
                 }
                 d.error = None;
             }
             VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN
-                if mode == Mode::Custom && matches!(focus, Part::Schedule(k) if is_cal_day(k)) =>
+                if mode == Mode::Pick && matches!(focus, Part::Schedule(k) if is_cal_day(k)) =>
             {
                 let delta = match vk {
                     VK_LEFT => -1,
@@ -1790,15 +1689,10 @@ impl App {
 
     /// A schedule was accepted: the composer (or that conversation's
     /// draft) clears if it still holds what was scheduled, its reply goes
-    /// as a send's does, the cleared draft syncs at once, and `Scheduled
-    /// for <when>.` shows briefly.
-    pub fn scheduled_done(
-        &mut self,
-        channel: &str,
-        text: &str,
-        reply: Option<&str>,
-        at: Timestamp,
-    ) {
+    /// as a send's does, the cleared draft syncs at once, and the message
+    /// shows in the conversation's scheduled list, opened if it was
+    /// collapsed (no `Scheduled for <when>.`: the row says when).
+    pub fn scheduled_done(&mut self, channel: &str, text: &str, reply: Option<&str>) {
         if self.ids.open.as_deref() == Some(channel) {
             if String::from_utf16_lossy(&self.composer.text).trim() == text {
                 self.composer.set_text(Vec::new());
@@ -1811,11 +1705,15 @@ impl App {
             self.drafts.set(channel, "");
         }
         self.flush_drafts();
-        self.show_scheduled_for(at);
+        let l = &mut self.scheduled_list;
+        if l.shown.as_deref().is_none_or(|shown| shown == channel) {
+            l.collapsed = false;
+        }
+        self.scheduled_changed();
     }
 
-    /// `Scheduled for <when>.` above the composer, briefly (after the
-    /// composer's message or the forward picker's forwards).
+    /// `Scheduled for <when>.` above the composer, briefly, after the
+    /// forward picker's forwards (they go to other conversations).
     pub fn show_scheduled_for(&mut self, at: Timestamp) {
         let mine = scheduled::device_zone().unwrap_or_else(|| scheduled::FALLBACK_ZONE.into());
         self.schedule_note = Some(scheduled::confirmation(
@@ -1900,6 +1798,89 @@ pub fn is_list_field(k: u16) -> bool {
     slot(k).is_some_and(|(_, s)| s == ROW_FIELD)
 }
 
+/// Whether a list slot is an icon-only button (Edit, Delete), named by its
+/// tooltip.
+pub fn is_list_icon(k: u16) -> bool {
+    slot(k).is_some_and(|(_, s)| matches!(s, ROW_EDIT | ROW_DELETE))
+}
+
+/// A row's text as sent messages show it: the formatting markers gone and
+/// their styles kept as UTF-16 runs (start, length, `formatting` style
+/// bits, whether it is a link), its first [`scheduled::PREVIEW`] visible
+/// characters, then how many files it carries.
+struct Preview {
+    text: String,
+    runs: Vec<(u32, u32, i32, bool)>,
+}
+
+impl Preview {
+    fn of(item: &ScheduledMessage) -> Option<Self> {
+        use crate::model::Span;
+        let text = item.text.trim();
+        if text.is_empty() {
+            return item.preview().map(|text| Self {
+                text,
+                runs: Vec::new(),
+            });
+        }
+        let mut out = String::new();
+        let mut runs: Vec<(usize, usize, i32, bool)> = Vec::new();
+        for span in crate::live::spans(text, &[]) {
+            let (piece, style, link) = match span {
+                Span::Rich {
+                    text, style, href, ..
+                } => (text, style, href.is_some()),
+                // A fenced block's lines, without its language header.
+                Span::CodeBlock { token: 255, .. } => continue,
+                Span::CodeBlock { text, .. } => (text, crate::formatting::CODE_BLOCK, false),
+                _ => continue,
+            };
+            let start = out.len();
+            out.push_str(&piece);
+            if style != 0 || link {
+                runs.push((start, out.len(), style, link));
+            }
+        }
+        // Styles stop where the kept text does (before `…` and the files).
+        let mut kept = out.len();
+        if let Some((end, _)) = out.char_indices().nth(scheduled::PREVIEW) {
+            out.truncate(end);
+            out.truncate(out.trim_end().len());
+            kept = out.len();
+            out.push('\u{2026}');
+        }
+        let files = match item.attachments.len() {
+            0 => None,
+            1 => Some("1 file".to_owned()),
+            n => Some(format!("{n} files")),
+        };
+        if let Some(files) = files {
+            out.push_str(" · ");
+            out.push_str(&files);
+        }
+        let u16_at = |b: usize| out[..b].encode_utf16().count() as u32;
+        let runs = runs
+            .into_iter()
+            .filter_map(|(a, b, style, link)| {
+                let b = b.min(kept);
+                (a < b).then(|| (u16_at(a), u16_at(b) - u16_at(a), style, link))
+            })
+            .collect();
+        Some(Self { text: out, runs })
+    }
+
+    /// Ranges with any of `style`'s bits, joined where they follow on.
+    fn ranges(&self, style: i32) -> Vec<(u32, u32)> {
+        let mut out = Vec::new();
+        for &(s, l, st, _) in &self.runs {
+            if st & style != 0 {
+                gfx::join_range(&mut out, s as usize, l as usize);
+            }
+        }
+        out
+    }
+}
+
 /// The scheduled messages bar's list, under it above the composer: the
 /// conversation's pending and failed messages, open when the conversation
 /// opens; the bar collapses and reopens it. Laid out in the note panel's
@@ -1909,6 +1890,8 @@ pub struct Inline {
     /// The conversation whose list it is: another one opens the list
     /// again and loads its zones.
     shown: Option<String>,
+    /// Closed by the bar; a new conversation's list and a message just
+    /// scheduled open it.
     collapsed: bool,
     /// The bar shows (not a waiting note or `Scheduled for …` in its place).
     visible: bool,
@@ -1927,14 +1910,22 @@ pub struct Inline {
     body: (f32, f32),
     full: f32,
     scroll: f32,
-    /// Row parts before scrolling, and the lines between rows.
+    /// Row parts before scrolling, the lines between rows, and each row's
+    /// top and bottom.
     parts: Vec<(u16, Rect)>,
     seps: Vec<f32>,
+    rows: Vec<(f32, f32)>,
     /// The field's text origin, before scrolling.
     field_origin: (f32, f32),
+    /// The button under the pointer, whether the bar is, and the row.
     pub hover: Option<u16>,
+    pub bar_hover: bool,
+    row_hover: Option<usize>,
     /// The keyboard's part: the bar, a button or the field.
     pub focus: Option<u16>,
+    /// The keyboard moved there (Tab, a key), so its part draws the focus
+    /// ring; a click clears it.
+    pub focus_visible: bool,
     /// The pointer is selecting in the field.
     pub dragging: bool,
 }
@@ -1982,7 +1973,7 @@ impl Inline {
             return String::new();
         };
         match s {
-            ROW_TEXT => item.preview().unwrap_or_default(),
+            ROW_TEXT => Preview::of(item).map(|p| p.text).unwrap_or_default(),
             ROW_WHEN => item.when_line(&self.mine, Timestamp::now(), self.hour12),
             ROW_CONTEXT => item.context().unwrap_or_default(),
             ROW_SEND => "Send now".into(),
@@ -2039,6 +2030,16 @@ impl Inline {
             .find(|k| self.rect(*k).is_some_and(inside))
     }
 
+    /// The row under panel point (x, y), inside the list.
+    fn row_at(&self, x: f32, y: f32) -> Option<usize> {
+        let (top, h) = self.body;
+        if !self.is_open() || x < 0.0 || x >= self.w || y < top || y >= top + h {
+            return None;
+        }
+        let y = y + self.scroll;
+        self.rows.iter().position(|&(t, b)| y >= t && y < b)
+    }
+
     /// Scrolls the list so part `k` shows.
     fn reveal(&mut self, k: u16) {
         let Some(&(_, (_, y, _, h))) = self.parts.iter().find(|(p, _)| *p == k) else {
@@ -2068,10 +2069,45 @@ impl Inline {
         (x, y - self.scroll - self.field.scroll())
     }
 
-    /// The first two lines of a row's text, ending in `…` when there is
-    /// more.
-    fn preview_layout(g: &Gfx, text: &str, w: f32) -> Result<(IDWriteTextLayout, f32)> {
-        let l = layout(g, text, &g.formats.dialog_note, w)?;
+    /// The first two lines of a row's text, styled as sent messages are
+    /// (bold, italic, underline, strikethrough, code, links, spoilers and
+    /// quotes), ending in `…` when there is more.
+    fn preview_layout(g: &Gfx, p: &Preview, w: f32) -> Result<(IDWriteTextLayout, f32)> {
+        use crate::formatting::{
+            BOLD, CODE, CODE_BLOCK, ITALIC, QUOTE, SPOILER, STRIKETHROUGH, UNDERLINE,
+        };
+        let l = layout(g, &p.text, &g.formats.dialog_note, w)?;
+        unsafe {
+            for &(start, length, style, link) in &p.runs {
+                let r = DWRITE_TEXT_RANGE {
+                    startPosition: start,
+                    length,
+                };
+                if style & BOLD != 0 {
+                    l.SetFontWeight(DWRITE_FONT_WEIGHT_BOLD, r)?;
+                }
+                if style & ITALIC != 0 {
+                    l.SetFontStyle(DWRITE_FONT_STYLE_ITALIC, r)?;
+                }
+                if style & UNDERLINE != 0 {
+                    l.SetUnderline(true, r)?;
+                }
+                if style & STRIKETHROUGH != 0 {
+                    l.SetStrikethrough(true, r)?;
+                }
+                if style & (CODE | CODE_BLOCK) != 0 {
+                    l.SetFontCollection(None, r)?;
+                    l.SetFontFamilyName(windows::core::w!("Consolas"), r)?;
+                    l.SetFontSize(11.5, r)?;
+                }
+                if style & SPOILER != 0 {
+                    l.SetDrawingEffect(&g.brushes.hidden, r)?;
+                } else if link {
+                    l.SetDrawingEffect(&g.brushes.link, r)?;
+                }
+            }
+        }
+        gfx::indent_quotes(&l, &gfx::wide(&p.text), &p.ranges(QUOTE))?;
         let mut lines = [DWRITE_LINE_METRICS::default(); 3];
         let mut count = 0;
         unsafe {
@@ -2104,6 +2140,7 @@ impl Inline {
         self.bar_h = bar_h.unwrap_or(0.0);
         self.parts.clear();
         self.seps.clear();
+        self.rows.clear();
         if !self.is_open() {
             self.body = (self.bar_h, 0.0);
             self.full = 0.0;
@@ -2120,6 +2157,7 @@ impl Inline {
             if k > 0 {
                 self.seps.push(y);
             }
+            let row_top = y;
             y += 10.0;
             let item = self.items[k].clone();
             let part = |s| row_part(k, s);
@@ -2141,7 +2179,7 @@ impl Inline {
                 self.parts.push((part(ROW_FIELD), (LIST_PAD, y, inner, fh)));
                 self.field_origin = (LIST_PAD + FIELD_PAD, y + FIELD_PAD);
                 y += fh + 4.0;
-            } else if let Some(preview) = item.preview() {
+            } else if let Some(preview) = Preview::of(&item) {
                 let (_, h) = Self::preview_layout(g, &preview, inner)?;
                 self.parts.push((part(ROW_TEXT), (LIST_PAD, y, inner, h)));
                 y += h + 2.0;
@@ -2157,7 +2195,11 @@ impl Inline {
             let mut x = 0.0;
             for &a in actions {
                 let p = part(a);
-                let bw = width(&layout(g, &self.name(p), &g.formats.button, 1e6)?) + 20.0;
+                let bw = if is_list_icon(p) {
+                    ROW_BUTTON_H
+                } else {
+                    width(&layout(g, &self.name(p), &g.formats.button, 1e6)?) + 20.0
+                };
                 if x > 0.0 && x + bw > inner {
                     x = 0.0;
                     y += ROW_BUTTON_H + 6.0;
@@ -2166,6 +2208,7 @@ impl Inline {
                 x += bw + 6.0;
             }
             y += ROW_BUTTON_H + 10.0;
+            self.rows.push((row_top, y));
         }
         self.full = y - top;
         let body_h = self.full.min(LIST_MAX);
@@ -2177,7 +2220,7 @@ impl Inline {
     /// Draws the list under the bar (which `App::draw_note` draws), and
     /// the keyboard's ring on the bar.
     pub fn draw(&self, g: &Gfx, dc: &ID2D1DeviceContext) -> Result<()> {
-        if self.focus == Some(BAR) {
+        if self.focus_visible && self.focus == Some(BAR) {
             stroke_round(
                 dc,
                 rect(1.0, 1.0, self.w - 1.0, self.bar_h - 1.0),
@@ -2202,6 +2245,17 @@ impl Inline {
     }
 
     fn draw_rows(&self, g: &Gfx, dc: &ID2D1DeviceContext) -> Result<()> {
+        if let Some(&(t, b)) = self.row_hover.and_then(|k| self.rows.get(k)) {
+            let (t, b) = (t - self.scroll, b - self.scroll);
+            // Inset 4 DIPs in the list's 10-DIP corners (so concentric at
+            // 6), clear of the lines between rows.
+            fill_round(
+                dc,
+                rect(4.0, t + 3.0, self.w - 4.0, b - 3.0),
+                6.0,
+                &g.brushes.hover,
+            );
+        }
         for &y in &self.seps {
             let y = y - self.scroll;
             unsafe {
@@ -2217,7 +2271,49 @@ impl Inline {
             };
             match s {
                 ROW_TEXT => {
-                    let (l, _) = Self::preview_layout(g, &self.name(k), w)?;
+                    let Some(p) = Preview::of(item) else { continue };
+                    let (l, lh) = Self::preview_layout(g, &p, w)?;
+                    // Inline code pills, hidden spoilers' blocks, link
+                    // washes and quote bars, as on a sent message.
+                    let fill = |ranges: Vec<(u32, u32)>, brush: &ID2D1SolidColorBrush, pad: f32| {
+                        for (s, n) in ranges {
+                            for m in gfx::range_rects(&l, s, n) {
+                                if m.top + m.height > lh + 0.5 {
+                                    continue;
+                                }
+                                fill_round(
+                                    dc,
+                                    rect(
+                                        x + m.left - pad,
+                                        y + m.top,
+                                        x + m.left + m.width + pad,
+                                        y + m.top + m.height,
+                                    ),
+                                    crate::theme::RADIUS_SMALL,
+                                    brush,
+                                );
+                            }
+                        }
+                    };
+                    fill(p.ranges(crate::formatting::CODE), &g.brushes.raised, 2.0);
+                    fill(p.ranges(crate::formatting::SPOILER), &g.brushes.border, 1.0);
+                    let links = p
+                        .runs
+                        .iter()
+                        .filter(|r| r.3)
+                        .map(|&(s, n, ..)| (s, n))
+                        .collect();
+                    fill(links, &g.brushes.link_bg, 2.0);
+                    for (s, n) in p.ranges(crate::formatting::QUOTE) {
+                        if let Some((t, b)) = gfx::range_extent(&l, s, n) {
+                            unsafe {
+                                dc.FillRectangle(
+                                    &rect(x, y + t, x + gfx::QUOTE_BAR, y + b.min(lh)),
+                                    &g.brushes.border,
+                                );
+                            }
+                        }
+                    }
                     crate::text::draw(dc, &l, x, y, &g.brushes.text);
                 }
                 ROW_CONTEXT | ROW_WHEN => {
@@ -2236,7 +2332,7 @@ impl Inline {
                         dc,
                         body,
                         10.0,
-                        if self.field.focused {
+                        if self.field.focused && self.focus_visible {
                             &g.brushes.terracotta
                         } else {
                             &g.brushes.border
@@ -2265,8 +2361,26 @@ impl Inline {
                         ROW_DELETE => Tone::DangerOutline,
                         _ => Tone::Secondary,
                     };
-                    draw_button(g, dc, &self.name(k), (x, y, w, h), tone, state)?;
-                    if self.focus == Some(k) {
+                    if let Some(icon) = match s {
+                        ROW_EDIT => Some(Icon::Pencil),
+                        ROW_DELETE => Some(Icon::Trash),
+                        _ => None,
+                    } {
+                        // Icon-only, named by its tooltip and for screen
+                        // readers.
+                        draw_button(g, dc, "", (x, y, w, h), tone, state)?;
+                        let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+                        icons::draw(
+                            dc,
+                            icon,
+                            rect(cx - 8.0, cy - 8.0, cx + 8.0, cy + 8.0),
+                            tone.colors(state).2,
+                            1.0,
+                        );
+                    } else {
+                        draw_button(g, dc, &self.name(k), (x, y, w, h), tone, state)?;
+                    }
+                    if self.focus_visible && self.focus == Some(k) {
                         stroke_round(
                             dc,
                             rect(x - 2.0, y - 2.0, x + w + 2.0, y + h + 2.0),
@@ -2302,6 +2416,7 @@ impl App {
             l.field = Composer::default();
             l.focus = None;
             l.hover = None;
+            l.row_hover = None;
             l.scroll = 0.0;
             if let (Some(live), Some(channel)) = (live, &shown) {
                 live.load_time_zones(channel);
@@ -2360,14 +2475,20 @@ impl App {
         self.scheduled_list.hit(x - nx, y - ny)
     }
 
-    /// The list's buttons follow the pointer.
+    /// The bar, the rows and the list's buttons follow the pointer.
     pub fn track_scheduled_hover(&mut self) {
-        let hover = self
-            .pointer
-            .and_then(|(x, y)| self.scheduled_list_at(x, y))
-            .filter(|k| *k != BAR && !is_list_field(*k));
-        if hover != self.scheduled_list.hover {
-            self.scheduled_list.hover = hover;
+        let at = self.pointer.and_then(|(x, y)| self.scheduled_list_at(x, y));
+        let hover = at.filter(|k| *k != BAR && !is_list_field(*k));
+        let bar = at == Some(BAR);
+        let row = self.pointer.and_then(|(x, y)| {
+            let (nx, ny, _, _) = self.note_rect().filter(|_| self.note_bar)?;
+            self.scheduled_list.row_at(x - nx, y - ny)
+        });
+        let l = &mut self.scheduled_list;
+        if (hover, bar, row) != (l.hover, l.bar_hover, l.row_hover) {
+            l.hover = hover;
+            l.bar_hover = bar;
+            l.row_hover = row;
             self.dirty.composer = true;
             self.need = true;
         }
@@ -2403,6 +2524,8 @@ impl App {
         if x < nx || x >= nx + nw || y < ny || y >= ny + nh {
             return false;
         }
+        // A click never leaves a focus ring.
+        self.scheduled_list.focus_visible = false;
         match self.scheduled_list.hit(x - nx, y - ny) {
             Some(BAR) => self.toggle_scheduled_list(),
             Some(k) if is_list_field(k) => {
@@ -2500,6 +2623,7 @@ impl App {
     pub fn focus_scheduled_last(&mut self) -> bool {
         match self.scheduled_list.focusable().last().copied() {
             Some(k) => {
+                self.scheduled_list.focus_visible = true;
                 self.focus_scheduled_part(k);
                 true
             }
@@ -2512,6 +2636,7 @@ impl App {
     pub fn focus_scheduled_first(&mut self) -> bool {
         match self.scheduled_list.focusable().first().copied() {
             Some(k) => {
+                self.scheduled_list.focus_visible = true;
                 self.focus_scheduled_part(k);
                 true
             }
@@ -2528,6 +2653,7 @@ impl App {
         let Some(focus) = self.scheduled_list.focus else {
             return false;
         };
+        self.scheduled_list.focus_visible = true;
         if is_list_field(focus) && vk != VK_TAB {
             let row = slot(focus).map_or(0, |(r, _)| r);
             let f = &mut self.scheduled_list.field;
@@ -2627,7 +2753,7 @@ impl App {
                     None => self.send_scheduled_now(&item.id),
                 }
             }
-            ROW_MOVE => self.open_scheduled_card(Mode::Custom, &item),
+            ROW_MOVE => self.open_scheduled_card(Mode::Pick, &item),
             ROW_EDIT => {
                 let l = &mut self.scheduled_list;
                 l.editing = Some(item.id.clone());
@@ -2664,7 +2790,7 @@ impl App {
     fn open_scheduled_card(&mut self, mode: Mode, item: &ScheduledMessage) {
         let Some(live) = &self.live else { return };
         let mut picker = live.schedule_picker(Some(&item.channel_id));
-        let reschedule = mode == Mode::Custom;
+        let reschedule = mode == Mode::Pick;
         if reschedule {
             // Picked again in the zone it was picked in, when that is the
             // recipient's.

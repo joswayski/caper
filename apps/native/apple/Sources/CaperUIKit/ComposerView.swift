@@ -51,21 +51,16 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     private lazy var emoji = IconButton(icon: "smile", label: "Emojis, GIFs and stickers", size: 18, side: 42) { [weak self] in self?.emojiTapped?() }
     private lazy var send = IconButton(icon: "send", label: "Send message", size: 16, side: 42) { [weak self] in self?.submit() }
     /// Schedule message, beside Send while there is something to send (with
-    /// or without a reply set): its menu has the presets and Custom time….
+    /// or without a reply set): a tap opens the date and time picker.
     private lazy var schedule: IconButton = {
-        let button = IconButton(icon: "clock", label: "Schedule message", size: 18, side: 42) {}
+        let button = IconButton(icon: "clock", label: "Schedule message", size: 18, side: 42) { [weak self] in self?.scheduleTapped?() }
         button.tintColor = UIKitStyle.muted
-        button.showsMenuAsPrimaryAction = true
         button.accessibilityIdentifier = "schedule-message"
         button.isHidden = true
-        button.menu = UIMenu(title: "Schedule message", children: [UIDeferredMenuElement.uncached { [weak self] completion in
-            guard let provide = self?.scheduleMenu else { completion([]); return }
-            Task { @MainActor in completion(await provide()) }
-        }])
         return button
     }()
-    /// Builds the Schedule message menu each time it opens (it may load first).
-    var scheduleMenu: (@MainActor () async -> [UIMenuElement])?
+    /// Opens the Schedule message picker.
+    var scheduleTapped: (() -> Void)?
     private var scheduleOnly: [NSLayoutConstraint] = []
     private var scheduleShown: [NSLayoutConstraint] = []
     /// SwiftUI leaves: staged files and voice notices; the microphone; its recording bar.
@@ -387,12 +382,6 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         guard shown == schedule.isHidden else { return }
         schedule.isHidden = !shown
         arrangeTrailing()
-    }
-
-    /// Replaces the open Schedule message menu's items (after the Your time /
-    /// their time switch).
-    func refreshScheduleMenu(_ elements: [UIMenuElement]) {
-        schedule.contextMenuInteraction?.updateVisibleMenu { menu in menu.replacingChildren(elements) }
     }
 
     /// The box ends at the screen's edge, at Schedule, at Send, or at Schedule then Send.

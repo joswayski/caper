@@ -3969,6 +3969,8 @@ pub fn tip_at(a: &App, x: f32, y: f32) -> Option<(String, (f32, f32, f32, f32))>
             | EPart::Larger
             | EPart::CustomColor,
         ) => name(a, id),
+        // The scheduled list's icon-only Edit and Delete.
+        Id::Scheduled(k) if crate::schedule::is_list_icon(k) => name(a, id),
         // A message's time names its full date, as web's tooltip.
         Id::History | Id::Row(_) | Id::Thread | Id::ThreadPart(TPart::Row(_)) => {
             return a.time_tip(x, y);

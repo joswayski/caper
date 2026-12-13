@@ -966,8 +966,8 @@ impl App {
     /// Lays out the waiting note for the composer `bw` wide: its text and
     /// height, or None without one.
     /// Without one, the same place shows `Scheduled for <when>.` briefly
-    /// after scheduling, else the scheduled messages bar (`schedule`) with
-    /// their list under it, which the height includes.
+    /// after scheduling a forward, else the scheduled messages bar
+    /// (`schedule`) with their list under it, which the height includes.
     pub fn layout_note(&mut self, bw: f32) -> Result<()> {
         let waiting = self
             .live
@@ -1030,8 +1030,9 @@ impl App {
 
     /// Draws the waiting note `w` wide over a clear surface.
     /// The scheduled messages bar (`bar`, with their list) is a neutral
-    /// raised button with a clock before its label and a chevron after,
-    /// pointing up while the list is open, which shows under it.
+    /// raised button, lit under the pointer, with a clock before its label
+    /// and a chevron after, pointing up while the list is open, which shows
+    /// under it.
     pub fn draw_note(
         g: &Gfx,
         dc: &ID2D1DeviceContext,
@@ -1053,6 +1054,9 @@ impl App {
         let h = (gfx::metrics(&l).height + 12.0).max(32.0);
         let r = rect(0.5, 0.5, w - 0.5, h - 0.5);
         fill_round(dc, r, RADIUS, &g.brushes.surface);
+        if list.bar_hover {
+            fill_round(dc, r, RADIUS, &g.brushes.hover);
+        }
         stroke_round(dc, r, RADIUS, &g.brushes.border);
         let cy = h / 2.0;
         crate::icons::draw(

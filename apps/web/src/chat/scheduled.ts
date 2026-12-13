@@ -1,5 +1,5 @@
 // Scheduled messages (docs/media.md, "Scheduled messages"): times picked in an
-// IANA zone, the presets the Schedule menu offers, and the account's pending
+// IANA zone, where the schedule picker starts, and the account's pending
 // and failed scheduled messages, kept live from the profiles feed.
 import { clockOptions } from "./dates.ts";
 import type { ChatAttachment } from "./types.ts";
@@ -181,37 +181,11 @@ export function zonedTime(clock: WallClock, zone: string) {
   return asUtc - before * 60_000;
 }
 
-/** The calendar date `days` after `clock`'s date. */
-function addDays(clock: WallClock, days: number): WallClock {
-  const date = new Date(Date.UTC(clock.year, clock.month - 1, clock.day + days));
-  return { ...clock, year: date.getUTCFullYear(), month: date.getUTCMonth() + 1, day: date.getUTCDate() };
-}
-const weekday = (clock: WallClock) => new Date(Date.UTC(clock.year, clock.month - 1, clock.day)).getUTCDay();
-
-export interface SchedulePreset {
-  label: string;
-  at: number;
-}
-
-/** Up to three presets in `zone`: Later today at the first of 9:00 AM, 1:00 PM
- * and 6:00 PM at least an hour away; Tomorrow at 9:00 AM; and Monday at
- * 9:00 AM unless Monday is tomorrow ("Next Monday" on a Monday). */
-export function schedulePresets(now: number, zone: string): SchedulePreset[] {
-  const today = parts(now, zone);
-  const at = (date: WallClock, hour: number) => zonedTime({ ...date, hour, minute: 0 }, zone);
-  const presets: SchedulePreset[] = [];
-  const later = [9, 13, 18].map((hour) => at(today, hour)).find((time) => time - now >= 3_600_000);
-  if (later !== undefined) presets.push({ label: `Later today at ${clockTime(later, zone)}`, at: later });
-  const tomorrow = addDays(today, 1);
-  presets.push({ label: `Tomorrow at ${clockTime(at(tomorrow, 9), zone)}`, at: at(tomorrow, 9) });
-  const untilMonday = (8 - weekday(today)) % 7 || 7;
-  if (untilMonday !== 1) {
-    const monday = at(addDays(today, untilMonday), 9);
-    // On a Monday, the one a week away.
-    const label = untilMonday === 7 ? "Next Monday" : "Monday";
-    presets.push({ label: `${label} at ${clockTime(monday, zone)}`, at: monday });
-  }
-  return presets;
+/** The next whole hour in `zone` after `now`, where the schedule picker
+ * starts: 8:45 PM gives 9:00 PM, and 9:00 PM exactly gives 10:00 PM. */
+export function nextHour(now: number, zone: string) {
+  const at = zonedTime({ ...parts(now + 3_600_000, zone), minute: 0 }, zone);
+  return at > now ? at : now + 3_600_000;
 }
 
 /** How many different UTC offsets `zones` have at `now`. */

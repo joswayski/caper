@@ -17,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -28,15 +29,11 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import chat.caper.android.data.rememberHour24
@@ -54,10 +51,10 @@ import java.time.format.FormatStyle
 import java.time.temporal.ChronoUnit
 import kotlinx.coroutines.delay
 
-// The Schedule message menu, its Custom time dialog, and the bar above the composer with its list
+// The Schedule message dialog and the bar above the composer with its list
 // (docs/media.md "Scheduled messages > Clients").
 
-/** The current time, ticking each minute while [active], for "It's 3:12 PM for Bob" and the presets. */
+/** The current time, ticking each minute while [active], for "It's 3:12 PM for Bob" and the dialog's earliest time. */
 @Composable private fun rememberMinute(active: Boolean): Instant {
     var now by remember { mutableStateOf(Instant.now()) }
     LaunchedEffect(active) {
@@ -69,19 +66,7 @@ import kotlinx.coroutines.delay
     return now
 }
 
-/**
- * "7:00 AM for Dr. Backwood" beside a time picked in yours, or "9:00 AM your time" beside one picked in theirs;
- * in a channel, the local time for up to [limit] groups elsewhere.
- */
-private fun otherZoneTime(at: Instant, audience: ScheduleAudience, theirs: Boolean, own: ZoneId, reference: ZoneId, hour24: Boolean, limit: Int = 2): String? {
-    val zone = audience.recipientZone
-        ?: return audience.examples.take(limit).takeIf { it.isNotEmpty() }
-            ?.joinToString(" · ") { example -> "${localTimeForOther(at, example.zone, reference, hour24)} for ${example.label}" }
-    return if (theirs) "${localTimeForOther(at, own, reference, hour24)} your time"
-    else "${localTimeForOther(at, zone, reference, hour24)} for ${audience.recipientName}"
-}
-
-/** Who a message here reaches and the zone choices are picked in, shared by the menu and its dialog. */
+/** Who a message here reaches and the zone choices are picked in, for the Schedule message dialog. */
 private class ScheduleZones(val audience: ScheduleAudience, val theirs: Boolean, val own: ZoneId) {
     val picked: ZoneId get() = audience.recipientZone?.takeIf { theirs } ?: own
 }
@@ -152,49 +137,28 @@ private class ScheduleZones(val audience: ScheduleAudience, val theirs: Boolean,
 }
 
 /**
- * The Schedule message menu, anchored where it is placed: up to three presets and Custom time…, in your zone or (in
- * a one-to-one DM across offsets) the recipient's. [choose] gets the moment and the zone it was picked in.
- * [initial] seeds the Custom time dialog (Reschedule's current time). Without a [channelId] (a forward to several
+ * Schedule message: the date and time dialog, in your zone or (in a one-to-one DM across offsets) the recipient's,
+ * with their current time, the Your time / their time switch and who else it reaches. [choose] gets the moment and
+ * the zone it was picked in. [initial] is Reschedule's current time. Without a [channelId] (a forward to several
  * conversations), no one's time zone is shown.
  */
-@Composable internal fun ScheduleMenu(
-    expanded: Boolean, dismiss: () -> Unit, channelId: String?, viewModel: CaperViewModel,
-    choose: (Instant, String) -> Unit, initial: Instant? = null,
+@Composable internal fun ScheduleDialog(
+    channelId: String?, viewModel: CaperViewModel, close: () -> Unit, choose: (Instant, String) -> Unit, initial: Instant? = null,
 ) {
     val hour24 = rememberHour24()
-    var custom by remember { mutableStateOf(false) }
     var timeZones by remember(channelId) { mutableStateOf<ConversationTimeZones?>(null) }
-    LaunchedEffect(channelId, expanded) { if (expanded && channelId != null) viewModel.conversationTimeZones(channelId)?.let { timeZones = it } }
+    LaunchedEffect(channelId) { if (channelId != null) viewModel.conversationTimeZones(channelId)?.let { timeZones = it } }
     var theirs by remember(channelId) { mutableStateOf(false) }
-    val now = rememberMinute(expanded || custom)
+    val now = rememberMinute(true)
     val own = ZoneId.systemDefault()
     val zones = ScheduleZones(scheduleAudience(timeZones, own, now), theirs, own)
-    DropdownMenu(expanded, dismiss, Modifier.widthIn(min = 260.dp, max = 340.dp), containerColor = SurfaceRaised,
-        shape = PopoverShape, border = BorderStroke(1.dp, Border)) {
-        Text("Schedule message", Modifier.padding(horizontal = 12.dp, vertical = 10.dp).semantics { heading() }, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-        if (zones.audience.recipientZone != null)
-            ScheduleAudienceHeader(zones, now, hour24, { theirs = it }, Modifier.padding(start = 12.dp, end = 12.dp, bottom = 6.dp))
-        schedulePresets(now.atZone(zones.picked), hour24).forEach { preset ->
-            val other = otherZoneTime(preset.at.toInstant(), zones.audience, theirs, own, zones.picked, hour24)
-            DropdownMenuItem(text = {
-                Text(buildAnnotatedString {
-                    append(preset.label)
-                    other?.let { withStyle(SpanStyle(color = TextMuted)) { append(" · $it") } }
-                }, fontSize = 13.sp)
-            }, onClick = { dismiss(); choose(preset.at.toInstant(), zones.picked.id) })
-        }
-        HorizontalDivider(color = Border)
-        DropdownMenuItem(text = { Text("Custom time…", fontSize = 13.sp) }, onClick = { dismiss(); custom = true })
-        zones.audience.notice?.let {
-            Text(it, Modifier.padding(horizontal = 12.dp, vertical = 6.dp), color = TextMuted, fontSize = 12.sp)
-        }
-    }
-    if (custom) ScheduleTimeDialog(zones, hour24, initial, { theirs = it }, { custom = false }) { at, zone -> custom = false; choose(at, zone) }
+    ScheduleTimeDialog(zones, hour24, initial, { theirs = it }, close) { at, zone -> close(); choose(at, zone) }
 }
 
 /**
- * Custom time…: a date (today to a year ahead) and a time in the picked zone, with a Local time for others card.
- * A past time is refused in place.
+ * A date (today to a year ahead) and a time in the picked zone, with a Local time for others card. It starts at
+ * [initial] while that is still ahead, else the next whole hour, and never shows a past time: a choice that is not
+ * after now moves to the next whole hour.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable private fun ScheduleTimeDialog(
@@ -204,19 +168,20 @@ private class ScheduleZones(val audience: ScheduleAudience, val theirs: Boolean,
     val now = rememberMinute(true)
     val zone = zones.picked
     // A wall clock, kept as the switch changes zones: the switch picks the zone these mean.
-    val start = remember {
-        initial?.atZone(zone) ?: now.atZone(zone).plusHours(1).truncatedTo(ChronoUnit.HOURS)
-    }
+    val start = remember { scheduleDialogStart(initial, now, zone) }
     var date by remember { mutableStateOf(start.toLocalDate()) }
-    var time by remember { mutableStateOf(start.toLocalTime().truncatedTo(ChronoUnit.MINUTES)) }
+    var time by remember { mutableStateOf(start.toLocalTime()) }
     var pickingDate by remember { mutableStateOf(false) }
     var pickingTime by remember { mutableStateOf(false) }
     val at = ZonedDateTime.of(date, time, zone).toInstant()
-    val error = when {
-        at.isBefore(now) -> "Pick a time in the future."
-        at.isAfter(now.plus(SCHEDULE_MAX_DAYS, ChronoUnit.DAYS)) -> "Schedule up to a year ahead."
-        else -> null
+    // After any change (date, time, zone or the clock passing it), a time that is not ahead moves to the next whole hour.
+    LaunchedEffect(at, now, zone) {
+        if (!at.isAfter(Instant.now())) nextWholeHour(Instant.now().atZone(zone)).let { date = it.toLocalDate(); time = it.toLocalTime() }
     }
+    // A closed picker hands focus back to nothing, so no field keeps a focused look.
+    val focusManager = LocalFocusManager.current
+    LaunchedEffect(pickingDate, pickingTime) { if (!pickingDate && !pickingTime) focusManager.clearFocus() }
+    val error = if (at.isAfter(now.plus(SCHEDULE_MAX_DAYS, ChronoUnit.DAYS))) "Schedule up to a year ahead." else null
     CaperDialog("Schedule message", close) {
         if (zones.audience.recipientZone != null) ScheduleAudienceHeader(zones, now, hour24, setTheirs)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -234,7 +199,7 @@ private class ScheduleZones(val audience: ScheduleAudience, val theirs: Boolean,
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             TextButton(close, shape = MaterialTheme.shapes.small, colors = neutralTextButtonColors()) { Text("Cancel") }
             Spacer(Modifier.width(8.dp))
-            Button({ choose(at, zone.id) }, enabled = error == null, shape = MaterialTheme.shapes.small, colors = primaryButtonColors()) { Text("Schedule message") }
+            Button({ choose(at, zone.id) }, enabled = error == null && at.isAfter(now), shape = MaterialTheme.shapes.small, colors = primaryButtonColors()) { Text("Schedule message") }
         }
     }
     if (pickingDate) {
@@ -267,20 +232,18 @@ private class ScheduleZones(val audience: ScheduleAudience, val theirs: Boolean,
 /** The clock beside the composer's Send or the forward picker's Forward: opens Schedule message. */
 @Composable internal fun ScheduleButton(channelId: String?, viewModel: CaperViewModel, enabled: Boolean, schedule: (Instant, String) -> Unit, modifier: Modifier = Modifier) {
     var open by remember(channelId) { mutableStateOf(false) }
-    Box(modifier) {
-        IconButton({ open = true }, Modifier.size(48.dp), enabled = enabled) {
-            Icon(painterResource(R.drawable.lucide_clock), "Schedule message", Modifier.size(20.dp), tint = if (enabled) TextMuted else TextMuted.copy(alpha = 0.45f))
-        }
-        ScheduleMenu(open, { open = false }, channelId, viewModel, schedule)
+    IconButton({ open = true }, modifier.size(48.dp), enabled = enabled) {
+        Icon(painterResource(R.drawable.lucide_clock), "Schedule message", Modifier.size(20.dp), tint = if (enabled) TextMuted else TextMuted.copy(alpha = 0.45f))
     }
+    if (open) ScheduleDialog(channelId, viewModel, { open = false }, schedule)
 }
 
 /**
  * Above a conversation's composer while it has pending or failed scheduled messages: the summary, and under it
  * their list, open when the conversation opens; the summary collapses and reopens it. Each row shows its reply or
  * forward, up to 100 characters of its text on two lines (or the file count), when it sends in your time or why it
- * was not sent, with Send now (asks first when a DM's recipient has Do Not Disturb on), Reschedule, Edit (in place)
- * and Delete (asks first).
+ * was not sent, with Send now (asks first when a DM's recipient has Do Not Disturb on), Reschedule, and Edit (in place) and
+ * Delete (asks first) as icon buttons. The text shows its formatting as a sent message does.
  */
 @Composable internal fun ScheduledBar(items: List<ScheduledMessage>, state: ScheduledState, viewModel: CaperViewModel) {
     val channelId = items.firstOrNull()?.channelId
@@ -288,6 +251,9 @@ private class ScheduleZones(val audience: ScheduleAudience, val theirs: Boolean,
     val now = rememberMinute(true)
     val zone = ZoneId.systemDefault()
     var open by rememberSaveable(channelId) { mutableStateOf(true) }
+    // A message just scheduled from the composer shows in the open list (in place of a confirmation).
+    var shownScheduled by rememberSaveable(channelId) { mutableIntStateOf(state.scheduledCount) }
+    LaunchedEffect(state.scheduledCount) { if (state.scheduledCount != shownScheduled) { shownScheduled = state.scheduledCount; open = true } }
     var timeZones by remember(channelId) { mutableStateOf<ConversationTimeZones?>(null) }
     LaunchedEffect(channelId) { if (channelId != null) viewModel.conversationTimeZones(channelId)?.let { timeZones = it } }
     var editing by remember(channelId) { mutableStateOf<Pair<String, String>?>(null) }
@@ -358,11 +324,17 @@ private class ScheduleZones(val audience: ScheduleAudience, val theirs: Boolean,
                     else -> false
                 }
             }, enabled = !busy, label = { Text("Scheduled message") }, minLines = 2, maxLines = 5, textStyle = LocalTextStyle.current.copy(fontSize = 14.sp))
-        } else scheduledPreview(item)?.let {
-            Text(it, color = if (item.text.isBlank()) TextMuted else Text, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        } else scheduledPreview(item)?.let { preview ->
+            if (item.text.isBlank()) Text(preview, color = TextMuted, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            else {
+                // Formatted as sent messages are (bold, italic, strikethrough, underline, code, spoilers, quotes).
+                var revealed by remember(item.id) { mutableStateOf(emptySet<Int>()) }
+                val annotated = remember(preview, revealed) { messageText(preview, emptyList(), revealed = revealed) { revealed = revealed + it } }
+                MessageLinkText(annotated, color = Text, fontSize = 14.sp, maxLines = 2)
+            }
         }
         Text(scheduledRowWhen(item, zone, hour24, now), color = if (item.status == "failed") ErrorText else TextMuted, fontSize = 12.sp)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), itemVerticalAlignment = Alignment.CenterVertically) {
             if (draft != null) {
                 TextButton(stopEditing, enabled = !busy, shape = MaterialTheme.shapes.small, colors = neutralTextButtonColors()) { Text("Cancel") }
                 Button({ save(draft) }, enabled = !busy && item.canSaveText(draft), shape = MaterialTheme.shapes.small, colors = primaryButtonColors()) {
@@ -371,13 +343,15 @@ private class ScheduleZones(val audience: ScheduleAudience, val theirs: Boolean,
             } else {
                 TextButton(sendNow, enabled = !busy, shape = MaterialTheme.shapes.small, colors = neutralTextButtonColors()) { Text("Send now") }
                 var rescheduling by remember(item.id) { mutableStateOf(false) }
-                Box {
-                    TextButton({ rescheduling = true }, enabled = !busy, shape = MaterialTheme.shapes.small, colors = neutralTextButtonColors()) { Text("Reschedule") }
-                    ScheduleMenu(rescheduling, { rescheduling = false }, item.channelId, viewModel,
-                        { at, zone -> viewModel.rescheduleScheduled(item, at, zone) }, initial = runCatching { Instant.parse(item.sendAt) }.getOrNull())
+                TextButton({ rescheduling = true }, enabled = !busy, shape = MaterialTheme.shapes.small, colors = neutralTextButtonColors()) { Text("Reschedule") }
+                if (rescheduling) ScheduleDialog(item.channelId, viewModel, { rescheduling = false },
+                    { at, zone -> viewModel.rescheduleScheduled(item, at, zone) }, initial = runCatching { Instant.parse(item.sendAt) }.getOrNull())
+                IconButton({ viewModel.dismissScheduledError(); edit(item.text) }, Modifier.size(40.dp), enabled = !busy) {
+                    Icon(painterResource(R.drawable.lucide_pencil), "Edit", Modifier.size(16.dp), tint = if (busy) TextMuted.copy(alpha = 0.45f) else TextMuted)
                 }
-                TextButton({ viewModel.dismissScheduledError(); edit(item.text) }, enabled = !busy, shape = MaterialTheme.shapes.small, colors = neutralTextButtonColors()) { Text("Edit") }
-                TextButton(delete, enabled = !busy, shape = MaterialTheme.shapes.small, colors = neutralTextButtonColors(ErrorText)) { Text("Delete") }
+                IconButton(delete, Modifier.size(40.dp), enabled = !busy) {
+                    Icon(painterResource(R.drawable.lucide_trash_2), "Delete", Modifier.size(16.dp), tint = if (busy) ErrorText.copy(alpha = 0.45f) else ErrorText)
+                }
             }
         }
     }

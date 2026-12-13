@@ -1,7 +1,7 @@
 //! Forwarding, as on the egui desktop: the picker (search, a checkbox per
 //! destination, an optional note, "Forward (N)" and "Retry forwards", and
 //! the schedule clock beside Forward, which opens the composer's Schedule
-//! message menu) and the forwarded conversation behind a forward's "View
+//! message dialog) and the forwarded conversation behind a forward's "View
 //! conversation". A reader who can open the original goes straight to it
 //! instead. A child of `app`, so it reads and changes the app's state.
 
@@ -324,9 +324,9 @@ impl App {
                 app.send_forward(&send_token, true);
             }
         });
-        // With one destination chosen, the menu shows its readers' zones.
+        // With one destination chosen, the dialog shows its readers' zones.
         let weak = Rc::downgrade(self);
-        schedule.connect_clicked(move |button| {
+        schedule.connect_clicked(move |_| {
             let Some(app) = weak.upgrade() else { return };
             let single = match &app.forwarding.borrow().dialog {
                 Some(Dialog {
@@ -339,7 +339,7 @@ impl App {
                 _ => None,
             };
             if let Some(channel) = single {
-                app.open_schedule_menu(button.upcast_ref(), Target::Forward, channel);
+                app.open_schedule(Target::Forward, channel);
             }
         });
         self.forwarding.borrow_mut().dialog = Some(Dialog {
@@ -862,7 +862,8 @@ impl App {
         }
         if close {
             self.close_forward();
-            // As after scheduling from the composer.
+            // `Scheduled for <when>.`: the forwards may not be in this
+            // conversation's list.
             if let Some(at) = confirmed {
                 self.show_scheduled_for(at);
             }

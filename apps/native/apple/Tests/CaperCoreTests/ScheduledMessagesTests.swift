@@ -40,7 +40,7 @@ private func scheduleBody(_ request: URLRequest) -> [String: Any] {
     return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
 }
 
-/// Scheduled messages (docs/media.md, "Scheduled messages"): presets, zones,
+/// Scheduled messages (docs/media.md, "Scheduled messages"): the picker's start, zones,
 /// wording, decoding, the list's upserts and the API calls.
 final class ScheduledMessagesTests: XCTestCase {
     private let newYork = TimeZone(identifier: "America/New_York")!
@@ -53,10 +53,6 @@ final class ScheduledMessagesTests: XCTestCase {
     private func plain(_ text: String) -> String {
         text.replacingOccurrences(of: "\u{202F}", with: " ").replacingOccurrences(of: "\u{00A0}", with: " ")
     }
-    private func titles(_ now: String, _ zone: TimeZone? = nil) -> [String] {
-        let zone = zone ?? newYork
-        return ScheduleTime.presets(now: at(now), zone: zone).map { plain(ScheduleTime.title($0, in: zone, locale: locale)) }
-    }
 
     private func scheduledJSON(id: String? = nil, status: String = "pending", sendAt: String = "2026-12-01T14:00:00.000Z",
                                text: String = "See you", failure: String? = nil) -> String {
@@ -68,47 +64,20 @@ final class ScheduledMessagesTests: XCTestCase {
         try JSONDecoder().decode(ScheduledMessage.self, from: Data(scheduledJSON(id: id, status: status, sendAt: sendAt, failure: failure).utf8))
     }
 
-    // MARK: Presets
+    // MARK: Where the picker starts
 
-    func testPresetsOfferLaterTodayTomorrowAndMonday() {
-        // Tuesday 8:30 AM in New York: 9:00 AM is under an hour away, 1:00 PM is not.
-        XCTAssertEqual(titles("2026-11-24T13:30:00Z"), ["Later today at 1:00 PM", "Tomorrow at 9:00 AM", "Monday at 9:00 AM"])
-        let tuesday = ScheduleTime.presets(now: at("2026-11-24T13:30:00Z"), zone: newYork)
-        XCTAssertEqual(tuesday.map(\.date), [at("2026-11-24T18:00:00Z"), at("2026-11-25T14:00:00Z"), at("2026-11-30T14:00:00Z")])
-        // Exactly an hour before 1:00 PM still counts.
-        XCTAssertEqual(titles("2026-11-24T17:00:00Z").first, "Later today at 1:00 PM")
-        // Early morning: 9:00 AM itself.
-        XCTAssertEqual(titles("2026-11-24T11:00:00Z").first, "Later today at 9:00 AM")
-        // 5:30 PM: 6:00 PM is too close, so no Later today.
-        XCTAssertEqual(titles("2026-11-24T22:30:00Z"), ["Tomorrow at 9:00 AM", "Monday at 9:00 AM"])
-    }
-
-    func testMondayIsSkippedWhenItIsTomorrowAndIsNextMondayOnAMonday() {
-        // Sunday 10:00 AM: Tomorrow at 9:00 AM is Monday already.
-        XCTAssertEqual(titles("2026-11-29T15:00:00Z"), ["Later today at 1:00 PM", "Tomorrow at 9:00 AM"])
-        // Monday 10:00 AM: Monday's preset is a week away.
-        XCTAssertEqual(titles("2026-11-30T15:00:00Z"), ["Later today at 1:00 PM", "Tomorrow at 9:00 AM", "Next Monday at 9:00 AM"])
-        let monday = ScheduleTime.presets(now: at("2026-11-30T15:00:00Z"), zone: newYork)
-        XCTAssertEqual(monday.last?.kind, .nextMonday)
-        XCTAssertEqual(monday.last?.date, at("2026-12-07T14:00:00Z"))
-    }
-
-    func testNineAMStaysNineAMAcrossDaylightSavingChanges() {
-        // Saturday evening before clocks fall back (Nov 1): Sunday 9:00 AM is EST.
-        let fall = ScheduleTime.presets(now: at("2026-11-01T00:00:00Z"), zone: newYork)
-        XCTAssertEqual(fall.map(\.kind), [.tomorrow, .monday])
-        XCTAssertEqual(fall.map(\.date), [at("2026-11-01T14:00:00Z"), at("2026-11-02T14:00:00Z")])
-        // Saturday night before clocks spring forward (Mar 8): Sunday 9:00 AM is EDT.
-        let spring = ScheduleTime.presets(now: at("2026-03-08T03:00:00Z"), zone: newYork)
-        XCTAssertEqual(spring.first?.date, at("2026-03-08T13:00:00Z"))
-        XCTAssertEqual(ScheduleTime.time(hour: 9, daysAfter: 2, from: at("2026-03-08T03:00:00Z"), in: newYork), at("2026-03-09T13:00:00Z"))
-    }
-
-    func testPresetsUseTheChosenZonesNineAM() {
-        // Tuesday 8:30 AM in New York is 1:30 PM in London: London's presets are London's 9:00 AM.
-        let presets = ScheduleTime.presets(now: at("2026-11-24T13:30:00Z"), zone: london)
-        XCTAssertEqual(presets.map(\.kind), [.laterToday, .tomorrow, .monday])
-        XCTAssertEqual(presets.map(\.date), [at("2026-11-24T18:00:00Z"), at("2026-11-25T09:00:00Z"), at("2026-11-30T09:00:00Z")])
+    func testPickerStartsAtTheNextWholeHourStrictlyAfterNow() {
+        // 8:45 PM EST starts at 9:00 PM; exactly 9:00 PM starts at 10:00 PM.
+        XCTAssertEqual(ScheduleTime.nextHour(now: at("2026-11-25T01:45:00Z"), zone: newYork), at("2026-11-25T02:00:00Z"))
+        XCTAssertEqual(ScheduleTime.nextHour(now: at("2026-11-25T02:00:00Z"), zone: newYork), at("2026-11-25T03:00:00Z"))
+        // 11:30 PM starts at 12:00 AM tomorrow.
+        let midnight = ScheduleTime.nextHour(now: at("2026-11-25T04:30:00Z"), zone: newYork)
+        XCTAssertEqual(midnight, at("2026-11-25T05:00:00Z"))
+        XCTAssertEqual(ScheduleTime.calendar(newYork).component(.day, from: midnight), 25)
+        // Kolkata (UTC+5:30): 8:45 PM there (15:15Z) starts at its own 9:00 PM (15:30Z), not UTC's hour.
+        let kolkata = TimeZone(identifier: "Asia/Kolkata")!
+        XCTAssertEqual(ScheduleTime.nextHour(now: at("2026-11-24T15:15:00Z"), zone: kolkata), at("2026-11-24T15:30:00Z"))
+        XCTAssertEqual(ScheduleTime.nextHour(now: at("2026-11-24T15:30:00Z"), zone: kolkata), at("2026-11-24T16:30:00Z"))
     }
 
     // MARK: Time zones
@@ -122,14 +91,16 @@ final class ScheduledMessagesTests: XCTestCase {
         XCTAssertNil(mine.notice, "a one-to-one DM has no spread notice")
         XCTAssertEqual(mine.recipientTimeLabel, "Bob’s time")
         XCTAssertEqual(mine.zone, newYork)
-        XCTAssertEqual(mine.choices.map { plain($0.label) },
-                       ["Later today at 1:00 PM · 6:00 PM for Bob", "Tomorrow at 9:00 AM · 2:00 PM for Bob", "Monday at 9:00 AM · 2:00 PM for Bob"])
+        let onePM = at("2026-11-24T18:00:00Z")
+        XCTAssertEqual(mine.localTimes(for: onePM, viewer: newYork, locale: locale).map { "\($0.label) | \(plain($0.time))" },
+                       ["Bob | 6:00 PM"])
 
         let theirs = ScheduleMenu.build(now: now, viewer: newYork, zones: zones, recipientTime: true, locale: locale)
         XCTAssertEqual(theirs.zone, london, "the switch's zone is the one stored")
         XCTAssertTrue(theirs.usesRecipientZone)
-        XCTAssertEqual(theirs.choices.first?.date, at("2026-11-24T18:00:00Z"), "6:00 PM in London")
-        XCTAssertEqual(theirs.choices.first.map { plain($0.label) }, "Later today at 6:00 PM · 1:00 PM your time")
+        XCTAssertEqual(theirs.localTimes(for: onePM, viewer: newYork, locale: locale).map { "\($0.label) | \(plain($0.time))" },
+                       ["Your time | 1:00 PM"])
+        XCTAssertEqual(ScheduleTime.nextHour(now: now, zone: theirs.zone), at("2026-11-24T16:00:00Z"), "4:00 PM in London")
 
         // A recipient in your offset (or without a zone) gets neither.
         for other in [#""America/Toronto""#, "null"] {
@@ -138,7 +109,7 @@ final class ScheduledMessagesTests: XCTestCase {
             let menu = ScheduleMenu.build(now: now, viewer: newYork, zones: same, recipientTime: true, locale: locale)
             XCTAssertNil(menu.heading); XCTAssertNil(menu.recipientTimeLabel)
             XCTAssertEqual(menu.zone, newYork)
-            XCTAssertNil(menu.choices.first?.detail)
+            XCTAssertTrue(menu.localTimes(for: now, viewer: newYork, locale: locale).isEmpty)
         }
     }
 
@@ -186,11 +157,9 @@ final class ScheduledMessagesTests: XCTestCase {
         XCTAssertEqual(zones.examples(viewer: newYork, now: now, limit: 3).map(\.label), ["Dr. Backwood & 4 others", "Raj & 1 other", "Carol"])
         XCTAssertEqual(zones.examples(viewer: TimeZone(identifier: "Europe/Madrid")!, now: now, limit: 3).map(\.name),
                        ["Tom", "Raj", "Carol"])
-        // Wednesday 7:00 AM in New York: Later today at 9:00 AM is 3:00 PM in
-        // Madrid and 7:30 PM in Kolkata; 11:00 PM in Tokyo (same calendar date).
+        // Wednesday 9:00 AM in New York is 3:00 PM in Madrid, 7:30 PM in
+        // Kolkata and 11:00 PM in Tokyo (same calendar date).
         let menu = ScheduleMenu.build(now: now, viewer: newYork, zones: zones, recipientTime: false, locale: locale)
-        XCTAssertEqual(menu.choices.first.map { plain($0.label) },
-                       "Later today at 9:00 AM · 3:00 PM for Dr. Backwood & 4 others · 7:30 PM for Raj & 1 other")
         XCTAssertEqual(menu.localTimes(for: at("2026-12-02T14:00:00Z"), viewer: newYork, locale: locale).map { "\($0.label) | \(plain($0.time))" }, [
             "Dr. Backwood & 4 others | 3:00 PM",
             "Raj & 1 other | 7:30 PM",
@@ -539,7 +508,8 @@ final class ScheduledMessagesTests: XCTestCase {
         XCTAssertEqual(chat.draft, "", "scheduling clears the composer")
         XCTAssertNil(chat.replyTargets["channel"], "and its reply")
         XCTAssertEqual(chat.scheduledHere.map(\.id), [messageID])
-        XCTAssertEqual(chat.scheduleNotice?.hasPrefix("Scheduled for "), true)
+        XCTAssertNil(chat.scheduleNotice, "the composer's message shows in the list, without a confirmation")
+        XCTAssertEqual(chat.scheduledFromComposer, 1, "and the list opens on it")
 
         try await chat.editScheduled(chat.scheduledHere[0], text: "See you at 10")
         XCTAssertEqual((edited ?? [:]) as NSDictionary, ["text": "See you at 10"] as NSDictionary, "Edit sends the text alone")

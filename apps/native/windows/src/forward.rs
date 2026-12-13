@@ -897,7 +897,7 @@ impl App {
         match p {
             Part::Close => return self.dismiss_dialog(),
             Part::Forward(Control::Schedule) => {
-                // With one destination chosen, the menu shows its zones.
+                // With one destination chosen, the picker shows its zones.
                 let channel = match &f.view {
                     View::Picker(p) => p.single().map(str::to_owned),
                     _ => return,
