@@ -3540,8 +3540,12 @@ iframe only after Play (YouTube through `youtube-nocookie.com`; Twitch with
 `parent` set to the page's host). Native apps load `play`
 (`https://embed.caper.chat/play/{provider}/{id}`) in a web view: a page that holds
 only that provider's player, because YouTube needs a real website referrer and
-Twitch a `parent` domain. The page runs no script of its own, its CSP allows only
-the three players' frames, and it cannot be framed. Apps load `play` only from
+Twitch a `parent` domain. A player is black until its own script loads (several
+seconds on a phone for YouTube's), so after Play both the web card and the `play`
+page keep the poster (YouTube's thumbnail on `play`) with a spinner where Play was
+until the player's frame has loaded. The page's only script is that one line,
+allowed by hash; its CSP otherwise allows only the three players' frames and
+YouTube thumbnails, and it cannot be framed. Apps load `play` only from
 `embed.caper.chat` (or `embed.staging.caper.chat`), in a web view with no bridge
 to app code, no persistent storage, and every navigation away opened in the system
 browser.

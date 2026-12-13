@@ -7024,15 +7024,24 @@ a.chat-draft-preview {
   box-shadow: 0 2px 12px rgb(0 0 0 / 40%);
   transition: transform var(--motion-fast) var(--ease-out);
 }
-.chat-embed-player button:hover .chat-embed-play {
+.chat-embed-player button:enabled:hover .chat-embed-play {
   background: var(--action-hover);
   transform: scale(1.05);
+}
+.chat-embed-player button:disabled {
+  cursor: progress;
+}
+.chat-embed-play .chat-spinner {
+  width: 18px;
+  height: 18px;
+  border-color: color-mix(in srgb, var(--on-action) 25%, transparent);
+  border-top-color: var(--on-action);
 }
 @media (prefers-reduced-motion: reduce) {
   .chat-embed-play {
     transition: none;
   }
-  .chat-embed-player button:hover .chat-embed-play {
+  .chat-embed-player button:enabled:hover .chat-embed-play {
     transform: none;
   }
 }

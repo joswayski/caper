@@ -34,12 +34,15 @@ export function playerUrl(block: Extract<EmbedBlock, { type: "player" }>, host: 
   return `https://player.twitch.tv/?channel=${target}&${parent}`;
 }
 
+/** A player shows only black until its own script loads (YouTube's is over
+ * half a megabyte), so after Play the poster stays over it, with a spinner in
+ * place of Play, until its frame has loaded. */
 function Player({ block, title }: { block: Extract<EmbedBlock, { type: "player" }>; title: string }) {
-  const [playing, setPlaying] = useState(false);
+  const [state, setState] = useState<"poster" | "loading" | "playing">("poster");
   const size = fit(block.width, block.height);
   return (
     <div className="chat-embed-media chat-embed-player" style={size}>
-      {playing ? (
+      {state !== "poster" && (
         <iframe
           src={playerUrl(block, location.hostname)}
           title={title}
@@ -47,12 +50,19 @@ function Player({ block, title }: { block: Extract<EmbedBlock, { type: "player" 
           allowFullScreen
           referrerPolicy="strict-origin-when-cross-origin"
           sandbox="allow-scripts allow-same-origin allow-presentation allow-popups allow-popups-to-escape-sandbox"
+          onLoad={() => setState("playing")}
         />
-      ) : (
-        <button type="button" onClick={() => setPlaying(true)} aria-label={`Play ${title}`}>
+      )}
+      {state !== "playing" && (
+        <button
+          type="button"
+          onClick={() => setState("loading")}
+          disabled={state === "loading"}
+          aria-label={state === "loading" ? `Loading ${title}` : `Play ${title}`}
+        >
           {block.poster && <img src={block.poster} alt="" loading="lazy" referrerPolicy="no-referrer" />}
           <span className="chat-embed-play" aria-hidden="true">
-            <Play size={22} fill="currentColor" />
+            {state === "loading" ? <span className="chat-spinner" /> : <Play size={22} fill="currentColor" />}
           </span>
         </button>
       )}

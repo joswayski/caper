@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { afterEach, test, vi } from "vitest";
 import { fetchableUrl, safeFetch } from "./safe-fetch.mjs";
@@ -527,7 +528,14 @@ test("player blocks link to a page that holds only the provider's player", async
   assert.ok(
     html.includes('src="https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?autoplay=1&#38;playsinline=1&#38;start=90"'),
   );
-  assert.ok(!html.includes("<script"));
+  // Its only script is the one the CSP pins by hash, and the page covers the
+  // player with its poster until it loads.
+  const scripts = [...html.matchAll(/<script>([^<]*)<\/script>/g)].map((match) => match[1]);
+  assert.equal(scripts.length, 1);
+  assert.equal(html.split("<script").length, 2);
+  const hash = createHash("sha256").update(scripts[0]).digest("base64");
+  assert.ok(page.headers.get("content-security-policy").includes(`script-src 'sha256-${hash}';`));
+  assert.ok(html.includes('<img src="https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg"'));
 
   const twitch = await worker.fetch(new Request("https://embed.test/play/twitch/clip%3AFunny-1"), env);
   assert.ok((await twitch.text()).includes("clip=Funny-1&#38;parent=embed.test"));
