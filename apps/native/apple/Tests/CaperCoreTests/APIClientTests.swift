@@ -2707,6 +2707,10 @@ final class APIClientTests: XCTestCase {
             return (404, Data(#"{"error":"not found"}"#.utf8))
         }
         model.prefetch(space: space)
+        // Select requests the space beside the prefetch, so the click must
+        // come after the prefetch's request takes the failure.
+        for _ in 0..<500 where attempts == 0 { try? await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(attempts, 1, "the prefetch's request failed first")
         await model.select(space: space)
 
         XCTAssertEqual(model.selectedSpaceID, space.id)
