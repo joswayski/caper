@@ -176,14 +176,14 @@ pub(super) async fn deliver_pending(workers: &Workers) -> Result<bool, ()> {
              FROM due WHERE d.id=due.id
              RETURNING d.id, d.attempts, d.held, d.device_id, d.notification_id
          ), audience AS (
-             -- One message fans out to a delivery per recipient device: count
-             -- each channel's audience once per batch, not once per delivery.
+             -- Expansion stores each message's audience on its notifications;
+             -- count only for ones created before it did, once per batch.
              SELECT p.channel_id, p.actor_id,
                     (SELECT count(*) FROM public.space_members sm JOIN public.users u ON u.id=sm.user_id
                      WHERE sm.space_id=ch.space_id AND sm.deleted_at IS NULL AND u.deleted_at IS NULL AND sm.user_id<>p.actor_id
                      AND public.can_view_channel(ch.id,sm.user_id)) AS recipient_count
              FROM (SELECT DISTINCT n.channel_id, n.actor_id FROM claimed c
-                   JOIN public.notifications n ON n.id=c.notification_id) p
+                   JOIN public.notifications n ON n.id=c.notification_id WHERE n.audience IS NULL) p
              JOIN public.channels ch ON ch.id=p.channel_id
              LEFT JOIN public.spaces s ON s.id=ch.space_id
          )
@@ -237,7 +237,7 @@ pub(super) async fn deliver_pending(workers: &Workers) -> Result<bool, ()> {
                 COALESCE(author.external_id, m.payload->'author'->>'id', '') AS sender_id,
                 COALESCE(author.display_name, m.payload->'author'->>'name', '') AS sender,
                 author.avatar_id AS sender_avatar_id,
-                COALESCE(rc.recipient_count, 0) AS recipient_count,
+                COALESCE(n.audience, rc.recipient_count, 0)::bigint AS recipient_count,
                 recipient.external_id AS recipient,
                 recipient.id AS recipient_id,
                 COALESCE(ns.mobile, 'whenInactive') AS mobile

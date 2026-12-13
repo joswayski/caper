@@ -36,6 +36,7 @@ pub(crate) async fn joined(state: &AppState, participant: Uuid) -> Result<(), Ap
         return direct_call(state, pool, channel_id, participant, actor).await;
     };
     let mut tx = pool.begin().await.map_err(super::database_error)?;
+    let mut notified = Vec::new();
     sqlx::query(
         "INSERT INTO public.voice_notification_state(space_id) VALUES ($1) ON CONFLICT DO NOTHING",
     )
@@ -98,7 +99,7 @@ pub(crate) async fn joined(state: &AppState, participant: Uuid) -> Result<(), Ap
         .fetch_all(&mut *tx)
         .await
         .map_err(super::database_error)?;
-        super::consent_all(
+        notified = super::consent_all(
             &mut tx,
             &recipients,
             actor,
@@ -111,7 +112,9 @@ pub(crate) async fn joined(state: &AppState, participant: Uuid) -> Result<(), Ap
         sqlx::query("UPDATE public.voice_notification_state SET notified_at=clock_timestamp() WHERE space_id=$1")
             .bind(space).execute(&mut *tx).await.map_err(super::database_error)?;
     }
-    tx.commit().await.map_err(super::database_error)
+    tx.commit().await.map_err(super::database_error)?;
+    super::announce(state.chat.as_ref(), notified);
+    Ok(())
 }
 
 /// Whether anyone else already holds a working voice connection in `room`.
@@ -153,6 +156,7 @@ async fn direct_call(
     actor: i64,
 ) -> Result<(), ApiError> {
     let mut tx = pool.begin().await.map_err(super::database_error)?;
+    let mut notified = Vec::new();
     sqlx::query("SELECT 1 FROM public.channels WHERE id=$1 FOR NO KEY UPDATE")
         .bind(channel)
         .execute(&mut *tx)
@@ -186,7 +190,7 @@ async fn direct_call(
         .fetch_all(&mut *tx)
         .await
         .map_err(super::database_error)?;
-        super::consent_all(
+        notified = super::consent_all(
             &mut tx,
             &recipients,
             actor,
@@ -198,6 +202,7 @@ async fn direct_call(
         .map_err(super::database_error)?;
     }
     tx.commit().await.map_err(super::database_error)?;
+    super::announce(state.chat.as_ref(), notified);
     if let (true, Some(chat)) = (activated, &state.chat) {
         chat.wake.notify_one();
     }

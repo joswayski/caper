@@ -1557,7 +1557,7 @@ async fn add_space_member(
     .execute(&mut *tx)
     .await
     .map_err(database_error)?;
-    crate::push::consent(
+    let notified = crate::push::consent(
         &mut tx,
         member.0,
         principal.user.id,
@@ -1569,6 +1569,7 @@ async fn add_space_member(
     .map_err(database_error)?;
     let admin = crate::feedback::team_member(&mut tx, Some(member.0)).await?;
     tx.commit().await.map_err(database_error)?;
+    crate::push::announce(state.chat.as_ref(), notified);
     Ok((
         StatusCode::CREATED,
         Json(Member {

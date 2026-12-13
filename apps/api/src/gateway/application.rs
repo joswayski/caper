@@ -32,6 +32,9 @@ const PRESENCE_GRACE: Duration = Duration::from_secs(30);
 /// How often a gateway reads every watched person's status. Published changes
 /// arrive between sweeps; a sweep finds expired leases (people going offline).
 const PRESENCE_SWEEP: Duration = Duration::from_secs(10);
+/// How often a gateway reads every served account's newest notification.
+/// New notifications are announced and read at once; this catches lost ones.
+const NOTIFICATION_SWEEP: Duration = Duration::from_secs(15);
 
 #[cfg(test)]
 mod tests;
@@ -303,6 +306,11 @@ pub(super) struct Application {
     /// Set when published changes may have been missed, for a full sweep.
     presence_resync: std::sync::atomic::AtomicBool,
     presence_wake: tokio::sync::Notify,
+    /// Accounts served here with notifications created since the last read.
+    notification_changes: Mutex<std::collections::HashSet<i64>>,
+    /// Set when announcements may have been missed, for a full read.
+    notifications_resync: std::sync::atomic::AtomicBool,
+    notifications_wake: tokio::sync::Notify,
 }
 
 impl Application {
@@ -515,6 +523,27 @@ impl Application {
         self.presence_wake.notify_one();
     }
 
+    /// Accounts announced on `push::NOTIFICATIONS_TOPIC`. Only accounts with
+    /// a notification feed on this gateway are read.
+    pub(super) fn notifications_created(&self, users: impl Iterator<Item = i64>) {
+        let served: Vec<i64> = {
+            let feeds = self.notifications.lock().unwrap();
+            users.filter(|user| feeds.contains_key(user)).collect()
+        };
+        if served.is_empty() {
+            return;
+        }
+        self.notification_changes.lock().unwrap().extend(served);
+        self.notifications_wake.notify_one();
+    }
+
+    /// Like `presence_resync`, for notification announcements.
+    pub(super) fn notifications_resync(&self) {
+        self.notifications_resync
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.notifications_wake.notify_one();
+    }
+
     /// The change subscription (re)started: changes published before it may be
     /// lost, so read every watched person again now.
     pub(super) fn presence_resync(&self) {
@@ -578,6 +607,9 @@ impl Application {
             tokio::spawn(async move { app.watch_presence(&presence, &pool).await });
         }
         let app = self.clone();
+        let pool = chat.pool.clone();
+        tokio::spawn(async move { app.watch_notifications(&pool).await });
+        let app = self.clone();
         tokio::spawn(async move {
             loop {
                 let connection = app.broker.lock().unwrap().clone();
@@ -608,23 +640,6 @@ impl Application {
                         }
                     }
                 }
-                let accounts: Vec<i64> = {
-                    let mut feeds = app.notifications.lock().unwrap();
-                    feeds.retain(|_, feed| Arc::strong_count(feed) > 1);
-                    feeds.keys().copied().collect()
-                };
-                for chunk in accounts.chunks(256) {
-                    if let Ok(rows) = sqlx::query_as::<_, (i64, i64)>(
-                        "SELECT u.id,COALESCE((SELECT max(n.id) FROM public.notifications n WHERE n.user_id=u.id),0) FROM public.users u WHERE u.id=ANY($1)"
-                    ).bind(chunk).fetch_all(&chat.pool).await {
-                        let feeds = app.notifications.lock().unwrap();
-                        for (user, head) in rows {
-                            if let Some(feed) = feeds.get(&user) {
-                                feed.head.send_if_modified(|old| { if *old == head { false } else { *old = head; true } });
-                            }
-                        }
-                    }
-                }
                 {
                     let mut feeds = app.profiles.lock().unwrap();
                     feeds.retain(|_, feed| Arc::strong_count(feed) > 1);
@@ -632,6 +647,62 @@ impl Application {
                 tokio::time::sleep(Duration::from_secs(2)).await;
             }
         });
+    }
+
+    /// Moves each served account's notification head. Accounts announced on
+    /// `push::NOTIFICATIONS_TOPIC` are read at once; every served account is
+    /// read every `NOTIFICATION_SWEEP`, and after the broker subscription
+    /// restarts, in case an announcement was lost.
+    async fn watch_notifications(&self, pool: &sqlx::PgPool) {
+        let mut swept: Option<tokio::time::Instant> = None;
+        loop {
+            let full = self
+                .notifications_resync
+                .swap(false, std::sync::atomic::Ordering::AcqRel)
+                || swept.is_none_or(|at| at.elapsed() >= NOTIFICATION_SWEEP);
+            let changed = std::mem::take(&mut *self.notification_changes.lock().unwrap());
+            let accounts: Vec<i64> = {
+                let mut feeds = self.notifications.lock().unwrap();
+                if full {
+                    swept = Some(tokio::time::Instant::now());
+                    feeds.retain(|_, feed| Arc::strong_count(feed) > 1);
+                    feeds.keys().copied().collect()
+                } else {
+                    changed
+                        .into_iter()
+                        .filter(|user| feeds.contains_key(user))
+                        .collect()
+                }
+            };
+            let mut failed = false;
+            for chunk in accounts.chunks(256) {
+                match sqlx::query_as::<_, (i64, i64)>(
+                    "SELECT u.id,COALESCE((SELECT max(n.id) FROM public.notifications n WHERE n.user_id=u.id),0) FROM public.users u WHERE u.id=ANY($1)"
+                ).bind(chunk).fetch_all(pool).await {
+                    Ok(rows) => {
+                        let feeds = self.notifications.lock().unwrap();
+                        for (user, head) in rows {
+                            if let Some(feed) = feeds.get(&user) {
+                                feed.head.send_if_modified(|old| { if *old == head { false } else { *old = head; true } });
+                            }
+                        }
+                    }
+                    Err(_) => failed = true,
+                }
+            }
+            // A failed read is retried with a full read two seconds later.
+            if failed {
+                swept = None;
+            }
+            let due = swept.map_or_else(
+                || tokio::time::Instant::now() + Duration::from_secs(2),
+                |at| at + NOTIFICATION_SWEEP,
+            );
+            tokio::select! {
+                () = self.notifications_wake.notified() => {}
+                () = tokio::time::sleep_until(due) => {}
+            }
+        }
     }
 
     /// Keeps watched people's statuses current. Status transitions arrive on

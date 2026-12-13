@@ -222,7 +222,13 @@ async fn create(
             "complete profile required",
         ));
     }
-    let id = create_conversation(pool(&state)?, principal.user.id, &input.username).await?;
+    let id = create_conversation(
+        pool(&state)?,
+        state.chat.as_ref(),
+        principal.user.id,
+        &input.username,
+    )
+    .await?;
     conversation(pool(&state)?, principal.user.id, &id).await
 }
 
@@ -254,7 +260,12 @@ async fn resolve_recipient(
     Ok((peer, team))
 }
 
-async fn create_conversation(pool: &PgPool, user: i64, username: &str) -> Result<String, ApiError> {
+async fn create_conversation(
+    pool: &PgPool,
+    broker: Option<&chat::Chat>,
+    user: i64,
+    username: &str,
+) -> Result<String, ApiError> {
     let (peer, team) = resolve_recipient(pool, user, username).await?;
     let low = user.min(peer);
     let high = user.max(peer);
@@ -324,12 +335,15 @@ async fn create_conversation(pool: &PgPool, user: i64, username: &str) -> Result
         .bind(&id).fetch_one(&mut *tx).await.map_err(|_|chat::unavailable())?;
     sqlx::query("INSERT INTO public.direct_conversations (channel_id,low_user_id,high_user_id,requested_by,accepted_at) VALUES ($1,$2,$3,$4,CASE WHEN $5 THEN now() END)")
         .bind(channel).bind(low).bind(high).bind(user).bind(accepted).execute(&mut *tx).await.map_err(|_|chat::unavailable())?;
-    if !accepted {
+    let notified = if accepted {
+        Vec::new()
+    } else {
         crate::push::consent(&mut tx, peer, user, "direct.request", None, Some(channel))
             .await
-            .map_err(|_| chat::unavailable())?;
-    }
+            .map_err(|_| chat::unavailable())?
+    };
     tx.commit().await.map_err(|_| chat::unavailable())?;
+    crate::push::announce(broker, notified);
     Ok(id)
 }
 

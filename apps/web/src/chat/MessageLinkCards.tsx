@@ -128,12 +128,16 @@ function MessageLinkCard({ link, href }: { link: MessageLink; href: string }) {
       );
     };
     load();
-    const timer = setInterval(load, REFRESH_MS);
+    // Refresh only while someone is using the window: one left open in the
+    // background catches up when it is focused again.
+    const timer = setInterval(() => document.hasFocus() && load(), REFRESH_MS);
     document.addEventListener("visibilitychange", load);
+    window.addEventListener("focus", load);
     return () => {
       cancelled = true;
       clearInterval(timer);
       document.removeEventListener("visibilitychange", load);
+      window.removeEventListener("focus", load);
     };
   }, [link.channel, link.message]);
   // Loading and failures keep the plain link above; no card claims anything yet.

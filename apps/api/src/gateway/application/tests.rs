@@ -944,20 +944,23 @@ async fn account_notifications_skip_history_replay_gaps_and_recheck_private_acce
         .unwrap();
     let session: i64 = sqlx::query_scalar("INSERT INTO public.chat_sessions(external_id,token_hash,user_id,name,account_session_hash) VALUES($1,$2,$3,'Sender',$4) RETURNING id")
         .bind(crate::auth::random_id(12)).bind(Sha256::digest(b"notification-test-chat").to_vec()).bind(sender).bind(&users[0].2).fetch_one(&pool).await.unwrap();
+    let broker = redis::Client::open(std::env::var("CHAT_TEST_VALKEY_URL").unwrap()).unwrap();
+    let chat = Chat::new(pool.clone(), broker.clone());
     let insert = |seq: i64, user: i64| {
         let pool = pool.clone();
+        let chat = chat.clone();
         async move {
             let message: i64 = sqlx::query_scalar("INSERT INTO public.messages(external_id,channel_id,session_id,client_message_id,request_hash,channel_seq,payload) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id")
                 .bind(crate::auth::random_id(15)).bind(channel).bind(session).bind(Uuid::new_v4()).bind(vec![1u8]).bind(seq)
                 .bind(json!({"content":{"version":1,"type":"text","text":"private preview"}})).fetch_one(&pool).await.unwrap();
-            sqlx::query_scalar::<_, i64>("INSERT INTO public.notifications(user_id,kind,message_id,channel_id,space_id,actor_id) VALUES($1,'channel.message',$2,$3,$4,$5) RETURNING id")
-                .bind(user).bind(message).bind(channel).bind(space).bind(sender).fetch_one(&pool).await.unwrap()
+            let id = sqlx::query_scalar::<_, i64>("INSERT INTO public.notifications(user_id,kind,message_id,channel_id,space_id,actor_id) VALUES($1,'channel.message',$2,$3,$4,$5) RETURNING id")
+                .bind(user).bind(message).bind(channel).bind(space).bind(sender).fetch_one(&pool).await.unwrap();
+            crate::push::announce(Some(&chat), vec![user]);
+            id
         }
     };
     let historical = insert(1, recipient).await;
     insert(2, users[2].0).await; // Global IDs are deliberately not contiguous per account.
-    let broker = redis::Client::open(std::env::var("CHAT_TEST_VALKEY_URL").unwrap()).unwrap();
-    let chat = Chat::new(pool.clone(), broker.clone());
     let mut state = AppState::with_database(
         Config::test(false),
         Arc::new(Cloudflare::new()),
@@ -993,8 +996,11 @@ async fn account_notifications_skip_history_replay_gaps_and_recheck_private_acce
     next(&mut socket, "subscribed", Some("alerts")).await;
     // Do not discard notification frames while waiting for an unrelated error:
     // an unchanged head must not insert another ready before the live event.
+    let started = tokio::time::Instant::now();
     let live = insert(3, recipient).await;
     let event = next(&mut socket, "event", Some("alerts")).await["event"].clone();
+    // The announcement delivers it, well before the gateway's next full sweep.
+    assert!(started.elapsed() < Duration::from_secs(5));
     assert_eq!(event["type"], "notification.created");
     assert_eq!(event["seq"], live.to_string());
     assert_eq!(event["senderAvatarId"], 317);

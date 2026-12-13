@@ -181,7 +181,7 @@ pub(super) async fn add_channel_member(
     }
     sqlx::query("INSERT INTO public.channel_invitations(channel_id,user_id,status) VALUES($1,$2,'pending') ON CONFLICT(channel_id,user_id) DO UPDATE SET status='pending',updated_at=now()")
         .bind(id).bind(member.0).execute(&mut *tx).await.map_err(database_error)?;
-    crate::push::consent(
+    let notified = crate::push::consent(
         &mut tx,
         member.0,
         principal.user.id,
@@ -194,6 +194,7 @@ pub(super) async fn add_channel_member(
     let admin = crate::feedback::team_member(&mut tx, Some(member.0)).await?;
     tx.commit().await.map_err(database_error)?;
     crate::profiles::detail_changed(&state, space_id);
+    crate::push::announce(state.chat.as_ref(), notified);
     Ok((
         StatusCode::CREATED,
         Json(Member {

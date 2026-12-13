@@ -198,7 +198,8 @@ this phone" off on that phone:
   `{"aps":{"alert":{"title","body"},"sound":"default","thread-id","mutable-content":1,"badge"},"kind","messageId","sender","senderId","senderAvatarId","spaceId","channelId","conversationTitle","recipientCount"}`;
   DMs carry `conversationId` instead of `spaceId`/`channelId`. Avatar is a
   numeric ID or null; channel payloads also carry the conversation title and
-  reader count for Apple's group metadata.
+  reader count for Apple's group metadata. Expansion counts a channel's readers
+  once per message and stores it on each notification (`audience`).
 - FCM HTTP v1, data only (the app builds the notification): `android.priority: HIGH`,
   `ttl: "86400s"` (`"300s"` for `voice.started`), `collapse_key` = the grouping
   key. String data: `kind`, `messageId`, `conversationId` (DMs) or `spaceId` +
@@ -259,8 +260,12 @@ download, OS timeout) keeps the caption/file description and sender artwork.
   `senderId`, `senderAvatarId`, `createdAt` and the same routing IDs as phone push.
 - Notification IDs are sparse per account. `ready` carries a decimal-string
   `cursor`, including suppressed rows. The gateway rechecks session validity,
-  access, blocks, consent, preferences, mutes and DM reads, and polls
-  watched-account heads every two seconds.
+  access, blocks, consent, preferences, mutes and DM reads. Whatever creates
+  notifications (expansion, voice-start fanout, invitations, message requests)
+  announces the accounts on `caper:notifications:v1` after it commits; each
+  gateway reads only the announced accounts it serves, and reads every served
+  account's head every 15 seconds and after its broker subscription restarts,
+  in case an announcement was lost.
 - Web uses the browser `Notification` API. **Settings → Notifications → On
   this browser** requests permission only after a click and offers a local
   toggle. Storage/Web Locks coordinate tabs and keep only bounded message IDs,

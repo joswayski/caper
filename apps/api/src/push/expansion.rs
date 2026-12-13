@@ -238,6 +238,27 @@ pub(super) async fn expand(
         _ => (None, Vec::new()),
     };
     let devices = devices(workers, &recipients, presence_required).await?;
+    // iPhone titles a channel alert "To you & N others": count the channel's
+    // readers once here, not once per delivery batch. DMs leave it at 0.
+    let audience: Option<i64> = match &source {
+        Some(source) if !devices.is_empty() => match source.space_id {
+            Some(_) => Some(
+                sqlx::query_scalar(
+                    "SELECT count(*) FROM public.channels c
+                     JOIN public.space_members sm ON sm.space_id=c.space_id AND sm.deleted_at IS NULL
+                     JOIN public.users u ON u.id=sm.user_id AND u.deleted_at IS NULL
+                     WHERE c.id=$1 AND sm.user_id<>$2 AND public.can_view_channel(c.id,sm.user_id)",
+                )
+                .bind(source.channel_id)
+                .bind(source.author)
+                .fetch_one(pool)
+                .await
+                .map_err(|_| ())?,
+            ),
+            None => Some(0),
+        },
+        _ => None,
+    };
     let mut tx = pool.begin().await.map_err(|_| ())?;
     if let Some(source) = &source
         && !recipients.is_empty()
@@ -253,8 +274,8 @@ pub(super) async fn expand(
             .await
             .map_err(|_| ())?;
         sqlx::query(
-            "INSERT INTO public.notifications (user_id,kind,message_id,channel_id,space_id,actor_id)
-             SELECT r.user_id, r.kind, $3, $4, $5, $6 FROM UNNEST($1::bigint[], $2::text[]) AS r(user_id, kind)
+            "INSERT INTO public.notifications (user_id,kind,message_id,channel_id,space_id,actor_id,audience)
+             SELECT r.user_id, r.kind, $3, $4, $5, $6, $7 FROM UNNEST($1::bigint[], $2::text[]) AS r(user_id, kind)
              ON CONFLICT (message_id,user_id) DO NOTHING",
         )
         .bind(&ids)
@@ -263,6 +284,7 @@ pub(super) async fn expand(
         .bind(source.channel_id)
         .bind(source.space_id)
         .bind(source.author)
+        .bind(audience.map(|count| i32::try_from(count).unwrap_or(i32::MAX)))
         .execute(&mut *tx)
         .await
         .map_err(|_| ())?;
@@ -292,6 +314,10 @@ pub(super) async fn expand(
     .await
     .map_err(|_| ())?;
     tx.commit().await.map_err(|_| ())?;
+    super::announce(
+        workers.chat.as_ref(),
+        recipients.iter().map(|r| r.id).collect(),
+    );
     if !recipients.is_empty() {
         tracing::info!(
             event_name = "notifications_created",

@@ -1794,6 +1794,8 @@ fn reading(
 
 /// How often the worker looks for input in other apps (`system_idle`).
 const SYSTEM_INPUT_EVERY: Duration = Duration::from_secs(10);
+/// The least time between two read acknowledgements for one channel.
+const CHANNEL_READ_SPACING: Duration = Duration::from_secs(1);
 
 fn manage<H: Host>(
     api: Api,
@@ -1812,12 +1814,74 @@ fn manage<H: Host>(
     // Input anywhere on the computer counts as using Caper here, as in
     // Discord's desktop app: every 10 s, input since the last look is activity.
     let mut looked = Instant::now();
+    // Each channel's last read acknowledgement, and a newer one held until
+    // `CHANNEL_READ_SPACING` has passed, as web, Android and Apple do.
+    let mut channel_reads: BTreeMap<String, (Instant, Option<Command>)> = BTreeMap::new();
     loop {
-        let command = match incoming
-            .recv_timeout((looked + SYSTEM_INPUT_EVERY).saturating_duration_since(Instant::now()))
-        {
-            Ok(command) => command,
+        let now = Instant::now();
+        let mut due = None;
+        channel_reads.retain(|_, (sent, held)| {
+            if now < *sent + CHANNEL_READ_SPACING {
+                return true;
+            }
+            if due.is_none() {
+                due = held.take();
+            }
+            held.is_some()
+        });
+        let wake = channel_reads
+            .values()
+            .filter(|(_, held)| held.is_some())
+            .map(|(sent, _)| *sent + CHANNEL_READ_SPACING)
+            .fold(looked + SYSTEM_INPUT_EVERY, Instant::min);
+        // A held read whose spacing has passed goes out like a new one.
+        let received = match due {
+            Some(read) => Ok(read),
+            None => incoming.recv_timeout(wake.saturating_duration_since(now)),
+        };
+        let command = match received {
+            Ok(Command::ReadChannel {
+                epoch,
+                token,
+                space,
+                channel,
+                seq,
+            }) => {
+                let read = Command::ReadChannel {
+                    epoch,
+                    token,
+                    space,
+                    channel: channel.clone(),
+                    seq,
+                };
+                match channel_reads.get_mut(&channel) {
+                    Some((sent, held)) if sent.elapsed() < CHANNEL_READ_SPACING => {
+                        *held = Some(read);
+                        continue;
+                    }
+                    _ => {
+                        channel_reads.insert(channel, (Instant::now(), None));
+                        read
+                    }
+                }
+            }
+            Ok(command) => {
+                // Mark unread moves the position back; a held read must not
+                // move it forward again.
+                if let Command::MarkUnread {
+                    target: crate::api::UnreadTarget::Channel { channel, .. },
+                    ..
+                } = &command
+                    && let Some((_, held)) = channel_reads.get_mut(channel)
+                {
+                    *held = None;
+                }
+                command
+            }
             Err(mpsc::RecvTimeoutError::Timeout) => {
+                if looked.elapsed() < SYSTEM_INPUT_EVERY {
+                    continue;
+                }
                 let since = std::mem::replace(&mut looked, Instant::now()).elapsed();
                 if crate::system_idle::idle().is_some_and(|idle| idle < since) {
                     Command::Activity
@@ -4167,6 +4231,41 @@ mod tests {
             "Couldn\u{2019}t open this conversation."
         );
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn channel_reads_go_out_once_a_second_with_the_newest_held() {
+        let (api, server, bodies) = serve(vec![
+            ("POST /api/spaces/s/channels/c/read", "200 OK", "{}"),
+            ("POST /api/spaces/s/channels/c/read", "200 OK", "{}"),
+        ]);
+        let worker = super::Worker::new(api, crate::host::Quiet);
+        let started = std::time::Instant::now();
+        for seq in ["1", "2", "3"] {
+            worker.send(super::Command::ReadChannel {
+                epoch: 0,
+                token: "account".into(),
+                space: "s".into(),
+                channel: "c".into(),
+                seq: seq.into(),
+            });
+        }
+        let mut read = Vec::new();
+        while let Ok(event) = worker
+            .events
+            .recv_timeout(std::time::Duration::from_millis(2500))
+        {
+            if let super::Event::ChannelRead { seq, result, .. } = event {
+                result.unwrap();
+                read.push((seq, started.elapsed()));
+            }
+        }
+        assert_eq!(read.len(), 2, "{read:?}");
+        assert_eq!(read[0].0, "1");
+        assert_eq!(read[1].0, "3", "the held read is the newest");
+        assert!(read[1].1 >= std::time::Duration::from_secs(1));
+        server.join().unwrap();
+        assert_eq!(*bodies.lock().unwrap(), [r#"{"seq":"1"}"#, r#"{"seq":"3"}"#]);
     }
 
     #[test]

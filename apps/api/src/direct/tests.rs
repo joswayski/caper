@@ -36,7 +36,7 @@ async fn unread_counts_messages_not_activity_or_own_messages(pool: PgPool) {
         users.push(user);
         sessions.push(session);
     }
-    let id = create_conversation(&pool, users[0], "sender")
+    let id = create_conversation(&pool, None, users[0], "sender")
         .await
         .unwrap();
     let channel: i64 = sqlx::query_scalar("SELECT id FROM channels WHERE external_id=$1")
@@ -234,8 +234,8 @@ async fn two_person_privacy_durability_read_cursors_and_gateway_replay(pool: PgP
         );
     }
     let (notes, reopened) = tokio::join!(
-        create_conversation(&pool, users[0], "alice"),
-        create_conversation(&pool, users[0], " @ALICE ")
+        create_conversation(&pool, None, users[0], "alice"),
+        create_conversation(&pool, None, users[0], " @ALICE ")
     );
     let notes = notes.unwrap();
     assert_eq!(
@@ -303,13 +303,13 @@ async fn two_person_privacy_durability_read_cursors_and_gateway_replay(pool: PgP
     );
     assert!(mark_read(&pool, users[1], &notes, 1, false).await.is_err());
     assert!(
-        create_conversation(&pool, users[0], "missing")
+        create_conversation(&pool, None, users[0], "missing")
             .await
             .is_err()
     );
     let (one, other) = tokio::join!(
-        create_conversation(&pool, users[0], " @BOB "),
-        create_conversation(&pool, users[1], "alice")
+        create_conversation(&pool, None, users[0], " @BOB "),
+        create_conversation(&pool, None, users[1], "alice")
     );
     let id = one.unwrap();
     assert_eq!(id, other.unwrap());
@@ -1524,7 +1524,9 @@ async fn recipient_lookup_confirms_without_creating_and_shares_the_lookup_budget
         );
     }
     // An incoming request stays pending until the separate create/accept action.
-    let conversation = create_conversation(&pool, ids[1], "sender").await.unwrap();
+    let conversation = create_conversation(&pool, None, ids[1], "sender")
+        .await
+        .unwrap();
     assert_eq!(
         request(
             &app,
@@ -1543,7 +1545,7 @@ async fn recipient_lookup_confirms_without_creating_and_shares_the_lookup_budget
         "incoming"
     );
     assert_eq!(
-        create_conversation(&pool, ids[0], "recipient")
+        create_conversation(&pool, None, ids[0], "recipient")
             .await
             .unwrap(),
         conversation
@@ -1574,7 +1576,7 @@ async fn recipient_lookup_confirms_without_creating_and_shares_the_lookup_budget
         );
     }
     assert_eq!(
-        create_conversation(&pool, ids[0], "recipient")
+        create_conversation(&pool, None, ids[0], "recipient")
             .await
             .unwrap_err()
             .status,
@@ -1614,14 +1616,14 @@ async fn username_lookups_are_rate_limited_before_revealing_accounts(pool: PgPoo
         } else {
             ("private".to_owned(), StatusCode::FORBIDDEN)
         };
-        let error = create_conversation(&pool, users[0], &username)
+        let error = create_conversation(&pool, None, users[0], &username)
             .await
             .unwrap_err();
         assert_eq!(error.status, expected, "{username}");
     }
     // Once the hour's budget is spent, neither answer is given.
     for username in ["missing", "private", "other"] {
-        let error = create_conversation(&pool, users[0], username)
+        let error = create_conversation(&pool, None, users[0], username)
             .await
             .unwrap_err();
         assert_eq!(error.status, StatusCode::TOO_MANY_REQUESTS, "{username}");
@@ -1634,13 +1636,21 @@ async fn username_lookups_are_rate_limited_before_revealing_accounts(pool: PgPoo
             .unwrap();
     assert_eq!(invitations, 5);
     // Other accounts keep their own budget, and a new window starts after an hour.
-    assert!(create_conversation(&pool, users[2], "prober").await.is_ok());
+    assert!(
+        create_conversation(&pool, None, users[2], "prober")
+            .await
+            .is_ok()
+    );
     sqlx::query("UPDATE space_invite_limits SET direct_window_start=now()-interval '1 hour' WHERE user_id=$1")
         .bind(users[0])
         .execute(&pool)
         .await
         .unwrap();
-    assert!(create_conversation(&pool, users[0], "other").await.is_ok());
+    assert!(
+        create_conversation(&pool, None, users[0], "other")
+            .await
+            .is_ok()
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -1688,7 +1698,7 @@ async fn groups_admit_known_people_reuse_matching_members_and_end_access_on_leav
         .execute(&pool)
         .await
         .unwrap();
-    let cy_dm = create_conversation(&pool, users["owner"], "cy")
+    let cy_dm = create_conversation(&pool, None, users["owner"], "cy")
         .await
         .unwrap();
     accept_request(&mut pool.acquire().await.unwrap(), &cy_dm, users["cy"])
@@ -1897,7 +1907,7 @@ async fn call_records_start_answer_and_end_once(pool: PgPool) {
         .unwrap();
         users.push(user);
     }
-    let id = create_conversation(&pool, users[0], "callee")
+    let id = create_conversation(&pool, None, users[0], "callee")
         .await
         .unwrap();
     let channel: i64 = sqlx::query_scalar("SELECT id FROM channels WHERE external_id=$1")

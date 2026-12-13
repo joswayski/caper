@@ -466,6 +466,8 @@ public final class AppModel {
         if let root { chat.heldUnreadThread = root }
         let attempt = generation, api = api
         let spaceID = detail?.space.id, direct = selectedDirectMessageID
+        // A read still waiting to go out would move the position forward again.
+        if root == nil, direct == nil { delayedChannelReads[channel] = nil }
         Task {
             do {
                 if let root { try await api.markThreadRead(channelID: channel, rootID: root, seq: seq, markUnread: true) }
@@ -754,6 +756,11 @@ public final class AppModel {
     /// The read cursor being sent for each conversation, so overlapping
     /// events don't send the same one twice.
     @ObservationIgnored private var sendingReads: [String: String] = [:]
+    /// When each channel's read was last sent. A busy open channel
+    /// acknowledges at most once a second, as on the web.
+    @ObservationIgnored private var channelReadSentAt: [String: ContinuousClock.Instant] = [:]
+    /// The newest read position waiting out that second, by channel.
+    @ObservationIgnored private var delayedChannelReads: [String: (spaceID: String, cursor: String)] = [:]
     public var openingSpaceID: String?
     public var openingChannelID: String?
     /// Voice availability by media root ("general" or a channel id); nil while unchecked.
@@ -2531,7 +2538,25 @@ public final class AppModel {
               let spaceID = detail?.space.id, !spaceID.isEmpty, let id = selectedChannelID,
               let history = chat.currentSnapshot(), history.channel?.id == id, history.hasNewer != true,
               advances(history.cursor, past: channelReads[id] ?? "0", of: id) else { return }
-        let attempt = generation, cursor = history.cursor
+        if let last = channelReadSentAt[id], ContinuousClock.now - last < .seconds(1) {
+            let waiting = delayedChannelReads[id] != nil
+            delayedChannelReads[id] = (spaceID, history.cursor)
+            guard !waiting else { return }
+            let attempt = generation
+            Task { [weak self] in
+                try? await Task.sleep(until: last + .seconds(1), clock: .continuous)
+                guard let self, generation == attempt, let read = delayedChannelReads.removeValue(forKey: id),
+                      advances(read.cursor, past: channelReads[id] ?? "0", of: id) else { return }
+                sendChannelRead(spaceID: read.spaceID, id: id, cursor: read.cursor)
+            }
+            return
+        }
+        sendChannelRead(spaceID: spaceID, id: id, cursor: history.cursor)
+    }
+
+    private func sendChannelRead(spaceID: String, id: String, cursor: String) {
+        let attempt = generation
+        channelReadSentAt[id] = .now
         sendingReads[id] = cursor
         Task {
             defer { if sendingReads[id] == cursor { sendingReads[id] = nil } }

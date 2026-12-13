@@ -25,6 +25,11 @@ internal class ReadMarkerQueue<T> {
         return waiting.remove(id)
     }
 
+    /** Mark unread: a newer position waiting to go would move it forward again. */
+    fun discard(id: String) {
+        waiting.remove(id)
+    }
+
     /** Signing in or out: nothing is in flight for the next account. */
     fun clear() {
         inFlight.clear()

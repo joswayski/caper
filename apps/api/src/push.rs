@@ -673,6 +673,8 @@ pub(crate) struct Workers {
     presence: Arc<tokio::sync::Mutex<(Option<Presence>, Option<tokio::time::Instant>)>>,
     idle_timeout: Duration,
     deliveries: Arc<Notify>,
+    /// Announces new notifications to gateways.
+    chat: Option<Chat>,
 }
 
 impl Workers {
@@ -690,6 +692,7 @@ impl Workers {
             presence: Arc::new(tokio::sync::Mutex::new((None, None))),
             idle_timeout,
             deliveries: Arc::new(Notify::new()),
+            chat: None,
         }
     }
 
@@ -759,6 +762,7 @@ pub(crate) fn start(
         idle_timeout(environment)?,
     );
     workers.cdn = chat.cdn.clone();
+    workers.chat = Some(chat.clone());
     tracing::info!(
         event_name = "notifications_enabled",
         platforms = ?push.platforms().iter().map(|p| p.name()).collect::<Vec<_>>(),
@@ -904,8 +908,28 @@ pub(crate) async fn enqueue(
     Ok(())
 }
 
+/// Accounts with new notifications, `{"users":[id,…]}`, published after the
+/// commit that created them. Gateways read those accounts' newest
+/// notification at once instead of polling every connected account.
+pub(crate) const NOTIFICATIONS_TOPIC: &str = "caper:notifications:v1";
+
+/// Tells gateways that `users` have new notifications. Call after the commit
+/// that created them. Best effort and off the caller's path: gateways also
+/// check every account they serve on a slower timer.
+pub(crate) fn announce(chat: Option<&Chat>, users: Vec<i64>) {
+    let Some(chat) = chat.cloned() else { return };
+    if users.is_empty() {
+        return;
+    }
+    tokio::spawn(async move {
+        chat.publish(NOTIFICATIONS_TOPIC, &json!({ "users": users }))
+            .await;
+    });
+}
+
 /// The caller already holds the recipient lock, serializing account cursor IDs.
 /// The notification and its deliveries commit atomically with the consent request.
+/// Returns the accounts notified, for [`announce`] after the commit.
 pub(crate) async fn consent(
     connection: &mut sqlx::PgConnection,
     recipient: i64,
@@ -913,7 +937,7 @@ pub(crate) async fn consent(
     kind: &str,
     space: Option<i64>,
     channel: Option<i64>,
-) -> Result<(), sqlx::Error> {
+) -> Result<Vec<i64>, sqlx::Error> {
     consent_all(connection, &[recipient], actor, kind, space, channel).await
 }
 
@@ -926,29 +950,30 @@ pub(crate) async fn consent_all(
     kind: &str,
     space: Option<i64>,
     channel: Option<i64>,
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
+) -> Result<Vec<i64>, sqlx::Error> {
+    sqlx::query_scalar(
         "WITH created AS (
            INSERT INTO public.notifications(user_id,kind,space_id,channel_id,actor_id)
            SELECT r.id,$2,$3,$4,$5 FROM unnest($1::bigint[]) AS r(id) WHERE NOT EXISTS(
              SELECT 1 FROM public.notification_settings s WHERE s.user_id=r.id
              AND (s.default_level='nothing' OR s.paused_until>now()))
-           ORDER BY r.id RETURNING id,user_id)
-         INSERT INTO public.notification_deliveries(notification_id,device_id)
-         SELECT c.id,d.id FROM created c
-         JOIN public.notification_devices d ON d.user_id=c.user_id
-         JOIN public.account_sessions a ON a.token_hash=d.account_session_hash
-         WHERE d.revoked_at IS NULL AND a.revoked_at IS NULL
-           AND a.expires_at>now() AND a.user_id=d.user_id",
+           ORDER BY r.id RETURNING id,user_id),
+         delivered AS (
+           INSERT INTO public.notification_deliveries(notification_id,device_id)
+           SELECT c.id,d.id FROM created c
+           JOIN public.notification_devices d ON d.user_id=c.user_id
+           JOIN public.account_sessions a ON a.token_hash=d.account_session_hash
+           WHERE d.revoked_at IS NULL AND a.revoked_at IS NULL
+             AND a.expires_at>now() AND a.user_id=d.user_id)
+         SELECT user_id FROM created",
     )
     .bind(recipients)
     .bind(kind)
     .bind(space)
     .bind(channel)
     .bind(actor)
-    .execute(connection)
-    .await?;
-    Ok(())
+    .fetch_all(connection)
+    .await
 }
 
 /// Logout ends every registration the session holds.

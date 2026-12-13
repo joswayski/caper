@@ -2714,7 +2714,8 @@ them, and every client runs `shared/messages/message-link-cases.json`. Only
   message**, for readers the API lets see it; everyone else sees a neutral
   "Message you can’t view" pill. Until the first answer, or when it fails, the
   link stays text that opens the message. Cards refresh every 30 seconds while
-  shown, so edits, reactions and deletions follow the original. Up to five
+  shown (web: while its window has focus, and again on focus), so edits,
+  reactions and deletions follow the original. Up to five
   distinct links per message get cards. The desktop apps keep answers in
   `apps/native/client/src/link_cards.rs`; Apple in `MessageLinkCards`. Message links get no link-preview embed, in the composer or
   after sending.
@@ -5717,7 +5718,8 @@ unread messages.
 positions (`channel_reads`) are per account/channel, monotonic and capped at the
 channel head; only [Mark unread](#message-links-and-mark-unread) moves one back. Only a loaded foreground conversation acknowledges its committed
 cursor; prefetch, background views, mobile Browse and older search windows do
-not. Clients refresh on launch/foreground, every 15 seconds and about a second
+not. Every client acknowledges a channel at most once a second, then sends the
+newest position it held; Mark unread drops a held one. Clients refresh on launch/foreground, every 15 seconds and about a second
 after live notification activity (one request per burst). Failed reads retry;
 account/request revisions fence late responses. Existing history starts unread
 (no backfill).

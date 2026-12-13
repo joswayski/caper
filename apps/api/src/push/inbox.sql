@@ -55,14 +55,20 @@ WITH visible AS (
         AND (NOT v.muted OR mention.mentioned)
         AND ((v.joined AND (m.thread_root_id IS NULL OR m.broadcast)) OR mention.mentioned
             OR (m.thread_root_id IS NOT NULL AND participation.mine))
+), mine AS MATERIALIZED (
+    -- The account's own messages, found from its sessions by index. Starting
+    -- here instead of from every message in every visible channel keeps the
+    -- reaction lookup proportional to what the account wrote.
+    SELECT m.id, m.channel_id FROM public.chat_sessions author
+    JOIN public.messages m ON m.session_id=author.id AND m.deleted_at IS NULL
+    WHERE author.user_id=$1
 ), reaction_activity AS (
     SELECT 'r:' || r.id AS id, 'reaction'::text AS kind, r.created_at, r.user_id AS actor_id,
         m.id AS message_id, v.id AS channel_id, v.space_id, r.emoji,
         -- Seen once the conversation's read position passes it, as for messages.
         r.seq IS NULL OR r.seq>v.read_seq AS unread
-    FROM visible v
-    JOIN public.messages m ON m.channel_id=v.id AND m.deleted_at IS NULL
-    JOIN public.chat_sessions author ON author.id=m.session_id AND author.user_id=$1
+    FROM mine m
+    JOIN visible v ON v.id=m.channel_id
     JOIN public.message_reactions r ON r.message_id=m.id AND r.deleted_at IS NULL AND r.user_id<>$1
     JOIN public.users actor ON actor.id=r.user_id AND actor.deleted_at IS NULL
     WHERE NOT v.muted

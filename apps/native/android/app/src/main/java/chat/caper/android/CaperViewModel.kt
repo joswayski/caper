@@ -2263,6 +2263,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         val direct = mutable.value.selectedDirectId == channel
         val account = accountGeneration
         mutable.value = mutable.value.copy(markedUnread = marked)
+        if (root == null && !direct) channelReadQueue.discard(channel)
         viewModelScope.launch {
             try {
                 when {
@@ -2308,9 +2309,11 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     private fun sendChannelRead(space: String, id: String, seq: String) {
         val token = accountToken ?: return
         if ((channelReads[id] ?: "0").toBigInteger() >= seq.toBigInteger()) return
-        // A burst of events sends one request, then the newest that arrived meanwhile.
+        // A burst of events sends one request, then the newest that arrived meanwhile,
+        // at most once a second (web's pace).
         if (!channelReadQueue.start(id, seq, space)) return
         val account = accountGeneration
+        val started = android.os.SystemClock.elapsedRealtime()
         viewModelScope.launch {
             runCatching { api.markChannelRead(token, space, id, seq) }.onSuccess {
                 if (account != accountGeneration) return@onSuccess
@@ -2320,6 +2323,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                     if (entry.id != space) entry else entry.copy(channels = entry.channels.filter { it.id != id || it.lastSeq.toBigInteger() > seq.toBigInteger() })
                 }.filter { it.channels.isNotEmpty() })
             }
+            delay((CHANNEL_READ_SPACING_MS - (android.os.SystemClock.elapsedRealtime() - started)).coerceAtLeast(0))
             if (account == accountGeneration) channelReadQueue.finish(id)?.let { (next, nextSpace) -> sendChannelRead(nextSpace, id, next) }
         }
     }
@@ -6043,6 +6047,8 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         const val TYPING_INTERVAL_MS = 500L
         /** Others show typing for 6 s after each start, so a start every 2 s keeps it up. */
         const val TYPING_PULSE_MS = 2_000L
+        /** A busy open channel acknowledges its read position at most this often. */
+        const val CHANNEL_READ_SPACING_MS = 1_000L
         /** An edited draft saves this long after typing stops (docs/media.md "Draft sync"). */
         const val DRAFT_SAVE_DELAY_MS = 1_000L
         /** The drafts file is written this long after the last change ([scheduleDraftWrite]). */

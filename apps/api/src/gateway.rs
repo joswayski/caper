@@ -123,7 +123,8 @@ impl Gateway {
                                 chat::TOPIC,
                                 chat::TYPING_TOPIC,
                                 chat::PROFILE_TOPIC,
-                                crate::presence::CHANGES_TOPIC
+                                crate::presence::CHANGES_TOPIC,
+                                crate::push::NOTIFICATIONS_TOPIC
                             ])
                         )
                         .await,
@@ -132,6 +133,7 @@ impl Gateway {
                 {
                     state.broker_ready.store(true, Ordering::Release);
                     state.application.presence_resync();
+                    state.application.notifications_resync();
                     let (mut sink, mut stream) = pubsub.split();
                     let mut topics = std::collections::HashSet::<String>::new();
                     let mut refresh = tokio::time::interval(Duration::from_secs(2));
@@ -139,7 +141,13 @@ impl Gateway {
                         tokio::select! {
                             message = stream.next() => {
                                 let Some(message) = message else { break; };
-                                if message.get_channel_name() == crate::presence::CHANGES_TOPIC {
+                                if message.get_channel_name() == crate::push::NOTIFICATIONS_TOPIC {
+                                    if let Ok(text) = message.get_payload::<String>()
+                                        && let Ok(created) = serde_json::from_str::<Value>(&text)
+                                        && let Some(users) = created["users"].as_array() {
+                                        state.application.notifications_created(users.iter().filter_map(Value::as_i64));
+                                    }
+                                } else if message.get_channel_name() == crate::presence::CHANGES_TOPIC {
                                     if let Ok(text) = message.get_payload::<String>()
                                         && let Ok(change) = serde_json::from_str::<Value>(&text)
                                         && let Some(user) = change["userId"].as_str() {
