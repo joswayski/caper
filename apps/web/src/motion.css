@@ -201,11 +201,15 @@ form[data-nudge] {
   animation: caper-character-in var(--motion-slow) var(--ease-out) both;
 }
 
-/* Attached files pop into the composer, and upload progress glides. */
-.chat-drafts li {
+/* Attached files pop into the composer, and upload progress glides. Removed
+   ones fade out where they were (useDraftTrayMotion), never interactive. */
+:is(.chat-drafts, .chat-draft-ghosts) li {
   animation: caper-chip-in var(--motion-base) var(--ease-out);
 }
-.chat-drafts progress::-webkit-progress-value {
+.chat-draft-ghosts li {
+  animation: none;
+}
+:is(.chat-drafts, .chat-draft-ghosts) progress::-webkit-progress-value {
   transition: inline-size var(--motion-base) linear;
 }
 
@@ -250,11 +254,11 @@ form[data-nudge] {
   .chat-message-arrive,
   .chat-empty-caper,
   .status-page-caper,
-  .chat-drafts li,
+  :is(.chat-drafts, .chat-draft-ghosts) li,
   .space-dialog[open]:has(.notifications-inbox) {
     animation: none;
   }
-  .chat-drafts progress::-webkit-progress-value {
+  :is(.chat-drafts, .chat-draft-ghosts) progress::-webkit-progress-value {
     transition: none;
   }
 }

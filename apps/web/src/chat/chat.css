@@ -3711,6 +3711,30 @@ html:has(.chat-attach-overlay) {
   border-color: var(--terracotta);
   color: var(--error-text);
 }
+/* The staged files' notice and tiles. It eases to each new height
+   (useDraftTrayMotion), clipped only while it does, so focus rings stay whole. */
+.chat-draft-tray {
+  position: relative;
+  /* Removed tiles fade behind the ones gliding over their place. */
+  isolation: isolate;
+}
+.chat-draft-tray > div {
+  /* Holds its children's margins, so its measured height is the tray's. */
+  display: flow-root;
+}
+.chat-draft-tray[data-moving] {
+  overflow: clip;
+}
+/* Removed tiles fade out here, where they were, while the others glide. */
+.chat-draft-ghosts {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  pointer-events: none;
+}
 .chat-drafts {
   display: grid;
   /* Desktop tiles fill the composer width, then wrap at its edge. */
@@ -3735,7 +3759,7 @@ html:has(.chat-attach-overlay) {
     width: min(440px, 100%);
   }
 }
-.chat-drafts li {
+:is(.chat-drafts, .chat-draft-ghosts) li {
   position: relative;
   width: 100%;
   max-width: 104px;
@@ -3747,7 +3771,7 @@ html:has(.chat-attach-overlay) {
   background: var(--surface-raised);
   color: var(--text-muted);
 }
-.chat-drafts li[data-error] {
+:is(.chat-drafts, .chat-draft-ghosts) li[data-error] {
   border-color: var(--terracotta);
 }
 .chat-draft-preview {
@@ -3824,7 +3848,7 @@ a.chat-draft-preview {
   font-size: 0.64rem;
   font-variant-numeric: tabular-nums;
 }
-.chat-drafts progress {
+:is(.chat-drafts, .chat-draft-ghosts) progress {
   position: absolute;
   left: 8px;
   right: 8px;
@@ -3836,13 +3860,13 @@ a.chat-draft-preview {
   background: var(--border);
   pointer-events: none;
 }
-.chat-drafts progress::-webkit-progress-bar {
+:is(.chat-drafts, .chat-draft-ghosts) progress::-webkit-progress-bar {
   background: var(--border);
 }
-.chat-drafts progress::-webkit-progress-value {
+:is(.chat-drafts, .chat-draft-ghosts) progress::-webkit-progress-value {
   background: var(--terracotta);
 }
-.chat-drafts progress::-moz-progress-bar {
+:is(.chat-drafts, .chat-draft-ghosts) progress::-moz-progress-bar {
   background: var(--terracotta);
 }
 .chat-draft-retry {
@@ -4184,7 +4208,7 @@ a.chat-draft-preview {
   pointer-events: none;
 }
 .chat-spoiler::after,
-.chat-drafts li[data-spoiler] .chat-draft-preview::after {
+:is(.chat-drafts, .chat-draft-ghosts) li[data-spoiler] .chat-draft-preview::after {
   content: "";
   position: absolute;
   inset: 0;
@@ -4217,7 +4241,7 @@ a.chat-draft-preview {
   background: var(--blackout);
   color: var(--text);
 }
-.chat-drafts li[data-spoiler] .chat-draft-preview > * {
+:is(.chat-drafts, .chat-draft-ghosts) li[data-spoiler] .chat-draft-preview > * {
   filter: blur(28px);
 }
 .chat-spoiler-revealed {
@@ -7657,7 +7681,7 @@ a.chat-draft-preview {
 }
 /* A staged voice message: one capsule (play, waveform, length) with a quiet
    round Remove inside it, easing in as the recording bar folds away. */
-.chat-drafts li[data-voice] {
+:is(.chat-drafts, .chat-draft-ghosts) li[data-voice] {
   display: flex;
   align-items: center;
   grid-column: 1 / -1;
@@ -7679,19 +7703,19 @@ a.chat-draft-preview {
     scale: 0.98;
   }
 }
-.chat-drafts li[data-voice] > .chat-voice {
+:is(.chat-drafts, .chat-draft-ghosts) li[data-voice] > .chat-voice {
   flex: 1 1 auto;
   min-width: 0;
   padding: 6px 4px;
 }
-.chat-drafts li[data-voice] .chat-draft-actions {
+:is(.chat-drafts, .chat-draft-ghosts) li[data-voice] .chat-draft-actions {
   position: static;
   flex: none;
   border: 0;
   border-radius: var(--radius-pill);
   background: transparent;
 }
-.chat-drafts li[data-voice] .chat-draft-actions > button {
+:is(.chat-drafts, .chat-draft-ghosts) li[data-voice] .chat-draft-actions > button {
   flex: none;
   width: 32px;
   height: 32px;
@@ -7702,27 +7726,27 @@ a.chat-draft-preview {
     background-color var(--motion-fast) var(--ease-in-out);
 }
 @media (hover: hover) {
-  .chat-drafts li[data-voice] .chat-draft-actions > button:hover:not(:active) {
+  :is(.chat-drafts, .chat-draft-ghosts) li[data-voice] .chat-draft-actions > button:hover:not(:active) {
     color: var(--text);
     background: var(--surface-hover);
   }
 }
-.chat-drafts li[data-voice] .chat-draft-actions > button:active {
+:is(.chat-drafts, .chat-draft-ghosts) li[data-voice] .chat-draft-actions > button:active {
   color: var(--text);
   background: var(--surface-hover);
 }
-.chat-drafts li[data-voice] progress {
+:is(.chat-drafts, .chat-draft-ghosts) li[data-voice] progress {
   left: 18px;
   right: 18px;
 }
 @media (pointer: coarse) {
-  .chat-drafts li[data-voice] .chat-draft-actions > button {
+  :is(.chat-drafts, .chat-draft-ghosts) li[data-voice] .chat-draft-actions > button {
     width: 40px;
     height: 40px;
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .chat-drafts li[data-voice] {
+  :is(.chat-drafts, .chat-draft-ghosts) li[data-voice] {
     animation: none;
   }
 }

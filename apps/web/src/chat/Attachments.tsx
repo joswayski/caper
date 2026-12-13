@@ -33,6 +33,7 @@ import { attachmentView, type ChatAttachment } from "./types.ts";
 import { formatBytes, type UploadState } from "./uploads.ts";
 import { attachmentLabel, isVoiceAttachment } from "./voice.ts";
 import { VoiceMessage, VoicePlayer } from "./VoiceMessage.tsx";
+import { useDraftTrayMotion } from "./useDraftTrayMotion.ts";
 
 const AttachmentEditor = lazy(() => import("./AttachmentEditor.tsx"));
 
@@ -733,6 +734,7 @@ function DraftAttachmentTile({
           tile.current = element;
           refs.setReference(element);
         }}
+        data-key={draft.key}
         data-error={draft.error ? true : undefined}
         data-spoiler={draft.spoiler || undefined}
         data-voice={draft.voice ? true : undefined}
@@ -947,184 +949,193 @@ export function DraftAttachments({
       },
     ];
   });
-  if (!drafts.length) return null;
   const failed = drafts.filter((draft) => draft.error).length;
+  const motion = useDraftTrayMotion(drafts.length, `${failed}:${drafts.map((draft) => draft.key).join("\n")}`);
+  if (!motion.shown) return null;
   return (
     <>
-      {failed > 0 && (
-        <p className="chat-draft-notice" data-error={true} role="status">
-          <FileWarning size={16} aria-hidden="true" />
-          <span>
-            {`${failed} ${failed === 1 ? "file" : "files"} failed to upload. Send will retry ${failed === 1 ? "it" : "them"}, or you can remove ${failed === 1 ? "it" : "them"}.`}
-          </span>
-        </p>
-      )}
-      <ul className="chat-drafts" aria-label="Files to send">
-        {drafts.map((draft) => {
-          const url = draft.localUrl ?? draft.attachment?.url;
-          const kind = draft.localKind ?? draft.attachment?.kind;
-          const thumbnail =
-            draft.thumbnailUrl ??
-            (kind === "image" ? (draft.localUrl ?? draft.attachment?.previewUrl ?? url) : undefined);
-          const busy = !draft.attachment && !draft.error && !draft.staged;
-          // Unknown (a turning ring) while preparing without a compression estimate or before any bytes go.
-          const progress =
-            (!busy ? undefined : draft.storedSize === undefined ? draft.compressing : draft.progress) || undefined;
-          const status = draft.error
-            ? "Failed"
-            : !busy
-              ? undefined
-              : draft.storedSize === undefined
-                ? draft.compressing !== undefined
-                  ? `Prep ${Math.round(draft.compressing * 100)}%`
-                  : "Preparing…"
-                : `Uploading ${Math.round(draft.progress * 100)}%`;
-          const content = (
-            <>
-              {kind === "video" && !draft.thumbnailUrl ? (
-                <DraftVideoThumbnail url={url} poster={draft.attachment?.previewUrl} />
-              ) : thumbnail ? (
-                draft.spoiler ? (
-                  <MediaPreviewContext value={true}>
-                    <GifImage src={thumbnail} alt="" draggable={false} />
-                  </MediaPreviewContext>
-                ) : (
-                  <img src={thumbnail} alt="" draggable={false} />
-                )
-              ) : (
-                <span className="chat-draft-kind" aria-hidden="true">
-                  {kind === "audio" ? <Play size={24} /> : <FileText size={24} />}
-                  {kind === "image" ? "Image" : kind === "audio" ? "Audio" : "File"}
-                </span>
-              )}
-            </>
-          );
-          const viewable = media.some((attachment) => attachment.id === draft.key);
-          if (draft.voice)
-            return (
-              <DraftAttachmentTile key={draft.key} draft={draft} onRemove={onRemove}>
-                <VoicePlayer
-                  compact
-                  attachment={{
-                    url: draft.localUrl ?? draft.attachment?.url,
-                    durationMs: draft.voice.durationMs,
-                    waveform: draft.voice.waveform,
-                  }}
-                />
-                {busy && <progress max={1} value={draft.progress} aria-label={`Uploading ${draft.name}`} />}
-                {draft.error && onRetry && (
-                  <button
-                    type="button"
-                    className="chat-draft-retry"
-                    aria-label={`Retry uploading ${draft.name}`}
-                    title={draft.error}
-                    onClick={() => onRetry(draft.key)}
+      <div className="chat-draft-tray" ref={motion.tray}>
+        <div>
+          {failed > 0 && (
+            <p className="chat-draft-notice" data-error={true} role="status">
+              <FileWarning size={16} aria-hidden="true" />
+              <span>
+                {`${failed} ${failed === 1 ? "file" : "files"} failed to upload. Send will retry ${failed === 1 ? "it" : "them"}, or you can remove ${failed === 1 ? "it" : "them"}.`}
+              </span>
+            </p>
+          )}
+          {drafts.length > 0 && (
+            <ul className="chat-drafts" aria-label="Files to send">
+              {drafts.map((draft) => {
+                const url = draft.localUrl ?? draft.attachment?.url;
+                const kind = draft.localKind ?? draft.attachment?.kind;
+                const thumbnail =
+                  draft.thumbnailUrl ??
+                  (kind === "image" ? (draft.localUrl ?? draft.attachment?.previewUrl ?? url) : undefined);
+                const busy = !draft.attachment && !draft.error && !draft.staged;
+                // Unknown (a turning ring) while preparing without a compression estimate or before any bytes go.
+                const progress =
+                  (!busy ? undefined : draft.storedSize === undefined ? draft.compressing : draft.progress) ||
+                  undefined;
+                const status = draft.error
+                  ? "Failed"
+                  : !busy
+                    ? undefined
+                    : draft.storedSize === undefined
+                      ? draft.compressing !== undefined
+                        ? `Prep ${Math.round(draft.compressing * 100)}%`
+                        : "Preparing…"
+                      : `Uploading ${Math.round(draft.progress * 100)}%`;
+                const content = (
+                  <>
+                    {kind === "video" && !draft.thumbnailUrl ? (
+                      <DraftVideoThumbnail url={url} poster={draft.attachment?.previewUrl} />
+                    ) : thumbnail ? (
+                      draft.spoiler ? (
+                        <MediaPreviewContext value={true}>
+                          <GifImage src={thumbnail} alt="" draggable={false} />
+                        </MediaPreviewContext>
+                      ) : (
+                        <img src={thumbnail} alt="" draggable={false} />
+                      )
+                    ) : (
+                      <span className="chat-draft-kind" aria-hidden="true">
+                        {kind === "audio" ? <Play size={24} /> : <FileText size={24} />}
+                        {kind === "image" ? "Image" : kind === "audio" ? "Audio" : "File"}
+                      </span>
+                    )}
+                  </>
+                );
+                const viewable = media.some((attachment) => attachment.id === draft.key);
+                if (draft.voice)
+                  return (
+                    <DraftAttachmentTile key={draft.key} draft={draft} onRemove={onRemove}>
+                      <VoicePlayer
+                        compact
+                        attachment={{
+                          url: draft.localUrl ?? draft.attachment?.url,
+                          durationMs: draft.voice.durationMs,
+                          waveform: draft.voice.waveform,
+                        }}
+                      />
+                      {busy && <progress max={1} value={draft.progress} aria-label={`Uploading ${draft.name}`} />}
+                      {draft.error && onRetry && (
+                        <button
+                          type="button"
+                          className="chat-draft-retry"
+                          aria-label={`Retry uploading ${draft.name}`}
+                          title={draft.error}
+                          onClick={() => onRetry(draft.key)}
+                        >
+                          Retry upload
+                        </button>
+                      )}
+                      {onRemove && (
+                        <div className="chat-draft-actions">
+                          <button
+                            type="button"
+                            className="chat-draft-remove"
+                            aria-label="Remove voice message"
+                            title="Remove"
+                            onClick={() => onRemove(draft.key)}
+                          >
+                            <X size={14} aria-hidden="true" />
+                          </button>
+                        </div>
+                      )}
+                    </DraftAttachmentTile>
+                  );
+                return (
+                  <DraftAttachmentTile
+                    key={draft.key}
+                    draft={draft}
+                    onRemove={onRemove}
+                    onToggleSpoiler={onToggleSpoiler}
+                    onEdit={viewable || opensEditor(draft) ? (anchor) => open(draft, anchor) : undefined}
+                    corners
                   >
-                    Retry upload
-                  </button>
-                )}
-                {onRemove && (
-                  <div className="chat-draft-actions">
-                    <button
-                      type="button"
-                      className="chat-draft-remove"
-                      aria-label="Remove voice message"
-                      title="Remove"
-                      onClick={() => onRemove(draft.key)}
-                    >
-                      <X size={14} aria-hidden="true" />
-                    </button>
-                  </div>
-                )}
-              </DraftAttachmentTile>
-            );
-          return (
-            <DraftAttachmentTile
-              key={draft.key}
-              draft={draft}
-              onRemove={onRemove}
-              onToggleSpoiler={onToggleSpoiler}
-              onEdit={viewable || opensEditor(draft) ? (anchor) => open(draft, anchor) : undefined}
-              corners
-            >
-              {viewable ? (
-                <button
-                  type="button"
-                  className="chat-draft-preview"
-                  aria-label={`Preview ${draft.name}`}
-                  aria-haspopup="dialog"
-                  onClick={(event) => open(draft, event.currentTarget)}
-                >
-                  {content}
-                </button>
-              ) : url ? (
-                <a
-                  className="chat-draft-preview"
-                  href={url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  aria-label={`Open ${draft.name}`}
-                >
-                  {content}
-                </a>
-              ) : (
-                <div className="chat-draft-preview" aria-label={draft.name}>
-                  {content}
-                </div>
-              )}
-              {kind === "video" && !busy && !draft.spoiler && !(draft.error && onRetry) && (
-                <span className="chat-draft-video-play" role="img" aria-label="Video">
-                  <Play size={16} fill="currentColor" aria-hidden="true" />
-                </span>
-              )}
-              {draft.spoiler && !busy && !(draft.error && onRetry) && (
-                <span className="chat-draft-spoiler-mark" role="img" aria-label="Spoiler">
-                  <EyeOff size={20} aria-hidden="true" />
-                </span>
-              )}
-              {busy ? (
-                // A dimmed tile with a ring in its centre; the exact figure is in its label.
-                <span
-                  className="chat-draft-ring"
-                  role="progressbar"
-                  aria-label={`Uploading ${draft.name}`}
-                  aria-valuemin={0}
-                  aria-valuemax={100}
-                  aria-valuenow={progress === undefined ? undefined : Math.round(progress * 100)}
-                  aria-valuetext={status}
-                  title={status}
-                  data-indeterminate={progress === undefined || undefined}
-                  style={{ "--progress": progress ?? 0.25 } as CSSProperties}
-                />
-              ) : (
-                // Kept once done (invisible), so the scrim and full ring fade out rather than snap away.
-                <span
-                  className="chat-draft-ring"
-                  data-done
-                  aria-hidden="true"
-                  style={{ "--progress": 1 } as CSSProperties}
-                />
-              )}
-              {draft.error && !onRetry && (
-                <small className="chat-draft-failed" aria-label={draft.error}>
-                  Failed
-                </small>
-              )}
-              {draft.error && onRetry && (
-                <button
-                  type="button"
-                  className="chat-draft-retry chat-draft-retry-center"
-                  aria-label={`Retry uploading ${draft.name}`}
-                  title={draft.error}
-                  onClick={() => onRetry(draft.key)}
-                >
-                  <RotateCw size={16} strokeWidth={2.5} aria-hidden="true" />
-                </button>
-              )}
-            </DraftAttachmentTile>
-          );
-        })}
-      </ul>
+                    {viewable ? (
+                      <button
+                        type="button"
+                        className="chat-draft-preview"
+                        aria-label={`Preview ${draft.name}`}
+                        aria-haspopup="dialog"
+                        onClick={(event) => open(draft, event.currentTarget)}
+                      >
+                        {content}
+                      </button>
+                    ) : url ? (
+                      <a
+                        className="chat-draft-preview"
+                        href={url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        aria-label={`Open ${draft.name}`}
+                      >
+                        {content}
+                      </a>
+                    ) : (
+                      <div className="chat-draft-preview" aria-label={draft.name}>
+                        {content}
+                      </div>
+                    )}
+                    {kind === "video" && !busy && !draft.spoiler && !(draft.error && onRetry) && (
+                      <span className="chat-draft-video-play" role="img" aria-label="Video">
+                        <Play size={16} fill="currentColor" aria-hidden="true" />
+                      </span>
+                    )}
+                    {draft.spoiler && !busy && !(draft.error && onRetry) && (
+                      <span className="chat-draft-spoiler-mark" role="img" aria-label="Spoiler">
+                        <EyeOff size={20} aria-hidden="true" />
+                      </span>
+                    )}
+                    {busy ? (
+                      // A dimmed tile with a ring in its centre; the exact figure is in its label.
+                      <span
+                        className="chat-draft-ring"
+                        role="progressbar"
+                        aria-label={`Uploading ${draft.name}`}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={progress === undefined ? undefined : Math.round(progress * 100)}
+                        aria-valuetext={status}
+                        title={status}
+                        data-indeterminate={progress === undefined || undefined}
+                        style={{ "--progress": progress ?? 0.25 } as CSSProperties}
+                      />
+                    ) : (
+                      // Kept once done (invisible), so the scrim and full ring fade out rather than snap away.
+                      <span
+                        className="chat-draft-ring"
+                        data-done
+                        aria-hidden="true"
+                        style={{ "--progress": 1 } as CSSProperties}
+                      />
+                    )}
+                    {draft.error && !onRetry && (
+                      <small className="chat-draft-failed" aria-label={draft.error}>
+                        Failed
+                      </small>
+                    )}
+                    {draft.error && onRetry && (
+                      <button
+                        type="button"
+                        className="chat-draft-retry chat-draft-retry-center"
+                        aria-label={`Retry uploading ${draft.name}`}
+                        title={draft.error}
+                        onClick={() => onRetry(draft.key)}
+                      >
+                        <RotateCw size={16} strokeWidth={2.5} aria-hidden="true" />
+                      </button>
+                    )}
+                  </DraftAttachmentTile>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+        <ul className="chat-draft-ghosts" ref={motion.ghosts} aria-hidden="true" />
+      </div>
       {viewing && media.some((attachment) => attachment.id === viewing.key) && (
         <MediaViewer
           attachments={media}
