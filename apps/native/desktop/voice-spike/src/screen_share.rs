@@ -628,19 +628,8 @@ impl LiveThumbnails {
                                     return;
                                 }
                             }
-                            // Pre-warm one unloaded window per tick so switching to
-                            // Windows already has previews without stalling live screens.
-                            if !worker.stop.load(Ordering::Acquire)
-                                && PickerKind::from_u8(worker.active_tab.load(Ordering::Acquire))
-                                    == PickerKind::Screens
-                                && let Some(&idx) =
-                                    window_indices.iter().find(|&&i| !cache[i].loaded)
-                                && !capture_one(&mut session, &mut cache, &mut deliver, idx, true)
-                            {
-                                return;
-                            }
                             let wait_for =
-                                Duration::from_millis(200).saturating_sub(started.elapsed());
+                                Duration::from_millis(66).saturating_sub(started.elapsed());
                             if !wait_for.is_zero() && !worker.wait(wait_for, &mut wake_seq) {
                                 break;
                             }
@@ -712,7 +701,7 @@ impl LiveThumbnails {
                                 }
                             }
                             let wait_for =
-                                Duration::from_millis(250).saturating_sub(started.elapsed());
+                                Duration::from_millis(100).saturating_sub(started.elapsed());
                             if !wait_for.is_zero() && !worker.wait(wait_for, &mut wake_seq) {
                                 break;
                             }

@@ -462,21 +462,20 @@ impl App {
         audio_box.set_hexpand(true);
         audio_box.set_valign(gtk::Align::Center);
         audio_box.append(&audio_switch);
-        let audio_text = gtk::Box::new(gtk::Orientation::Vertical, 1);
-        let audio_title = label("Share audio", &["small", "strong"]);
-        audio_title.set_xalign(0.0);
-        let audio_hint = label(
+        let audio_title = label(
             if audio_supported {
-                "System sound (excluding Caper)"
+                "Share sound"
             } else {
-                "PulseAudio / PipeWire unavailable"
+                "Sound unavailable"
             },
-            &["small", "muted"],
+            if audio_supported {
+                &["small", "strong"]
+            } else {
+                &["small", "muted"]
+            },
         );
-        audio_hint.set_xalign(0.0);
-        audio_text.append(&audio_title);
-        audio_text.append(&audio_hint);
-        audio_box.append(&audio_text);
+        audio_title.set_xalign(0.0);
+        audio_box.append(&audio_title);
         if audio_supported {
             audio_box.add_css_class("interactive");
             audio_box.set_cursor_from_name(Some("pointer"));
@@ -485,7 +484,7 @@ impl App {
             click.connect_released(move |_, _, _, _| {
                 audio_switch.set_active(!audio_switch.is_active());
             });
-            audio_text.add_controller(click);
+            audio_title.add_controller(click);
         }
         footer.append(&audio_box);
 

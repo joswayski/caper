@@ -774,40 +774,31 @@ impl Picker {
 
             let lx = icon_x + 22.0;
             let lw = (ax + aw - 6.0 - lx).max(40.0);
-            let title = g.layout(&gfx::wide("Share audio"), &g.formats.direct_name, lw)?;
+            let caption = if self.audio_supported {
+                "Share sound"
+            } else {
+                "Sound unavailable"
+            };
+            let title = g.layout(&gfx::wide(caption), &g.formats.direct_name, lw)?;
+            let tm = gfx::metrics(&title);
+            unsafe {
+                title.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+                dc.PushAxisAlignedClip(
+                    &rect(lx, ay, lx + lw, ay + ah),
+                    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                );
+            }
             text::draw(
                 dc,
                 &title,
                 lx,
-                ay + 4.0,
+                ay + (ah - tm.height) / 2.0,
                 if self.audio_supported {
                     &g.brushes.text
                 } else {
                     &g.brushes.muted
                 },
             );
-            let selected_is_window = self
-                .selected
-                .and_then(|i| self.entries.get(i))
-                .is_some_and(|e| matches!(e.choice.source, ShareSource::Window(_)));
-            let sub = if !self.audio_supported {
-                "Requires Windows 10 20348+ or Windows 11"
-            } else if !self.audio_enabled {
-                "Muted for viewers"
-            } else if selected_is_window {
-                "App sound only (no call echo)"
-            } else {
-                "System sound (excluding Caper)"
-            };
-            let sub_l = g.layout(&gfx::wide(sub), &g.formats.direct_note, lw)?;
-            unsafe {
-                sub_l.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-                dc.PushAxisAlignedClip(
-                    &rect(lx, ay + 22.0, lx + lw, ay + 40.0),
-                    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                );
-            }
-            text::draw(dc, &sub_l, lx, ay + 22.0, &g.brushes.muted);
             unsafe {
                 dc.PopAxisAlignedClip();
             }
@@ -904,7 +895,7 @@ impl App {
         self.dirty.share_picker = true;
         self.need = true;
         unsafe {
-            SetTimer(Some(self.hwnd), TIMER_SHARE_PICKER, 50, None);
+            SetTimer(Some(self.hwnd), TIMER_SHARE_PICKER, 33, None);
         }
     }
 

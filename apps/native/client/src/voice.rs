@@ -1740,7 +1740,18 @@ impl Voice {
         if !matches!(self.state.phase, Phase::Connected(_)) {
             return vec![];
         }
-        self.participants.iter().filter(|p| p.sharing()).collect()
+        self.participants
+            .iter()
+            .filter(|p| {
+                if p.id == self.self_id {
+                    self.share
+                        .as_ref()
+                        .is_some_and(|share| share.published.is_some())
+                } else {
+                    p.sharing()
+                }
+            })
+            .collect()
     }
 
     /// Whether this call offers Share your screen.
@@ -2876,11 +2887,25 @@ mod tests {
         voice.receive();
         assert_eq!(voice.share_notice, None);
         assert!(voice.share.as_ref().is_some_and(|s| s.audio));
+        roster(&mut voice, 3, Some("me"));
+        assert_eq!(
+            voice
+                .sharers()
+                .iter()
+                .map(|p| p.id.as_str())
+                .collect::<Vec<_>>(),
+            ["me"]
+        );
         voice.stop_sharing();
+        assert!(
+            voice.sharers().is_empty(),
+            "stopping a share clears you from sharers immediately without waiting for the roster"
+        );
         assert!(matches!(commands.try_recv(), Ok(Operation::StopShare)));
 
-        // A roster still listing your share after it stopped asks again.
-        roster(&mut voice, 3, Some("me"));
+        // A roster still listing your share after it stopped asks again and never revives the row.
+        roster(&mut voice, 4, Some("me"));
+        assert!(voice.sharers().is_empty());
         assert!(matches!(commands.try_recv(), Ok(Operation::StopShare)));
     }
 

@@ -28,7 +28,7 @@ const HEADER_H_FIXED: f32 = 50.0;
 const HEADER_BTN: f32 = 28.0;
 const PEOPLE_ROW_H: f32 = 32.0;
 const NARROW_DECK_H: f32 = 42.0;
-const PERSON_H: f32 = 42.0;
+const PERSON_H: f32 = 36.0;
 const AUDIO_H: f32 = 104.0;
 const PAGE_H: f32 = 26.0;
 const ERROR_H: f32 = 60.0;
@@ -141,6 +141,8 @@ pub struct People {
     audio: Option<String>,
     generation: Option<u64>,
     pub focus: Option<VPart>,
+    /// Only draw the green focus ring after keyboard navigation, never after pointer clicks.
+    pub focus_visible: bool,
     /// The slider following a captured drag.
     dragging: Option<VPart>,
     /// Hide your own local screen-share preview (avoids infinity mirror).
@@ -236,11 +238,16 @@ pub fn face(
 
 impl App {
     pub fn focus_voice(&mut self, p: VPart) {
+        self.focus_voice_inner(p, true);
+    }
+
+    fn focus_voice_inner(&mut self, p: VPart, keyboard: bool) {
         self.set_composer_focus(false);
         self.set_thread_focus(false);
         self.set_member_search_focus(false);
         self.set_kb(None);
         self.call_ui.focus = Some(p);
+        self.call_ui.focus_visible = keyboard;
         self.events |= EV_FOCUS;
         self.dirty.sidebar = true;
         self.dirty.narrow |= self.browsing() || self.inline_voice_error();
@@ -317,11 +324,12 @@ impl App {
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN => {
                 if !self.on_call(x, y) {
                     self.call_ui.focus = None;
+                    self.call_ui.focus_visible = false;
                     return None;
                 }
                 let left = matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK);
                 if let Some(p) = self.voice_at(x, y) {
-                    self.focus_voice(p);
+                    self.focus_voice_inner(p, false);
                     if matches!(p, VPart::Volume | VPart::InputVolume | VPart::OutputVolume) && left
                     {
                         self.call_ui.dragging = Some(p);
@@ -375,6 +383,7 @@ impl App {
                         self.call_ui.open = false;
                         self.call_ui.audio = None;
                         self.call_ui.focus = None;
+                        self.call_ui.focus_visible = false;
                         self.voice_changed();
                         self.set_composer_focus(true);
                     }
@@ -392,6 +401,7 @@ impl App {
                             self.focus_voice(*next);
                         } else {
                             self.call_ui.focus = None;
+                            self.call_ui.focus_visible = false;
                             self.set_composer_focus(true);
                         }
                     }
@@ -401,6 +411,7 @@ impl App {
                             VPart::Volume | VPart::InputVolume | VPart::OutputVolume
                         ) =>
                     {
+                        self.call_ui.focus_visible = true;
                         let v = self.call_slider(p)?;
                         let next = match key {
                             VK_HOME => 0,
@@ -410,7 +421,10 @@ impl App {
                         };
                         self.set_call_slider(p, next, true);
                     }
-                    VK_RETURN | VK_SPACE => self.voice_activate(p),
+                    VK_RETURN | VK_SPACE => {
+                        self.call_ui.focus_visible = true;
+                        self.voice_activate(p);
+                    }
                     _ => return None,
                 }
             }
@@ -453,31 +467,6 @@ impl App {
             return Ok(());
         }
         let x = cx - RAIL_W;
-        let own_call = live.voice.state.active_channel() == Some(id.as_str());
-        let own_pending =
-            own_call && matches!(self.voice_card(), Some(Card::Call(ref c)) if c.status.is_some());
-        if own_call {
-            let (bar_hex, wash_alpha) = if own_pending {
-                (VOICE_AMBER, 0.075)
-            } else {
-                (crate::theme::voice_green(), 0.07)
-            };
-            let wash = unsafe { dc.CreateSolidColorBrush(&gfx::color(bar_hex, wash_alpha), None)? };
-            fill_round(dc, rect(x + 1.5, y, x + w, y + h), RADIUS_ITEM, &wash);
-            fill_round(
-                dc,
-                rect(x, y + 2.0, x + 1.5, y + h - 2.0),
-                0.75,
-                &g.solid(bar_hex)?,
-            );
-        } else {
-            fill_round(
-                dc,
-                rect(x, y + 2.0, x + 1.5, y + h - 2.0),
-                0.75,
-                &g.brushes.border,
-            );
-        }
         let shown = people.len().min(3);
         let ax = x + 8.0;
         let ay = y + (h - 19.0) / 2.0;
@@ -535,6 +524,7 @@ impl App {
             );
             label_right = jx - 6.0;
         }
+        let own_call = live.voice.state.active_channel() == Some(id.as_str());
         let summary = if own_call {
             if people.len() <= 1 {
                 match self.voice_card() {
@@ -794,7 +784,57 @@ impl App {
                 dc.PopAxisAlignedClip();
             }
         }
+        if let Some((title, has_audio)) = &call.own_share
+            && self.call_ui.preview_hidden
+            && let Some((tx, ty, tw, th)) = local(VPart::TogglePreview)
+        {
+            icons::draw(
+                dc,
+                Icon::ScreenShare,
+                rect(
+                    x + 10.0,
+                    ty + (th - 15.0) / 2.0,
+                    x + 25.0,
+                    ty + (th + 15.0) / 2.0,
+                ),
+                crate::theme::voice_green(),
+                1.0,
+            );
+            let who = if !title.is_empty() {
+                format!("Sharing \u{b7} {title}")
+            } else if *has_audio {
+                "Sharing \u{b7} Sound on".to_owned()
+            } else {
+                "You are sharing".to_owned()
+            };
+            label(
+                g,
+                dc,
+                &who,
+                (x + 32.0, ty, (tx - 6.0 - (x + 32.0)).max(1.0), th),
+                crate::theme::text(),
+            )?;
+            let on = self.voice_hover == Some(VPart::TogglePreview);
+            let (fill_hex, fill_alpha) = call_button_fill(on);
+            fill_round(dc, rect(tx, ty, tx + tw, ty + th), RADIUS, &unsafe {
+                dc.CreateSolidColorBrush(&gfx::color(fill_hex, fill_alpha), None)?
+            });
+            let (b_hex, b_alpha) = call_tray_border();
+            stroke_round(dc, rect(tx, ty, tx + tw, ty + th), RADIUS, &unsafe {
+                dc.CreateSolidColorBrush(&gfx::color(b_hex, b_alpha), None)?
+            });
+            icons::draw(
+                dc,
+                Icon::Eye,
+                rect(tx + 6.0, ty + 6.0, tx + tw - 6.0, ty + th - 6.0),
+                crate::theme::text(),
+                1.0,
+            );
+        }
         for (k, (_, name, own, watching)) in call.sharers.iter().enumerate() {
+            if *own {
+                continue;
+            }
             let Some((bx, by, _, bh)) = local(VPart::Screen(k)) else {
                 continue;
             };
@@ -810,51 +850,15 @@ impl App {
                 crate::theme::voice_green(),
                 1.0,
             );
-            let who = if *own {
-                if call.own_share.as_ref().is_some_and(|(_, audio)| *audio) {
-                    "Sharing \u{b7} Audio on".to_owned()
-                } else {
-                    "You are sharing".to_owned()
-                }
-            } else {
-                format!("{name} is sharing")
-            };
-            let text_right = if *own && self.call_ui.preview_hidden {
-                bx - 34.0
-            } else {
-                bx
-            };
+            let who = format!("{name} is sharing");
             label(
                 g,
                 dc,
                 &who,
-                (x + 32.0, by, (text_right - x - 38.0).max(1.0), bh),
+                (x + 32.0, by, (bx - x - 38.0).max(1.0), bh),
                 crate::theme::text(),
             )?;
-            if *own
-                && self.call_ui.preview_hidden
-                && let Some((tx, ty, tw, th)) = local(VPart::TogglePreview)
-            {
-                let on = self.voice_hover == Some(VPart::TogglePreview);
-                let (fill_hex, fill_alpha) = call_button_fill(on);
-                fill_round(dc, rect(tx, ty, tx + tw, ty + th), RADIUS, &unsafe {
-                    dc.CreateSolidColorBrush(&gfx::color(fill_hex, fill_alpha), None)?
-                });
-                let (b_hex, b_alpha) = call_tray_border();
-                stroke_round(dc, rect(tx, ty, tx + tw, ty + th), RADIUS, &unsafe {
-                    dc.CreateSolidColorBrush(&gfx::color(b_hex, b_alpha), None)?
-                });
-                icons::draw(
-                    dc,
-                    Icon::Eye,
-                    rect(tx + 6.0, ty + 6.0, tx + tw - 6.0, ty + th - 6.0),
-                    crate::theme::text(),
-                    1.0,
-                );
-            }
-            let (caption, primary) = if *own {
-                ("Stop sharing", false)
-            } else if *watching {
+            let (caption, primary) = if *watching {
                 ("Stop watching", false)
             } else {
                 ("Watch", true)
@@ -957,44 +961,39 @@ impl App {
         if self.voice_hover == Some(VPart::People) {
             fill_round(dc, rect(x, y, x + w, y + h), RADIUS_ITEM, &g.brushes.hover);
         }
-        // The summary shows everyone else; alone, just you.
-        let others: Vec<&VoiceOccupant> = people
-            .iter()
-            .filter(|p| p.id != live.voice.self_id)
-            .collect();
-        let faces = if others.is_empty() {
-            people.iter().collect()
-        } else {
-            others.clone()
-        };
-        let shown = faces.len().min(4);
-        for (k, p) in faces.into_iter().take(shown).enumerate() {
-            face(
+        if self.call_ui.open {
+            let heading = format!("{} in voice", people.len() + 1);
+            label(
                 g,
                 dc,
-                p,
-                (x + 4.0 + k as f32 * 24.0, y + (h - 22.0) / 2.0, 22.0, 22.0),
-                live.voice
-                    .speaking(&p.id, p.muted, std::time::Instant::now()),
+                &heading,
+                (x + 8.0, y, (w - 30.0).max(1.0), h),
+                crate::theme::text_muted(),
+            )?;
+        } else {
+            let shown = people.len().min(4);
+            for (k, p) in people.iter().take(shown).enumerate() {
+                face(
+                    g,
+                    dc,
+                    p,
+                    (x + 4.0 + k as f32 * 24.0, y + (h - 22.0) / 2.0, 22.0, 22.0),
+                    live.voice
+                        .speaking(&p.id, p.muted, std::time::Instant::now()),
+                )?;
+            }
+            let fx = x + 8.0 + shown as f32 * 24.0;
+            let names: Vec<&str> = people.iter().map(|p| p.name.as_str()).collect();
+            let summary = caper_client::voice::room_names(&names);
+            label(
+                g,
+                dc,
+                &summary,
+                (fx, y, (w - (fx - x) - 22.0).max(1.0), h),
+                crate::theme::text(),
             )?;
         }
-        let fx = x + 8.0 + shown as f32 * 24.0;
-        let summary = if self.call_ui.open {
-            "Hide".to_owned()
-        } else if others.is_empty() {
-            "Just you".to_owned()
-        } else {
-            let names: Vec<&str> = others.iter().map(|p| p.name.as_str()).collect();
-            caper_client::voice::room_names(&names)
-        };
-        label(
-            g,
-            dc,
-            &summary,
-            (fx, y, (w - (fx - x) - 22.0).max(1.0), h),
-            crate::theme::text(),
-        )?;
-        icons::draw(
+        icons::draw_posed(
             dc,
             Icon::ChevronDown,
             rect(
@@ -1005,6 +1004,11 @@ impl App {
             ),
             crate::theme::text_muted(),
             1.0,
+            crate::icon_motion::Pose {
+                turn: if self.call_ui.open { 180.0 } else { 0.0 },
+                ..Default::default()
+            },
+            0.5,
         );
         if !self.call_ui.open {
             return Ok(());
@@ -1022,21 +1026,12 @@ impl App {
             let speaking = live
                 .voice
                 .speaking(&p.id, p.muted, std::time::Instant::now());
-            face(g, dc, p, (x + 4.0, y + 7.0, 28.0, 28.0), speaking)?;
-            label(
+            face(
                 g,
                 dc,
-                &if own {
-                    format!("{} (you)", p.name)
-                } else {
-                    p.name.clone()
-                },
-                (x + 40.0, y + 2.0, (w - 72.0).max(1.0), 20.0),
-                if speaking {
-                    crate::theme::text()
-                } else {
-                    crate::theme::text_muted()
-                },
+                p,
+                (x + 6.0, y + (h - 24.0) / 2.0, 24.0, 24.0),
+                speaking,
             )?;
             let playback = live.voice.playback(&p.id);
             let status = if p.sharing && own {
@@ -1049,22 +1044,47 @@ impl App {
                 "Deafened"
             } else if p.muted {
                 "Mic muted"
-            } else if speaking {
-                "Speaking"
             } else {
                 ""
             };
-            label(
-                g,
-                dc,
-                status,
-                (x + 40.0, y + 22.0, (w - 72.0).max(1.0), 16.0),
-                crate::theme::text_muted(),
-            )?;
+            let display_name = if own {
+                format!("{} (you)", p.name)
+            } else {
+                p.name.clone()
+            };
+            if status.is_empty() {
+                label(
+                    g,
+                    dc,
+                    &display_name,
+                    (x + 38.0, y, (w - 68.0).max(1.0), h),
+                    crate::theme::text(),
+                )?;
+            } else {
+                label(
+                    g,
+                    dc,
+                    &display_name,
+                    (x + 38.0, y + 2.0, (w - 68.0).max(1.0), 17.0),
+                    crate::theme::text(),
+                )?;
+                label(
+                    g,
+                    dc,
+                    status,
+                    (x + 38.0, y + 18.0, (w - 68.0).max(1.0), 15.0),
+                    crate::theme::text_muted(),
+                )?;
+            }
             icons::draw(
                 dc,
                 Icon::Volume,
-                rect(x + w - 24.0, y + 13.0, x + w - 8.0, y + 29.0),
+                rect(
+                    x + w - 24.0,
+                    y + (h - 16.0) / 2.0,
+                    x + w - 8.0,
+                    y + (h + 16.0) / 2.0,
+                ),
                 if selected {
                     crate::theme::text()
                 } else {
@@ -1167,15 +1187,13 @@ impl App {
             .voice_badge(self.ids.spaces.get(i)?)
     }
 
-    /// Everyone in your active call, you included: your own row opens your
-    /// input and output volume as others' rows open theirs.
+    /// Other people in your active call. Your own identity and audio controls
+    /// live in the account footer directly beneath the drawer, so the dock
+    /// hides the participant strip when you are alone.
     pub fn call_people(&self) -> Vec<VoiceOccupant> {
         let Some(live) = self.live.as_ref().filter(|_| self.c.is_live()) else {
             return vec![];
         };
-        // Your own id arrives only once connected, while the roster can already
-        // list you: like the other clients, show nobody until then, so the
-        // account card's profile is never duplicated above it.
         if matches!(
             live.voice.state.phase,
             caper_client::state::Phase::Joining(_)
@@ -1185,7 +1203,12 @@ impl App {
         live.voice
             .state
             .active_channel()
-            .map_or_else(Vec::new, |id| live.voice_people(id))
+            .map_or_else(Vec::new, |id| {
+                live.voice_people(id)
+                    .into_iter()
+                    .filter(|p| p.id != live.voice.self_id)
+                    .collect()
+            })
     }
 
     /// Show `call.space` as a muted subtitle only when viewing a different
@@ -1290,8 +1313,37 @@ impl App {
             }
     }
 
+    /// Whether the active voice channel's presence sub-row is already visible
+    /// in the current sidebar, so the dock does not need to repeat the roster
+    /// until the user explicitly opens it to adjust volume or mute.
+    fn call_channel_in_sidebar(&self) -> bool {
+        if !self.navigation_shown() {
+            return false;
+        }
+        let Some(active) = self
+            .live
+            .as_ref()
+            .and_then(|l| l.voice.state.active_channel())
+        else {
+            return false;
+        };
+        self.ids
+            .channels
+            .iter()
+            .position(|id| id == active)
+            .is_some_and(|i| self.channel_live(i) && self.channel_shown(i))
+    }
+
+    /// Whether the dock shows the participant strip: only when there are other
+    /// people in voice and either the user opened it (e.g. clicked a face in
+    /// the channel sub-row) or the active voice channel is not visible in the
+    /// current sidebar.
+    fn show_dock_people(&self) -> bool {
+        !self.call_people().is_empty() && (self.call_ui.open || !self.call_channel_in_sidebar())
+    }
+
     fn call_people_h(&self) -> f32 {
-        if self.call_people().is_empty() {
+        if !self.show_dock_people() {
             0.0
         } else {
             PEOPLE_ROW_H + 4.0 + self.call_extra()
@@ -1400,7 +1452,7 @@ impl App {
             None => Vec::new(),
             Some(Card::Call(call)) => {
                 let mut parts = vec![VPart::Status];
-                if !self.call_people().is_empty() {
+                if self.show_dock_people() {
                     parts.push(VPart::People);
                     if self.call_ui.open {
                         parts.extend(self.call_range().map(VPart::Person));
@@ -1421,7 +1473,12 @@ impl App {
                         parts.push(VPart::OwnPreview);
                     }
                 }
-                parts.extend((0..call.sharers.len()).map(VPart::Screen));
+                parts.extend(
+                    call.sharers
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(k, (_, _, own, _))| (!*own).then_some(VPart::Screen(k))),
+                );
                 if call.share_check.is_some() {
                     parts.extend([VPart::StopCheck, VPart::KeepSharing]);
                 }
@@ -1456,11 +1513,13 @@ impl App {
         };
         let narrow = self.is_narrow();
         let header_h = self.call_header_h(&call);
-        let has_people = !self.call_people().is_empty();
+        let has_people = self.show_dock_people();
         let people_y = y + header_h;
         let shares_block_y = people_y + self.call_people_h();
         let own_share = call.own_share.is_some();
-        let own_index = call.sharers.iter().position(|(_, _, own, _)| *own);
+        let own_hidden_row = own_share && self.call_ui.preview_hidden;
+        let remote_sharers = call.sharers.iter().filter(|(_, _, own, _)| !*own).count();
+        let share_rows = usize::from(own_hidden_row) + remote_sharers;
         let preview_h = if own_share && !self.call_ui.preview_hidden {
             PREVIEW_H
         } else {
@@ -1473,7 +1532,7 @@ impl App {
             } else {
                 0.0
             };
-        let check_top = shares_top + call.sharers.len() as f32 * SHARE_H;
+        let check_top = shares_top + share_rows as f32 * SHARE_H;
         let deck_row = shares_block_y + self.share_section_h() + 4.0;
         let share = call.share.is_some();
         let small = if share { 3.0 } else { 2.0 };
@@ -1532,16 +1591,22 @@ impl App {
             VPart::TogglePreview if own_share && !self.call_ui.preview_hidden => {
                 (x + w - 10.0 - 30.0, shares_block_y + 8.0, 24.0, 24.0)
             }
-            VPart::TogglePreview if own_share && self.call_ui.preview_hidden => {
-                let row_y = shares_top + own_index.unwrap_or(0) as f32 * SHARE_H + 3.0;
-                (x + w - 10.0 - 92.0 - 6.0 - 28.0, row_y, 28.0, 28.0)
+            VPart::TogglePreview if own_hidden_row => {
+                (x + w - 10.0 - 28.0, shares_top + 3.0, 28.0, 28.0)
             }
-            VPart::Screen(k) if k < call.sharers.len() => (
-                x + w - 10.0 - 92.0,
-                shares_top + k as f32 * SHARE_H + 3.0,
-                92.0,
-                28.0,
-            ),
+            VPart::Screen(k) if k < call.sharers.len() && !call.sharers[k].2 => {
+                let slot = usize::from(own_hidden_row)
+                    + call.sharers[..k]
+                        .iter()
+                        .filter(|(_, _, own, _)| !*own)
+                        .count();
+                (
+                    x + w - 10.0 - 92.0,
+                    shares_top + slot as f32 * SHARE_H + 3.0,
+                    92.0,
+                    28.0,
+                )
+            }
             VPart::StopCheck if call.share_check.is_some() => {
                 (x + 18.0, check_top + CHECK_H - 38.0, (w - 42.0) / 2.0, 30.0)
             }
@@ -1908,7 +1973,7 @@ impl App {
             .is_some_and(|p| !self.voice_parts().contains(&p))
         {
             self.call_ui.focus = match self.voice_card() {
-                Some(Card::Call(_)) => Some(if self.call_people().is_empty() {
+                Some(Card::Call(_)) => Some(if !self.show_dock_people() {
                     VPart::Leave
                 } else {
                     VPart::People
@@ -1937,11 +2002,21 @@ impl App {
 
     /// The call's levels and clock tick only while a call is under way and
     /// the window is visible and not minimized; restoring the window re-arms it.
+    /// While a live screen-share preview is visible, tick at ~30 fps so the
+    /// mini-preview stays smooth.
     pub fn arm_call_timer(&self) {
         let calling = self.live.as_ref().is_some_and(|l| l.in_voice());
+        let live_preview = self.live.as_ref().is_some_and(|l| {
+            l.in_voice() && l.voice.share.is_some() && !self.call_ui.preview_hidden
+        });
         unsafe {
             if calling && !IsIconic(self.hwnd).as_bool() && IsWindowVisible(self.hwnd).as_bool() {
-                SetTimer(Some(self.hwnd), TIMER_CALL, 80, None);
+                SetTimer(
+                    Some(self.hwnd),
+                    TIMER_CALL,
+                    if live_preview { 33 } else { 80 },
+                    None,
+                );
             } else {
                 let _ = KillTimer(Some(self.hwnd), TIMER_CALL);
             }
@@ -2025,6 +2100,9 @@ impl App {
     fn share_block_h(&self) -> f32 {
         match self.voice_card() {
             Some(Card::Call(call)) => {
+                let own_hidden_row = call.own_share.is_some() && self.call_ui.preview_hidden;
+                let remote_sharers = call.sharers.iter().filter(|(_, _, own, _)| !*own).count();
+                let share_rows = usize::from(own_hidden_row) + remote_sharers;
                 (if call.own_share.is_some() && !self.call_ui.preview_hidden {
                     PREVIEW_H
                 } else {
@@ -2033,7 +2111,7 @@ impl App {
                     NOTICE_H
                 } else {
                     0.0
-                } + call.sharers.len() as f32 * SHARE_H
+                } + share_rows as f32 * SHARE_H
                     + if call.share_check.is_some() {
                         CHECK_H
                     } else {
@@ -2440,7 +2518,8 @@ impl App {
                 }
             }
         }
-        if let Some(p) = self.call_ui.focus
+        if self.call_ui.focus_visible
+            && let Some(p) = self.call_ui.focus
             && !self.composer.focused
             && !self.thread.as_ref().is_some_and(|t| t.composer.focused)
             && let Some((x, y, w, h)) = local(p)

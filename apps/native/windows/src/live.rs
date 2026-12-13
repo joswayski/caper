@@ -5231,7 +5231,14 @@ impl Live {
                     } else {
                         p.deafened
                     },
-                    sharing: p.sharing(),
+                    sharing: if own {
+                        self.voice
+                            .share
+                            .as_ref()
+                            .is_some_and(|share| share.published.is_some())
+                    } else {
+                        p.sharing()
+                    },
                     own: false,
                 }
             })
