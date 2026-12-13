@@ -167,7 +167,7 @@ import AppKit
 
 /// A square on the recessed well fill showing the prepared emoji.
 @MainActor private final class AppKitEmojiPreview: NSView {
-    let picture = AppKitReactionEmoji(side: 44)
+    let picture = AppKitReactionEmoji(side: 76)
     private let placeholder = NSImageView()
     init() {
         super.init(frame: .zero)
@@ -175,7 +175,8 @@ import AppKit
         layer?.cornerRadius = CaperTheme.Radius.control
         layer?.backgroundColor = CaperThemeStore.frameColor.cgColor
         layer?.borderWidth = 1; layer?.borderColor = AppKitKit.border.cgColor
-        placeholder.image = NSImage(systemSymbolName: "photo.badge.plus", accessibilityDescription: nil)
+        placeholder.image = NSImage(systemSymbolName: "photo.badge.plus", accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 24, weight: .regular))
         placeholder.contentTintColor = AppKitKit.muted
         translatesAutoresizingMaskIntoConstraints = false
         for view in [picture, placeholder] as [NSView] {
@@ -183,8 +184,8 @@ import AppKit
             NSLayoutConstraint.activate([view.centerXAnchor.constraint(equalTo: centerXAnchor), view.centerYAnchor.constraint(equalTo: centerYAnchor)])
         }
         NSLayoutConstraint.activate([
-            widthAnchor.constraint(equalToConstant: 60), heightAnchor.constraint(equalToConstant: 60),
-            picture.widthAnchor.constraint(equalToConstant: 44), picture.heightAnchor.constraint(equalToConstant: 44),
+            widthAnchor.constraint(equalToConstant: 96), heightAnchor.constraint(equalToConstant: 96),
+            picture.widthAnchor.constraint(equalToConstant: 76), picture.heightAnchor.constraint(equalToConstant: 76),
         ])
         setAccessibilityElement(true); setAccessibilityRole(.image)
         setAccessibilityLabel("Preview")
@@ -199,7 +200,6 @@ import AppKit
 @MainActor final class AppKitAddEmoji: AppKitSettingsDialog, NSTextFieldDelegate {
     private let state: NativeAddEmoji
     private let preview = AppKitEmojiPreview()
-    private let previewStatus = AppKitKit.label("PNG, WebP, or GIF", size: 13, weight: .semibold)
     private let name = AppKitKitField()
     private let spaces = NSPopUpButton(frame: .zero, pullsDown: false)
     private let spaceHeading = AppKitKit.label("Space", size: 12, weight: .semibold, color: AppKitKit.muted)
@@ -254,16 +254,17 @@ import AppKit
         pictureCard.layer?.backgroundColor = CaperThemeStore.conversationColor.cgColor
         pictureCard.layer?.cornerRadius = CaperTheme.Radius.card
         pictureCard.layer?.borderWidth = 1; pictureCard.layer?.borderColor = AppKitKit.border.cgColor
-        let pictureMeta = AppKitKit.stack([previewStatus,
-            Self.note("Square images with transparent backgrounds work best."), choose], spacing: 6)
-        let pictureRow = NSStackView(views: [preview, pictureMeta]); pictureRow.spacing = 14; pictureRow.alignment = .centerY
+        let pictureHint = AppKitKit.label("Square images with transparent backgrounds work best. Larger images are resized automatically.",
+                                          size: 11, color: AppKitKit.muted)
+        let pictureMeta = AppKitKit.stack([pictureHint, choose], spacing: 10)
+        let pictureRow = NSStackView(views: [preview, pictureMeta]); pictureRow.spacing = 16; pictureRow.alignment = .centerY
         pictureRow.translatesAutoresizingMaskIntoConstraints = false
         pictureCard.addSubview(pictureRow)
         NSLayoutConstraint.activate([
-            pictureRow.leadingAnchor.constraint(equalTo: pictureCard.leadingAnchor, constant: 12),
-            pictureRow.trailingAnchor.constraint(equalTo: pictureCard.trailingAnchor, constant: -12),
-            pictureRow.topAnchor.constraint(equalTo: pictureCard.topAnchor, constant: 12),
-            pictureRow.bottomAnchor.constraint(equalTo: pictureCard.bottomAnchor, constant: -12),
+            pictureRow.leadingAnchor.constraint(equalTo: pictureCard.leadingAnchor, constant: 14),
+            pictureRow.trailingAnchor.constraint(equalTo: pictureCard.trailingAnchor, constant: -14),
+            pictureRow.topAnchor.constraint(equalTo: pictureCard.topAnchor, constant: 14),
+            pictureRow.bottomAnchor.constraint(equalTo: pictureCard.bottomAnchor, constant: -14),
         ])
         let colon = { () -> NSTextField in AppKitKit.label(":", size: 16, weight: .bold, color: AppKitKit.muted, wraps: false) }
         let open = colon(), shut = colon()
@@ -364,7 +365,6 @@ import AppKit
 
     private func render() {
         preview.show(state.preview)
-        previewStatus.stringValue = state.picture != nil ? "Ready to save" : "PNG, WebP, or GIF"
         if name.stringValue != state.name { name.stringValue = state.name }
         let busy = state.busy, saving = state.stage == .saving
         choose.title = state.chooseTitle; choose.isEnabled = !busy
@@ -373,12 +373,14 @@ import AppKit
         save.title = state.saveTitle; save.isEnabled = state.canSave
         let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
         if let target = state.targetSpace {
-            let (icon, loaded) = spaceIconImage(target, side: 15, scale: scale)
+            let iconSide: CGFloat = 15
+            let (icon, loaded) = spaceIconImage(target, side: iconSide, scale: scale)
             let descKey = "\(target.id):\(target.name):\(loaded)"
             if shownDescriptionKey != descKey {
                 shownDescriptionKey = descKey
+                let baseFont = AppKitKit.font(12, weight: .regular)
                 let muted: [NSAttributedString.Key: Any] = [
-                    .font: AppKitKit.font(12, weight: .regular),
+                    .font: baseFont,
                     .foregroundColor: AppKitKit.muted,
                 ]
                 let bold: [NSAttributedString.Key: Any] = [
@@ -387,7 +389,7 @@ import AppKit
                 ]
                 let attachment = NSTextAttachment()
                 attachment.image = icon
-                attachment.bounds = CGRect(x: 0, y: -3, width: 15, height: 15)
+                attachment.bounds = CGRect(x: 0, y: ((baseFont.capHeight - iconSide) / 2).rounded(), width: iconSide, height: iconSide)
                 let text = NSMutableAttributedString(string: "Everyone in ", attributes: muted)
                 text.append(NSAttributedString(attachment: attachment))
                 text.append(NSAttributedString(string: "\u{00A0}\(target.name)", attributes: bold))
@@ -678,8 +680,9 @@ import UIKit
 /// A square on the recessed well fill showing the prepared emoji.
 @MainActor private final class UIKitEmojiPreview: UIView {
     private static let wellFill = CaperTheme.themed(0x090A0C, 0xE9EBF0)
-    private let picture = UIKitReactionEmoji(side: 44)
-    private let placeholder = UIImageView(image: UIImage(systemName: "photo.badge.plus"))
+    private let picture = UIKitReactionEmoji(side: 76)
+    private let placeholder = UIImageView(image: UIImage(systemName: "photo.badge.plus",
+        withConfiguration: UIImage.SymbolConfiguration(pointSize: 24, weight: .regular)))
     init() {
         super.init(frame: .zero)
         backgroundColor = Self.wellFill
@@ -692,8 +695,8 @@ import UIKit
             NSLayoutConstraint.activate([view.centerXAnchor.constraint(equalTo: centerXAnchor), view.centerYAnchor.constraint(equalTo: centerYAnchor)])
         }
         NSLayoutConstraint.activate([
-            widthAnchor.constraint(equalToConstant: 60), heightAnchor.constraint(equalToConstant: 60),
-            picture.widthAnchor.constraint(equalToConstant: 44), picture.heightAnchor.constraint(equalToConstant: 44),
+            widthAnchor.constraint(equalToConstant: 96), heightAnchor.constraint(equalToConstant: 96),
+            picture.widthAnchor.constraint(equalToConstant: 76), picture.heightAnchor.constraint(equalToConstant: 76),
         ])
         isAccessibilityElement = true; accessibilityTraits = .image
         accessibilityLabel = "Preview"
@@ -801,7 +804,6 @@ extension UIKitHosting {
     private let state: NativeAddEmoji
     private let descriptionLabel = UIKitMessageDialog.label("Everyone in the space can react with it, anywhere in Caper.")
     private let preview = UIKitEmojiPreview()
-    private let previewStatus = UIKitMessageDialog.label("PNG, WebP, or GIF", size: 13, bold: true)
     private let pictureCard = UIView()
     private let name = UIKitMessageDialog.workspaceField("party_parrot", label: "Emoji name")
     private let spaceHeading = UIKitMessageDialog.label("Space", size: 12, bold: true)
@@ -859,19 +861,19 @@ extension UIKitHosting {
         pictureCard.backgroundColor = CaperTheme.UI.conversation
         pictureCard.layer.cornerRadius = CaperTheme.Radius.card; pictureCard.layer.cornerCurve = .continuous
         pictureCard.layer.borderWidth = 1; pictureCard.layer.borderColor = CaperTheme.UI.borderSubtle.cgColor
-        let hint = Self.label("Square images with transparent backgrounds work best.", size: 12)
+        let hint = Self.label("Square images with transparent backgrounds work best. Larger images are resized automatically.", size: 11)
         hint.textColor = CaperTheme.UI.muted
-        let meta = UIStackView(arrangedSubviews: [previewStatus, hint, choose])
-        meta.axis = .vertical; meta.spacing = 6; meta.alignment = .leading
+        let meta = UIStackView(arrangedSubviews: [hint, choose])
+        meta.axis = .vertical; meta.spacing = 10; meta.alignment = .leading
         let pictureRow = UIStackView(arrangedSubviews: [preview, meta])
-        pictureRow.spacing = 12; pictureRow.alignment = .center
+        pictureRow.spacing = 16; pictureRow.alignment = .center
         pictureRow.translatesAutoresizingMaskIntoConstraints = false
         pictureCard.addSubview(pictureRow)
         NSLayoutConstraint.activate([
-            pictureRow.leadingAnchor.constraint(equalTo: pictureCard.leadingAnchor, constant: 12),
-            pictureRow.trailingAnchor.constraint(equalTo: pictureCard.trailingAnchor, constant: -12),
-            pictureRow.topAnchor.constraint(equalTo: pictureCard.topAnchor, constant: 12),
-            pictureRow.bottomAnchor.constraint(equalTo: pictureCard.bottomAnchor, constant: -12),
+            pictureRow.leadingAnchor.constraint(equalTo: pictureCard.leadingAnchor, constant: 14),
+            pictureRow.trailingAnchor.constraint(equalTo: pictureCard.trailingAnchor, constant: -14),
+            pictureRow.topAnchor.constraint(equalTo: pictureCard.topAnchor, constant: 14),
+            pictureRow.bottomAnchor.constraint(equalTo: pictureCard.bottomAnchor, constant: -14),
         ])
 
         // The colons sit inside the field, around the name.
@@ -956,7 +958,6 @@ extension UIKitHosting {
 
     override func render() {
         preview.show(state.preview)
-        previewStatus.text = state.picture != nil ? "Ready to save" : "PNG, WebP, or GIF"
         if name.text != state.name { name.text = state.name }
         let saving = state.stage == .saving
         choose.configuration?.title = state.chooseTitle; choose.isEnabled = !state.busy
@@ -964,21 +965,26 @@ extension UIKitHosting {
         save.configuration?.title = state.saveTitle; save.isEnabled = state.canSave
         isModalInPresentation = saving || state.picture != nil
         if let target = state.targetSpace {
-            let (icon, loaded) = spaceIconImage(target, side: 16)
+            let iconSide: CGFloat = 16
+            let (icon, loaded) = spaceIconImage(target, side: iconSide)
             let descKey = "\(target.id):\(target.name):\(loaded)"
             if shownDescriptionKey != descKey {
                 shownDescriptionKey = descKey
+                let baseFont = descriptionLabel.font ?? UIFont.systemFont(ofSize: 12)
+                let boldFont = UIFontMetrics(forTextStyle: .body).scaledFont(
+                    for: UIFont(name: "Figtree-Bold", size: 12) ?? UIFont.systemFont(ofSize: 12, weight: .semibold)
+                )
                 let muted: [NSAttributedString.Key: Any] = [
-                    .font: UIFont.systemFont(ofSize: 13),
+                    .font: baseFont,
                     .foregroundColor: CaperTheme.UI.muted,
                 ]
                 let bold: [NSAttributedString.Key: Any] = [
-                    .font: UIFont.systemFont(ofSize: 13, weight: .semibold),
+                    .font: boldFont,
                     .foregroundColor: CaperTheme.UI.text,
                 ]
                 let attachment = NSTextAttachment()
                 attachment.image = icon
-                attachment.bounds = CGRect(x: 0, y: -3, width: 16, height: 16)
+                attachment.bounds = CGRect(x: 0, y: ((baseFont.capHeight - iconSide) / 2).rounded(), width: iconSide, height: iconSide)
                 let text = NSMutableAttributedString(string: "Everyone in ", attributes: muted)
                 text.append(NSAttributedString(attachment: attachment))
                 text.append(NSAttributedString(string: "\u{00A0}\(target.name)", attributes: bold))

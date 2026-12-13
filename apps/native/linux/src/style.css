@@ -4765,18 +4765,22 @@ image.custom-emoji {
 
 /* Add emoji's picture card & recessed preview well. */
 .add-emoji-picture-card {
-  padding: 12px;
+  padding: 14px;
   border-radius: 14px;
   border: 1px solid @caper_border;
   background: @caper_surface_conversation;
 }
 
 .add-emoji-preview {
-  min-width: 60px;
-  min-height: 60px;
-  border-radius: 10px;
+  min-width: 96px;
+  min-height: 96px;
+  border-radius: 12px;
   border: 1px solid @caper_border;
   background: @caper_blackout;
+}
+
+.add-emoji-hint {
+  font-size: 11px;
 }
 
 /* Add emoji's name: the colons sit inside the field, around a frameless

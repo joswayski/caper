@@ -220,9 +220,9 @@ private enum class AddEmojiStage { Idle, Preparing, Saving }
             Text("Picture", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = TextMuted)
             Row(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(RadiusCard)).background(SurfaceConversation)
-                    .border(1.dp, BorderSubtle, RoundedCornerShape(RadiusCard)).padding(12.dp),
+                    .border(1.dp, BorderSubtle, RoundedCornerShape(RadiusCard)).padding(14.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 val animate = !reducedMotion()
                 val request = remember(picture, animate) {
@@ -232,23 +232,19 @@ private enum class AddEmojiStage { Idle, Preparing, Saving }
                     }
                 }
                 Box(
-                    Modifier.size(56.dp).clip(RoundedCornerShape(RadiusControl)).background(Blackout)
-                        .border(1.dp, BorderSubtle, RoundedCornerShape(RadiusControl)).padding(8.dp),
+                    Modifier.size(96.dp).clip(RoundedCornerShape(RadiusControl)).background(Blackout)
+                        .border(1.dp, BorderSubtle, RoundedCornerShape(RadiusControl)).padding(10.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (request != null) AsyncImage(
                         model = request, contentDescription = "Preview", imageLoader = AttachmentImages.loader(context),
                         modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit,
-                    ) else Icon(painterResource(R.drawable.lucide_image), null, Modifier.size(22.dp), tint = TextMuted)
+                    ) else Icon(painterResource(R.drawable.lucide_image), null, Modifier.size(28.dp), tint = TextMuted)
                 }
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        if (picture != null) "Ready to save" else "PNG, WebP, or GIF",
-                        fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Text,
-                    )
-                    Text(
-                        "Square images with transparent backgrounds work best.",
-                        color = TextMuted, fontSize = 11.sp,
+                        "Square images with transparent backgrounds work best. Larger images are resized automatically.",
+                        color = TextMuted, fontSize = 11.sp, lineHeight = 15.sp,
                     )
                     OutlinedButton(
                         choose,

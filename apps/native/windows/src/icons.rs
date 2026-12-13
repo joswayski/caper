@@ -52,6 +52,7 @@ icons! {
     Hash => "hash.svg",
     Headphones => "headphones.svg",
     History => "history.svg",
+    Images => "images.svg",
     Lightbulb => "lightbulb.svg",
     Link => "link.svg",
     Lock => "lock.svg",

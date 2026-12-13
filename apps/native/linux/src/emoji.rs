@@ -255,20 +255,23 @@ impl App {
         root.append(&intro);
 
         root.append(&heading(custom::CHOOSE_STEP));
-        let picture_card = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        let picture_card = gtk::Box::new(gtk::Orientation::Horizontal, 16);
         picture_card.add_css_class("add-emoji-picture-card");
         let frame = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         frame.add_css_class("add-emoji-preview");
+        frame.set_valign(gtk::Align::Center);
         let preview: gtk::Image = crate::app::named("GtkImage", "Preview");
-        preview.set_pixel_size(44);
+        preview.set_pixel_size(76);
         preview.set_hexpand(true);
         preview.set_vexpand(true);
         frame.append(&preview);
         picture_card.append(&frame);
-        let meta = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        let meta = gtk::Box::new(gtk::Orientation::Vertical, 10);
         meta.set_valign(gtk::Align::Center);
         meta.set_hexpand(true);
-        meta.append(&hint(custom::CHOOSE_HINT));
+        let picture_hint = hint(custom::CHOOSE_HINT);
+        picture_hint.add_css_class("add-emoji-hint");
+        meta.append(&picture_hint);
         let choose = button("Choose picture", "");
         choose.set_halign(gtk::Align::Start);
         meta.append(&choose);
@@ -420,6 +423,7 @@ impl App {
                 ));
                 text.set_wrap(true);
                 text.set_xalign(0.0);
+                text.set_valign(gtk::Align::Center);
                 text.set_hexpand(true);
                 text.add_css_class("muted");
                 row.append(&text);

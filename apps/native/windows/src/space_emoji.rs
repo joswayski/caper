@@ -55,8 +55,8 @@ pub const CANCEL: u16 = 4;
 pub const CONFIRM: u16 = 5;
 
 /// A preview square, the picture inside it, and the section's rows.
-const TILE: f32 = 64.0;
-const TILE_PAD: f32 = 12.0;
+const TILE: f32 = 96.0;
+const TILE_PAD: f32 = 10.0;
 const BUTTON_H: f32 = 36.0;
 const CHOICE_H: f32 = 34.0;
 const SPACE_ICON: f32 = 18.0;
@@ -327,7 +327,6 @@ impl Dialog {
         let text = |parts: &mut Vec<(Part, Rect)>, k: u8, format, y: f32| -> Result<f32> {
             let s = match k {
                 STEP_CHOOSE => custom::CHOOSE_STEP,
-                HINT => custom::CHOOSE_HINT,
                 STEP_NAME => custom::NAME_STEP,
                 _ => custom::SPACE_STEP,
             };
@@ -355,14 +354,15 @@ impl Dialog {
         };
         parts.push((Part::EmojiForm(INTRO), (0.0, y, inner, intro_h)));
         y += intro_h + 16.0;
-        y += text(parts, STEP_CHOOSE, &g.formats.direct_name, y)? + 4.0;
-        y += text(parts, HINT, &g.formats.direct_note, y)? + 10.0;
-        let shown = self.add_emoji.as_ref().is_some_and(|f| f.preview.is_some());
-        let mut x = 0.0;
-        if shown {
-            parts.push((Part::EmojiForm(PREVIEW), (0.0, y, TILE, TILE)));
-            x = TILE + 16.0;
-        }
+        y += text(parts, STEP_CHOOSE, &g.formats.direct_name, y)? + 8.0;
+        let meta_x = TILE + 16.0;
+        let meta_w = (inner - meta_x).max(80.0);
+        let hint_h = height(&layout(
+            g,
+            custom::CHOOSE_HINT,
+            &g.formats.direct_note,
+            meta_w,
+        )?);
         let widest = ["Choose picture", "Choose another", "Preparing\u{2026}"]
             .iter()
             .map(|s| {
@@ -376,13 +376,23 @@ impl Dialog {
             .collect::<Result<Vec<f32>>>()?
             .into_iter()
             .fold(0.0, f32::max);
-        let by = if shown {
-            y + (TILE - BUTTON_H) / 2.0
-        } else {
-            y
-        };
-        parts.push((Part::EmojiForm(CHOOSE), (x, by, widest + 24.0, BUTTON_H)));
-        y += if shown { TILE } else { BUTTON_H };
+        let meta_gap = 10.0;
+        let meta_h = hint_h + meta_gap + BUTTON_H;
+        let row_h = TILE.max(meta_h);
+        let preview_y = y + (row_h - TILE) / 2.0;
+        let meta_y = y + (row_h - meta_h) / 2.0;
+        parts.push((Part::EmojiForm(PREVIEW), (0.0, preview_y, TILE, TILE)));
+        parts.push((Part::EmojiForm(HINT), (meta_x, meta_y, meta_w, hint_h)));
+        parts.push((
+            Part::EmojiForm(CHOOSE),
+            (
+                meta_x,
+                meta_y + hint_h + meta_gap,
+                (widest + 24.0).min(meta_w),
+                BUTTON_H,
+            ),
+        ));
+        y += row_h;
         y += 18.0;
         y += text(parts, STEP_NAME, &g.formats.direct_name, y)? + 6.0;
         // The text starts after the opening colon (`Dialog::relayout`
@@ -483,8 +493,8 @@ impl Dialog {
             )?,
             PREVIEW => {
                 let tile = rect(x, y, x + TILE, y + TILE);
-                fill_round(dc, tile, 10.0, &g.brushes.composer);
-                stroke_round(dc, tile, 10.0, &g.brushes.border);
+                fill_round(dc, tile, 12.0, &g.brushes.composer);
+                stroke_round(dc, tile, 12.0, &g.brushes.border);
                 if let Some(key) = self.add_emoji.as_ref().and_then(|f| f.preview.as_ref()) {
                     avatars::draw_local(
                         dc,
@@ -495,6 +505,15 @@ impl Dialog {
                             x + TILE - TILE_PAD,
                             y + TILE - TILE_PAD,
                         ),
+                    );
+                } else {
+                    let (cx, cy) = (x + TILE / 2.0, y + TILE / 2.0);
+                    icons::draw(
+                        dc,
+                        Icon::Images,
+                        rect(cx - 14.0, cy - 14.0, cx + 14.0, cy + 14.0),
+                        text_muted(),
+                        1.0,
                     );
                 }
             }

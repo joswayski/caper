@@ -122,10 +122,9 @@ function AddEmojiDialog({ initialSpaceId, onClose }: { initialSpaceId?: string; 
             <strong>Picture</strong>
             <div className="add-emoji-picture-card">
               <span className="add-emoji-preview">
-                {preview ? <img src={preview} alt="Preview" /> : <ImagePlus size={20} aria-hidden="true" />}
+                {preview ? <img src={preview} alt="Preview" /> : <ImagePlus size={28} aria-hidden="true" />}
               </span>
               <div className="add-emoji-picture-meta">
-                <span>{picture ? "Ready to save" : "PNG, WebP, or GIF"}</span>
                 <p>Square images with transparent backgrounds work best. Larger images are resized automatically.</p>
                 <button
                   type="button"
