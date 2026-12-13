@@ -726,12 +726,16 @@ impl App {
         // Hairline divider between calendar and Time row.
         root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
 
-        // Single horizontal Time row: "Time" on left, [HH] : [MM] [AM | PM] on right.
+        // Single horizontal Time row: "Time" over how far the picked day is
+        // on the left, [HH] : [MM] [AM | PM] on the right.
         let time_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         time_row.add_css_class("schedule-time-row");
-        let time_label = label("Time", &["schedule-time-label"]);
-        time_label.set_xalign(0.0);
+        let time_label = gtk::Box::new(gtk::Orientation::Vertical, 0);
         time_label.set_hexpand(true);
+        time_label.set_valign(gtk::Align::Center);
+        time_label.append(&label("Time", &["schedule-time-label"]));
+        let day_hint = label("", &["schedule-day-hint"]);
+        time_label.append(&day_hint);
         let hour_entry: gtk::Entry = named("GtkEntry", "Hour");
         hour_entry.add_css_class("schedule-time-input");
         gtk::prelude::EntryExt::set_alignment(&hour_entry, 0.5);
@@ -866,16 +870,20 @@ impl App {
         };
 
         let render_calendar: Rc<dyn Fn()> = {
-            let (state, month_label, today_btn, prev_btn, next_btn, cell_widgets) = (
+            let (state, month_label, today_btn, prev_btn, next_btn, cell_widgets, day_hint) = (
                 state.clone(),
                 month_label.clone(),
                 today_btn.clone(),
                 prev_btn.clone(),
                 next_btn.clone(),
                 cell_widgets.clone(),
+                day_hint.clone(),
             );
             Rc::new(move || {
                 let st = state.borrow();
+                let hint = scheduled::day_hint(st.selected, st.today);
+                day_hint.set_label(&hint);
+                rename(day_hint.upcast_ref(), &hint);
                 month_label.set_label(&scheduled::month_year_label(st.view_year, st.view_month));
                 today_btn.set_visible(
                     st.view_year != st.today.year() || st.view_month != st.today.month(),

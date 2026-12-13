@@ -188,6 +188,15 @@ export function nextHour(now: number, zone: string) {
   return at > now ? at : now + 3_600_000;
 }
 
+/** How far a picked day is from today, under the dialog's time: "Today",
+ * "Tomorrow", "In 4 days". Calendar days, so DST never shifts it. */
+export function dayHint(day: { year: number; month: number; day: number }, today: typeof day) {
+  const days = Math.round(
+    (Date.UTC(day.year, day.month - 1, day.day) - Date.UTC(today.year, today.month - 1, today.day)) / 86_400_000,
+  );
+  return days >= 2 ? `In ${days} days` : days === 1 ? "Tomorrow" : "Today";
+}
+
 /** How many different UTC offsets `zones` have at `now`. */
 export function offsetCount(zones: string[], now: number) {
   return new Set(zones.map((zone) => offsetMinutes(now, zone))).size;

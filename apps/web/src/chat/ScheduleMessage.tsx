@@ -16,6 +16,7 @@ import LinkedText from "./LinkedText.tsx";
 import {
   calendarDaysInMonth,
   clockTime,
+  dayHint,
   deviceTimeZone,
   exampleLabel,
   firstWeekdayOfMonth,
@@ -627,7 +628,10 @@ export function ScheduleDialog({
         }}
       />
       <div className="chat-schedule-time-row" onKeyDown={submitOnEnter}>
-        <span className="chat-schedule-time-label">Time</span>
+        <span className="chat-schedule-time-label">
+          Time
+          <small aria-live="polite">{dayHint(day, today)}</small>
+        </span>
         <div className="chat-schedule-time-controls">
           <input
             type="text"

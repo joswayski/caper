@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
   clearScheduled,
+  dayHint,
   exampleLabel,
   getScheduled,
   loadScheduled,
@@ -53,6 +54,15 @@ describe("the schedule picker's start", () => {
     // 1:30 AM EST on 2026-03-08: 2:00 AM does not exist, so 3:00 AM EDT.
     expect(next("2026-03-08T06:30:00Z")).toBe("2026-03-08T07:00:00.000Z");
   });
+});
+
+it("says how many calendar days away the picked day is", () => {
+  const today = { year: 2026, month: 12, day: 31 };
+  expect(dayHint(today, today)).toBe("Today");
+  expect(dayHint({ year: 2027, month: 1, day: 1 }, today)).toBe("Tomorrow");
+  expect(dayHint({ year: 2027, month: 1, day: 4 }, today)).toBe("In 4 days");
+  // Across the March daylight change, still whole days.
+  expect(dayHint({ year: 2026, month: 3, day: 10 }, { year: 2026, month: 3, day: 7 })).toBe("In 3 days");
 });
 
 it("counts distinct other offsets excluding the viewer", () => {

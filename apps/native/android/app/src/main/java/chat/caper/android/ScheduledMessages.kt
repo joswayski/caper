@@ -5,6 +5,7 @@ import chat.caper.android.model.ConversationTimeZones
 import chat.caper.android.model.TimeZoneMembers
 import chat.caper.android.model.ScheduledMessage
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.ZonedDateTime
@@ -54,6 +55,16 @@ internal fun scheduleWhen(at: Instant, zone: ZoneId, hour24: Boolean, now: Insta
         1L -> "Tomorrow at $clock"
         in 2L..6L -> "${time.dayOfWeek.getDisplayName(TextStyle.FULL, locale)} at $clock"
         else -> "${DateTimeFormatter.ofPattern(if (time.year == today.year) "MMM d" else "MMM d, yyyy", locale).format(time)} at $clock"
+    }
+}
+
+/** How far the picked [day] is from [today] (both the picked zone's dates), in calendar days: "Today", "Tomorrow", "In 4 days". */
+internal fun dayHint(day: LocalDate, today: LocalDate): String {
+    val days = ChronoUnit.DAYS.between(today, day)
+    return when {
+        days <= 0L -> "Today"
+        days == 1L -> "Tomorrow"
+        else -> "In $days days"
     }
 }
 

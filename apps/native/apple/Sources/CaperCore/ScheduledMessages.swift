@@ -292,6 +292,16 @@ public enum ScheduleTime {
         return "\(day.string(from: date)) at \(clock)"
     }
 
+    /// How far the picked day is from today, in calendar days on `zone`'s
+    /// clock: "Today", "Tomorrow", "In 4 days" (a past day reads "Today").
+    public static func dayHint(_ date: Date, now: Date, zone: TimeZone) -> String {
+        let calendar = Self.calendar(zone)
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: date)).day ?? 0
+        if days <= 0 { return "Today" }
+        if days == 1 { return "Tomorrow" }
+        return "In \(days) days"
+    }
+
     /// "Scheduled for tomorrow at 9:00 AM.", shown briefly after scheduling a forward:
     /// today and tomorrow are lower case mid-sentence; weekdays and dates keep their capitals.
     public static func scheduledNotice(_ date: Date, now: Date, in zone: TimeZone, locale: Locale = .current) -> String {

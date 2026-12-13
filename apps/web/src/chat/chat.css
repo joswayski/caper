@@ -8536,9 +8536,16 @@ a.chat-draft-preview {
   border-top: 1px solid var(--border);
 }
 .chat-schedule-time-label {
+  display: grid;
+  gap: 2px;
   color: var(--text);
   font-size: 0.84rem;
   font-weight: 600;
+}
+.chat-schedule-time-label small {
+  color: var(--text-muted);
+  font-size: 0.74rem;
+  font-weight: 500;
 }
 .chat-schedule-time-controls {
   display: flex;
