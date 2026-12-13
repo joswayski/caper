@@ -103,7 +103,7 @@ async fn persist_forward(
 ) -> Result<Value, ApiError> {
     let mut tx = pool.begin().await.map_err(database_error)?;
     let sender = authorize_sender(&mut tx, token).await?;
-    let (payload, written, read_by) = forward_as(&mut tx, sender, channel, input).await?;
+    let (payload, written, read_by) = forward_as(&mut tx, sender, channel, input, true).await?;
     tx.commit().await.map_err(database_error)?;
     after_send(pool, written, read_by).await;
     Ok(payload)
@@ -117,6 +117,7 @@ pub(crate) async fn forward_as(
     sender: Sender,
     channel: &str,
     input: ForwardInput,
+    rate_limited: bool,
 ) -> Result<(Value, bool, Option<i64>), ApiError> {
     let content = if input.text.is_empty() {
         json!({"version":1,"type":"text","text":""})
@@ -200,13 +201,16 @@ pub(crate) async fn forward_as(
             None,
         ));
     }
-    let (global, personal): (i64, i64) = sqlx::query_as("SELECT count(*),count(*) FILTER(WHERE m.session_id=$2 OR cs.user_id=$3) FROM public.messages m JOIN public.chat_sessions cs ON cs.id=m.session_id WHERE m.channel_id=$1 AND m.created_at>now()-interval '1 minute'")
-        .bind(destination.id).bind(session).bind(user).fetch_one(&mut **tx).await.map_err(database_error)?;
-    if global >= 120 || personal >= 30 {
-        return Err(ApiError::new(
-            StatusCode::TOO_MANY_REQUESTS,
-            "sending too quickly; try again shortly",
-        ));
+    // Scheduled forwards skip the send budgets, like scheduled sends.
+    if rate_limited {
+        let (global, personal): (i64, i64) = sqlx::query_as("SELECT count(*),count(*) FILTER(WHERE m.session_id=$2 OR cs.user_id=$3) FROM public.messages m JOIN public.chat_sessions cs ON cs.id=m.session_id WHERE m.channel_id=$1 AND m.created_at>now()-interval '1 minute'")
+            .bind(destination.id).bind(session).bind(user).fetch_one(&mut **tx).await.map_err(database_error)?;
+        if global >= 120 || personal >= 30 {
+            return Err(ApiError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "sending too quickly; try again shortly",
+            ));
+        }
     }
     // Each reaction, edit or reply on an original rewrites every forward of it,
     // so bound that fan-out per original and per forwarding account.

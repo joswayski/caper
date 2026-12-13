@@ -6198,6 +6198,100 @@ async fn scheduled_messages_wait_for_the_authors_earlier_one_in_that_conversatio
 
 #[sqlx::test(migrations = "./migrations")]
 #[ignore = "requires disposable loopback DATABASE_URL and CHAT_TEST_VALKEY_URL"]
+async fn scheduled_bursts_in_one_channel_send_on_time_one_sender_per_channel(pool: PgPool) {
+    let h = harness(&pool).await;
+    let mut people = Vec::new();
+    for name in ["alice", "bob", "carol", "dan", "erin"] {
+        people.push(person(&pool, name).await);
+    }
+    let members: Vec<&Person> = people.iter().skip(1).collect();
+    let (space_id, _) = space(&pool, &people[0], &members).await;
+    let all: Vec<&Person> = people.iter().collect();
+    let general = channel(&pool, space_id, "general", false, &all).await;
+    let random = channel(&pool, space_id, "random", false, &all).await;
+    let chat = Chat::new(
+        pool.clone(),
+        redis::Client::open(std::env::var("CHAT_TEST_VALKEY_URL").unwrap()).unwrap(),
+    );
+    let at = (Utc::now() + TimeDelta::hours(1)).to_rfc3339();
+    let schedule = |who: &Person, channel: &str, text: String| {
+        let app = h.app.clone();
+        let token = who.chat.clone();
+        let path = format!("/api/chat/channels/{channel}/scheduled");
+        let body = json!({"clientMessageId": Uuid::new_v4(), "text": text, "sendAt": at,
+                          "timeZone": "America/New_York"});
+        async move { call(&app, "POST", &path, None, Some(&token), body).await }
+    };
+    // 150 for the same minute: past the channel's 120 a minute and each
+    // author's 30, which live sends would refuse.
+    for who in &people {
+        for i in 0..30 {
+            let (status, body) = schedule(who, &general, format!("{i}")).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+        }
+    }
+    // An author's pace is capped when scheduling instead.
+    let (status, _) = schedule(&people[0], &general, "one too many".into()).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    let (status, body) = schedule(&people[0], &random, "elsewhere".into()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    sqlx::query("UPDATE public.scheduled_messages SET send_at=now() - interval '1 second'")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // While another sender owns general, this one sends in random instead.
+    let general_id: i64 = sqlx::query_scalar("SELECT id FROM public.channels WHERE external_id=$1")
+        .bind(&general)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let mut other = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(731906, hashtext($1::text))")
+        .bind(general_id)
+        .execute(&mut *other)
+        .await
+        .unwrap();
+    assert!(crate::scheduled::send_due(&chat).await.unwrap());
+    assert!(!crate::scheduled::send_due(&chat).await.unwrap());
+    other.rollback().await.unwrap();
+    let elsewhere: String =
+        sqlx::query_scalar("SELECT status FROM public.scheduled_messages WHERE text='elsewhere'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(elsewhere, "sent");
+
+    // Two senders drain the burst with no retries or failures.
+    let drain = || {
+        let chat = chat.clone();
+        async move { while crate::scheduled::send_due(&chat).await.unwrap() {} }
+    };
+    tokio::join!(drain(), drain());
+    let (sent, retried): (i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE status='sent'), count(*) FILTER (WHERE attempts>0)
+         FROM public.scheduled_messages",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!((sent, retried), (151, 0));
+    // Each author's messages arrive in the order they were scheduled.
+    let out_of_order: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM (
+           SELECT sm.id, lag(sm.id) OVER (PARTITION BY sm.user_id ORDER BY m.channel_seq) AS prev
+           FROM public.scheduled_messages sm JOIN public.messages m ON m.id=sm.message_id
+           WHERE sm.channel_id=$1) o WHERE o.prev > o.id",
+    )
+    .bind(general_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(out_of_order, 0);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires disposable loopback DATABASE_URL and CHAT_TEST_VALKEY_URL"]
 async fn web_push_encrypts_to_closed_browsers_and_waits_out_open_tabs(pool: PgPool) {
     let mut h = harness(&pool).await;
     let (base, browser) = mock().await;

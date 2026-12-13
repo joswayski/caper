@@ -320,7 +320,7 @@ async fn send(
             client_message_id: client_id,
             text: content.text.to_owned(),
         };
-        return chat::forward_as(tx, sender, channel, input).await;
+        return chat::forward_as(tx, sender, channel, input, false).await;
     }
     chat::send_as(
         tx,
@@ -335,14 +335,48 @@ async fn send(
         content.reply_to,
         None,
         content.suppress_embeds,
+        false,
     )
     .await
 }
 
+/// A scheduled send skips the per-minute send budgets so a burst goes out on
+/// time; instead an author may schedule up to the personal budget into one
+/// conversation within a minute of `at`. `except` is the message being moved.
+async fn check_pace(
+    tx: &mut Transaction<'_, Postgres>,
+    user: i64,
+    channel: &str,
+    at: DateTime<Utc>,
+    except: Option<&str>,
+) -> Result<(), ApiError> {
+    let near: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM public.scheduled_messages sm JOIN public.channels c ON c.id=sm.channel_id
+         WHERE sm.user_id=$1 AND c.external_id=$2 AND sm.status='pending'
+           AND sm.send_at > $3 - interval '1 minute' AND sm.send_at < $3 + interval '1 minute'
+           AND sm.external_id IS DISTINCT FROM $4",
+    )
+    .bind(user)
+    .bind(channel)
+    .bind(at)
+    .bind(except)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(database_error)?;
+    if near >= chat::PERSONAL_MESSAGES_PER_MINUTE {
+        return Err(ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "you can schedule up to 30 messages a minute in one conversation",
+        ));
+    }
+    Ok(())
+}
+
 /// `POST /api/chat/channels/{channel}/scheduled` with the conversation's chat
 /// token → the scheduled message. Everything a send checks (access, blocks,
-/// text, files, rate) is checked now by sending it in a savepoint that is
-/// rolled back, so what is accepted would have sent. Retrying with the same
+/// text, files) is checked now by sending it in a savepoint that is rolled
+/// back, so what is accepted would have sent; `check_pace` stands in for the
+/// send rate. Retrying with the same
 /// `clientMessageId` returns the message scheduled the first time.
 async fn create(
     State(state): State<AppState>,
@@ -406,6 +440,7 @@ async fn create(
             "you can have up to 100 scheduled messages",
         ));
     }
+    check_pace(&mut tx, user, &channel, input.send_at, None).await?;
     let mut trial = sqlx::Acquire::begin(&mut *tx)
         .await
         .map_err(database_error)?;
@@ -530,6 +565,31 @@ async fn change(
         }
     }
     let mut tx = pool.begin().await.map_err(database_error)?;
+    if let Some(at) = input.send_at {
+        // Like `create`, one account's moves are checked one at a time.
+        sqlx::query("SELECT id FROM public.users WHERE id=$1 FOR UPDATE")
+            .bind(user)
+            .execute(&mut *tx)
+            .await
+            .map_err(database_error)?;
+        let channel: Option<String> = sqlx::query_scalar(
+            "SELECT c.external_id FROM public.scheduled_messages sm JOIN public.channels c ON c.id=sm.channel_id
+             WHERE sm.user_id=$1 AND sm.external_id=$2",
+        )
+        .bind(user)
+        .bind(&id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(database_error)?;
+        check_pace(
+            &mut tx,
+            user,
+            &channel.ok_or_else(not_found)?,
+            at,
+            Some(&id),
+        )
+        .await?;
+    }
     if let Some(text) = &input.text {
         let editing: Option<Editing> = sqlx::query_as(
             "SELECT sm.session_id, c.external_id, sm.attachment_ids, sm.spoiler_ids, sm.suppress_embeds,
@@ -774,15 +834,28 @@ type Due = (
     Option<String>,
 );
 
-/// Sends the most overdue message, if any is due. `Ok(true)` when one was
-/// handled (sent, failed or put off), so the caller looks for the next.
-/// A message waits while its author's earlier one in the same conversation
-/// is still pending, so concurrent senders keep that author's messages in
-/// order.
-pub(crate) async fn send_due(chat: &Chat) -> Result<bool, ()> {
-    let mut tx = chat.pool.begin().await.map_err(|_| ())?;
-    let due: Option<Due> = sqlx::query_as(
-        "SELECT sm.id, sm.external_id, sm.user_id, sm.session_id, c.external_id, sm.client_message_id,
+/// Claims the most overdue sendable message outside `skip`'s conversations,
+/// with its conversation's row ID.
+async fn claim(tx: &mut Transaction<'_, Postgres>, skip: &[i64]) -> Result<Option<(i64, Due)>, ()> {
+    type Row = (
+        i64,
+        i64,
+        String,
+        i64,
+        i64,
+        String,
+        Uuid,
+        String,
+        Vec<String>,
+        Vec<String>,
+        bool,
+        i16,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
+    let row: Option<Row> = sqlx::query_as(
+        "SELECT sm.channel_id, sm.id, sm.external_id, sm.user_id, sm.session_id, c.external_id, sm.client_message_id,
                 sm.text, sm.attachment_ids, sm.spoiler_ids, sm.suppress_embeds, sm.attempts,
                 -- A reply whose message was deleted meanwhile is sent as a plain message.
                 (SELECT r.external_id FROM public.messages r
@@ -790,17 +863,55 @@ pub(crate) async fn send_due(chat: &Chat) -> Result<bool, ()> {
                 sm.forward_channel, sm.forward_message
          FROM public.scheduled_messages sm JOIN public.channels c ON c.id=sm.channel_id
          WHERE sm.status='pending' AND COALESCE(sm.retry_at, sm.send_at) <= now()
+           AND sm.channel_id <> ALL($1)
            AND NOT EXISTS (
              SELECT 1 FROM public.scheduled_messages e
              WHERE e.user_id=sm.user_id AND e.channel_id=sm.channel_id AND e.status='pending'
                AND (e.send_at, e.id) < (sm.send_at, sm.id))
-         ORDER BY COALESCE(sm.retry_at, sm.send_at), sm.id LIMIT 1
+         ORDER BY COALESCE(sm.retry_at, sm.send_at) LIMIT 1
          FOR UPDATE OF sm SKIP LOCKED",
     )
-    .fetch_optional(&mut *tx)
+    .bind(skip)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(|_| ())?;
-    let Some((
+    Ok(row.map(|r| {
+        (
+            r.0,
+            (
+                r.1, r.2, r.3, r.4, r.5, r.6, r.7, r.8, r.9, r.10, r.11, r.12, r.13, r.14,
+            ),
+        )
+    }))
+}
+
+/// Sends the most overdue message, if any is due. `Ok(true)` when one was
+/// handled (sent, failed or put off), so the caller looks for the next.
+/// One sender at a time owns a conversation: the others skip to messages in
+/// other conversations, so a burst in one doesn't hold up the rest, and
+/// senders never queue on one channel's lock. A message also waits while its
+/// author's earlier one in the same conversation is still pending, so a
+/// retry keeps that author's messages in order.
+pub(crate) async fn send_due(chat: &Chat) -> Result<bool, ()> {
+    let mut owned_elsewhere: Vec<i64> = Vec::new();
+    let (mut tx, due) = loop {
+        let mut tx = chat.pool.begin().await.map_err(|_| ())?;
+        let due: Option<(i64, Due)> = claim(&mut tx, &owned_elsewhere).await?;
+        let Some((channel, due)) = due else {
+            return Ok(false);
+        };
+        let owned: bool =
+            sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(731906, hashtext($1::text))")
+                .bind(channel)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(|_| ())?;
+        if owned {
+            break (tx, due);
+        }
+        owned_elsewhere.push(channel);
+    };
+    let (
         row,
         id,
         user,
@@ -815,10 +926,7 @@ pub(crate) async fn send_due(chat: &Chat) -> Result<bool, ()> {
         reply_to,
         forward_channel,
         forward_message,
-    )) = due
-    else {
-        return Ok(false);
-    };
+    ) = due;
     // The send gets its own savepoint: a refusal leaves the claim usable to
     // record why.
     let mut attempt = sqlx::Acquire::begin(&mut *tx).await.map_err(|_| ())?;

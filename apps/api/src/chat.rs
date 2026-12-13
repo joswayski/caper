@@ -1212,6 +1212,7 @@ pub(crate) async fn send_message_with_gif(
         reply_to,
         gif,
         suppress_embeds,
+        true,
     )
     .await?;
     tx.commit().await.map_err(database_error)?;
@@ -1257,6 +1258,7 @@ pub(crate) async fn send_as(
     reply_to: Option<&str>,
     gif: Option<Value>,
     suppress_embeds: bool,
+    rate_limited: bool,
 ) -> Result<(Value, bool, Option<i64>), ApiError> {
     if gif.is_some() && !attachment_ids.is_empty() {
         return Err(ApiError::new(
@@ -1446,14 +1448,18 @@ pub(crate) async fn send_as(
         None
     };
     // The personal budget is per account, not per chat session, so extra
-    // sessions can't be used to take a whole channel's budget.
-    let (global, personal): (i64, i64) = sqlx::query_as("SELECT count(*), count(*) FILTER (WHERE m.session_id = $2 OR cs.user_id = $3) FROM public.messages m JOIN public.chat_sessions cs ON cs.id = m.session_id WHERE m.channel_id = $1 AND m.created_at > now() - interval '1 minute'")
-        .bind(channel_id).bind(session_id).bind(user_id).fetch_one(&mut *tx).await.map_err(database_error)?;
-    if global >= CHANNEL_MESSAGES_PER_MINUTE || personal >= PERSONAL_MESSAGES_PER_MINUTE {
-        return Err(ApiError::new(
-            StatusCode::TOO_MANY_REQUESTS,
-            "sending too quickly; try again shortly",
-        ));
+    // sessions can't be used to take a whole channel's budget. Scheduled
+    // sends skip both: scheduling caps their pace instead, so a burst due at
+    // one minute goes out on time.
+    if rate_limited {
+        let (global, personal): (i64, i64) = sqlx::query_as("SELECT count(*), count(*) FILTER (WHERE m.session_id = $2 OR cs.user_id = $3) FROM public.messages m JOIN public.chat_sessions cs ON cs.id = m.session_id WHERE m.channel_id = $1 AND m.created_at > now() - interval '1 minute'")
+            .bind(channel_id).bind(session_id).bind(user_id).fetch_one(&mut *tx).await.map_err(database_error)?;
+        if global >= CHANNEL_MESSAGES_PER_MINUTE || personal >= PERSONAL_MESSAGES_PER_MINUTE {
+            return Err(ApiError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "sending too quickly; try again shortly",
+            ));
+        }
     }
     if !attachment_ids.is_empty() {
         let owner =

@@ -818,9 +818,17 @@ devices have not reported a zone. No read access → 404 `conversation not found
 `scheduled_messages` is the queue: there is no separate broker. Every API
 replica runs two sender loops. Each claims the most overdue pending row with
 `FOR UPDATE SKIP LOCKED`, so no two loops take the same one, and looks again
-right away after a send or after two seconds when nothing is due. A row waits
-while its author has an earlier pending row in the same conversation, so
-parallel loops keep that author's messages in order. The send
+right away after a send or after two seconds when nothing is due. A loop then
+takes the conversation's transaction advisory lock (`731906`); when another
+loop owns it, the loop claims from other conversations instead, so a burst in
+one conversation is drained by one loop without delaying the rest. A row also
+waits while its author has an earlier pending row in the same conversation,
+by `send_at`, so retries keep that author's messages in order.
+
+Scheduled sends skip the per-minute send budgets, so hundreds due at the same
+minute in one conversation all go out on time. Scheduling and rescheduling
+check the pace instead: an author may have up to 30 pending messages in one
+conversation within a minute of each other. The send
 runs through the normal send path inside the claiming transaction, with the
 row's own client message ID, and the same transaction marks it `sent`: a crash
 before the commit leaves it pending, and a retry finds the message already

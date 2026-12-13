@@ -117,7 +117,7 @@
           "value": 30,
           "unit": "per_minute",
           "scope": "Per account, per channel",
-          "note": "How quickly one person can post in the same conversation."
+          "note": "How quickly one person can post in the same conversation. Also how many of their scheduled messages can go out there within a minute."
         },
         {
           "key": "messages.channelSendRate",
@@ -125,7 +125,7 @@
           "value": 120,
           "unit": "per_minute",
           "scope": "Per channel",
-          "note": "Combined messages per minute across all members in one channel."
+          "note": "Combined messages per minute across all members in one channel. Scheduled messages go out on time even past it."
         }
       ]
     },
