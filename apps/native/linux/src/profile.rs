@@ -666,14 +666,9 @@ impl App {
         card.sending = true;
         card.error = None;
         card.share = share;
-        card.status = Some(
-            if open_only {
-                "Opening…"
-            } else {
-                "Sending…"
-            }
-            .into(),
-        );
+        // Opening shows only as its disabled button, as on web: a line here
+        // would grow the card just before it closes.
+        card.status = (!open_only).then(|| "Sending…".into());
         let client_id = retry.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         self.worker.send(Command::SendProfile {
             epoch,

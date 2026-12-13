@@ -3682,6 +3682,12 @@ export default function Spaces({
   const closeRailMenu = useCallback(() => setRailMenu(undefined), []);
   const latestSelected = useRef(selected);
   latestSelected.current = selected;
+  /** A profile card's open conversation, resolved once that DM is shown (or can't be). */
+  const directShown = useRef<{ id: string; done: () => void }>(undefined);
+  const settleDirectShown = () => {
+    directShown.current?.done();
+    directShown.current = undefined;
+  };
   const membershipRevision = useRef(0);
   const membershipSubmitting = useRef(false);
   const [membershipPending, setMembershipPending] = useState(false);
@@ -4067,6 +4073,8 @@ export default function Spaces({
     // The "not accessible" notice belongs to the DM that was asked for; leaving it clears it.
     const clearInaccessible = () =>
       setDirectError((current) => (current === INACCESSIBLE_DIRECT ? undefined : current));
+    // A profile card waiting on another DM (or on none) stops waiting.
+    if (directShown.current && directShown.current.id !== selected.dmId) settleDirectShown();
     if (loading || directsLoading || !selected.dmId) {
       setPendingDirect(undefined);
       // Space navigation clears the DM when the target channel is ready.
@@ -4080,6 +4088,7 @@ export default function Spaces({
       setDirectView(undefined);
       setPendingDirect(undefined);
       setDirectError((current) => current ?? INACCESSIBLE_DIRECT);
+      settleDirectShown();
       return;
     }
     // A refreshed list can restore access after an earlier failure.
@@ -4089,6 +4098,7 @@ export default function Spaces({
     if (cached?.history) {
       setDirectView({ conversation, ...cached });
       setNavigationOpen(false);
+      settleDirectShown();
     }
     setPendingDirect(conversation.id);
     void directCache.current
@@ -4101,6 +4111,7 @@ export default function Spaces({
         setDirectView({ conversation, ...next });
         setPendingDirect(undefined);
         setNavigationOpen(false);
+        settleDirectShown();
       })
       .catch((reason) => {
         if (controller.signal.aborted) return;
@@ -4108,6 +4119,7 @@ export default function Spaces({
         setPendingDirect(undefined);
         setDirectView((shown) => (shown?.conversation.id === conversation.id ? undefined : shown));
         setDirectError(errorMessage(reason));
+        settleDirectShown();
       });
     return () => controller.abort();
   }, [selected.dmId, loading, directsLoading, directAccessible]);
@@ -4775,7 +4787,14 @@ export default function Spaces({
     );
     const conversation = existing ?? (await createDirectConversation(username));
     setDirects((current) => [conversation, ...current.filter((item) => item.id !== conversation.id)]);
-    openDirectAction.current(conversation);
+    if (latestSelected.current.dmId === conversation.id) return openDirectAction.current(conversation);
+    // The profile card stays until the DM replaces the channel, so the
+    // channel never shows between them.
+    await new Promise<void>((done) => {
+      settleDirectShown();
+      directShown.current = { id: conversation.id, done };
+      openDirectAction.current(conversation);
+    });
   }, []);
   const blockAuthor = useCallback(
     (author: ChatAuthor) =>
