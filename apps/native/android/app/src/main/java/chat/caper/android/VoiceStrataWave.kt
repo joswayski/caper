@@ -114,8 +114,9 @@ internal class VoiceStrataMeter(theme: VoiceStrataTheme = VoiceStrataTheme.PRISM
     }
 
     fun sample(level: Float) {
-        val clamped = level.toDouble().coerceIn(0.0, 1.0)
-        val shaped = clamped.pow(0.78)
+        // Stretch -43..-24 dBFS to full height so conversational speech
+        // (about -30 dBFS) already reaches three-quarters height.
+        val shaped = ((level.toDouble() - 0.14) / 0.38).coerceIn(0.0, 1.0).pow(0.7)
         time += 0.16
         head = (head + 1) % HISTORY_COUNT
         for (layer in 0 until LAYER_COUNT) {

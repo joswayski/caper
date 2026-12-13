@@ -130,8 +130,9 @@ public struct VoiceStrataMeter: Sendable {
     }
 
     public mutating func sample(_ level: Float) {
-        let clamped = min(1.0, max(0.0, Double(level)))
-        let shaped = pow(clamped, 0.78)
+        // Stretch -43...-24 dBFS to full height so conversational speech
+        // (about -30 dBFS) already reaches three-quarters height.
+        let shaped = pow(min(1.0, max(0.0, (Double(level) - 0.14) / 0.38)), 0.7)
         time += 0.16
         head = (head + 1) % Self.historyCount
         for layer in 0..<Self.layerCount {

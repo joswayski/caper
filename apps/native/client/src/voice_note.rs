@@ -175,7 +175,7 @@ pub fn strata_envelope(u: f32) -> f32 {
 
 /// Maps perceptual loudness (0–1) to responsive visual energy for [`StrataMeter`].
 pub fn strata_level(loudness: f32) -> f32 {
-    ((loudness - 0.22) / 0.56).clamp(0.0, 1.0).powf(1.05)
+    ((loudness - 0.14) / 0.38).clamp(0.0, 1.0).powf(0.7)
 }
 
 /// Four-layer Multi-strata Signal Drift state shared by Windows and Linux.

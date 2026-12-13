@@ -108,10 +108,10 @@ export function strataEnvelope(u: number): number {
   return left ** 1.65 * right ** 1.15;
 }
 
-/** Stretches speech loudness (-35 to -12 dB) into a responsive 0–1 visual energy. */
+/** Stretches speech loudness (-43 to -24 dB) into a responsive 0–1 visual energy,
+ * so conversational speech (about -30 dB) already reaches three-quarters height. */
 export function strataLevel(loudness: number): number {
-  const shaped = Math.min(1, Math.max(0, (loudness - 0.22) / 0.56)) ** 1.05;
-  return shaped;
+  return Math.min(1, Math.max(0, (loudness - 0.14) / 0.38)) ** 0.7;
 }
 
 /** Holds four staggered rolling rings and renders smooth Multi-strata Signal Drift. */
