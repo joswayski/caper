@@ -60,6 +60,8 @@ const MINUTE: u16 = 12;
 const AM: u16 = 13;
 const PM: u16 = 14;
 const LOCALS_CARD: u16 = 15;
+/// How far the picked day is, under "Time": `Today`, `Tomorrow`, `In 4 days`.
+const DAY_HINT: u16 = 16;
 /// Calendar day cell `0..42` (7 columns × 6 rows).
 const CAL_DAY: u16 = 30;
 const CAL_DAY_END: u16 = CAL_DAY + 42;
@@ -357,7 +359,7 @@ impl View {
 pub fn is_text(k: u16) -> bool {
     matches!(
         k,
-        THEIR_NOW | NOTICE | CAL_MONTH | TIME_LABEL | COLON | LOCALS_CARD
+        THEIR_NOW | NOTICE | CAL_MONTH | TIME_LABEL | DAY_HINT | COLON | LOCALS_CARD
     )
 }
 
@@ -462,6 +464,7 @@ impl Dialog {
                 CAL_PREV => "Previous month".into(),
                 CAL_NEXT => "Next month".into(),
                 TIME_LABEL => "Time".into(),
+                DAY_HINT => scheduled::day_hint(v.selected_day, v.today),
                 HOUR => v
                     .hour_draft
                     .clone()
@@ -653,8 +656,15 @@ impl Dialog {
                 time_divider_y = Some(y);
                 y += 13.0;
 
-                // Single horizontal Time row: "Time" on left, [HH] : [MM] [AM | PM] on right.
+                // Single horizontal Time row: "Time" over how far the picked
+                // day is on the left, [HH] : [MM] [AM | PM] on the right.
                 let hour12 = self.view().hour12;
+                let label_h = text_h(Part::Schedule(TIME_LABEL), &g.formats.toast, inner)?.ceil();
+                let hint_h = text_h(Part::Schedule(DAY_HINT), &g.formats.head, inner)?.ceil();
+                let row_h = TIME_INPUT_H.max(label_h + hint_h);
+                let row_y = y;
+                let label_y = row_y + ((row_h - label_h - hint_h) / 2.0).floor();
+                y += ((row_h - TIME_INPUT_H) / 2.0).floor();
                 let mut right = inner;
                 let (am_rect, pm_rect) = if hour12 {
                     let ax = right - AMPM_W;
@@ -673,9 +683,11 @@ impl Dialog {
                 let colon_w = 14.0;
                 let colon_x = min_x - colon_w;
                 let hour_x = colon_x - TIME_INPUT_W;
+                let label_w = (hour_x - 12.0).max(40.0);
+                parts.push((Part::Schedule(TIME_LABEL), (0.0, label_y, label_w, label_h)));
                 parts.push((
-                    Part::Schedule(TIME_LABEL),
-                    (0.0, y, (hour_x - 12.0).max(40.0), TIME_INPUT_H),
+                    Part::Schedule(DAY_HINT),
+                    (0.0, label_y + label_h, label_w, hint_h),
                 ));
                 parts.push((
                     Part::Schedule(HOUR),
@@ -690,7 +702,7 @@ impl Dialog {
                     parts.push((Part::Schedule(AM), am_r));
                     parts.push((Part::Schedule(PM), pm_r));
                 }
-                y += TIME_INPUT_H;
+                y = row_y + row_h;
 
                 // Recessed Local time for others card (or fallback quiet notice).
                 let v = self.view();
@@ -1041,6 +1053,10 @@ impl Dialog {
                 Part::Schedule(TIME_LABEL) => {
                     let l = layout(g, &name, &g.formats.toast, w)?;
                     crate::text::draw(dc, &l, x, y + (h - height(&l)) / 2.0, &g.brushes.text);
+                }
+                Part::Schedule(DAY_HINT) => {
+                    let l = single_line_layout(g, &name, &g.formats.head, w)?;
+                    crate::text::draw(dc, &l, x, y, &g.brushes.muted);
                 }
                 Part::Schedule(COLON) => {
                     let l = layout(g, ":", &g.formats.tip, w)?;

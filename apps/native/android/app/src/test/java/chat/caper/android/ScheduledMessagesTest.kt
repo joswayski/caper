@@ -7,6 +7,7 @@ import chat.caper.android.model.ScheduledReply
 import chat.caper.android.model.TimeZoneMembers
 import chat.caper.android.model.TimeZoneRecipient
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.ZonedDateTime
@@ -44,6 +45,22 @@ class ScheduledMessagesTest {
         assertEquals("Scheduled for Monday at 9:00 AM.", confirm("2026-12-07T14:00:00Z"))
         assertEquals("Scheduled for Dec 14 at 9:00 AM.", confirm("2026-12-14T14:00:00Z"))
         assertEquals("Scheduled for Jan 4, 2027 at 9:00 AM.", confirm("2027-01-04T14:00:00Z"))
+    }
+
+    @Test fun `the day hint counts calendar days in the picked zone`() {
+        fun day(text: String) = LocalDate.parse(text)
+        assertEquals("Today", dayHint(day("2026-12-02"), day("2026-12-02")))
+        assertEquals("Tomorrow", dayHint(day("2026-12-03"), day("2026-12-02")))
+        assertEquals("In 2 days", dayHint(day("2026-12-04"), day("2026-12-02")))
+        assertEquals("In 4 days", dayHint(day("2027-01-04"), day("2026-12-31")))
+        // Across the March DST change in New York (Mar 14, 2027): 9:00 AM Mar 13 to 9:00 AM Mar 15 is 47 hours, still 2 days.
+        val today = at("2027-03-13T09:00").toLocalDate()
+        assertEquals("In 2 days", dayHint(at("2027-03-15T09:00").toLocalDate(), today))
+        // 11:30 PM Monday in New York is already Tuesday in Tokyo: the picked zone's today decides.
+        val now = at("2026-11-23T23:30").toInstant()
+        val tuesday = day("2026-11-24")
+        assertEquals("Tomorrow", dayHint(tuesday, now.atZone(newYork).toLocalDate()))
+        assertEquals("Today", dayHint(tuesday, now.atZone(ZoneId.of("Asia/Tokyo")).toLocalDate()))
     }
 
     @Test fun `audience counts distinct other offsets excluding yours, and a DM recipient only across offsets`() {

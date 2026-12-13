@@ -205,6 +205,22 @@ final class ScheduledMessagesTests: XCTestCase {
         XCTAssertNil(ScheduleTime.problem(now.addingTimeInterval(3600), now: now))
     }
 
+    func testDayHintCountsCalendarDaysInThePickedZone() {
+        let now = at("2026-11-24T15:00:00Z") // Tuesday 10:00 AM in New York
+        XCTAssertEqual(ScheduleTime.dayHint(at("2026-11-25T03:00:00Z"), now: now, zone: newYork), "Today", "10:00 PM tonight")
+        XCTAssertEqual(ScheduleTime.dayHint(at("2026-11-25T05:30:00Z"), now: now, zone: newYork), "Tomorrow", "12:30 AM, under 24 hours away")
+        XCTAssertEqual(ScheduleTime.dayHint(at("2026-11-26T14:00:00Z"), now: now, zone: newYork), "In 2 days")
+        // Dec 31 to Jan 4 crosses the year.
+        XCTAssertEqual(ScheduleTime.dayHint(at("2027-01-04T14:00:00Z"), now: at("2026-12-31T23:00:00Z"), zone: newYork), "In 4 days")
+        // Across the March DST change (Mar 14, 2027): Mar 13 9:00 AM EST to Mar 15 9:00 AM EDT is 47 hours, still 2 days.
+        XCTAssertEqual(ScheduleTime.dayHint(at("2027-03-15T13:00:00Z"), now: at("2027-03-13T14:00:00Z"), zone: newYork), "In 2 days")
+        // 11:30 PM Monday in New York is already Tuesday in Tokyo: a Tuesday pick is today there.
+        let tokyo = TimeZone(identifier: "Asia/Tokyo")!
+        let lateNewYork = at("2026-11-24T04:30:00Z")
+        XCTAssertEqual(ScheduleTime.dayHint(at("2026-11-24T10:00:00Z"), now: lateNewYork, zone: newYork), "Tomorrow")
+        XCTAssertEqual(ScheduleTime.dayHint(at("2026-11-24T10:00:00Z"), now: lateNewYork, zone: tokyo), "Today")
+    }
+
     func testBarAndRowWording() throws {
         let now = at("2026-11-30T15:00:00Z")
         let one = try scheduled()

@@ -1701,6 +1701,11 @@ button.schedule-cal-day:disabled {
   color: @caper_text_muted;
 }
 
+.schedule-day-hint {
+  font-size: 12px;
+  color: @caper_text_muted;
+}
+
 .schedule-time-colon {
   font-size: 15px;
   font-weight: 600;

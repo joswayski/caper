@@ -851,7 +851,9 @@ Every client offers the same flow:
    an inline date picker (today to a year ahead) and a time control (12- or
    24-hour matching the user's setting), plus **Local time for others** when
    readers sit in other time zones, then **Cancel** and **Schedule message**.
-   It does not repeat the sender's own time zone at the top.
+   It does not repeat the sender's own time zone at the top. Under **Time**, a
+   muted hint says how many calendar days away the picked day is (`Today`,
+   `Tomorrow`, `In 4 days`), and every calendar marks today in Caper green.
 2. The dialog starts at the next whole hour in the picked zone, strictly after
    now (8:45 PM gives 9:00 PM; 9:00 PM gives 10:00 PM); Reschedule starts at
    the message's time while it is still ahead. It never shows a past time:

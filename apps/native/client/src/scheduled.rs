@@ -934,6 +934,17 @@ pub fn date_label(day: Date, today: Date) -> String {
     }
 }
 
+/// How far the picked day is from today, under the dialog's time: `Today`,
+/// `Tomorrow`, `In 4 days`.
+pub fn day_hint(day: Date, today: Date) -> String {
+    // Civil dates: every day is 24 hours, whatever the zone does.
+    match today.duration_until(day).as_hours() / 24 {
+        days if days >= 2 => format!("In {days} days"),
+        1 => "Tomorrow".into(),
+        _ => "Today".into(),
+    }
+}
+
 /// The zone's city, as people say it: `America/New_York` is `New York`.
 pub fn city(zone: &str) -> String {
     zone.rsplit('/').next().unwrap_or(zone).replace('_', " ")
@@ -1304,6 +1315,17 @@ mod tests {
             Some(ts("2026-12-01T03:30:00Z"))
         );
         assert_eq!(wall_to_utc("Mars/Olympus", date(2026, 12, 1), 9, 0), None);
+    }
+
+    #[test]
+    fn the_day_hint_counts_calendar_days() {
+        let today = date(2026, 12, 31);
+        assert_eq!(day_hint(today, today), "Today");
+        assert_eq!(day_hint(date(2027, 1, 1), today), "Tomorrow");
+        assert_eq!(day_hint(date(2027, 1, 4), today), "In 4 days");
+        assert_eq!(day_hint(date(2027, 12, 31), today), "In 365 days");
+        // Across the March daylight change, still whole days.
+        assert_eq!(day_hint(date(2026, 3, 10), date(2026, 3, 7)), "In 3 days");
     }
 
     #[test]

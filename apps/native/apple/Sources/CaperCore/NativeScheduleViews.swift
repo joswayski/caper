@@ -288,6 +288,8 @@ import SwiftUI
     private var recipientTime: Bool
     private let picker = UIDatePicker()
     private let heading = UIKitMessageDialog.label("", size: 13, bold: true)
+    /// "Today", "Tomorrow", "In 4 days": the picked day in the picked zone.
+    private let dayHint = UIKitMessageDialog.label("", size: 12)
     private let localsCard = UIView()
     private let localsHeadLeft = UIKitMessageDialog.label("", size: 12, bold: true)
     private let localsHeadRight = UIKitMessageDialog.label("", size: 12)
@@ -331,7 +333,9 @@ import SwiftUI
         }
         picker.datePickerMode = .dateAndTime
         picker.preferredDatePickerStyle = .inline
-        picker.tintColor = CaperTheme.UI.text
+        // Botanical green, as the Mac and web calendars' today dot: today's
+        // number and the selected day show in it.
+        picker.tintColor = CaperTheme.UI.terracottaBright
         picker.accessibilityIdentifier = "schedule-date-time"
         // The reader's 12- or 24-hour clock; Automatic keeps the system's.
         if CaperDates.timeFormat != .auto { picker.locale = CaperDates.clockLocale() }
@@ -346,6 +350,10 @@ import SwiftUI
             self.render()
         }, for: .valueChanged)
         body.addArrangedSubview(picker)
+        dayHint.textColor = CaperTheme.UI.muted
+        dayHint.accessibilityIdentifier = "schedule-day-hint"
+        body.addArrangedSubview(dayHint)
+        body.setCustomSpacing(4, after: picker)
 
         // Local time for others card.
         localsCard.backgroundColor = CaperTheme.UI.surface
@@ -403,6 +411,7 @@ import SwiftUI
     override func render() {
         let current = menu()
         let picked = ScheduleActions.minute(picker.date)
+        dayHint.text = ScheduleTime.dayHint(picked, now: Date(), zone: current.zone)
         let entries = current.localTimes(for: picked, viewer: .current)
         localsRows.arrangedSubviews.forEach { $0.removeFromSuperview() }
         if entries.isEmpty {
@@ -1388,6 +1397,8 @@ private final class AppKitCenteredNumberCell: NSTextFieldCell {
     private var hour24: Int
     private var minuteValue: Int
     private let heading = AppKitKit.label("", size: 12.5, weight: .medium, color: AppKitKit.muted)
+    /// "Today", "Tomorrow", "In 4 days": the picked day in the picked zone.
+    private let dayHint = AppKitKit.label("", size: 12, color: AppKitKit.muted, wraps: false)
     private var zoneSwitch: AppKitScheduleSegmentedPill?
     private let calendarView: AppKitScheduleCalendar
     private let hourField: AppKitTimeNumberField
@@ -1467,11 +1478,17 @@ private final class AppKitCenteredNumberCell: NSTextFieldCell {
         let divider = AppKitKit.divider()
         rows.append(divider)
 
-        // Single horizontal Time row: "Time" on left, centered [HH] : [MM] [AM|PM] on right.
+        // Single horizontal Time row: "Time" over the day hint on the left,
+        // centered [HH] : [MM] [AM|PM] on the right.
         let timeTitle = AppKitKit.label("Time", size: 13, weight: .semibold)
+        dayHint.setAccessibilityIdentifier("schedule-day-hint")
+        timeTitle.setContentCompressionResistancePriority(.required, for: .horizontal)
+        dayHint.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let timeLabels = NSStackView(views: [timeTitle, dayHint])
+        timeLabels.orientation = .vertical; timeLabels.alignment = .leading; timeLabels.spacing = 2
         let colon = AppKitKit.label(":", size: 14, weight: .bold, color: AppKitKit.muted)
         let timeSpacer = NSView(); timeSpacer.setContentHuggingPriority(.init(1), for: .horizontal)
-        var timeViews: [NSView] = [timeTitle, timeSpacer, hourField, colon, minuteField]
+        var timeViews: [NSView] = [timeLabels, timeSpacer, hourField, colon, minuteField]
         if !is24h {
             let period = AppKitScheduleSegmentedPill(options: ["AM", "PM"],
                                                      selectedIndex: startHour >= 12 ? 1 : 0,
@@ -1631,6 +1648,7 @@ private final class AppKitCenteredNumberCell: NSTextFieldCell {
     private func render() {
         let current = menu()
         let moment = pickedDate(in: current.zone)
+        dayHint.stringValue = ScheduleTime.dayHint(moment, now: Date(), zone: current.zone)
         let entries = current.localTimes(for: moment, viewer: .current)
         if entries.isEmpty {
             localsCard.isHidden = true

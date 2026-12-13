@@ -185,9 +185,13 @@ private class ScheduleZones(val audience: ScheduleAudience, val theirs: Boolean,
     CaperDialog("Schedule message", close) {
         if (zones.audience.recipientZone != null) ScheduleAudienceHeader(zones, now, hour24, setTheirs)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton({ pickingDate = true }, Modifier.weight(1f).semantics { stateDescription = "Date" }, shape = MaterialTheme.shapes.small,
-                colors = neutralOutlinedButtonColors(), border = BorderStroke(1.dp, Border)) {
-                Text(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).format(date), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                OutlinedButton({ pickingDate = true }, Modifier.fillMaxWidth().semantics { stateDescription = "Date" }, shape = MaterialTheme.shapes.small,
+                    colors = neutralOutlinedButtonColors(), border = BorderStroke(1.dp, Border)) {
+                    Text(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).format(date), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                // "Today", "Tomorrow", "In 4 days": the picked day from today, both in the picked zone.
+                Text(dayHint(date, now.atZone(zone).toLocalDate()), Modifier.padding(start = 4.dp), color = TextMuted, fontSize = 12.sp)
             }
             OutlinedButton({ pickingTime = true }, Modifier.semantics { stateDescription = "Time" }, shape = MaterialTheme.shapes.small,
                 colors = neutralOutlinedButtonColors(), border = BorderStroke(1.dp, Border)) {
@@ -211,13 +215,16 @@ private class ScheduleZones(val audience: ScheduleAudience, val theirs: Boolean,
             override fun isSelectableDate(utcTimeMillis: Long) = utcTimeMillis in millis(today)..millis(last)
             override fun isSelectableYear(year: Int) = year in today.year..last.year
         })
-        DatePickerDialog({ pickingDate = false }, confirmButton = {
+        // Today in botanical green, as the desktop and web calendars' today dot; selection keeps Material's.
+        val accent = CaperThemeStore.active.accentBright
+        val colors = DatePickerDefaults.colors(todayContentColor = accent, todayDateBorderColor = accent)
+        DatePickerDialog({ pickingDate = false }, colors = colors, confirmButton = {
             TextButton({
                 state.selectedDateMillis?.let { date = Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate() }
                 pickingDate = false
             }, colors = neutralTextButtonColors()) { Text("OK") }
         }, dismissButton = { TextButton({ pickingDate = false }, colors = neutralTextButtonColors()) { Text("Cancel") } }) {
-            DatePicker(state)
+            DatePicker(state, colors = colors)
         }
     }
     if (pickingTime) {
