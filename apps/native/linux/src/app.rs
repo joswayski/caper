@@ -1303,6 +1303,7 @@ pub fn start(
                             app.render();
                             // Custom emoji pictures outside the message list.
                             crate::picker::refresh();
+                            app.render_add_emoji();
                             app.render_emoji_section();
                         });
                     }

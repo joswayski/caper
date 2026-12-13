@@ -16,7 +16,7 @@ export function Dialog({
 }: {
   title: string;
   titleIcon?: ReactNode;
-  description?: string;
+  description?: ReactNode;
   onClose: () => void;
   children: ReactNode;
   width?: "standard" | "wide";

@@ -135,26 +135,110 @@
     0 1px 0 rgb(255 255 255 / 80%);
 }
 
-/* The space chooser's arrow sits as far in as its text, not at the edge. */
-.add-emoji-select {
+/* Inline target space icon + name in the header description when the space is known. */
+.add-emoji-target-space {
+  display: inline;
+  white-space: nowrap;
+  color: var(--text);
+}
+.add-emoji-target-space > strong {
+  font-weight: 600;
+}
+.add-emoji-space-icon {
   position: relative;
   display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  overflow: hidden;
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  color: var(--text);
+  font-weight: 700;
 }
-.space-field .add-emoji-select select {
-  appearance: none;
-  padding: 0 40px 0 12px;
+.add-emoji-target-space .add-emoji-space-icon {
+  display: inline-grid;
+  width: 16px;
+  height: 16px;
+  margin-right: 4px;
+  vertical-align: -3px;
+  border-radius: 4px;
+  font-size: 0.6rem;
 }
-.space-field .add-emoji-select select:focus {
-  border-color: var(--accent-bright);
-  outline: 2px solid rgb(var(--accent-rgb) / 22%);
+
+/* Grouped radio space chooser shown when the space isn't known. */
+.add-emoji-spaces {
+  display: grid;
+  max-height: 220px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface-conversation);
 }
-.add-emoji-select > svg {
-  position: absolute;
-  top: 50%;
-  right: 14px;
+.add-emoji-space-option {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 8px 12px;
+  cursor: pointer;
   color: var(--text-muted);
-  pointer-events: none;
-  transform: translateY(-50%);
+  font-size: 0.85rem;
+  font-weight: 500;
+  transition:
+    background var(--motion-hover) var(--ease-hover),
+    color var(--motion-hover) var(--ease-hover);
+}
+.add-emoji-space-option + .add-emoji-space-option {
+  border-top: 1px solid var(--border);
+}
+.add-emoji-space-option > input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.add-emoji-space-option .add-emoji-space-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  font-size: 0.72rem;
+}
+.add-emoji-space-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.add-emoji-space-check {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--accent-soft-text);
+}
+.add-emoji-space-option.selected {
+  background: color-mix(in srgb, var(--accent-surface) 60%, transparent);
+  color: var(--text);
+}
+.add-emoji-space-option.selected .add-emoji-space-check {
+  border-color: var(--accent-border);
+  background: var(--accent-surface);
+}
+.add-emoji-space-option:has(input:focus-visible) {
+  outline: 2px solid var(--accent-bright);
+  outline-offset: -2px;
+}
+@media (hover: hover) {
+  .add-emoji-space-option:hover:not(.selected) {
+    background: var(--surface-raised);
+    color: var(--text);
+  }
 }
 
 /* Manage space -> Emoji, framed like the dialog's other sections (.member-manager). */

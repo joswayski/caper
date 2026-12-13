@@ -7,8 +7,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -26,10 +28,15 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -126,7 +133,10 @@ private enum class AddEmojiStage { Idle, Preparing, Saving }
     var uploaded by remember { mutableStateOf<Triple<PreparedPicture, String, String>?>(null) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) { viewModel.loadEmojiSpaces() }
-    val chosen = allowed.firstOrNull { it.id == spaceId } ?: allowed.firstOrNull()
+    val knownSpace = initialSpaceId?.let { id -> allowed.firstOrNull { it.id == id } }
+    val targetSpace = knownSpace ?: allowed.singleOrNull()
+    val showSpaceChooser = knownSpace == null && allowed.size > 1
+    val chosen = knownSpace ?: allowed.firstOrNull { it.id == spaceId } ?: allowed.firstOrNull()
     val choose = rememberPictureDrawer("picture") { uri ->
         if (viewModel.accountEpoch != epoch || stage != AddEmojiStage.Idle) return@rememberPictureDrawer
         error = null
@@ -171,7 +181,41 @@ private enum class AddEmojiStage { Idle, Preparing, Saving }
         }
     }
     val saving = stage == AddEmojiStage.Saving
-    CaperDialog("Add emoji", close, description = "Everyone in the space can react with it, anywhere in Caper.", busy = saving) {
+    CaperDialog(
+        "Add emoji",
+        close,
+        description = if (targetSpace == null) "Everyone in the space can react with it, anywhere in Caper." else null,
+        subtitle = targetSpace?.let { space ->
+            {
+                val inlineContent = mapOf(
+                    "space-icon" to InlineTextContent(
+                        Placeholder(16.sp, 16.sp, PlaceholderVerticalAlign.TextCenter),
+                    ) {
+                        EmojiSpaceTab(space.name, space.iconAsset, space.iconUrl, size = 16.dp)
+                    },
+                )
+                Text(
+                    buildAnnotatedString {
+                        append("Everyone in ")
+                        appendInlineContent("space-icon", " ")
+                        append("\u00A0")
+                        withStyle(SpanStyle(color = Text, fontWeight = FontWeight.SemiBold)) {
+                            append(space.name)
+                        }
+                        append(" can react with it, anywhere in Caper.")
+                    },
+                    modifier = Modifier.semantics {
+                        contentDescription = "Everyone in ${space.name} can react with it, anywhere in Caper."
+                    },
+                    color = TextMuted,
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                    inlineContent = inlineContent,
+                )
+            }
+        },
+        busy = saving,
+    ) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Picture", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = TextMuted)
             Row(
@@ -241,7 +285,7 @@ private enum class AddEmojiStage { Idle, Preparing, Saving }
                 keyboardActions = KeyboardActions(onDone = { if (stage == AddEmojiStage.Idle && picture != null && name.isNotBlank()) submit() }),
             )
         }
-        if (allowed.size > 1) Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (showSpaceChooser) Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Space", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = TextMuted)
             Column(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(RadiusCard)).background(SurfaceConversation)

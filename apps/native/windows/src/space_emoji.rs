@@ -18,6 +18,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
+use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::DWRITE_WORD_WRAPPING_NO_WRAP;
 use windows::core::Result;
@@ -33,6 +34,7 @@ pub const STEP_NAME: u8 = 4;
 pub const COLON_OPEN: u8 = 5;
 pub const COLON_CLOSE: u8 = 6;
 pub const STEP_SPACE: u8 = 7;
+pub const INTRO: u8 = 8;
 pub const SPACE: u8 = 10;
 
 /// `Part::SpaceEmoji`s: the section's heading, its guidance, Add emoji,
@@ -56,7 +58,11 @@ pub const CONFIRM: u16 = 5;
 const TILE: f32 = 64.0;
 const TILE_PAD: f32 = 12.0;
 const BUTTON_H: f32 = 36.0;
-const CHOICE_H: f32 = 32.0;
+const CHOICE_H: f32 = 34.0;
+const SPACE_ICON: f32 = 18.0;
+const SPACE_ICON_GAP: f32 = 6.0;
+const INTRO_ICON: f32 = 20.0;
+const INTRO_GAP: f32 = 8.0;
 pub(crate) const COLON_W: f32 = 12.0;
 const ROW_H: f32 = 48.0;
 const FACE: f32 = 32.0;
@@ -75,16 +81,36 @@ fn row_of(k: u16) -> Option<(usize, u16)> {
         .map(|k| ((k / PER_ROW) as usize, k % PER_ROW))
 }
 
-/// The spaces you can add emoji to (id, name), from the catalog as last loaded.
-fn creatable() -> Vec<(String, String)> {
+/// The spaces you can add emoji to, from the catalog as last loaded.
+fn creatable() -> Vec<custom::EmojiSpace> {
     custom::catalog()
-        .map(|spaces| {
-            custom::creatable(&spaces)
-                .into_iter()
-                .map(|space| (space.id.clone(), space.name.clone()))
-                .collect()
-        })
+        .map(|spaces| custom::creatable(&spaces).into_iter().cloned().collect())
         .unwrap_or_default()
+}
+
+fn draw_space_tile(
+    g: &Gfx,
+    dc: &ID2D1DeviceContext,
+    space: &custom::EmojiSpace,
+    tile: D2D_RECT_F,
+) -> Result<()> {
+    let icon = avatars::Avatar::new(None, &space.icon_asset, &space.icon_url);
+    if !avatars::draw(dc, &icon, tile, 5.0) {
+        fill_round(dc, tile, 5.0, &g.brushes.raised);
+        stroke_round(dc, tile, 5.0, &g.brushes.border);
+        let side = (tile.right - tile.left).max(1.0);
+        let l = layout(g, &space.initial(), &g.formats.direct_note, side)?;
+        let lw = crate::overlay::width(&l);
+        let lh = height(&l);
+        text::draw(
+            dc,
+            &l,
+            tile.left + (side - lw) / 2.0,
+            tile.top + ((tile.bottom - tile.top) - lh) / 2.0,
+            &g.brushes.text,
+        );
+    }
+    Ok(())
 }
 
 /// Requests for preparing pictures, unique so a late answer is dropped.
@@ -108,6 +134,8 @@ pub(crate) fn type_name(f: &mut Composer) {
 /// Add emoji's draft beyond its name (the dialog's field).
 #[derive(Default)]
 pub struct Form {
+    /// The known space Add emoji opened for, when any.
+    pub initial: Option<String>,
     /// The space chosen (the first that allows adding until one is).
     pub space: Option<String>,
     /// The file dialog, while it is open.
@@ -195,15 +223,35 @@ impl Dialog {
         d
     }
 
-    /// Where the emoji goes: the chosen space while it allows adding,
-    /// else the first that does.
+    /// The known space Add emoji opened for, when you may add emoji there.
+    fn known_emoji_space(&self) -> Option<custom::EmojiSpace> {
+        let id = self.add_emoji.as_ref()?.initial.as_deref()?;
+        creatable().into_iter().find(|space| space.id == id)
+    }
+
+    /// The single destination space shown in the description when the chooser is skipped.
+    fn target_emoji_space(&self) -> Option<custom::EmojiSpace> {
+        if let Some(known) = self.known_emoji_space() {
+            return Some(known);
+        }
+        let spaces = creatable();
+        (spaces.len() == 1)
+            .then(|| spaces.into_iter().next())
+            .flatten()
+    }
+
+    /// Where the emoji goes: the known space, else the chosen space while it
+    /// allows adding, else the first that does.
     fn emoji_space(&self) -> Option<String> {
+        if let Some(known) = self.known_emoji_space() {
+            return Some(known.id);
+        }
         let spaces = creatable();
         self.add_emoji
             .as_ref()
             .and_then(|f| f.space.clone())
-            .filter(|id| spaces.iter().any(|(s, _)| s == id))
-            .or_else(|| spaces.first().map(|(id, _)| id.clone()))
+            .filter(|id| spaces.iter().any(|space| &space.id == id))
+            .or_else(|| spaces.first().map(|space| space.id.clone()))
     }
 
     pub(crate) fn add_emoji_primary(&self) -> &'static str {
@@ -213,6 +261,13 @@ impl Dialog {
     pub fn emoji_form_text(&self, k: u8) -> String {
         let form = self.add_emoji.as_deref();
         match k {
+            INTRO => match self.target_emoji_space() {
+                Some(space) => format!(
+                    "Everyone in {} can react with it, anywhere in Caper.",
+                    space.name
+                ),
+                None => custom::DESCRIPTION.into(),
+            },
             STEP_CHOOSE => custom::CHOOSE_STEP.into(),
             HINT => custom::CHOOSE_HINT.into(),
             CHOOSE if form.is_some_and(|f| f.preparing) => "Preparing\u{2026}".into(),
@@ -224,7 +279,7 @@ impl Dialog {
             STEP_SPACE => custom::SPACE_STEP.into(),
             _ => creatable()
                 .get((k - SPACE) as usize)
-                .map_or_else(String::new, |(_, name)| name.clone()),
+                .map_or_else(String::new, |space| space.name.clone()),
         }
     }
 
@@ -232,7 +287,7 @@ impl Dialog {
         let chosen = self.emoji_space();
         creatable()
             .get(k.saturating_sub(SPACE) as usize)
-            .is_some_and(|(id, _)| Some(id) == chosen.as_ref())
+            .is_some_and(|space| Some(&space.id) == chosen.as_ref())
     }
 
     /// Accessible names of the form's parts.
@@ -280,7 +335,26 @@ impl Dialog {
             parts.push((Part::EmojiForm(k), (0.0, y, inner, h)));
             Ok(h)
         };
-        y += 16.0;
+        y += 8.0;
+        let target = self.target_emoji_space();
+        let intro_w = if target.is_some() {
+            (inner - INTRO_ICON - INTRO_GAP).max(40.0)
+        } else {
+            inner
+        };
+        let intro_h = height(&layout(
+            g,
+            &self.emoji_form_text(INTRO),
+            &g.formats.direct_note,
+            intro_w,
+        )?);
+        let intro_h = if target.is_some() {
+            intro_h.max(INTRO_ICON)
+        } else {
+            intro_h
+        };
+        parts.push((Part::EmojiForm(INTRO), (0.0, y, inner, intro_h)));
+        y += intro_h + 16.0;
         y += text(parts, STEP_CHOOSE, &g.formats.direct_name, y)? + 4.0;
         y += text(parts, HINT, &g.formats.direct_note, y)? + 10.0;
         let shown = self.add_emoji.as_ref().is_some_and(|f| f.preview.is_some());
@@ -327,13 +401,14 @@ impl Dialog {
         ));
         y += DIRECT_FIELD_H;
         let spaces = creatable();
-        if spaces.len() > 1 {
+        if self.known_emoji_space().is_none() && spaces.len() > 1 {
             y += 18.0;
             y += text(parts, STEP_SPACE, &g.formats.direct_name, y)? + 6.0;
             let mut x = 0.0;
-            for (k, (_, name)) in spaces.iter().enumerate().take((u8::MAX - SPACE) as usize) {
-                let l = layout(g, name, &g.formats.button, 1e6)?;
-                let bw = (crate::overlay::width(&l) + 24.0).min(inner);
+            for (k, space) in spaces.iter().enumerate().take((u8::MAX - SPACE) as usize) {
+                let l = layout(g, &space.name, &g.formats.button, 1e6)?;
+                let bw =
+                    (SPACE_ICON + SPACE_ICON_GAP + crate::overlay::width(&l) + 20.0).min(inner);
                 if x > 0.0 && x + bw > inner {
                     x = 0.0;
                     y += CHOICE_H + 6.0;
@@ -360,6 +435,29 @@ impl Dialog {
             Ok(())
         };
         match k {
+            INTRO => {
+                if let Some(target) = self.target_emoji_space() {
+                    let tile = rect(
+                        x,
+                        y + (h - INTRO_ICON) / 2.0,
+                        x + INTRO_ICON,
+                        y + (h + INTRO_ICON) / 2.0,
+                    );
+                    draw_space_tile(g, dc, &target, tile)?;
+                    let tw = (w - INTRO_ICON - INTRO_GAP).max(1.0);
+                    let l = layout(g, &self.emoji_form_text(INTRO), &g.formats.direct_note, tw)?;
+                    let lh = height(&l);
+                    text::draw(
+                        dc,
+                        &l,
+                        x + INTRO_ICON + INTRO_GAP,
+                        y + (h - lh) / 2.0,
+                        &g.brushes.muted,
+                    );
+                } else {
+                    draw(&g.formats.direct_note, &g.brushes.muted, y)?;
+                }
+            }
             STEP_CHOOSE | STEP_NAME | STEP_SPACE => {
                 draw(&g.formats.direct_name, &g.brushes.text, y)?
             }
@@ -401,7 +499,7 @@ impl Dialog {
                 }
             }
             _ => {
-                // A space choice: a pill, outlined when chosen.
+                // A space choice: a pill with the space's icon/initial and name, outlined when chosen.
                 let lit = self.hover == Some(part) && self.enabled(part);
                 let chosen = self.emoji_space_chosen(k);
                 let body = rect(x, y, x + w, y + h);
@@ -410,33 +508,37 @@ impl Dialog {
                 } else {
                     &g.brushes.composer
                 };
-                fill_round(dc, body, 7.0, fill);
+                fill_round(dc, body, 8.0, fill);
                 let stroke = if chosen {
                     g.solid(terracotta())?
                 } else {
                     g.brushes.border.clone()
                 };
-                stroke_round(dc, body, 7.0, &stroke);
+                stroke_round(dc, body, 8.0, &stroke);
+                let mut tx = x + 8.0;
+                if let Some(space) = creatable().into_iter().nth((k - SPACE) as usize) {
+                    let tile = rect(
+                        tx,
+                        y + (h - SPACE_ICON) / 2.0,
+                        tx + SPACE_ICON,
+                        y + (h + SPACE_ICON) / 2.0,
+                    );
+                    draw_space_tile(g, dc, &space, tile)?;
+                    tx += SPACE_ICON + SPACE_ICON_GAP;
+                }
                 let l = layout(
                     g,
                     &self.emoji_form_text(k),
                     &g.formats.button,
-                    (w - 12.0).max(1.0),
+                    (x + w - tx - 8.0).max(1.0),
                 )?;
                 unsafe { l.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)? };
-                let lw = crate::overlay::width(&l);
                 let brush = if chosen {
                     &g.brushes.text
                 } else {
                     &g.brushes.muted
                 };
-                text::draw(
-                    dc,
-                    &l,
-                    x + ((w - lw) / 2.0).max(6.0),
-                    y + (h - height(&l)) / 2.0,
-                    brush,
-                );
+                text::draw(dc, &l, tx, y + (h - height(&l)) / 2.0, brush);
             }
         }
         Ok(())
@@ -825,6 +927,7 @@ impl App {
             .take_if(|d| matches!(d.managing(), Some(Manage::Space)))
             .map(Box::new);
         self.open_dialog(Dialog::add_emoji(Form {
+            initial: space.clone(),
             space,
             back,
             ..Default::default()
@@ -871,7 +974,7 @@ impl App {
             Part::EmojiForm(k) if k >= SPACE => {
                 let id = creatable()
                     .get((k - SPACE) as usize)
-                    .map(|(id, _)| id.clone());
+                    .map(|space| space.id.clone());
                 if let (Some(f), Some(id)) = (d.add_emoji.as_deref_mut(), id) {
                     f.space = Some(id);
                 }

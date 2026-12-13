@@ -5,11 +5,13 @@
 
 use super::App;
 use super::admin::{actions, button, heading, hint};
+use crate::images::{Avatar, AvatarView};
 use crate::ui::label;
 use caper_client::custom_emoji::{self as custom, Operation, Outcome, SpaceEmojiList};
 use caper_client::pictures::Prepared;
 use caper_client::worker::Command;
 use gtk::{glib, prelude::*};
+use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -25,11 +27,14 @@ pub(super) struct EmojiUi {
 
 struct AddDialog {
     window: gtk::Window,
+    intro: gtk::Box,
+    intro_key: Option<(String, String, bool)>,
     choose: gtk::Button,
     preview: gtk::Image,
     name: gtk::Entry,
     spaces: gtk::Box,
-    dropdown: Option<(gtk::DropDown, Vec<String>)>,
+    selected_space: Rc<RefCell<Option<String>>>,
+    chooser_key: Vec<(String, String, bool)>,
     error: gtk::Label,
     save: gtk::Button,
     /// The space asked for when it opened.
@@ -245,7 +250,8 @@ impl App {
         }
         self.send_emoji(Operation::Catalog);
         let (window, root, _) = self.admin_shell(custom::TITLE, 400);
-        let intro = hint(custom::DESCRIPTION);
+        let intro = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        intro.append(&hint(custom::DESCRIPTION));
         root.append(&intro);
 
         root.append(&heading(custom::CHOOSE_STEP));
@@ -351,11 +357,14 @@ impl App {
         });
         self.emoji_ui.borrow_mut().add = Some(AddDialog {
             window: window.clone(),
+            intro,
+            intro_key: None,
             choose: choose.clone(),
             preview,
             name,
             spaces,
-            dropdown: None,
+            selected_space: Rc::new(RefCell::new(space.clone())),
+            chooser_key: Vec::new(),
             error,
             save,
             initial: space,
@@ -369,35 +378,124 @@ impl App {
         choose.grab_focus();
     }
 
-    /// The space chooser (shown when more than one space allows adding),
-    /// and what can be pressed now.
-    fn render_add_emoji(&self) {
+    /// The description (naming the space with its icon when known), the
+    /// space chooser (shown only when the space isn't known and more than
+    /// one allows adding), and what can be pressed now.
+    pub(super) fn render_add_emoji(&self) {
         let mut ui = self.emoji_ui.borrow_mut();
         let Some(add) = ui.add.as_mut() else { return };
         let spaces = custom::catalog().unwrap_or_default();
         let allowed: Vec<_> = custom::creatable(&spaces);
-        let ids: Vec<String> = allowed.iter().map(|space| space.id.clone()).collect();
-        if allowed.len() > 1 {
-            if add.dropdown.as_ref().is_none_or(|(_, shown)| *shown != ids) {
-                let chosen = add
-                    .dropdown
-                    .as_ref()
-                    .and_then(|(dropdown, shown)| shown.get(dropdown.selected() as usize))
-                    .cloned()
-                    .or_else(|| add.initial.clone());
+        let known = add
+            .initial
+            .as_deref()
+            .and_then(|id| allowed.iter().find(|space| space.id == id).copied());
+        let target = known.or_else(|| (allowed.len() == 1).then(|| allowed[0]));
+        let next_intro = target.map(|space| {
+            let avatar = Avatar::new(&space.name, None, &space.icon_asset, &space.icon_url);
+            (
+                space.id.clone(),
+                space.name.clone(),
+                self.images.picture_ready(&avatar),
+            )
+        });
+        if add.intro_key != next_intro {
+            add.intro_key = next_intro;
+            super::clear(&add.intro);
+            if let Some(space) = target {
+                let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+                row.add_css_class("add-emoji-target-row");
+                row.set_valign(gtk::Align::Center);
+                let tile = AvatarView::new(22, false);
+                tile.set(
+                    &self.images,
+                    &Avatar::new(&space.name, None, &space.icon_asset, &space.icon_url),
+                );
+                tile.root.set_valign(gtk::Align::Center);
+                row.append(&tile.root);
+                let text = gtk::Label::new(None);
+                text.set_markup(&format!(
+                    "Everyone in <b>{}</b> can react with it, anywhere in Caper.",
+                    glib::markup_escape_text(&space.name)
+                ));
+                text.set_wrap(true);
+                text.set_xalign(0.0);
+                text.set_hexpand(true);
+                text.add_css_class("muted");
+                row.append(&text);
+                add.intro.append(&row);
+            } else {
+                add.intro.append(&hint(custom::DESCRIPTION));
+            }
+        }
+        let show_chooser = known.is_none() && allowed.len() > 1;
+        if show_chooser {
+            let mut selected = add.selected_space.borrow_mut();
+            if !selected
+                .as_deref()
+                .is_some_and(|id| allowed.iter().any(|space| space.id == id))
+            {
+                *selected = allowed.first().map(|space| space.id.clone());
+            }
+            let current = selected.clone();
+            drop(selected);
+            let next_chooser: Vec<(String, String, bool)> = allowed
+                .iter()
+                .map(|space| {
+                    let avatar = Avatar::new(&space.name, None, &space.icon_asset, &space.icon_url);
+                    (
+                        space.id.clone(),
+                        space.name.clone(),
+                        self.images.picture_ready(&avatar),
+                    )
+                })
+                .collect();
+            if add.chooser_key != next_chooser {
+                add.chooser_key = next_chooser;
                 super::clear(&add.spaces);
                 let step = heading(custom::SPACE_STEP);
                 add.spaces.append(&step);
-                let names: Vec<&str> = allowed.iter().map(|space| space.name.as_str()).collect();
-                let dropdown = gtk::DropDown::from_strings(&names);
-                step.set_mnemonic_widget(Some(&dropdown));
-                if let Some(index) = chosen.and_then(|id| ids.iter().position(|item| *item == id)) {
-                    dropdown.set_selected(index as u32);
+                let card = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                card.add_css_class("add-emoji-spaces");
+                let mut first_radio: Option<gtk::CheckButton> = None;
+                for space in &allowed {
+                    let radio = gtk::CheckButton::new();
+                    radio.add_css_class("add-emoji-space-option");
+                    if let Some(group) = first_radio.as_ref() {
+                        radio.set_group(Some(group));
+                    } else {
+                        first_radio = Some(radio.clone());
+                    }
+                    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+                    row.set_valign(gtk::Align::Center);
+                    let tile = AvatarView::new(22, false);
+                    tile.set(
+                        &self.images,
+                        &Avatar::new(&space.name, None, &space.icon_asset, &space.icon_url),
+                    );
+                    tile.root.set_valign(gtk::Align::Center);
+                    row.append(&tile.root);
+                    let title = label(&space.name, &[]);
+                    title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                    title.set_xalign(0.0);
+                    title.set_hexpand(true);
+                    row.append(&title);
+                    radio.set_child(Some(&row));
+                    radio.set_active(current.as_deref() == Some(space.id.as_str()));
+                    let selected_space = add.selected_space.clone();
+                    let id = space.id.clone();
+                    radio.connect_toggled(move |button| {
+                        if button.is_active() {
+                            *selected_space.borrow_mut() = Some(id.clone());
+                        }
+                    });
+                    card.append(&radio);
                 }
-                add.spaces.append(&dropdown);
-                add.dropdown = Some((dropdown, ids));
+                add.spaces.append(&card);
             }
-        } else if add.dropdown.take().is_some() {
+            add.spaces.set_sensitive(!add.saving);
+        } else if !add.chooser_key.is_empty() || add.spaces.first_child().is_some() {
+            add.chooser_key.clear();
             super::clear(&add.spaces);
         }
         let busy = add.preparing || add.saving;
@@ -490,11 +588,12 @@ impl App {
             let spaces = custom::catalog().unwrap_or_default();
             let allowed = custom::creatable(&spaces);
             let chosen = add
-                .dropdown
-                .as_ref()
-                .and_then(|(dropdown, ids)| ids.get(dropdown.selected() as usize).cloned())
+                .initial
+                .clone()
+                .filter(|id| allowed.iter().any(|space| space.id == *id))
                 .or_else(|| {
-                    add.initial
+                    add.selected_space
+                        .borrow()
                         .clone()
                         .filter(|id| allowed.iter().any(|space| space.id == *id))
                 })

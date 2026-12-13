@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
-import { ChevronDown, ImagePlus } from "lucide-react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { Check, ImagePlus } from "lucide-react";
+import SpaceIcon from "../components/SpaceIcon.tsx";
 import { Dialog } from "./Dialog";
 import {
   closeAddEmoji,
@@ -36,6 +37,7 @@ function AddEmojiDialog({ initialSpaceId, onClose }: { initialSpaceId?: string; 
   const uploaded = useRef<{ picture: PreparedPicture; spaceId: string; asset: string }>(undefined);
   const input = useRef<HTMLInputElement>(null);
   const mounted = useRef(true);
+  const spaceLabelId = useId();
   useEffect(() => {
     mounted.current = true;
     void loadEmojiSpaces().catch(() => {});
@@ -44,7 +46,10 @@ function AddEmojiDialog({ initialSpaceId, onClose }: { initialSpaceId?: string; 
     };
   }, []);
   useEffect(() => () => (preview ? URL.revokeObjectURL(preview) : undefined), [preview]);
-  const chosen = allowed.find((space) => space.id === spaceId) ?? allowed[0];
+  const knownSpace = initialSpaceId ? allowed.find((space) => space.id === initialSpaceId) : undefined;
+  const targetSpace = knownSpace ?? (allowed.length === 1 ? allowed[0] : undefined);
+  const showSpaceChooser = !knownSpace && allowed.length > 1;
+  const chosen = knownSpace ?? allowed.find((space) => space.id === spaceId) ?? allowed[0];
   const busy = stage !== "idle";
 
   const choose = async (file: File | undefined) => {
@@ -91,7 +96,22 @@ function AddEmojiDialog({ initialSpaceId, onClose }: { initialSpaceId?: string; 
   return (
     <Dialog
       title="Add emoji"
-      description="Everyone in the space can react with it, anywhere in Caper."
+      description={
+        targetSpace ? (
+          <>
+            Everyone in{" "}
+            <span className="add-emoji-target-space">
+              <span className="add-emoji-space-icon">
+                <SpaceIcon space={targetSpace} />
+              </span>
+              <strong>{targetSpace.name}</strong>
+            </span>{" "}
+            can react with it, anywhere in Caper.
+          </>
+        ) : (
+          "Everyone in the space can react with it, anywhere in Caper."
+        )
+      }
       dismissOnBackdrop={!busy && !picture}
       closeDisabled={stage === "saving"}
       onClose={onClose}
@@ -147,20 +167,36 @@ function AddEmojiDialog({ initialSpaceId, onClose }: { initialSpaceId?: string; 
               <span aria-hidden="true">:</span>
             </span>
           </label>
-          {allowed.length > 1 && (
-            <label className="space-field add-emoji-step">
-              <strong>Space</strong>
-              <span className="add-emoji-select">
-                <select value={chosen?.id} onChange={(event) => setSpaceId(event.target.value)}>
-                  {allowed.map((space) => (
-                    <option key={space.id} value={space.id}>
-                      {space.name}
-                    </option>
-                  ))}
-                </select>
-                <ChevronDown size={16} aria-hidden="true" />
-              </span>
-            </label>
+          {showSpaceChooser && (
+            <div className="add-emoji-step">
+              <strong id={spaceLabelId}>Space</strong>
+              <div className="add-emoji-spaces" role="radiogroup" aria-labelledby={spaceLabelId}>
+                {allowed.map((space) => {
+                  const selected = space.id === chosen?.id;
+                  return (
+                    <label
+                      key={space.id}
+                      className={selected ? "add-emoji-space-option selected" : "add-emoji-space-option"}
+                    >
+                      <input
+                        type="radio"
+                        name="add-emoji-space"
+                        value={space.id}
+                        checked={selected}
+                        onChange={() => setSpaceId(space.id)}
+                      />
+                      <span className="add-emoji-space-icon">
+                        <SpaceIcon space={space} />
+                      </span>
+                      <span className="add-emoji-space-name">{space.name}</span>
+                      <span className="add-emoji-space-check" aria-hidden="true">
+                        {selected && <Check size={14} />}
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
           )}
           {error && (
             <p className="space-form-error" role="alert">

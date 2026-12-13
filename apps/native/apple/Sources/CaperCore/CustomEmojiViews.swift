@@ -199,7 +199,9 @@ import AppKit
     private let failure = AppKitKit.label("", size: 12, color: AppKitKit.error)
     private var choose: AppKitKitButton!, cancel: AppKitKitButton!, save: AppKitKitButton!
     private var started = false
-    private var shownSpaces: [String] = []
+    private var shownSpaceKey = ""
+    private var shownDescriptionKey = ""
+    private var iconTasks: [String: Task<Void, Never>] = [:]
     override var dismissDisabled: Bool { state.stage == .saving }
     override var initialFocus: NSView? { choose }
 
@@ -225,7 +227,11 @@ import AppKit
         state = NativeAddEmoji(spaceID: spaceID) { dismiss() }
         super.init(title: "Add emoji", detail: "Everyone in the space can react with it, anywhere in Caper.",
                    closeLabel: "Close Add emoji", identifier: "add-emoji", close: { dismiss() })
-        dismiss = { [weak self] in self?.state.stop(); close() }
+        dismiss = { [weak self] in
+            self?.cancelIconLoads()
+            self?.state.stop()
+            close()
+        }
         choose = AppKitKitButton("Choose picture") { [weak self] in self?.pick() }
         choose.setAccessibilityIdentifier("add-emoji-choose")
         cancel = AppKitKitButton("Cancel") { [weak self] in if self?.dismissDisabled == false { dismiss() } }
@@ -277,7 +283,61 @@ import AppKit
         if window != nil, !started {
             started = true; state.start()
             observation.start(reading: { [weak self] in self?.render() }, apply: { _ in })
-        } else if window == nil, started { observation.stop() }
+        } else if window == nil, started {
+            observation.stop()
+            cancelIconLoads()
+        }
+    }
+
+    private func cancelIconLoads() {
+        iconTasks.values.forEach { $0.cancel() }
+        iconTasks.removeAll()
+    }
+
+    private func spaceIconImage(_ space: EmojiSpace, side: CGFloat, scale: CGFloat) -> (NSImage, Bool) {
+        let pixels = ProfilePicturePolicy.displayPixelSize(points: side, scale: scale)
+        var cachedCG: CGImage?
+        if let picture = space.iconPicture {
+            let key = ProfilePictureLoader.key(asset: picture.asset, pixelSize: pixels)
+            cachedCG = ProfilePictureLoader.shared.cached(key)?.images.first
+            if cachedCG == nil, iconTasks[key] == nil {
+                iconTasks[key] = Task { [weak self] in
+                    let frames = await ProfilePictureLoader.shared.load(asset: picture.asset, url: picture.url, pixelSize: pixels)
+                    guard !Task.isCancelled, let self else { return }
+                    self.iconTasks.removeValue(forKey: key)
+                    if frames != nil { self.render() }
+                }
+            }
+        }
+        let corner = ProfilePicturePolicy.cornerRadius(side: side)
+        let image = NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
+            let path = NSBezierPath(roundedRect: rect, xRadius: corner, yRadius: corner)
+            path.addClip()
+            if let cg = cachedCG, let ctx = NSGraphicsContext.current?.cgContext {
+                let iw = CGFloat(cg.width), ih = CGFloat(cg.height)
+                let fillScale = max(rect.width / max(iw, 1), rect.height / max(ih, 1))
+                let drawSize = CGSize(width: iw * fillScale, height: ih * fillScale)
+                let drawRect = CGRect(x: rect.midX - drawSize.width / 2, y: rect.midY - drawSize.height / 2,
+                                      width: drawSize.width, height: drawSize.height)
+                ctx.draw(cg, in: drawRect)
+            } else {
+                AppKitKit.raised.setFill(); path.fill()
+                AppKitKit.border.setStroke(); path.lineWidth = 1; path.stroke()
+                let initial = String(space.name.prefix(1)).uppercased()
+                let style = NSMutableParagraphStyle(); style.alignment = .center
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: AppKitKit.font(side * 0.56, weight: .bold),
+                    .foregroundColor: AppKitKit.text,
+                    .paragraphStyle: style,
+                ]
+                let textHeight = (initial as NSString).size(withAttributes: attrs).height
+                let textRect = NSRect(x: 0, y: (rect.height - textHeight) / 2, width: rect.width, height: textHeight)
+                (initial as NSString).draw(in: textRect, withAttributes: attrs)
+            }
+            return true
+        }
+        image.isTemplate = false
+        return (image, cachedCG != nil)
     }
 
     func controlTextDidChange(_ notification: Notification) {
@@ -304,13 +364,55 @@ import AppKit
         name.isEnabled = !saving; spaces.isEnabled = !saving
         cancel.isEnabled = !saving; header.close.isEnabled = !saving
         save.title = state.saveTitle; save.isEnabled = state.canSave
-        let allowed = state.allowed
-        spaceHeading.isHidden = allowed.count < 2; spaces.isHidden = allowed.count < 2
-        if shownSpaces != allowed.map(\.id) {
-            shownSpaces = allowed.map(\.id)
-            spaces.removeAllItems(); spaces.addItems(withTitles: allowed.map(\.name))
+        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+        if let target = state.targetSpace {
+            let (icon, loaded) = spaceIconImage(target, side: 15, scale: scale)
+            let descKey = "\(target.id):\(target.name):\(loaded)"
+            if shownDescriptionKey != descKey {
+                shownDescriptionKey = descKey
+                let muted: [NSAttributedString.Key: Any] = [
+                    .font: AppKitKit.font(12, weight: .regular),
+                    .foregroundColor: AppKitKit.muted,
+                ]
+                let bold: [NSAttributedString.Key: Any] = [
+                    .font: AppKitKit.font(12, weight: .semibold),
+                    .foregroundColor: AppKitKit.text,
+                ]
+                let attachment = NSTextAttachment()
+                attachment.image = icon
+                attachment.bounds = CGRect(x: 0, y: -3, width: 15, height: 15)
+                let text = NSMutableAttributedString(string: "Everyone in ", attributes: muted)
+                text.append(NSAttributedString(attachment: attachment))
+                text.append(NSAttributedString(string: "\u{00A0}\(target.name)", attributes: bold))
+                text.append(NSAttributedString(string: " can react with it, anywhere in Caper.", attributes: muted))
+                header.detailLabel?.attributedStringValue = text
+                header.detailLabel?.setAccessibilityValue("Everyone in \(target.name) can react with it, anywhere in Caper.")
+            }
+        } else if shownDescriptionKey != "generic" {
+            shownDescriptionKey = "generic"
+            header.detailLabel?.stringValue = "Everyone in the space can react with it, anywhere in Caper."
+            header.detailLabel?.setAccessibilityValue(nil)
         }
-        if let chosen = state.chosen, let index = allowed.firstIndex(where: { $0.id == chosen.id }) { spaces.selectItem(at: index) }
+        let allowed = state.allowed
+        let showChooser = state.showsSpaceChooser
+        spaceHeading.isHidden = !showChooser; spaces.isHidden = !showChooser
+        if showChooser {
+            let rendered = allowed.map { space -> (EmojiSpace, NSImage, Bool) in
+                let (icon, loaded) = spaceIconImage(space, side: 16, scale: scale)
+                return (space, icon, loaded)
+            }
+            let nextKey = rendered.map { "\($0.0.id):\($0.0.name):\($0.2)" }.joined(separator: "|")
+            if shownSpaceKey != nextKey {
+                shownSpaceKey = nextKey
+                spaces.removeAllItems()
+                for (space, icon, _) in rendered {
+                    let item = NSMenuItem(title: space.name, action: nil, keyEquivalent: "")
+                    item.image = icon
+                    spaces.menu?.addItem(item)
+                }
+            }
+            if let chosen = state.chosen, let index = allowed.firstIndex(where: { $0.id == chosen.id }) { spaces.selectItem(at: index) }
+        }
         failure.stringValue = state.error ?? ""; failure.isHidden = state.error == nil
     }
 
@@ -606,17 +708,97 @@ extension UIKitHosting {
     }
 }
 
+/// One selectable space row inside `UIKitAddEmoji`'s grouped space chooser.
+@MainActor private final class UIKitSpaceChoiceRow: UIControl {
+    let spaceID: String
+    private let avatar = UIKitAvatar(side: 24, corner: ProfilePicturePolicy.cornerRadius(side: 24))
+    private let titleLabel = UIKitMessageDialog.label("", size: 14, bold: false)
+    private let checkCircle = UIView()
+    private let checkMark = UIImageView(image: UIImage(systemName: "checkmark",
+        withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .bold)))
+    private var isChosen = false
+
+    init(space: EmojiSpace, select: @escaping () -> Void) {
+        self.spaceID = space.id
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        heightAnchor.constraint(greaterThanOrEqualToConstant: 48).isActive = true
+        avatar.show(name: space.name, avatarID: nil, picture: space.iconPicture)
+        avatar.isUserInteractionEnabled = false
+        titleLabel.text = space.name; titleLabel.numberOfLines = 1; titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.isUserInteractionEnabled = false
+        checkCircle.translatesAutoresizingMaskIntoConstraints = false
+        checkCircle.isUserInteractionEnabled = false
+        checkCircle.layer.cornerRadius = 10; checkCircle.layer.borderWidth = 1
+        checkMark.translatesAutoresizingMaskIntoConstraints = false
+        checkMark.tintColor = CaperTheme.UI.terracottaBright
+        checkCircle.addSubview(checkMark)
+        NSLayoutConstraint.activate([
+            checkCircle.widthAnchor.constraint(equalToConstant: 20), checkCircle.heightAnchor.constraint(equalToConstant: 20),
+            checkMark.centerXAnchor.constraint(equalTo: checkCircle.centerXAnchor),
+            checkMark.centerYAnchor.constraint(equalTo: checkCircle.centerYAnchor),
+        ])
+        let row = UIStackView(arrangedSubviews: [avatar, titleLabel, checkCircle])
+        row.spacing = 10; row.alignment = .center; row.isUserInteractionEnabled = false
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            row.topAnchor.constraint(equalTo: topAnchor, constant: 10),
+            row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10),
+        ])
+        isAccessibilityElement = true
+        accessibilityLabel = space.name
+        addAction(UIAction { _ in select() }, for: .touchUpInside)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var isHighlighted: Bool {
+        didSet { updateColors() }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        updateColors()
+    }
+
+    func update(selected: Bool, enabled: Bool) {
+        isChosen = selected
+        isEnabled = enabled
+        checkMark.isHidden = !selected
+        titleLabel.textColor = selected ? CaperTheme.UI.text : CaperTheme.UI.muted
+        accessibilityTraits = selected ? [.button, .selected] : [.button]
+        updateColors()
+    }
+
+    private func updateColors() {
+        backgroundColor = isChosen
+            ? CaperTheme.UI.terracottaBright.withAlphaComponent(0.14)
+            : (isHighlighted ? CaperTheme.UI.raised : .clear)
+        checkCircle.layer.borderColor = (isChosen ? CaperTheme.UI.terracottaBright : CaperTheme.UI.borderSubtle).cgColor
+        checkCircle.backgroundColor = isChosen ? CaperTheme.UI.terracottaBright.withAlphaComponent(0.16) : .clear
+    }
+}
+
 /// The Add emoji form (web's AddEmojiDialog).
 @MainActor final class UIKitAddEmoji: UIKitMessageDialog, PHPickerViewControllerDelegate, UIDocumentPickerDelegate {
     private static let wellFill = CaperTheme.themed(0x090A0C, 0xE9EBF0)
     private let state: NativeAddEmoji
+    private let descriptionLabel = UIKitMessageDialog.label("Everyone in the space can react with it, anywhere in Caper.")
     private let preview = UIKitEmojiPreview()
     private let previewStatus = UIKitMessageDialog.label("PNG, WebP, or GIF", size: 13, bold: true)
     private let pictureCard = UIView()
     private let name = UIKitMessageDialog.workspaceField("party_parrot", label: "Emoji name")
     private let spaceHeading = UIKitMessageDialog.label("Space", size: 12, bold: true)
+    private let spacesCardContainer = UIView()
+    private let spacesCard = UIStackView()
+    private var spaceRows: [UIKitSpaceChoiceRow] = []
+    private var shownSpaceIDs: [String] = []
+    private var shownDescriptionKey = ""
+    private var iconTasks: [String: Task<Void, Never>] = [:]
     private let failure = UIKitMessageDialog.label("", error: true)
-    private var choose: UIButton!, spaces: UIButton!, cancel: UIButton!, save: UIButton!
+    private var choose: UIButton!, cancel: UIButton!, save: UIButton!
     override var dismissDisabled: Bool { state.stage == .saving }
 
     init(spaceID: String?, close: @escaping () -> Void) {
@@ -643,14 +825,18 @@ extension UIKitHosting {
             if self.name.text != self.state.name { self.name.text = self.state.name }
         }, for: .editingChanged)
         name.addAction(UIAction { [weak self] _ in if self?.state.canSave == true { self?.state.save() } }, for: .editingDidEndOnExit)
-        spaces = Self.button("") {}; spaces.showsMenuAsPrimaryAction = true; spaces.accessibilityLabel = "Add it to"
-        spaces.configuration?.image = UIKitVoiceControls.icon("chevron-down", size: 15)
-        spaces.configuration?.imagePlacement = .trailing
-        spaces.configuration?.imagePadding = 8
-        spaces.configuration?.background.backgroundColor = Self.wellFill
-        spaces.configuration?.background.strokeColor = CaperTheme.UI.borderSubtle
-        spaces.configuration?.background.strokeWidth = 1
-        spaces.contentHorizontalAlignment = .fill
+        spacesCardContainer.backgroundColor = CaperTheme.UI.conversation
+        spacesCardContainer.layer.cornerRadius = CaperTheme.Radius.card; spacesCardContainer.layer.cornerCurve = .continuous
+        spacesCardContainer.layer.borderWidth = 1; spacesCardContainer.layer.borderColor = CaperTheme.UI.borderSubtle.cgColor
+        spacesCardContainer.clipsToBounds = true
+        spacesCard.axis = .vertical; spacesCard.spacing = 0; spacesCard.translatesAutoresizingMaskIntoConstraints = false
+        spacesCardContainer.addSubview(spacesCard)
+        NSLayoutConstraint.activate([
+            spacesCard.leadingAnchor.constraint(equalTo: spacesCardContainer.leadingAnchor),
+            spacesCard.trailingAnchor.constraint(equalTo: spacesCardContainer.trailingAnchor),
+            spacesCard.topAnchor.constraint(equalTo: spacesCardContainer.topAnchor),
+            spacesCard.bottomAnchor.constraint(equalTo: spacesCardContainer.bottomAnchor),
+        ])
         cancel = Self.button("Cancel") { [weak self] in if let self, !self.dismissDisabled { self.close() } }
         save = Self.button("Save", primary: true) { [state] in state.save() }
         save.accessibilityIdentifier = "add-emoji-save"
@@ -684,12 +870,11 @@ extension UIKitHosting {
         name.rightView = shut; name.rightViewMode = .always
         let actions = UIStackView(arrangedSubviews: [cancel, save]); actions.spacing = 8; actions.distribution = .fillEqually
         failure.isHidden = true
-        let description = Self.label("Everyone in the space can react with it, anywhere in Caper.")
-        description.textColor = CaperTheme.UI.muted
+        descriptionLabel.textColor = CaperTheme.UI.muted
         let pictureLabel = Self.label("Picture", size: 12, bold: true); pictureLabel.textColor = CaperTheme.UI.muted
         let nameLabel = Self.label("Name", size: 12, bold: true); nameLabel.textColor = CaperTheme.UI.muted
         spaceHeading.textColor = CaperTheme.UI.muted
-        [description, pictureLabel, pictureCard, nameLabel, name, spaceHeading, spaces, failure, actions].forEach(body.addArrangedSubview)
+        [descriptionLabel, pictureLabel, pictureCard, nameLabel, name, spaceHeading, spacesCardContainer, failure, actions].forEach(body.addArrangedSubview)
         state.start()
         observe()
     }
@@ -698,9 +883,62 @@ extension UIKitHosting {
         super.viewDidLayoutSubviews()
         pictureCard.layer.borderColor = CaperTheme.UI.borderSubtle.cgColor
         name.layer.borderColor = CaperTheme.UI.borderSubtle.cgColor
+        spacesCardContainer.layer.borderColor = CaperTheme.UI.borderSubtle.cgColor
     }
 
-    override func stop() { super.stop(); state.stop() }
+    override func stop() {
+        super.stop()
+        iconTasks.values.forEach { $0.cancel() }
+        iconTasks.removeAll()
+        state.stop()
+    }
+
+    private func spaceIconImage(_ space: EmojiSpace, side: CGFloat) -> (UIImage, Bool) {
+        let scale = view.window?.screen.scale ?? UIScreen.main.scale
+        let pixels = ProfilePicturePolicy.displayPixelSize(points: side, scale: scale)
+        var cachedCG: CGImage?
+        if let picture = space.iconPicture {
+            let key = ProfilePictureLoader.key(asset: picture.asset, pixelSize: pixels)
+            cachedCG = ProfilePictureLoader.shared.cached(key)?.images.first
+            if cachedCG == nil, iconTasks[key] == nil {
+                iconTasks[key] = Task { [weak self] in
+                    let frames = await ProfilePictureLoader.shared.load(asset: picture.asset, url: picture.url, pixelSize: pixels)
+                    guard !Task.isCancelled, let self else { return }
+                    self.iconTasks.removeValue(forKey: key)
+                    if frames != nil { self.render() }
+                }
+            }
+        }
+        let corner = ProfilePicturePolicy.cornerRadius(side: side)
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: side, height: side))
+        let image = renderer.image { _ in
+            let rect = CGRect(x: 0, y: 0, width: side, height: side)
+            let path = UIBezierPath(roundedRect: rect, cornerRadius: corner)
+            path.addClip()
+            if let cg = cachedCG {
+                let ui = UIImage(cgImage: cg)
+                let fillScale = max(rect.width / max(ui.size.width, 1), rect.height / max(ui.size.height, 1))
+                let drawSize = CGSize(width: ui.size.width * fillScale, height: ui.size.height * fillScale)
+                let drawRect = CGRect(x: rect.midX - drawSize.width / 2, y: rect.midY - drawSize.height / 2,
+                                      width: drawSize.width, height: drawSize.height)
+                ui.draw(in: drawRect)
+            } else {
+                CaperTheme.UI.raised.setFill(); path.fill()
+                CaperTheme.UI.borderSubtle.setStroke(); path.lineWidth = 1; path.stroke()
+                let initial = String(space.name.prefix(1)).uppercased()
+                let style = NSMutableParagraphStyle(); style.alignment = .center
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.systemFont(ofSize: side * 0.56, weight: .bold),
+                    .foregroundColor: CaperTheme.UI.text,
+                    .paragraphStyle: style,
+                ]
+                let textHeight = (initial as NSString).size(withAttributes: attrs).height
+                let textRect = CGRect(x: 0, y: (rect.height - textHeight) / 2, width: rect.width, height: textHeight)
+                (initial as NSString).draw(in: textRect, withAttributes: attrs)
+            }
+        }
+        return (image, cachedCG != nil)
+    }
 
     override func render() {
         preview.show(state.preview)
@@ -708,15 +946,65 @@ extension UIKitHosting {
         if name.text != state.name { name.text = state.name }
         let saving = state.stage == .saving
         choose.configuration?.title = state.chooseTitle; choose.isEnabled = !state.busy
-        name.isEnabled = !saving; spaces.isEnabled = !saving; cancel.isEnabled = !saving
+        name.isEnabled = !saving; cancel.isEnabled = !saving
         save.configuration?.title = state.saveTitle; save.isEnabled = state.canSave
         isModalInPresentation = saving || state.picture != nil
+        if let target = state.targetSpace {
+            let (icon, loaded) = spaceIconImage(target, side: 16)
+            let descKey = "\(target.id):\(target.name):\(loaded)"
+            if shownDescriptionKey != descKey {
+                shownDescriptionKey = descKey
+                let muted: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.systemFont(ofSize: 13),
+                    .foregroundColor: CaperTheme.UI.muted,
+                ]
+                let bold: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.systemFont(ofSize: 13, weight: .semibold),
+                    .foregroundColor: CaperTheme.UI.text,
+                ]
+                let attachment = NSTextAttachment()
+                attachment.image = icon
+                attachment.bounds = CGRect(x: 0, y: -3, width: 16, height: 16)
+                let text = NSMutableAttributedString(string: "Everyone in ", attributes: muted)
+                text.append(NSAttributedString(attachment: attachment))
+                text.append(NSAttributedString(string: "\u{00A0}\(target.name)", attributes: bold))
+                text.append(NSAttributedString(string: " can react with it, anywhere in Caper.", attributes: muted))
+                descriptionLabel.attributedText = text
+                descriptionLabel.accessibilityLabel = "Everyone in \(target.name) can react with it, anywhere in Caper."
+            }
+        } else if shownDescriptionKey != "generic" {
+            shownDescriptionKey = "generic"
+            descriptionLabel.attributedText = nil
+            descriptionLabel.text = "Everyone in the space can react with it, anywhere in Caper."
+            descriptionLabel.textColor = CaperTheme.UI.muted
+            descriptionLabel.accessibilityLabel = nil
+        }
         let allowed = state.allowed, chosen = state.chosen
-        spaceHeading.isHidden = allowed.count < 2; spaces.isHidden = allowed.count < 2
-        spaces.configuration?.title = chosen?.name ?? ""
-        spaces.menu = UIMenu(children: allowed.map { space in
-            UIAction(title: space.name, state: space.id == chosen?.id ? .on : .off) { [state] _ in state.spaceID = space.id }
-        })
+        let showChooser = state.showsSpaceChooser
+        spaceHeading.isHidden = !showChooser; spacesCardContainer.isHidden = !showChooser
+        if showChooser {
+            let ids = allowed.map(\.id)
+            if shownSpaceIDs != ids {
+                shownSpaceIDs = ids
+                spacesCard.arrangedSubviews.forEach { spacesCard.removeArrangedSubview($0); $0.removeFromSuperview() }
+                spaceRows = []
+                for (index, space) in allowed.enumerated() {
+                    if index > 0 {
+                        let divider = UIView()
+                        divider.backgroundColor = CaperTheme.UI.borderSubtle
+                        divider.translatesAutoresizingMaskIntoConstraints = false
+                        divider.heightAnchor.constraint(equalToConstant: 1).isActive = true
+                        spacesCard.addArrangedSubview(divider)
+                    }
+                    let row = UIKitSpaceChoiceRow(space: space) { [state] in state.spaceID = space.id }
+                    spacesCard.addArrangedSubview(row)
+                    spaceRows.append(row)
+                }
+            }
+            for row in spaceRows {
+                row.update(selected: row.spaceID == chosen?.id, enabled: !saving)
+            }
+        }
         failure.text = state.error; failure.isHidden = state.error == nil
     }
 

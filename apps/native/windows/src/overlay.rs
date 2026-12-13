@@ -900,7 +900,7 @@ impl Dialog {
             Kind::JoinInvite | Kind::Invitation => self.invite_note(),
             Kind::Category => self.category_note(),
             Kind::TypingStatus => crate::typing_settings::NOTE.into(),
-            Kind::AddEmoji => caper_client::custom_emoji::DESCRIPTION.into(),
+            Kind::AddEmoji => String::new(),
             Kind::CreateSpace | Kind::CreateChannel | Kind::Profile | Kind::Reactions | Kind::Forward | Kind::ForwardConversation | Kind::Official => String::new(),
             Kind::Schedule | Kind::Roles => String::new(),
             Kind::InvitePeople => self.invite_people_note(),

@@ -4794,6 +4794,22 @@ image.custom-emoji {
   padding: 0 2px;
 }
 
+.add-emoji-spaces {
+  border-radius: 14px;
+  border: 1px solid @caper_border;
+  background: @caper_surface_conversation;
+  overflow: hidden;
+}
+
+.add-emoji-space-option {
+  padding: 8px 12px;
+  min-height: 40px;
+}
+
+.add-emoji-space-option + .add-emoji-space-option {
+  border-top: 1px solid @caper_border;
+}
+
 .space-emoji-row {
   padding: 4px 0;
 }

@@ -486,6 +486,7 @@ public enum CustomEmojiUploader {
 /// so another name sends only the name.
 @MainActor @Observable final class NativeAddEmoji {
     enum Stage { case idle, preparing, saving }
+    private let initialSpaceID: String?
     var spaceID: String?
     private(set) var picture: PreparedPicture?
     private(set) var preview: ProfilePictureFrames?
@@ -499,11 +500,16 @@ public enum CustomEmojiUploader {
     private var catalog: CustomEmojiCatalog { .shared }
 
     init(spaceID: String?, close: @escaping () -> Void) {
-        self.spaceID = spaceID; self.close = close
+        self.initialSpaceID = spaceID; self.spaceID = spaceID; self.close = close
     }
 
     var allowed: [EmojiSpace] { catalog.creatable }
-    var chosen: EmojiSpace? { allowed.first { $0.id == spaceID } ?? allowed.first }
+    /// The space Add emoji opened for, when you may add emoji there.
+    var knownSpace: EmojiSpace? { initialSpaceID.flatMap { id in allowed.first { $0.id == id } } }
+    /// The single destination space shown in the description when the chooser is skipped.
+    var targetSpace: EmojiSpace? { knownSpace ?? (allowed.count == 1 ? allowed.first : nil) }
+    var showsSpaceChooser: Bool { knownSpace == nil && allowed.count > 1 }
+    var chosen: EmojiSpace? { knownSpace ?? allowed.first { $0.id == spaceID } ?? allowed.first }
     var busy: Bool { stage != .idle }
     var canSave: Bool { !busy && picture != nil && !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && chosen != nil }
     var chooseTitle: String { stage == .preparing ? "Preparing…" : picture == nil ? "Choose picture" : "Choose another" }
