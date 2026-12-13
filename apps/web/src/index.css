@@ -283,10 +283,18 @@
   outline: 2px solid var(--terracotta);
   outline-offset: 4px;
 }
+/* Buttons size to their labels and share any spare width, so neither label
+   wraps and both icons sit the same distance from their button's edge. They
+   stack at full width once both no longer fit on one row. */
 .download-actions {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  display: flex;
+  flex-wrap: wrap;
   gap: 10px;
+}
+.download-actions > .download-button,
+.download-actions > .source-button {
+  flex: 1 1 auto;
+  white-space: nowrap;
 }
 .app-downloads .download-button,
 .app-downloads .source-button {
@@ -441,10 +449,6 @@
   font-size: 0.6875rem;
   font-variant-numeric: tabular-nums;
   line-height: 1;
-}
-/* Under the numbered steps, View source is the only remaining action. */
-.beta-steps + .download-actions {
-  grid-template-columns: minmax(0, 1fr);
 }
 .download-picker {
   z-index: 100;

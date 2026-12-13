@@ -237,10 +237,19 @@ try {
     const buttons = evaluate(`
       return [...document.querySelectorAll('.download-button, .source-button')].map(el => {
         const box = el.getBoundingClientRect();
-        return { width: box.width, height: box.height, clipped: el.scrollWidth > el.clientWidth };
+        const icon = el.querySelector("svg").getBoundingClientRect();
+        return { width: box.width, height: box.height, inset: icon.left - box.left, clipped: el.scrollWidth > el.clientWidth };
       });
     `);
-    assert.deepEqual(buttons[0], buttons[1], "Download and View source have matching dimensions");
+    assert.equal(buttons[0].height, buttons[1].height, "Download and View source have matching heights");
+    if (width === 320) {
+      assert.equal(buttons[0].width, buttons[1].width, "Stacked buttons share the full width");
+    } else {
+      assert.ok(
+        Math.abs(buttons[0].inset - buttons[1].inset) <= 1,
+        "Both icons sit the same distance from their button's edge",
+      );
+    }
     assert.equal(buttons[0].clipped, false, "Button contents fit at narrow widths");
     assert.doesNotMatch(evaluate('return document.querySelector(".app-downloads").textContent'), /available for/i);
     browser("focus", ".download-button");
