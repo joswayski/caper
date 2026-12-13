@@ -180,6 +180,102 @@ struct NotificationFeed {
     head: watch::Sender<i64>,
 }
 
+/// One voice room's watchers on this pod. A single task reads the room once
+/// per change, and every ten seconds in case a change notice was lost, and
+/// checks every watcher's access in one query when the room changed. Rooms
+/// are watched from every voice channel in a space, so watchers no longer
+/// read the room and check access each on their own.
+struct RoomFeed {
+    /// The latest read: `None` until the first, `Err` while reads fail.
+    value: watch::Sender<Option<Result<RoomRead, ()>>>,
+    /// Watching account sessions, with how many subscriptions each holds.
+    sessions: Mutex<HashMap<Vec<u8>, usize>>,
+}
+
+#[derive(Clone)]
+struct RoomRead {
+    registry: Arc<crate::Registry>,
+    /// The sessions the read's access check covered, and whether each may
+    /// still watch. Sessions that started watching later check alone.
+    access: Arc<HashMap<Vec<u8>, bool>>,
+}
+
+/// A media subscription's place among its room's watchers.
+struct RoomWatcher {
+    feed: Arc<RoomFeed>,
+    session: Vec<u8>,
+}
+
+impl Drop for RoomWatcher {
+    fn drop(&mut self) {
+        let mut sessions = self.feed.sessions.lock().unwrap();
+        if let Some(count) = sessions.get_mut(&self.session) {
+            *count -= 1;
+            if *count == 0 {
+                sessions.remove(&self.session);
+            }
+        }
+    }
+}
+
+/// Reads `room` for its watchers until none is left.
+async fn read_room(app: Arc<Application>, channel: String, room: AppState, feed: Arc<RoomFeed>) {
+    // Listen before the first read, so no change falls between them.
+    let mut updates = room.room_updates();
+    let mut repair = delayed_interval(Duration::from_secs(10));
+    let mut published: Option<u64> = None;
+    loop {
+        match room.read(|registry| Ok(Arc::new(registry.clone()))).await {
+            Ok(registry) if published != Some(registry.revision) => {
+                let sessions: Vec<Vec<u8>> =
+                    feed.sessions.lock().unwrap().keys().cloned().collect();
+                let allowed = match &room.database {
+                    _ if sessions.is_empty() => Some(std::collections::HashSet::new()),
+                    Some(pool) => crate::spaces::media_participants(pool, &channel, &sessions)
+                        .await
+                        .ok(),
+                    None => None,
+                };
+                if let Some(allowed) = allowed {
+                    let access = sessions
+                        .into_iter()
+                        .map(|session| {
+                            let may = allowed.contains(&session);
+                            (session, may)
+                        })
+                        .collect();
+                    published = Some(registry.revision);
+                    feed.value.send_replace(Some(Ok(RoomRead {
+                        registry,
+                        access: Arc::new(access),
+                    })));
+                } else {
+                    published = None;
+                    feed.value.send_replace(Some(Err(())));
+                }
+            }
+            Ok(_) => {}
+            Err(_) => {
+                published = None;
+                feed.value.send_replace(Some(Err(())));
+            }
+        }
+        tokio::select! {
+            _ = updates.changed() => {},
+            _ = repair.tick() => {},
+            () = tokio::time::sleep(Duration::from_secs(2)), if published.is_none() => {},
+        }
+        // Stop once nobody watches, under the lock new watchers join under.
+        let mut rooms = app.rooms.lock().unwrap();
+        if feed.value.receiver_count() == 0 {
+            if rooms.get(&channel).is_some_and(|f| Arc::ptr_eq(f, &feed)) {
+                rooms.remove(&channel);
+            }
+            return;
+        }
+    }
+}
+
 /// Profile and space changes for one signed-in account's sockets on this pod.
 struct ProfileFeed {
     events: broadcast::Sender<Arc<str>>,
@@ -197,6 +293,7 @@ pub(super) struct Application {
     people: Mutex<HashMap<String, Arc<PersonFeed>>>,
     notifications: Mutex<HashMap<i64, Arc<NotificationFeed>>>,
     profiles: Mutex<HashMap<i64, Arc<ProfileFeed>>>,
+    rooms: Mutex<HashMap<String, Arc<RoomFeed>>>,
     pub(super) interests: tokio::sync::Notify,
 }
 
@@ -317,6 +414,42 @@ impl Application {
                 })
             })
             .clone()
+    }
+
+    /// Joins `channel`'s voice room watchers on this pod as `session`,
+    /// starting the room's reader for the first.
+    fn watch_room(
+        self: &Arc<Self>,
+        channel: &str,
+        room: &AppState,
+        session: Vec<u8>,
+    ) -> (RoomWatcher, watch::Receiver<Option<Result<RoomRead, ()>>>) {
+        let mut rooms = self.rooms.lock().unwrap();
+        let feed = match rooms.get(channel) {
+            Some(feed) => feed.clone(),
+            None => {
+                let feed = Arc::new(RoomFeed {
+                    value: watch::channel(None).0,
+                    sessions: Mutex::default(),
+                });
+                rooms.insert(channel.to_owned(), feed.clone());
+                tokio::spawn(read_room(
+                    self.clone(),
+                    channel.to_owned(),
+                    room.clone(),
+                    feed.clone(),
+                ));
+                feed
+            }
+        };
+        *feed
+            .sessions
+            .lock()
+            .unwrap()
+            .entry(session.clone())
+            .or_default() += 1;
+        let reads = feed.value.subscribe();
+        (RoomWatcher { feed, session }, reads)
     }
 
     fn profiles(&self, user: i64) -> Arc<ProfileFeed> {
@@ -1325,49 +1458,59 @@ async fn media_subscription(
     out: &mpsc::Sender<OutFrame>,
 ) -> Result<(), ApiError> {
     let room = room(state, identity, sub.channel_id.as_deref()).await?;
-    let mut updates = room.room_updates();
-    let mut repair = delayed_interval(Duration::from_secs(10));
+    // `room()` checked access for this channel and account session.
+    let channel = room.media_channel.clone().ok_or_else(invalid)?;
+    let session = identity.hash.clone().ok_or_else(unauthorized)?;
+    let mut checked = tokio::time::Instant::now();
+    let (_watching, mut reads) = state
+        .application
+        .watch_room(&channel, &room, session.clone());
     let mut auth = identity.auth.clone();
     let mut revision = None;
-    // `room()` just checked identity and media access. A join or renegotiation
-    // is a burst of changes, so like typing they reuse an access check from the
-    // last second; the repair tick always rechecks.
-    let mut checked: Option<tokio::time::Instant> = Some(tokio::time::Instant::now());
+    // A read that failed before this subscription began is waited out.
+    let mut started = false;
     loop {
-        if checked.is_none_or(|at| at.elapsed() >= EPHEMERAL_RECHECK) {
-            room.check_media_access().await?;
-            checked = Some(tokio::time::Instant::now());
-        }
-        let value = room
-            .read(|registry| {
-                if let Some(token) = &sub.token {
+        let read = reads.borrow_and_update().clone();
+        match read {
+            Some(Ok(read)) if revision != Some(read.registry.revision) => {
+                // Every change rechecks access before it is shown: from the
+                // room's shared check, or alone when that one didn't cover
+                // this session or refused it (for the exact refusal). A
+                // join is a burst of changes, so like typing a check from
+                // the last second still stands.
+                match read.access.get(&session) {
+                    Some(true) => {}
+                    None if checked.elapsed() < EPHEMERAL_RECHECK => {}
+                    _ => {
+                        room.check_media_access().await?;
+                        checked = tokio::time::Instant::now();
+                    }
+                }
+                let registry = &read.registry;
+                let mut value = if let Some(token) = &sub.token {
                     let id = crate::authenticate(registry, token)?;
                     let participant = &registry.participants[&id];
-                    if participant.monitor.is_some()
-                        || (room.media_channel.is_some()
-                            && participant.account_session != identity.hash)
+                    if participant.monitor.is_some() || participant.account_session != identity.hash
                     {
                         return Err(unauthorized());
                     }
-                    Ok(crate::public_snapshot(registry))
+                    crate::public_snapshot(registry)
                 } else {
-                    Ok(crate::presence_snapshot(registry, identity.user))
+                    crate::presence_snapshot(registry, identity.user)
+                };
+                value["type"] = json!("snapshot");
+                event(out, &sub.id, value).await?;
+                if revision.is_none() {
+                    subscribed(out, &sub.id).await?;
                 }
-            })
-            .await?;
-        let next = value["revision"].as_u64().ok_or_else(invalid)?;
-        if revision != Some(next) {
-            let mut value = value;
-            value["type"] = json!("snapshot");
-            event(out, &sub.id, value).await?;
-            if revision.is_none() {
-                subscribed(out, &sub.id).await?;
+                revision = Some(read.registry.revision);
             }
-            revision = Some(next);
+            Some(Err(())) if started => return Err(chat::unavailable()),
+            _ => {}
         }
+        started = true;
         tokio::select! {
-            _ = updates.changed() => {},
-            _ = repair.tick() => checked = None,
+            changed = reads.changed() => if changed.is_err() { return Err(chat::unavailable()); },
             () = Identity::wait_revoked(&mut auth) => return Err(unauthorized()),
         }
     }

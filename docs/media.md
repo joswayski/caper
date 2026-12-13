@@ -257,6 +257,13 @@ name, mute and deafen state, never track IDs, session tokens or audio. The
 HTTP/SSE endpoints remain for older clients and inspection; current clients use
 neither SSE nor polling. Spectators never renew call leases.
 
+Clients watch every voice channel in a space this way, so each gateway reads a
+room once for all of its watchers: on every change, and every ten seconds in
+case a change notice was lost. When the room changed, one query rechecks every
+watcher's access (the same checks as joining) before any of them sees it; a
+watcher it refuses gets an `error` frame. A quiet room costs one Valkey read per
+gateway every ten seconds and no database queries, however many people watch.
+
 #### Voice session timer
 
 Channel names show a shared voice-session timer to everyone authorized to view

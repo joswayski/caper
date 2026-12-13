@@ -757,12 +757,25 @@ async fn multiplexed_presence_commands_and_cross_gateway_handoff() {
     assert_eq!(roster["event"]["participants"][0]["name"], "Owner");
     assert_eq!(roster["event"]["participants"][0]["muted"], false);
     next(&mut replacement, "subscribed", Some("room")).await;
+    // A spectator of the same room shares the room's reads on this gateway.
+    transmit(
+        &mut replacement,
+        json!({"type":"subscribe","kind":"media","id":"watch","channelId":channel}),
+    )
+    .await;
+    let watched = next(&mut replacement, "event", Some("watch")).await;
+    assert_eq!(watched["event"]["participants"][0]["name"], "Owner");
+    assert_eq!(watched["event"]["revision"], roster["event"]["revision"]);
+    assert!(
+        watched["event"]["participants"][0].get("token").is_none(),
+        "spectators get no capabilities"
+    );
     let mute = Uuid::new_v4().to_string();
     transmit(&mut replacement, json!({"type":"command","id":mute,"issuedAt":chrono::Utc::now().timestamp_millis(),"method":"media.state","channelId":channel,"token":media_token,"body":{"muted":true,"deafened":false,"sequence":1}})).await;
     // Result and pushed state can arrive in either order; neither is discarded.
-    let (mut accepted, mut pushed) = (false, false);
+    let (mut accepted, mut pushed, mut spectated) = (false, false, false);
     tokio::time::timeout(Duration::from_secs(8), async {
-        while !accepted || !pushed {
+        while !accepted || !pushed || !spectated {
             let value: Value = serde_json::from_str(
                 &replacement
                     .next()
@@ -780,6 +793,10 @@ async fn multiplexed_presence_commands_and_cross_gateway_handoff() {
             if value["type"] == "event" && value["id"] == "room" {
                 assert_eq!(value["event"]["participants"][0]["muted"], true);
                 pushed = true;
+            }
+            if value["type"] == "event" && value["id"] == "watch" {
+                assert_eq!(value["event"]["participants"][0]["muted"], true);
+                spectated = true;
             }
         }
     })
@@ -822,6 +839,43 @@ async fn multiplexed_presence_commands_and_cross_gateway_handoff() {
     .await;
     let denied = next(&mut replacement, "error", Some("revoked")).await;
     assert!(matches!(denied["status"].as_u64(), Some(403 | 404)));
+    // The removed member's spectator subscription ends at the room's next
+    // change, without showing it.
+    let mut room = gateways[1].0.application.state.clone().unwrap();
+    room.media_channel = Some(channel.clone());
+    room.update(|r| {
+        for participant in r.participants.values_mut() {
+            participant.deafened = true;
+        }
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let ended = tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            let text = replacement
+                .next()
+                .await
+                .unwrap()
+                .unwrap()
+                .into_text()
+                .unwrap();
+            let value: Value = serde_json::from_str(&text).unwrap();
+            assert!(
+                !(value["type"] == "event" && value["id"] == "watch"),
+                "a removed member saw the change: {value}"
+            );
+            if value["type"] == "error" && value["id"] == "watch" {
+                break value;
+            }
+        }
+    })
+    .await
+    .expect("the removed member's room subscription never ended");
+    assert!(
+        matches!(ended["status"].as_u64(), Some(403 | 404)),
+        "{ended}"
+    );
     drop(replacement);
     for server in servers {
         server.abort();
