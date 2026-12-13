@@ -28,9 +28,22 @@ import UIKit
         addSubview(imageView); addSubview(initial)
         isAccessibilityElement = false
         NSLayoutConstraint.activate([widthAnchor.constraint(equalToConstant: side), heightAnchor.constraint(equalToConstant: side)])
+        // iOS drops a view's animations while the app is in the background
+        // (a locked phone, another app), freezing a GIF on one frame; Reduce
+        // Motion switches between the still and the animation.
+        for name in [UIApplication.willEnterForegroundNotification, UIAccessibility.reduceMotionStatusDidChangeNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(replay), name: name, object: nil)
+        }
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     isolated deinit { loading?.cancel() }
+
+    /// Sets the shown picture's frames again, which restarts its animation.
+    @objc private func replay() {
+        guard let frames, let image = Self.image(frames, scale: window?.screen.scale ?? UIScreen.main.scale) else { return }
+        imageView.image = nil
+        showPicture(image, frames: frames)
+    }
 
     public override func didMoveToWindow() {
         super.didMoveToWindow()

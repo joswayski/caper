@@ -452,8 +452,10 @@ import UIKit
         text.lineBreakMode = .byTruncatingTail
         addSubview(imageView); addSubview(text)
         isAccessibilityElement = false; isUserInteractionEnabled = false
-        NotificationCenter.default.addObserver(self, selector: #selector(motionChanged),
-                                               name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
+        // Returning from the background replays an animation iOS dropped there.
+        for name in [UIApplication.willEnterForegroundNotification, UIAccessibility.reduceMotionStatusDidChangeNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(motionChanged), name: name, object: nil)
+        }
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
