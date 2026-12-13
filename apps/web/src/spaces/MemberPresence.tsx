@@ -28,6 +28,40 @@ function sameStatuses(a: Record<string, Status> | undefined, b: Record<string, S
   return true;
 }
 
+const MemberPresenceRow = memo(function MemberPresenceRow({
+  member,
+  status,
+  live,
+  color,
+  onSelect,
+}: {
+  member: Member;
+  status: Status | undefined;
+  live: boolean;
+  color: string | undefined;
+  onSelect: (member: Member, anchor: HTMLElement) => void;
+}) {
+  return (
+    <li className={status === "offline" ? "member-offline" : undefined}>
+      <button
+        type="button"
+        className="member-profile-trigger"
+        aria-label={`Open profile for ${member.displayName}`}
+        aria-haspopup="dialog"
+        onClick={(event) => onSelect(member, event.currentTarget)}
+      >
+        <span className="member-presence-avatar">
+          <Avatar person={member} name={member.displayName} />
+          <PresenceDot status={status} live={live} />
+        </span>
+        <strong title={member.displayName} style={{ color }}>
+          {member.displayName}
+        </strong>
+      </button>
+    </li>
+  );
+});
+
 function bucketMembersByPresence(
   list: Member[],
   firstPage: ReadonlySet<string>,
@@ -422,34 +456,29 @@ const MemberPresence = memo(function MemberPresence({
     };
   }, [spaceId, demo, accountId, snapshots]);
 
-  const row = (member: Member) => {
-    const status = statusOf(member);
-    return (
-      <li key={member.id} className={status === "offline" ? "member-offline" : undefined}>
-        <button
-          type="button"
-          className="member-profile-trigger"
-          aria-label={`Open profile for ${member.displayName}`}
-          aria-haspopup="dialog"
-          onClick={(event) =>
-            setProfile({
-              person: mentionCardPerson(member, all, accountId),
-              anchor: event.currentTarget,
-              drawer: matchMedia("(max-width: 760px), (pointer: coarse)").matches,
-            })
-          }
-        >
-          <span className="member-presence-avatar">
-            <Avatar person={member} name={member.displayName} />
-            <PresenceDot status={status} live={presence.spaceId === spaceId && live} />
-          </span>
-          <strong title={member.displayName} style={{ color: colorFor(member.roleIds) }}>
-            {member.displayName}
-          </strong>
-        </button>
-      </li>
-    );
-  };
+  const allRef = useRef(all);
+  allRef.current = all;
+  const selectMember = useCallback(
+    (member: Member, anchor: HTMLElement) => {
+      setProfile({
+        person: mentionCardPerson(member, allRef.current, accountId),
+        anchor,
+        drawer: matchMedia("(max-width: 760px), (pointer: coarse)").matches,
+      });
+    },
+    [accountId],
+  );
+  const presenceLive = presence.spaceId === spaceId && live;
+  const row = (member: Member) => (
+    <MemberPresenceRow
+      key={member.id}
+      member={member}
+      status={statusOf(member)}
+      live={presenceLive}
+      color={colorFor(member.roleIds)}
+      onSelect={selectMember}
+    />
+  );
 
   // Someone who can assign roles sets them from the profile, as from space settings.
   const profileRoles = (personId: string) => {

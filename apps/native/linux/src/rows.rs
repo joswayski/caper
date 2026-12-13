@@ -812,14 +812,24 @@ impl<'a> Key<'a> {
         Self {
             message: Cow::Borrowed(message),
             blocked,
-            picture_ready: viewer.images.picture_ready(&author_avatar(&message.author)),
-            pending: viewer
-                .reactions
-                .pending
-                .iter()
-                .filter(|((id, _), pending)| *id == message.id && pending.visible)
-                .map(|((_, emoji), pending)| (Cow::Borrowed(emoji.as_str()), pending.desired))
-                .collect(),
+            picture_ready: viewer.images.picture_ready_asset(
+                message
+                    .author
+                    .avatar_asset
+                    .as_deref()
+                    .filter(|_| message.author.avatar_url.is_some()),
+            ),
+            pending: if viewer.reactions.pending.is_empty() {
+                Vec::new()
+            } else {
+                viewer
+                    .reactions
+                    .pending
+                    .iter()
+                    .filter(|((id, _), pending)| *id == message.id && pending.visible)
+                    .map(|((_, emoji), pending)| (Cow::Borrowed(emoji.as_str()), pending.desired))
+                    .collect()
+            },
             error: viewer.reactions.error(&message.id).map(Cow::Borrowed),
             reactors: viewer
                 .reactors

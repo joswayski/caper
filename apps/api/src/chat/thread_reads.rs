@@ -90,21 +90,26 @@ async fn read(
     let seq = cursor(&input.seq)?;
     let mut tx = pool.begin().await.map_err(database_error)?;
     let (channel, _, _) = editing::locked_channel(&mut tx, &channel, Some(user), false).await?;
-    let target: Option<(i64, i64)> = sqlx::query_as(
+    let target: Option<(i64, i64, Option<i64>)> = sqlx::query_as(
         "SELECT root.id,LEAST($3,COALESCE((SELECT max(reply.channel_seq)
-                FROM public.messages reply WHERE reply.thread_root_id=root.id),0))
+                FROM public.messages reply WHERE reply.thread_root_id=root.id),0)),
+                (SELECT tr.seq FROM public.thread_reads tr WHERE tr.thread_root_id=root.id AND tr.user_id=$4 FOR UPDATE)
          FROM public.messages root WHERE root.channel_id=$1 AND root.external_id=$2
            AND root.thread_root_id IS NULL",
     )
     .bind(channel)
     .bind(root)
     .bind(seq)
+    .bind(user)
     .fetch_optional(&mut *tx)
     .await
     .map_err(database_error)?;
-    let Some((root, seq)) = target else {
+    let Some((root, seq, previous)) = target else {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "thread not found"));
     };
+    if !input.mark_unread && previous.is_some_and(|p| p >= seq) {
+        return Ok(StatusCode::NO_CONTENT);
+    }
     // Ordinary reads only ever advance; Mark unread sets the position exactly.
     sqlx::query(
         "INSERT INTO public.thread_reads(thread_root_id,user_id,seq) VALUES($1,$2,$3)

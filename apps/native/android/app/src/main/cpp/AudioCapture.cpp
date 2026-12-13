@@ -44,7 +44,7 @@ Java_chat_caper_android_voice_AudioCapture_process(JNIEnv *env, jobject, jlong h
     if (!capture || !bytes || !denoised || frames < 1 || frames > 4096 ||
         env->GetDirectBufferCapacity(buffer) < frames * 2 ||
         env->GetDirectBufferCapacity(natural) < frames * 2) return 0;
-    std::array<uint32_t, 4096> epochs{};
+    std::array<uint32_t, 4096> epochs;
     int ok = CaperDenoisePipelineProcess(capture->pipeline, bytes, bytes, epochs.data(), frames, gain, epoch);
     // Gain zero overrides queued model/OLA samples and contour history, not
     // just future model input. Both local versions must be exactly silent.
@@ -72,7 +72,7 @@ Java_chat_caper_android_voice_AudioCapture_queueLocal(JNIEnv *env, jobject, jlon
                                                         jint frames, jint gain) {
     auto *capture = reinterpret_cast<Capture *>(handle);
     if (!capture || !samples || frames < 1 || frames > 4096 || env->GetArrayLength(samples) < frames) return -1;
-    std::array<jshort, 4096> input{};
+    std::array<jshort, 4096> input;
     env->GetShortArrayRegion(samples, 0, frames, input.data());
     return CaperDenoisePipelineQueueLocal(capture->pipeline, reinterpret_cast<const int16_t *>(input.data()),
                                           frames, gain);
@@ -83,7 +83,7 @@ Java_chat_caper_android_voice_AudioCapture_takeLocal(JNIEnv *env, jobject, jlong
                                                        jint strength) {
     auto *capture = reinterpret_cast<Capture *>(handle);
     if (!capture || !samples) return -1;
-    std::array<jshort, 4096> output{};
+    std::array<jshort, 4096> output;
     unsigned capacity = std::min<unsigned>(env->GetArrayLength(samples), output.size());
     auto *pcm = reinterpret_cast<int16_t *>(output.data());
     int count = CaperDenoisePipelineTakeLocal(capture->pipeline, pcm, capacity);

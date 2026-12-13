@@ -995,9 +995,17 @@ impl App {
                 app.room_ticking.set(false);
                 return glib::ControlFlow::Break;
             }
-            let now = now_ms();
-            for (label, started) in timers.iter() {
-                label.set_label(&voice::session_duration(*started, now));
+            let minimized = app
+                .ui
+                .window
+                .surface()
+                .and_then(|s| s.downcast::<gtk::gdk::Toplevel>().ok())
+                .is_some_and(|top| top.state().contains(gtk::gdk::ToplevelState::MINIMIZED));
+            if app.ui.window.is_visible() && !minimized {
+                let now = now_ms();
+                for (label, started) in timers.iter() {
+                    label.set_label(&voice::session_duration(*started, now));
+                }
             }
             glib::ControlFlow::Continue
         });

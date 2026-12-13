@@ -373,7 +373,7 @@ export interface MessageRowProps {
   /** The divider's day, which the time's hover label leads with. */
   dayFormatter: Formatter;
   /** Profile-card display names by account, most specific first. */
-  mentionNames: ReadonlyMap<string, string>;
+  mentionNames?: ReadonlyMap<string, string>;
   /** Only rows with files receive these. */
   attachmentProgress?: Record<string, number>;
   freshUrls?: FreshUrls;
@@ -443,7 +443,6 @@ function MessageRowView({
       element.style.removeProperty("animation-delay");
     };
   }, [jumpAt]);
-  const latestQuick = useQuickReactions();
   const messageId = "content" in message ? message.id : undefined;
   const latestMessage = useRef(message);
   latestMessage.current = message;
@@ -795,7 +794,6 @@ function MessageRowView({
                   readOnly={readOnly}
                   deleted={deleted}
                   actionMode={actionMode}
-                  latestQuick={latestQuick}
                   actions={actions}
                 />
                 {!deleted && (!!message.reactions?.length || !!reactionSave?.error) && (
@@ -901,7 +899,6 @@ const MessageTools = memo(function MessageTools({
   readOnly,
   deleted,
   actionMode,
-  latestQuick,
   actions,
 }: {
   ref?: Ref<MessageToolsHandle>;
@@ -913,12 +910,12 @@ const MessageTools = memo(function MessageTools({
   readOnly: boolean;
   deleted: boolean;
   actionMode?: "actions" | "emoji";
-  latestQuick: readonly string[];
   actions: RowActions;
 }) {
   // The action buttons are always in the row, for Tab and screen readers, but
   // hidden until the pointer or focus is in it. Their icons were a third of each
   // row's elements, so only a row that shows its buttons draws them.
+  const latestQuick = useQuickReactions();
   const [engaged, setEngaged] = useState(false);
   useImperativeHandle(ref, () => ({ setEngaged }), []);
   const tools = useSyncExternalStore(subscribeToolsShown, toolsAlwaysShown, () => false) || engaged || !!actionMode;

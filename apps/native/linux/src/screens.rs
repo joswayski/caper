@@ -1113,7 +1113,17 @@ impl App {
                 screens.ticking = false;
                 return glib::ControlFlow::Break;
             }
+            let is_minimized = |picture: &gtk::Picture| {
+                picture
+                    .root()
+                    .and_then(|root| root.surface())
+                    .and_then(|s| s.downcast::<gdk::Toplevel>().ok())
+                    .is_some_and(|top| top.state().contains(gdk::ToplevelState::MINIMIZED))
+            };
             for (picture, waiting, id, shown) in &mut screens.views {
+                if is_minimized(picture) {
+                    continue;
+                }
                 let Some(frame) = voice.screen_frame(id) else {
                     continue;
                 };
@@ -1127,9 +1137,14 @@ impl App {
                     waiting.set_visible(false);
                 }
             }
-            if let Some(own_frame) = voice.own_screen_frame() {
+            if screens
+                .own_views
+                .iter()
+                .any(|(picture, _, _)| !is_minimized(picture))
+                && let Some(own_frame) = voice.own_screen_frame()
+            {
                 for (picture, waiting, shown) in &mut screens.own_views {
-                    if own_frame.sequence == *shown {
+                    if is_minimized(picture) || own_frame.sequence == *shown {
                         continue;
                     }
                     *shown = own_frame.sequence;

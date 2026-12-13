@@ -154,6 +154,7 @@ export function withSpaceUpdates<T extends SpaceIcon & { id: string; name: strin
 
 // ---- Store -------------------------------------------------------------------
 
+const MAX_PROFILES = 2_000;
 let profiles: Profiles = new Map();
 /** The event count when each person's entry was last set by an event. */
 const revisions = new Map<string, number>();
@@ -162,6 +163,17 @@ const listeners = new Set<() => void>();
 const none: Profiles = new Map();
 
 function changed(next: Map<string, ProfileUpdate>) {
+  while (next.size > MAX_PROFILES) {
+    const oldest = next.keys().next().value;
+    if (oldest === undefined) break;
+    next.delete(oldest);
+    revisions.delete(oldest);
+  }
+  while (revisions.size > MAX_PROFILES) {
+    const oldest = revisions.keys().next().value;
+    if (oldest === undefined) break;
+    revisions.delete(oldest);
+  }
   profiles = next;
   for (const listener of listeners) listener();
 }

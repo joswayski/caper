@@ -143,7 +143,21 @@ private val recentFormats = RecentParses(::parseFormattedMessage)
 /** Deliberately small Markdown subset, aligned with web and the shared fixtures (shared/messages/formatting.rs, through Rust). */
 internal fun formattedMessage(text: String): FormattedMessage = recentFormats(text)
 
+private fun hasMarkdownTrigger(text: String): Boolean {
+    for (i in text.indices) {
+        when (text[i]) {
+            '*', '_', '~', '|', '`', '>', '\\' -> return true
+        }
+    }
+    return false
+}
+
 private fun parseFormattedMessage(text: String): FormattedMessage {
+    if (text.isEmpty()) return FormattedMessage(emptyList(), IntArray(0))
+    if (!hasMarkdownTrigger(text)) {
+        val indices = IntArray(text.length) { it }
+        return FormattedMessage(listOf(FormattedRun(text, 0)), indices)
+    }
     val spans = CaperMobile.formatSpans(text)
     var total = 0
     for (span in spans.indices step 3) total += spans[span + 1] - spans[span]

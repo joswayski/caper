@@ -1512,14 +1512,18 @@ export default function Call({
     );
   }, [idle, available, mediaRoot, channel?.id, watchedActiveChannel]);
 
+  const mediaChannelIdRef = useRef(mediaChannelId);
+  mediaChannelIdRef.current = mediaChannelId;
+
   useEffect(() => {
     if (!watchedChannels || available !== true) return;
     const watchedList = watchedChannels.split(",");
     const watchedSet = new Set(watchedList);
+    const activeMediaId = mediaChannelIdRef.current;
     setChannelRosters((previous) => {
       let pruned = false;
       for (const key of Object.keys(previous)) {
-        if (!watchedSet.has(key) && key !== mediaChannelId) {
+        if (!watchedSet.has(key) && key !== activeMediaId) {
           pruned = true;
           break;
         }
@@ -1527,7 +1531,7 @@ export default function Call({
       if (!pruned) return previous;
       const next: Record<string, PublicPresence> = {};
       for (const [key, value] of Object.entries(previous)) {
-        if (watchedSet.has(key) || key === mediaChannelId) next[key] = value;
+        if (watchedSet.has(key) || key === activeMediaId) next[key] = value;
       }
       return next;
     });
@@ -1548,7 +1552,7 @@ export default function Call({
       ),
     );
     return () => stops.forEach((stop) => stop());
-  }, [watchedChannels, available, mediaChannelId]);
+  }, [watchedChannels, available]);
 
   useEffect(() => {
     if (!navigator.mediaDevices) return;
@@ -1775,10 +1779,13 @@ export default function Call({
   useEffect(() => {
     if (!signedIn || demo || !idle || available !== true) return;
     let frame = 0,
+      timer = 0,
+      lastCheck = 0,
       x = 0,
       y = 0;
     const check = () => {
       frame = 0;
+      lastCheck = performance.now();
       if (hasWarmVoice()) return;
       for (const button of document.querySelectorAll<HTMLElement>(
         '.channel-join[data-channel][aria-disabled="false"]:not([data-connected])',
@@ -1795,12 +1802,22 @@ export default function Call({
       if (event.pointerType === "touch" || hasWarmVoice()) return; // Touch has no approach; warm voice needs no prepare.
       x = event.clientX;
       y = event.clientY;
-      frame ||= requestAnimationFrame(check);
+      if (frame || timer) return;
+      const elapsed = performance.now() - lastCheck;
+      if (elapsed >= 100) {
+        frame = requestAnimationFrame(check);
+      } else {
+        timer = window.setTimeout(() => {
+          timer = 0;
+          frame ||= requestAnimationFrame(check);
+        }, 100 - elapsed);
+      }
     };
     document.addEventListener("pointermove", move, { passive: true });
     return () => {
       document.removeEventListener("pointermove", move);
       cancelAnimationFrame(frame);
+      if (timer) window.clearTimeout(timer);
     };
   }, [signedIn, demo, idle, available]);
   // Touch has no approach, and pointerdown lands too close to the tap to help. On a

@@ -722,6 +722,7 @@ impl Rows {
                 *row = None;
             }
         }
+        self.pictures.retain(|i, _| keep.contains(i));
     }
 
     /// Measures rows upward until the content above `y` is known or the

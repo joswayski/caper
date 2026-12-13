@@ -19,24 +19,6 @@ pub use caper_client::emoji::{CATEGORIES, Entry, find, picker_choices};
 
 pub const CELL: u32 = caper_client::emoji::CELL_EDGE;
 
-const SHEETS: [&[u8]; 15] = [
-    include_bytes!("../../../../shared/emoji/sheet-0.png"),
-    include_bytes!("../../../../shared/emoji/sheet-1.png"),
-    include_bytes!("../../../../shared/emoji/sheet-2.png"),
-    include_bytes!("../../../../shared/emoji/sheet-3.png"),
-    include_bytes!("../../../../shared/emoji/sheet-4.png"),
-    include_bytes!("../../../../shared/emoji/sheet-5.png"),
-    include_bytes!("../../../../shared/emoji/sheet-6.png"),
-    include_bytes!("../../../../shared/emoji/sheet-7.png"),
-    include_bytes!("../../../../shared/emoji/sheet-8.png"),
-    include_bytes!("../../../../shared/emoji/sheet-9.png"),
-    include_bytes!("../../../../shared/emoji/sheet-10.png"),
-    include_bytes!("../../../../shared/emoji/sheet-11.png"),
-    include_bytes!("../../../../shared/emoji/sheet-12.png"),
-    include_bytes!("../../../../shared/emoji/sheet-13.png"),
-    include_bytes!("../../../../shared/emoji/sheet-14.png"),
-];
-
 /// UTF-16 ranges of the emoji graphemes in `text`, with their artwork,
 /// from the shared matcher (`caper_client::emoji::inline`). Plain ASCII is
 /// never an emoji, and a text-default character without its U+FE0F stays
@@ -122,7 +104,9 @@ pub fn release() {
 fn sheet_source(wic: &IWICImagingFactory, sheet: usize) -> Option<IWICFormatConverter> {
     unsafe {
         let stream = wic.CreateStream().ok()?;
-        stream.InitializeFromMemory(SHEETS[sheet]).ok()?;
+        stream
+            .InitializeFromMemory(caper_client::emoji::sheet(sheet))
+            .ok()?;
         let decoder = wic
             .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
             .ok()?;

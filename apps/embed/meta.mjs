@@ -28,7 +28,7 @@ function attributes(tag) {
   return result;
 }
 
-// Returns { meta: Map<lowercased property/name, first value>, title, oembed }.
+// Returns { meta: Map<lowercased property/name, first value>, title }.
 // Repeated og:image tags keep their order in meta.get("og:image:all").
 // Some sites (YouTube channels, several Google pages) write their OpenGraph
 // and Twitter tags into <body>; those count too, after the head's own tags.
@@ -48,17 +48,5 @@ export function parseHead(html) {
   }
   meta.set("og:image:all", [...new Set(images)]);
   const title = /<title\b[^>]*>([\s\S]*?)<\/title\s*>/i.exec(head)?.[1];
-  let oembed = null;
-  for (const [tag] of head.matchAll(/<link\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi)) {
-    const attrs = attributes(tag.slice(5, -1));
-    if (
-      attrs.rel?.toLowerCase() === "alternate" &&
-      attrs.type?.toLowerCase() === "application/json+oembed" &&
-      attrs.href
-    ) {
-      oembed = attrs.href;
-      break;
-    }
-  }
-  return { meta, title: title === undefined ? null : decodeEntities(title.replace(/\s+/g, " ").trim()), oembed };
+  return { meta, title: title === undefined ? null : decodeEntities(title.replace(/\s+/g, " ").trim()) };
 }

@@ -33,6 +33,26 @@ function base64url(bytes) {
 
 let cachedHmacSecret;
 let cachedHmacKey;
+let cachedFingerprintSecret;
+let cachedFingerprint;
+
+function secretFingerprint(secret) {
+  const value = secret ?? "";
+  if (value === cachedFingerprintSecret && cachedFingerprint) return cachedFingerprint;
+  const promise = crypto.subtle
+    .digest("SHA-256", encoder.encode(value))
+    .then((digest) => base64url(digest).slice(0, 12))
+    .catch((error) => {
+      if (cachedFingerprint === promise) {
+        cachedFingerprintSecret = undefined;
+        cachedFingerprint = undefined;
+      }
+      throw error;
+    });
+  cachedFingerprintSecret = value;
+  cachedFingerprint = promise;
+  return promise;
+}
 
 function hmac(secret) {
   if (secret === cachedHmacSecret && cachedHmacKey) return cachedHmacKey;
@@ -160,9 +180,38 @@ async function handleUnfurl(request, env, ctx, origin) {
   }
   const url = typeof input?.url === "string" && input.url.length <= 2048 ? fetchableUrl(input.url) : null;
   if (!url) return respond(200, { embed: null });
-  const embed = await cached(origin, "unfurl-v1", url.href, UNFURL_TTL, ctx, () => unfurl(url));
-  return respond(200, {
-    embed: embed ? await signMedia(embed, origin, env.EMBED_MEDIA_SECRET) : null,
+  const cache = globalThis.caches?.default;
+  const key =
+    cache && (await cacheKey(origin, `unfurl-v2-${await secretFingerprint(env.EMBED_MEDIA_SECRET)}`, url.href));
+  if (cache) {
+    const hit = await cache.match(key);
+    if (hit) {
+      return new Response(hit.body, {
+        status: 200,
+        headers: {
+          "content-type": "application/json",
+          "cache-control": "no-store",
+          "x-content-type-options": "nosniff",
+        },
+      });
+    }
+  }
+  const raw = await unfurl(url);
+  const signed = raw ? await signMedia(raw, origin, env.EMBED_MEDIA_SECRET) : null;
+  const payload = JSON.stringify({ embed: signed });
+  if (cache) {
+    const entry = new Response(payload, {
+      headers: { "content-type": "application/json", "cache-control": `max-age=${signed ? UNFURL_TTL : MISS_TTL}` },
+    });
+    ctx?.waitUntil?.(cache.put(key, entry).catch(() => {}));
+  }
+  return new Response(payload, {
+    status: 200,
+    headers: {
+      "content-type": "application/json",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+    },
   });
 }
 

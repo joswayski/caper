@@ -107,21 +107,45 @@ export default function CaperClickerPage() {
   }, [commit, showBanner]);
 
   // Passive production + combo/frenzy/golden tick (10fps UI cadence keeps renders light).
+  // Paused while the tab is hidden; elapsed time catches up on return.
   useEffect(() => {
     if (!hydrated) return;
     let last = performance.now();
-    const interval = window.setInterval(() => {
+    let interval: number | undefined;
+    const step = () => {
       const now = performance.now();
       const dt = (now - last) / 1000;
       last = now;
       const res = tickClicker(gameRef.current, dt);
       commit(res.state);
       if (res.unlockedAchievements.length > 0) showBanner(badgeBanner(res.unlockedAchievements));
-    }, 100);
-    return () => window.clearInterval(interval);
+    };
+    const start = () => {
+      if (interval !== undefined) return;
+      interval = window.setInterval(step, 100);
+    };
+    const stop = () => {
+      if (interval === undefined) return;
+      window.clearInterval(interval);
+      interval = undefined;
+    };
+    const onVisibility = () => {
+      if (document.hidden) {
+        stop();
+      } else {
+        step();
+        start();
+      }
+    };
+    if (!document.hidden) start();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      stop();
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, [hydrated, commit, showBanner]);
 
-  // Persist locally every 2s and on unmount.
+  // Persist locally every 2s while visible, and on hide/unmount.
   useEffect(() => {
     if (!hydrated) return;
     const save = () => {
@@ -131,10 +155,30 @@ export default function CaperClickerPage() {
         // Ignore quota errors.
       }
     };
-    const interval = window.setInterval(save, 2_000);
+    let interval: number | undefined;
+    const start = () => {
+      if (interval !== undefined) return;
+      interval = window.setInterval(save, 2_000);
+    };
+    const stop = () => {
+      if (interval === undefined) return;
+      window.clearInterval(interval);
+      interval = undefined;
+    };
+    const onVisibility = () => {
+      if (document.hidden) {
+        stop();
+        save();
+      } else {
+        start();
+      }
+    };
+    if (!document.hidden) start();
+    document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener("pagehide", save);
     return () => {
-      window.clearInterval(interval);
+      stop();
+      document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("pagehide", save);
       save();
     };

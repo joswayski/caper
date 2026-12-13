@@ -437,7 +437,14 @@ pub(super) async fn project_events(
     let mut targets = Vec::new();
     for (_, _, event, _, _) in events {
         match event["type"].as_str() {
-            Some("message.created" | "message.edited") => {
+            Some("message.created") => {
+                // Newly created messages cannot have pre-existing forwards,
+                // but a thread reply updates a forwarded parent's thread count.
+                if let Some(id) = event["message"]["threadRootId"].as_str() {
+                    targets.push(id.to_owned());
+                }
+            }
+            Some("message.edited") => {
                 if let Some(id) = event["message"]["id"].as_str() {
                     targets.push(id.to_owned());
                 }
@@ -457,15 +464,40 @@ pub(super) async fn project_events(
         return Ok(false);
     }
     // Reactions/edits on an original reply also invalidate its parent's view.
-    let parents: Vec<String> = sqlx::query_scalar("SELECT root.external_id FROM public.messages m JOIN public.messages root ON root.id=m.thread_root_id WHERE m.external_id=ANY($1)")
-        .bind(&targets).fetch_all(&mut **tx).await.map_err(database_error)?;
-    targets.extend(parents);
-    let destinations: Vec<i64> = sqlx::query_scalar("SELECT DISTINCT f.channel_id FROM public.messages f JOIN public.messages source ON source.id=f.forward_source_id JOIN public.channels c ON c.id=f.channel_id WHERE source.external_id=ANY($1) AND f.deleted_at IS NULL AND c.deleted_at IS NULL ORDER BY f.channel_id")
-        .bind(&targets).fetch_all(&mut **tx).await.map_err(database_error)?;
+    // Expand parent thread roots and find destination channels in one query.
+    let pairs: Vec<(i64, String)> = sqlx::query_as(
+        "WITH expanded(external_id) AS (
+           SELECT unnest($1::text[])
+           UNION
+           SELECT root.external_id FROM public.messages m
+           JOIN public.messages root ON root.id=m.thread_root_id
+           WHERE m.external_id=ANY($1)
+         )
+         SELECT DISTINCT f.channel_id, source.external_id
+         FROM public.messages f
+         JOIN public.messages source ON source.id=f.forward_source_id
+         JOIN expanded e ON e.external_id=source.external_id
+         JOIN public.channels c ON c.id=f.channel_id
+         WHERE f.deleted_at IS NULL AND c.deleted_at IS NULL
+         ORDER BY f.channel_id, source.external_id",
+    )
+    .bind(&targets)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(database_error)?;
     // Most messages were never forwarded: skip the locks and snapshot read.
-    if destinations.is_empty() {
+    if pairs.is_empty() {
         return Ok(false);
     }
+    let mut destinations = Vec::new();
+    let mut matched_targets = std::collections::HashSet::new();
+    for (channel_id, source_id) in pairs {
+        if destinations.last() != Some(&channel_id) {
+            destinations.push(channel_id);
+        }
+        matched_targets.insert(source_id);
+    }
+    let targets: Vec<String> = matched_targets.into_iter().collect();
     lock_spaces(tx, &destinations).await?;
     sqlx::query("SELECT id FROM public.channels WHERE id=ANY($1) ORDER BY id FOR UPDATE")
         .bind(&destinations)

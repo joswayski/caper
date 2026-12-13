@@ -106,6 +106,9 @@ internal object EmojiArtwork {
         return emojiName(emoji, index)
     }
 
+    /** Non-blocking catalog lookup for UI composition; returns null until background preload finishes. */
+    fun catalogIfLoaded(): List<EmojiEntry>? = catalog
+
     /** Non-blocking name lookup for UI composition; returns null until the background catalog finishes loading. */
     fun nameIfLoaded(emoji: String): String? = names?.let { emojiName(emoji, it) }
 

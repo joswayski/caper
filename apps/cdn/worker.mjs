@@ -235,31 +235,50 @@ export default {
     const ranged = request.headers.has("range");
     const cacheKey = new Request(`${url.origin}/${key}`);
     const cache = globalThis.caches?.default;
-    if (!ranged && cache) {
-      const hit = await cache.match(cacheKey);
-      // A GIF cached before it was set to loop is fetched again.
-      if (hit) {
-        if (hit.headers.get("content-type") !== "image/gif" || hit.headers.has("x-caper-gif-loop")) {
-          if (request.method === "HEAD") {
-            hit.body?.cancel?.().catch(() => {});
-            const headers = new Headers(hit.headers);
-            headers.set("cache-control", browserCache(expires, now));
-            headers.set("access-control-allow-origin", "*");
-            return new Response(null, { status: 200, headers });
+    if (cache) {
+      if (ranged && request.method === "GET") {
+        // Cloudflare's Cache API serves 206 Partial Content (or 416) directly
+        // from a cached full 200 response when Range is present on the match key.
+        const rangeKey = new Request(cacheKey.url, { headers: { range: request.headers.get("range") } });
+        const hit = await cache.match(rangeKey);
+        if (hit) {
+          const isGif = hit.headers.get("content-type") === "image/gif";
+          const ifRange = request.headers.get("if-range");
+          const ifRangeOk = !ifRange || etagMatches(ifRange, hit.headers.get("etag"));
+          if (!isGif && ifRangeOk) {
+            const response = new Response(hit.body, hit);
+            response.headers.set("cache-control", hit.status === 416 ? "no-store" : browserCache(expires, now));
+            response.headers.set("access-control-allow-origin", "*");
+            return response;
           }
-          if (etagMatches(request.headers.get("if-none-match"), hit.headers.get("etag"))) {
-            hit.body?.cancel?.().catch(() => {});
-            const headers = new Headers(hit.headers);
-            headers.set("cache-control", browserCache(expires, now));
-            headers.set("access-control-allow-origin", "*");
-            return new Response(null, { status: 304, headers });
-          }
-          const response = new Response(hit.body, hit);
-          response.headers.set("cache-control", browserCache(expires, now));
-          response.headers.set("access-control-allow-origin", "*");
-          return response;
+          hit.body?.cancel?.().catch(() => {});
         }
-        hit.body?.cancel?.().catch(() => {});
+      } else if (!ranged) {
+        const hit = await cache.match(cacheKey);
+        // A GIF cached before it was set to loop is fetched again.
+        if (hit) {
+          if (hit.headers.get("content-type") !== "image/gif" || hit.headers.has("x-caper-gif-loop")) {
+            if (request.method === "HEAD") {
+              hit.body?.cancel?.().catch(() => {});
+              const headers = new Headers(hit.headers);
+              headers.set("cache-control", browserCache(expires, now));
+              headers.set("access-control-allow-origin", "*");
+              return new Response(null, { status: 200, headers });
+            }
+            if (etagMatches(request.headers.get("if-none-match"), hit.headers.get("etag"))) {
+              hit.body?.cancel?.().catch(() => {});
+              const headers = new Headers(hit.headers);
+              headers.set("cache-control", browserCache(expires, now));
+              headers.set("access-control-allow-origin", "*");
+              return new Response(null, { status: 304, headers });
+            }
+            const response = new Response(hit.body, hit);
+            response.headers.set("cache-control", browserCache(expires, now));
+            response.headers.set("access-control-allow-origin", "*");
+            return response;
+          }
+          hit.body?.cancel?.().catch(() => {});
+        }
       }
     }
 

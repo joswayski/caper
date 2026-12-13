@@ -1441,23 +1441,31 @@ async fn complete_inner(
     let mut published_byte_size = initial.byte_size;
     let mut published_preview_byte_size = initial.preview_byte_size;
     for (index, (key, expected, content_type)) in checks.iter().enumerate() {
-        let size = match privacy::publish(
+        let head_limit = if purpose.is_picture() {
+            pictures::HEAD_BYTES as usize
+        } else {
+            0
+        };
+        let (size, published_head) = match privacy::publish(
             &assets.r2,
-            key,
-            *expected,
-            content_type,
-            (index == 0).then_some(if initial.voice {
-                voice::NAME
-            } else {
-                initial.filename.as_str()
-            }),
-            // Only the assembled original is beyond the client's reach.
-            index == 0 && initial.multipart_upload_id.is_some(),
-            initial.voice,
+            privacy::Publish {
+                key,
+                expected: *expected,
+                content_type,
+                name: (index == 0).then_some(if initial.voice {
+                    voice::NAME
+                } else {
+                    initial.filename.as_str()
+                }),
+                // Only the assembled original is beyond the client's reach.
+                assembled: index == 0 && initial.multipart_upload_id.is_some(),
+                voice: initial.voice,
+                head_limit,
+            },
         )
         .await
         {
-            Ok(size) => size,
+            Ok(published) => published,
             Err(error) if error.status == StatusCode::UNPROCESSABLE_ENTITY => {
                 sqlx::query(
                     "UPDATE public.assets SET deleted_at=now() WHERE external_id=$1 AND deleted_at IS NULL AND uploaded_at IS NULL",
@@ -1478,9 +1486,12 @@ async fn complete_inner(
             return reject(assets, &asset, purpose).await;
         }
         if purpose.is_picture() {
-            // Recheck the published bytes, not a potentially replaced staging
-            // object inspected before the full download.
-            let head = assets.r2.head_bytes(key, pictures::HEAD_BYTES).await?;
+            // Reuse the cleaned bytes that publish_in_dir just uploaded, falling
+            // back to R2 only for the direct-copy path (which does not read them).
+            let head = match published_head {
+                Some(bytes) => bytes,
+                None => assets.r2.head_bytes(key, pictures::HEAD_BYTES).await?,
+            };
             if !pictures::accepts(purpose, content_type, &head, size) {
                 return reject(assets, &asset, purpose).await;
             }
@@ -1536,22 +1547,20 @@ async fn complete_inner(
             );
         }
     }
-    sqlx::query("UPDATE public.assets SET byte_size=$2,preview_byte_size=$3 WHERE external_id=$1")
-        .bind(&asset)
-        .bind(row.byte_size)
-        .bind(row.preview_byte_size)
-        .execute(&mut *tx)
-        .await
-        .map_err(database_error)?;
     if row.voice {
         voice::published(&mut tx, &asset, assets.transcribe, &mut row).await?;
     }
-    let first = sqlx::query("UPDATE public.assets SET uploaded_at=now() WHERE external_id=$1 AND deleted_at IS NULL AND uploaded_at IS NULL")
-        .bind(&asset)
-        .execute(&mut *tx)
-        .await
-        .map_err(database_error)?
-        .rows_affected()
+    let first = sqlx::query(
+        "UPDATE public.assets SET byte_size=$2,preview_byte_size=$3,uploaded_at=now()
+         WHERE external_id=$1 AND deleted_at IS NULL AND uploaded_at IS NULL",
+    )
+    .bind(&asset)
+    .bind(row.byte_size)
+    .bind(row.preview_byte_size)
+    .execute(&mut *tx)
+    .await
+    .map_err(database_error)?
+    .rows_affected()
         == 1;
     // Only the first completion applies a picture, and only when no picture
     // chosen after it has completed, so neither a late retry nor a slower

@@ -25,6 +25,7 @@ const choices = Object.entries(english.emojis).flatMap(([category, entries]) =>
       const names = emojiNames(entry.n, (emojiLabels as Record<string, string>)[entry.u]);
       return {
         category,
+        categorySearch: category.replaceAll("_", " "),
         code: entry.u,
         emoji: String.fromCodePoint(...entry.u.split("-").map((point) => Number.parseInt(point, 16))),
         name: names[names.length - 1],
@@ -32,6 +33,15 @@ const choices = Object.entries(english.emojis).flatMap(([category, entries]) =>
       };
     }),
 );
+const choicesByCategory = new Map<string, typeof choices>();
+for (const entry of choices) {
+  let list = choicesByCategory.get(entry.category);
+  if (!list) {
+    list = [];
+    choicesByCategory.set(entry.category, list);
+  }
+  list.push(entry);
+}
 
 type Choice =
   | (typeof choices)[number]
@@ -83,17 +93,20 @@ export default function ReactionPicker({
   const space = withEmoji.find((item) => `space:${item.id}` === category);
   // A space whose emoji were all removed falls back to the first category.
   const current = space || categories.some((item) => item.category === category) ? category : categories[0].category;
-  const shown = useMemo(
-    () =>
-      (term ? [...customChoices, ...choices] : current.startsWith("space:") ? customChoices : choices).filter(
-        (entry: Choice) =>
-          term
-            ? entry.keywords.includes(term) ||
-              (!("custom" in entry) && entry.category.replaceAll("_", " ").includes(term))
-            : entry.category === current,
-      ),
-    [term, current, customChoices],
-  );
+  const shown = useMemo<readonly Choice[]>(() => {
+    if (term) {
+      const matched: Choice[] = [];
+      for (const entry of customChoices) {
+        if (entry.keywords.includes(term)) matched.push(entry);
+      }
+      for (const entry of choices) {
+        if (entry.keywords.includes(term) || entry.categorySearch.includes(term)) matched.push(entry);
+      }
+      return matched;
+    }
+    if (current.startsWith("space:")) return customChoices.filter((entry) => entry.category === current);
+    return choicesByCategory.get(current) ?? [];
+  }, [term, current, customChoices]);
   useEffect(() => {
     gridRef.current?.scrollToIndex(0);
   }, [current, term]);

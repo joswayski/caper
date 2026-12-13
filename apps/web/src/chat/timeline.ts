@@ -41,7 +41,51 @@ export class ChatTimeline {
    * older copy of a reply cannot bring its summary back. */
   private readonly emptiedThreads = new Map<string, bigint>();
   private sortedMessages?: ChatMessage[];
+  private sortedSeqs?: bigint[];
   private sortedPinnedMessages?: ChatMessage[];
+
+  private putVisible(message: ChatMessage) {
+    const existing = this.byId.get(message.id);
+    this.byId.set(message.id, message);
+    if (!this.sortedMessages || !this.sortedSeqs) return;
+    const seq = sequence(message.seq);
+    if (existing && existing.seq === message.seq) {
+      let lo = 0;
+      let hi = this.sortedMessages.length - 1;
+      while (lo <= hi) {
+        const mid = (lo + hi) >>> 1;
+        const diff = this.sortedSeqs[mid] - seq;
+        const cmp = diff < 0n ? -1 : diff > 0n ? 1 : this.sortedMessages[mid].id.localeCompare(message.id);
+        if (cmp === 0) {
+          const next = this.sortedMessages.slice();
+          next[mid] = message;
+          this.sortedMessages = next;
+          return;
+        }
+        if (cmp < 0) lo = mid + 1;
+        else hi = mid - 1;
+      }
+      this.sortedMessages = undefined;
+      this.sortedSeqs = undefined;
+      return;
+    }
+    if (!existing) {
+      const len = this.sortedMessages.length;
+      if (len === 0) {
+        this.sortedMessages = [message];
+        this.sortedSeqs = [seq];
+        return;
+      }
+      const lastSeq = this.sortedSeqs[len - 1];
+      if (seq > lastSeq || (seq === lastSeq && message.id.localeCompare(this.sortedMessages[len - 1].id) > 0)) {
+        this.sortedMessages = [...this.sortedMessages, message];
+        this.sortedSeqs.push(seq);
+        return;
+      }
+    }
+    this.sortedMessages = undefined;
+    this.sortedSeqs = undefined;
+  }
 
   get cursor() {
     return this.cursorValue.toString();
@@ -52,14 +96,18 @@ export class ChatTimeline {
     const messages = [...this.byId.values()];
     // Parse each sequence once, not twice per comparison: this runs after
     // every new message, reaction or edit, over all loaded history.
-    if (messages.length < 2) return (this.sortedMessages = messages);
-    return (this.sortedMessages = messages
+    if (messages.length < 2) {
+      this.sortedSeqs = messages.map((message) => sequence(message.seq));
+      return (this.sortedMessages = messages);
+    }
+    const entries = messages
       .map((message) => ({ message, seq: sequence(message.seq) }))
       .sort((left, right) => {
         const order = left.seq - right.seq;
         return order < 0n ? -1 : order > 0n ? 1 : left.message.id.localeCompare(right.message.id);
-      })
-      .map(({ message }) => message));
+      });
+    this.sortedSeqs = entries.map(({ seq }) => seq);
+    return (this.sortedMessages = entries.map(({ message }) => message));
   }
 
   get pinnedMessages() {
@@ -89,6 +137,7 @@ export class ChatTimeline {
     this.emptiedThreads.clear();
     if (this.cursorValue === 0n) this.forwardUpdates.clear();
     this.sortedMessages = undefined;
+    this.sortedSeqs = undefined;
     this.sortedPinnedMessages = undefined;
     this.pinSnapshotCursor = 0n;
     this.pinnedById = new Map();
@@ -121,12 +170,11 @@ export class ChatTimeline {
       return "buffered";
     }
     this.applyContiguous(next, message);
-    if (
-      this.unseenReactions.size > MAX_PENDING_EVENTS ||
-      this.unseenAttachments.size > MAX_PENDING_EVENTS ||
-      [...this.editUpdates.keys()].filter((id) => !this.byId.has(id) && !this.pinnedById.has(id)).length >
-        MAX_PENDING_EVENTS
-    )
+    let unloadedEdits = 0;
+    for (const id of this.editUpdates.keys()) {
+      if (!this.byId.has(id) && !this.pinnedById.has(id) && ++unloadedEdits > MAX_PENDING_EVENTS) return "overflow";
+    }
+    if (this.unseenReactions.size > MAX_PENDING_EVENTS || this.unseenAttachments.size > MAX_PENDING_EVENTS)
       return "overflow";
     return "applied";
   }
@@ -149,9 +197,12 @@ export class ChatTimeline {
     for (const collection of [this.byId, this.pinnedById, this.pinUpdates]) {
       const existing = collection.get(event.messageId);
       if (existing && sequence(event.seq) > sequence(existing.reactionSeq ?? "0")) {
-        collection.set(existing.id, { ...existing, reactions: event.reactions, reactionSeq: event.seq });
-        if (collection === this.byId) this.sortedMessages = undefined;
-        else if (collection === this.pinnedById) this.sortedPinnedMessages = undefined;
+        const updated = { ...existing, reactions: event.reactions, reactionSeq: event.seq };
+        if (collection === this.byId) this.putVisible(updated);
+        else {
+          collection.set(existing.id, updated);
+          if (collection === this.pinnedById) this.sortedPinnedMessages = undefined;
+        }
       }
     }
     if (!this.byId.has(event.messageId)) {
@@ -169,10 +220,12 @@ export class ChatTimeline {
       if (!existing) continue;
       const next = withEmbeds(existing, event.revision, event.embeds);
       if (next !== existing) {
-        collection.set(existing.id, next);
         changed = true;
-        if (collection === this.byId) this.sortedMessages = undefined;
-        else if (collection === this.pinnedById) this.sortedPinnedMessages = undefined;
+        if (collection === this.byId) this.putVisible(next);
+        else {
+          collection.set(existing.id, next);
+          if (collection === this.pinnedById) this.sortedPinnedMessages = undefined;
+        }
       }
     }
     if (!this.byId.has(event.messageId)) {
@@ -189,8 +242,7 @@ export class ChatTimeline {
     if (!existing) return;
     const call = laterCall(callOf(existing), update);
     if (call === callOf(existing)) return;
-    this.byId.set(messageId, { ...existing, call });
-    this.sortedMessages = undefined;
+    this.putVisible({ ...existing, call });
   }
 
   /** Same revision rule as reactions: a replayed older event (for example a
@@ -201,8 +253,7 @@ export class ChatTimeline {
     if (existing) {
       const next = withNewerAttachments(existing, update);
       if (next !== existing) {
-        this.byId.set(existing.id, next);
-        this.sortedMessages = undefined;
+        this.putVisible(next);
       }
     } else {
       const previous = this.unseenAttachments.get(event.messageId);
@@ -263,8 +314,7 @@ export class ChatTimeline {
       this.forwardUpdates.delete(this.forwardUpdates.keys().next().value!);
     const visible = this.byId.get(message.id);
     if (visible && (visible.forward !== updated.forward || visible.forwardSeq !== forwardSeq)) {
-      this.byId.set(message.id, { ...visible, forward: updated.forward, forwardSeq });
-      this.sortedMessages = undefined;
+      this.putVisible({ ...visible, forward: updated.forward, forwardSeq });
     }
     const pinned = this.pinnedById.get(message.id);
     if (pinned && (pinned.forward !== updated.forward || pinned.forwardSeq !== forwardSeq)) {
@@ -282,18 +332,23 @@ export class ChatTimeline {
       if (message.deletedAt) {
         for (const [id, item] of collection) {
           if (item.replyTo?.id !== message.id) continue;
-          collection.set(id, this.withEdit(item));
-          if (collection === this.byId) this.sortedMessages = undefined;
-          else if (collection === this.pinnedById) this.sortedPinnedMessages = undefined;
+          const updatedReply = this.withEdit(item);
+          if (collection === this.byId) this.putVisible(updatedReply);
+          else {
+            collection.set(id, updatedReply);
+            if (collection === this.pinnedById) this.sortedPinnedMessages = undefined;
+          }
         }
       }
       const current = collection.get(message.id);
       if (!current) continue;
       const updated = mergeEditedContent(current, message);
       if (updated !== current) {
-        collection.set(message.id, updated);
-        if (collection === this.byId) this.sortedMessages = undefined;
-        else if (collection === this.pinnedById) this.sortedPinnedMessages = undefined;
+        if (collection === this.byId) this.putVisible(updated);
+        else {
+          collection.set(message.id, updated);
+          if (collection === this.pinnedById) this.sortedPinnedMessages = undefined;
+        }
       }
     }
     if (message.deletedAt) this.mergeForwardMessage(message);
@@ -308,8 +363,7 @@ export class ChatTimeline {
     this.threadSummaries.set(rootId, summary);
     const root = this.byId.get(rootId);
     if (root) {
-      this.byId.set(rootId, { ...root, thread: summary });
-      this.sortedMessages = undefined;
+      this.putVisible({ ...root, thread: summary });
     }
   }
 
@@ -325,8 +379,7 @@ export class ChatTimeline {
     const root = this.byId.get(rootId);
     if (root?.thread) {
       const { thread: _, ...rest } = root;
-      this.byId.set(rootId, rest);
-      this.sortedMessages = undefined;
+      this.putVisible(rest);
     }
   }
 
@@ -373,8 +426,7 @@ export class ChatTimeline {
       const pin = previous?.pin ?? null;
       const pinSeq = previous?.pinSeq ?? this.pinSnapshotCursor.toString();
       if (visible && (previous || visible.pin) && (visible.pin !== pin || visible.pinSeq !== pinSeq)) {
-        this.byId.set(visible.id, { ...visible, pin, pinSeq });
-        this.sortedMessages = undefined;
+        this.putVisible({ ...visible, pin, pinSeq });
       }
       return;
     }
@@ -402,8 +454,7 @@ export class ChatTimeline {
     }
     const visible = this.byId.get(snapshot.id);
     if (visible && sequence(snapshot.pinSeq ?? "0") > sequence(visible.pinSeq ?? "0")) {
-      this.byId.set(visible.id, { ...visible, pin: snapshot.pin, pinSeq: snapshot.pinSeq });
-      this.sortedMessages = undefined;
+      this.putVisible({ ...visible, pin: snapshot.pin, pinSeq: snapshot.pinSeq });
     }
   }
 
@@ -430,8 +481,7 @@ export class ChatTimeline {
     }
     const existing = this.byId.get(message.id);
     if (!existing) {
-      this.byId.set(message.id, message);
-      this.sortedMessages = undefined;
+      this.putVisible(message);
     } else {
       // reset puts fresh rows first; retain their author metadata even when a
       // cached row carries a more recent reaction, attachment or thread snapshot.
@@ -450,8 +500,7 @@ export class ChatTimeline {
       )
         next = withEmbeds(next, message.revision ?? 1, message.content.embeds);
       if (next !== existing) {
-        this.byId.set(message.id, next);
-        this.sortedMessages = undefined;
+        this.putVisible(next);
       }
     }
     const unseen = this.unseenReactions.get(message.id);

@@ -111,6 +111,7 @@ export const validEmojiName = (name: string) => /^[a-z0-9_]{2,32}$/.test(name);
 let spaces: EmojiSpace[] | undefined;
 let loading: Promise<EmojiSpace[]> | undefined;
 const listeners = new Set<() => void>();
+const MAX_KNOWN_CUSTOM_EMOJI = 1_000;
 /** `custom:{id}` -> the emoji, from the catalog and from snapshots seen. */
 const known = new Map<string, CustomEmoji>();
 
@@ -120,9 +121,15 @@ function emit() {
 
 /** Keeps an emoji's details so an optimistic reaction can draw it before the server answers. */
 export function rememberCustomEmoji(emoji: CustomEmoji) {
-  const previous = known.get(customKey(emoji.id));
+  const key = customKey(emoji.id);
+  const previous = known.get(key);
+  if (previous) known.delete(key);
+  else if (known.size >= MAX_KNOWN_CUSTOM_EMOJI) {
+    const oldest = known.keys().next().value;
+    if (oldest !== undefined) known.delete(oldest);
+  }
   // A snapshot's name may be older than the catalog's; keep a URL we have.
-  known.set(customKey(emoji.id), {
+  known.set(key, {
     ...previous,
     ...emoji,
     emojiUrl: pictureUrl(emoji.emojiUrl) ?? previous?.emojiUrl,

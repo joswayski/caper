@@ -84,6 +84,21 @@ export function fencedBlockEnd(text: string, lines: [number, number][], index: n
   return undefined;
 }
 
+const FORMAT_TRIGGER_RE = /[*_~|`>\\]/;
+const PLAIN_RUN_FLAGS = {
+  bold: false,
+  italic: false,
+  underline: false,
+  strikethrough: false,
+  spoiler: false,
+  quote: false,
+  code: false,
+  codeBlock: false,
+} as const;
+
+let lastFormattedText: string | undefined;
+let lastFormattedResult: { runs: FormattedRun[]; styles: number[]; sourceIndices: number[] } | undefined;
+
 /** A small Markdown subset, as Discord writes it: **bold**, _italic_ / *italic*,
  * __underline__, ~~strikethrough~~, ||spoiler||, `code`, `> ` quoted lines, and
  * fenced ``` code blocks. Delimiters must enclose non-whitespace. Different styles
@@ -92,11 +107,33 @@ export function fencedBlockEnd(text: string, lines: [number, number][], index: n
  * Keep native implementations aligned with shared/messages/formatting-cases.json.
  */
 export function formattedRuns(text: string): FormattedRun[] {
+  if (!text) return [];
+  if (!FORMAT_TRIGGER_RE.test(text)) return [{ text, ...PLAIN_RUN_FLAGS }];
   return formattedMessage(text).runs;
 }
 
 /** Visible UTF-16 characters mapped back to the stored message, for composer selections. */
 export function formattedMessage(text: string) {
+  if (text === lastFormattedText && lastFormattedResult) return lastFormattedResult;
+  if (!text) {
+    const empty = { runs: [] as FormattedRun[], styles: [] as number[], sourceIndices: [] as number[] };
+    lastFormattedText = text;
+    lastFormattedResult = empty;
+    return empty;
+  }
+  if (!FORMAT_TRIGGER_RE.test(text)) {
+    const length = text.length;
+    const styles: number[] = [];
+    const sourceIndices: number[] = [];
+    for (let i = 0; i < length; i++) {
+      styles.push(0);
+      sourceIndices.push(i);
+    }
+    const plain = { runs: [{ text, ...PLAIN_RUN_FLAGS }], styles, sourceIndices };
+    lastFormattedText = text;
+    lastFormattedResult = plain;
+    return plain;
+  }
   const runs: FormattedRun[] = [];
   const styles: number[] = [];
   const sourceIndices: number[] = [];
@@ -127,6 +164,7 @@ export function formattedMessage(text: string) {
     // `***`, `~~~`, `|||` and `` `` `` stay literal; underscores follow word rules.
     return marker[0] === "_" || (text[index - 1] !== marker[0] && text[index + marker.length] !== marker[0]);
   };
+  let lastRunStyle = -1;
   const append = (start: number, end: number, style: number) => {
     if (start >= end) return;
     const value = text.slice(start, end);
@@ -135,15 +173,21 @@ export function formattedMessage(text: string) {
       styles.push(style);
     }
     const last = runs.at(-1);
-    if (last && formatStyles.every((name) => last[name] === !!(style & styleBits[name]))) last.text += value;
-    else
+    if (last && lastRunStyle === style) last.text += value;
+    else {
+      lastRunStyle = style;
       runs.push({
         text: value,
-        ...(Object.fromEntries(formatStyles.map((name) => [name, !!(style & styleBits[name])])) as Record<
-          FormatStyle,
-          boolean
-        >),
+        bold: !!(style & 1),
+        italic: !!(style & 2),
+        underline: !!(style & 4),
+        strikethrough: !!(style & 8),
+        spoiler: !!(style & 16),
+        quote: !!(style & 32),
+        code: !!(style & 64),
+        codeBlock: !!(style & 128),
       });
+    }
   };
   // Single-underscore italic delimiters may not touch a word character inside the
   // range; `*italic*` and `__underline__` work mid-word; inline `` `code` `` does
@@ -240,7 +284,10 @@ export function formattedMessage(text: string) {
     const [, lineEnd, lineQuoted] = lines[index - 1];
     if (index < lines.length) append(lineEnd, lineEnd + 1, lineQuoted && lines[index][2] ? styleBits.quote : 0);
   }
-  return { runs, styles, sourceIndices };
+  const result = { runs, styles, sourceIndices };
+  lastFormattedText = text;
+  lastFormattedResult = result;
+  return result;
 }
 
 /** A whole link may be styled, but a delimiter must never split its address. */

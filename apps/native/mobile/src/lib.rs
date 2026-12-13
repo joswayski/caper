@@ -72,10 +72,12 @@ impl<'a> Utf16Cursor<'a> {
             self.unit = 0;
         }
         let target = byte.min(self.text.len());
-        self.unit += self.text[self.byte..target]
-            .chars()
-            .map(char::len_utf16)
-            .sum::<usize>();
+        let slice = &self.text[self.byte..target];
+        self.unit += if slice.is_ascii() {
+            slice.len()
+        } else {
+            slice.chars().map(char::len_utf16).sum::<usize>()
+        };
         self.byte = target;
         self.unit
     }
@@ -240,6 +242,9 @@ pub fn history_diff_spans(before: &str, after: &str, utf8: bool) -> Vec<i32> {
 /// The scalar offset of UTF-16 offset `unit` in `text` (a split surrogate
 /// pair counts as its scalar's start).
 fn scalar(text: &str, unit: usize) -> usize {
+    if text.is_ascii() {
+        return unit.min(text.len());
+    }
     let mut units = 0;
     text.chars()
         .take_while(|c| {
@@ -250,6 +255,9 @@ fn scalar(text: &str, unit: usize) -> usize {
 }
 
 fn utf16(text: &str, scalar: usize) -> usize {
+    if text.is_ascii() {
+        return scalar.min(text.len());
+    }
     text.chars().take(scalar).map(char::len_utf16).sum()
 }
 

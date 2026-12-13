@@ -45,12 +45,25 @@ const WEEKDAYS = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"] as const;
 const MAX_DIALOG_EXAMPLES = 5;
 
 // One lookup per conversation a minute: zones change rarely.
+const MAX_ZONE_LOOKUPS = 64;
 const zoneLookups = new Map<string, { at: number; value: Promise<ConversationTimeZones> }>();
 function lookupZones(channelId: string) {
+  const now = Date.now();
   const cached = zoneLookups.get(channelId);
-  if (cached && Date.now() - cached.at < 60_000) return cached.value;
+  if (cached && now - cached.at < 60_000) return cached.value;
+  if (cached) zoneLookups.delete(channelId);
+  if (zoneLookups.size >= MAX_ZONE_LOOKUPS) {
+    for (const [key, entry] of zoneLookups) {
+      if (now - entry.at >= 60_000) zoneLookups.delete(key);
+    }
+    while (zoneLookups.size >= MAX_ZONE_LOOKUPS) {
+      const oldest = zoneLookups.keys().next().value;
+      if (oldest === undefined) break;
+      zoneLookups.delete(oldest);
+    }
+  }
   const value = getConversationTimeZones(channelId);
-  zoneLookups.set(channelId, { at: Date.now(), value });
+  zoneLookups.set(channelId, { at: now, value });
   value.catch(() => zoneLookups.delete(channelId));
   return value;
 }

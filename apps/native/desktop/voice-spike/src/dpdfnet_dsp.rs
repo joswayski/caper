@@ -187,7 +187,7 @@ impl DpdfnetStream {
         let tables = FftTables::get();
         self.analysis.copy_within(HOP.., 0);
         self.analysis[HOP..].copy_from_slice(hop);
-        self.time.fill(0.0);
+        // Imaginary slots (odd indices) are initialized to 0.0 and never mutated.
         for i in 0..N {
             self.time[i * 2] = f64::from(self.analysis[i] * self.window[i]);
         }

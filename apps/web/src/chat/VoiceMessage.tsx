@@ -159,7 +159,10 @@ export function VoicePlayer({
     setPosition(target);
     if (!element) return;
     if (element.readyState >= HTMLMediaElement.HAVE_METADATA) element.currentTime = target / 1_000;
-    else pendingSeek.current = target;
+    else {
+      pendingSeek.current = target;
+      if (element.networkState === HTMLMediaElement.NETWORK_EMPTY) element.load();
+    }
   };
   const seekToPointer = (event: PointerEvent<HTMLDivElement>) => {
     const bounds = event.currentTarget.getBoundingClientRect();
@@ -226,7 +229,7 @@ export function VoicePlayer({
       <span className="sr-only">Voice message, {spokenDuration(duration)}</span>
       <audio
         ref={audio}
-        preload="metadata"
+        preload={attachment.durationMs ? "none" : "metadata"}
         src={attachment.url}
         onPlay={() => setPlaying(true)}
         onPause={() => {

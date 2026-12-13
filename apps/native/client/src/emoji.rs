@@ -278,19 +278,19 @@ pub fn sheet(page: usize) -> &'static [u8] {
 }
 
 pub fn unicode_id(value: &str) -> String {
-    let joined = value
-        .chars()
-        .map(|character| format!("{:x}", character as u32))
-        .collect::<Vec<_>>();
-    if joined.iter().any(|part| part == "200d") {
-        joined.join("-")
-    } else {
-        joined
-            .into_iter()
-            .filter(|part| part != "fe0f")
-            .collect::<Vec<_>>()
-            .join("-")
+    use std::fmt::Write;
+    let keep_fe0f = value.contains('\u{200d}');
+    let mut out = String::with_capacity(value.len().saturating_mul(2));
+    for character in value.chars() {
+        if !keep_fe0f && character == '\u{fe0f}' {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push('-');
+        }
+        let _ = write!(out, "{:x}", character as u32);
     }
+    out
 }
 
 #[cfg(test)]

@@ -478,9 +478,11 @@ public final class CaperClickerEngine: ObservableObject {
 
 public struct CaperClickerView: View {
     private let model: AppModel
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var engine = CaperClickerEngine()
     @State private var confirmReset = false
     @State private var buyMode: CaperClickerBuyMode = .one
+    @State private var pausedAt: Date?
     private let onClose: (() -> Void)?
 
     public init(model: AppModel, onClose: (() -> Void)? = nil) {
@@ -720,13 +722,27 @@ public struct CaperClickerView: View {
         }
         .interactiveDismissDisabled()
         .background(CaperTheme.surface)
-        .task {
+        .task(id: scenePhase) {
             CaperClickerEngine.isEasterEggUnlocked = true
+            guard scenePhase == .active else {
+                pausedAt = Date()
+                engine.save()
+                return
+            }
+            if let paused = pausedAt {
+                pausedAt = nil
+                let elapsed = Date().timeIntervalSince(paused)
+                if elapsed > 0 { engine.tick(dt: elapsed) }
+            }
             // Real elapsed time, so throttled timers or a suspended app still produce.
             var last = ContinuousClock.now
             var sinceSave = 0.0
             while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(100))
+                do {
+                    try await Task.sleep(for: .milliseconds(100))
+                } catch {
+                    return
+                }
                 let now = ContinuousClock.now
                 let elapsed = last.duration(to: now)
                 last = now

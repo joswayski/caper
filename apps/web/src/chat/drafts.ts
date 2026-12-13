@@ -55,17 +55,52 @@ function store(key: string, value: string | undefined) {
   }
 }
 
+const pendingWrites = new Map<string, string | undefined>();
+let writeTimer: ReturnType<typeof setTimeout> | undefined;
+let flushListenersAttached = false;
+
+function flushPendingStorage() {
+  if (writeTimer !== undefined) {
+    clearTimeout(writeTimer);
+    writeTimer = undefined;
+  }
+  if (!pendingWrites.size) return;
+  for (const [key, value] of pendingWrites) store(key, value);
+  pendingWrites.clear();
+}
+
+function scheduleStore(key: string, value: string | undefined) {
+  pendingWrites.set(key, value);
+  if (typeof window !== "undefined" && !flushListenersAttached) {
+    flushListenersAttached = true;
+    window.addEventListener("pagehide", flushPendingStorage);
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) flushPendingStorage();
+    });
+  }
+  if (writeTimer !== undefined) clearTimeout(writeTimer);
+  writeTimer = setTimeout(flushPendingStorage, 250);
+}
+
 /** `key` is `<account>:<conversation>`. */
-export const readDraft = (key: string) => stored(DRAFT_PREFIX + key) ?? drafts.get(key) ?? "";
+export const readDraft = (key: string) => {
+  const cached = drafts.get(key);
+  if (cached !== undefined) return cached;
+  const saved = stored(DRAFT_PREFIX + key);
+  if (saved) drafts.set(key, saved);
+  return saved ?? "";
+};
 
 export function saveDraft(key: string, text: string) {
   if (text) drafts.set(key, text);
   else drafts.delete(key);
+  pendingWrites.delete(DRAFT_PREFIX + key);
   store(DRAFT_PREFIX + key, text || undefined);
 }
 
 /** Logout: the account's drafts leave this browser, so the next account never sees them. */
 export function forgetDrafts(accountId: string) {
+  flushPendingStorage();
   for (const key of drafts.keys()) if (key.startsWith(`${accountId}:`)) drafts.delete(key);
   threadDrafts.delete(accountId);
   store(THREAD_PREFIX + accountId, undefined);
@@ -283,12 +318,14 @@ const threadDrafts = new Map<string, Record<string, ThreadDraft>>();
 /** `accountId` is undefined for the signed-out simulation, which keeps nothing. */
 export function readThreadDrafts(accountId: string | undefined): Record<string, ThreadDraft> {
   const key = accountId ?? "";
+  const cached = threadDrafts.get(key);
+  if (cached !== undefined) return cached;
   const saved = accountId ? stored(THREAD_PREFIX + accountId) : undefined;
   if (saved !== undefined) {
     try {
       const parsed: unknown = JSON.parse(saved);
       if (parsed && typeof parsed === "object") {
-        return Object.fromEntries(
+        const result = Object.fromEntries(
           Object.entries(parsed as Record<string, Partial<ThreadDraft>>)
             .filter(([, draft]) => typeof draft?.text === "string" && draft.text)
             .map(([root, draft]) => [
@@ -300,18 +337,23 @@ export function readThreadDrafts(accountId: string | undefined): Record<string, 
               },
             ]),
         );
+        threadDrafts.set(key, result);
+        return result;
       }
     } catch {
       /* A corrupt entry means no saved replies. */
     }
   }
-  return threadDrafts.get(key) ?? {};
+  return {};
 }
 
 export function saveThreadDrafts(accountId: string | undefined, next: Record<string, ThreadDraft>) {
   const kept = Object.fromEntries(Object.entries(next).filter(([, draft]) => draft.text));
   threadDrafts.set(accountId ?? "", kept);
-  if (accountId) store(THREAD_PREFIX + accountId, Object.keys(kept).length ? JSON.stringify(kept) : undefined);
+  if (accountId) {
+    pendingWrites.delete(THREAD_PREFIX + accountId);
+    store(THREAD_PREFIX + accountId, Object.keys(kept).length ? JSON.stringify(kept) : undefined);
+  }
 }
 
 /** The signed-in account's draft sync, while its live updates are connected. */
@@ -462,12 +504,20 @@ export function receiveServerDraft(value: unknown) {
 
 /** Saves drafts still waiting for typing to stop (leaving a conversation or thread). */
 export function flushDraftSync() {
+  flushPendingStorage();
   active?.sync.flush();
 }
 
 /** The composer for `key` (`<account>:<conversation>`) was edited here. */
 export function editDraft(key: string, text: string) {
-  saveDraft(key, text);
+  if (text) {
+    drafts.set(key, text);
+    scheduleStore(DRAFT_PREFIX + key, text);
+  } else {
+    drafts.delete(key);
+    pendingWrites.delete(DRAFT_PREFIX + key);
+    store(DRAFT_PREFIX + key, undefined);
+  }
   if (active && key.startsWith(`${active.accountId}:`))
     active.sync.edited({ channelId: key.slice(active.accountId.length + 1), threadRootId: null });
 }
@@ -475,6 +525,16 @@ export function editDraft(key: string, text: string) {
 /** A thread reply was edited here; `broadcast` stays on this device. */
 export function editThreadDraft(accountId: string | undefined, channelId: string, rootId: string, draft: ThreadDraft) {
   if (!accountId) return;
-  saveThreadDrafts(accountId, { ...readThreadDrafts(accountId), [rootId]: { ...draft, channelId } });
+  const current = readThreadDrafts(accountId);
+  const next = { ...current };
+  if (draft.text) next[rootId] = { ...draft, channelId };
+  else delete next[rootId];
+  threadDrafts.set(accountId, next);
+  const serialized = Object.keys(next).length ? JSON.stringify(next) : undefined;
+  if (draft.text) scheduleStore(THREAD_PREFIX + accountId, serialized);
+  else {
+    pendingWrites.delete(THREAD_PREFIX + accountId);
+    store(THREAD_PREFIX + accountId, serialized);
+  }
   if (active?.accountId === accountId) active.sync.edited({ channelId, threadRootId: rootId });
 }

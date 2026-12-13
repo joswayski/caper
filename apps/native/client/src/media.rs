@@ -114,7 +114,11 @@ type ImageFrames = Vec<(Rgba, Duration)>;
 pub fn blur(image: &Rgba) -> Option<Rgba> {
     let width = u32::try_from(image.size[0]).ok().filter(|&w| w > 0)?;
     let height = u32::try_from(image.size[1]).ok().filter(|&h| h > 0)?;
-    let rgba = image::RgbaImage::from_raw(width, height, image.pixels.clone())?;
+    let rgba = image::ImageBuffer::<image::Rgba<u8>, &[u8]>::from_raw(
+        width,
+        height,
+        image.pixels.as_slice(),
+    )?;
     let small = image::imageops::thumbnail(&rgba, 32, 32);
     Some(Rgba::from_image(image::imageops::blur(&small, 8.0)))
 }

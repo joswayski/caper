@@ -4876,6 +4876,7 @@ public enum ReactorsState: Equatable, Sendable {
 
 @MainActor @Observable
 public final class ChatModel {
+    private static let eventDecoder = JSONDecoder()
     private var messageSnapshots: [ChatMessage] = [] { didSet { snapshotsRevision &+= 1 } }
     @ObservationIgnored private var snapshotsRevision = 0
     /// Authors (and their nested copies) show other people's live profile
@@ -6618,7 +6619,7 @@ public final class ChatModel {
            event["channelId"] as? String == eventChannelID,
            let rawAuthor = event["author"],
            let data = try? JSONSerialization.data(withJSONObject: rawAuthor),
-           let author = try? JSONDecoder().decode(ChatAuthor.self, from: data),
+           let author = try? Self.eventDecoder.decode(ChatAuthor.self, from: data),
            let typing = event["typing"] as? Bool,
            let revision = event["revision"] as? String {
             receiveTyping(author: author, typing: typing, revision: revision)
@@ -6626,7 +6627,7 @@ public final class ChatModel {
         }
         if type == "message.reactions" {
             guard let data = try? JSONSerialization.data(withJSONObject: event),
-                  let reactionEvent = try? JSONDecoder().decode(MessageReactionsEvent.self, from: data),
+                  let reactionEvent = try? Self.eventDecoder.decode(MessageReactionsEvent.self, from: data),
                   reactionEvent.isValid,
                   let seq = ReactionEvent.sequence(event, channelID: eventChannelID),
                   delivery.receive(seq: seq) else {
@@ -6647,7 +6648,7 @@ public final class ChatModel {
         }
         if type == "message.attachments" {
             guard let data = try? JSONSerialization.data(withJSONObject: event),
-                  let attachmentsEvent = try? JSONDecoder().decode(MessageAttachmentsEvent.self, from: data),
+                  let attachmentsEvent = try? Self.eventDecoder.decode(MessageAttachmentsEvent.self, from: data),
                   attachmentsEvent.isValid, attachmentsEvent.channelId == eventChannelID,
                   delivery.receive(seq: attachmentsEvent.seq) else {
                 requestResync(generation: eventGeneration, channelID: eventChannelID)
@@ -6667,7 +6668,7 @@ public final class ChatModel {
         }
         if type == "message.call" {
             guard let data = try? JSONSerialization.data(withJSONObject: event),
-                  let callEvent = try? JSONDecoder().decode(MessageCallEvent.self, from: data),
+                  let callEvent = try? Self.eventDecoder.decode(MessageCallEvent.self, from: data),
                   callEvent.isValid, callEvent.channelId == eventChannelID,
                   delivery.receive(seq: callEvent.seq) else {
                 requestResync(generation: eventGeneration, channelID: eventChannelID)
@@ -6698,7 +6699,7 @@ public final class ChatModel {
         }
         if type == "message.pin" {
             guard let data = try? JSONSerialization.data(withJSONObject: event),
-                  let pinEvent = try? JSONDecoder().decode(MessagePinEvent.self, from: data), pinEvent.isValid,
+                  let pinEvent = try? Self.eventDecoder.decode(MessagePinEvent.self, from: data), pinEvent.isValid,
                   let seq = PinEvent.sequence(event, channelID: eventChannelID), delivery.receive(seq: seq) else {
                 requestResync(generation: eventGeneration, channelID: eventChannelID); return
             }
@@ -6712,7 +6713,7 @@ public final class ChatModel {
         }
         if type == "message.forward" {
             guard let data = try? JSONSerialization.data(withJSONObject: event),
-                  let update = try? JSONDecoder().decode(MessageForwardEvent.self, from: data), update.isValid,
+                  let update = try? Self.eventDecoder.decode(MessageForwardEvent.self, from: data), update.isValid,
                   update.channelId == eventChannelID, delivery.receive(seq: update.seq) else {
                 requestResync(generation: eventGeneration, channelID: eventChannelID); return
             }
@@ -6736,7 +6737,7 @@ public final class ChatModel {
             if let update = MessageEmbedsEvent(event), update.channelId == eventChannelID { applyEmbeds(update) }
             return
         }
-        if type == "message.created", let raw = event["message"], let data = try? JSONSerialization.data(withJSONObject: raw), let message = try? JSONDecoder().decode(ChatMessage.self, from: data) {
+        if type == "message.created", let raw = event["message"], let data = try? JSONSerialization.data(withJSONObject: raw), let message = try? Self.eventDecoder.decode(ChatMessage.self, from: data) {
             guard message.channelId == eventChannelID,
                   event["seq"] as? String == message.seq,
                   message.content.version == 1, message.content.type == "text" else {

@@ -2918,6 +2918,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
 
     fun reportActivity() { gateway?.reportActivity(); profileFeed?.reportActivity() }
     fun localPresence(): String = gateway?.localPresence() ?: "offline"
+    fun msUntilIdle(): Long? = gateway?.msUntilIdle()
 
     /**
      * Opens the profiles feed once signed in and home, and closes it on logout or in the

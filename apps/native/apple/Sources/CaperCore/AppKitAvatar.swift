@@ -92,8 +92,9 @@ import AppKit
 
     private func refreshPicture() {
         guard let picture, let window, bounds.width > 0 else {
+            let hadState = loading != nil || requestID != nil || frames != nil
             loading?.cancel(); loading = nil; requestID = nil; frames = nil
-            showPicture()
+            if hadState { showPicture() }
             return
         }
         let pixels = ProfilePicturePolicy.displayPixelSize(points: bounds.width, scale: window.backingScaleFactor)

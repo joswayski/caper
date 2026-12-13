@@ -1,5 +1,5 @@
 import { ArrowDown } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 
 interface TimelineEntry {
   clientMessageId: string;
@@ -51,7 +51,7 @@ const position =
  * stops short of the live end). Counts what other people post meanwhile. It
  * keeps its own scroll state, so scrolling never re-renders the conversation.
  */
-export default function JumpToLatest({
+export default memo(function JumpToLatest({
   scroller,
   messages,
   viewerId,
@@ -108,12 +108,19 @@ export default function JumpToLatest({
   if (detached) return <JumpToast onJump={() => onJump(false)} />;
   if (!leftAt || !scroller) return null;
 
-  const since = messages.findIndex((message) => message.clientMessageId === leftAt.key);
-  const added = since === -1 ? 0 : messages.length - since - 1;
+  let since = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].clientMessageId === leftAt.key) {
+      since = i;
+      break;
+    }
+  }
   let count = 0;
-  for (const message of added ? messages.slice(-added) : []) {
-    const author = message.author?.id;
-    if (author && author !== viewerId && !blockedIds?.has(author)) count++;
+  if (since !== -1) {
+    for (let i = since + 1; i < messages.length; i++) {
+      const author = messages[i].author?.id;
+      if (author && author !== viewerId && !blockedIds?.has(author)) count++;
+    }
   }
   return (
     <JumpToast
@@ -125,7 +132,7 @@ export default function JumpToLatest({
       }
     />
   );
-}
+});
 
 /**
  * The toast itself, shared with the homepage simulation. On phones it folds into a round arrow at the right edge, as

@@ -332,17 +332,20 @@ async fn participating_channel_spaces(
     pool: &PgPool,
     channels: &[String],
     user: i64,
-) -> Result<std::collections::HashMap<String, i64>, ApiError> {
-    // The shared predicate, evaluated per listed channel ($1 becomes it).
+) -> Result<std::collections::HashMap<String, String>, ApiError> {
+    // The shared predicate, evaluated per listed channel ($1 becomes it),
+    // joined with explicit non-demo space membership in one round trip
+    // (excluding feedback-team visitors and DMs from the rail).
     static SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         format!(
-            "SELECT t.channel, access.space_id FROM unnest($1::text[]) AS t(channel)
+            "SELECT t.channel, s.external_id FROM unnest($1::text[]) AS t(channel)
              CROSS JOIN LATERAL ({}) AS access(id, last_seq, space_id)
-             WHERE access.space_id IS NOT NULL",
+             JOIN public.spaces s ON s.id=access.space_id AND s.deleted_at IS NULL AND NOT s.demo
+             JOIN public.space_members sm ON sm.space_id=s.id AND sm.user_id=$2 AND sm.deleted_at IS NULL",
             channel_access_sql!().replace("$1", "t.channel")
         )
     });
-    Ok(sqlx::query_as::<_, (String, i64)>(&SQL)
+    Ok(sqlx::query_as::<_, (String, String)>(&SQL)
         .bind(channels)
         .bind(user)
         .bind(true)
@@ -1027,12 +1030,24 @@ async fn get_space(
     // round-trip latency without exhausting the 5-connection pool.
     let (channels, categories, invitations) =
         tokio::try_join!(channels_fut, categories_fut, invitations_fut)?;
-    let (members, roles, member_count, channel_members) = tokio::try_join!(
+    let has_private = channels.iter().any(|channel| channel.private);
+    let channel_members_or_empty = async {
+        if has_private {
+            channel_members_fut.await
+        } else {
+            Ok(serde_json::Map::new())
+        }
+    };
+    let (members, roles, channel_members) = tokio::try_join!(
         members(pool, space_id, None, None, MEMBER_PAGE),
         roles::space_roles(pool, space_id),
-        member_count(pool, space_id),
-        channel_members_fut,
+        channel_members_or_empty,
     )?;
+    let member_count = if (members.len() as i64) < MEMBER_PAGE {
+        members.len() as i64
+    } else {
+        member_count(pool, space_id).await?
+    };
     Ok(Json(
         json!({"space":Space{id:row.2,name:row.1,owner_id:row.3,icon_asset:row.4,official:row.5,permissions:Some(row.7.to_string())},"channels":channels,"categories":categories,"roles":roles,"members":members,"channelMembers":channel_members,"channelInvitations":invitations,"joinChannelId":row.6,"memberCount":member_count}),
     ))
@@ -1484,8 +1499,13 @@ async fn list_members(
     let has_more = page.len() as i64 > limit;
     page.truncate(limit as usize);
     let next = next_member_cursor(&page, has_more);
+    let total = if query.after.is_none() && search.is_none() && !has_more {
+        page.len() as i64
+    } else {
+        member_count(pool, id).await?
+    };
     Ok(Json(
-        json!({"members":page,"next":next,"memberCount":member_count(pool, id).await?}),
+        json!({"members":page,"next":next,"memberCount":total}),
     ))
 }
 

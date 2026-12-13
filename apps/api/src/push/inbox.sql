@@ -1,4 +1,6 @@
-WITH visible AS (
+WITH me AS (
+    SELECT external_id FROM public.users WHERE id=$1
+), visible AS (
     SELECT c.id, c.space_id, c.last_seq, COALESCE(cr.seq, dr.seq, 0) AS read_seq,
         (c.space_id IS NULL OR EXISTS(SELECT 1 FROM public.channel_joins j
             WHERE j.channel_id=c.id AND j.user_id=$1 AND j.deleted_at IS NULL)) AS joined,
@@ -44,10 +46,12 @@ WITH visible AS (
     JOIN public.users u ON u.id=author.user_id AND u.deleted_at IS NULL
     LEFT JOIN public.thread_reads tr ON tr.thread_root_id=m.thread_root_id AND tr.user_id=$1
     CROSS JOIN LATERAL (SELECT COALESCE(m.forward_source_id IS NULL AND m.payload->'content'->'mentions'
-        @> jsonb_build_array(jsonb_build_object('type','user','id',(SELECT external_id FROM public.users WHERE id=$1))),false) AS mentioned) mention
-    CROSS JOIN LATERAL (SELECT v.joined AND EXISTS(
-        SELECT 1 FROM public.messages p JOIN public.chat_sessions ps ON ps.id=p.session_id
-        WHERE (p.id=m.thread_root_id OR p.thread_root_id=m.thread_root_id) AND ps.user_id=$1) AS mine) participation
+        @> jsonb_build_array(jsonb_build_object('type','user','id',(SELECT external_id FROM me))),false) AS mentioned) mention
+    CROSS JOIN LATERAL (SELECT m.thread_root_id IS NOT NULL AND v.joined AND (
+        EXISTS(SELECT 1 FROM public.messages p JOIN public.chat_sessions ps ON ps.id=p.session_id
+            WHERE p.id=m.thread_root_id AND ps.user_id=$1)
+        OR EXISTS(SELECT 1 FROM public.messages p JOIN public.chat_sessions ps ON ps.id=p.session_id
+            WHERE p.thread_root_id=m.thread_root_id AND ps.user_id=$1)) AS mine) participation
     WHERE author.user_id<>$1
         -- "Joined the space" messages are never activity.
         AND m.payload->'content'->>'event' IS NULL

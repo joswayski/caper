@@ -383,73 +383,46 @@ async fn record_squishes(
         let _ = crate::record_account_country(pool, principal.user.id, country).await;
     }
 
-    let mut tx = pool.begin().await.map_err(|_| unavailable())?;
+    let (mood_names, mood_counts): (Vec<&'static str>, Vec<i64>) = moods.into_iter().unzip();
     sqlx::query(
-        "INSERT INTO public.caper_squish_totals (client, squishes, flings, updated_at)
-         VALUES ($1, $2, $3, now())
-         ON CONFLICT (client) DO UPDATE
-         SET squishes = public.caper_squish_totals.squishes + EXCLUDED.squishes,
-             flings = public.caper_squish_totals.flings + EXCLUDED.flings,
+        "WITH totals AS (
+             INSERT INTO public.caper_squish_totals (client, squishes, flings, updated_at)
+             VALUES ($1, $2, $3, now())
+             ON CONFLICT (client) DO UPDATE
+             SET squishes = public.caper_squish_totals.squishes + EXCLUDED.squishes,
+                 flings = public.caper_squish_totals.flings + EXCLUDED.flings,
+                 updated_at = now()
+         ), countries AS (
+             INSERT INTO public.caper_squish_countries (country, squishes, flings, updated_at)
+             SELECT $4, $2, $3, now() WHERE $4::text IS NOT NULL
+             ON CONFLICT (country) DO UPDATE
+             SET squishes = public.caper_squish_countries.squishes + EXCLUDED.squishes,
+                 flings = public.caper_squish_countries.flings + EXCLUDED.flings,
+                 updated_at = now()
+         ), moods AS (
+             INSERT INTO public.caper_squish_moods (mood, total, updated_at)
+             SELECT mood, total, now() FROM unnest($5::text[], $6::bigint[]) AS m(mood, total)
+             ON CONFLICT (mood) DO UPDATE
+             SET total = public.caper_squish_moods.total + EXCLUDED.total,
+                 updated_at = now()
+         )
+         INSERT INTO public.user_caper_squishes (user_id, squishes, flings, updated_at)
+         SELECT $7, $2, $3, now() WHERE $7::bigint IS NOT NULL
+         ON CONFLICT (user_id) DO UPDATE
+         SET squishes = public.user_caper_squishes.squishes + EXCLUDED.squishes,
+             flings = public.user_caper_squishes.flings + EXCLUDED.flings,
              updated_at = now()",
     )
     .bind(input.client.as_str())
     .bind(squishes)
     .bind(flings)
-    .execute(&mut *tx)
+    .bind(country)
+    .bind(&mood_names)
+    .bind(&mood_counts)
+    .bind(user_id)
+    .execute(pool)
     .await
     .map_err(|_| unavailable())?;
-
-    if let Some(country) = country {
-        sqlx::query(
-            "INSERT INTO public.caper_squish_countries (country, squishes, flings, updated_at)
-             VALUES ($1, $2, $3, now())
-             ON CONFLICT (country) DO UPDATE
-             SET squishes = public.caper_squish_countries.squishes + EXCLUDED.squishes,
-                 flings = public.caper_squish_countries.flings + EXCLUDED.flings,
-                 updated_at = now()",
-        )
-        .bind(country)
-        .bind(squishes)
-        .bind(flings)
-        .execute(&mut *tx)
-        .await
-        .map_err(|_| unavailable())?;
-    }
-
-    if !moods.is_empty() {
-        let (mood_names, mood_counts): (Vec<&'static str>, Vec<i64>) = moods.into_iter().unzip();
-        sqlx::query(
-            "INSERT INTO public.caper_squish_moods (mood, total, updated_at)
-             SELECT mood, total, now() FROM unnest($1::text[], $2::bigint[]) AS m(mood, total)
-             ON CONFLICT (mood) DO UPDATE
-             SET total = public.caper_squish_moods.total + EXCLUDED.total,
-                 updated_at = now()",
-        )
-        .bind(&mood_names)
-        .bind(&mood_counts)
-        .execute(&mut *tx)
-        .await
-        .map_err(|_| unavailable())?;
-    }
-
-    if let Some(user_id) = user_id {
-        sqlx::query(
-            "INSERT INTO public.user_caper_squishes (user_id, squishes, flings, updated_at)
-             VALUES ($1, $2, $3, now())
-             ON CONFLICT (user_id) DO UPDATE
-             SET squishes = public.user_caper_squishes.squishes + EXCLUDED.squishes,
-                 flings = public.user_caper_squishes.flings + EXCLUDED.flings,
-                 updated_at = now()",
-        )
-        .bind(user_id)
-        .bind(squishes)
-        .bind(flings)
-        .execute(&mut *tx)
-        .await
-        .map_err(|_| unavailable())?;
-    }
-
-    tx.commit().await.map_err(|_| unavailable())?;
     Ok(StatusCode::NO_CONTENT)
 }
 

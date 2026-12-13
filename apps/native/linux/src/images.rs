@@ -259,7 +259,11 @@ struct Pictures {
 impl Pictures {
     fn touch(&mut self, asset: &str) {
         self.clock = self.clock.wrapping_add(1);
-        self.used.insert(asset.to_owned(), self.clock);
+        if let Some(slot) = self.used.get_mut(asset) {
+            *slot = self.clock;
+        } else {
+            self.used.insert(asset.to_owned(), self.clock);
+        }
     }
 
     fn trim(&mut self) {
@@ -510,10 +514,12 @@ impl Images {
     /// Whether `avatar`'s uploaded picture has loaded, so rows can tell
     /// when theirs changed.
     pub fn picture_ready(&self, avatar: &Avatar) -> bool {
-        avatar
-            .picture
-            .as_ref()
-            .is_some_and(|(asset, _)| self.pictures.borrow().ready.contains_key(asset))
+        self.picture_ready_asset(avatar.picture.as_ref().map(|(asset, _)| asset.as_str()))
+    }
+
+    /// Zero-allocation version of [`Self::picture_ready`] for row diff keys.
+    pub fn picture_ready_asset(&self, asset: Option<&str>) -> bool {
+        asset.is_some_and(|asset| self.pictures.borrow().ready.contains_key(asset))
     }
 
     fn mascot(&self, index: u16) -> Option<gdk::Texture> {

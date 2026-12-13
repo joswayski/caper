@@ -206,7 +206,15 @@ function composerEncoding(doc: Node) {
 }
 
 export function displayedOffset(source: string, offset: number) {
-  return formattedMessage(source).sourceIndices.filter((index) => index < offset).length;
+  const indices = formattedMessage(source).sourceIndices;
+  let lo = 0;
+  let hi = indices.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (indices[mid] < offset) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
 }
 
 export function sourceOffset(source: string, offset: number, end = false) {
@@ -358,9 +366,19 @@ function quotedAt(doc: Node, head: number) {
   return start < end && doc.rangeHasMark(start, end, composerSchema.marks.quote);
 }
 
+const NORMALIZE_TRIGGER_RE = /[*_~|`>\\]/;
+
 /** Typed Markdown shortcuts resolve in the same undo step as the closing marker. */
 export function normalizeComposer(transaction: Transaction) {
   let marks = transaction.storedMarks ?? transaction.selection.$head.marks();
+  // Fast path: unmarked plain text without Markdown delimiters/escapes is already normalized.
+  if (
+    transaction.doc.childCount <= 1 &&
+    (!transaction.doc.firstChild || !transaction.doc.firstChild.marks.length) &&
+    !NORMALIZE_TRIGGER_RE.test(transaction.doc.textContent)
+  ) {
+    return transaction;
+  }
   // Typing at the edge of a styled URL can extend it with different marks.
   // Drop that link's styling rather than serializing delimiters into its address.
   let offset = 0;
@@ -381,7 +399,7 @@ export function normalizeComposer(transaction: Transaction) {
     offset = end;
   }
   let encoding = composerEncoding(transaction.doc);
-  for (;;) {
+  while (encoding.delimiters.length > 0) {
     const visible = new Set(formattedMessage(encoding.source).sourceIndices);
     const invalid = encoding.delimiters.filter((marker) => visible.has(marker.position));
     if (!invalid.length) break;

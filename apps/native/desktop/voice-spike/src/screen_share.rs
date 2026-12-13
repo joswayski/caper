@@ -125,14 +125,20 @@ pub(crate) fn scale_bgra(
         .min(1.0);
     let dst_w = ((f64::from(src_w) * scale).round() as u32).max(2);
     let dst_h = ((f64::from(src_h) * scale).round() as u32).max(2);
-    let mut pixels = vec![0u8; dst_w as usize * dst_h as usize * 4];
-    for y in 0..dst_h as usize {
-        let sy = (y * src_h as usize) / dst_h as usize;
-        let src_row = &data[sy * stride..sy * stride + src_w as usize * 4];
-        let dst_row = &mut pixels[y * dst_w as usize * 4..(y + 1) * dst_w as usize * 4];
-        for x in 0..dst_w as usize {
-            let sx = (x * src_w as usize) / dst_w as usize;
-            let s = sx * 4;
+    let dst_w_usize = dst_w as usize;
+    let dst_h_usize = dst_h as usize;
+    let src_w_usize = src_w as usize;
+    let src_h_usize = src_h as usize;
+    let mut pixels = vec![0u8; dst_w_usize * dst_h_usize * 4];
+    // Precompute source byte offsets once per frame instead of dividing per pixel.
+    let xs: Vec<usize> = (0..dst_w_usize)
+        .map(|x| ((x * src_w_usize) / dst_w_usize) * 4)
+        .collect();
+    for y in 0..dst_h_usize {
+        let sy = (y * src_h_usize) / dst_h_usize;
+        let src_row = &data[sy * stride..sy * stride + src_w_usize * 4];
+        let dst_row = &mut pixels[y * dst_w_usize * 4..(y + 1) * dst_w_usize * 4];
+        for (x, &s) in xs.iter().enumerate() {
             let d = x * 4;
             dst_row[d] = src_row[s];
             dst_row[d + 1] = src_row[s + 1];

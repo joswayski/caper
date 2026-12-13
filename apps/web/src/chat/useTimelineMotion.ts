@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, type RefObject } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { ARRIVAL_MS } from "./arrivals.ts";
 
 /** A `--motion-*` token in milliseconds. Production CSS minification serializes
@@ -23,10 +23,18 @@ export function useTimelineMotion(
   mounted?: HTMLElement | null,
 ) {
   const carryRef = useRef<() => void>(undefined);
+  const [motionKey, setMotionKey] = useState(0);
   useLayoutEffect(() => {
     const scroller = ref.current;
     if (!scroller || !live) return;
     const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+    if (reduced.matches) {
+      const onChange = () => {
+        if (!reduced.matches) setMotionKey((value) => value + 1);
+      };
+      reduced.addEventListener("change", onChange);
+      return () => reduced.removeEventListener("change", onChange);
+    }
     const tokens = getComputedStyle(scroller);
     const duration = motionMs(tokens, "--motion-base", 200);
     const easing = tokens.getPropertyValue("--ease-out").trim() || "cubic-bezier(0.16, 1, 0.3, 1)";
@@ -208,8 +216,12 @@ export function useTimelineMotion(
         }
       }
     };
+    const onReducedChange = () => {
+      if (reduced.matches) setMotionKey((value) => value + 1);
+      else interrupt();
+    };
     scroller.addEventListener("scroll", scrolled, { passive: true });
-    reduced.addEventListener("change", interrupt);
+    reduced.addEventListener("change", onReducedChange);
     return () => {
       carryRef.current = undefined;
       stop();
@@ -218,8 +230,8 @@ export function useTimelineMotion(
       mutations.disconnect();
       for (const input of inputs) scroller.removeEventListener(input, interrupt);
       scroller.removeEventListener("scroll", scrolled);
-      reduced.removeEventListener("change", interrupt);
+      reduced.removeEventListener("change", onReducedChange);
     };
-  }, [ref, identity, live, mounted]);
+  }, [ref, identity, live, mounted, motionKey]);
   return useCallback(() => carryRef.current?.(), []);
 }

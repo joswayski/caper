@@ -123,17 +123,37 @@ export default function WhatsNew({
   }, [manualOpen, load]);
   useEffect(() => {
     if (!ready || blocked || open || !feed || !unreadReleaseHighlights(feed, acknowledged.current).length) return;
+    let timer: number | undefined;
+    const stop = () => {
+      if (timer !== undefined) {
+        clearInterval(timer);
+        timer = undefined;
+      }
+    };
     const present = () => {
       if (
         !document.hidden &&
         unreadReleaseHighlights(feed, acknowledged.current).length &&
         !document.querySelector("dialog[open]")
-      )
+      ) {
+        stop();
         setAutomaticOpen(true);
+      }
     };
-    present();
-    const timer = window.setInterval(present, 1000);
-    return () => clearInterval(timer);
+    const sync = () => {
+      if (document.hidden) {
+        stop();
+      } else {
+        present();
+        if (timer === undefined) timer = window.setInterval(present, 1000);
+      }
+    };
+    sync();
+    document.addEventListener("visibilitychange", sync);
+    return () => {
+      stop();
+      document.removeEventListener("visibilitychange", sync);
+    };
   }, [ready, blocked, open, feed]);
   useEffect(() => {
     if (!open) return;

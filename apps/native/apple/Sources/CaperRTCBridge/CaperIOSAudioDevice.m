@@ -228,10 +228,13 @@ static OSStatus CaperIOSDeliver(CaperIOSAudioDevice *device, AudioUnitRenderActi
     }
     if (entered) atomic_fetch_sub(&device->_comparisonState, 1);
     uint32_t current = atomic_load(&device->_publicationEpoch);
-    for (UInt32 i = 0; i < frames; ++i) {
-        if (device->_captureEpochs[i] != current || !device->_captureEpochs[i] ||
-            !atomic_load(&device->_publicationEnabled) || !atomic_load(&device->_gain) || comparing)
-            device->_capture[i] = 0;
+    BOOL allowPublish = atomic_load(&device->_publicationEnabled) && atomic_load(&device->_gain) && !comparing;
+    if (!allowPublish || !current) {
+        memset(device->_capture, 0, frames * sizeof(int16_t));
+    } else {
+        for (UInt32 i = 0; i < frames; ++i) {
+            if (device->_captureEpochs[i] != current) device->_capture[i] = 0;
+        }
     }
     if (device->_synthetic) {
         int peak = 0;

@@ -5405,29 +5405,35 @@ export default function Spaces({
     );
 
   const joinedChannels = detail.channels.filter((item) => item.joined !== false);
-  const uncategorized = joinedChannels.filter(
-    (item) => !item.categoryId || !detail.categories?.some((category) => category.id === item.categoryId),
-  );
+  const categoryIds = new Set((detail.categories ?? []).map((category) => category.id));
+  const uncategorized: typeof joinedChannels = [];
+  const channelsByCategory = new Map<string, typeof joinedChannels>();
+  for (const item of joinedChannels) {
+    if (!item.categoryId || !categoryIds.has(item.categoryId)) {
+      uncategorized.push(item);
+    } else {
+      let bucket = channelsByCategory.get(item.categoryId);
+      if (!bucket) {
+        bucket = [];
+        channelsByCategory.set(item.categoryId, bucket);
+      }
+      bucket.push(item);
+    }
+  }
+  const collapsedCategorySet = new Set(collapsedCategories);
   const spaceNotifications = overrideFor(notifications, { spaceId: detail.space.id });
   const spaceMuted = isMuted(spaceNotifications?.mutedUntil);
-  const channelUnread = (spaceId: string, channelId: string) =>
-    unreadSpaces.some((space) => space.id === spaceId && space.channels.some((entry) => entry.id === channelId));
+  const unreadSpaceIds = new Set<string>();
+  const unreadChannelKeys = new Set<string>();
+  for (const space of unreadSpaces) {
+    unreadSpaceIds.add(space.id);
+    for (const entry of space.channels) unreadChannelKeys.add(`${space.id}:${entry.id}`);
+  }
+  const channelUnread = (spaceId: string, channelId: string) => unreadChannelKeys.has(`${spaceId}:${channelId}`);
   const directListed = (conversation: DirectConversation) =>
     !isMuted(overrideFor(notifications, { conversationId: conversation.id })?.mutedUntil) &&
     !(conversation.peer && blockedIds.has(conversation.peer.id)) &&
     directUnread(conversation);
-  // The sidebar's conversations in its order: this space's channels, then your
-  // notes and DMs (requests stay behind their toggle).
-  const sidebarOrder = [
-    ...joinedChannels.map((item) => ({
-      id: item.id,
-      unread: channelUnread(detail.space.id, item.id),
-      open: () => choose(detail.space.id, item.id),
-    })),
-    ...[...(selfDirect ? [selfDirect] : []), ...directs.filter((item) => item !== selfDirect)]
-      .filter((item) => directStatus(item) !== "incoming")
-      .map((item) => ({ id: item.id, unread: directListed(item), open: () => openDirect(item) })),
-  ];
   shortcutKeys.current = (event) => {
     if (event.defaultPrevented || event.isComposing || event.repeat) return;
     const key = event.key.toLowerCase();
@@ -5446,6 +5452,18 @@ export default function Spaces({
     }
     if (modal) return;
     if (event.altKey && !event.ctrlKey && !event.metaKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
+      // The sidebar's conversations in its order: this space's channels, then your
+      // notes and DMs (requests stay behind their toggle). Built lazily on keypress.
+      const sidebarOrder = [
+        ...joinedChannels.map((item) => ({
+          id: item.id,
+          unread: channelUnread(detail.space.id, item.id),
+          open: () => choose(detail.space.id, item.id),
+        })),
+        ...[...(selfDirect ? [selfDirect] : []), ...directs.filter((item) => item !== selfDirect)]
+          .filter((item) => directStatus(item) !== "incoming")
+          .map((item) => ({ id: item.id, unread: directListed(item), open: () => openDirect(item) })),
+      ];
       const currentId = directView?.conversation.id ?? (visitView ? undefined : channel?.id);
       const index = sidebarOrder.findIndex((item) => item.id === currentId);
       const next = adjacentConversation(
@@ -5523,7 +5541,7 @@ export default function Spaces({
         key: `space:${space.id}`,
         name: space.name,
         detail: "Space",
-        unread: unreadSpaces.some((entry) => entry.id === space.id),
+        unread: unreadSpaceIds.has(space.id),
         icon: (
           <span className="quick-switcher-space">
             <SpaceIcon space={space} />
@@ -6028,10 +6046,11 @@ export default function Spaces({
             {uncategorized.filter(listed).map(channelRow)}
           </ul>
           {(detail.categories ?? []).map((category) => {
-            const items = joinedChannels.filter((item) => item.categoryId === category.id && listed(item));
+            const categoryChannels = channelsByCategory.get(category.id);
+            const items = categoryChannels ? categoryChannels.filter(listed) : [];
             // Members see the categories that hold their channels; channel managers also see empty ones to fill.
             if (!items.length && !manageChannels) return null;
-            const open = channelsExpanded && !collapsedCategories.includes(category.id);
+            const open = channelsExpanded && !collapsedCategorySet.has(category.id);
             return (
               <section className="channel-category" key={category.id} aria-label={category.name}>
                 <div className="channel-section-heading">

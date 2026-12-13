@@ -172,7 +172,15 @@ public enum MessageFormatting {
         let sourceLength: Int
 
         var text: String { runs.map(\.text).joined() }
-        func displayed(_ offset: Int) -> Int { sourceIndices.filter { $0 < offset }.count }
+        func displayed(_ offset: Int) -> Int {
+            var lo = 0
+            var hi = sourceIndices.count
+            while lo < hi {
+                let mid = (lo + hi) >> 1
+                if sourceIndices[mid] < offset { lo = mid + 1 } else { hi = mid }
+            }
+            return lo
+        }
         /// A caret before a visible unit sits just before its source unit; the
         /// end sits after any closing delimiters, so typing on leaves the style.
         func original(_ offset: Int) -> Int {

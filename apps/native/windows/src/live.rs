@@ -9338,6 +9338,8 @@ pub fn spans(text: &str, mentions: &[core::Mention]) -> Vec<Span> {
                     }
                     gap = end;
                 }
+                let mut p_idx = 0usize;
+                let mut l_idx = 0usize;
                 for (range, style) in styles {
                     if style & (crate::formatting::CODE | crate::formatting::CODE_BLOCK) != 0 {
                         out.push(Span::Rich {
@@ -9348,28 +9350,46 @@ pub fn spans(text: &str, mentions: &[core::Mention]) -> Vec<Span> {
                         });
                         continue;
                     }
-                    let mut cuts = vec![range.start, range.end];
-                    for span in pills.iter().chain(links.iter().map(|(link, _)| link)) {
-                        for edge in [span.start, span.end] {
-                            if range.start < edge && edge < range.end {
-                                cuts.push(edge);
-                            }
+                    // Linear sweep over disjoint sorted `pills` and `links` (O(R + P + L)).
+                    while p_idx < pills.len() && pills[p_idx].end <= range.start {
+                        p_idx += 1;
+                    }
+                    while l_idx < links.len() && links[l_idx].0.end <= range.start {
+                        l_idx += 1;
+                    }
+                    let mut pos = range.start;
+                    let mut pi = p_idx;
+                    let mut li = l_idx;
+                    while pos < range.end {
+                        while pi < pills.len() && pills[pi].end <= pos {
+                            pi += 1;
                         }
-                    }
-                    cuts.sort_unstable();
-                    cuts.dedup();
-                    for piece in cuts.windows(2) {
-                        let (start, end) = (piece[0], piece[1]);
+                        while li < links.len() && links[li].0.end <= pos {
+                            li += 1;
+                        }
+                        let in_pill = pi < pills.len() && pills[pi].start <= pos;
+                        let in_link = li < links.len() && links[li].0.start <= pos;
+                        let mut next = range.end;
+                        if in_pill {
+                            next = next.min(pills[pi].end);
+                        } else if pi < pills.len() && pills[pi].start < next {
+                            next = pills[pi].start;
+                        }
+                        if in_link {
+                            next = next.min(links[li].0.end);
+                        } else if li < links.len() && links[li].0.start < next {
+                            next = links[li].0.start;
+                        }
                         out.push(Span::Rich {
-                            text: visible[start..end].to_owned(),
+                            text: visible[pos..next].to_owned(),
                             style,
-                            mention: pills.iter().any(|p| p.contains(&start)),
-                            href: links
-                                .iter()
-                                .find(|(link, _)| link.contains(&start))
-                                .map(|(_, href)| href.clone()),
+                            mention: in_pill,
+                            href: in_link.then(|| links[li].1.clone()),
                         });
+                        pos = next;
                     }
+                    p_idx = pi;
+                    l_idx = li;
                 }
             }
         }

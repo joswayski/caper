@@ -128,6 +128,9 @@ pub(super) async fn read(
     .await
     .map_err(database_error)?;
     let (channel, seq, previous) = target.ok_or_else(not_found)?;
+    if !input.mark_unread && previous.is_some_and(|p| p >= seq) {
+        return Ok(StatusCode::NO_CONTENT);
+    }
     // Ordinary reads only ever advance; Mark unread sets the position exactly.
     sqlx::query(
         "INSERT INTO public.channel_reads(channel_id,user_id,seq) VALUES($1,$2,$3)

@@ -267,7 +267,10 @@ pub(super) async fn deliver_pending(workers: &Workers) -> Result<bool, ()> {
     if claimed.is_empty() {
         return Ok(false);
     }
-    let mut messages: Vec<_> = claimed.iter().map(|row| row.message.clone()).collect();
+    let mut messages: Vec<_> = claimed
+        .iter_mut()
+        .map(|row| std::mem::take(&mut row.message))
+        .collect();
     crate::assets::notification_content(&workers.pool, &mut messages)
         .await
         .map_err(|_| ())?;
@@ -467,9 +470,21 @@ async fn record(workers: &Workers, claimed: &Claimed, result: Attempt) {
         Attempt::Sent(Outcome::Delivered) => {
             // The phone already alerted: a lost write here would send it again
             // once the claim lapses, so ride out a brief database failure.
+            // Also queue a retraction in the same statement if the message was
+            // deleted while delivery was in flight.
             for attempt in 0..3 {
                 let written = sqlx::query(
-                    "UPDATE public.notification_deliveries SET delivered_at=now(), locked_at=NULL, last_error=NULL WHERE id=$1",
+                    "WITH updated AS (
+                       UPDATE public.notification_deliveries
+                       SET delivered_at=now(), locked_at=NULL, last_error=NULL
+                       WHERE id=$1
+                       RETURNING notification_id, device_id
+                     )
+                     INSERT INTO public.notification_retractions(notification_id,device_id)
+                     SELECT u.notification_id,u.device_id FROM updated u
+                     JOIN public.notifications n ON n.id=u.notification_id
+                     JOIN public.messages m ON m.id=n.message_id
+                     WHERE m.deleted_at IS NOT NULL ON CONFLICT DO NOTHING",
                 )
                 .bind(claimed.id)
                 .execute(pool)
@@ -482,17 +497,6 @@ async fn record(workers: &Workers, claimed: &Claimed, result: Attempt) {
                     Err(_) => tokio::time::sleep(std::time::Duration::from_millis(200)).await,
                 }
             }
-            // Deleted while this was in flight: take it back like the rest.
-            let _ = sqlx::query(
-                "INSERT INTO public.notification_retractions(notification_id,device_id)
-                 SELECT d.notification_id,d.device_id FROM public.notification_deliveries d
-                 JOIN public.notifications n ON n.id=d.notification_id
-                 JOIN public.messages m ON m.id=n.message_id
-                 WHERE d.id=$1 AND m.deleted_at IS NOT NULL ON CONFLICT DO NOTHING",
-            )
-            .bind(claimed.id)
-            .execute(pool)
-            .await;
             tracing::info!(
                 event_name = "push_delivered",
                 transport = claimed.transport,

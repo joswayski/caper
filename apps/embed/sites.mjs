@@ -448,12 +448,25 @@ export function wikipediaSummaryUrl(url) {
 async function readWikipedia(url) {
   const summaryUrl = wikipediaSummaryUrl(url);
   if (!summaryUrl) return null;
-  const [summary, page] = await Promise.all([json(summaryUrl).catch(() => null), generic(url).catch(() => null)]);
-  if (!summary?.title || !summary.extract) return page;
+  const summary = await json(summaryUrl).catch(() => null);
+  if (!summary?.title || !summary.extract) return generic(url).catch(() => null);
+  const summaryImage = summary.originalimage?.source
+    ? summary.originalimage
+    : summary.thumbnail?.source
+      ? summary.thumbnail
+      : null;
+  const summaryImageUrl = summaryImage ? httpsUrl(summaryImage.source, url) : null;
+  let imageBlock = summaryImageUrl
+    ? images([{ url: summaryImageUrl, width: dimension(summaryImage.width), height: dimension(summaryImage.height) }])
+    : null;
+  if (!imageBlock) {
+    const page = await generic(url).catch(() => null);
+    imageBlock = page?.blocks.find((block) => block.type === "images") ?? null;
+  }
   return embed(url.href, site(url, "Wikipedia"), [
     title(summary.title, url.href),
     text(summary.extract, LIMITS.description),
-    page?.blocks.find((block) => block.type === "images"),
+    imageBlock,
   ]);
 }
 

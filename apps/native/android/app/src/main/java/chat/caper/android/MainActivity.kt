@@ -2260,7 +2260,11 @@ internal fun headerSubtitle(members: Int?, inVoice: Int): String = listOfNotNull
     var local by remember { mutableStateOf("offline") }
     if (!accountPresence) LaunchedEffect(state.gateway, lifecycleOwner) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            while (true) { local = viewModel.localPresence(); kotlinx.coroutines.delay(1_000) }
+            while (true) {
+                local = viewModel.localPresence()
+                val wait = viewModel.msUntilIdle() ?: break
+                kotlinx.coroutines.delay(wait)
+            }
         }
     }
     Box {
@@ -3297,13 +3301,17 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
             consumeFocus(request.id)
         }
     }
-    val catalog = remember { EmojiArtwork.catalog(context) }
+    val catalog by produceState(initialValue = EmojiArtwork.catalogIfLoaded()) {
+        if (value == null) value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            EmojiArtwork.catalog(context)
+        }
+    }
     var dismissedAt by remember(scope) { mutableStateOf<TextFieldValue?>(null) }
     var focused by remember(scope) { mutableStateOf(false) }
     val token = remember(draft) { emojiToken(draft) }
     val mention = remember(draft, token) { if (token == null) mentionToken(draft) else null }
     val open = focused && draft != dismissedAt
-    val emojiRows = if (open && token != null) emojiSuggestions(catalog, token.query) else emptyList()
+    val emojiRows = if (open && token != null && catalog != null) emojiSuggestions(catalog!!, token.query) else emptyList()
     val mentionRows = if (open && mention != null) mentionSuggestions(mentions, mention.query) else emptyList()
     val count = emojiRows.size + mentionRows.size
     var selected by remember(scope) { mutableIntStateOf(0) }

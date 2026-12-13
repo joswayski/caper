@@ -700,6 +700,9 @@ async fn mark_read(
             "conversation not found",
         ));
     };
+    if !mark_unread && previous.is_some_and(|p| p >= seq) {
+        return Ok(());
+    }
     sqlx::query(
         "INSERT INTO public.direct_reads (channel_id,user_id,seq) VALUES($1,$2,$3)
          ON CONFLICT (channel_id,user_id) DO UPDATE SET seq=CASE WHEN $4 THEN EXCLUDED.seq

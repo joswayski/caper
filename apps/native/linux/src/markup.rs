@@ -129,6 +129,8 @@ impl Body {
                         gap_start = gap_end.1;
                     }
                     let mut pieces: Vec<Piece> = Vec::new();
+                    let mut p_idx = 0usize;
+                    let mut l_idx = 0usize;
                     crate::formatting::visit_runs(prose, |range, style| {
                         if style & CODE != 0 {
                             pieces.push(Piece {
@@ -141,35 +143,48 @@ impl Body {
                             });
                             return;
                         }
-                        let mut cuts = vec![range.start, range.end];
-                        for edge in pills
-                            .iter()
-                            .chain(links.iter().map(|(link, _)| link))
-                            .flat_map(|span| [span.start, span.end])
-                        {
-                            if range.start < edge && edge < range.end {
-                                cuts.push(edge);
-                            }
+                        // Linear sweep over disjoint sorted `pills` and `links` (O(R + P + L)).
+                        while p_idx < pills.len() && pills[p_idx].end <= range.start {
+                            p_idx += 1;
                         }
-                        cuts.sort_unstable();
-                        cuts.dedup();
-                        for piece in cuts.windows(2) {
-                            let (start, end) = (piece[0], piece[1]);
+                        while l_idx < links.len() && links[l_idx].0.end <= range.start {
+                            l_idx += 1;
+                        }
+                        let mut pos = range.start;
+                        let mut pi = p_idx;
+                        let mut li = l_idx;
+                        while pos < range.end {
+                            while pi < pills.len() && pills[pi].end <= pos {
+                                pi += 1;
+                            }
+                            while li < links.len() && links[li].0.end <= pos {
+                                li += 1;
+                            }
+                            let in_pill = pi < pills.len() && pills[pi].start <= pos;
+                            let in_link = li < links.len() && links[li].0.start <= pos;
+                            let mut next = range.end;
+                            if in_pill {
+                                next = next.min(pills[pi].end);
+                            } else if pi < pills.len() && pills[pi].start < next {
+                                next = pills[pi].start;
+                            }
+                            if in_link {
+                                next = next.min(links[li].0.end);
+                            } else if li < links.len() && links[li].0.start < next {
+                                next = links[li].0.start;
+                            }
                             pieces.push(Piece {
-                                text: prose[start..end].into(),
+                                text: prose[pos..next].into(),
                                 style,
-                                link: links
-                                    .iter()
-                                    .find(|(link, _)| link.contains(&start))
-                                    .map(|(_, href)| href.clone()),
-                                pill: pills
-                                    .iter()
-                                    .position(|pill| pill.contains(&start))
-                                    .map(|index| people[index].map(str::to_owned)),
+                                link: in_link.then(|| links[li].1.clone()),
+                                pill: in_pill.then(|| people[pi].map(str::to_owned)),
                                 quiet: false,
                                 spoiler: None,
                             });
+                            pos = next;
                         }
+                        p_idx = pi;
+                        l_idx = li;
                     });
                     // Neighbouring spoiler pieces, such as one with a bold word, reveal together.
                     let mut previous = false;

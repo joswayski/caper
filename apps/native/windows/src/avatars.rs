@@ -341,7 +341,11 @@ fn glow(image: &caper_client::Rgba) -> Option<[caper_client::space_glow::Rgb; 2]
     if w.max(h) <= 32 {
         return caper_client::space_glow::icon_colors(&image.pixels);
     }
-    let full = image::RgbaImage::from_raw(w as u32, h as u32, image.pixels.clone())?;
+    let full = image::ImageBuffer::<image::Rgba<u8>, &[u8]>::from_raw(
+        w as u32,
+        h as u32,
+        image.pixels.as_slice(),
+    )?;
     caper_client::space_glow::icon_colors(&image::imageops::thumbnail(&full, 32, 32))
 }
 

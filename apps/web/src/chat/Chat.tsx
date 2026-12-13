@@ -2380,7 +2380,11 @@ export default function Chat({
           timeFormatter={timeFormatter}
           dateTimeFormatter={dateTimeFormatter}
           dayFormatter={dividerFormatter}
-          mentionNames={mentionNames}
+          mentionNames={
+            "content" in message && message.content.mentions?.some((mention) => mention.type === "user")
+              ? mentionNames
+              : undefined
+          }
           attachmentProgress={processing ? state.attachmentProgress : undefined}
           freshUrls={rowFreshUrls}
           localPreviews={rowLocalPreviews}
@@ -2774,7 +2778,12 @@ export default function Chat({
                             <MessageText
                               text={message.content.text}
                               mentions={message.content.mentions}
-                              mentionNames={mentionNames}
+                              mentionNames={
+                                "content" in message &&
+                                message.content.mentions?.some((mention) => mention.type === "user")
+                                  ? mentionNames
+                                  : undefined
+                              }
                               actions={rowActions}
                             />
                           </p>

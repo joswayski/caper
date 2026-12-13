@@ -234,7 +234,10 @@ pub(crate) async fn read(
          LEFT JOIN public.direct_reads r ON r.channel_id=n.channel_id AND r.user_id=n.user_id
          WHERE n.user_id=$1 AND n.id>$2 AND n.id<=$3 ORDER BY n.id LIMIT 128"
     ).bind(user).bind(after).bind(head).fetch_all(pool).await?;
-    let mut messages: Vec<_> = rows.iter().map(|row| row.message.clone()).collect();
+    let mut messages: Vec<_> = rows
+        .iter_mut()
+        .map(|row| std::mem::take(&mut row.message))
+        .collect();
     crate::assets::notification_content(pool, &mut messages)
         .await
         .map_err(|_| sqlx::Error::Protocol("attachment lookup unavailable".into()))?;

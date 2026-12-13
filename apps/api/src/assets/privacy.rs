@@ -335,22 +335,25 @@ async fn identifying_tags_gone(path: &Path) -> Result<(), ApiError> {
 /// staged source and later client PUTs can never overwrite the result.
 /// `assembled` marks a staged object built from multipart parts: no client URL
 /// can write it any more, so what is checked now is what gets published.
-pub(super) async fn publish(
-    r2: &R2,
-    key: &str,
-    expected: i64,
-    content_type: &str,
-    name: Option<&str>,
-    assembled: bool,
-    voice: bool,
-) -> Result<i64, ApiError> {
-    tokio::time::timeout(deadline(expected), async {
-        if assembled
-            && let Some(size) = copy_unless_media(r2, key, expected, content_type, name).await?
+pub(super) struct Publish<'a> {
+    pub(super) key: &'a str,
+    pub(super) expected: i64,
+    pub(super) content_type: &'a str,
+    pub(super) name: Option<&'a str>,
+    pub(super) assembled: bool,
+    pub(super) voice: bool,
+    pub(super) head_limit: usize,
+}
+
+pub(super) async fn publish(r2: &R2, req: Publish<'_>) -> Result<(i64, Option<Vec<u8>>), ApiError> {
+    tokio::time::timeout(deadline(req.expected), async {
+        if req.assembled
+            && let Some(size) =
+                copy_unless_media(r2, req.key, req.expected, req.content_type, req.name).await?
         {
-            return Ok(size);
+            return Ok((size, None));
         }
-        publish_inner(r2, key, expected, content_type, name, voice).await
+        publish_inner(r2, &req).await
     })
     .await
     .map_err(|_| unavailable())?
@@ -398,27 +401,11 @@ fn media_too_large() -> ApiError {
     .with_code("media_too_large")
 }
 
-async fn publish_inner(
-    r2: &R2,
-    key: &str,
-    expected: i64,
-    content_type: &str,
-    name: Option<&str>,
-    voice: bool,
-) -> Result<i64, ApiError> {
+async fn publish_inner(r2: &R2, req: &Publish<'_>) -> Result<(i64, Option<Vec<u8>>), ApiError> {
     let directory = super::AsyncTempDir::new()
         .await
         .map_err(|_| unavailable())?;
-    let result = publish_in_dir(
-        directory.path(),
-        r2,
-        key,
-        expected,
-        content_type,
-        name,
-        voice,
-    )
-    .await;
+    let result = publish_in_dir(directory.path(), r2, req).await;
     directory.remove().await;
     result
 }
@@ -426,12 +413,17 @@ async fn publish_inner(
 async fn publish_in_dir(
     dir: &std::path::Path,
     r2: &R2,
-    key: &str,
-    expected: i64,
-    content_type: &str,
-    name: Option<&str>,
-    voice: bool,
-) -> Result<i64, ApiError> {
+    req: &Publish<'_>,
+) -> Result<(i64, Option<Vec<u8>>), ApiError> {
+    let Publish {
+        key,
+        expected,
+        content_type,
+        name,
+        voice,
+        head_limit,
+        ..
+    } = *req;
     let input = dir.join("input");
     let mut file = BufWriter::with_capacity(
         IO_BUFFER_BYTES,
@@ -506,14 +498,23 @@ async fn publish_in_dir(
     if size == 0 || size > expected as u64 + 64 * 1024 * 1024 {
         return Err(rejected());
     }
-    let mut head = [0; 64];
-    let count = fs::File::open(&output)
-        .await
-        .map_err(|_| unavailable())?
-        .read(&mut head)
-        .await
-        .map_err(|_| unavailable())?;
-    if !sniff(content_type, &head[..count]) {
+    let read_len = head_limit.max(64).min(size as usize);
+    let mut head = vec![0; read_len];
+    let mut count = 0;
+    let mut check_file = fs::File::open(&output).await.map_err(|_| unavailable())?;
+    while count < read_len {
+        let n = check_file
+            .read(&mut head[count..])
+            .await
+            .map_err(|_| unavailable())?;
+        if n == 0 {
+            break;
+        }
+        count += n;
+    }
+    head.truncate(count);
+    drop(check_file);
+    if !sniff(content_type, &head[..head.len().min(64)]) {
         return Err(rejected());
     }
     let file = fs::File::open(&output).await.map_err(|_| unavailable())?;
@@ -544,7 +545,8 @@ async fn publish_in_dir(
     if !response.status().is_success() {
         return Err(unavailable());
     }
-    Ok(size as i64)
+    let returned_head = if head_limit > 0 { Some(head) } else { None };
+    Ok((size as i64, returned_head))
 }
 
 #[cfg(test)]

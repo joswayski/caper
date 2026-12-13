@@ -170,6 +170,7 @@ export function draftMentionSegments(
   people: MentionCandidate[] = [],
   specials = false,
 ): MentionSegment[] {
+  if (!text.includes("@")) return text ? [{ text, mention: false }] : [];
   return mentionSegments(text, [
     ...people.map((person) => ({ type: "user", id: person.id, username: person.username })),
     { type: "feedback" },
@@ -179,6 +180,7 @@ export function draftMentionSegments(
 
 /** Splits message text into plain runs and mentions the server resolved. */
 export function mentionSegments(text: string, mentions: ChatMention[] | undefined): MentionSegment[] {
+  if (!text.includes("@")) return text ? [{ text, mention: false }] : [{ text: "", mention: false }];
   const resolved = new Map<string, MentionedUser | undefined>();
   for (const mention of mentionList(mentions)) {
     if (mention.type === "user" && typeof mention.username === "string" && typeof mention.id === "string") {

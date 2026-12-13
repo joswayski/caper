@@ -151,6 +151,13 @@ class GatewayClient(
         else -> "online"
     }
 
+    /** Milliseconds until local presence transitions from online to idle, or null if already idle/offline. */
+    fun msUntilIdle(now: Long = System.currentTimeMillis()): Long? = when {
+        mutableStatus.value != GatewayStatus.LIVE -> null
+        now - lastActivityAt >= idleTimeoutMs -> null
+        else -> (idleTimeoutMs - (now - lastActivityAt)).coerceAtLeast(1_000L)
+    }
+
     /** [force] subscribes again even when nothing changed, for a first snapshot that never came. */
     @Synchronized fun watchPresence(spaceId: String, userIds: List<String> = emptyList(), allMembers: Boolean = false, force: Boolean = false) {
         require(allMembers || userIds.size in 1..100) { "Presence supports 1 to 100 members." }
