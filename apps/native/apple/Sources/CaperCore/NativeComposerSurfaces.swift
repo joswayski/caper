@@ -517,7 +517,27 @@ import UIKit
         }
         replyShelf.isHidden = replyShelf.arrangedSubviews.isEmpty
     }
+    /// A row (the reply, a notice, the files) appearing fades in while the
+    /// composer glides to its new height; one leaving fades as its room folds
+    /// away. Hidden inside the glide, the stack keeps it drawn until it has.
     private func render() {
+        let hidden = arrangedSubviews.map(\.isHidden)
+        update()
+        guard arrangedSubviews.map(\.isHidden) != hidden else { return }
+        guard window != nil, !CaperAccessibility.reduceMotion else { return }
+        var leaving: [UIView] = []
+        for (row, was) in zip(arrangedSubviews, hidden) where was != row.isHidden {
+            if row.isHidden { row.isHidden = false; leaving.append(row); continue }
+            row.alpha = 0
+            ComposerGlide.easeOut(CaperMotion.base) { row.alpha = 1 }.startAnimation()
+        }
+        ComposerGlide.animate(in: self, alongside: {
+            for row in leaving { row.isHidden = true; row.alpha = 0 }
+        }, completion: {
+            for row in leaving where row.isHidden { row.alpha = 1 }
+        })
+    }
+    private func update() {
         let state = replyDraftState(chat, inThread: inThread)
         if let state {
             let join = !state.hidden && state.reference.isJoin

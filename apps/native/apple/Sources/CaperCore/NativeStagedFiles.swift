@@ -399,18 +399,45 @@ import UIKit
     private let notice = UIKitMessageDialog.label("", error: true)
     private var height: CGFloat = 0
     private var active = false, generation = 0
-    init(files: @escaping () -> [NativeStagedFile]) { self.files = files; super.init(frame: .zero); addSubview(notice); accessibilityLabel = "Files to send" }
+    init(files: @escaping () -> [NativeStagedFile]) {
+        self.files = files; super.init(frame: .zero); addSubview(notice); accessibilityLabel = "Files to send"
+        // A leaving last row folds away with the composer instead of sliding over the field.
+        clipsToBounds = true
+    }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override func didMoveToWindow() { super.didMoveToWindow(); active = window != nil; generation += 1; if active { observe(generation) } else { tiles.values.forEach { $0.stop() } } }
     private func observe(_ token: Int) { guard active, token == generation else { return }; withObservationTracking { render() } onChange: { [weak self] in Task { @MainActor in self?.observe(token) } } }
     func render() {
-        let files = files(); order = files.map(\.id)
-        for id in Array(tiles.keys) where !order.contains(id) { tiles.removeValue(forKey: id)?.removeFromSuperview() }
-        for file in files {
-            let tile = tiles[file.id] ?? UIKitStagedFile(file)
-            if tiles[file.id] == nil { tiles[file.id] = tile; addSubview(tile) }; tile.update(file)
+        let files = files(), text = stagedFilesNotice(files)
+        // Upload progress re-renders often; only a file arriving or leaving, or the notice changing, moves the composer.
+        guard files.map(\.id) != order || text != (notice.text ?? "") else { apply(files, notice: text); return }
+        apply(files, notice: text)
+        ComposerGlide.animate(in: self)
+    }
+    /// New tiles pop in where they land; leaving ones shrink and fade while the others glide into their places.
+    private func apply(_ files: [NativeStagedFile], notice text: String) {
+        order = files.map(\.id)
+        let moving = window != nil && !CaperAccessibility.reduceMotion
+        for id in Array(tiles.keys) where !order.contains(id) {
+            guard let tile = tiles.removeValue(forKey: id) else { continue }
+            tile.stop()
+            guard moving else { tile.removeFromSuperview(); continue }
+            tile.isUserInteractionEnabled = false; tile.accessibilityElementsHidden = true
+            insertSubview(tile, at: 0)
+            let leave = UIViewPropertyAnimator(duration: CaperMotion.fast, curve: .easeIn) {
+                tile.alpha = 0; tile.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
+            }
+            leave.addCompletion { _ in tile.removeFromSuperview() }
+            leave.startAnimation()
         }
-        notice.text = stagedFilesNotice(files); notice.isHidden = notice.text?.isEmpty != false
+        for file in files {
+            if let tile = tiles[file.id] { tile.update(file); continue }
+            let tile = UIKitStagedFile(file); tiles[file.id] = tile; addSubview(tile)
+            guard moving else { continue }
+            tile.alpha = 0; tile.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
+            ComposerGlide.easeOut(CaperMotion.base) { tile.alpha = 1; tile.transform = .identity }.startAnimation()
+        }
+        notice.text = text; notice.isHidden = text.isEmpty
         notice.accessibilityIdentifier = files.contains { $0.status == AttachmentMetadata.refusalMessage } ? "attachment-metadata-refusal" : "attachment-upload-notice"
         setNeedsLayout(); invalidateIntrinsicContentSize()
     }
@@ -423,17 +450,37 @@ import UIKit
         let m = metrics(size.width)
         return CGSize(width: size.width, height: order.isEmpty ? 0 : m.top + CGFloat((order.count + m.columns - 1) / m.columns) * (m.side + 8) - 8)
     }
-    override var intrinsicContentSize: CGSize { CGSize(width: UIView.noIntrinsicMetric, height: sizeThatFits(bounds.size).height) }
+    /// Shown again after being hidden, it may not have its width yet: the stack's tells the rows it wraps to,
+    /// so the composer's glide lands on the right height instead of correcting it a frame later.
+    override var intrinsicContentSize: CGSize {
+        let width = bounds.width > 0 ? bounds.width : superview?.bounds.width ?? 0
+        return CGSize(width: UIView.noIntrinsicMetric, height: sizeThatFits(CGSize(width: width, height: 0)).height)
+    }
     override func layoutSubviews() {
         super.layoutSubviews(); let m = metrics(bounds.width)
         notice.frame = CGRect(x: 0, y: 0, width: bounds.width, height: max(0, m.top - 8))
-        for (index, id) in order.enumerated() { tiles[id]?.frame = CGRect(x: CGFloat(index % m.columns) * (m.side + 8), y: m.top + CGFloat(index / m.columns) * (m.side + 8), width: m.side, height: m.side) }
+        for (index, id) in order.enumerated() {
+            guard let tile = tiles[id], m.side > 0 else { continue }
+            // Bounds and centre, not frame: an arriving or leaving tile is scaled.
+            let size = CGSize(width: m.side, height: m.side)
+            let center = CGPoint(x: CGFloat(index % m.columns) * (m.side + 8) + m.side / 2, y: m.top + CGFloat(index / m.columns) * (m.side + 8) + m.side / 2)
+            // Tiles glide to new places; a new one starts where it lands, and none grows or shrinks.
+            if tile.placed, tile.bounds.size == size { tile.center = center; continue }
+            tile.placed = true
+            UIView.performWithoutAnimation {
+                CATransaction.begin(); CATransaction.setDisableActions(true)
+                tile.bounds.size = size; tile.center = center; tile.layoutIfNeeded()
+                CATransaction.commit()
+            }
+        }
         let next = sizeThatFits(bounds.size).height
         if next != height { height = next; invalidateIntrinsicContentSize(); heightChanged?() }
     }
 }
 
 @MainActor private final class UIKitStagedFile: UIView, UIContextMenuInteractionDelegate {
+    /// Laid out at least once: later moves glide.
+    var placed = false
     private var file: NativeStagedFile
     private let thumbnail = StagedThumbnail()
     private let waveform = NativeVoiceWaveform(playedColor: UIColor(CaperTheme.text).cgColor, unplayedColor: UIColor(CaperTheme.muted).withAlphaComponent(0.45).cgColor)

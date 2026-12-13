@@ -255,6 +255,8 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         addSubview(send)
         addSubview(schedule)
         addSubview(accessories)
+        // Behind the box, so staged files rise out from behind it as the composer glides open.
+        sendSubviewToBack(accessories)
         addSubview(suggestions)
         addSubview(formatBar)
 
@@ -423,9 +425,46 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     }
 
     /// Staged files and voice notices above the box, when there are any.
+    /// The room for them glides open, clipped so they rise out of the box as
+    /// they fade in. Closing, the rows fade and fold themselves away
+    /// (`UIKitNativeComposerAccessories`), and the row leaves once they have.
     func showAccessories(_ content: UIView?) {
-        accessories.show(content)
+        guard (closingAccessories ? nil : accessories.content) !== content else { return }
+        accessoriesTransition += 1
+        let transition = accessoriesTransition
+        let moving = window != nil && !CaperAccessibility.reduceMotion
+        let attached = accessories.content === content
+        closingAccessories = moving && content == nil
+        if closingAccessories {
+            // Clipped, so the folding rows sink into the box rather than over it.
+            accessories.clipsToBounds = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + ComposerGlide.duration) { [weak self] in
+                guard let self, transition == accessoriesTransition else { return }
+                closingAccessories = false
+                ComposerGlide.perform(in: self) { self.accessories.show(nil) }
+                accessories.clipsToBounds = false
+            }
+            return
+        }
+        guard moving, !attached, let content else { accessories.show(content); return }
+        accessories.clipsToBounds = true
+        ComposerGlide.perform(in: self, {
+            accessories.show(content)
+            // Laid out at full size before the glide, so nothing in it grows out of a corner;
+            // twice, as the staged files only know their rows once they have their width.
+            UIView.performWithoutAnimation {
+                for _ in 0..<2 { content.setNeedsLayout(); accessories.setNeedsLayout(); accessories.layoutIfNeeded() }
+            }
+            content.alpha = 0
+        }, alongside: { content.alpha = 1 }, completion: { [weak self] in
+            guard let self, transition == accessoriesTransition else { return }
+            accessories.clipsToBounds = false
+        })
     }
+    /// Counts opens and closes, so a finished glide never undoes a newer one.
+    private var accessoriesTransition = 0
+    /// The rows are folding away; the content leaves when they have.
+    private var closingAccessories = false
 
     /// The microphone and, while it records, the bar above the box. The draft
     /// stays editable and the keyboard stays up, so typing carries on.
@@ -919,6 +958,7 @@ private final class ComposerTextContainer: NSTextContainer {
 /// zero-height when there is nothing to show.
 final class HostedView: UIView {
     private var native: UIView?
+    var content: UIView? { native }
     private var collapsed: NSLayoutConstraint!
 
     init() {

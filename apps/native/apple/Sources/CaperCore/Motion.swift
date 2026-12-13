@@ -135,6 +135,66 @@ enum CaperMotion {
     }
 }
 
+#if os(iOS)
+/// The composer grows and shrinks as staged files, notices and the reply
+/// card come and go. Instead of jumping, the screen holding it eases to the
+/// new layout, so the conversation above follows the composer's top edge.
+/// Off screen or under Reduce Motion, changes simply apply.
+@MainActor public enum ComposerGlide {
+    /// Inside `perform`: changes made meanwhile join its glide.
+    private static var changing = false
+
+    /// Settles pending layout, applies `changes`, then eases the screen to
+    /// the result, with `alongside` (fades) riding the same curve.
+    public static func perform(in view: UIView, _ changes: () -> Void, alongside: (() -> Void)? = nil, completion: (() -> Void)? = nil) {
+        guard !changing, let screen = screen(of: view) else {
+            changes(); alongside?(); completion?()
+            return
+        }
+        changing = true
+        screen.layoutIfNeeded()
+        changes()
+        changing = false
+        start(screen, alongside: alongside, completion: completion)
+    }
+
+    /// Eases the screen to layout changes `view` has already made (an
+    /// arranged view shown or hidden, a size invalidated).
+    public static func animate(in view: UIView, alongside: (() -> Void)? = nil, completion: (() -> Void)? = nil) {
+        guard !changing, let screen = screen(of: view) else {
+            alongside?(); completion?()
+            return
+        }
+        start(screen, alongside: alongside, completion: completion)
+    }
+
+    /// How long a glide takes.
+    public static let duration = CaperMotion.base
+
+    /// The decelerating entrance curve (`--ease-out`).
+    public static func easeOut(_ duration: Double, _ animations: @escaping () -> Void) -> UIViewPropertyAnimator {
+        UIViewPropertyAnimator(duration: duration, controlPoint1: CGPoint(x: 0.16, y: 1), controlPoint2: CGPoint(x: 0.3, y: 1), animations: animations)
+    }
+
+    private static func start(_ screen: UIView, alongside: (() -> Void)?, completion: (() -> Void)?) {
+        let glide = easeOut(CaperMotion.base) { screen.layoutIfNeeded(); alongside?() }
+        glide.addCompletion { _ in completion?() }
+        glide.startAnimation()
+    }
+
+    /// The view of the nearest view controller: the conversation or thread screen.
+    private static func screen(of view: UIView) -> UIView? {
+        guard view.window != nil, !CaperAccessibility.reduceMotion else { return nil }
+        var responder: UIResponder? = view
+        while let next = responder?.next {
+            if let controller = next as? UIViewController { return controller.view }
+            responder = next
+        }
+        return nil
+    }
+}
+#endif
+
 /// SwiftUI's sideways shake: each increment of `nudges` shakes once.
 struct LimitNudge: GeometryEffect {
     var nudges: CGFloat

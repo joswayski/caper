@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.content.ContextCompat
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
@@ -229,6 +230,10 @@ internal class JumpHighlight {
         }
     }
 }
+
+/** Eases this to a new height (staged files arriving or leaving) instead of jumping, clipped while it changes. */
+@Composable internal fun Modifier.easedHeight(): Modifier =
+    if (reducedMotion()) this else animateContentSize(tween(MOTION_BASE, easing = EaseOut))
 
 /** A message that [arrivals] saw arrive at the live end rises 10dp up into place with a brief vertical motion blur. */
 @Composable internal fun Modifier.arrival(arrivals: Arrivals, clientMessageId: String): Modifier {
