@@ -197,7 +197,9 @@ import QuartzCore
         hidden = file.spoiler; layer.contents = hidden ? nil : image
         let source = file.thumbnail ?? file.url
         guard self.source != source else { return }
-        self.source = source; task?.cancel(); image = nil; layer.contents = nil
+        // The old picture stays until the new one decodes: preparing swaps a
+        // staged file for its compressed copy, and clearing first flashed the empty tile.
+        self.source = source; task?.cancel()
         let key = "draft:\(file.id):\(source.path)"
         task = Task { [weak self] in
             let image: CGImage?
