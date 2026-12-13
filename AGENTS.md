@@ -21,6 +21,7 @@ Adapted from the conventions in `joswayski/captures`.
 - A Cloudflare Worker that calls the Caper API, Postgres or Valkey (all in AWS us-east-1) must set `[placement] region = "aws:us-east-1"` in its `wrangler.toml`, so each round trip stays in-region. Leave edge-cache and user-facing Workers that don't call them (`apps/cdn`, `apps/embed`) unplaced, so they run near the user.
 - Keep data that is or might be useful (users, spaces, channels, messages, memberships, channel joins, reactions, invitations, DMs, sign-in sessions): removals set `deleted_at` (or a status/`revoked_at`) and reads filter on it, instead of `DELETE` or `ON DELETE CASCADE`. Short-lived operational records (expired sign-in codes, rate-limit logs, push delivery state) may be pruned.
 - Keep one desired API replica until every API pod uses the same `VALKEY_URL` and compatible state schema. Never mix in-memory and shared-mode pods. Follow the staged cutover in `docs/media.md`; shared-mode shutdown must not close healthy Cloudflare tracks. Web replicas are independent.
+- Use the AWS CLI for AWS work, never the AWS MCP server: it doesn't work in Amp. Orbs have no AWS credentials, so run the CLI from an Amp thread on one of the owner's runners, which have it configured: the Mac (`Joses-MacBook-Pro-2.local`) or the Windows PC (`desktop`). Start that thread with `create_thread` and `executor: runner`.
 
 ## Visual design
 
