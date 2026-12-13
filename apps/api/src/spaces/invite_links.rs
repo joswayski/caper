@@ -657,6 +657,9 @@ pub(crate) async fn accept(
     let held = held_permissions(&mut tx, space_id, user).await?;
     tx.commit().await.map_err(database_error)?;
     crate::chat::wake(&state, announced);
+    if !member {
+        crate::profiles::detail_changed(&state, space_id);
+    }
     Ok(Json(json!({
         "space": Space { id: space, name, owner_id, icon_asset, official, permissions: Some(held.to_string()) },
         "channelId": channel,

@@ -173,6 +173,13 @@ pub(super) struct Admin {
     pub(super) revision: u64,
     refresh_request: u64,
     refreshing: bool,
+    /// The account feed is live, so `space.permissions` reports every change
+    /// to the open space...
+    pub(super) feed_live: bool,
+    /// ...and this space's detail was read since it came up: the membership
+    /// poll reads only the spaces list until another space opens, the feed
+    /// reconnects, or `space.permissions` arrives.
+    pub(super) detail_checked: Option<String>,
     /// Advanced by each change made here: an older refresh is dropped.
     changes: u64,
     /// The rail's new order is being saved.
@@ -1967,13 +1974,28 @@ impl App {
         }
         state.admin.refresh_request += 1;
         state.admin.refreshing = true;
+        if fresh {
+            state.admin.detail_checked = None;
+        }
+        let checked = state
+            .admin
+            .feed_live
+            .then(|| state.admin.detail_checked.clone())
+            .flatten();
+        let space = state
+            .space
+            .clone()
+            .filter(|space| state.direct.is_none() && checked.as_ref() != Some(space));
+        if state.admin.feed_live && space.is_some() {
+            state.admin.detail_checked.clone_from(&space);
+        }
         self.worker.send(Command::RefreshMembership {
             epoch: state.epoch,
             request: state.admin.refresh_request,
             revision: state.admin.changes,
             navigation: state.navigation,
             token,
-            space: state.space.clone().filter(|_| state.direct.is_none()),
+            space,
         });
     }
 

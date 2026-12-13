@@ -1960,6 +1960,8 @@ impl App {
 
     fn establish(&self, state: &mut State, token: String, account: Account, spaces: Spaces) {
         state.epoch += 1;
+        state.admin.feed_live = false;
+        state.admin.detail_checked = None;
         // A schedule sent before signing in again is never answered here.
         *self.scheduling.borrow_mut() = scheduling::View::default();
         // Another account's answers say nothing about this one's access.
@@ -4374,6 +4376,9 @@ impl App {
                     epoch,
                     event: ProfileEvent::Ready,
                 } if epoch == current => {
+                    // Nothing is replayed: the open space is read again too.
+                    state.admin.feed_live = true;
+                    state.admin.detail_checked = None;
                     state.drafts.reconnected();
                     if let Some(token) = state.token.clone() {
                         self.worker.send(Command::LoadDrafts { epoch, token });
@@ -6490,6 +6495,13 @@ impl App {
                 epoch,
                 event: ProfileEvent::Permissions(_),
             } if epoch == state.epoch => self.permissions_changed(state),
+            Event::Profiles {
+                epoch,
+                event: ProfileEvent::Lost,
+            } if epoch == state.epoch => {
+                state.admin.feed_live = false;
+                state.admin.detail_checked = None;
+            }
             Event::Roles {
                 epoch,
                 request,

@@ -2607,6 +2607,11 @@ public final class AppModel {
         directMessageRefreshTask = Task { [weak self] in
             // Sign-in has just loaded the spaces; membership waits for the next pass.
             var reconcile = false
+            // The open space a pass last fetched, and whether the next pass
+            // fetches it: while the feed stays live, `space.permissions`
+            // reports every change to it, so only the list is polled.
+            var checkedSpaceID: String?
+            var withDetail = true
             var launch = prefetched
             while !Task.isCancelled {
                 // The launch's DM list is already in flight: show it first.
@@ -2619,7 +2624,11 @@ public final class AppModel {
                     await self?.refreshDirectMessages()
                 }
                 await self?.refreshUnreadSpaces()
-                if reconcile { self?.refreshMembership() }
+                if reconcile {
+                    withDetail = withDetail || self?.detail?.space.id != checkedSpaceID
+                    if withDetail { checkedSpaceID = self?.detail?.space.id }
+                    self?.refreshMembership(withDetail: withDetail)
+                }
                 reconcile = true
                 // Every 60 seconds while the notifications feed is live, else 15;
                 // the feed coming back cuts the wait short.
@@ -2627,6 +2636,8 @@ public final class AppModel {
                 while !Task.isCancelled, let wait = self?.nextShellPollWait(attempt: attempt, since: started) {
                     await withTaskCancellationHandler { await wait.value } onCancel: { wait.cancel() }
                 }
+                // Coming back (`pollSoon`) fetches it for what the gap missed.
+                withDetail = self?.pollSoon == true || self?.notificationFeedLive != true
                 self?.pollSoon = false
                 guard self?.generation == attempt else { return }
             }
@@ -2637,18 +2648,18 @@ public final class AppModel {
     /// app: invitations, and spaces or channels changed elsewhere, appear
     /// without a restart. Runs outside the refresh loop, which removing the
     /// open space restarts.
-    private func refreshMembership() {
+    private func refreshMembership(withDetail: Bool = true) {
         guard account != nil, spacesLoaded, !busy, !membershipRefreshing, membershipChanges == 0 else { return }
         membershipRefreshing = true
         Task { [weak self] in
-            await self?.reconcileMembership()
+            await self?.reconcileMembership(withDetail: withDetail)
             self?.membershipRefreshing = false
         }
     }
 
     /// A change made here meanwhile wins over the older snapshot, and a failed
     /// read keeps what is shown: an outage is not revocation.
-    private func reconcileMembership() async {
+    private func reconcileMembership(withDetail: Bool = true) async {
         let attempt = generation
         let revision = membershipRevision
         let order = spaceOrderRevision
@@ -2670,7 +2681,7 @@ public final class AppModel {
             showSpaceNotice(Self.spaceGone)
             return
         }
-        guard selectedDirectMessageID == nil else { return }
+        guard withDetail, selectedDirectMessageID == nil else { return }
         let navigation = navigationGeneration
         guard let refreshed = try? await fetchingProfiles({ try await api.space(current.space.id) }, people: { $0.profiles }),
               refreshed.space.id == current.space.id,

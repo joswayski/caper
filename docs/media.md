@@ -1174,12 +1174,18 @@ IDs.
 A read-only channel is an `@everyone` overwrite that denies Send messages,
 with allows for the roles that may post.
 
-**Live updates.** Every role, member-role, overwrite or private-grant change
-publishes `{"type":"space.permissions","spaceId"}` to the space's members on
-the gateway `profiles` subscription. Clients reload the space
-(`GET /api/spaces/{space}`) and the spaces list for fresh bits; the gateway
-re-checks channel access on every delivered event, so a revoked channel stops
-delivering at once. Space updates sent to every member (`space.updated`) omit
+**Live updates.** Every change to what a space shows its members (channels,
+categories, the join channel, members joining or leaving, roles, member roles,
+overwrites, private grants and channel invitations) publishes
+`{"type":"space.permissions","spaceId"}`, named for its first use, to the
+space's members on the gateway `profiles` subscription. Joining or leaving a
+public channel publishes it to that account alone, for its other devices.
+Clients reload the space (`GET /api/spaces/{space}`) and the spaces list; the
+gateway re-checks channel access on every delivered event, so a revoked channel
+stops delivering at once. Because the event covers every change, the clients'
+membership poll reads only the spaces list while the account feed stays live,
+and reads the open space again after the feed reconnects (nothing is replayed),
+when the feed is down, or when another space opens. Space updates sent to every member (`space.updated`) omit
 `permissions`, and clients keep the bits they had.
 
 #### Clients

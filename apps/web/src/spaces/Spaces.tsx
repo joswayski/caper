@@ -58,7 +58,7 @@ import { useDoNotDisturb } from "../account/DoNotDisturb";
 import { watchBrowserNotifications } from "../account/browser-notifications";
 import EmojiButton from "../chat/EmojiButton";
 import { emojiAsset, emojiCode } from "../chat/emoji";
-import { shellPoll, wakeGapMs } from "../account/shell-poll";
+import { feedSession, shellPoll, wakeGapMs } from "../account/shell-poll";
 import { setApplicationBadge, UNREAD_CHANGED, unreadChanged } from "../account/app-badge";
 import { watchLiveUpdates } from "../account/live-updates";
 import {
@@ -4551,7 +4551,12 @@ export default function Spaces({
     let current = true;
     let refreshing = false;
     let lastAt = 0;
-    const refresh = async (force = false) => {
+    // The space whose detail was last fetched here, and the feed connection
+    // that fetch ran during. Every change to it arrives as `space.permissions`
+    // on that connection, so the timer poll skips it until the feed reconnects
+    // or another space is shown (it may come from the navigation cache).
+    let checked: { spaceId: string; session: number | undefined } | undefined;
+    const refresh = async (force = false, detail = true) => {
       if (document.hidden || refreshing) return;
       const now = Date.now();
       if (!force && now - lastAt < wakeGapMs()) return;
@@ -4581,8 +4586,10 @@ export default function Spaces({
           !(result.invitations ?? []).some((item) => item.id === latestInvitationId.current)
         )
           latestChoose.current(result.spaces[0]?.id, undefined, true, currentSelection.dmId, currentSelection.visit);
-        if (currentDetailId && available.has(currentDetailId) && !membershipSubmitting.current) {
+        if (detail && currentDetailId && available.has(currentDetailId) && !membershipSubmitting.current) {
+          const session = feedSession();
           const next = await getSpace(currentDetailId);
+          checked = { spaceId: currentDetailId, session };
           // Replacing forgets every visited channel's saved history in the
           // space, so an unchanged poll result must not cost a refetch later.
           if (
@@ -4611,7 +4618,12 @@ export default function Spaces({
     };
     refreshMembership.current = () => void refresh(true);
     const onFocusOrVisible = () => void refresh(false);
-    const stopPoll = shellPoll(() => void refresh(true));
+    const stopPoll = shellPoll(() => {
+      const session = feedSession();
+      const fresh =
+        session !== undefined && checked?.session === session && checked.spaceId === shownDetail.current?.space.id;
+      void refresh(true, !fresh);
+    });
     window.addEventListener("focus", onFocusOrVisible);
     document.addEventListener("visibilitychange", onFocusOrVisible);
     return () => {

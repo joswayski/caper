@@ -862,6 +862,13 @@ pub struct Live {
     /// `space.permissions` asked for the open space again: the next
     /// membership answer replaces it whole.
     permissions_fresh: bool,
+    /// The account feed is live, so `space.permissions` reports every change
+    /// to the open space...
+    feed_live: bool,
+    /// ...and this space's detail was read since it came up: the membership
+    /// poll reads only the spaces list until another space opens, the feed
+    /// reconnects, or `space.permissions` arrives.
+    detail_checked: Option<String>,
     /// The last roles request (`Live::roles`).
     roles_request: u64,
     invite_focus: Option<(u64, String)>,
@@ -1200,6 +1207,8 @@ impl Live {
             membership_pending: false,
             order_revision: 0,
             permissions_fresh: false,
+            feed_live: false,
+            detail_checked: None,
             roles_request: 0,
             invite_focus: None,
         }
@@ -2124,6 +2133,8 @@ impl Live {
         self.load_notifications();
         // Mentions and DMs toast while the window isn't showing them.
         self.account_epoch = self.generation;
+        self.feed_live = false;
+        self.detail_checked = None;
         // Another account's scheduled messages never show.
         self.scheduled.clear();
         self.schedule_pending = None;
@@ -5948,6 +5959,7 @@ impl Live {
     /// for fresh bits; an older refresh's answer is passed over.
     fn permissions_changed(&mut self) {
         self.permissions_fresh = true;
+        self.detail_checked = None;
         self.membership_pending = false;
         self.refresh_membership();
     }
@@ -6256,13 +6268,20 @@ impl Live {
         }
         self.membership_pending = true;
         self.membership_request += 1;
+        let space = self.space.clone().filter(|space| {
+            self.direct.is_none()
+                && !(self.feed_live && self.detail_checked.as_ref() == Some(space))
+        });
+        if self.feed_live && space.is_some() {
+            self.detail_checked.clone_from(&space);
+        }
         self.worker.send(Command::RefreshMembership {
             epoch: self.account_epoch,
             request: self.membership_request,
             revision: self.order_revision,
             navigation: self.navigation,
             token,
-            space: self.space.clone().filter(|_| self.direct.is_none()),
+            space,
         });
     }
 
@@ -8864,9 +8883,19 @@ impl Live {
                 epoch,
                 event: gateway::ProfileEvent::Ready,
             } if epoch == self.account_epoch => {
+                // Nothing is replayed: the open space is read again too.
+                self.feed_live = true;
+                self.detail_checked = None;
                 // Scheduled messages reload with the drafts.
                 self.scheduled_ready();
                 out.push(Update::DraftsReady);
+            }
+            Event::Profiles {
+                epoch,
+                event: gateway::ProfileEvent::Lost,
+            } if epoch == self.account_epoch => {
+                self.feed_live = false;
+                self.detail_checked = None;
             }
             Event::Profiles {
                 epoch,

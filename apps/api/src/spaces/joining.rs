@@ -31,7 +31,7 @@ pub(super) async fn join_channel(
     Path((space, channel)): Path<(String, String)>,
 ) -> Result<Json<Channel>, ApiError> {
     let mut tx = pool(&state)?.begin().await.map_err(database_error)?;
-    let (_, id, name, private, _, category_id) =
+    let (space_id, id, name, private, _, category_id) =
         member_channel(&mut tx, &space, &channel, principal.user.id).await?;
     // Grants, overwrites and Administrator decide who sees a channel.
     let visible: bool = sqlx::query_scalar("SELECT public.can_view_channel($1,$2)")
@@ -52,6 +52,7 @@ pub(super) async fn join_channel(
     .await
     .map_err(database_error)?;
     tx.commit().await.map_err(database_error)?;
+    crate::profiles::own_detail_changed(&state, space_id, principal.user.id);
     Ok(Json(Channel {
         id: channel,
         space_id: space,
@@ -69,7 +70,7 @@ pub(super) async fn leave_channel(
     Path((space, channel)): Path<(String, String)>,
 ) -> Result<StatusCode, ApiError> {
     let mut tx = pool(&state)?.begin().await.map_err(database_error)?;
-    let (_, id, _, private, admin, _) =
+    let (space_id, id, _, private, admin, _) =
         member_channel(&mut tx, &space, &channel, principal.user.id).await?;
     if private && !admin {
         let granted: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM public.channel_members WHERE channel_id=$1 AND user_id=$2 AND deleted_at IS NULL)")
@@ -97,6 +98,11 @@ pub(super) async fn leave_channel(
             .bind(id).bind(principal.user.id).execute(&mut *tx).await.map_err(database_error)?;
     }
     tx.commit().await.map_err(database_error)?;
+    if private && !admin {
+        crate::profiles::detail_changed(&state, space_id);
+    } else {
+        crate::profiles::own_detail_changed(&state, space_id, principal.user.id);
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -187,6 +193,7 @@ pub(super) async fn add_channel_member(
     .map_err(database_error)?;
     let admin = crate::feedback::team_member(&mut tx, Some(member.0)).await?;
     tx.commit().await.map_err(database_error)?;
+    crate::profiles::detail_changed(&state, space_id);
     Ok((
         StatusCode::CREATED,
         Json(Member {
@@ -250,7 +257,7 @@ pub(super) async fn remove_channel_member(
             .bind(id).bind(target).execute(&mut *tx).await.map_err(database_error)?;
     }
     tx.commit().await.map_err(database_error)?;
-    crate::profiles::permissions_changed(&state, space_id);
+    crate::profiles::detail_changed(&state, space_id);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -288,7 +295,7 @@ pub(super) async fn accept_channel_invitation(
     .await
     .map_err(database_error)?;
     tx.commit().await.map_err(database_error)?;
-    crate::profiles::permissions_changed(&state, space_id);
+    crate::profiles::detail_changed(&state, space_id);
     Ok(Json(Channel {
         id: channel,
         space_id: space,
@@ -306,12 +313,14 @@ pub(super) async fn decline_channel_invitation(
     Path((space, channel)): Path<(String, String)>,
 ) -> Result<StatusCode, ApiError> {
     let mut tx = pool(&state)?.begin().await.map_err(database_error)?;
-    let (_, id, _, _, _, _) = member_channel(&mut tx, &space, &channel, principal.user.id).await?;
+    let (space_id, id, _, _, _, _) =
+        member_channel(&mut tx, &space, &channel, principal.user.id).await?;
     let changed = sqlx::query("UPDATE public.channel_invitations SET status='declined',updated_at=now() WHERE channel_id=$1 AND user_id=$2 AND status='pending' AND updated_at > now()-interval '7 days'")
         .bind(id).bind(principal.user.id).execute(&mut *tx).await.map_err(database_error)?;
     if changed.rows_affected() != 1 {
         return Err(not_found());
     }
     tx.commit().await.map_err(database_error)?;
+    crate::profiles::detail_changed(&state, space_id);
     Ok(StatusCode::NO_CONTENT)
 }

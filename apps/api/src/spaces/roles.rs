@@ -285,7 +285,7 @@ pub(super) async fn create_role(
     )
     .await?;
     tx.commit().await.map_err(database_error)?;
-    crate::profiles::permissions_changed(&state, space_id);
+    crate::profiles::detail_changed(&state, space_id);
     Ok((StatusCode::CREATED, Json(role(&row))))
 }
 
@@ -363,7 +363,7 @@ pub(super) async fn update_role(
         .await?;
     }
     tx.commit().await.map_err(database_error)?;
-    crate::profiles::permissions_changed(&state, space_id);
+    crate::profiles::detail_changed(&state, space_id);
     Ok(Json(role(&row)))
 }
 
@@ -408,7 +408,7 @@ pub(super) async fn delete_role(
     )
     .await?;
     tx.commit().await.map_err(database_error)?;
-    crate::profiles::permissions_changed(&state, space_id);
+    crate::profiles::detail_changed(&state, space_id);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -483,7 +483,7 @@ pub(super) async fn order_roles(
         .await?;
     }
     tx.commit().await.map_err(database_error)?;
-    crate::profiles::permissions_changed(&state, space_id);
+    crate::profiles::detail_changed(&state, space_id);
     Ok(Json(
         json!({"roles":space_roles(pool(&state)?, space_id).await?}),
     ))
@@ -595,7 +595,7 @@ pub(super) async fn set_member_roles(
     let role_ids = json!(role_ids);
     tx.commit().await.map_err(database_error)?;
     if old != new {
-        crate::profiles::permissions_changed(&state, space_id);
+        crate::profiles::detail_changed(&state, space_id);
     }
     Ok(Json(json!({ "roleIds": role_ids })))
 }
@@ -774,7 +774,7 @@ async fn set_overwrite(
     }
     tx.commit().await.map_err(database_error)?;
     if old != (allow, deny) {
-        crate::profiles::permissions_changed(state, space_id);
+        crate::profiles::detail_changed(state, space_id);
     }
     if allow == 0 && deny == 0 {
         return Ok((StatusCode::NO_CONTENT, Json(Value::Null)));

@@ -34,12 +34,24 @@ pub(crate) fn space_changed(state: &AppState, space: i64) {
     });
 }
 
-/// After a committed role, member-role, overwrite or private-grant change:
-/// members reload the space for their new bits. Returns at once.
-pub(crate) fn permissions_changed(state: &AppState, space: i64) {
+/// After a committed change to what a space shows its members: channels,
+/// categories, members, roles, member roles, overwrites or private grants.
+/// Members reload the space (`space.permissions`, named for its first use),
+/// so no client has to poll it. Returns at once.
+pub(crate) fn detail_changed(state: &AppState, space: i64) {
+    publish_detail(state, space, None);
+}
+
+/// After a change only `user` sees in the space, such as which channels they
+/// joined: their other devices reload it.
+pub(crate) fn own_detail_changed(state: &AppState, space: i64, user: i64) {
+    publish_detail(state, space, Some(user));
+}
+
+fn publish_detail(state: &AppState, space: i64, only: Option<i64>) {
     let state = state.clone();
     tokio::spawn(async move {
-        if publish_permissions(&state, space).await.is_err() {
+        if publish_permissions(&state, space, only).await.is_err() {
             tracing::warn!(
                 event_name = "space_permissions_update_skipped",
                 "space permissions update was not published"
@@ -48,13 +60,15 @@ pub(crate) fn permissions_changed(state: &AppState, space: i64) {
     });
 }
 
-async fn publish_permissions(state: &AppState, space: i64) -> Result<(), ()> {
+async fn publish_permissions(state: &AppState, space: i64, only: Option<i64>) -> Result<(), ()> {
     let pool = state.database.as_ref().ok_or(())?;
     let (id, audience): (String, Vec<i64>) = sqlx::query_as(
-        "SELECT s.external_id, ARRAY(SELECT user_id FROM public.space_members WHERE space_id=s.id AND deleted_at IS NULL)
+        "SELECT s.external_id, ARRAY(SELECT user_id FROM public.space_members
+                WHERE space_id=s.id AND deleted_at IS NULL AND ($2::bigint IS NULL OR user_id=$2))
          FROM public.spaces s WHERE s.id=$1",
     )
     .bind(space)
+    .bind(only)
     .fetch_one(pool)
     .await
     .map_err(|_| ())?;

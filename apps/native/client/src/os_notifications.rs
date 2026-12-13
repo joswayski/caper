@@ -353,6 +353,7 @@ pub fn watch(
         let mut retractions = Retractions::default();
         while !stop.load(Ordering::Relaxed) {
             let mut proven = false;
+            let mut live = false;
             let result = (|| {
                 let mut connection = Connection::open(&url, Some(&token), &stop)?;
                 connection.poll(true)?;
@@ -392,6 +393,7 @@ pub fn watch(
                         // Live from here, on every socket: what was missed
                         // meanwhile (drafts) loads again.
                         Some("subscribed") if frame["id"] == crate::gateway::PROFILES => {
+                            live = true;
                             profiles(crate::gateway::ProfileEvent::Ready);
                         }
                         // An older gateway without `profiles`: live updates are
@@ -433,6 +435,9 @@ pub fn watch(
                 }
                 Ok::<(), Failure>(())
             })();
+            if live {
+                profiles(crate::gateway::ProfileEvent::Lost);
+            }
             if matches!(result, Err(Failure::Denied(_))) {
                 break;
             }
@@ -1415,6 +1420,13 @@ mod tests {
             .unwrap();
         assert!(
             matches!(&space, crate::gateway::ProfileEvent::Space(space) if space.name == "Friends")
+        );
+        assert_eq!(
+            received_profiles
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap(),
+            crate::gateway::ProfileEvent::Lost,
+            "the migration ends live changes; the old gateway never makes them live again"
         );
         let alert = received_alerts
             .recv_timeout(Duration::from_secs(5))

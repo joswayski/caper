@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { setAccountFeedLive, shellPoll } from "../account/shell-poll.ts";
+import { feedSession, setAccountFeedLive, shellPoll } from "../account/shell-poll.ts";
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => {
@@ -29,4 +29,18 @@ test("the shell poll runs every 15 seconds without the live feed and every minut
   stop();
   vi.advanceTimersByTime(60_000);
   expect(run).toHaveBeenCalledTimes(7);
+});
+
+test("the feed session is unset while the feed is down and new after every reconnect", () => {
+  expect(feedSession()).toBeUndefined();
+  setAccountFeedLive(true);
+  const first = feedSession();
+  expect(first).toBeDefined();
+  // A repeated status report is the same connection: nothing was missed.
+  setAccountFeedLive(true);
+  expect(feedSession()).toBe(first);
+  setAccountFeedLive(false);
+  expect(feedSession()).toBeUndefined();
+  setAccountFeedLive(true);
+  expect(feedSession()).not.toBe(first);
 });

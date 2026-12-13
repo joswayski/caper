@@ -519,6 +519,7 @@ async fn set_join_channel(
         .await
         .map_err(database_error)?;
     tx.commit().await.map_err(database_error)?;
+    crate::profiles::detail_changed(&state, space_id);
     Ok(Json(json!({ "channelId": input.channel_id })))
 }
 
@@ -1144,6 +1145,7 @@ async fn delete_space(
         .await
         .map_err(database_error)?;
     tx.commit().await.map_err(database_error)?;
+    crate::profiles::detail_changed(&state, id);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1204,6 +1206,7 @@ async fn create_channel(
     )
     .await?;
     tx.commit().await.map_err(database_error)?;
+    crate::profiles::detail_changed(&state, space_id);
     Ok((
         StatusCode::CREATED,
         Json(Channel {
@@ -1268,9 +1271,7 @@ async fn update_channel(
             .bind(&channel).execute(&mut *tx).await.map_err(database_error)?;
     }
     tx.commit().await.map_err(database_error)?;
-    if was_private != input.private {
-        crate::profiles::permissions_changed(&state, space_id);
-    }
+    crate::profiles::detail_changed(&state, space_id);
     Ok(Json(Channel {
         id: channel,
         space_id: space,
@@ -1320,6 +1321,7 @@ async fn create_category(
     .await
     .map_err(database_error)?;
     tx.commit().await.map_err(database_error)?;
+    crate::profiles::detail_changed(&state, space_id);
     Ok((
         StatusCode::CREATED,
         Json(Category {
@@ -1355,6 +1357,7 @@ async fn update_category(
         .await
         .map_err(database_error)?;
     tx.commit().await.map_err(database_error)?;
+    crate::profiles::detail_changed(&state, space_id);
     Ok(Json(Category {
         id: category,
         name,
@@ -1383,6 +1386,7 @@ async fn delete_category(
         .await
         .map_err(database_error)?;
     tx.commit().await.map_err(database_error)?;
+    crate::profiles::detail_changed(&state, space_id);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1411,6 +1415,7 @@ async fn set_channel_category(
         return Err(not_found());
     }
     tx.commit().await.map_err(database_error)?;
+    crate::profiles::detail_changed(&state, space_id);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1439,6 +1444,7 @@ async fn delete_channel(
     )
     .await?;
     tx.commit().await.map_err(database_error)?;
+    crate::profiles::detail_changed(&state, space_id);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1682,6 +1688,7 @@ async fn accept_invitation(
     let announced = crate::chat::announce_join(&mut tx, id, principal.user.id).await?;
     let held = held_permissions(&mut tx, id, principal.user.id).await?;
     tx.commit().await.map_err(database_error)?;
+    crate::profiles::detail_changed(&state, id);
     crate::chat::wake(&state, announced);
     Ok(Json(Space {
         id: space,
@@ -1836,6 +1843,7 @@ async fn remove_space_member(
     .await
     .map_err(database_error)?;
     tx.commit().await.map_err(database_error)?;
+    crate::profiles::detail_changed(&state, space_id);
     Ok(StatusCode::NO_CONTENT)
 }
 

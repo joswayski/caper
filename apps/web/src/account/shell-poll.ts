@@ -9,10 +9,21 @@ export const POLL_MS = 15_000;
 export const LIVE_POLL_MS = 60_000;
 
 let live = false;
+let session = 0;
 
 /** Reported by the notification feed's subscription, once per tab. */
 export function setAccountFeedLive(next: boolean) {
+  if (next && !live) session += 1;
   live = next;
+}
+
+/**
+ * Which connection of the live feed is up, or `undefined` while it is down.
+ * Events are not replayed, so state checked during one connection is current
+ * for as long as that connection lasts, and needs a refetch after a reconnect.
+ */
+export function feedSession() {
+  return live ? session : undefined;
 }
 
 /**

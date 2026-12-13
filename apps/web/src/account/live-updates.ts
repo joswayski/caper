@@ -31,7 +31,7 @@ export function applyLiveUpdate(
     scheduled?: unknown;
     spaceId?: unknown;
   } | null;
-  // Roles, member roles or channel overwrites changed: the space's bits are stale.
+  // Something the space shows its members changed (channels, members, roles, grants): reload it.
   if (event?.type === "space.permissions")
     return typeof event.spaceId === "string" && event.spaceId ? onPermissions?.(event.spaceId) : undefined;
   if (event?.type === "draft.updated") return receiveServerDraft(event.draft);

@@ -2024,14 +2024,15 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                 // Live again after a drop: one refresh covers what the gap may have missed. (A return to the app
                 // reopens the feed on purpose and refreshes in setForeground instead.)
                 if (live && notificationsDropped) { notificationsDropped = false; refreshShell() }
-                while (true) { delay(shellPollIntervalMs(live)); if (foreground) refreshShell() }
+                // While live, `space.permissions` reports every change to the open space: only the list is polled.
+                while (true) { delay(shellPollIntervalMs(live)); if (foreground) refreshShell(withDetail = !live) }
             }
         }
     }
 
-    /** What the timer polls: voice activity, the DM list, unread state (with threads) and the space list and detail. */
-    private fun refreshShell() {
-        refreshVoiceActivity(); refreshDirectConversations(); refreshUnreadSpaces(); refreshMembership()
+    /** What the timer polls: voice activity, the DM list, unread state (with threads) and the space list and, [withDetail], the open space. */
+    private fun refreshShell(withDetail: Boolean = true) {
+        refreshVoiceActivity(); refreshDirectConversations(); refreshUnreadSpaces(); refreshMembership(withDetail)
     }
 
     private fun refreshVoiceActivity() {
@@ -2328,7 +2329,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
      * changed elsewhere, appear without a restart. A change made here meanwhile wins over the older snapshot, and a
      * failed read keeps what is shown: an outage is not revocation.
      */
-    private fun refreshMembership() {
+    private fun refreshMembership(withDetail: Boolean = true) {
         val token = accountToken ?: return
         val start = mutable.value
         if (!foreground || start.screen != SessionScreen.Home || start.busy || membershipChanges > 0 || membershipRefresh?.isActive == true) return
@@ -2360,7 +2361,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     return@launch
                 }
-                if (known.selectedDirectId != null || known.visit != null || known.feedbackShown) return@launch
+                if (!withDetail || known.selectedDirectId != null || known.visit != null || known.feedbackShown) return@launch
                 val navigation = generation
                 val since = profileEventCount
                 val detail = api.space(token, open)

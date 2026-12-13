@@ -154,9 +154,9 @@ pub enum ProfileEvent {
     Person(crate::model::Person),
     /// `space.updated`: a space you belong to was renamed or got a new icon.
     Space(crate::model::Space),
-    /// `space.permissions`: roles, member roles, overwrites or private
-    /// grants changed in this space (its id). Clients reload the space and
-    /// the spaces list for fresh bits.
+    /// `space.permissions`: something this space shows its members changed
+    /// (channels, categories, members, roles, overwrites or grants; its id).
+    /// Clients reload the space and the spaces list.
     Permissions(String),
     /// `notification.retracted`: this message (id) was deleted, so the
     /// notification shown for it is taken back. The account feed handles it.
@@ -175,6 +175,9 @@ pub enum ProfileEvent {
     /// Nothing is replayed, so clients reload what it carries (drafts and
     /// scheduled messages).
     Ready,
+    /// The socket that reported `Ready` closed: changes are not live until
+    /// the next `Ready`, so clients poll what they otherwise skip.
+    Lost,
 }
 
 /// A `profiles` event frame, or `None` for other frames, unknown event types
