@@ -4115,7 +4115,7 @@ impl App {
                 if let Some(popover) = popover_ref.upgrade() {
                     popover.popdown();
                 }
-                app.open_schedule(crate::scheduling::Target::Compose, None);
+                app.open_schedule(scheduling::Target::Compose, None);
             });
             menu.append(&schedule);
         }

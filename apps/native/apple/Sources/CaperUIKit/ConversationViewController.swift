@@ -758,6 +758,14 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
             guard let self else { return }
             let composer = self.composer
             if composer.showsDrawer { composer.hideDrawer(keyboard: true); return }
+            let scheduleAction: (@MainActor () -> Void)?
+            if self.model.chat.showsSchedule {
+                scheduleAction = { [weak composer] in
+                    if let action = composer?.scheduleTapped { action() }
+                }
+            } else {
+                scheduleAction = nil
+            }
             // Docked below the message box, in the keyboard's place.
             guard let drawer = UIKitHosting.attachDrawer(chat: self.model.chat, presenter: { [weak self] in self },
                                                          dockInset: self.view.window?.safeAreaInsets.bottom ?? 0, dockHeight: composer.drawerHeight,
@@ -766,7 +774,7 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
                                                          dockMoved: { [weak composer] in composer?.drawerDidMove($0) },
                                                          dockOverflow: { [weak composer] in composer?.drawerOverflow ?? 0 },
                                                          startVoiceNote: { [weak self] in self?.voice.startVoiceNote() },
-                                                         schedule: self.model.chat.showsSchedule ? { [weak self] in self?.composer.scheduleTapped?() } : nil,
+                                                         schedule: scheduleAction,
                                                          canSchedule: { [weak self] in self?.model.chat.canSchedule ?? false },
                                                          close: { [weak composer] in composer?.hideDrawer(keyboard: false) }) else { return }
             composer.showDrawer(drawer)
