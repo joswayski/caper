@@ -3,7 +3,7 @@
 //! entry only with a newer revision, and a stop stays as a tombstone so a
 //! late start can't revive it; entries expire after 6 s; a message from an
 //! author ends their typing. Your typing is sent when the draft changes (at
-//! most every 0.5 s) and stops 0.5 s after the last change or when the draft
+//! most every 2 s) and stops 0.5 s after the last change or when the draft
 //! empties. The row above the composer names who types, with a lone
 //! typist's typing status (`indicator`).
 use caper_client::model::TypingStatus;
@@ -12,8 +12,11 @@ use std::time::{Duration, Instant};
 
 /// How long a typing (or stop) entry lasts without a newer update.
 const SHOWN: Duration = Duration::from_secs(6);
-/// Your typing is resent at most this often, and stops after this pause.
-const PULSE: Duration = Duration::from_millis(500);
+/// Your typing is resent at most this often while you type; others show it
+/// for [`SHOWN`] after each start...
+const PULSE: Duration = Duration::from_secs(2);
+/// ...and stops after this pause.
+const IDLE: Duration = Duration::from_millis(500);
 /// Entries kept at most, as web and egui cap them.
 const MAX: usize = 64;
 
@@ -157,13 +160,12 @@ impl Typing {
         let before = self.typers.iter().filter(|t| t.typing).count();
         self.typers.retain(|t| t.expires > now);
         let changed = self.typers.iter().filter(|t| t.typing).count() != before;
-        let send = if self.sent.is_some()
-            && self.edited.is_none_or(|at| now.duration_since(at) >= PULSE)
-        {
-            self.stop()
-        } else {
-            None
-        };
+        let send =
+            if self.sent.is_some() && self.edited.is_none_or(|at| now.duration_since(at) >= IDLE) {
+                self.stop()
+            } else {
+                None
+            };
         (send, changed)
     }
 
@@ -245,29 +247,38 @@ mod tests {
             "a caret move isn't typing"
         );
         assert_eq!(t.edited("h", t0), Some(true));
-        assert_eq!(t.edited("hi", ms(300)), None, "at most every 0.5 s");
+        assert_eq!(t.edited("hi", ms(300)), None, "at most every 2 s");
         assert_eq!(t.tick(ms(700)).0, None, "edited 0.4 s ago");
-        assert_eq!(t.edited("hi!", ms(600)), Some(true));
-        assert_eq!(t.tick(ms(1100)).0, Some(false));
-        assert_eq!(t.tick(ms(1200)).0, None, "stopped once");
-        assert_eq!(t.edited("  ", ms(1300)), None, "nothing stands to stop");
-        assert_eq!(t.edited("a", ms(1400)), Some(true));
+        assert_eq!(t.edited("hi!", ms(600)), None, "still within 2 s");
+        assert_eq!(t.edited("hi!!", ms(1000)), None);
+        assert_eq!(t.tick(ms(1400)).0, None, "edited 0.4 s ago");
+        assert_eq!(t.edited("hi!!!", ms(1400)), None);
         assert_eq!(
-            t.edited("", ms(1500)),
+            t.edited("hi!!!!", ms(2000)),
+            Some(true),
+            "2 s since the last start"
+        );
+        assert_eq!(t.tick(ms(2400)).0, None, "edited 0.4 s ago");
+        assert_eq!(t.tick(ms(2500)).0, Some(false), "0.5 s pause stops it");
+        assert_eq!(t.tick(ms(2600)).0, None, "stopped once");
+        assert_eq!(t.edited("  ", ms(2700)), None, "nothing stands to stop");
+        assert_eq!(t.edited("a", ms(2800)), Some(true));
+        assert_eq!(
+            t.edited("", ms(2900)),
             Some(false),
             "sending empties the draft"
         );
-        t.edited("b", ms(1600));
+        t.edited("b", ms(3000));
         assert_eq!(t.stop(), Some(false));
         assert_eq!(t.stop(), None);
         t.clear();
         assert_eq!(
-            t.edited("unknown", ms(1700)),
+            t.edited("unknown", ms(3100)),
             None,
             "after a clear, adopted"
         );
         t.adopt("other draft");
-        assert_eq!(t.edited("other draft", ms(1800)), None, "restoring a draft");
-        assert_eq!(t.edited("other drafts", ms(1900)), Some(true));
+        assert_eq!(t.edited("other draft", ms(3200)), None, "restoring a draft");
+        assert_eq!(t.edited("other drafts", ms(3300)), Some(true));
     }
 }
