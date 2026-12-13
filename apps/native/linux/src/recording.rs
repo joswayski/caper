@@ -244,8 +244,9 @@ impl App {
                     };
                     let peaks = preview
                         .prepared
-                        .waveform
-                        .as_deref()
+                        .voice
+                        .as_ref()
+                        .and_then(|v| v.waveform.as_deref())
                         .and_then(voice_note::decode_base64)
                         .unwrap_or_default();
                     draw_preview_cairo(cr, width, height, &peaks, progress, &preview.seed);

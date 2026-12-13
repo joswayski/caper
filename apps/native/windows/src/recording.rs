@@ -112,7 +112,7 @@ impl Recording {
 pub struct Dictation {
     key: u64,
     channel: String,
-    prepared: Arc<Prepared>,
+    pub(crate) prepared: Arc<Prepared>,
     error: Option<String>,
     /// Whether the user clicked `↑` (finish & send immediately).
     send_after: bool,
@@ -422,7 +422,12 @@ pub(crate) fn draw_preview_strata(
             },
         ];
         let collection = unsafe {
-            dc.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?
+            ID2D1RenderTarget::CreateGradientStopCollection(
+                dc,
+                &stops,
+                D2D1_GAMMA_2_2,
+                D2D1_EXTEND_MODE_CLAMP,
+            )?
         };
         let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
             startPoint: Vector2 {
@@ -1452,8 +1457,9 @@ impl App {
                 );
                 let peaks = v
                     .prepared
-                    .waveform
-                    .as_deref()
+                    .voice
+                    .as_ref()
+                    .and_then(|v| v.waveform.as_deref())
                     .and_then(voice_note::decode_base64)
                     .unwrap_or_default();
                 draw_preview_strata(g, dc, bars_rect, &peaks, progress, &v.seed)?;

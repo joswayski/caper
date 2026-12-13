@@ -1551,6 +1551,7 @@ mod tests {
         assert!(outer[48] > outer[2] * 4.0);
     }
 
+    #[test]
     #[ignore = "needs CAPER_FFMPEG (the bundled FFmpeg)"]
     fn ffmpeg_encodes_voice_messages_to_aac_in_mp4() {
         let samples: Vec<i16> = (0..SAMPLE_RATE as usize * 3)

@@ -525,6 +525,8 @@ impl App {
             label_right = jx - 6.0;
         }
         let own_call = live.voice.state.active_channel() == Some(id.as_str());
+        let own_pending =
+            own_call && matches!(self.voice_card(), Some(Card::Call(ref c)) if c.status.is_some());
         let summary = if own_call {
             if people.len() <= 1 {
                 match self.voice_card() {
