@@ -1527,7 +1527,11 @@ async fn execute(
     if command.channel_id.is_none() {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "channel not found"));
     }
-    identity.check(state).await?;
+    // A typing pulse's route checks its chat session's sign-in itself, and the
+    // socket's own session is rechecked every ten seconds.
+    if command.method != "typing" {
+        identity.check(state).await?;
+    }
     if *state.drain.borrow() {
         return Err(
             ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "gateway is draining")

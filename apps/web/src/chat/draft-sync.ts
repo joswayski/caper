@@ -2,7 +2,8 @@
 // sync"). The device copy stays the instant source; this decides when it goes
 // to the server and when a server draft replaces it:
 // 1. A local edit marks the draft dirty and saves it a second after typing
-//    stops (at once when it is cleared, as a send does, or on flush). One save
+//    stops (at once when it is cleared, as a send does, or on flush; clearing
+//    one the server is known not to hold needs no save). One save
 //    per draft at a time; a failed save stays dirty until the next edit or GET.
 // 2. A server draft applies unless the draft is dirty or it is not newer than
 //    the last `updatedAt` applied for it. A save's response counts as applied.
@@ -69,6 +70,12 @@ interface Entry {
   saving: boolean;
   /** Another save was asked for while one was in flight. */
   again: boolean;
+  /**
+   * Whether the server may hold text or files here; undefined until known.
+   * Clearing a draft the server never had (sending before its first save)
+   * needs no request.
+   */
+  held?: boolean;
 }
 
 export const SAVE_DELAY_MS = 1000;
@@ -142,6 +149,8 @@ export function createDraftSync({
 }) {
   const entries = new Map<string, Entry>();
   let stopped = false;
+  /** The conversations `GET /api/drafts` named, once it has answered. */
+  let listed: Set<string> | undefined;
   const entry = (ref: DraftRef) => {
     const id = draftId(ref);
     let found = entries.get(id);
@@ -151,6 +160,7 @@ export function createDraftSync({
         dirty: false,
         saving: false,
         again: false,
+        held: listed?.has(id),
       };
       entries.set(id, found);
     }
@@ -171,9 +181,10 @@ export function createDraftSync({
       item.again = true;
       return;
     }
+    const local = device.read(item.ref);
+    if (empty(local) && item.held === false) return markDirty(item, false);
     item.saving = true;
     item.again = false;
-    const local = device.read(item.ref);
     const files = local.files && { ids: local.files.ids.slice(0, MAX_FILES), spoilers: local.files.spoilers };
     try {
       const saved = await api.save({
@@ -189,6 +200,7 @@ export function createDraftSync({
       });
       if (stopped) return;
       if (item.applied === undefined || saved.updatedAt > item.applied) item.applied = saved.updatedAt;
+      item.held = !empty(local);
       // Edits made while it was in flight keep the draft dirty for their own save.
       if (sameDraft(device.read(item.ref), local)) markDirty(item, false);
     } catch {
@@ -203,8 +215,12 @@ export function createDraftSync({
   function receive(value: ServerDraft) {
     if (stopped) return;
     const item = entry(value);
+    const held = !!value.text || value.attachments.length > 0;
+    // Even a stale or overridden copy means the server may still hold text.
+    if (held) item.held = true;
     if (item.dirty || (item.applied !== undefined && value.updatedAt <= item.applied)) return;
     item.applied = value.updatedAt;
+    item.held = held;
     // Another tab of this account may have written the text already; the
     // files and this tab's open composer still have to follow.
     device.write(value);
@@ -233,6 +249,9 @@ export function createDraftSync({
       if (stopped) return;
       for (const draft of drafts) receive(draft);
       const known = new Set(drafts.map(draftId));
+      listed = known;
+      // Unlisted conversations hold nothing, unless a save here since says so.
+      for (const [id, item] of entries) if (item.held === undefined && !known.has(id)) item.held = false;
       for (const local of device.list()) if (!empty(local) && !known.has(draftId(local))) markDirty(entry(local), true);
       for (const item of entries.values()) if (item.dirty) void save(item);
     },

@@ -33,31 +33,32 @@ async fn list(
             _ => error,
         })?
         .id;
-    // One pass over this channel's replies (replies always share their root's
-    // channel) finds each thread's newest reply from someone else and whether
-    // the reader replied; only those threads are then checked against the
-    // root and the read position. Deleted replies are tombstones, not news.
+    // Only threads the reader started or replied in count, so start from the
+    // reader's own messages in this channel (a root is its own thread) rather
+    // than every reply the channel ever had. Each thread then reads its
+    // newest unread reply from someone else, newest first, stopping at the
+    // read position. Deleted replies are tombstones, not news.
     let rows: Vec<(String, i64)> = sqlx::query_as(
-        "WITH replies AS (
-           SELECT reply.thread_root_id AS root_id,reply.channel_seq,author.user_id=$2 AS mine,
-                  reply.deleted_at IS NULL AND author.user_id<>$2
-                    AND EXISTS(SELECT 1 FROM public.users u WHERE u.id=author.user_id AND u.deleted_at IS NULL)
-                    AND NOT EXISTS(SELECT 1 FROM public.notification_inbox_reads ir WHERE ir.user_id=$2 AND ir.item_id='m:' || reply.id AND ir.revoked_at IS NULL)
-                    AND NOT EXISTS(SELECT 1 FROM public.user_blocks b WHERE b.blocker_id=$2
-                                   AND b.blocked_id=author.user_id AND b.deleted_at IS NULL) AS counts
-           FROM public.messages reply JOIN public.chat_sessions author ON author.id=reply.session_id
-           WHERE reply.channel_id=$1 AND reply.thread_root_id IS NOT NULL
-         ), threads AS (
-           SELECT root_id,max(channel_seq) FILTER (WHERE counts) AS seq,bool_or(mine) AS replied
-           FROM replies GROUP BY root_id
-           HAVING bool_or(counts)
+        "WITH roots AS (
+           SELECT DISTINCT COALESCE(m.thread_root_id,m.id) AS id
+           FROM public.chat_sessions s JOIN public.messages m ON m.session_id=s.id AND m.channel_id=$1
+           WHERE s.user_id=$2
          )
-         SELECT root.external_id,t.seq FROM threads t
-         JOIN public.messages root ON root.id=t.root_id
-         JOIN public.chat_sessions root_author ON root_author.id=root.session_id
+         SELECT root.external_id,latest.seq FROM roots
+         JOIN public.messages root ON root.id=roots.id
          LEFT JOIN public.thread_reads r ON r.thread_root_id=root.id AND r.user_id=$2
-         WHERE root.channel_id=$1 AND root.thread_root_id IS NULL AND t.seq>COALESCE(r.seq,0)
-           AND (t.replied OR root_author.user_id=$2)
+         JOIN LATERAL (
+           SELECT reply.channel_seq AS seq
+           FROM public.messages reply JOIN public.chat_sessions author ON author.id=reply.session_id
+           WHERE reply.thread_root_id=root.id AND reply.channel_seq>COALESCE(r.seq,0)
+             AND reply.deleted_at IS NULL AND author.user_id<>$2
+             AND EXISTS(SELECT 1 FROM public.users u WHERE u.id=author.user_id AND u.deleted_at IS NULL)
+             AND NOT EXISTS(SELECT 1 FROM public.notification_inbox_reads ir WHERE ir.user_id=$2 AND ir.item_id='m:' || reply.id AND ir.revoked_at IS NULL)
+             AND NOT EXISTS(SELECT 1 FROM public.user_blocks b WHERE b.blocker_id=$2
+                            AND b.blocked_id=author.user_id AND b.deleted_at IS NULL)
+           ORDER BY reply.channel_seq DESC LIMIT 1
+         ) latest ON true
+         WHERE root.channel_id=$1 AND root.thread_root_id IS NULL
          ORDER BY root.external_id",
     )
     .bind(channel)

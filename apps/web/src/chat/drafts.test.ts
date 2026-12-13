@@ -130,6 +130,33 @@ describe("draft sync", () => {
     expect(save).toHaveBeenCalledTimes(3);
   });
 
+  it("clears without a save only where the server is known to hold nothing", async () => {
+    const other = { channelId: "chan00000002", threadRootId: null };
+    const { save, sync, type } = setup();
+    // Before GET answers, a clear still saves: the server may hold text.
+    type("early", other);
+    type("", other);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(save).toHaveBeenCalledExactlyOnceWith({ ...other, text: "" });
+    sync.loaded([{ ...other, text: "from my phone", attachments: [], updatedAt: stamp(1) }]);
+    save.mockClear();
+    // Sent before its first save, in a conversation the server had nothing for.
+    type("hi");
+    type("");
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(save).not.toHaveBeenCalled();
+    // The other conversation's server draft still has to be cleared.
+    type("", other);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(save).toHaveBeenCalledExactlyOnceWith({ ...other, text: "" });
+    // Once a save put text on the server, clearing it saves again.
+    type("hello");
+    await vi.advanceTimersByTimeAsync(1_000);
+    type("");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(save.mock.calls.map(([draft]) => draft.text)).toEqual(["", "hello", ""]);
+  });
+
   it("saves one draft at a time, in order", async () => {
     const { save, sync, type } = setup();
     let finish!: () => void;

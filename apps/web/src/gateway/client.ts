@@ -174,6 +174,7 @@ export class AppGateway {
       window.addEventListener("keydown", this.activity);
       window.addEventListener("touchstart", this.activity, { passive: true });
       window.addEventListener("input", this.activity, { passive: true });
+      window.addEventListener("online", this.online);
     }
   }
 
@@ -377,6 +378,7 @@ export class AppGateway {
     this.active = undefined;
     this.candidate = undefined;
     if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+      window.removeEventListener("online", this.online);
       window.removeEventListener("pointerdown", this.activity);
       window.removeEventListener("pointermove", this.activity);
       window.removeEventListener("keydown", this.activity);
@@ -769,12 +771,25 @@ export class AppGateway {
 
   private scheduleReconnect(replacement: boolean) {
     if (this.reconnectTimer || (!this.subscriptions.size && !this.commands.size)) return;
-    const delay = Math.round(Math.min(250 * 2 ** Math.min(this.reconnects++, 5), 5_000) * (0.75 + this.random() * 0.5));
+    // Offline, retries can't succeed: back off to half a minute, and let the
+    // network coming back (`online`) reconnect at once.
+    const offline = typeof navigator !== "undefined" && navigator.onLine === false;
+    const delay = Math.round(
+      Math.min(250 * 2 ** Math.min(this.reconnects++, 7), offline ? 30_000 : 5_000) * (0.75 + this.random() * 0.5),
+    );
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = undefined;
       this.open(replacement && !!this.active);
     }, delay);
   }
+
+  private readonly online = () => {
+    if (!this.reconnectTimer) return;
+    clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = undefined;
+    this.reconnects = 0;
+    this.scheduleReconnect(false);
+  };
 
   private finishCommand(id: string, value?: unknown, error?: unknown) {
     const pending = this.commands.get(id);
