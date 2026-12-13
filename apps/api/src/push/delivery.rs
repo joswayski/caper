@@ -343,17 +343,12 @@ impl BatchContext {
                 .await
                 .unwrap_or_default()
         };
-        let badges: std::collections::HashMap<i64, i64> = stream::iter(badge_users)
-            .map(|recipient_id| async move {
-                super::badge::count(&workers.pool, recipient_id)
-                    .await
-                    .ok()
-                    .map(|count| (recipient_id, count))
-            })
-            .buffer_unordered(CONCURRENCY)
-            .filter_map(std::future::ready)
-            .collect()
-            .await;
+        let badges: std::collections::HashMap<i64, i64> =
+            super::badge::counts(&workers.pool, badge_users)
+                .await
+                .into_iter()
+                .filter_map(|(recipient_id, count)| Some((recipient_id, count?)))
+                .collect();
         Self {
             active,
             connected,

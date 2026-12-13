@@ -63,9 +63,28 @@ pub(super) struct ChannelFeed {
     /// Accounts subscribed on this pod, with how many subscriptions each
     /// holds, so a durable event rechecks all of them in one query.
     subscribers: Mutex<HashMap<Subscriber, usize>>,
+    /// The shared check typing and upload progress reuse for a second, and
+    /// when it started.
+    ephemeral: Mutex<Option<(tokio::time::Instant, SharedCell)>>,
 }
 
+type SharedCell = Arc<tokio::sync::OnceCell<Option<SharedCheck>>>;
+
 impl ChannelFeed {
+    /// A shared check for ephemeral events: one query a second for all of
+    /// this pod's subscribers, rather than one per subscriber.
+    fn ephemeral_check(&self) -> SharedCell {
+        let mut current = self.ephemeral.lock().unwrap();
+        match &*current {
+            Some((at, cell)) if at.elapsed() < EPHEMERAL_RECHECK => cell.clone(),
+            _ => {
+                let cell = SharedCell::default();
+                *current = Some((tokio::time::Instant::now(), cell.clone()));
+                cell
+            }
+        }
+    }
+
     /// Counts `identity` among this feed's subscribers until the guard drops.
     fn enroll(&self, identity: &Identity) -> Enrolled<'_> {
         let key = (identity.hash.clone(), identity.user);
@@ -86,7 +105,8 @@ struct Enrolled<'a> {
 }
 
 impl Enrolled<'_> {
-    /// `Identity::check_channel` for a durable event, called as it arrives.
+    /// `Identity::check_channel` for a durable event, called as it arrives
+    /// (or for ephemeral events, with `ChannelFeed::ephemeral_check`).
     /// The first subscriber to receive the event checks every account
     /// subscribed on this pod in one query, and the rest reuse its answer.
     /// That query starts after the event was sent, so it sees any access
@@ -237,6 +257,7 @@ impl Application {
                     head: watch::channel(-1).0,
                     registered: watch::channel(false).0,
                     subscribers: Mutex::default(),
+                    ephemeral: Mutex::default(),
                 })
             })
             .clone();
@@ -723,6 +744,21 @@ fn tick_activity_age_ms(activity_reported: Option<(tokio::time::Instant, u64)>) 
     activity_reported.map(|(at, age)| current_activity_age_ms(at, age))
 }
 
+/// The connection's heartbeat and session check period.
+const TICK: Duration = Duration::from_secs(10);
+/// How far presence lets an account's stored last input fall behind its
+/// activity frames. Idle starts after minutes, and alert routing compares
+/// devices' input ages, so a few seconds do not change either.
+const ACTIVITY_PRECISION_MS: u64 = 5_000;
+
+/// Whether an activity frame reporting input `age` milliseconds ago should
+/// renew presence, given the last renewal and the age it stored.
+fn activity_renewal_due(renewed: Option<(tokio::time::Instant, u64)>, age: u64) -> bool {
+    renewed.is_none_or(|(at, stored)| {
+        current_activity_age_ms(at, stored).saturating_sub(age) >= ACTIVITY_PRECISION_MS
+    })
+}
+
 fn can_accept_subscription(existing_count: usize, replaces_existing: bool, id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && (replaces_existing || existing_count < MAX_SUBSCRIPTIONS)
 }
@@ -764,11 +800,13 @@ async fn serve(socket: WebSocket, state: Gateway, mut identity: Identity) {
     // `{tag}:{uuid}`: notification delivery tells this sign-in session apart.
     let connection = crate::presence::connection_id(identity.hash.as_deref());
     let mut last_heartbeat = tokio::time::Instant::now();
-    let mut timer = delayed_interval(Duration::from_secs(10));
+    let mut timer = delayed_interval(TICK);
     let mut drain = state.drain.subscribe();
     let mut deadline = None;
     let mut budget = 60u32;
     let mut activity_reported: Option<(tokio::time::Instant, u64)> = None;
+    // The last presence renewal that succeeded, and the input age it stored.
+    let mut renewed: Option<(tokio::time::Instant, u64)> = None;
     let _ = send(&out, json!({"type":"hello","idleTimeoutSeconds":state.application.idle_seconds.max(1),"serverTime":chrono::Utc::now().timestamp_millis()})).await;
     if *drain.borrow_and_update() {
         let _ = send(&out, json!({"type":"migrating"})).await;
@@ -792,13 +830,17 @@ async fn serve(socket: WebSocket, state: Gateway, mut identity: Identity) {
                 }
                 // A failed renewal is retried next tick inside the 40-second
                 // lease; only a refused session (too many) ends the socket.
+                // The client's own 10-second heartbeat usually renewed already.
                 if let (Some(user), Some(presence), Some(age)) = (
                     &identity.external_id,
                     &state.application.presence,
                     tick_activity_age_ms(activity_reported),
-                ) && refused(presence.renew(user, &connection, age).await)
+                ) && renewed.is_none_or(|(at, _)| at.elapsed() >= TICK)
                 {
-                    break;
+                    match presence.renew(user, &connection, age).await {
+                        Ok(()) => renewed = Some((tokio::time::Instant::now(), age)),
+                        result => if refused(result) { break; },
+                    }
                 }
                 if send(&out, json!({"type":"heartbeat"})).await.is_err() { break; }
             }
@@ -812,6 +854,7 @@ async fn serve(socket: WebSocket, state: Gateway, mut identity: Identity) {
                 if budget == 0 { break; }
                 budget -= 1;
                 let Ok(frame) = serde_json::from_str::<Frame>(&text) else { break; };
+                let heartbeat = matches!(frame, Frame::Heartbeat { .. });
                 match frame {
                     Frame::Heartbeat { activity_age_ms } | Frame::Activity { activity_age_ms } => {
                         let now = tokio::time::Instant::now();
@@ -819,8 +862,17 @@ async fn serve(socket: WebSocket, state: Gateway, mut identity: Identity) {
                         // Client activity is a hint, never an account/auth claim.
                         let age = activity_age_ms.min(86_400_000);
                         activity_reported = Some((now, age));
+                        // Heartbeats extend the lease. Activity frames arrive
+                        // every second of input and renew only once the stored
+                        // input time falls behind.
                         if let (Some(user), Some(presence)) = (&identity.external_id, &state.application.presence)
-                            && refused(presence.renew(user, &connection, age).await) { break; }
+                            && (heartbeat || activity_renewal_due(renewed, age))
+                        {
+                            match presence.renew(user, &connection, age).await {
+                                Ok(()) => renewed = Some((now, age)),
+                                result => if refused(result) { break; },
+                            }
+                        }
                     }
                     Frame::Unsubscribe { id } => { if let Some(task) = subscriptions.remove(&id) { task.abort(); } }
                     Frame::Subscribe(subscription) => {
@@ -1189,7 +1241,7 @@ async fn chat_subscription(
                     // Durable events always recheck access, in one query for
                     // all of this pod's subscribers. Typing and upload progress
                     // can arrive many times a second per subscriber, so they
-                    // reuse a check from the last second.
+                    // reuse a shared check from the last second.
                     let access = if !payload.ephemeral {
                         let (access, at) = enrolled
                             .check_durable(&payload.access, state, identity, channel)
@@ -1197,8 +1249,10 @@ async fn chat_subscription(
                         checked = at;
                         Some(access)
                     } else if checked.elapsed() >= EPHEMERAL_RECHECK {
-                        let access = identity.check_channel(state, channel).await?;
-                        checked = tokio::time::Instant::now();
+                        let (access, at) = enrolled
+                            .check_durable(&feed.ephemeral_check(), state, identity, channel)
+                            .await?;
+                        checked = at;
                         Some(access)
                     } else {
                         None
@@ -1348,12 +1402,13 @@ async fn presence_subscription(
     // Transient (503) failures retry every two seconds for `PRESENCE_GRACE`,
     // keeping the last snapshot on screen; denials end the subscription now.
     let mut failing: Option<tokio::time::Instant> = None;
-    // Several members changing status at once wake this loop once each; they
-    // share one authorization and roster read, as media and typing do.
-    let mut checked: Option<tokio::time::Instant> = None;
+    // Authorization and the roster are read first, every 10 seconds and on
+    // each retry. A member's status change only rereads the shared statuses:
+    // in a busy space those arrive constantly, once per viewer.
+    let mut recheck = true;
     loop {
         let step = async {
-            if checked.is_none_or(|at| at.elapsed() >= EPHEMERAL_RECHECK) {
+            if recheck {
                 if last.is_none() {
                     identity.check(state).await?;
                 }
@@ -1417,7 +1472,6 @@ async fn presence_subscription(
                             .update_people(presence_statuses(presence, &state.chat.pool, chunk).await?);
                     }
                 }
-                checked = Some(tokio::time::Instant::now());
             }
             let values: Vec<Value> = feeds
                 .iter()
@@ -1439,6 +1493,7 @@ async fn presence_subscription(
             Ok(())
         }
         .await;
+        recheck = step.is_err();
         match step {
             Ok(()) => failing = None,
             Err(error) if error.status == StatusCode::SERVICE_UNAVAILABLE && !out.is_closed() => {
@@ -1456,7 +1511,7 @@ async fn presence_subscription(
         }
         tokio::select! {
             _ = changes.next(), if !changes.is_empty() && failing.is_none() => {},
-            _ = timer.tick(), if failing.is_none() => {},
+            _ = timer.tick(), if failing.is_none() => recheck = true,
             _ = tokio::time::sleep(Duration::from_secs(2)), if failing.is_some() => {},
             () = Identity::wait_revoked(&mut auth) => return Err(unauthorized()),
         }

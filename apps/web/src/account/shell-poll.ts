@@ -15,6 +15,15 @@ export function setAccountFeedLive(next: boolean) {
   live = next;
 }
 
+/**
+ * The shortest gap between refreshes when the tab is focused or shown again.
+ * While the feed is live, those refreshes are only a safety net, so switching
+ * back and forth between windows does not repeat them.
+ */
+export function wakeGapMs() {
+  return live ? 30_000 : 1_500;
+}
+
 export function shellPoll(run: () => void): () => void {
   let last = Date.now();
   const timer = setInterval(() => {

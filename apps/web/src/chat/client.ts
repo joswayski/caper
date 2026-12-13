@@ -529,7 +529,9 @@ export class ChatClient {
     if (this.typingRequest || !channel || !session || this.controller.signal.aborted) return;
     const active = this.typingActive;
     if (!active && !this.typingSent) return;
-    if (active && this.typingSent && Date.now() - this.typingSentAt < 500) return;
+    // Others show typing for 6s after each start, so re-announcing every 2s
+    // keeps it up; stopping still goes out 500ms after the last keystroke.
+    if (active && this.typingSent && Date.now() - this.typingSentAt < 2_000) return;
     this.typingSent = active;
     this.typingSentAt = Date.now();
     // Serialize start/stop so a delayed start request cannot overtake its stop.
@@ -577,7 +579,7 @@ export class ChatClient {
     const typingAuthors = entries
       .filter((entry) => entry.typing && entry.author.id !== this.state.author?.id)
       .map((entry) => entry.author);
-    // Typers refresh every 500ms; re-render only when who is shown changes.
+    // Typers refresh every 2s; re-render only when who is shown changes.
     const shown = this.state.typingAuthors;
     if (
       typingAuthors.length !== shown.length ||

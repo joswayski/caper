@@ -764,31 +764,47 @@ function VoiceNotePreviewPill({
     [peaks, seed],
   );
 
+  // The playhead the canvas shows. Playback paints it directly; `progress`
+  // only re-renders what reads whole seconds (the time left and slider value).
+  const painted = useRef(0);
   useEffect(() => {
+    painted.current = progress;
     drawWave(progress);
   }, [drawWave, progress]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const observer = new ResizeObserver(() => drawWave(progress));
+    const observer = new ResizeObserver(() => drawWave(painted.current));
     observer.observe(canvas);
     return () => observer.disconnect();
-  }, [drawWave, progress]);
+  }, [drawWave]);
 
   useEffect(() => {
     if (!playing) return;
     let frame = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let shown = "";
+    // About 30 draws a second, as VoiceMessage plays.
     const tick = () => {
-      frame = requestAnimationFrame(tick);
+      timer = setTimeout(() => (frame = requestAnimationFrame(tick)), 32);
       const el = audioRef.current;
       if (!el || !duration) return;
-      const next = Math.min(1, (el.currentTime * 1_000) / duration);
-      setProgress(next);
+      const ms = Math.min(duration, el.currentTime * 1_000);
+      painted.current = ms / duration;
+      drawWave(painted.current);
+      const seconds = `${Math.ceil((duration - ms) / 1_000)}:${Math.round(ms / 1_000)}`;
+      if (seconds !== shown) {
+        shown = seconds;
+        setProgress(painted.current);
+      }
     };
     frame = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(frame);
-  }, [playing, duration]);
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+    };
+  }, [playing, duration, drawWave]);
 
   useEffect(() => {
     const el = audioRef.current;

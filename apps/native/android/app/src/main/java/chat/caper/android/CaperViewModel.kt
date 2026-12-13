@@ -3189,7 +3189,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** Web: a start goes out at most every [TYPING_INTERVAL_MS], and that long without typing sends the stop. */
+    /** Web: a start goes out at most every [TYPING_PULSE_MS], and [TYPING_INTERVAL_MS] without typing sends the stop. */
     fun setTyping(active: Boolean) {
         typingIdle?.cancel(); typingIdle = null
         typingActive = active
@@ -3203,7 +3203,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         val active = typingActive
         if (!active && !typingSent) return
         val now = android.os.SystemClock.elapsedRealtime()
-        if (active && typingSent && now - typingSentAt < TYPING_INTERVAL_MS) return
+        if (active && typingSent && now - typingSentAt < TYPING_PULSE_MS) return
         typingSent = active; typingSentAt = now
         connection.sendTyping(token, active)
     }
@@ -6040,6 +6040,8 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
 
     private companion object {
         const val TYPING_INTERVAL_MS = 500L
+        /** Others show typing for 6 s after each start, so a start every 2 s keeps it up. */
+        const val TYPING_PULSE_MS = 2_000L
         /** An edited draft saves this long after typing stops (docs/media.md "Draft sync"). */
         const val DRAFT_SAVE_DELAY_MS = 1_000L
         /** The drafts file is written this long after the last change ([scheduleDraftWrite]). */

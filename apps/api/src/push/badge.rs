@@ -13,6 +13,9 @@ pub(crate) use super::inbox::count;
 
 const BATCH: i64 = 32;
 const CONCURRENCY: usize = 8;
+/// Badge counts are the heaviest inbox query. Workers share the request
+/// pool (five connections by default), so a burst must leave room for people.
+const COUNT_CONCURRENCY: usize = 2;
 /// A refresh stops retrying an hour after the read that asked for it.
 const LIFETIME: TimeDelta = TimeDelta::hours(1);
 
@@ -121,11 +124,7 @@ pub(super) async fn sync_pending(workers: &Workers) -> Result<bool, ()> {
             .filter_map(|item| seen.insert(item.user_id).then_some(item.user_id))
             .collect()
     };
-    let counts: std::collections::HashMap<i64, Option<i64>> = stream::iter(user_ids)
-        .map(|user_id| async move { (user_id, count(&workers.pool, user_id).await.ok()) })
-        .buffer_unordered(CONCURRENCY)
-        .collect()
-        .await;
+    let counts = counts(&workers.pool, user_ids).await;
     stream::iter(claimed)
         .for_each_concurrent(CONCURRENCY, |claimed| {
             let current = counts.get(&claimed.user_id).copied().flatten();
@@ -135,6 +134,18 @@ pub(super) async fn sync_pending(workers: &Workers) -> Result<bool, ()> {
         })
         .await;
     Ok(true)
+}
+
+/// Each user's badge count, `None` where the count failed.
+pub(super) async fn counts(
+    pool: &PgPool,
+    users: impl IntoIterator<Item = i64>,
+) -> std::collections::HashMap<i64, Option<i64>> {
+    stream::iter(users)
+        .map(|user| async move { (user, count(pool, user).await.ok()) })
+        .buffer_unordered(COUNT_CONCURRENCY)
+        .collect()
+        .await
 }
 
 async fn sync(workers: &Workers, claimed: &Claimed, current: Option<i64>) {

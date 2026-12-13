@@ -207,8 +207,11 @@ export function notificationLocation(event: MessageNotification) {
 export function watchBrowserNotifications(
   accountId: string,
   showing: () => string | undefined,
-  /** Called with the kinds of the notifications that arrived, about a second after the first. */
-  onActivity?: (kinds: ReadonlySet<string>) => void,
+  /**
+   * Called with the kinds of the notifications that arrived, about a second
+   * after the first, and whether any of them came from a direct conversation.
+   */
+  onActivity?: (kinds: ReadonlySet<string>, direct: boolean) => void,
   open?: (location: string) => boolean,
 ) {
   let active = true;
@@ -218,7 +221,7 @@ export function watchBrowserNotifications(
   const fromWorker = (message: MessageEvent) => {
     const data = message.data as { type?: unknown; location?: unknown } | null;
     if (!active) return;
-    if (data?.type === "caper.notification.acted") onActivity?.(new Set());
+    if (data?.type === "caper.notification.acted") onActivity?.(new Set(), true);
     if (
       data?.type === "caper.notification.open" &&
       typeof data.location === "string" &&
@@ -270,15 +273,19 @@ export function watchBrowserNotifications(
   // A burst of notifications coalesces into one unread refresh about a second later.
   let activityTimer: ReturnType<typeof setTimeout> | undefined;
   let activityKinds = new Set<string>();
-  const activity = (kind: string | undefined) => {
+  let activityDirect = false;
+  const activity = (kind: string | undefined, direct: boolean) => {
     if (!onActivity) return;
     if (kind) activityKinds.add(kind);
+    activityDirect ||= direct;
     if (activityTimer !== undefined) return;
     activityTimer = setTimeout(() => {
       activityTimer = undefined;
       const kinds = activityKinds;
+      const direct = activityDirect;
       activityKinds = new Set();
-      if (active) onActivity(kinds);
+      activityDirect = false;
+      if (active) onActivity(kinds, direct);
     }, 1_000);
   };
   const receive = async (value: unknown) => {
@@ -301,7 +308,7 @@ export function watchBrowserNotifications(
       retracted.has(identity)
     )
       return;
-    activity(event.kind);
+    activity(event.kind, !!event.conversationId);
     const location = notificationLocation(event);
     const fresh = () => {
       const age = Date.now() - Date.parse(event.createdAt);

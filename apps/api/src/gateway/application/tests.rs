@@ -100,6 +100,21 @@ fn tick_activity_age_skips_renewal_until_client_reports() {
     assert!(age >= 1_500);
 }
 
+#[tokio::test(start_paused = true)]
+async fn activity_renews_presence_only_when_the_stored_input_falls_behind() {
+    assert!(activity_renewal_due(None, 0));
+    let renewed = tokio::time::Instant::now();
+    // Steady input reports a fresh age every second: the stored one holds.
+    tokio::time::advance(Duration::from_millis(4_000)).await;
+    assert!(!activity_renewal_due(Some((renewed, 0)), 0));
+    tokio::time::advance(Duration::from_millis(1_000)).await;
+    assert!(activity_renewal_due(Some((renewed, 0)), 0));
+    // Input after a quiet spell renews at once, even right after a heartbeat.
+    let renewed = tokio::time::Instant::now();
+    assert!(activity_renewal_due(Some((renewed, 30_000)), 0));
+    assert!(!activity_renewal_due(Some((renewed, 30_000)), 27_000));
+}
+
 #[test]
 fn subscription_limit_allows_replacing_existing_id_at_cap() {
     assert!(can_accept_subscription(

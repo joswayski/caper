@@ -438,8 +438,10 @@ handlers and permissions as HTTP.
   with a heartbeat at once, then every ten seconds; the gateway records a socket's
   presence only after its first heartbeat. Heartbeats carry `activityAgeMs`; input
   activity is throttled, but input after an idle stretch sends `activity
-  {activityAgeMs}` immediately. Focus, visibility, incoming audio and heartbeat
-  traffic do **not** reset activity. Native clients report their own input
+  {activityAgeMs}` immediately. The gateway renews presence on each heartbeat,
+  and on activity only once the stored input time is five seconds behind.
+  Focus, visibility, incoming audio and heartbeat traffic do **not** reset
+  activity. Native clients report their own input
   activity; the desktop apps also count keyboard and mouse input in any app,
   checked every ten seconds (Windows `GetLastInputInfo`, macOS
   `CGEventSource`, Linux GNOME's Mutter idle monitor or KDE's X11 screen saver
@@ -734,12 +736,13 @@ never enters the outbox, history or sequence. Each chat subscription rechecks th
 sign-in session and channel access before every durable event and every ten
 seconds while idle; typing and upload progress reuse a check from the last
 second. A durable event's check is one query for all of a gateway's subscribers
-to its channel, started after the event arrives; a subscriber that reaches the
-event a second or more later, or finds that query failed, checks alone. Losing
+to its channel, started after the event arrives; typing and upload progress
+share one such query a second. A subscriber that reaches the event a second or
+more after its query started, or finds that query failed, checks alone. Losing
 access ends the subscription with an `error` frame. Typing is
 limited across replicas to four per author/channel per second and 120 per
-channel per second. Clients pulse at most every 500ms while editing, stop on
-clear/blur/send or 500ms of inactivity, and expire peer indicators after six
+channel per second. Clients pulse at most every two seconds while editing, stop
+on clear/blur/send or 500ms of inactivity, and expire peer indicators after six
 seconds. Broker microsecond `revision` strings deduplicate overlapping events; a
 brief stop tombstone prevents delayed starts from reviving an indicator. The
 browser tracks at most 64 authors and never shows its own identity. Typing errors
@@ -4286,8 +4289,8 @@ tracks, both connected.
 
 The client replaces the pair after 20 minutes, rebuilds it when either connection
 fails or stays disconnected for 5 seconds or a hidden page becomes visible, and
-closes it during a call, on sign-out and when leaving the call page. Unadopted
-TURN credentials are revoked 30 minutes after issue by a job in the issuing
+closes it during a call, after the page has been hidden for 5 minutes, on
+sign-out and when leaving the call page. Unadopted TURN credentials are revoked 30 minutes after issue by a job in the issuing
 channel's registry; adoption cancels it, even from another channel. A room accepts
 one warm request per account per 10 seconds and 48 per 10 seconds in total, and
 refuses warms (429) while its cleanup backlog is half full. An idle connected

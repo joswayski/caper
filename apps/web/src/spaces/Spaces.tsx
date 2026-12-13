@@ -58,7 +58,7 @@ import { useDoNotDisturb } from "../account/DoNotDisturb";
 import { watchBrowserNotifications } from "../account/browser-notifications";
 import EmojiButton from "../chat/EmojiButton";
 import { emojiAsset, emojiCode } from "../chat/emoji";
-import { shellPoll } from "../account/shell-poll";
+import { shellPoll, wakeGapMs } from "../account/shell-poll";
 import { setApplicationBadge, UNREAD_CHANGED } from "../account/app-badge";
 import { watchLiveUpdates } from "../account/live-updates";
 import {
@@ -3368,6 +3368,10 @@ export default function Spaces({
   const inboxFocus = useRef<FocusTarget | undefined>(undefined);
   const unreadRevision = useRef(0);
   const channelReads = useRef(new Map<string, string>());
+  /** Acknowledgements waiting out `channelReadAt`'s second, by channel. */
+  const channelReadsPending = useRef(new Map<string, { seq: string; timer: ReturnType<typeof setTimeout> }>());
+  /** When each channel's read was last acknowledged (`performance.now()`). */
+  const channelReadAt = useRef(new Map<string, number>());
   const unreadAccount = useRef(account?.id);
   unreadAccount.current = account?.id;
   const refreshUnread = useCallback(
@@ -3419,25 +3423,36 @@ export default function Spaces({
   useEffect(() => {
     unreadRevision.current++;
     channelReads.current.clear();
+    for (const { timer } of channelReadsPending.current.values()) clearTimeout(timer);
+    channelReadsPending.current.clear();
     setUnreadSpaces([]);
     setFeedbackWaiting(0);
     setBadgeCount(0);
     setInboxOpen(false);
     // Background tabs still need to update their title and installed-app icon.
     const refresh = () => void refreshUnread();
-    // Let read callbacks finish updating local cursors before starting a snapshot.
+    // Let read callbacks finish updating local cursors before starting a
+    // snapshot. Reading a busy channel acknowledges every few hundred
+    // milliseconds; those share one snapshot a second.
     let readRefresh: ReturnType<typeof setTimeout> | undefined;
+    let readRefreshed = -Infinity;
     const onRead = () => {
       unreadRevision.current++;
       clearTimeout(readRefresh);
-      readRefresh = setTimeout(refresh, 100);
+      readRefresh = setTimeout(
+        () => {
+          readRefreshed = performance.now();
+          refresh();
+        },
+        Math.max(100, readRefreshed + 1_000 - performance.now()),
+      );
     };
     // Returning to the tab fires both events: one snapshot serves them, and
     // hiding it needs none. Focus arriving as the page loads is served by the
     // first snapshot below.
     let woke = performance.now();
     const wake = () => {
-      if (document.hidden || performance.now() - woke < 1000) return;
+      if (document.hidden || performance.now() - woke < wakeGapMs()) return;
       woke = performance.now();
       refresh();
     };
@@ -3747,14 +3762,15 @@ export default function Spaces({
       return watchBrowserNotifications(
         account.id,
         () => notificationConversation.current,
-        (kinds) => {
+        (kinds, direct) => {
           void refreshUnread();
           void refreshFeedback();
           // A new conversation or request shows in the sidebar now, not at its next poll.
-          void listDirectConversations().then(
-            (result) => setDirects(unlessSame(result.conversations)),
-            () => undefined,
-          );
+          if (direct || kinds.has("direct.request"))
+            void listDirectConversations().then(
+              (result) => setDirects(unlessSame(result.conversations)),
+              () => undefined,
+            );
           // So does a call that started, and an invitation in the rail.
           if (kinds.has("voice.started")) refreshVoiceActivity.current();
           if (kinds.has("space.invitation") || kinds.has("channel.invitation")) refreshMembership.current();
@@ -3992,7 +4008,7 @@ export default function Spaces({
     const refresh = (force = false) => {
       if (document.visibilityState !== "visible" || refreshing) return;
       const now = Date.now();
-      if (!force && now - lastAt < 1_500) return;
+      if (!force && now - lastAt < wakeGapMs()) return;
       refreshing = true;
       lastAt = now;
       void listDirectConversations()
@@ -4142,28 +4158,48 @@ export default function Spaces({
     const accountId = account?.id;
     if (!accountId || !spaceId || !channelId || BigInt(channelReads.current.get(channelId) ?? "0") >= BigInt(seq))
       return;
-    void readChannel(spaceId, channelId, seq)
-      .then(() => {
-        if (unreadAccount.current !== accountId) return;
-        unreadRevision.current++;
-        const previous = channelReads.current.get(channelId) ?? "0";
-        channelReads.current.set(channelId, BigInt(previous) > BigInt(seq) ? previous : seq);
-        setUnreadSpaces((current) =>
-          current
-            .map((space) =>
-              space.id !== spaceId
-                ? space
-                : {
-                    ...space,
-                    channels: space.channels.filter(
-                      (item) => item.id !== channelId || BigInt(item.lastSeq) > BigInt(seq),
-                    ),
-                  },
-            )
-            .filter((space) => space.channels.length),
-        );
-      })
-      .catch(() => undefined);
+    // Every event in the open channel moves its read position. Acknowledge at
+    // most once a second, sending the newest position when the second is up.
+    const pending = channelReadsPending.current.get(channelId);
+    if (pending) {
+      if (BigInt(seq) > BigInt(pending.seq)) pending.seq = seq;
+      return;
+    }
+    const acknowledge = (seq: string) => {
+      channelReadAt.current.set(channelId, performance.now());
+      void readChannel(spaceId, channelId, seq)
+        .then(() => {
+          if (unreadAccount.current !== accountId) return;
+          unreadRevision.current++;
+          const previous = channelReads.current.get(channelId) ?? "0";
+          channelReads.current.set(channelId, BigInt(previous) > BigInt(seq) ? previous : seq);
+          setUnreadSpaces((current) =>
+            current
+              .map((space) =>
+                space.id !== spaceId
+                  ? space
+                  : {
+                      ...space,
+                      channels: space.channels.filter(
+                        (item) => item.id !== channelId || BigInt(item.lastSeq) > BigInt(seq),
+                      ),
+                    },
+              )
+              .filter((space) => space.channels.length),
+          );
+        })
+        .catch(() => undefined);
+    };
+    const wait = (channelReadAt.current.get(channelId) ?? -Infinity) + 1_000 - performance.now();
+    if (wait <= 0) return acknowledge(seq);
+    const read = {
+      seq,
+      timer: setTimeout(() => {
+        channelReadsPending.current.delete(channelId);
+        if (unreadAccount.current === accountId) acknowledge(read.seq);
+      }, wait),
+    };
+    channelReadsPending.current.set(channelId, read);
   };
 
   // Mark unread: the server moves the position back; the sidebar follows at once.
@@ -4182,6 +4218,9 @@ export default function Spaces({
     const spaceId = view?.detail.space.id;
     const channelId = view?.channelId;
     if (!spaceId || !channelId) return;
+    // A read still waiting to go out would move the position forward again.
+    clearTimeout(channelReadsPending.current.get(channelId)?.timer);
+    channelReadsPending.current.delete(channelId);
     await readChannel(spaceId, channelId, seq, true);
     channelReads.current.set(channelId, seq);
     void refreshUnread();
@@ -4427,7 +4466,7 @@ export default function Spaces({
     const refresh = async (force = false) => {
       if (document.hidden || refreshing) return;
       const now = Date.now();
-      if (!force && now - lastAt < 1_500) return;
+      if (!force && now - lastAt < wakeGapMs()) return;
       refreshing = true;
       lastAt = now;
       try {
@@ -4480,7 +4519,7 @@ export default function Spaces({
     const refresh = async (force = false) => {
       if (document.hidden || refreshing) return;
       const now = Date.now();
-      if (!force && now - lastAt < 1_500) return;
+      if (!force && now - lastAt < wakeGapMs()) return;
       refreshing = true;
       lastAt = now;
       try {

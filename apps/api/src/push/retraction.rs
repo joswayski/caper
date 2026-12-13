@@ -117,16 +117,7 @@ pub(super) async fn retract_pending(workers: &Workers) -> Result<bool, ()> {
             .filter_map(|item| seen.insert(item.recipient_id).then_some(item.recipient_id))
             .collect()
     };
-    let counts: std::collections::HashMap<i64, Option<i64>> = stream::iter(apns_recipients)
-        .map(|user_id| async move {
-            (
-                user_id,
-                super::badge::count(&workers.pool, user_id).await.ok(),
-            )
-        })
-        .buffer_unordered(CONCURRENCY)
-        .collect()
-        .await;
+    let counts = super::badge::counts(&workers.pool, apns_recipients).await;
     stream::iter(claimed)
         .for_each_concurrent(CONCURRENCY, |claimed| {
             let badge_count = counts.get(&claimed.recipient_id).copied().flatten();

@@ -1337,12 +1337,18 @@ test("typing pulses are throttled, stop after inactivity, and failures stay out 
   f.typingPosts[0].resolve(new Response(null, { status: 204 }));
   await tick();
   for (let index = 0; index < 100; index++) f.client.setTyping(true);
-  vi.advanceTimersByTime(249);
+  // Steady typing re-announces every two seconds, never stopping in between.
+  for (let elapsed = 0; elapsed < 1_600; elapsed += 400) {
+    vi.advanceTimersByTime(400);
+    f.client.setTyping(true);
+  }
+  vi.advanceTimersByTime(399);
   f.client.setTyping(true);
-  vi.advanceTimersByTime(249);
-  f.client.setTyping(true);
-  assert.equal(f.typingPosts.length, 1);
-  vi.advanceTimersByTime(2);
+  assert.deepEqual(
+    f.typingPosts.map((post) => post.active),
+    [true],
+  );
+  vi.advanceTimersByTime(1);
   f.client.setTyping(true);
   assert.equal(f.typingPosts.length, 2);
   f.typingPosts[1].reject(new TypeError("broker unavailable"));

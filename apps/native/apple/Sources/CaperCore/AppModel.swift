@@ -7862,7 +7862,9 @@ public final class ChatModel {
         guard let channelID, let session else { return }
         let active = typingActive
         if !active && !typingSent { return }
-        if active && typingSent && Date().timeIntervalSince(typingSentAt) < 0.5 { return }
+        // Others show typing for 6 s after each start, so a start every 2 s
+        // keeps it up; the stop still goes out 0.5 s after the last keystroke.
+        if active && typingSent && Date().timeIntervalSince(typingSentAt) < 2 { return }
         typingSent = active; typingSentAt = Date()
         let requestGeneration = generation
         let previous = typingTask

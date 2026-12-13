@@ -31,6 +31,11 @@ const CONNECT_TIMEOUT_MS = 12_000;
 /** A disconnected connection gets this long to recover before being replaced. */
 const DISCONNECT_GRACE_MS = 5_000;
 const RETRY_DELAYS_MS = [2_000, 5_000, 15_000, 60_000];
+/**
+ * A page hidden this long closes its pair: nobody joins from a hidden tab,
+ * and an idle connection keeps the network busy. It warms again on return.
+ */
+const HIDDEN_CLOSE_MS = 5 * 60_000;
 
 let root: string | undefined;
 let current: WarmVoice | undefined;
@@ -41,6 +46,7 @@ let unsupported = false;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let detach: (() => void) | undefined;
 let visibilityListening = false;
+let hiddenTimer: ReturnType<typeof setTimeout> | undefined;
 
 type WarmRequest = (channelId: string | undefined, body: object, signal?: AbortSignal) => Promise<WarmResponse>;
 const gatewayRequest: WarmRequest = (channelId, body, signal) =>
@@ -99,7 +105,17 @@ export function keepVoiceWarm(apiRoot: string) {
     visibilityListening = true;
     // A backgrounded phone suspends the page and its connections; rebuild on return.
     document.addEventListener("visibilitychange", () => {
-      if (root && document.visibilityState === "visible") void refresh();
+      clearTimeout(hiddenTimer);
+      hiddenTimer = undefined;
+      if (document.visibilityState === "hidden") {
+        hiddenTimer = setTimeout(() => {
+          hiddenTimer = undefined;
+          if (document.visibilityState !== "hidden") return;
+          clearTimeout(timer);
+          timer = undefined;
+          discard();
+        }, HIDDEN_CLOSE_MS);
+      } else if (root) void refresh();
     });
   }
   // Every channel switch lands here. A scheduled replacement or retry already
@@ -115,6 +131,8 @@ export function stopVoiceWarm() {
   createController = undefined;
   clearTimeout(timer);
   timer = undefined;
+  clearTimeout(hiddenTimer);
+  hiddenTimer = undefined;
   discard();
 }
 
