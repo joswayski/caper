@@ -112,7 +112,7 @@ impl Recording {
 pub struct Dictation {
     key: u64,
     channel: String,
-    pub(crate) prepared: Arc<Prepared>,
+    prepared: Arc<Prepared>,
     error: Option<String>,
     /// Whether the user clicked `↑` (finish & send immediately).
     send_after: bool,
@@ -125,7 +125,7 @@ pub struct Dictation {
 /// A stopped voice note ready for inline playback, `+ Resume`, Discard, or `↑ Send`.
 pub struct VoicePreview {
     channel: String,
-    prepared: Arc<Prepared>,
+    pub(crate) prepared: Arc<Prepared>,
     samples: Vec<i16>,
     seed: StrataSeed,
 }

@@ -2871,7 +2871,12 @@ mod tests {
         assert_eq!(voice.share_notice.as_deref(), Some(SHARE_UNANSWERED));
         assert!(matches!(commands.try_recv(), Ok(Operation::StopShare)));
 
-        // Sharing with sound live produces no without-sound notice.
+        // Sharing with sound live produces no without-sound notice. A long check
+        // period keeps "Still sharing?" from ending this share mid-test.
+        voice.share_settings = Some(ShareSettings {
+            check_after_seconds: 3_600,
+            ..settings
+        });
         voice.share_screen(ShareSource::Screen(1), "Entire screen".into(), true);
         assert!(matches!(
             commands.try_recv(),

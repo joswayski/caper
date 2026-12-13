@@ -1547,8 +1547,9 @@ mod tests {
         let (frac, t) = meter.step(start + Duration::from_millis(650), false);
         let inner = meter.profile(0, 64, 28.0, frac, t);
         let outer = meter.profile(3, 64, 28.0, frac, t);
-        assert!(outer[48] > inner[48]);
-        assert!(outer[48] > outer[2] * 4.0);
+        // 650 ms of sound has drifted in from the right edge, past point 56.
+        assert!(outer[56] > inner[56]);
+        assert!(outer[56] > outer[2] * 4.0);
     }
 
     #[test]
