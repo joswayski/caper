@@ -478,7 +478,13 @@ async fn multiplexed_presence_commands_and_cross_gateway_handoff() {
         .renew(&member_ids[0], "test-roster-connection", 0)
         .await
         .unwrap();
-    let snapshot = next(&mut roster_socket, "event", Some("all")).await;
+    // The published transition arrives well before the next full sweep.
+    let snapshot = tokio::time::timeout(
+        Duration::from_secs(2),
+        next(&mut roster_socket, "event", Some("all")),
+    )
+    .await
+    .expect("a published status change reaches watchers without waiting for a sweep");
     assert!(
         snapshot["event"]["members"]
             .as_array()

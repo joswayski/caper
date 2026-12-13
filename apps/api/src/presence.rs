@@ -225,9 +225,10 @@ fn key(user: &str) -> String {
     format!("caper:presence:v1:{{{user}}}:sessions")
 }
 
-pub(crate) fn topic(user: &str) -> String {
-    format!("caper:presence:v1:{user}")
-}
+/// Every account's status transitions, `{userId, status}`, on one topic that
+/// each gateway subscribes to. Anything else that changes how a status shows
+/// (Do Not Disturb) publishes `{userId}` here so gateways read it again.
+pub(crate) const CHANGES_TOPIC: &str = "caper:presence:changes:v1";
 
 #[derive(Clone)]
 pub(crate) struct Presence {
@@ -315,7 +316,7 @@ impl Presence {
             .arg(self.idle_timeout_ms)
             .arg(milliseconds(LEASE))
             .arg(milliseconds(LEASE.saturating_add(KEY_GRACE)))
-            .arg(topic(user))
+            .arg(CHANGES_TOPIC)
             .arg(user)
             .arg(MAX_SESSIONS)
             .invoke_async::<i64>(&mut broker)
@@ -349,7 +350,7 @@ impl Presence {
                     .arg(1)
                     .arg(key(user))
                     .arg(idle)
-                    .arg(topic(user))
+                    .arg(CHANGES_TOPIC)
                     .arg(user);
             })
             .await
@@ -436,9 +437,8 @@ mod tests {
     use futures_util::StreamExt;
 
     #[test]
-    fn keys_are_cluster_scoped_and_topics_are_per_user() {
+    fn keys_are_cluster_scoped() {
         assert_eq!(key("user123"), "caper:presence:v1:{user123}:sessions");
-        assert_eq!(topic("user123"), "caper:presence:v1:user123");
     }
 
     #[test]
@@ -666,20 +666,24 @@ mod tests {
     async fn publishes_only_aggregate_transitions_including_sweep_to_offline() {
         let (presence, broker, user) = disposable().await;
         let mut subscriber = broker.get_async_pubsub().await.unwrap();
-        subscriber.subscribe(topic(&user)).await.unwrap();
-        let mut messages = subscriber.on_message();
+        subscriber.subscribe(CHANGES_TOPIC).await.unwrap();
+        // Other tests share the topic: keep only this user's transitions.
+        let messages = subscriber.on_message().filter_map(|message| {
+            let user = user.clone();
+            async move {
+                let payload = message.get_payload::<String>().ok()?;
+                let value = serde_json::from_str::<Value>(&payload).ok()?;
+                (value["userId"] == user.as_str()).then_some(value)
+            }
+        });
+        let mut messages = std::pin::pin!(messages);
 
         presence.renew(&user, "socket", 0).await.unwrap();
         let online = tokio::time::timeout(Duration::from_secs(1), messages.next())
             .await
             .unwrap()
-            .unwrap()
-            .get_payload::<String>()
             .unwrap();
-        assert_eq!(
-            serde_json::from_str::<Value>(&online).unwrap(),
-            json!({"userId": user, "status": "online"})
-        );
+        assert_eq!(online, json!({"userId": user, "status": "online"}));
 
         presence.renew(&user, "socket", 0).await.unwrap();
         assert!(
@@ -706,13 +710,8 @@ mod tests {
         let offline = tokio::time::timeout(Duration::from_secs(1), messages.next())
             .await
             .unwrap()
-            .unwrap()
-            .get_payload::<String>()
             .unwrap();
-        assert_eq!(
-            serde_json::from_str::<Value>(&offline).unwrap(),
-            json!({"userId": user, "status": "offline"})
-        );
+        assert_eq!(offline, json!({"userId": user, "status": "offline"}));
     }
 
     #[tokio::test]

@@ -482,8 +482,12 @@ handlers and permissions as HTTP.
   paged; X or Escape clears it. Section counts describe the shown members; the
   Members count is the space total.
   Membership changes are repaired within the ten-second authorization interval;
-  removed requesters fail closed. Gateways batch expiration checks once per
-  watched user per pod every two seconds and push only changed snapshots. Failed
+  removed requesters fail closed. Status transitions and Do Not Disturb changes
+  are published on one shared topic, `caper:presence:changes:v1`; each gateway
+  reads again only the changed people it watches. Every ten seconds, and when
+  its broker subscription restarts, a gateway checks all its watched people at
+  once, which is how expired leases turn into offline. Gateways push only
+  changed snapshots. Failed
   Valkey or Postgres checks keep the last known statuses and retry every two
   seconds; only after 30 seconds of failures does the gateway end the
   subscription with a 503 (logged as `presence_check_failed`,

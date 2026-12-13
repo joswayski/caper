@@ -473,6 +473,14 @@ async fn update_settings(
             &json!({"audience":[principal.user.id],"event":{"type":"notifications.updated","settings":account}}),
         )
         .await;
+        // Do Not Disturb shows beside this account's status everywhere.
+        if paused_until.is_some() {
+            chat.publish(
+                crate::presence::CHANGES_TOPIC,
+                &json!({"userId": principal.user.external_id}),
+            )
+            .await;
+        }
     }
     Ok(Json(settings))
 }

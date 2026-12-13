@@ -29,6 +29,9 @@ static COMMAND_CLAIM: std::sync::LazyLock<redis::Script> = std::sync::LazyLock::
 /// How long presence rides out failing broker or database checks with the last
 /// known statuses before telling subscribers it is unavailable.
 const PRESENCE_GRACE: Duration = Duration::from_secs(30);
+/// How often a gateway reads every watched person's status. Published changes
+/// arrive between sweeps; a sweep finds expired leases (people going offline).
+const PRESENCE_SWEEP: Duration = Duration::from_secs(10);
 
 #[cfg(test)]
 mod tests;
@@ -295,6 +298,11 @@ pub(super) struct Application {
     profiles: Mutex<HashMap<i64, Arc<ProfileFeed>>>,
     rooms: Mutex<HashMap<String, Arc<RoomFeed>>>,
     pub(super) interests: tokio::sync::Notify,
+    /// Watched people whose status changed since the presence task last ran.
+    presence_changes: Mutex<std::collections::HashSet<String>>,
+    /// Set when published changes may have been missed, for a full sweep.
+    presence_resync: std::sync::atomic::AtomicBool,
+    presence_wake: tokio::sync::Notify,
 }
 
 impl Application {
@@ -494,6 +502,27 @@ impl Application {
         }
     }
 
+    /// A published presence change. Only people this gateway watches are read
+    /// again; everyone else's change costs a lookup.
+    pub(super) fn presence_changed(&self, user: &str) {
+        if !self.people.lock().unwrap().contains_key(user) {
+            return;
+        }
+        self.presence_changes
+            .lock()
+            .unwrap()
+            .insert(user.to_owned());
+        self.presence_wake.notify_one();
+    }
+
+    /// The change subscription (re)started: changes published before it may be
+    /// lost, so read every watched person again now.
+    pub(super) fn presence_resync(&self) {
+        self.presence_resync
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.presence_wake.notify_one();
+    }
+
     fn update_people(&self, values: Vec<Value>) {
         let feeds = self.people.lock().unwrap();
         for value in values {
@@ -543,10 +572,13 @@ impl Application {
     }
 
     pub(super) fn start(self: &Arc<Self>, chat: Chat) {
+        if let Some(presence) = self.presence.clone() {
+            let app = self.clone();
+            let pool = chat.pool.clone();
+            tokio::spawn(async move { app.watch_presence(&presence, &pool).await });
+        }
         let app = self.clone();
         tokio::spawn(async move {
-            let mut presence_failing: Option<tokio::time::Instant> = None;
-            let mut presence_warned = false;
             loop {
                 let connection = app.broker.lock().unwrap().clone();
                 if let Some(mut connection) = connection
@@ -597,62 +629,94 @@ impl Application {
                     let mut feeds = app.profiles.lock().unwrap();
                     feeds.retain(|_, feed| Arc::strong_count(feed) > 1);
                 }
-                // Expiration is checked once per watched person per gateway,
-                // not once per viewer. No whole-population index or snapshot.
-                let people: Vec<String> = {
-                    let mut feeds = app.people.lock().unwrap();
-                    feeds.retain(|_, feed| Arc::strong_count(feed) > 1);
-                    feeds.keys().cloned().collect()
-                };
-                // A failed check keeps the last known statuses: viewers see a
-                // short broker blip as nothing, and only a sustained outage
-                // clears them (which ends the subscriptions watching them).
-                if let Some(presence) = &app.presence {
-                    let mut failed = false;
-                    for chunk in people.chunks(100) {
-                        match presence_statuses(presence, &chat.pool, chunk).await {
-                            Ok(values) => app.update_people(values),
-                            Err(_) => {
-                                failed = true;
-                                let since =
-                                    *presence_failing.get_or_insert_with(tokio::time::Instant::now);
-                                if since.elapsed() < PRESENCE_GRACE {
-                                    continue;
-                                }
-                                let feeds = app.people.lock().unwrap();
-                                for id in chunk {
-                                    if let Some(feed) = feeds.get(id) {
-                                        feed.value.send_replace(Value::Null);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    match (failed, presence_failing) {
-                        (true, Some(since)) if !presence_warned => {
-                            presence_warned = true;
-                            tracing::warn!(
-                                event_name = "presence_check_failed",
-                                watched = people.len(),
-                                elapsed_ms = since.elapsed().as_millis() as u64,
-                                "presence status check failed; holding last known statuses"
-                            );
-                        }
-                        (false, Some(since)) => {
-                            tracing::info!(
-                                event_name = "presence_check_recovered",
-                                elapsed_ms = since.elapsed().as_millis() as u64,
-                                "presence status checks recovered"
-                            );
-                            presence_failing = None;
-                            presence_warned = false;
-                        }
-                        _ => {}
-                    }
-                }
                 tokio::time::sleep(Duration::from_secs(2)).await;
             }
         });
+    }
+
+    /// Keeps watched people's statuses current. Status transitions arrive on
+    /// `presence::CHANGES_TOPIC` and only those people are read again. A full
+    /// sweep every `PRESENCE_SWEEP` notices expired leases (offline), which
+    /// nothing publishes until a sweep sees them, and covers lost messages.
+    async fn watch_presence(&self, presence: &Presence, pool: &sqlx::PgPool) {
+        let mut failing: Option<tokio::time::Instant> = None;
+        let mut warned = false;
+        let mut swept: Option<tokio::time::Instant> = None;
+        loop {
+            let full = self
+                .presence_resync
+                .swap(false, std::sync::atomic::Ordering::AcqRel)
+                || failing.is_some()
+                || swept.is_none_or(|at| at.elapsed() >= PRESENCE_SWEEP);
+            let changed = std::mem::take(&mut *self.presence_changes.lock().unwrap());
+            // Checked once per watched person per gateway, not once per
+            // viewer. No whole-population index or snapshot.
+            let people: Vec<String> = {
+                let mut feeds = self.people.lock().unwrap();
+                if full {
+                    swept = Some(tokio::time::Instant::now());
+                    feeds.retain(|_, feed| Arc::strong_count(feed) > 1);
+                    feeds.keys().cloned().collect()
+                } else {
+                    changed
+                        .into_iter()
+                        .filter(|id| feeds.contains_key(id))
+                        .collect()
+                }
+            };
+            // A failed check keeps the last known statuses: viewers see a
+            // short broker blip as nothing, and only a sustained outage
+            // clears them (which ends the subscriptions watching them).
+            let mut failed = false;
+            for chunk in people.chunks(100) {
+                match presence_statuses(presence, pool, chunk).await {
+                    Ok(values) => self.update_people(values),
+                    Err(_) => {
+                        failed = true;
+                        let since = *failing.get_or_insert_with(tokio::time::Instant::now);
+                        if since.elapsed() < PRESENCE_GRACE {
+                            continue;
+                        }
+                        let feeds = self.people.lock().unwrap();
+                        for id in chunk {
+                            if let Some(feed) = feeds.get(id) {
+                                feed.value.send_replace(Value::Null);
+                            }
+                        }
+                    }
+                }
+            }
+            match (failed, failing) {
+                (true, Some(since)) if !warned => {
+                    warned = true;
+                    tracing::warn!(
+                        event_name = "presence_check_failed",
+                        watched = people.len(),
+                        elapsed_ms = since.elapsed().as_millis() as u64,
+                        "presence status check failed; holding last known statuses"
+                    );
+                }
+                (false, Some(since)) => {
+                    tracing::info!(
+                        event_name = "presence_check_recovered",
+                        elapsed_ms = since.elapsed().as_millis() as u64,
+                        "presence status checks recovered"
+                    );
+                    failing = None;
+                    warned = false;
+                }
+                _ => {}
+            }
+            // While checks fail, sweep again every two seconds.
+            let due = match (failing, swept) {
+                (None, Some(at)) => at + PRESENCE_SWEEP,
+                _ => tokio::time::Instant::now() + Duration::from_secs(2),
+            };
+            tokio::select! {
+                () = self.presence_wake.notified() => {}
+                () = tokio::time::sleep_until(due) => {}
+            }
+        }
     }
 }
 

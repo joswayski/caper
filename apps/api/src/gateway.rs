@@ -122,7 +122,8 @@ impl Gateway {
                             pubsub.subscribe(&[
                                 chat::TOPIC,
                                 chat::TYPING_TOPIC,
-                                chat::PROFILE_TOPIC
+                                chat::PROFILE_TOPIC,
+                                crate::presence::CHANGES_TOPIC
                             ])
                         )
                         .await,
@@ -130,6 +131,7 @@ impl Gateway {
                     )
                 {
                     state.broker_ready.store(true, Ordering::Release);
+                    state.application.presence_resync();
                     let (mut sink, mut stream) = pubsub.split();
                     let mut topics = std::collections::HashSet::<String>::new();
                     let mut refresh = tokio::time::interval(Duration::from_secs(2));
@@ -137,7 +139,13 @@ impl Gateway {
                         tokio::select! {
                             message = stream.next() => {
                                 let Some(message) = message else { break; };
-                                if message.get_channel_name() == chat::PROFILE_TOPIC {
+                                if message.get_channel_name() == crate::presence::CHANGES_TOPIC {
+                                    if let Ok(text) = message.get_payload::<String>()
+                                        && let Ok(change) = serde_json::from_str::<Value>(&text)
+                                        && let Some(user) = change["userId"].as_str() {
+                                        state.application.presence_changed(user);
+                                    }
+                                } else if message.get_channel_name() == chat::PROFILE_TOPIC {
                                     if let Ok(text) = message.get_payload::<String>()
                                         && let Ok(update) = serde_json::from_str::<Value>(&text) {
                                         state.application.dispatch_profiles(&update, state.chat.cdn.as_deref());
