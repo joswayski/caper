@@ -87,6 +87,9 @@ pub enum VPart {
     Person(usize),
     Volume,
     LocalMute,
+    /// Your own row's controls: your microphone's and speakers' volume.
+    InputVolume,
+    OutputVolume,
     Previous,
     Next,
     /// Share your screen, or Stop sharing, in the deck.
@@ -122,7 +125,9 @@ impl VPart {
             Self::TogglePreview => 14,
             Self::Screen(k) => 16 + k,
             Self::Join(i) => 32 + i,
-            Self::Person(i) => i, // Separate UIA runtime-id group.
+            Self::Person(i) => i,   // Separate UIA runtime-id group.
+            Self::InputVolume => 0, // Separate UIA runtime-id group.
+            Self::OutputVolume => 1,
         }
     }
 }
@@ -136,7 +141,8 @@ pub struct People {
     audio: Option<String>,
     generation: Option<u64>,
     pub focus: Option<VPart>,
-    dragging: bool,
+    /// The slider following a captured drag.
+    dragging: Option<VPart>,
     /// Hide your own local screen-share preview (avoids infinity mirror).
     pub preview_hidden: bool,
     /// Pop-out full-size local preview window is open.
@@ -253,11 +259,47 @@ impl App {
         }
     }
 
-    fn call_scrub(&mut self, px: f32) {
-        if let Some((x, _, w, _)) = self.voice_rect(VPart::Volume) {
-            self.set_call_volume(
-                (((px - x - 8.0) / (w - 16.0)).clamp(0.0, 1.0) * 200.0).round() as u16,
-            );
+    /// Sets a drawer slider: someone's volume, or your own input or output
+    /// volume as the Audio test sets them (`done` keeps yours).
+    pub fn set_call_slider(&mut self, p: VPart, percent: u16, done: bool) {
+        if p == VPart::Volume {
+            return self.set_call_volume(percent);
+        }
+        if !self.call_self_audio() || !matches!(p, VPart::InputVolume | VPart::OutputVolume) {
+            return;
+        }
+        let Some(live) = &mut self.live else { return };
+        crate::settings::audio::set_volume(&mut live.voice, p == VPart::InputVolume, percent);
+        if done {
+            crate::settings::audio::save_preferences(&live.voice.preferences);
+        }
+        self.voice_changed();
+    }
+
+    /// A drawer slider's value, out of 200.
+    pub fn call_slider(&self, p: VPart) -> Option<u16> {
+        let own = || {
+            let live = self.live.as_ref().filter(|_| self.call_self_audio())?;
+            Some(&live.voice.preferences)
+        };
+        match p {
+            VPart::Volume => self.call_playback().map(|p| p.gain_percent),
+            VPart::InputVolume => own().map(|p| p.input_percent),
+            VPart::OutputVolume => own().map(|p| p.master_percent),
+            _ => None,
+        }
+    }
+
+    fn call_scrub(&mut self, p: VPart, px: f32, done: bool) {
+        if let Some((x, _, w, _)) = self.voice_rect(p) {
+            let v = ((px - x - 8.0) / (w - 16.0)).clamp(0.0, 1.0) * 200.0;
+            // Your own volumes draw to 100% as the Audio test's sliders do.
+            let v = if p != VPart::Volume && (v - 100.0).abs() <= 4.0 {
+                100
+            } else {
+                v.round() as u16
+            };
+            self.set_call_slider(p, v, done);
         }
     }
 
@@ -280,27 +322,37 @@ impl App {
                 let left = matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK);
                 if let Some(p) = self.voice_at(x, y) {
                     self.focus_voice(p);
-                    if p == VPart::Volume && left {
-                        self.call_ui.dragging = true;
+                    if matches!(p, VPart::Volume | VPart::InputVolume | VPart::OutputVolume) && left
+                    {
+                        self.call_ui.dragging = Some(p);
                         unsafe {
                             SetCapture(self.hwnd);
                         }
-                        self.call_scrub(x);
+                        self.call_scrub(p, x, false);
                     } else if left || matches!(p, VPart::Person(_)) {
                         self.voice_activate(p);
                     }
                 }
             }
-            WM_MOUSEMOVE if self.call_ui.dragging => self.call_scrub(x),
-            WM_LBUTTONUP if self.call_ui.dragging => {
-                self.call_scrub(x);
-                self.call_ui.dragging = false;
+            WM_MOUSEMOVE if self.call_ui.dragging.is_some() => {
+                self.call_scrub(self.call_ui.dragging.unwrap(), x, false)
+            }
+            WM_LBUTTONUP if self.call_ui.dragging.is_some() => {
+                self.call_scrub(self.call_ui.dragging.unwrap(), x, true);
+                self.call_ui.dragging = None;
                 unsafe {
                     let _ = ReleaseCapture();
                 }
             }
             WM_CAPTURECHANGED | WM_CANCELMODE => {
-                self.call_ui.dragging = false;
+                // A drag cut short still keeps your own volume.
+                if matches!(
+                    self.call_ui.dragging.take(),
+                    Some(VPart::InputVolume | VPart::OutputVolume)
+                ) && let Some(live) = &self.live
+                {
+                    crate::settings::audio::save_preferences(&live.voice.preferences);
+                }
                 return None;
             }
             WM_CONTEXTMENU if self.on_call(x, y) => {}
@@ -344,16 +396,19 @@ impl App {
                         }
                     }
                     VK_LEFT | VK_RIGHT | VK_DOWN | VK_UP | VK_HOME | VK_END
-                        if p == VPart::Volume =>
+                        if matches!(
+                            p,
+                            VPart::Volume | VPart::InputVolume | VPart::OutputVolume
+                        ) =>
                     {
-                        let v = self.call_playback()?.gain_percent;
+                        let v = self.call_slider(p)?;
                         let next = match key {
                             VK_HOME => 0,
                             VK_END => 200,
                             VK_LEFT | VK_DOWN => v.saturating_sub(if shift { 10 } else { 1 }),
                             _ => v.saturating_add(if shift { 10 } else { 1 }).min(200),
                         };
-                        self.set_call_volume(next);
+                        self.set_call_slider(p, next, true);
                     }
                     VK_RETURN | VK_SPACE => self.voice_activate(p),
                     _ => return None,
@@ -902,8 +957,18 @@ impl App {
         if self.voice_hover == Some(VPart::People) {
             fill_round(dc, rect(x, y, x + w, y + h), RADIUS_ITEM, &g.brushes.hover);
         }
-        let shown = people.len().min(4);
-        for (k, p) in people.iter().take(shown).enumerate() {
+        // The summary shows everyone else; alone, just you.
+        let others: Vec<&VoiceOccupant> = people
+            .iter()
+            .filter(|p| p.id != live.voice.self_id)
+            .collect();
+        let faces = if others.is_empty() {
+            people.iter().collect()
+        } else {
+            others.clone()
+        };
+        let shown = faces.len().min(4);
+        for (k, p) in faces.into_iter().take(shown).enumerate() {
             face(
                 g,
                 dc,
@@ -916,8 +981,10 @@ impl App {
         let fx = x + 8.0 + shown as f32 * 24.0;
         let summary = if self.call_ui.open {
             "Hide".to_owned()
+        } else if others.is_empty() {
+            "Just you".to_owned()
         } else {
-            let names: Vec<&str> = people.iter().map(|p| p.name.as_str()).collect();
+            let names: Vec<&str> = others.iter().map(|p| p.name.as_str()).collect();
             caper_client::voice::room_names(&names)
         };
         label(
@@ -947,7 +1014,8 @@ impl App {
             let Some((x, y, w, h)) = local(VPart::Person(k)) else {
                 continue;
             };
-            let selected = self.call_audio() == Some(&p.id);
+            let own = p.id == live.voice.self_id;
+            let selected = self.call_audio() == Some(&p.id) || (own && self.call_self_audio());
             if selected || self.voice_hover == Some(VPart::Person(k)) {
                 fill_round(dc, rect(x, y, x + w, y + h), RADIUS_ITEM, &g.brushes.hover);
             }
@@ -958,7 +1026,11 @@ impl App {
             label(
                 g,
                 dc,
-                &p.name,
+                &if own {
+                    format!("{} (you)", p.name)
+                } else {
+                    p.name.clone()
+                },
                 (x + 40.0, y + 2.0, (w - 72.0).max(1.0), 20.0),
                 if speaking {
                     crate::theme::text()
@@ -967,9 +1039,11 @@ impl App {
                 },
             )?;
             let playback = live.voice.playback(&p.id);
-            let status = if p.sharing {
+            let status = if p.sharing && own {
+                "Sharing your screen"
+            } else if p.sharing {
                 "Sharing their screen"
-            } else if playback.muted {
+            } else if playback.muted && !own {
                 "Muted for me"
             } else if p.deafened {
                 "Deafened"
@@ -1014,22 +1088,27 @@ impl App {
                 )?;
             }
         }
-        if let Some(playback) = self.call_playback() {
-            if let Some((x, y, w, _)) = local(VPart::Volume) {
-                let name = people
-                    .iter()
-                    .find(|p| Some(p.id.as_str()) == self.call_audio())
-                    .map_or("", |p| p.name.as_str());
+        // Someone's volume under their name, or your own two.
+        for p in [VPart::Volume, VPart::InputVolume, VPart::OutputVolume] {
+            if let (Some((x, y, w, _)), Some(value)) = (local(p), self.call_slider(p)) {
+                let name = match p {
+                    VPart::InputVolume => "Input volume",
+                    VPart::OutputVolume => "Output volume",
+                    _ => people
+                        .iter()
+                        .find(|p| Some(p.id.as_str()) == self.call_audio())
+                        .map_or("", |p| p.name.as_str()),
+                };
                 label(g, dc, name, (x, y, w - 44.0, 20.0), crate::theme::text())?;
                 label(
                     g,
                     dc,
-                    &format!("{}%", playback.gain_percent),
+                    &format!("{value}%"),
                     (x + w - 40.0, y, 40.0, 20.0),
                     crate::theme::text(),
                 )?;
                 let left = x + 8.0;
-                let knob = left + (w - 16.0) * f32::from(playback.gain_percent) / 200.0;
+                let knob = left + (w - 16.0) * f32::from(value) / 200.0;
                 fill_round(
                     dc,
                     rect(left, y + 33.0, x + w - 8.0, y + 37.0),
@@ -1049,32 +1128,34 @@ impl App {
                     &g.brushes.text,
                 );
             }
-            if let Some((x, y, w, h)) = local(VPart::LocalMute) {
-                let check = rect(x, y + 5.0, x + 16.0, y + 21.0);
-                stroke_round(dc, check, RADIUS_SMALL, &g.brushes.text);
-                if playback.muted {
-                    fill_round(
-                        dc,
-                        rect(x + 4.0, y + 9.0, x + 12.0, y + 17.0),
-                        2.0,
-                        &g.brushes.text,
-                    );
-                }
-                label(
-                    g,
+        }
+        if let Some(playback) = self.call_playback()
+            && let Some((x, y, w, h)) = local(VPart::LocalMute)
+        {
+            let check = rect(x, y + 5.0, x + 16.0, y + 21.0);
+            stroke_round(dc, check, RADIUS_SMALL, &g.brushes.text);
+            if playback.muted {
+                fill_round(
                     dc,
-                    "Mute for me",
-                    (x + 24.0, y, w - 24.0, h),
-                    crate::theme::text(),
-                )?;
-                label(
-                    g,
-                    dc,
-                    "Only changes what you hear.",
-                    (x, y + h, w, 18.0),
-                    crate::theme::text_muted(),
-                )?;
+                    rect(x + 4.0, y + 9.0, x + 12.0, y + 17.0),
+                    2.0,
+                    &g.brushes.text,
+                );
             }
+            label(
+                g,
+                dc,
+                "Mute for me",
+                (x + 24.0, y, w - 24.0, h),
+                crate::theme::text(),
+            )?;
+            label(
+                g,
+                dc,
+                "Only changes what you hear.",
+                (x, y + h, w, 18.0),
+                crate::theme::text_muted(),
+            )?;
         }
         Ok(())
     }
@@ -1086,8 +1167,8 @@ impl App {
             .voice_badge(self.ids.spaces.get(i)?)
     }
 
-    /// Other participants in your active call (excluding yourself, since your
-    /// own avatar and controls sit directly underneath in the account row).
+    /// Everyone in your active call, you included: your own row opens your
+    /// input and output volume as others' rows open theirs.
     pub fn call_people(&self) -> Vec<VoiceOccupant> {
         let Some(live) = self.live.as_ref().filter(|_| self.c.is_live()) else {
             return vec![];
@@ -1104,12 +1185,7 @@ impl App {
         live.voice
             .state
             .active_channel()
-            .map_or_else(Vec::new, |id| {
-                live.voice_people(id)
-                    .into_iter()
-                    .filter(|p| p.id != live.voice.self_id)
-                    .collect()
-            })
+            .map_or_else(Vec::new, |id| live.voice_people(id))
     }
 
     /// Show `call.space` as a muted subtitle only when viewing a different
@@ -1147,6 +1223,15 @@ impl App {
         .then_some(id)
     }
 
+    /// Whether your own row's controls are open.
+    fn call_self_audio(&self) -> bool {
+        self.live.as_ref().is_some_and(|live| {
+            live.in_voice()
+                && !live.voice.self_id.is_empty()
+                && self.call_ui.audio.as_deref() == Some(live.voice.self_id.as_str())
+        })
+    }
+
     pub fn call_playback(&self) -> Option<caper_client::voice_media::TrackPlayback> {
         Some(self.live.as_ref()?.voice.playback(self.call_audio()?))
     }
@@ -1156,7 +1241,7 @@ impl App {
         if !self.call_ui.open || n == 0 {
             return 0;
         }
-        let audio = if self.call_audio().is_some() {
+        let audio = if self.call_audio().is_some() || self.call_self_audio() {
             AUDIO_H
         } else {
             0.0
@@ -1198,7 +1283,7 @@ impl App {
         }
         2.0 + self.call_slots() as f32 * PERSON_H
             + if self.call_paged() { PAGE_H } else { 0.0 }
-            + if self.call_audio().is_some() {
+            + if self.call_audio().is_some() || self.call_self_audio() {
                 AUDIO_H
             } else {
                 0.0
@@ -1324,6 +1409,8 @@ impl App {
                         }
                         if self.call_audio().is_some() {
                             parts.extend([VPart::Volume, VPart::LocalMute]);
+                        } else if self.call_self_audio() {
+                            parts.extend([VPart::InputVolume, VPart::OutputVolume]);
                         }
                     }
                 }
@@ -1433,6 +1520,12 @@ impl App {
             VPart::LocalMute if has_people && self.call_ui.open && self.call_audio().is_some() => {
                 (x + 12.0, audio_y + 56.0, w - 24.0, 26.0)
             }
+            VPart::InputVolume if has_people && self.call_ui.open && self.call_self_audio() => {
+                (x + 12.0, audio_y + 4.0, w - 24.0, 48.0)
+            }
+            VPart::OutputVolume if has_people && self.call_ui.open && self.call_self_audio() => {
+                (x + 12.0, audio_y + 52.0, w - 24.0, 48.0)
+            }
             VPart::OwnPreview if own_share && !self.call_ui.preview_hidden => {
                 (x + 10.0, shares_block_y + 2.0, w - 20.0, PREVIEW_H - 8.0)
             }
@@ -1496,9 +1589,10 @@ impl App {
             .map(VPart::Join)
     }
 
-    /// A press on your own call's presence sub-row opens the drawer's list of
-    /// everyone else: a face opens that person's volume, as does the row when
-    /// only one other person is there. Returns whether it handled the press.
+    /// A press on your own call's presence sub-row opens the drawer's list:
+    /// a face opens that person's volume (your own, your input and output
+    /// volume), as does the row when only one other person is there, or your
+    /// own when you're alone. Returns whether it handled the press.
     pub fn open_call_people_at(&mut self, x: f32, y: f32) -> bool {
         if !self.navigation_shown() || self.on_account_panel(x, y) {
             return false;
@@ -1518,25 +1612,30 @@ impl App {
         else {
             return false;
         };
-        let others = self.call_people();
-        if others.is_empty() {
+        let people = self.call_people();
+        if people.is_empty() {
             return false;
         }
+        let me = &live.voice.self_id;
+        let others: Vec<&VoiceOccupant> = people.iter().filter(|p| &p.id != me).collect();
         // The faces as `draw_channel_presence` lays them out: 19px, 22px apart.
         let face = ((x - cx - 8.0) / 22.0).floor();
         let pressed = if (0.0..3.0).contains(&face) && x - cx - 8.0 - face * 22.0 <= 19.0 {
             live.voice_people(active)
                 .into_iter()
                 .nth(face as usize)
-                .filter(|p| p.id != live.voice.self_id)
                 .map(|p| p.id)
         } else {
             None
         };
-        let audio = pressed.or_else(|| (others.len() == 1).then(|| others[0].id.clone()));
+        let audio = pressed.or_else(|| match others.as_slice() {
+            [] => Some(me.clone()),
+            [one] => Some(one.id.clone()),
+            _ => None,
+        });
         if let Some(k) = audio
             .as_ref()
-            .and_then(|id| others.iter().position(|p| &p.id == id))
+            .and_then(|id| people.iter().position(|p| &p.id == id))
         {
             self.call_ui.start = k;
         }
@@ -1556,6 +1655,7 @@ impl App {
             VPart::Join(i) => self.join_action(i).is_some_and(|(_, on)| on),
             VPart::Person(k) => self.call_people().get(k).is_some(),
             VPart::Volume | VPart::LocalMute => self.call_audio().is_some(),
+            VPart::InputVolume | VPart::OutputVolume => self.call_self_audio(),
             VPart::Share => matches!(
                 self.voice_card(),
                 Some(Card::Call(call)) if call.share == Some(true) || !call.shares_full
@@ -1623,14 +1723,14 @@ impl App {
                 let speaking = live
                     .voice
                     .speaking(&p.id, p.muted, std::time::Instant::now());
-                let local = live.voice.playback(&p.id).muted;
+                let own = p.id == live.voice.self_id;
+                let local = !own && live.voice.playback(&p.id).muted;
                 format!(
-                    "{}{}, {}{}{}{}",
-                    p.name,
-                    if p.id == live.voice.self_id {
-                        " (you)"
+                    "{}, {}{}{}{}",
+                    if own {
+                        "Your audio settings".to_owned()
                     } else {
-                        " audio controls"
+                        format!("{} audio controls", p.name)
                     },
                     if speaking { "speaking" } else { "not speaking" },
                     if p.muted { ", microphone muted" } else { "" },
@@ -1653,6 +1753,8 @@ impl App {
                     }
                 )
             }
+            VPart::InputVolume => "Input volume".into(),
+            VPart::OutputVolume => "Output volume".into(),
             VPart::Previous => "Previous call participants".into(),
             VPart::Next => "Next call participants".into(),
             VPart::Share => match call {
@@ -1790,12 +1892,12 @@ impl App {
         if self.call_people().is_empty() {
             self.call_ui.open = false;
             self.call_ui.audio = None;
-            self.call_ui.dragging = false;
-        } else if self.call_audio().is_none() {
+            self.call_ui.dragging = None;
+        } else if self.call_audio().is_none() && !self.call_self_audio() {
             self.call_ui.audio = None;
-            self.call_ui.dragging = false;
+            self.call_ui.dragging = None;
         }
-        if dragging && !self.call_ui.dragging {
+        if dragging.is_some() && self.call_ui.dragging.is_none() {
             unsafe {
                 let _ = ReleaseCapture();
             }

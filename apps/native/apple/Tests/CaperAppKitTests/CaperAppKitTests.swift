@@ -2648,6 +2648,12 @@ import XCTest
         app.checkBoxes["Mute for me"].click()
         XCTAssertTrue(app.staticTexts["participant-local-muted-fixture-remote"].waitForExistence(timeout: 5))
         capture("participant volume and local mute", app: app)
+        let own = app.buttons["participant-audio-fixture-self"]
+        XCTAssertEqual(own.label, "Your audio settings")
+        own.click()
+        XCTAssertTrue(app.sliders["Input volume"].waitForExistence(timeout: 5), "Your own row opens your input volume")
+        XCTAssertTrue(app.sliders["Output volume"].exists)
+        XCTAssertFalse(app.checkBoxes["Mute for me"].exists, "Your own row has no Mute for me")
         app.buttons["voice-list-close"].click()
         XCTAssertFalse(volume.exists)
         remote.click()

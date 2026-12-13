@@ -179,6 +179,10 @@ pub enum SPart {
     /// Keep Caper running when the window closes (`caper_client::background`).
     KeepRunning,
     VoiceSend,
+    /// Voice & audio's Input volume and Output volume: the same volumes
+    /// as the Audio test's `MicVolume` and `SpeakerVolume`.
+    InputVolume,
+    OutputVolume,
     /// Opens the Audio test sub-page (`Page::AudioTest`).
     AudioTest,
     CheckUpdates,
@@ -308,6 +312,8 @@ impl SPart {
             Self::WhatsNew => 45,
             Self::RetryHighlights => 46,
             Self::InstalledRevision => 47,
+            Self::InputVolume => 48,
+            Self::OutputVolume => 50,
             Self::Connection => 49,
             Self::CopyReport => 51,
             Self::FeedbackRefresh => 52,
@@ -364,7 +370,11 @@ impl SPart {
     pub fn is_slider(self) -> bool {
         matches!(
             self,
-            Self::MicVolume | Self::SpeakerVolume | Self::Enhancement
+            Self::MicVolume
+                | Self::SpeakerVolume
+                | Self::Enhancement
+                | Self::InputVolume
+                | Self::OutputVolume
         )
     }
 
@@ -502,6 +512,8 @@ pub struct Snapshot {
     pub inbox: Option<InboxSnap>,
     /// The Audio test's state.
     pub audio: Option<audio::AudioSnap>,
+    /// Your input and output volume, for Voice & audio's sliders.
+    pub volumes: Option<(u16, u16)>,
     /// Voice has statistics: Connection details can open.
     pub connection: bool,
     pub support: Option<support::Snapshot>,
@@ -1208,6 +1220,12 @@ impl Builder<'_> {
         b.text("Voice & audio", Style::Section)?;
         b.y += 8.0;
         b.switch_row(SPart::VoiceSend)?;
+        if snap.volumes.is_some() {
+            b.y += 12.0;
+            b.slider(SPart::InputVolume, "Input volume");
+            b.y += 4.0;
+            b.slider(SPart::OutputVolume, "Output volume");
+        }
         b.y += 12.0;
         b.text(
             "Choose your microphone and speaker, adjust volumes, and test your audio.",
@@ -2715,6 +2733,8 @@ impl App {
             }
             if s.is_some_and(|s| s.page == Page::Settings) {
                 snap.connection = live.voice.connection_details_available();
+                let p = &live.voice.preferences;
+                snap.volumes = Some((p.input_percent, p.master_percent));
             }
             if s.is_some_and(|s| s.page == Page::AudioTest) {
                 snap.audio = Some(audio::snapshot(&live.voice));

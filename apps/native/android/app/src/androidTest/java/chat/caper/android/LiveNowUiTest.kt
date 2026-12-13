@@ -160,8 +160,14 @@ class LiveNowUiTest {
         compose.onNodeWithText("In voice", useUnmergedTree = true).assertExists()
         compose.onNodeWithContentDescription("Voice session duration", useUnmergedTree = true).assertExists()
         compose.onNodeWithText("Join").assertDoesNotExist()
+        // Alone, a tap on the row opens your own audio controls instead of the chat.
         compose.onNodeWithText("In voice", useUnmergedTree = true).performClick()
-        compose.runOnIdle { assertEquals(1, opened) }
+        compose.onNodeWithContentDescription("Your audio settings").assertExists()
+        compose.onNodeWithText("Input volume").assertExists()
+        compose.onNodeWithText("Output volume").assertExists()
+        compose.onNodeWithText("Close").performClick()
+        compose.onNodeWithText("Input volume").assertDoesNotExist()
+        compose.runOnIdle { assertEquals(0, opened) }
 
         compose.runOnIdle {
             voice.value = voice.value.copy(participants = voice.value.participants + Participant("mazu", "Mazu", muted = false, deafened = false, tracks = emptyList()))
@@ -181,6 +187,13 @@ class LiveNowUiTest {
         compose.onNodeWithText("You and Mazu", useUnmergedTree = true).performTouchInput { longClick() }
         compose.onNodeWithText("User volume").assertExists()
         compose.onNodeWithText("Close").performClick()
-        compose.runOnIdle { assertEquals(1, opened) }
+
+        // Your own face opens your own Input and Output volume.
+        compose.onNodeWithContentDescription("Jose (you)").performClick()
+        compose.onNodeWithContentDescription("Your audio settings").assertExists()
+        compose.onNodeWithText("Input volume").assertExists()
+        compose.onNodeWithText("User volume").assertDoesNotExist()
+        compose.onNodeWithText("Close").performClick()
+        compose.runOnIdle { assertEquals(0, opened) }
     }
 }

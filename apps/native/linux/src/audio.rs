@@ -74,6 +74,53 @@ impl App {
             .collect()
     }
 
+    /// Your Input volume or Output volume, 0–200%, on the saved preferences
+    /// the account bar's menus set: in Settings and your own call audio.
+    pub(super) fn own_volume(self: &Rc<Self>, input: bool) -> gtk::Scale {
+        let title = if input {
+            "Input volume"
+        } else {
+            "Output volume"
+        };
+        let scale: gtk::Scale = crate::app::named("GtkScale", title);
+        let preferences = self.voice.borrow().preferences.clone();
+        let value = if input {
+            preferences.input_percent
+        } else {
+            preferences.master_percent
+        };
+        scale.set_adjustment(&gtk::Adjustment::new(
+            f64::from(value),
+            0.0,
+            200.0,
+            1.0,
+            10.0,
+            0.0,
+        ));
+        scale.set_draw_value(true);
+        scale.set_value_pos(gtk::PositionType::Right);
+        scale.set_digits(0);
+        scale.set_hexpand(true);
+        let weak = Rc::downgrade(self);
+        scale.connect_value_changed(move |scale| {
+            let Some(app) = weak.upgrade() else {
+                return;
+            };
+            let percent = scale.value().round() as u16;
+            {
+                let mut voice = app.voice.borrow_mut();
+                if input {
+                    let strength = voice.preferences.processing_strength;
+                    voice.set_input_processing(percent, strength);
+                } else {
+                    voice.set_master_gain(percent);
+                }
+            }
+            app.save_voice();
+        });
+        scale
+    }
+
     pub(super) fn open_audio(self: &Rc<Self>) {
         if let Some(dialog) = self.audio.borrow().as_ref() {
             dialog.window.present();
@@ -330,6 +377,8 @@ impl App {
         window.connect_close_request(move |_| {
             if let Some(app) = weak.upgrade() {
                 app.close_audio();
+                // Settings' volumes show what the test set.
+                app.render_settings();
             }
             glib::Propagation::Stop
         });

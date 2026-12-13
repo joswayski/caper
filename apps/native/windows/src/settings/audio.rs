@@ -160,6 +160,18 @@ fn egui_preferences(ron: &str) -> Option<String> {
     map.remove("audio-preferences-v1")
 }
 
+/// Your microphone's (`input`) or speakers' volume, 0–200%: the Audio
+/// test's, Voice & audio's and your call row's sliders.
+pub fn set_volume(v: &mut Voice, input: bool, percent: u16) {
+    let percent = percent.min(200);
+    let strength = v.preferences.processing_strength;
+    if input && percent != v.preferences.input_percent {
+        v.set_input_processing(percent, strength);
+    } else if !input && percent != v.preferences.master_percent {
+        v.set_master_gain(percent);
+    }
+}
+
 pub fn save_preferences(preferences: &Preferences) {
     let Some(path) = preferences_path() else {
         return;
@@ -271,7 +283,7 @@ impl Builder<'_> {
         Ok(())
     }
 
-    fn slider(&mut self, part: SPart, label: &str) {
+    pub(super) fn slider(&mut self, part: SPart, label: &str) {
         self.items.push(Item {
             part,
             rect: (0.0, self.y, self.inner, SLIDER_H),
@@ -451,6 +463,11 @@ impl Builder<'_> {
 impl Settings {
     /// A slider's value, maximum and default.
     pub fn gauge(&self, part: SPart) -> Option<(u16, u16, u16)> {
+        match part {
+            SPart::InputVolume => return self.snap.volumes.map(|v| (v.0, 200, 100)),
+            SPart::OutputVolume => return self.snap.volumes.map(|v| (v.1, 200, 100)),
+            _ => {}
+        }
         let a = self.snap.audio.as_ref()?;
         Some(match part {
             SPart::MicVolume => (a.input_percent, 200, 100),
@@ -687,12 +704,8 @@ impl App {
             v.preferences.processing_strength,
         );
         match part {
-            SPart::MicVolume if value.min(200) != input => {
-                v.set_input_processing(value, strength);
-            }
-            SPart::SpeakerVolume if value.min(200) != v.preferences.master_percent => {
-                v.set_master_gain(value);
-            }
+            SPart::MicVolume | SPart::InputVolume => set_volume(v, true, value),
+            SPart::SpeakerVolume | SPart::OutputVolume => set_volume(v, false, value),
             SPart::Enhancement if value.min(100) != u16::from(strength) => {
                 v.set_input_processing(input, value.min(100) as u8);
             }

@@ -770,18 +770,27 @@ impl App {
                     ));
                 }
                 // In your call, someone else's face opens their audio, as
-                // the drawer's person buttons do.
-                if own && person.id != me {
-                    let button: gtk::Button =
-                        crate::app::named("GtkButton", &format!("{} audio", person.name));
+                // the drawer's person buttons do, and yours your own.
+                if own {
+                    let mine = person.id == me;
+                    let (name, tooltip) = if mine {
+                        ("Your audio".to_owned(), "Your audio settings")
+                    } else {
+                        (format!("{} audio", person.name), "User volume")
+                    };
+                    let button: gtk::Button = crate::app::named("GtkButton", &name);
                     button.add_css_class("flat");
                     button.add_css_class("room-face");
                     button.set_child(Some(&avatar.root));
-                    button.set_tooltip_text(Some("User volume"));
+                    button.set_tooltip_text(Some(tooltip));
                     let (weak, id) = (Rc::downgrade(self), person.id.clone());
                     button.connect_clicked(move |button| {
                         if let Some(app) = weak.upgrade() {
-                            app.participant_audio(&id, button.upcast_ref());
+                            if mine {
+                                app.self_audio(button.upcast_ref());
+                            } else {
+                                app.participant_audio(&id, button.upcast_ref());
+                            }
                         }
                     });
                     faces.put(&button, index as f64 * 14.0, 0.0);
@@ -812,22 +821,27 @@ impl App {
 
         if own {
             // Anywhere else on the row, or a right click, opens the first
-            // other person's audio. On release, as buttons and the list's
-            // row activation: a face button claims its own click first, and
-            // claiming here keeps the channel row from activating too.
-            // Alone, the click stays the channel row's.
-            if let Some(first) = people.iter().find(|person| person.id != me) {
-                let click = gtk::GestureClick::new();
-                click.set_button(0);
-                let (weak, id, anchor) = (Rc::downgrade(self), first.id.clone(), list.clone());
-                click.connect_released(move |gesture, _, _, _| {
-                    gesture.set_state(gtk::EventSequenceState::Claimed);
-                    if let Some(app) = weak.upgrade() {
-                        app.participant_audio(&id, anchor.upcast_ref());
+            // other person's audio, or alone your own. On release, as
+            // buttons and the list's row activation: a face button claims
+            // its own click first, and claiming here keeps the channel row
+            // from activating too.
+            let first = people
+                .iter()
+                .find(|person| person.id != me)
+                .map(|person| person.id.clone());
+            let click = gtk::GestureClick::new();
+            click.set_button(0);
+            let (weak, anchor) = (Rc::downgrade(self), list.clone());
+            click.connect_released(move |gesture, _, _, _| {
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+                if let Some(app) = weak.upgrade() {
+                    match &first {
+                        Some(id) => app.participant_audio(id, anchor.upcast_ref()),
+                        None => app.self_audio(anchor.upcast_ref()),
                     }
-                });
-                list.add_controller(click);
-            }
+                }
+            });
+            list.add_controller(click);
             let label_text = if people.len() <= 1 {
                 if own_joining {
                     "Connecting…".to_owned()
@@ -1683,6 +1697,29 @@ impl App {
         let on_volume = apply.clone();
         volume.connect_value_changed(move |_| on_volume());
         mute.connect_toggled(move |_| apply());
+        super::popup(&popover, anchor);
+    }
+
+    /// Your own Input and Output volume, as the account bar's menus set
+    /// them, from your face in your call's sidebar row.
+    fn self_audio(self: &Rc<Self>, anchor: &gtk::Widget) {
+        // A dialog, as a popover's generic role can't carry a name.
+        let popover = gtk::Popover::builder()
+            .accessible_role(gtk::AccessibleRole::Dialog)
+            .build();
+        crate::app::rename(popover.upcast_ref(), "Your audio settings");
+        popover.add_css_class("menu");
+        let body = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        body.set_margin_start(6);
+        body.set_margin_end(6);
+        body.set_margin_top(6);
+        body.set_margin_bottom(6);
+        body.set_size_request(220, -1);
+        for (input, title) in [(true, "Input volume"), (false, "Output volume")] {
+            body.append(&label(title, &["small", "strong"]));
+            body.append(&self.own_volume(input));
+        }
+        popover.set_child(Some(&body));
         super::popup(&popover, anchor);
     }
 

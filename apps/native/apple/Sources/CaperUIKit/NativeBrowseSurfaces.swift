@@ -361,11 +361,14 @@ private final class NativeChannelPresenceRow: UIView {
         guard gesture.state == .began, own else { return }
         showVolume(person: nil)
     }
-    /// The drawer's volume sheet, opened on `id` when that is someone else, or
-    /// on the only other person when there is just one.
+    /// The drawer's volume sheet, opened on `id` (your own face opens your
+    /// input and output volume), else on the only other person when there is
+    /// just one, or on your own when you are alone.
     private func showVolume(person id: String?) {
         let others = people.filter { !$0.isSelf }.map(\.id)
-        let target = id.flatMap { others.contains($0) ? $0 : nil } ?? (others.count == 1 ? others.first : nil)
+        let me = people.first { $0.isSelf }?.id
+        let target = id.flatMap { $0 == me || others.contains($0) ? $0 : nil }
+            ?? (others.count == 1 ? others.first : others.isEmpty ? me : nil)
         present(NativeVoiceParticipants(model: model, channelID: channelID, expanded: target))
     }
 
@@ -886,7 +889,7 @@ private final class NativeVoiceParticipants: UIViewController {
             let row = rows[person.id] ?? NativeParticipantRow(voice: model.voice, id: person.id) { [weak self] in
                 guard let self else { return }; expanded = expanded == person.id ? nil : person.id; render()
             }
-            rows[person.id] = row; row.update(person, expanded: !person.isSelf && expanded == person.id)
+            rows[person.id] = row; row.update(person, expanded: expanded == person.id)
             if !body.arrangedSubviews.indices.contains(index + 1) || body.arrangedSubviews[index + 1] !== row {
                 body.removeArrangedSubview(row); body.insertArrangedSubview(row, at: index + 1)
             }
@@ -903,6 +906,12 @@ private final class NativeParticipantRow: UIStackView {
     private let volume = UIKitStyle.label(size: 12, weight: .bold)
     private let slider = UISlider()
     private let localMute = UISwitch()
+    private let muteRow = UIStackView()
+    private let note = UIKitStyle.label("Only changes what you hear.", size: 10, color: UIKitStyle.muted)
+    /// Your own row: the slider is your input volume, with output beneath it.
+    private var own = false
+    private let output = UIKitStyle.label(size: 12, weight: .bold)
+    private let outputSlider = UISlider()
     private let controls = UIStackView()
     private let audio: CaperButton
     init(voice: VoiceClient, id: String, toggle: @escaping () -> Void) {
@@ -912,13 +921,16 @@ private final class NativeParticipantRow: UIStackView {
         let words = UIStackView(arrangedSubviews: [name, status]); words.axis = .vertical; words.spacing = 2
         let header = UIStackView(arrangedSubviews: [avatar, words, audio]); header.spacing = 10; header.alignment = .center; addArrangedSubview(header)
         controls.axis = .vertical; controls.spacing = 6; addArrangedSubview(controls)
-        slider.minimumValue = 0; slider.maximumValue = 200; slider.tintColor = UIKitStyle.terracottaBright
-        slider.addTarget(self, action: #selector(adjusted), for: .valueChanged)
-        let reset = UITapGestureRecognizer(target: self, action: #selector(resetGain)); reset.numberOfTapsRequired = 2; slider.addGestureRecognizer(reset)
+        for gain in [slider, outputSlider] {
+            gain.minimumValue = 0; gain.maximumValue = 200; gain.tintColor = UIKitStyle.terracottaBright
+            gain.addTarget(self, action: #selector(adjusted(_:)), for: .valueChanged)
+            let reset = UITapGestureRecognizer(target: self, action: #selector(resetGain(_:))); reset.numberOfTapsRequired = 2; gain.addGestureRecognizer(reset)
+        }
+        outputSlider.accessibilityLabel = "Output volume"
         localMute.onTintColor = UIKitStyle.terracotta; localMute.accessibilityLabel = "Mute for me"
         localMute.addTarget(self, action: #selector(muted), for: .valueChanged)
-        let muteRow = UIStackView(arrangedSubviews: [UIKitStyle.label("Mute for me", size: 12), localMute]); muteRow.alignment = .center
-        [volume, slider, muteRow, UIKitStyle.label("Only changes what you hear.", size: 10, color: UIKitStyle.muted)].forEach(controls.addArrangedSubview)
+        [UIKitStyle.label("Mute for me", size: 12), localMute].forEach(muteRow.addArrangedSubview); muteRow.alignment = .center
+        [volume, slider, output, outputSlider, muteRow, note].forEach(controls.addArrangedSubview)
         accessibilityIdentifier = "voice-participant-\(id)"; audio.accessibilityIdentifier = "participant-audio-\(id)"; layer.cornerRadius = CaperTheme.Radius.control
     }
     required init(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -926,17 +938,28 @@ private final class NativeParticipantRow: UIStackView {
         avatar.show(name: person.name, avatarID: person.avatarID, picture: person.picture); name.text = person.name + (person.isSelf ? " (you)" : "")
         status.text = person.locallyMuted ? "You muted \(person.name)" : person.speaking ? "Speaking" : person.sharing ? "Sharing their screen" : person.deafened ? "Deafened" : person.muted ? "Muted" : ""
         status.accessibilityIdentifier = person.locallyMuted ? "participant-local-muted-\(id)" : "participant-status-\(id)"
-        audio.isHidden = person.isSelf; audio.accessibilityLabel = "Audio controls for \(person.name)"; audio.accessibilityValue = expanded ? "Expanded" : "Collapsed"
+        own = person.isSelf
+        audio.accessibilityLabel = own ? "Your audio settings" : "Audio controls for \(person.name)"; audio.accessibilityValue = expanded ? "Expanded" : "Collapsed"
         controls.isHidden = !expanded; backgroundColor = expanded ? UIKitStyle.raised : .clear
-        let gain = voice.participantGains[id] ?? 100
-        if !slider.isTracking { slider.value = Float(gain) }; volume.text = "User volume · \(gain)%"; slider.accessibilityLabel = "\(person.name) volume"; slider.accessibilityValue = "\(gain)%"
+        [output, outputSlider].forEach { $0.isHidden = !own }
+        [muteRow, note].forEach { $0.isHidden = own }
+        let gain = own ? voice.inputGain : voice.participantGains[id] ?? 100
+        if !slider.isTracking { slider.value = Float(gain) }; volume.text = "\(own ? "Input" : "User") volume · \(gain)%"
+        slider.accessibilityLabel = own ? "Input volume" : "\(person.name) volume"; slider.accessibilityValue = "\(gain)%"
+        let outputGain = voice.outputGain
+        if !outputSlider.isTracking { outputSlider.value = Float(outputGain) }; output.text = "Output volume · \(outputGain)%"; outputSlider.accessibilityValue = "\(outputGain)%"
         localMute.isOn = person.locallyMuted
     }
-    @objc private func adjusted() {
-        let value = slider.isTracking && abs(slider.value - 100) <= 4 ? 100 : Int(slider.value.rounded())
-        slider.value = Float(value); voice.setParticipantGain(value, participantID: id)
+    @objc private func adjusted(_ gain: UISlider) {
+        let value = gain.isTracking && abs(gain.value - 100) <= 4 ? 100 : Int(gain.value.rounded())
+        gain.value = Float(value)
+        if gain === outputSlider { voice.setOutputGain(value) }
+        else if own { voice.setInputGain(value) }
+        else { voice.setParticipantGain(value, participantID: id) }
     }
-    @objc private func resetGain() { slider.value = 100; adjusted() }
+    @objc private func resetGain(_ gesture: UITapGestureRecognizer) {
+        guard let gain = gesture.view as? UISlider else { return }; gain.value = 100; adjusted(gain)
+    }
     @objc private func muted() { voice.setParticipantMuted(localMute.isOn, participantID: id) }
 }
 

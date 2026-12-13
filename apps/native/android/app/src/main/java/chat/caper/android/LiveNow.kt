@@ -481,8 +481,9 @@ private val SubRowFaceSize = 20.dp
  * indented 16dp with a 2dp vertical start bar (emerald + subtle wash for your call, amber while
  * connecting/reconnecting, subtle border for other rooms), 20dp avatars with speaking rings,
  * concise label + timer, and a right-aligned Join/Switch pill for other rooms.
- * In your call, once someone else is there, a tap on another person's face opens their audio in
- * [VoiceCallListSheet]; a tap or long press elsewhere opens the sheet (straight to the only other person's audio).
+ * In your call, a tap on a face opens that person's audio in [VoiceCallListSheet] (your own face, your
+ * own Input and Output volume); a tap or long press elsewhere opens the sheet (straight to the only
+ * other person's audio, or to your own when you're alone).
  */
 @Composable internal fun ChannelVoiceSubRow(
     channelName: String,
@@ -511,13 +512,13 @@ private val SubRowFaceSize = 20.dp
     }
     val label = channelVoiceSubRowLabel(ordered, isOwnCall, voice?.selfId)
     val subShape = RoundedCornerShape(topEnd = RadiusItem, bottomEnd = RadiusItem)
-    // Your call's row opens everyone's audio, like the drawer's strip: only once someone else is there.
+    // Your call's row opens everyone's audio, like the drawer's strip; alone, your own.
     val others = if (isOwnCall && voice != null) otherCallParticipants(voice.participants, voice.selfId) else emptyList()
-    val volumeControls = voice != null && voice.phase != VoiceState.Phase.CONNECTING && others.isNotEmpty()
+    val volumeControls = isOwnCall && voice != null && voice.phase != VoiceState.Phase.CONNECTING
     var listOpen by remember { mutableStateOf(false) }
     var listOpenId by remember { mutableStateOf<String?>(null) }
     val openList: (String?) -> Unit = { id -> listOpenId = id; listOpen = true }
-    val openOthers = { openList(others.singleOrNull()?.id) }
+    val openOthers = { openList(if (others.isEmpty()) voice?.selfId else others.singleOrNull()?.id) }
     LaunchedEffect(voice?.phase) { if (voice == null || !inVoice(voice)) listOpen = false }
     Row(
         modifier.entrance(MOTION_BASE, dy = 4.dp)
@@ -594,7 +595,7 @@ private val SubRowFaceSize = 20.dp
     }
 }
 
-/** [openPerson], when set, makes each other person's face open their audio controls; your own face is left to the row. */
+/** [openPerson], when set, makes each face open that person's audio controls (yours for your own face). */
 @Composable private fun SubRowFaces(people: List<Participant>, isOwnCall: Boolean, voice: VoiceState?, account: Account?, ring: Color, openPerson: ((String) -> Unit)? = null) {
     val shown = people.take(3)
     val overflow = people.size - shown.size
@@ -609,16 +610,16 @@ private val SubRowFaceSize = 20.dp
                         val name = callName(person, voice, account)
                         val (asset, url) = callPicture(person, voice, account)
                         val speaking = person.id in liveSpeaking || person.id in voice.speakingParticipants
-                        val opens = openPerson != null && person.id != voice.selfId
+                        val faceName = if (person.id == voice.selfId) "$name (you)" else name
                         Avatar(
                             name, SubRowFaceSize,
                             Modifier.offset(x = step * index).zIndex(if (speaking) 1f else 0f).then(
                                 // Unclipped, so the speaking ring drawn outside the face still shows.
-                                if (opens) Modifier.clickable(
+                                if (openPerson != null) Modifier.clickable(
                                     interactionSource = null, indication = ripple(bounded = false, radius = SubRowFaceSize / 2 + 2.dp),
                                     onClickLabel = "Open volume controls", role = Role.Button,
-                                ) { openPerson?.invoke(person.id) }
-                                    .semantics { contentDescription = if (voice.isSharing(person)) "$name, sharing their screen" else name }
+                                ) { openPerson(person.id) }
+                                    .semantics { contentDescription = if (voice.isSharing(person)) "$faceName, sharing their screen" else faceName }
                                 else Modifier.clearAndSetSemantics {},
                             ),
                             avatarId = person.avatarId, speaking = speaking, avatarAsset = asset, avatarUrl = url,
@@ -964,8 +965,9 @@ private val DrawerFaceSize = 20.dp
 }
 
 /**
- * Everyone in your call ("In #design · 12 people"): name, status and, for others while connected,
- * their local audio (User volume 0–200% and Mute for me), which only changes what you hear.
+ * Everyone in your call ("In #design · 12 people"): name, status and, while connected, others'
+ * local audio (User volume 0–200% and Mute for me), which only changes what you hear, and on your
+ * own row your Input and Output volume ([OwnVolumeSliders]).
  */
 @Composable internal fun VoiceCallList(voice: VoiceState, account: Account?, openId: String?, close: () -> Unit, modifier: Modifier = Modifier) {
     val people = callFaceOrder(voice.participants, voice.selfId)
@@ -993,8 +995,8 @@ private val DrawerFaceSize = 20.dp
     val speaking = person.id in liveSpeaking || person.id in voice.speakingParticipants
     val locallyMuted = !self && person.id in voice.locallyMutedParticipants
     val status = voiceListStatus(self, speaking, locallyMuted, if (self) voice.deafened else person.deafened, if (self) voice.muted else person.muted)
-    // Only a connected call has someone else's audio to adjust; your own row has none.
-    val controls = !self && voice.phase == VoiceState.Phase.CONNECTED
+    // Only a connected call has audio to adjust: someone else's as you hear it, or your own input and output.
+    val controls = voice.phase == VoiceState.Phase.CONNECTED
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 18.dp, end = 8.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Avatar(name, 34.dp, avatarId = person.avatarId, speaking = speaking, avatarAsset = asset, avatarUrl = url, voiceRing = true)
@@ -1012,7 +1014,7 @@ private val DrawerFaceSize = 20.dp
             if (controls) TextButton(
                 toggle,
                 Modifier.heightIn(min = 44.dp).semantics {
-                    contentDescription = "Audio controls for ${person.name}"
+                    contentDescription = if (self) "Your audio controls" else "Audio controls for ${person.name}"
                     stateDescription = if (expanded) "Expanded" else "Collapsed"
                 },
                 shape = MaterialTheme.shapes.small,
@@ -1024,7 +1026,10 @@ private val DrawerFaceSize = 20.dp
                 DisclosureChevron(expanded, Modifier.size(14.dp))
             }
         }
-        if (controls && expanded) Column(
+        if (controls && expanded && self) Column(
+            Modifier.fillMaxWidth().padding(start = 64.dp, end = 18.dp, bottom = 12.dp).semantics { contentDescription = "Your audio settings" },
+        ) { OwnVolumeSliders(voice) }
+        else if (controls && expanded) Column(
             Modifier.fillMaxWidth().padding(start = 64.dp, end = 18.dp, bottom = 12.dp).semantics { contentDescription = "${person.name} local audio settings" },
         ) {
             val volume = voice.participantVolumes[person.id] ?: 100

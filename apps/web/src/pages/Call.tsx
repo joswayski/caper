@@ -1883,7 +1883,7 @@ export default function Call({
             className={`participant ${volumeParticipant === participant.id ? "volume-open" : ""}`}
             key={participant.id}
             onContextMenu={
-              !own || self
+              !own
                 ? undefined
                 : (event) => {
                     event.preventDefault();
@@ -1928,11 +1928,11 @@ export default function Call({
                 </span>
               )}
             </Speaking>
-            {own && !self && (
+            {own && (
               <button
                 className="participant-menu-button"
                 type="button"
-                aria-label={`Audio controls for ${participant.name}`}
+                aria-label={self ? "Your audio controls" : `Audio controls for ${participant.name}`}
                 aria-expanded={volumeParticipant === participant.id}
                 onClick={() =>
                   setVolumeParticipant((current) => (current === participant.id ? undefined : participant.id))
@@ -1942,7 +1942,39 @@ export default function Call({
                 <ChevronDown aria-hidden="true" />
               </button>
             )}
-            {own && volumeParticipant === participant.id && (
+            {own && self && volumeParticipant === participant.id && (
+              <div
+                ref={placeVolumeMenu}
+                className="participant-volume"
+                popover="manual"
+                role="group"
+                aria-label="Your audio settings"
+              >
+                <div>
+                  <strong>Input volume</strong>
+                  <output>{state.inputVolume}%</output>
+                </div>
+                <Slider
+                  label="Input volume"
+                  value={state.inputVolume}
+                  max={200}
+                  defaultValue={100}
+                  onChange={(value) => clientRef.current?.setInputVolume(value)}
+                />
+                <div>
+                  <strong>Output volume</strong>
+                  <output>{outputVolume}%</output>
+                </div>
+                <Slider
+                  label="Output volume"
+                  value={outputVolume}
+                  max={200}
+                  defaultValue={100}
+                  onChange={setOutputVolume}
+                />
+              </div>
+            )}
+            {own && !self && volumeParticipant === participant.id && (
               <div
                 ref={placeVolumeMenu}
                 className="participant-volume"
@@ -2325,7 +2357,7 @@ export default function Call({
     const { own } = callPeople();
     if (!own) return;
     setEveryoneOpen(true);
-    setVolumeParticipant(personId && personId !== state.selfId ? personId : undefined);
+    setVolumeParticipant(personId);
   };
   /**
    * B1 nested presence sub-row directly beneath a live channel line. Keeping
@@ -2373,14 +2405,16 @@ export default function Call({
           className="channel-voice-sub"
           data-own={isOwn ? "" : undefined}
           data-pending={ownPending ? "" : undefined}
-          aria-label={`Voice in #${item.name}, ${people.length} in voice${others.length > 0 ? ". Open volume controls" : ""}`}
+          aria-label={`Voice in #${item.name}, ${people.length} in voice${isOwn ? ". Open volume controls" : ""}`}
           onClick={(event) => {
             if (cardControl(event.target)) return;
-            // In your call, a face opens that person's volume; the rest of the row lists
-            // everyone, or opens the only other person's volume.
-            if (others.length > 0) {
+            // In your call, a face opens that person's volume (yours: your input and output);
+            // the rest of the row lists everyone, or opens the only other person's, or yours alone.
+            if (isOwn) {
               const face = (event.target as Element).closest<HTMLElement>("[data-person]")?.dataset.person;
-              openEveryone(face && face !== state.selfId ? face : others.length === 1 ? others[0].id : undefined);
+              openEveryone(
+                face ?? (others.length === 0 ? state.selfId : others.length === 1 ? others[0].id : undefined),
+              );
             } else if (item.id && item.id !== channel?.id) onOpenChannel?.(spaceId, item.id);
           }}
           onContextMenu={(event) => {
@@ -3317,6 +3351,30 @@ export default function Call({
                         </span>
                       </label>
                     </fieldset>
+                    <div className="volume-control">
+                      <span>
+                        Input volume <output>{state.inputVolume}%</output>
+                      </span>
+                      <Slider
+                        label="Input volume"
+                        value={state.inputVolume}
+                        max={200}
+                        defaultValue={100}
+                        onChange={(value) => clientRef.current?.setInputVolume(value)}
+                      />
+                    </div>
+                    <div className="volume-control">
+                      <span>
+                        Output volume <output>{outputVolume}%</output>
+                      </span>
+                      <Slider
+                        label="Output volume"
+                        value={outputVolume}
+                        max={200}
+                        defaultValue={100}
+                        onChange={setOutputVolume}
+                      />
+                    </div>
                     <div className="settings-actions">
                       <button
                         type="button"

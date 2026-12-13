@@ -428,6 +428,14 @@ import SwiftUI
         guard let self else { return }
         self.showPage(AppKitNotificationsDialog(model: self.model, close: { [weak self] in self?.closePage() }))
     }
+    /// Your call's input and output volume: they apply now in a call and to the next one.
+    private let inputGainLabel = AppKitKit.label("", size: 12), outputGainLabel = AppKitKit.label("", size: 12)
+    private lazy var inputGain = AppKitCaperSlider(value: 100, minValue: 0, maxValue: 200, defaultValue: 100) { [weak self] next in
+        self?.model.voice.setInputGain(Int(next.rounded()))
+    }
+    private lazy var outputGain = AppKitCaperSlider(value: 100, minValue: 0, maxValue: 200, defaultValue: 100) { [weak self] next in
+        self?.model.voice.setOutputGain(Int(next.rounded()))
+    }
     private lazy var audioTest = AppKitKitButton("Audio test") { [weak self] in
         guard let self else { return }
         self.showPage(AppKitAudioTest(voice: self.model.voice, debugEnabled: self.model.account?.debugEnabled == true,
@@ -527,7 +535,9 @@ import SwiftUI
         let profile = section("Profile", [identity, editProfile])
         let typing = section("Typing status", typingStatus.rows)
         let notifications = section(NotificationLabels.notifications, [pauseStatus, notificationSettings])
-        let voice = section("Voice & audio", [sendOnStop, row([audioTest, connection, diagnostics])])
+        inputGain.setAccessibilityLabel("Input volume"); inputGain.setAccessibilityIdentifier("settings-input-volume")
+        outputGain.setAccessibilityLabel("Output volume"); outputGain.setAccessibilityIdentifier("settings-output-volume")
+        let voice = section("Voice & audio", [sendOnStop, inputGainLabel, inputGain, outputGainLabel, outputGain, row([audioTest, connection, diagnostics])])
         let privacySection = section("Privacy & blocked accounts", [privacy])
         let buttons = row([check, notes])
         let aboutHeading = AppKitKit.label("About", size: 12, weight: .bold, color: AppKitKit.muted)
@@ -556,7 +566,7 @@ import SwiftUI
         for view in content.arrangedSubviews where !(view is NSStackView) && !(view is NSButton) && !(view is NSTextField) {
             AppKitKit.fillWidth(view, of: content)
         }
-        for row in [themeCards, dateRows, timeRows, launch, keepRunning, sendOnStop] as [NSView] {
+        for row in [themeCards, dateRows, timeRows, launch, keepRunning, sendOnStop, inputGain, outputGain] as [NSView] {
             if let stack = row.superview as? NSStackView { AppKitKit.fillWidth(row, of: stack) }
         }
         let scroll = appKitKitScroll(content, insets: NSEdgeInsets(top: 22, left: 22, bottom: 22, right: 22))
@@ -682,7 +692,7 @@ import SwiftUI
                 voiceMessages.sendOnStop, closing.keepRunning, themeStore.active.id, dateFormat.format, dateFormat.timeFormat,
                 model.account?.id, model.account?.displayName, model.account?.username, model.account?.avatarId,
                 model.account?.avatarAsset, model.account?.debugEnabled, model.doNotDisturb,
-                model.voice.phase == .connected, model.voice.phase == .leaving,
+                model.voice.phase == .connected, model.voice.phase == .leaving, model.voice.inputGain, model.voice.outputGain,
                 c.isChecking, c.review != nil, c.check != nil, c.lastSuccessfulCheck, c.installedVersion, c.sourceRevision]
     }
 
@@ -723,6 +733,9 @@ import SwiftUI
             profileUsername.stringValue = account.username.map { "@\($0)" } ?? ""
         }
         pauseStatus.stringValue = "\(DoNotDisturbLabels.title): \(DoNotDisturbLabels.status(model.doNotDisturb))"
+        inputGain.value = Double(model.voice.inputGain); outputGain.value = Double(model.voice.outputGain)
+        inputGainLabel.stringValue = "Input volume · \(model.voice.inputGain)%"
+        outputGainLabel.stringValue = "Output volume · \(model.voice.outputGain)%"
         audioTest.isEnabled = model.voice.phase != .leaving
         connection.isHidden = model.voice.phase != .connected
         // In a call; the Audio test has its own, while it captures.
