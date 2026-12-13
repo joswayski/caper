@@ -1013,10 +1013,16 @@ impl App {
     /// Whether anyone can watch GIFs advance: Caper in front, not
     /// minimized, and not covered by the viewer or Settings.
     pub fn gifs_watched(&self) -> bool {
-        use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsIconic};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetForegroundWindow, IsIconic, IsWindowVisible,
+        };
         self.viewer.is_none()
             && self.settings.is_none()
-            && unsafe { GetForegroundWindow() == self.hwnd && !IsIconic(self.hwnd).as_bool() }
+            && unsafe {
+                GetForegroundWindow() == self.hwnd
+                    && !IsIconic(self.hwnd).as_bool()
+                    && IsWindowVisible(self.hwnd).as_bool()
+            }
     }
 
     /// Unwatched GIFs hold their frame: the step stops until

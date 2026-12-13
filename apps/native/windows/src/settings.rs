@@ -2581,6 +2581,23 @@ impl App {
         }
     }
 
+    /// Parks `TIMER_INBOX` while the window is inactive so an open Inbox,
+    /// Feedback or Connection page does not wake the process every second.
+    pub fn sync_inbox_timer(&self, active: bool) {
+        let needs = active
+            && self
+                .settings
+                .as_ref()
+                .is_some_and(|s| matches!(s.page, Page::Inbox | Page::Feedback | Page::Connection));
+        unsafe {
+            if needs {
+                SetTimer(Some(self.hwnd), TIMER_INBOX, 1000, None);
+            } else {
+                let _ = KillTimer(Some(self.hwnd), TIMER_INBOX);
+            }
+        }
+    }
+
     /// The inbox's rows or count changed, or it closed to open one.
     pub fn inbox_changed(&mut self) {
         let shown = self.live.as_ref().is_some_and(|l| l.activity.shown);

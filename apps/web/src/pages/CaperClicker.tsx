@@ -117,7 +117,7 @@ export default function CaperClickerPage() {
       const dt = (now - last) / 1000;
       last = now;
       const res = tickClicker(gameRef.current, dt);
-      commit(res.state);
+      if (res.state !== gameRef.current) commit(res.state);
       if (res.unlockedAchievements.length > 0) showBanner(badgeBanner(res.unlockedAchievements));
     };
     const start = () => {
@@ -145,12 +145,16 @@ export default function CaperClickerPage() {
     };
   }, [hydrated, commit, showBanner]);
 
-  // Persist locally every 2s while visible, and on hide/unmount.
+  // Persist locally every 2s while visible and changed, plus on hide/pagehide/unmount.
   useEffect(() => {
     if (!hydrated) return;
+    let lastSaved: ClickerState | null = null;
     const save = () => {
+      const current = gameRef.current;
+      if (current === lastSaved) return;
       try {
-        window.localStorage.setItem(CLICKER_STORAGE_KEY, serializeClickerState(gameRef.current));
+        window.localStorage.setItem(CLICKER_STORAGE_KEY, serializeClickerState(current));
+        lastSaved = current;
       } catch {
         // Ignore quota errors.
       }

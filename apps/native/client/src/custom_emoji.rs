@@ -252,20 +252,20 @@ fn store<T>(f: impl FnOnce(&mut Store) -> T) -> T {
     f(&mut STORE.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
+fn remember_in(store: &mut Store, emoji: &CustomEmoji) {
+    let key = emoji.key();
+    let previous = store.known.get(&key).and_then(|e| e.emoji_url.clone());
+    let mut emoji = emoji.clone();
+    if emoji.emoji_url.as_deref().is_none_or(str::is_empty) {
+        emoji.emoji_url = previous;
+    }
+    store.known.insert(key, emoji);
+}
+
 /// Keeps an emoji's details so an optimistic reaction can draw it before
 /// the server answers, keeping a URL already known when this one has none.
 pub fn remember(emoji: &CustomEmoji) {
-    store(|store| {
-        let previous = store
-            .known
-            .get(&emoji.key())
-            .and_then(|e| e.emoji_url.clone());
-        let mut emoji = emoji.clone();
-        if emoji.emoji_url.as_deref().is_none_or(str::is_empty) {
-            emoji.emoji_url = previous;
-        }
-        store.known.insert(emoji.key(), emoji);
-    });
+    store(|store| remember_in(store, emoji));
 }
 
 pub fn known(key: &str) -> Option<CustomEmoji> {
@@ -279,16 +279,18 @@ pub fn catalog() -> Option<Vec<EmojiSpace>> {
 
 /// A load of `GET /api/emojis` arrived.
 pub fn set_catalog(spaces: Vec<EmojiSpace>) {
-    for emoji in spaces.iter().flat_map(|space| &space.emojis) {
-        remember(emoji);
-    }
-    store(|store| store.spaces = Some(spaces));
+    store(|store| {
+        for emoji in spaces.iter().flat_map(|space| &space.emojis) {
+            remember_in(store, emoji);
+        }
+        store.spaces = Some(spaces);
+    });
 }
 
 /// Puts a just-added emoji into the catalog at once, ahead of the next load.
 pub fn add_to_catalog(space: &str, emoji: &CustomEmoji) {
-    remember(emoji);
     store(|store| {
+        remember_in(store, emoji);
         if let Some(entry) = store
             .spaces
             .iter_mut()

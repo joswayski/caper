@@ -1631,14 +1631,14 @@ fn prepare_navigation(
             .into());
         }
         // Why the page didn't fit together is for developers.
-        crate::model::Timeline::default()
-            .reset(history.messages.clone(), &history.cursor)
-            .map_err(|_| crate::api::ApiError {
+        crate::model::Timeline::validate_page(&history.messages, &history.cursor).map_err(
+            |_| crate::api::ApiError {
                 status: None,
                 message: "Couldn\u{2019}t load messages. Try again.".into(),
                 attempts_remaining: None,
                 code: None,
-            })?;
+            },
+        )?;
     }
     let joined =
         selected.is_some_and(|channel| channel.joined) || space.is_none() && channel.is_some();
@@ -1842,8 +1842,9 @@ fn manage<H: Host>(
             .filter(|(_, held)| held.is_some())
             .map(|(sent, _)| *sent + CHANNEL_READ_SPACING)
             .min();
-        let active_session = gateway.is_some() || notifications.is_some();
-        let wake = match (active_session, next_read) {
+        let poll_idle =
+            (gateway.is_some() || notifications.is_some()) && crate::system_idle::active();
+        let wake = match (poll_idle, next_read) {
             (true, Some(read_at)) => Some(read_at.min(looked + SYSTEM_INPUT_EVERY)),
             (true, None) => Some(looked + SYSTEM_INPUT_EVERY),
             (false, Some(read_at)) => Some(read_at),
@@ -1897,7 +1898,7 @@ fn manage<H: Host>(
                 command
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                if looked.elapsed() < SYSTEM_INPUT_EVERY {
+                if !poll_idle || looked.elapsed() < SYSTEM_INPUT_EVERY {
                     continue;
                 }
                 let since = std::mem::replace(&mut looked, Instant::now()).elapsed();
@@ -2068,8 +2069,9 @@ fn manage<H: Host>(
                 {
                     extra_presence = None;
                 }
-                let (gateway_tx, gateway_rx) = mpsc::channel();
-                let control = gateway::spawn(
+                let gateway_events = events.clone();
+                let gateway_host = host.clone();
+                let control = gateway::spawn_with(
                     api.base(),
                     token,
                     generation,
@@ -2077,19 +2079,12 @@ fn manage<H: Host>(
                     cursor,
                     presence,
                     media,
-                    gateway_tx,
+                    move |event| send(&gateway_events, &gateway_host, Event::Gateway(event)),
                 );
                 if let Some((_, ids)) = &extra_presence {
                     control.watch_extra(ids.clone());
                 }
                 gateway = Some(control);
-                let events = events.clone();
-                let host = host.clone();
-                thread::spawn(move || {
-                    while let Ok(event) = gateway_rx.recv() {
-                        send(&events, &host, Event::Gateway(event));
-                    }
-                });
             }
             Command::StopGateway => {
                 if let Some(control) = gateway.take() {

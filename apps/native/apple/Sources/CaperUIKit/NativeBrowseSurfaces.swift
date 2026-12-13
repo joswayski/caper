@@ -404,7 +404,7 @@ private final class NativeChannelPresenceRow: UIView {
             shown = []
             total = 0
         }
-        let key = shown.map { "\(own)|\($0.id)|\($0.name)|\($0.avatarID ?? -1)|\($0.picture?.asset ?? "")|\($0.speaking)" }
+        let key = shown.map { "\(own)|\($0.id)|\($0.name)|\($0.avatarID ?? -1)|\($0.picture?.asset ?? "")" }
         if key != faceKey {
             faceKey = key
             faceIDs = shown.map { $0.id }
@@ -422,6 +422,10 @@ private final class NativeChannelPresenceRow: UIView {
                     face.accessibilityHint = "Opens volume controls"
                 }
                 facesStack.addArrangedSubview(face)
+            }
+        } else {
+            for (view, item) in zip(facesStack.arrangedSubviews, shown) {
+                (view as? NativeCompactAvatar)?.setSpeaking(item.speaking)
             }
         }
         facesStack.isHidden = shown.isEmpty
@@ -747,7 +751,7 @@ final class NativeVoiceDrawer: UIView {
             othersNames.text = names
             othersButton.accessibilityLabel = "Others in \(place): \(names). Open volume controls"
             let shown = Array(others.prefix(4))
-            let key = shown.map { "\($0.id)|\($0.name)|\($0.avatarID ?? -1)|\($0.picture?.asset ?? "")|\($0.speaking)" }
+            let key = shown.map { "\($0.id)|\($0.name)|\($0.avatarID ?? -1)|\($0.picture?.asset ?? "")" }
             if key != otherKey {
                 otherKey = key
                 otherFacesStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
@@ -756,6 +760,10 @@ final class NativeVoiceDrawer: UIView {
                     face.update(name: person.name, avatarID: person.avatarID, picture: person.picture, speaking: person.speaking)
                     face.accessibilityIdentifier = "voice-face-\(person.id)"
                     otherFacesStack.addArrangedSubview(face)
+                }
+            } else {
+                for (view, person) in zip(otherFacesStack.arrangedSubviews, shown) {
+                    (view as? NativeCompactAvatar)?.setSpeaking(person.speaking)
                 }
             }
             let extra = max(0, others.count - 4)
@@ -836,6 +844,10 @@ private final class NativeCompactAvatar: UIView {
         avatar.show(name: name, avatarID: avatarID, picture: picture)
         ring.isHidden = !speaking
         setNeedsLayout()
+    }
+
+    func setSpeaking(_ speaking: Bool) {
+        ring.isHidden = !speaking
     }
 
     override func layoutSubviews() {
@@ -1177,10 +1189,10 @@ final class NativeVoiceStripController: UIViewController {
         }
         let faceData: [(String, String, Int?, CaperPicture?, Bool)] = own ? people.map { ($0.id, $0.name, $0.avatarID, $0.picture, $0.speaking) } : occupants.map { ($0.id, $0.name, $0.avatarId, $0.avatarPicture, false) }
         let slots = view.bounds.width >= 460 ? 5 : 3
-        let key = [String(slots), String(own && connected)] + faceData.map { "\($0.0)|\($0.1)|\(String(describing: $0.2))|\(String(describing: $0.3))|\($0.4)" }
+        let split = LiveNow.fold(faceData, slots: slots)
+        let key = [String(slots), String(own && connected)] + faceData.map { "\($0.0)|\($0.1)|\(String(describing: $0.2))|\(String(describing: $0.3))" }
         if key != faceKey {
             faceKey = key; faces.arrangedSubviews.forEach { $0.removeFromSuperview() }
-            let split = LiveNow.fold(faceData, slots: slots)
             for item in split.shown {
                 let avatar = AvatarView(side: 20); avatar.show(name: item.1, avatarID: item.2, picture: item.3)
                 // A ring in the strip's colour keeps overlapping faces apart; a speaker's turns green.
@@ -1189,6 +1201,11 @@ final class NativeVoiceStripController: UIViewController {
                 faces.addArrangedSubview(avatar)
             }
             if !split.folded.isEmpty { faces.addArrangedSubview(UIKitStyle.label("+\(split.folded.count)", size: 10, weight: .bold)) }
+        } else {
+            for (avatar, item) in zip(faces.arrangedSubviews, split.shown) {
+                avatar.layer.borderWidth = item.4 ? 2 : 1.5
+                avatar.layer.borderColor = item.4 ? UIColor(CaperTheme.voiceSessionGreen).cgColor : view.backgroundColor?.cgColor
+            }
         }
         updateClock()
     }

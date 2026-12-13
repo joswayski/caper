@@ -97,7 +97,14 @@ function MessageGifBody({ gif }: { gif: ChatGif }) {
         onClick={(event) => setAnchor(event.currentTarget)}
       >
         {still && gif.still ? (
-          <img src={gif.still} alt={label} referrerPolicy="origin" onError={() => setFailed(true)} />
+          <img
+            src={gif.still}
+            alt={label}
+            loading="lazy"
+            decoding="async"
+            referrerPolicy="origin"
+            onError={() => setFailed(true)}
+          />
         ) : useVideo ? (
           <video
             ref={video}
@@ -112,7 +119,14 @@ function MessageGifBody({ gif }: { gif: ChatGif }) {
             onError={() => setVideoFailed(true)}
           />
         ) : (
-          <GifImage src={image} alt={label} referrerPolicy="origin" decoding="async" onError={() => setFailed(true)} />
+          <GifImage
+            src={image}
+            alt={label}
+            loading="lazy"
+            decoding="async"
+            referrerPolicy="origin"
+            onError={() => setFailed(true)}
+          />
         )}
       </button>
       {anchor && (

@@ -570,7 +570,7 @@ export const MessageAttachments = memo(function MessageAttachments({
         {thumbnail && (
           <span className="chat-spoiler-preview" aria-hidden="true">
             <MediaPreviewContext value={true}>
-              <GifImage src={thumbnail} alt="" onError={() => expired(attachment)} />
+              <GifImage src={thumbnail} alt="" loading="lazy" decoding="async" onError={() => expired(attachment)} />
             </MediaPreviewContext>
           </span>
         )}

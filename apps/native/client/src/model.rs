@@ -1173,9 +1173,13 @@ impl SpaceDetail {
 
     /// The color of a member's highest colored role, for their name.
     pub fn member_color(&self, member: &Member) -> Option<u32> {
-        self.member_roles(member)
-            .into_iter()
-            .find_map(|role| role.color)
+        self.roles
+            .iter()
+            .filter(|role| {
+                !role.everyone && role.color.is_some() && member.role_ids.contains(&role.id)
+            })
+            .max_by_key(|role| role.position)
+            .and_then(|role| role.color)
     }
 
     /// Your rank: the highest position among your roles (`@everyone` is
@@ -1204,9 +1208,12 @@ impl SpaceDetail {
         if member.owner || member.id == self.space.owner_id {
             return i64::MAX;
         }
-        self.member_roles(member)
-            .first()
-            .map_or(0, |role| role.position)
+        self.roles
+            .iter()
+            .filter(|role| !role.everyone && member.role_ids.contains(&role.id))
+            .map(|role| role.position)
+            .max()
+            .unwrap_or(0)
     }
 
     /// You can remove `member` from the space: Remove members and a rank
@@ -2936,6 +2943,15 @@ impl Timeline {
         }
     }
 
+    /// Validates an incoming history page without cloning its messages.
+    pub fn validate_page(messages: &[Message], cursor: &str) -> Result<(), String> {
+        let _ = sequence(cursor)?;
+        for message in messages {
+            message.validate()?;
+        }
+        Ok(())
+    }
+
     pub fn reset(&mut self, messages: Vec<Message>, cursor: &str) -> Result<(), String> {
         self.cursor = sequence(cursor)?;
         self.pin_snapshot_cursor = 0;
@@ -3156,20 +3172,78 @@ impl Timeline {
             self.merge_pin_message(message)?;
         }
         // HTTP confirmations newer than the captured history survive refresh.
-        let retained: Vec<_> = self.messages.values().cloned().collect();
-        for message in &retained {
-            if message
-                .pin_seq
-                .as_deref()
-                .map(sequence)
-                .transpose()?
-                .is_some_and(|seq| seq > self.pin_snapshot_cursor)
-            {
-                self.merge_pin_message(message.clone())?;
-            }
+        let newer: Vec<Message> = self
+            .messages
+            .values()
+            .filter_map(
+                |message| match message.pin_seq.as_deref().map(sequence).transpose() {
+                    Ok(Some(seq)) if seq > self.pin_snapshot_cursor => Some(Ok(message.clone())),
+                    Ok(_) => None,
+                    Err(err) => Some(Err(err)),
+                },
+            )
+            .collect::<Result<_, _>>()?;
+        for message in newer {
+            self.merge_pin_message(message)?;
         }
-        for message in retained {
-            self.merge(message)?;
+        let pin_snapshot_cursor = self.pin_snapshot_cursor;
+        let pin_snapshot_str = (pin_snapshot_cursor > 0).then(|| pin_snapshot_cursor.to_string());
+        let pinned_keys: std::collections::HashMap<String, u64> = self
+            .pinned
+            .iter()
+            .map(|(&key, pin)| (pin.id.clone(), key))
+            .collect();
+        for message in self.messages.values_mut() {
+            if let Some(pin_key) = pinned_keys.get(&message.id)
+                && let Some(pinned) = self.pinned.get(pin_key)
+            {
+                overlay_reactions(message, pinned);
+            }
+            if pin_snapshot_cursor > 0
+                && message
+                    .pin_seq
+                    .as_deref()
+                    .map(sequence)
+                    .transpose()?
+                    .unwrap_or(0)
+                    <= pin_snapshot_cursor
+            {
+                if let Some(pin_key) = pinned_keys.get(&message.id)
+                    && let Some(snapshot) = self.pinned.get(pin_key)
+                {
+                    message.pin.clone_from(&snapshot.pin);
+                    message.pin_seq.clone_from(&snapshot.pin_seq);
+                } else {
+                    message.pin = None;
+                    message.pin_seq.clone_from(&pin_snapshot_str);
+                }
+            }
+            if let Some(update) = self.unseen_pins.remove(&message.id) {
+                let incoming = update
+                    .pin_seq
+                    .as_deref()
+                    .map(sequence)
+                    .transpose()?
+                    .unwrap_or(0);
+                let current = message
+                    .pin_seq
+                    .as_deref()
+                    .map(sequence)
+                    .transpose()?
+                    .unwrap_or(0);
+                if incoming > current {
+                    message.pin = update.pin;
+                    message.pin_seq = update.pin_seq;
+                }
+            }
+            if let Some(pin_key) = pinned_keys.get(&message.id)
+                && let Some(pinned) = self.pinned.get_mut(pin_key)
+            {
+                overlay_reactions(pinned, message);
+            }
+            if let Some(unseen) = self.unseen_pins.get_mut(&message.id) {
+                overlay_reactions(unseen, message);
+            }
         }
         Ok(())
     }

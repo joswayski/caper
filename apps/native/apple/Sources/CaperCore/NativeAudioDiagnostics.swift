@@ -84,10 +84,16 @@ import AppKit
     isolated deinit { timer?.invalidate(); refresh?.cancel() }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow(); timer?.invalidate(); timer = nil
-        if window != nil { tick(); timer = Timer.scheduledTimer(withTimeInterval: kind == .connection ? 2 : 1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.tick() } } }
+        if window != nil {
+            tick()
+            let t = Timer.scheduledTimer(withTimeInterval: kind == .connection ? 2 : 1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.tick() } }
+            t.tolerance = 0.25
+            timer = t
+        }
         else { refresh?.cancel(); refresh = nil }
     }
     private func tick() {
+        guard let window, !window.isMiniaturized, window.occlusionState.contains(.visible) else { return }
         render()
         if kind == .connection, voice.phase == .connected, refresh == nil {
             refresh = Task { [weak self, voice] in await voice.refreshDiagnostics(); self?.refresh = nil }
@@ -155,10 +161,13 @@ import UIKit
     }
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated); tick(); timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: kind == .connection ? 2 : 1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.tick() } }
+        let t = Timer.scheduledTimer(withTimeInterval: kind == .connection ? 2 : 1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.tick() } }
+        t.tolerance = 0.25
+        timer = t
     }
     override func stop() { super.stop(); timer?.invalidate(); timer = nil; refresh?.cancel(); refresh = nil }
     private func tick() {
+        guard UIApplication.shared.applicationState != .background else { return }
         render()
         if kind == .connection, voice.phase == .connected, refresh == nil {
             refresh = Task { [weak self, voice] in await voice.refreshDiagnostics(); self?.refresh = nil }

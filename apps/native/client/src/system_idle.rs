@@ -24,22 +24,34 @@ pub fn idle() -> Option<Duration> {
         .then(|| Duration::from_millis(unsafe { GetTickCount() }.wrapping_sub(info.dwTime).into()))
 }
 
+#[cfg(target_os = "windows")]
+pub fn active() -> bool {
+    true
+}
+
+#[cfg(target_os = "linux")]
+static LINUX_IDLE_MISSES: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+#[cfg(target_os = "linux")]
+pub fn active() -> bool {
+    LINUX_IDLE_MISSES.load(std::sync::atomic::Ordering::Relaxed) < 3
+}
+
 /// GNOME's idle monitor, else KDE's screen saver (which answers in
 /// milliseconds, though the freedesktop spec says seconds, and refuses on
 /// Wayland). A desktop where neither has answered three times running has
 /// neither, and stops being asked.
 #[cfg(target_os = "linux")]
 pub fn idle() -> Option<Duration> {
-    use std::sync::atomic::{AtomicU8, Ordering};
-    static MISSES: AtomicU8 = AtomicU8::new(0);
-    if MISSES.load(Ordering::Relaxed) >= 3 {
+    use std::sync::atomic::Ordering;
+    if LINUX_IDLE_MISSES.load(Ordering::Relaxed) >= 3 {
         return None;
     }
     let idle = session_idle();
     if idle.is_some() {
-        MISSES.store(0, Ordering::Relaxed);
+        LINUX_IDLE_MISSES.store(0, Ordering::Relaxed);
     } else {
-        MISSES.fetch_add(1, Ordering::Relaxed);
+        LINUX_IDLE_MISSES.fetch_add(1, Ordering::Relaxed);
     }
     idle
 }
@@ -81,6 +93,11 @@ fn session_idle() -> Option<Duration> {
     )?;
     let ms = reply.body().deserialize::<u32>().ok()?;
     Some(Duration::from_millis(ms.into()))
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+pub fn active() -> bool {
+    false
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "linux")))]

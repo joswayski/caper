@@ -1136,12 +1136,18 @@ impl App {
         if !self.chat_shown() {
             return None;
         }
-        for style in composer::Style::ALL {
-            if self
-                .box_part_rect(Part::Format(style))
-                .is_some_and(|(bx, by, w, h)| x >= bx && x < bx + w && y >= by && y < by + h)
-            {
-                return Some(Part::Format(style));
+        if let Some((fx, fy, fw, fh)) = self.main_format_bar_rect()
+            && x >= fx
+            && x < fx + fw
+            && y >= fy
+            && y < fy + fh
+        {
+            for style in composer::Style::ALL {
+                let (lx, ly, lw, lh) = composer::format_bar_button_local(style);
+                let (bx, by) = (fx + lx, fy + ly);
+                if x >= bx && x < bx + lw && y >= by && y < by + lh {
+                    return Some(Part::Format(style));
+                }
             }
         }
         if self.live.is_none()

@@ -490,6 +490,9 @@ impl App {
     }
 
     pub fn on_call_button(&self, x: f32, y: f32) -> bool {
+        if y >= HEADER_H {
+            return false;
+        }
         self.call_button_rect().is_some_and(|r| contains(r, x, y))
     }
 

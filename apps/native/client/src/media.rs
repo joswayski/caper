@@ -123,6 +123,43 @@ pub fn blur(image: &Rgba) -> Option<Rgba> {
     Some(Rgba::from_image(image::imageops::blur(&small, 8.0)))
 }
 
+struct FetchPool {
+    sender: Sender<Box<dyn FnOnce() + Send>>,
+}
+
+impl FetchPool {
+    fn global() -> &'static Self {
+        static POOL: std::sync::OnceLock<FetchPool> = std::sync::OnceLock::new();
+        POOL.get_or_init(|| {
+            let (sender, receiver) = mpsc::channel::<Box<dyn FnOnce() + Send>>();
+            let shared = Arc::new(std::sync::Mutex::new(receiver));
+            for index in 0..MAX_FETCHES {
+                let rx = shared.clone();
+                let _ = std::thread::Builder::new()
+                    .name(format!("caper-media-{index}"))
+                    .spawn(move || {
+                        loop {
+                            let job = {
+                                let guard =
+                                    rx.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                                guard.recv()
+                            };
+                            match job {
+                                Ok(job) => job(),
+                                Err(_) => break,
+                            }
+                        }
+                    });
+            }
+            Self { sender }
+        })
+    }
+
+    fn submit(&self, job: Box<dyn FnOnce() + Send>) {
+        let _ = self.sender.send(job);
+    }
+}
+
 enum Entry<T> {
     Loading {
         url: String,
@@ -180,6 +217,11 @@ pub struct Media<T: Textures> {
     fresh: BTreeMap<String, FreshUrl>,
     refresher: Refresher,
     images: HashMap<String, Entry<T::Texture>>,
+    ready_count: usize,
+    failed_count: usize,
+    animated_count: usize,
+    animation_bytes: usize,
+    still_bytes: usize,
     /// Ids that already used their one refresh-and-retry after a 403/404.
     retried: BTreeSet<String>,
     /// Keys shown from a locally decoded image, which has no URL to load again.
@@ -202,11 +244,104 @@ pub struct Media<T: Textures> {
     files: AnimationFiles,
     /// Whether an insert or prior budget overrun requires an eviction check.
     evict_dirty: bool,
-    /// Whether any `Entry::Ready` currently holds decoded animation frames.
-    has_animated: bool,
 }
 
 impl<T: Textures> Media<T> {
+    fn count_add(&mut self, entry: &Entry<T::Texture>) {
+        match entry {
+            Entry::Ready {
+                animation: Some(animation),
+                ..
+            } => {
+                self.ready_count += 1;
+                self.animated_count += 1;
+                self.animation_bytes += animation.bytes;
+            }
+            Entry::Ready {
+                bytes,
+                animation: None,
+                ..
+            } => {
+                self.ready_count += 1;
+                self.still_bytes += *bytes;
+            }
+            Entry::Failed { .. } => {
+                self.failed_count += 1;
+            }
+            Entry::Loading { .. } => {}
+        }
+    }
+
+    fn count_sub(&mut self, entry: &Entry<T::Texture>) {
+        match entry {
+            Entry::Ready {
+                animation: Some(animation),
+                ..
+            } => {
+                self.ready_count -= 1;
+                self.animated_count -= 1;
+                self.animation_bytes -= animation.bytes;
+            }
+            Entry::Ready {
+                bytes,
+                animation: None,
+                ..
+            } => {
+                self.ready_count -= 1;
+                self.still_bytes -= *bytes;
+            }
+            Entry::Failed { .. } => {
+                self.failed_count -= 1;
+            }
+            Entry::Loading { .. } => {}
+        }
+    }
+
+    fn insert_entry(&mut self, key: String, entry: Entry<T::Texture>) {
+        self.count_add(&entry);
+        if let Some(old) = self.images.insert(key, entry) {
+            self.count_sub(&old);
+        }
+    }
+
+    fn remove_entry(&mut self, key: &str) {
+        if let Some(old) = self.images.remove(key) {
+            self.count_sub(&old);
+        }
+    }
+
+    fn recompute_counts(&mut self) {
+        self.ready_count = 0;
+        self.failed_count = 0;
+        self.animated_count = 0;
+        self.animation_bytes = 0;
+        self.still_bytes = 0;
+        for entry in self.images.values() {
+            match entry {
+                Entry::Ready {
+                    animation: Some(animation),
+                    ..
+                } => {
+                    self.ready_count += 1;
+                    self.animated_count += 1;
+                    self.animation_bytes += animation.bytes;
+                }
+                Entry::Ready {
+                    bytes,
+                    animation: None,
+                    ..
+                } => {
+                    self.ready_count += 1;
+                    self.still_bytes += *bytes;
+                }
+                Entry::Failed { .. } => {
+                    self.failed_count += 1;
+                }
+                Entry::Loading { .. } => {}
+            }
+        }
+    }
+
     /// Inline images and animations decode at most `edge` pixels on their
     /// long side, the largest the client draws them at its current scale.
     /// When it grows (a higher-DPI monitor), images decoded smaller are
@@ -219,6 +354,7 @@ impl<T: Textures> Media<T> {
                     || self.local.contains(key)
                     || !matches!(entry, Entry::Ready { .. })
             });
+            self.recompute_counts();
         }
         self.edge = edge;
     }
@@ -230,15 +366,7 @@ impl<T: Textures> Media<T> {
         self.images
             .retain(|key, entry| self.local.contains(key) || !matches!(entry, Entry::Ready { .. }));
         self.files.clear();
-        self.has_animated = self.images.values().any(|entry| {
-            matches!(
-                entry,
-                Entry::Ready {
-                    animation: Some(_),
-                    ..
-                }
-            )
-        });
+        self.recompute_counts();
         self.evict_dirty = false;
     }
 
@@ -250,6 +378,11 @@ impl<T: Textures> Media<T> {
             fresh: BTreeMap::new(),
             refresher: Refresher::default(),
             images: HashMap::new(),
+            ready_count: 0,
+            failed_count: 0,
+            animated_count: 0,
+            animation_bytes: 0,
+            still_bytes: 0,
             retried: BTreeSet::new(),
             local: BTreeSet::new(),
             waiting: VecDeque::new(),
@@ -264,7 +397,6 @@ impl<T: Textures> Media<T> {
             edge: crate::attachments::THUMBNAIL_EDGE,
             files: AnimationFiles::default(),
             evict_dirty: false,
-            has_animated: false,
         }
     }
 
@@ -273,6 +405,11 @@ impl<T: Textures> Media<T> {
         self.fresh.clear();
         self.refresher = Refresher::default();
         self.images.clear();
+        self.ready_count = 0;
+        self.failed_count = 0;
+        self.animated_count = 0;
+        self.animation_bytes = 0;
+        self.still_bytes = 0;
         self.retried.clear();
         self.local.clear();
         self.waiting.clear();
@@ -281,7 +418,6 @@ impl<T: Textures> Media<T> {
         // Fetches still running keep the old one.
         self.files = AnimationFiles::default();
         self.evict_dirty = false;
-        self.has_animated = false;
     }
 
     pub fn resolve(&self, attachment: &Attachment) -> Attachment {
@@ -374,7 +510,7 @@ impl<T: Textures> Media<T> {
                 rgba_to_premultiplied_bgra(&mut blurred.pixels);
             }
             if let Some(texture) = textures.create(&cover_id, &blurred) {
-                self.images.insert(
+                self.insert_entry(
                     cover_id.clone(),
                     Entry::Ready {
                         texture,
@@ -416,7 +552,7 @@ impl<T: Textures> Media<T> {
             return;
         };
         self.local.insert(id.to_owned());
-        self.images.insert(
+        self.insert_entry(
             id.to_owned(),
             Entry::Ready {
                 texture,
@@ -486,7 +622,7 @@ impl<T: Textures> Media<T> {
 
     /// Forgets a cached image, such as a viewer original no longer shown.
     pub fn release(&mut self, key: &str) {
-        self.images.remove(key);
+        self.remove_entry(key);
         self.local.remove(key);
         self.waiting.retain(|(id, _, _)| id != key);
     }
@@ -511,7 +647,7 @@ impl<T: Textures> Media<T> {
                 ..
             })
         ) {
-            self.images.remove(id);
+            self.remove_entry(id);
         }
         if let Some(Entry::Ready {
             texture,
@@ -566,7 +702,7 @@ impl<T: Textures> Media<T> {
         let Some(url) = url else {
             return ImageState::Failed;
         };
-        self.images.insert(
+        self.insert_entry(
             id.to_owned(),
             Entry::Loading {
                 url: url.into(),
@@ -585,7 +721,7 @@ impl<T: Textures> Media<T> {
     /// When a [`Media::poll`] next releases GIF frames that have not been
     /// drawn: `None` while it holds none.
     pub fn next_release(&self) -> Option<Duration> {
-        if !self.has_animated {
+        if self.animated_count == 0 {
             return None;
         }
         self.images
@@ -622,7 +758,7 @@ impl<T: Textures> Media<T> {
                 Ok(frames) if !frames.is_empty() => {
                     let Some(texture) = textures.create(&fetched.id, &frames[0].0) else {
                         // No texture without the GPU: failed, not fetched again.
-                        self.images.insert(
+                        self.insert_entry(
                             fetched.id,
                             Entry::Failed {
                                 url: Some(url),
@@ -633,7 +769,6 @@ impl<T: Textures> Media<T> {
                     };
                     let first_bytes = frames[0].0.pixels.len();
                     let (animation, static_gif) = if gif && frames.len() > 1 {
-                        self.has_animated = true;
                         let bytes = frames.iter().map(|(image, _)| image.pixels.len()).sum();
                         let duration_nanos = frames.iter().map(|(_, delay)| delay.as_nanos()).sum();
                         (
@@ -650,7 +785,7 @@ impl<T: Textures> Media<T> {
                     } else {
                         (None, gif)
                     };
-                    self.images.insert(
+                    self.insert_entry(
                         fetched.id,
                         Entry::Ready {
                             texture,
@@ -662,7 +797,7 @@ impl<T: Textures> Media<T> {
                     );
                 }
                 Ok(_) => {
-                    self.images.remove(&fetched.id);
+                    self.remove_entry(&fetched.id);
                 }
                 Err(status) => {
                     let action = on_fetch_failure(status, self.retried.contains(&fetched.id));
@@ -672,7 +807,7 @@ impl<T: Textures> Media<T> {
                         self.retried.insert(fetched.id.clone());
                         self.refresher.force(owner(&fetched.id));
                     }
-                    self.images.insert(
+                    self.insert_entry(
                         fetched.id,
                         Entry::Failed {
                             url: Some(url),
@@ -697,7 +832,7 @@ impl<T: Textures> Media<T> {
             let edge = self.edge;
             let files = self.files.clone();
             let premul_bgra = T::PREMULTIPLIED_BGRA;
-            std::thread::spawn(move || {
+            FetchPool::global().submit(Box::new(move || {
                 // GIF and WebP keep every composited frame and its delay,
                 // never the uploaded poster; stills decode for display
                 // only, within memory limits.
@@ -739,7 +874,7 @@ impl<T: Textures> Media<T> {
                     result,
                 });
                 wake();
-            });
+            }));
         }
         const MAX_FRESH: usize = 512;
         while self.fresh.len() > MAX_FRESH {
@@ -752,90 +887,49 @@ impl<T: Textures> Media<T> {
         // GIF frames are much larger than one texture. Release animations
         // whose tiles have been out of view for a while, not just at 200
         // images, then the least recently drawn past the budget.
-        if self.has_animated {
-            let mut remaining_animated = false;
+        if self.animated_count > 0 {
+            let before = self.images.len();
             self.images.retain(|_, entry| {
-                if let Entry::Ready {
-                    animation: Some(animation),
-                    ..
-                } = entry
-                {
-                    if now.saturating_duration_since(animation.seen) >= GIF_IDLE {
-                        return false;
-                    }
-                    remaining_animated = true;
-                }
-                true
+                !matches!(entry,
+                    Entry::Ready { animation: Some(animation), .. }
+                        if now.saturating_duration_since(animation.seen) >= GIF_IDLE
+                )
             });
-            self.has_animated = remaining_animated;
+            if self.images.len() != before {
+                self.recompute_counts();
+            }
         }
         if !self.evict_dirty {
             return;
         }
         let mut stay_dirty = false;
-        if self.has_animated {
-            let mut bytes: usize = self
+        if self.animation_bytes > GIF_BUDGET {
+            let mut animated: Vec<(Instant, u64, String)> = self
                 .images
-                .values()
-                .filter_map(|entry| match entry {
+                .iter()
+                .filter_map(|(id, entry)| match entry {
                     Entry::Ready {
                         animation: Some(animation),
+                        used,
                         ..
-                    } => Some(animation.bytes),
+                    } => Some((animation.seen, *used, id.clone())),
                     _ => None,
                 })
-                .sum();
-            if bytes > GIF_BUDGET {
-                let mut animated: Vec<(Instant, u64, usize, String)> = self
-                    .images
-                    .iter()
-                    .filter_map(|(id, entry)| match entry {
-                        Entry::Ready {
-                            animation: Some(animation),
-                            used,
-                            ..
-                        } => Some((animation.seen, *used, animation.bytes, id.clone())),
-                        _ => None,
-                    })
-                    .collect();
-                animated.sort();
-                for (_, used, size, id) in animated {
-                    // Tiles drawn last frame stay, so on-screen GIFs never reload.
-                    if bytes <= GIF_BUDGET || used + 1 >= self.frame {
-                        break;
-                    }
-                    self.images.remove(&id);
-                    self.local.remove(&id);
-                    bytes -= size;
+                .collect();
+            animated.sort();
+            for (_, used, id) in animated {
+                // Tiles drawn last frame stay, so on-screen GIFs never reload.
+                if self.animation_bytes <= GIF_BUDGET || used + 1 >= self.frame {
+                    break;
                 }
-                if bytes > GIF_BUDGET {
-                    stay_dirty = true;
-                }
+                self.remove_entry(&id);
+                self.local.remove(&id);
+            }
+            if self.animation_bytes > GIF_BUDGET {
+                stay_dirty = true;
             }
         }
-        let mut ready = 0usize;
-        let mut still = 0usize;
-        let mut failed = 0usize;
-        for entry in self.images.values() {
-            match entry {
-                Entry::Ready {
-                    animation: None,
-                    bytes,
-                    ..
-                } => {
-                    ready += 1;
-                    still += *bytes;
-                }
-                Entry::Ready { .. } => {
-                    ready += 1;
-                }
-                Entry::Failed { .. } => {
-                    failed += 1;
-                }
-                Entry::Loading { .. } => {}
-            }
-        }
-        if ready > MAX_TEXTURES {
+        if self.ready_count > MAX_TEXTURES {
             let mut used: Vec<(u64, String)> = self
                 .images
                 .iter()
@@ -845,20 +939,14 @@ impl<T: Textures> Media<T> {
                 })
                 .collect();
             used.sort();
-            for (_, id) in used.into_iter().take(ready - MAX_TEXTURES) {
-                if let Some(Entry::Ready {
-                    animation: None,
-                    bytes,
-                    ..
-                }) = self.images.remove(&id)
-                {
-                    still = still.saturating_sub(bytes);
-                }
+            let drop_count = self.ready_count - MAX_TEXTURES;
+            for (_, id) in used.into_iter().take(drop_count) {
+                self.remove_entry(&id);
                 self.local.remove(&id);
             }
         }
-        if still > STILL_BUDGET {
-            let mut stills: Vec<(u64, usize, String)> = self
+        if self.still_bytes > STILL_BUDGET {
+            let mut stills: Vec<(u64, String)> = self
                 .images
                 .iter()
                 .filter_map(|(id, entry)| match entry {
@@ -866,29 +954,27 @@ impl<T: Textures> Media<T> {
                     Entry::Ready {
                         animation: None,
                         used,
-                        bytes,
                         ..
-                    } if !self.local.contains(id) => Some((*used, *bytes, id.clone())),
+                    } if !self.local.contains(id) => Some((*used, id.clone())),
                     _ => None,
                 })
                 .collect();
             stills.sort();
-            for (used, size, id) in stills {
+            for (used, id) in stills {
                 // Images drawn last frame stay, so on-screen ones never reload.
-                if still <= STILL_BUDGET || used + 1 >= self.frame {
+                if self.still_bytes <= STILL_BUDGET || used + 1 >= self.frame {
                     break;
                 }
-                self.images.remove(&id);
-                still -= size;
+                self.remove_entry(&id);
             }
-            if still > STILL_BUDGET {
+            if self.still_bytes > STILL_BUDGET {
                 stay_dirty = true;
             }
         }
         // Cap failed/refresh/retried metadata so long sessions don't leak unboundedly.
         const MAX_FAILED: usize = 256;
-        if failed > MAX_FAILED {
-            let excess = failed - MAX_FAILED;
+        if self.failed_count > MAX_FAILED {
+            let excess = self.failed_count - MAX_FAILED;
             let drop_ids: Vec<String> = self
                 .images
                 .iter()
@@ -897,7 +983,7 @@ impl<T: Textures> Media<T> {
                 .take(excess)
                 .collect();
             for id in drop_ids {
-                self.images.remove(&id);
+                self.remove_entry(&id);
             }
         }
         self.evict_dirty = stay_dirty;

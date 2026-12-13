@@ -182,9 +182,19 @@ public struct ScreenSharer: Identifiable, Equatable {
     public static func sharers(_ model: AppModel) -> [ScreenSharer] {
         let voice = model.voice
         guard voice.phase == .connected else { return [] }
-        return VoicePresentation.people(model).filter(\.sharing).map {
-            ScreenSharer(id: $0.id, name: $0.name, isSelf: $0.isSelf, watching: voice.watching.contains($0.id))
+        let list = voice.participants.compactMap { participant -> ScreenSharer? in
+            let isSelf = voice.isSelf(participantID: participant.id)
+            let sharing = isSelf ? voice.screenShare?.published == true : participant.sharing
+            guard sharing else { return nil }
+            let name = isSelf ? (model.account?.displayName ?? participant.name) : participant.name
+            return ScreenSharer(
+                id: participant.id,
+                name: name,
+                isSelf: isSelf,
+                watching: voice.watching.contains(participant.id)
+            )
         }
+        return LiveNow.selfFirst(list) { $0.isSelf }
     }
 
     /// Whether the open conversation is your call's: shares show above it,

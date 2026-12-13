@@ -923,7 +923,7 @@ impl RailGlow {
             if bottom > top {
                 let px_w = (rail_w * scale) as usize;
                 let rows = ((bottom - top) * scale) as usize;
-                let pixels = space_glow::render_nav_slice(
+                let mut pixels = space_glow::render_nav_slice(
                     &frame,
                     scale_f,
                     0,
@@ -931,10 +931,13 @@ impl RailGlow {
                     (top * scale) as usize,
                     rows,
                 );
+                for px in pixels.as_chunks_mut::<4>().0 {
+                    px.swap(0, 2);
+                }
                 let texture = gdk::MemoryTexture::new(
                     px_w as i32,
                     rows as i32,
-                    gdk::MemoryFormat::R8g8b8a8Premultiplied,
+                    gdk::MemoryFormat::B8g8r8a8Premultiplied,
                     &glib::Bytes::from_owned(pixels),
                     px_w * 4,
                 );
@@ -963,7 +966,7 @@ impl RailGlow {
                 let x_start = (rail_w * scale) as usize;
                 let px_w = (sidebar_w * scale) as usize;
                 let rows = ((bottom - top) * scale) as usize;
-                let pixels = space_glow::render_nav_slice(
+                let mut pixels = space_glow::render_nav_slice(
                     &frame,
                     scale_f,
                     x_start,
@@ -971,10 +974,13 @@ impl RailGlow {
                     (top * scale) as usize,
                     rows,
                 );
+                for px in pixels.as_chunks_mut::<4>().0 {
+                    px.swap(0, 2);
+                }
                 let texture = gdk::MemoryTexture::new(
                     px_w as i32,
                     rows as i32,
-                    gdk::MemoryFormat::R8g8b8a8Premultiplied,
+                    gdk::MemoryFormat::B8g8r8a8Premultiplied,
                     &glib::Bytes::from_owned(pixels),
                     px_w * 4,
                 );

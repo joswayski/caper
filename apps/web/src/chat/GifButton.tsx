@@ -16,6 +16,7 @@ import {
 } from "@floating-ui/react";
 import { Search, X } from "lucide-react";
 import { Gif } from "../../../../shared/message-icons.ts";
+import { useReducedMotion } from "../components/Picture.tsx";
 import GifImage from "./GifImage.tsx";
 import {
   gifLabel,
@@ -323,21 +324,35 @@ export function GifPicker({
 
 function GifTile({ item }: { item: Extract<KlipyItem, { type: "item" }> }) {
   const [failed, setFailed] = useState(false);
+  const reduced = useReducedMotion();
   if (failed) return <span className="chat-gif-tile-failed">GIF unavailable</span>;
+  const showStill = reduced && Boolean(item.tile.still);
   return (
     <span className="chat-gif-tile-media" data-still={item.tile.still ? true : undefined}>
-      <GifImage
-        src={item.tile.url}
-        alt=""
-        loading="lazy"
-        decoding="async"
-        referrerPolicy="origin"
-        width={item.tile.width}
-        height={item.tile.height}
-        onError={() => setFailed(true)}
-      />
-      {/* Reduced motion swaps in KLIPY's own still where it has one. */}
-      {item.tile.still && <img className="chat-gif-tile-still" src={item.tile.still} alt="" loading="lazy" />}
+      {showStill ? (
+        <img
+          className="chat-gif-tile-still"
+          src={item.tile.still}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          referrerPolicy="origin"
+          width={item.tile.width}
+          height={item.tile.height}
+          onError={() => setFailed(true)}
+        />
+      ) : (
+        <GifImage
+          src={item.tile.url}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          referrerPolicy="origin"
+          width={item.tile.width}
+          height={item.tile.height}
+          onError={() => setFailed(true)}
+        />
+      )}
     </span>
   );
 }

@@ -206,12 +206,19 @@ pub enum MessageBlock<'a> {
 /// Splits `text` into alternating prose and fenced code block segments using
 /// the same fence rules as `shared/messages/formatting.rs`.
 pub fn parse_blocks(text: &str) -> Vec<MessageBlock<'_>> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    if !text.contains("```") {
+        return vec![MessageBlock::Prose {
+            text,
+            range: 0..text.len(),
+        }];
+    }
     let chars: Vec<char> = text.chars().collect();
-    let offsets: Vec<usize> = text
-        .char_indices()
-        .map(|(i, _)| i)
-        .chain([text.len()])
-        .collect();
+    let mut offsets = Vec::with_capacity(chars.len() + 1);
+    offsets.extend(text.char_indices().map(|(i, _)| i));
+    offsets.push(text.len());
     let n = chars.len();
     let mut lines = Vec::new();
     let mut start = 0;

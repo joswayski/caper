@@ -811,6 +811,7 @@ impl App {
     pub fn apply_theme(&mut self, light: bool) {
         theme::set_light(light);
         self.g.apply_theme();
+        text::release_hidden();
         apply_window_theme(self.hwnd);
         if let Ok(solid) = self.g.surface(1, 1) {
             let _ = gfx::draw(&solid, 1.0, |dc| {
@@ -3719,6 +3720,11 @@ impl App {
                 self.resume_clicker_timer();
                 self.set_unread_timer(true);
                 self.arm_call_timer();
+                self.sync_inbox_timer(true);
+                self.arm_playback();
+                if self.viewer.is_some() {
+                    self.viewer_tick();
+                }
                 // The space glow redraws on focus return.
                 self.dirty.rail = true;
                 self.need = true;
@@ -3729,9 +3735,11 @@ impl App {
             } else {
                 files::release_fine_timers_now();
                 self.pause_clicker_timer();
+                self.sync_inbox_timer(false);
                 self.set_glow_timer(false);
                 self.set_unread_timer(false);
                 self.arm_call_timer();
+                self.arm_playback();
                 self.inline_video_follow();
             }
         }
@@ -4411,9 +4419,9 @@ impl App {
                 // Hover state follows the pointer read above.
                 self.update_hover();
                 let list = self.scheduled_list_at(x, y);
-                let part = self.box_part_at(x, y).is_some()
-                    || self.bar_at(x, y).is_some()
-                    || self.rec_at(x, y).is_some()
+                let part = self.box_hover.is_some()
+                    || self.bar_hover.is_some()
+                    || self.rec_hover.is_some()
                     || list.is_some_and(|k| !schedule::is_list_field(k));
                 let bar = self.dm_bar().is_some() || self.rec().is_some();
                 let hand = part
@@ -5645,6 +5653,10 @@ impl App {
             unsafe {
                 let _ = self.vs.Trim(None);
                 let _ = self.g.dcomp.Commit();
+            }
+            self.rows.trim(0..0);
+            if let Some(t) = &mut self.thread {
+                t.rows.trim(0..0);
             }
             self.drawn = None;
             self.released = true;
@@ -7746,6 +7758,27 @@ fn typing_phase() -> [f32; 3] {
     })
 }
 
+fn cached_typing_layout(g: &Gfx, text: &str, max_w: f32) -> Result<IDWriteTextLayout> {
+    thread_local! {
+        static CACHE: std::cell::RefCell<Option<(String, u32, bool, IDWriteTextLayout)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    let width_bits = max_w.to_bits();
+    let light = theme::is_light();
+    if let Some(layout) = CACHE.with_borrow(|slot| {
+        slot.as_ref()
+            .filter(|(t, w, l, _)| t == text && *w == width_bits && *l == light)
+            .map(|(_, _, _, layout)| layout.clone())
+    }) {
+        return Ok(layout);
+    }
+    let layout = g.layout(&gfx::wide(text), &g.formats.file_detail, max_w)?;
+    crate::emoji::apply(&layout, text, 11.0, 1.0)?;
+    CACHE
+        .with_borrow_mut(|slot| *slot = Some((text.to_owned(), width_bits, light, layout.clone())));
+    Ok(layout)
+}
+
 /// Who is typing, `w` wide: web's dots (or a lone typist's status emoji,
 /// bouncing in turn like them), then the words in muted 11 px text cut with
 /// an ellipsis. Still dots and emoji (`lift` None) rest at full strength.
@@ -7772,9 +7805,7 @@ fn draw_typing(
                 }
             }
             let x = x + 4.0;
-            let text = &shown.label;
-            let l = g.layout(&gfx::wide(text), &g.formats.file_detail, (w - x).max(1.0))?;
-            crate::emoji::apply(&l, text, 11.0, 1.0)?;
+            let l = cached_typing_layout(g, &shown.label, (w - x).max(1.0))?;
             crate::text::draw(
                 dc,
                 &l,
@@ -7801,10 +7832,8 @@ fn draw_typing(
             );
         }
         brush.SetOpacity(1.0);
-        let text = &shown.label;
         let x = 18.0 + 7.0;
-        let l = g.layout(&gfx::wide(text), &g.formats.file_detail, (w - x).max(1.0))?;
-        crate::emoji::apply(&l, text, 11.0, 1.0)?;
+        let l = cached_typing_layout(g, &shown.label, (w - x).max(1.0))?;
         crate::text::draw(
             dc,
             &l,
@@ -7930,20 +7959,26 @@ fn main() -> Result<()> {
         // Files dropped from Explorer attach to the composer.
         windows::Win32::UI::Shell::DragAcceptFiles(hwnd, true);
         glow::watch_battery_saver(hwnd);
-        let messages = std::env::var("MESSAGES")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(3000);
         let bench = Bench::from_env(process_start);
         let active = bench.active();
-        let app = App::new(hwnd, Gfx::new()?, Conversation::demo(messages), bench)?;
+        let live = live::start(hwnd);
+        let initial = if live.is_some() && !active {
+            Conversation::live(Vec::new(), 0, Vec::new(), 0, Vec::new(), Vec::new())
+        } else {
+            let messages = std::env::var("MESSAGES")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(3000);
+            Conversation::demo(messages)
+        };
+        let app = App::new(hwnd, Gfx::new()?, initial, bench)?;
         APP.with(|a| *a.borrow_mut() = Some(app));
         if let Err(e) = drop_overlay::register(hwnd) {
             // WM_DROPFILES remains available if OLE registration fails.
             eprintln!("file drag feedback unavailable: {e:?}");
         }
         with_app(|a| {
-            a.live = live::start(hwnd);
+            a.live = live;
             let light = a.live.as_ref().is_some_and(|live| {
                 a.panes.restore(&live.preferences);
                 theme::is_light_preference(live.preferences.theme_preference())

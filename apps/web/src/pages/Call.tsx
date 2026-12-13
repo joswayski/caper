@@ -369,8 +369,15 @@ function ShareCheck({
 }: Readonly<{ deadline: number; onKeep: () => void; onStop: () => void }>) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 1_000);
-    return () => window.clearInterval(timer);
+    const tick = () => {
+      if (!document.hidden) setNow(Date.now());
+    };
+    const timer = window.setInterval(tick, 1_000);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", tick);
+    };
   }, []);
   const seconds = Math.max(0, Math.ceil((deadline - now) / 1_000));
   return (
@@ -1784,7 +1791,24 @@ export default function Call({
       timer = 0,
       lastCheck = 0,
       x = 0,
-      y = 0;
+      y = 0,
+      panelLeft = 0,
+      panelRight = 0,
+      hasPanel = false;
+    const panel = document.querySelector<HTMLElement>(".people-panel");
+    const measurePanel = () => {
+      if (!panel) {
+        hasPanel = false;
+        return;
+      }
+      const box = panel.getBoundingClientRect();
+      hasPanel = box.width > 0 && box.height > 0;
+      panelLeft = box.left;
+      panelRight = box.right;
+    };
+    measurePanel();
+    const observer = panel && typeof ResizeObserver !== "undefined" ? new ResizeObserver(measurePanel) : null;
+    observer?.observe(panel!);
     const check = () => {
       frame = 0;
       lastCheck = performance.now();
@@ -1804,6 +1828,8 @@ export default function Call({
       if (event.pointerType === "touch" || hasWarmVoice()) return; // Touch has no approach; warm voice needs no prepare.
       x = event.clientX;
       y = event.clientY;
+      // Skip DOM queries and layout reads while moving across the chat timeline/composer.
+      if (hasPanel && (x < panelLeft - JOIN_PREPARE_RADIUS || x > panelRight + JOIN_PREPARE_RADIUS)) return;
       if (frame || timer) return;
       const elapsed = performance.now() - lastCheck;
       if (elapsed >= 100) {
@@ -1816,8 +1842,11 @@ export default function Call({
       }
     };
     document.addEventListener("pointermove", move, { passive: true });
+    window.addEventListener("resize", measurePanel, { passive: true });
     return () => {
+      observer?.disconnect();
       document.removeEventListener("pointermove", move);
+      window.removeEventListener("resize", measurePanel);
       cancelAnimationFrame(frame);
       if (timer) window.clearTimeout(timer);
     };

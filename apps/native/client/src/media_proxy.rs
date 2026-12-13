@@ -585,11 +585,9 @@ fn serve(
 
     match lookup_cache(cache, &request.token, !request.head) {
         Lookup::Hit(content_type, bytes) => {
-            return serve_cached(&request, content_type.as_deref(), &bytes, &mut writer);
+            serve_cached(&request, content_type.as_deref(), &bytes, &mut writer)
         }
-        Lookup::Uncacheable => {
-            return proxy_direct(&request, &url, client, &mut writer);
-        }
+        Lookup::Uncacheable => proxy_direct(&request, &url, client, &mut writer),
         Lookup::Fetch(max_entry_bytes) => {
             let guard = InFlightGuard::new(cache, request.token.clone());
             let Ok(mut response) = client.get(&url).send() else {

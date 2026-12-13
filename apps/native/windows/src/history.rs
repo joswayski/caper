@@ -105,11 +105,18 @@ impl App {
             .live
             .as_ref()
             .is_some_and(|l| matches!(l.older(), Older::More | Older::Failed));
-        clickable
-            && self.in_history(x, y)
-            && self
-                .head_rect()
-                .is_some_and(|(l, t, w, h)| x >= l && x < l + w && y >= t && y < t + h)
+        if !clickable || !self.in_history(x, y) {
+            return false;
+        }
+        let Some(top) = self.head_top() else {
+            return false;
+        };
+        let head_y = self.history_y() + (top - self.scroll_top) as f32;
+        if y < head_y || y >= head_y + HEAD_H {
+            return false;
+        }
+        self.head_rect()
+            .is_some_and(|(l, t, w, h)| x >= l && x < l + w && y >= t && y < t + h)
     }
 
     /// Clicks and UIA Invoke on the head's button.
@@ -213,11 +220,19 @@ impl App {
 
     /// Whether (x, y) is on Load newer messages (not under the toast).
     pub fn foot_at(&self, x: f32, y: f32) -> bool {
-        self.in_history(x, y)
-            && !self.jump_at(x, y)
-            && self
-                .foot_rect()
-                .is_some_and(|(l, t, w, h)| x >= l && x < l + w && y >= t && y < t + h)
+        if !self.in_history(x, y)
+            || self.foot_h() == 0.0
+            || self.rows.lo >= self.rows.len()
+            || self.jump_at(x, y)
+        {
+            return false;
+        }
+        let foot_y = self.history_y() + (self.rows.bottom() - self.scroll_top) as f32;
+        if y < foot_y || y >= foot_y + HEAD_H {
+            return false;
+        }
+        self.foot_rect()
+            .is_some_and(|(l, t, w, h)| x >= l && x < l + w && y >= t && y < t + h)
     }
 
     /// Clicks and UIA Invoke on Load newer messages.

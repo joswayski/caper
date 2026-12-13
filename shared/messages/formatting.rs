@@ -180,19 +180,27 @@ pub fn fenced_block_end(c: &[char], lines: &[(usize, usize)], index: usize) -> O
 /// are recognized delimiters. Both rendering and editable projections use
 /// this single grammar.
 pub fn visit_runs(text: &str, mut emit: impl FnMut(std::ops::Range<usize>, i32)) {
+    if text.is_empty() {
+        return;
+    }
+    if !text
+        .bytes()
+        .any(|b| matches!(b, b'*' | b'_' | b'~' | b'|' | b'`' | b'>'))
+    {
+        emit(0..text.len(), 0);
+        return;
+    }
     let chars: Vec<char> = text.chars().collect();
-    let mut protected = Vec::new();
+    let mut protected = Vec::with_capacity(chars.len());
     for part in links::segments(text) {
         protected.extend(std::iter::repeat_n(
             part.href.is_some(),
             part.text.chars().count(),
         ));
     }
-    let offsets: Vec<usize> = text
-        .char_indices()
-        .map(|(i, _)| i)
-        .chain([text.len()])
-        .collect();
+    let mut offsets = Vec::with_capacity(chars.len() + 1);
+    offsets.extend(text.char_indices().map(|(i, _)| i));
+    offsets.push(text.len());
     let mut out = |start: usize, end: usize, style: i32| {
         if start < end {
             emit(offsets[start]..offsets[end], style);
@@ -211,30 +219,32 @@ pub fn visit_runs(text: &str, mut emit: impl FnMut(std::ops::Range<usize>, i32))
     }
     // Tag lines that belong to fenced code blocks first so their contents
     // never participate in quote or inline Markdown parsing.
-    let mut is_fence = vec![false; raw_lines.len()];
+    let mut fence_end: Vec<Option<usize>> = vec![None; raw_lines.len()];
     let mut idx = 0;
     while idx < raw_lines.len() {
         if let Some(close) = fenced_block_end(&chars, &raw_lines, idx) {
-            for flag in &mut is_fence[idx..=close] {
-                *flag = true;
+            for slot in &mut fence_end[idx..=close] {
+                *slot = Some(close);
             }
             idx = close + 1;
         } else {
             idx += 1;
         }
     }
-    let lines: Vec<(usize, usize, bool, bool)> = raw_lines
+    let lines: Vec<(usize, usize, bool, Option<usize>)> = raw_lines
         .iter()
         .enumerate()
-        .map(|(i, &(s, e))| (s, e, !is_fence[i] && quoted_line(&chars, s, e), is_fence[i]))
+        .map(|(i, &(s, e))| {
+            let close = fence_end[i];
+            (s, e, close.is_none() && quoted_line(&chars, s, e), close)
+        })
         .collect();
     // Unquoted non-fence lines parse together, so emphasis may span them; each
     // quoted line parses alone; each fenced block emits verbatim with CODE_BLOCK.
     let mut index = 0;
     while index < lines.len() {
         let (start, end, quoted, fence) = lines[index];
-        if fence {
-            let close = fenced_block_end(&chars, &raw_lines, index).unwrap_or(index);
+        if let Some(close) = fence {
             out(start, lines[close].1, CODE_BLOCK);
             index = close + 1;
         } else if quoted {
@@ -242,7 +252,7 @@ pub fn visit_runs(text: &str, mut emit: impl FnMut(std::ops::Range<usize>, i32))
             index += 1;
         } else {
             let mut last = index;
-            while last + 1 < lines.len() && !lines[last + 1].2 && !lines[last + 1].3 {
+            while last + 1 < lines.len() && !lines[last + 1].2 && lines[last + 1].3.is_none() {
                 last += 1;
             }
             parse(&chars, &protected, start, lines[last].1, 0, &mut out);
@@ -282,11 +292,25 @@ fn parse(
 ) {
     let mut plain = start;
     let mut i = start;
+    // If a forward scan to `end` finds no valid closer for marker `k`, no later
+    // position in `start..end` can close it either (closing rules depend only
+    // on `close` and `end`). Inline code stops at `\n`, so track the scan limit.
+    let mut no_closer_mask: u8 = 0;
+    let mut code_no_closer_before: usize = 0;
     'scan: while i < end {
-        for (bit, m) in MARKERS {
+        for (marker_idx, (bit, m)) in MARKERS.iter().enumerate() {
+            let bit = *bit;
+            let m = *m;
+            let backtick = bit == CODE;
+            if backtick {
+                if i < code_no_closer_before {
+                    continue;
+                }
+            } else if no_closer_mask & (1u8 << marker_idx) != 0 {
+                continue;
+            }
             let len = m.len();
             let single_underscore = m == ['_'];
-            let backtick = bit == CODE;
             let inner = i + len;
             if style & bit != 0
                 || inner >= end
@@ -298,8 +322,10 @@ fn parse(
                 continue;
             }
             let mut close = inner + 1;
+            let mut hit_newline = false;
             while close + len <= end {
                 if backtick && c[close - 1] == '\n' {
+                    hit_newline = true;
                     break;
                 }
                 if marker(c, p, close, m)
@@ -320,6 +346,11 @@ fn parse(
                     continue 'scan;
                 }
                 close += 1;
+            }
+            if backtick {
+                code_no_closer_before = if hit_newline { close } else { end };
+            } else {
+                no_closer_mask |= 1u8 << marker_idx;
             }
         }
         i += 1;

@@ -506,6 +506,18 @@ export function tickClicker(
     }
   }
 
+  if (
+    gained === 0 &&
+    combo === state.combo &&
+    comboTimerSec === state.comboTimerSec &&
+    frenzySec === state.frenzySec &&
+    golden === state.golden &&
+    nextGoldenSec === state.nextGoldenSec &&
+    nextGoldenId === state.nextGoldenId
+  ) {
+    return { state, unlockedAchievements: [] };
+  }
+
   const next: ClickerState = {
     ...state,
     capers: state.capers + gained,

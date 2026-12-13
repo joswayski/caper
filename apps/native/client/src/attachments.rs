@@ -298,6 +298,10 @@ impl Refresher {
 
     /// At most [`MAX_REFRESH_IDS`] queued ids, marked as requested now.
     pub fn take(&mut self, now: Instant) -> Vec<String> {
+        if self.requested.len() > 256 {
+            self.requested
+                .retain(|_, at| now.saturating_duration_since(*at) < REFRESH_BACKOFF);
+        }
         let ids: Vec<String> = self.queue.iter().take(MAX_REFRESH_IDS).cloned().collect();
         for id in &ids {
             self.queue.remove(id);

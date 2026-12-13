@@ -657,8 +657,8 @@ private fun formatReplyVoiceMs(ms: Long): String {
     val scope = rememberCoroutineScope()
     val loader = AttachmentImages.loader(context)
     val previewKey = remember(attachment.id) { MemoryCache.Key("preview:${attachment.id}") }
-    val request = remember(data, attachment.id, variant, animate) {
-        val local = data != null && data.toUri().scheme !in setOf("http", "https")
+    val local = remember(data) { data != null && data.toUri().scheme !in setOf("http", "https") }
+    val request = remember(data, attachment.id, variant, animate, local) {
         // Local pixels are a placeholder, never the cached result of a server request.
         val key = "${attachment.id}:$variant" + (if (local) ":local" else "") + (if (animate) ":animated" else "")
         AttachmentImages.request(context, data, key).newBuilder().apply {
@@ -673,9 +673,12 @@ private fun formatReplyVoiceMs(ms: Long): String {
         modifier = modifier, contentScale = scale,
         onSuccess = { state ->
             val image = state.result.image
-            // Retain only a still from an animated drawable, never blocking Main with software toBitmap().
+            // Retain only preview/local stills or the first frame of an animated drawable so
+            // steady-state inline images are not double-counted against Coil's memory budget.
             if (image.shareable) {
-                loader.memoryCache?.set(previewKey, MemoryCache.Value(image))
+                if (local || variant == "preview") {
+                    loader.memoryCache?.set(previewKey, MemoryCache.Value(image))
+                }
             } else if (loader.memoryCache?.get(previewKey) == null) {
                 val drawable = image.asDrawable(context.resources)
                 val firstFrame = (drawable as? android.graphics.drawable.AnimationDrawable)

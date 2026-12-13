@@ -1287,10 +1287,15 @@ impl App {
     }
 
     /// The viewer's clock: the video's next frame, a GIF's next frame, and
-    /// a notice running out.
+    /// a notice running out. Pauses while minimized or hidden in the tray
+    /// (`WM_ACTIVATE` resumes it when restored).
     pub fn viewer_tick(&mut self) {
+        use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
         unsafe {
             let _ = KillTimer(Some(self.hwnd), TIMER_VIEWER);
+        }
+        if unsafe { IsIconic(self.hwnd).as_bool() || !IsWindowVisible(self.hwnd).as_bool() } {
+            return;
         }
         let Some(v) = &mut self.viewer else {
             return;

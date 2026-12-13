@@ -189,7 +189,7 @@ pub fn reply_shelf(
             overlay.set_size_request(52, 52);
             if !concealed && let Some(url) = inline_source(a) {
                 let shown = picture((52, 52));
-                images.media.bind(&shown, &a.id, url);
+                images.media.bind_tile(&shown, &a.id, url, (52, 52));
                 overlay.set_child(Some(&shown));
                 if a.kind == AttachmentKind::Video {
                     let badge = images.icon_image(Icon::Play, "#ffffff", 16);
@@ -253,7 +253,7 @@ pub fn reply_shelf(
                 let shown = picture((52, 52));
                 images
                     .media
-                    .bind(&shown, &caper_client::klipy::media_key(url), url);
+                    .bind_tile(&shown, &caper_client::klipy::media_key(url), url, (52, 52));
                 overlay.set_child(Some(&shown));
             } else {
                 let glyph = images.icon_image(Icon::Gif, "#8f919c", 18);

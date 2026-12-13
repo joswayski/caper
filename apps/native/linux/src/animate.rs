@@ -161,6 +161,18 @@ pub fn window_inactive_or_minimized(widget: &gtk::Widget) -> bool {
     inactive || minimized
 }
 
+/// Stops every animated widget inside `root`'s subtree (used when recycling
+/// pooled list rows whose `Picture`/`Image` children sit inside wrapper boxes).
+pub fn stop_subtree(root: &impl IsA<gtk::Widget>) {
+    let widget = root.as_ref();
+    stop(widget);
+    let mut child = widget.first_child();
+    while let Some(next) = child {
+        stop_subtree(&next);
+        child = next.next_sibling();
+    }
+}
+
 /// Whether `widget` is on screen: drawable, in an active window that is not
 /// minimized, and intersecting its enclosing scrolled viewport (if any).
 pub fn visible(widget: &gtk::Widget) -> bool {

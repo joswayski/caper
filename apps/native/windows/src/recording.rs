@@ -242,64 +242,63 @@ pub(crate) fn draw_strata_wave(
     let dx = width / (pts - 1) as f32;
 
     // 5-stop horizontal gradient across the session's randomized palette,
-    // fading smoothly from 0 alpha on the left edge.
+    // fading smoothly from 0 alpha on the left edge; one brush is reused
+    // across all strata via `SetOpacity`.
     let colors = meter.seed.colors;
-    let make_grad = |opacity: f32, fade_left: bool| -> Result<ID2D1LinearGradientBrush> {
-        let stops = [
-            D2D1_GRADIENT_STOP {
-                position: 0.0,
-                color: gfx::color(colors[0], if fade_left { 0.0 } else { opacity * 0.25 }),
-            },
-            D2D1_GRADIENT_STOP {
-                position: 0.24,
-                color: gfx::color(colors[0], opacity * 0.55),
-            },
-            D2D1_GRADIENT_STOP {
-                position: 0.48,
-                color: gfx::color(colors[1], opacity),
-            },
-            D2D1_GRADIENT_STOP {
-                position: 0.72,
-                color: gfx::color(colors[2], opacity),
-            },
-            D2D1_GRADIENT_STOP {
-                position: 0.88,
-                color: gfx::color(colors[3], opacity),
-            },
-            D2D1_GRADIENT_STOP {
-                position: 1.0,
-                color: gfx::color(colors[4], opacity * 0.92),
-            },
-        ];
-        unsafe {
-            let collection = ID2D1RenderTarget::CreateGradientStopCollection(
-                dc,
-                &stops,
-                D2D1_GAMMA_2_2,
-                D2D1_EXTEND_MODE_CLAMP,
-            )?;
-            dc.CreateLinearGradientBrush(
-                &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                    startPoint: Vector2 {
-                        X: r.left,
-                        Y: mid_y,
-                    },
-                    endPoint: Vector2 {
-                        X: r.right,
-                        Y: mid_y,
-                    },
+    let stops = [
+        D2D1_GRADIENT_STOP {
+            position: 0.0,
+            color: gfx::color(colors[0], 0.0),
+        },
+        D2D1_GRADIENT_STOP {
+            position: 0.24,
+            color: gfx::color(colors[0], 0.55),
+        },
+        D2D1_GRADIENT_STOP {
+            position: 0.48,
+            color: gfx::color(colors[1], 1.0),
+        },
+        D2D1_GRADIENT_STOP {
+            position: 0.72,
+            color: gfx::color(colors[2], 1.0),
+        },
+        D2D1_GRADIENT_STOP {
+            position: 0.88,
+            color: gfx::color(colors[3], 1.0),
+        },
+        D2D1_GRADIENT_STOP {
+            position: 1.0,
+            color: gfx::color(colors[4], 0.92),
+        },
+    ];
+    let grad = unsafe {
+        let collection = ID2D1RenderTarget::CreateGradientStopCollection(
+            dc,
+            &stops,
+            D2D1_GAMMA_2_2,
+            D2D1_EXTEND_MODE_CLAMP,
+        )?;
+        dc.CreateLinearGradientBrush(
+            &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: Vector2 {
+                    X: r.left,
+                    Y: mid_y,
                 },
-                None,
-                &collection,
-            )
-        }
+                endPoint: Vector2 {
+                    X: r.right,
+                    Y: mid_y,
+                },
+            },
+            None,
+            &collection,
+        )?
     };
 
     unsafe { dc.PushAxisAlignedClip(&r, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
 
     // Faint horizon line
-    let horizon = make_grad(0.18, true)?;
     unsafe {
+        grad.SetOpacity(0.18);
         dc.DrawLine(
             Vector2 {
                 X: r.left,
@@ -309,7 +308,7 @@ pub(crate) fn draw_strata_wave(
                 X: r.right,
                 Y: mid_y,
             },
-            &horizon,
+            &grad,
             1.0,
             None,
         );
@@ -320,8 +319,6 @@ pub(crate) fn draw_strata_wave(
     let edge_alphas = [0.78_f32, 0.50, 0.30, 0.16];
     for k in (0..4).rev() {
         let profile = meter.profile(k, pts, height, frac, t);
-        let fill_brush = make_grad(fill_alphas[k], true)?;
-        let edge_brush = make_grad(edge_alphas[k], true)?;
 
         let path = unsafe { factory.CreatePathGeometry()? };
         let sink = unsafe { path.Open()? };
@@ -347,10 +344,12 @@ pub(crate) fn draw_strata_wave(
             }
             sink.EndFigure(D2D1_FIGURE_END_CLOSED);
             sink.Close()?;
-            dc.FillGeometry(&path, &fill_brush, None);
+            grad.SetOpacity(fill_alphas[k]);
+            dc.FillGeometry(&path, &grad, None);
         }
 
         // Crisp upper & lower contour edges
+        unsafe { grad.SetOpacity(edge_alphas[k]) };
         for sign in [-1.0_f32, 1.0_f32] {
             let line = unsafe { factory.CreatePathGeometry()? };
             let ls = unsafe { line.Open()? };
@@ -370,7 +369,7 @@ pub(crate) fn draw_strata_wave(
                 }
                 ls.EndFigure(D2D1_FIGURE_END_OPEN);
                 ls.Close()?;
-                dc.DrawGeometry(&line, &edge_brush, if k == 0 { 1.35 } else { 0.9 }, None);
+                dc.DrawGeometry(&line, &grad, if k == 0 { 1.35 } else { 0.9 }, None);
             }
         }
     }
@@ -725,8 +724,14 @@ impl App {
             }
         }
         if self.rec().is_some() {
-            self.dirty.composer = true;
-            self.need = true;
+            let shown = unsafe {
+                !windows::Win32::UI::WindowsAndMessaging::IsIconic(self.hwnd).as_bool()
+                    && windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(self.hwnd).as_bool()
+            };
+            if shown {
+                self.dirty.composer = true;
+                self.need = true;
+            }
         }
     }
 

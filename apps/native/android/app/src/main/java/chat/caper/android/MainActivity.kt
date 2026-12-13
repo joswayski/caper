@@ -5244,14 +5244,17 @@ internal const val DELETED_REPLY = "Original message was deleted."
     // Rows re-run whenever [MessageRowState] changes (any attachment's processing tick, a reaction or pin save).
     // Keep what this message's body takes the same instances unless they changed for it, so its body skips.
     val files = message.content.attachments
+    val hasProcessing = remember(files) { files.any { it.state == AttachmentState.PROCESSING } }
     val attachments = remember(files, state.freshAttachmentUrls) {
-        if (files.isEmpty()) files else files.map { it.withFreshUrls(state.freshAttachmentUrls[it.id]) }
+        if (files.isEmpty() || files.none { it.id in state.freshAttachmentUrls }) files
+        else files.map { it.withFreshUrls(state.freshAttachmentUrls[it.id]) }
     }
     val mentions = remember(message.content.text, message.content.mentions) { highlightedMentions(message.content.text, message.content.mentions) }
     MessageRow(
         message.author.name, message.author.isGuest, message.createdAt, message.content.text, false, message.author.avatarId,
         attachments, onAttachmentFailed,
-        if (files.isEmpty()) emptyMap() else state.attachmentProgress, if (files.isEmpty()) emptyMap() else state.localAttachmentPreviews,
+        if (hasProcessing) state.attachmentProgress else emptyMap(),
+        if (files.isEmpty() || files.none { it.id in state.localAttachmentPreviews }) emptyMap() else state.localAttachmentPreviews,
         edited = message.forward == null && message.revision > 1 && message.deletedAt == null, openHistory = openHistory,
         mentions = mentions, entries = message.content.mentions,
         openMention = openMention, mentionLabel = mentionLabel, grouped = grouped,

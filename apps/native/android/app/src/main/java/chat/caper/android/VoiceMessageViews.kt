@@ -136,7 +136,9 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -1387,13 +1389,17 @@ private val BotanicalInk = Color(0xFF090A0C)
 /** 60+ fps Multi-strata Signal Drift canvas driven by [withFrameMillis]. */
 @Composable private fun LiveStrataWave(state: VoiceRecorderState, still: Boolean, modifier: Modifier) {
     var frameMs by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(still, state.recording) {
-        if (!still && state.recording) {
-            var lastMs = 0L
-            while (isActive) withFrameMillis { now ->
-                if (now - lastMs >= 33L) {
-                    lastMs = now
-                    frameMs = now
+    val paused = LocalSpaceGlowPaused.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(still, paused, state.recording, lifecycleOwner) {
+        if (!still && !paused && state.recording) {
+            lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                var lastMs = 0L
+                while (isActive) withFrameMillis { now ->
+                    if (now - lastMs >= 33L) {
+                        lastMs = now
+                        frameMs = now
+                    }
                 }
             }
         }

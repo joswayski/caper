@@ -44,6 +44,9 @@ import chat.caper.android.voice.ScreenVideo
 import chat.caper.android.voice.VoiceCallService
 import chat.caper.android.voice.VoiceState
 import chat.caper.android.voice.sharers
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import org.webrtc.RendererCommon
 import org.webrtc.SurfaceViewRenderer
@@ -255,7 +258,11 @@ internal fun screenShareToggleLabel(sharing: Boolean, full: Boolean, maxShares: 
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(deadline, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            while (true) { now = System.currentTimeMillis(); delay(1_000) }
+            while (true) {
+                now = System.currentTimeMillis()
+                if (now >= deadline) break
+                delay(1_000)
+            }
         }
     }
     val seconds = ((deadline - now + 999) / 1_000).coerceAtLeast(0)

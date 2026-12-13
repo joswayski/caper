@@ -125,6 +125,8 @@ struct Cache {
     glows: HashMap<String, GlowColors>,
     /// Custom emoji: decoded whole on a transparent square, never cropped.
     whole: HashSet<String>,
+    /// Local draft previews with no URL to reload them from.
+    local_keys: HashSet<String>,
     /// A custom emoji's picture arrived since `take_emoji_loaded`.
     emoji_loaded: bool,
 }
@@ -149,6 +151,7 @@ impl Default for Cache {
             want_glow: HashSet::new(),
             glows: HashMap::new(),
             whole: HashSet::new(),
+            local_keys: HashSet::new(),
             emoji_loaded: false,
         }
     }
@@ -265,6 +268,7 @@ pub fn clear() {
         c.want_glow.clear();
         c.glows.clear();
         c.whole.clear();
+        c.local_keys.clear();
     });
 }
 
@@ -277,12 +281,14 @@ pub fn local(key: String, image: caper_client::Rgba) {
         delay: Duration::ZERO,
     };
     CACHE.with_borrow_mut(|c| {
+        c.local_keys.insert(key.clone());
         c.decoded.insert(key, vec![frame]);
     });
 }
 
 pub fn forget_local(key: &str) {
     CACHE.with_borrow_mut(|c| {
+        c.local_keys.remove(key);
         c.decoded.remove(key);
         c.pictures.remove(key);
     });
@@ -751,14 +757,15 @@ pub fn circle(
 }
 
 /// Drops cached avatar/mascot GPU bitmaps and decoded frames while hidden in
-/// the tray (glow colours stay cached so rail styling returns instantly).
+/// the tray (keeping local draft previews and sampled glow colours intact).
 pub fn release_hidden() {
     CACHE.with_borrow_mut(|c| {
-        c.pictures.clear();
-        c.decoded.clear();
+        let local = &c.local_keys;
+        c.pictures.retain(|k, _| local.contains(k));
+        c.decoded.retain(|k, _| local.contains(k));
         c.mascots.clear();
         c.mascot_order.clear();
-        c.used.clear();
+        c.used.retain(|k, _| local.contains(k));
     });
 }
 

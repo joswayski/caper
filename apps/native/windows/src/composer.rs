@@ -825,13 +825,17 @@ impl Composer {
 
     /// Whether this composer's floating formatting toolbar should show above it.
     pub fn shows_format(&self) -> bool {
+        if self.rich.is_none()
+            || !self.focused
+            || self.composing
+            || !self.comp.is_empty()
+            || self.caret == self.anchor
+            || self.format_dismissed == Some((self.caret, self.anchor))
+        {
+            return false;
+        }
         let (caret, anchor) = self.shown_ends();
-        self.rich.is_some()
-            && self.focused
-            && !self.composing
-            && self.comp.is_empty()
-            && caret != anchor
-            && self.format_dismissed != Some((self.caret, self.anchor))
+        caret != anchor
     }
 
     /// Dismisses the floating formatting toolbar for the current selection
@@ -875,6 +879,13 @@ impl Composer {
         hover: Option<Style>,
         focus: Option<Style>,
     ) -> Result<()> {
+        let active = (self.rich.is_some() && self.caret != self.anchor).then(|| {
+            let (a, b) = self.selection();
+            let current = self.source();
+            let (sa, sb) = (self.scalar(a), self.scalar(b));
+            let pressed_bits = formatting::selection_styles(&current, sa, sb);
+            (current, sa, sb, pressed_bits)
+        });
         unsafe {
             dc.Clear(Some(&gfx::color(0, 0.0)));
             let body = rect(0.5, 0.5, FORMAT_BAR_W - 0.5, FORMAT_BAR_H - 0.5);
@@ -882,16 +893,15 @@ impl Composer {
             stroke_round(dc, body, crate::theme::RADIUS_POPOVER, &g.brushes.border);
             for style in Style::ALL {
                 let r = format_bar_button_local(style);
-                let enabled = self.can_toggle(style);
-                format_button(
-                    g,
-                    dc,
-                    r,
-                    style,
-                    self.pressed(style),
-                    hover == Some(style),
-                    enabled,
-                )?;
+                let (enabled, pressed) = match &active {
+                    Some((current, sa, sb, bits)) => (
+                        formatting::composer::toggle(current, *sa, *sb, style.bit())
+                            .is_some_and(|(next, _, _)| next.chars().count() <= MAX_LENGTH),
+                        bits & style.bit() != 0,
+                    ),
+                    None => (false, false),
+                };
+                format_button(g, dc, r, style, pressed, hover == Some(style), enabled)?;
                 if focus == Some(style) {
                     let ring = rect(r.0 + 2.0, r.1 + 2.0, r.0 + r.2 - 2.0, r.1 + r.3 - 2.0);
                     stroke_round(dc, ring, crate::theme::RADIUS_ITEM, &g.brushes.terracotta);
@@ -916,17 +926,26 @@ impl Composer {
         width: f32,
     ) -> Result<f32> {
         self.width = width;
-        let d = self.display();
+        let (mut d, caret, styles) = match self.rich {
+            Some(_) => {
+                let s = shown(&self.text);
+                let caret = s.to_visible[self.caret.min(self.text.len())];
+                (s.visible, caret, s.styles)
+            }
+            None => (self.text.clone(), self.caret, Vec::new()),
+        };
+        if !self.comp.is_empty() {
+            d.splice(caret..caret, self.comp.iter().copied());
+        }
         let layout = g.layout(&d, format, width)?;
         crate::emoji::apply(&layout, &String::from_utf16_lossy(&d), size, 1.2)?;
-        let caret = self.shown_ends().0;
         let (mut spoilers, mut quotes, mut codes) = (Vec::new(), Vec::new(), Vec::new());
         unsafe {
             if self.rich.is_some() {
                 // Runs after the composition move past it.
                 let comp = self.comp.len();
                 let at = |p: usize| if comp > 0 && p >= caret { p + comp } else { p };
-                for (start, len, style) in shown(&self.text).styles {
+                for (start, len, style) in styles {
                     let (a, b) = (at(start), at(start + len));
                     let range = DWRITE_TEXT_RANGE {
                         startPosition: a as u32,

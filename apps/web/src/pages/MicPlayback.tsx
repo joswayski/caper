@@ -27,8 +27,8 @@ function InputMeter({ active, stream }: { active: boolean; stream: MediaStream }
     let frame = 0;
     let lastUpdate = 0;
     const read = (now: number) => {
-      analyser.getByteTimeDomainData(samples);
-      if (now - lastUpdate > 80) {
+      if (!document.hidden && now - lastUpdate > 80) {
+        analyser.getByteTimeDomainData(samples);
         const rms = Math.sqrt(samples.reduce((sum, sample) => sum + ((sample - 128) / 128) ** 2, 0) / samples.length);
         // Browser microphone samples are quiet for normal speaking. Scale the
         // display independently from the recorded signal so speech is legible.

@@ -583,7 +583,7 @@ pub fn diff<O: std::borrow::Borrow<Row>, N: std::borrow::Borrow<Row>>(
         .take_while(|(old, new)| old.id == new.id)
         .count();
     let mut ops: Vec<Op> = (0..prefix)
-        .filter(|&index| old[index] != new[index])
+        .filter(|&index| !std::ptr::eq(old[index], new[index]) && old[index] != new[index])
         .map(Op::Replace)
         .collect();
     let (removed, inserted) = (old.len() - prefix - suffix, new.len() - prefix - suffix);
@@ -597,7 +597,9 @@ pub fn diff<O: std::borrow::Borrow<Row>, N: std::borrow::Borrow<Row>>(
     ops.extend(
         (0..suffix)
             .map(|offset| (old.len() - suffix + offset, new.len() - suffix + offset))
-            .filter(|&(before, after)| old[before] != new[after])
+            .filter(|&(before, after)| {
+                !std::ptr::eq(old[before], new[after]) && old[before] != new[after]
+            })
             .map(|(_, after)| Op::Replace(after)),
     );
     ops
@@ -1713,7 +1715,7 @@ pub fn factory(images: Rc<Images>, handler: Handler, spare: usize) -> gtk::Signa
                 &widgets.reactions,
             ] {
                 while let Some(child) = container.first_child() {
-                    crate::animate::stop(&child);
+                    crate::animate::stop_subtree(&child);
                     container.remove(&child);
                 }
             }

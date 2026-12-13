@@ -271,6 +271,14 @@ impl GatewayControl {
     }
 }
 
+struct EventSink(Box<dyn Fn(GatewayEvent) + Send>);
+
+impl EventSink {
+    fn send(&self, event: GatewayEvent) {
+        (self.0)(event);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn spawn(
     base: &url::Url,
@@ -281,6 +289,31 @@ pub fn spawn(
     presence: Option<(String, Vec<String>)>,
     media: MediaWatch,
     events: Sender<GatewayEvent>,
+) -> GatewayControl {
+    spawn_with(
+        base,
+        account_token,
+        generation,
+        channel,
+        cursor,
+        presence,
+        media,
+        move |event| {
+            let _ = events.send(event);
+        },
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_with(
+    base: &url::Url,
+    account_token: Option<String>,
+    generation: u64,
+    channel: String,
+    cursor: String,
+    presence: Option<(String, Vec<String>)>,
+    media: MediaWatch,
+    on_event: impl Fn(GatewayEvent) + Send + 'static,
 ) -> GatewayControl {
     let stop = Arc::new(AtomicBool::new(false));
     let stopped = stop.clone();
@@ -295,6 +328,7 @@ pub fn spawn(
         "ws"
     })
     .expect("compatible scheme");
+    let events = EventSink(Box::new(on_event));
     let thread = thread::spawn(move || {
         run(
             url,
@@ -382,14 +416,14 @@ fn run(
     mut cursor: String,
     presence: Option<(String, Vec<String>)>,
     media: MediaWatch,
-    events: Sender<GatewayEvent>,
+    events: EventSink,
     stop: Arc<AtomicBool>,
     activity: Arc<Mutex<Instant>>,
     extra: Arc<Mutex<ExtraWatch>>,
 ) {
     let mut attempt = 0_u32;
     while !stop.load(Ordering::Relaxed) {
-        let _ = events.send(GatewayEvent::Status {
+        events.send(GatewayEvent::Status {
             generation,
             channel: channel.clone(),
             online: false,
@@ -420,14 +454,14 @@ fn run(
         if live {
             attempt = 0;
         }
-        let _ = events.send(GatewayEvent::VoiceReset {
+        events.send(GatewayEvent::VoiceReset {
             generation: media.epoch,
         });
         match result {
             Ok(()) if stop.load(Ordering::Relaxed) => break,
             Ok(()) => {}
             Err(Failure::Denied(detail)) => {
-                let _ = events.send(GatewayEvent::AccessDenied {
+                events.send(GatewayEvent::AccessDenied {
                     generation,
                     channel: channel.clone(),
                     detail,
@@ -437,7 +471,7 @@ fn run(
             // Why it dropped (a bad frame, a replay gap) is for developers;
             // the header only says what happens next, as web's does.
             Err(Failure::Retry(_)) => {
-                let _ = events.send(GatewayEvent::Status {
+                events.send(GatewayEvent::Status {
                     generation,
                     channel: channel.clone(),
                     online: false,
@@ -468,7 +502,7 @@ fn connect_once(
     cursor: &mut String,
     presence: Option<&(String, Vec<String>)>,
     media: &MediaWatch,
-    events: &Sender<GatewayEvent>,
+    events: &EventSink,
     stop: &Arc<AtomicBool>,
     activity: &Mutex<Instant>,
     extra: &Mutex<ExtraWatch>,
@@ -644,7 +678,7 @@ fn connect_once(
         }) {
             let mut old = std::mem::replace(&mut active, candidate.take().unwrap());
             if let (Some((space, _)), Some(members)) = (presence, active.presence.take()) {
-                let _ = events.send(GatewayEvent::Presence {
+                events.send(GatewayEvent::Presence {
                     generation,
                     space: space.clone(),
                     members,
@@ -652,7 +686,7 @@ fn connect_once(
             }
             if let Some((space, _)) = presence {
                 for (_, members) in std::mem::take(&mut active.extra_presence) {
-                    let _ = events.send(GatewayEvent::ExtraPresence {
+                    events.send(GatewayEvent::ExtraPresence {
                         generation,
                         space: space.clone(),
                         members,
@@ -680,7 +714,7 @@ fn receive_frame(
     extras: &[(String, Vec<String>)],
     media_epoch: u64,
     media_subscriptions: &mut BTreeMap<String, (&MediaChannel, Option<u64>)>,
-    events: &Sender<GatewayEvent>,
+    events: &EventSink,
 ) -> Result<bool, Failure> {
     let extra = value["id"]
         .as_str()
@@ -721,7 +755,7 @@ fn receive_frame(
                 stream.subscribed.insert(id.into());
             }
             if !replacement && value["id"] == subscription {
-                let _ = events.send(GatewayEvent::Status {
+                events.send(GatewayEvent::Status {
                     generation,
                     channel: channel.into(),
                     online: true,
@@ -748,7 +782,7 @@ fn receive_frame(
                     let position = sequence(&stream.cursor).map_err(Failure::Retry)?;
                     if next > position.saturating_add(1) || next > previous.saturating_add(1) {
                         if !replacement {
-                            let _ = events.send(GatewayEvent::Resync {
+                            events.send(GatewayEvent::Resync {
                                 generation,
                                 channel: channel.into(),
                             });
@@ -762,7 +796,7 @@ fn receive_frame(
                         return Ok(false);
                     }
                     *cursor = message.seq.clone();
-                    let _ = events.send(GatewayEvent::Message {
+                    events.send(GatewayEvent::Message {
                         generation,
                         channel: channel.into(),
                         message: Box::new(message),
@@ -791,7 +825,7 @@ fn receive_frame(
                     let position = sequence(&stream.cursor).map_err(Failure::Retry)?;
                     if next > position.saturating_add(1) || next > previous.saturating_add(1) {
                         if !replacement {
-                            let _ = events.send(GatewayEvent::Resync {
+                            events.send(GatewayEvent::Resync {
                                 generation,
                                 channel: channel.into(),
                             });
@@ -805,7 +839,7 @@ fn receive_frame(
                         return Ok(false);
                     }
                     *cursor = update.seq.clone();
-                    let _ = events.send(GatewayEvent::Reactions {
+                    events.send(GatewayEvent::Reactions {
                         generation,
                         channel: channel.into(),
                         update,
@@ -830,7 +864,7 @@ fn receive_frame(
                     let position = sequence(&stream.cursor).map_err(Failure::Retry)?;
                     if next > position.saturating_add(1) || next > previous.saturating_add(1) {
                         if !replacement {
-                            let _ = events.send(GatewayEvent::Resync {
+                            events.send(GatewayEvent::Resync {
                                 generation,
                                 channel: channel.into(),
                             });
@@ -844,7 +878,7 @@ fn receive_frame(
                         return Ok(false);
                     }
                     *cursor = update.seq.clone();
-                    let _ = events.send(GatewayEvent::Attachments {
+                    events.send(GatewayEvent::Attachments {
                         generation,
                         channel: channel.into(),
                         update,
@@ -869,7 +903,7 @@ fn receive_frame(
                     let position = sequence(&stream.cursor).map_err(Failure::Retry)?;
                     if next > position.saturating_add(1) || next > previous.saturating_add(1) {
                         if !replacement {
-                            let _ = events.send(GatewayEvent::Resync {
+                            events.send(GatewayEvent::Resync {
                                 generation,
                                 channel: channel.into(),
                             });
@@ -883,7 +917,7 @@ fn receive_frame(
                         return Ok(false);
                     }
                     *cursor = update.seq.clone();
-                    let _ = events.send(GatewayEvent::Call {
+                    events.send(GatewayEvent::Call {
                         generation,
                         channel: channel.into(),
                         update,
@@ -900,7 +934,7 @@ fn receive_frame(
                         .as_f64()
                         .filter(|percent| percent.is_finite());
                     if let (Some(attachment), Some(percent)) = (attachment, percent) {
-                        let _ = events.send(GatewayEvent::AttachmentProgress {
+                        events.send(GatewayEvent::AttachmentProgress {
                             generation,
                             channel: channel.into(),
                             attachment: attachment.into(),
@@ -917,7 +951,7 @@ fn receive_frame(
                     if let Some(update) =
                         EmbedsUpdate::parse(event).filter(|update| update.channel_id == channel)
                     {
-                        let _ = events.send(GatewayEvent::Embeds {
+                        events.send(GatewayEvent::Embeds {
                             generation,
                             channel: channel.into(),
                             update: Box::new(update),
@@ -942,7 +976,7 @@ fn receive_frame(
                     let position = sequence(&stream.cursor).map_err(Failure::Retry)?;
                     if next > position.saturating_add(1) || next > previous.saturating_add(1) {
                         if !replacement {
-                            let _ = events.send(GatewayEvent::Resync {
+                            events.send(GatewayEvent::Resync {
                                 generation,
                                 channel: channel.into(),
                             });
@@ -956,7 +990,7 @@ fn receive_frame(
                         return Ok(false);
                     }
                     *cursor = update.seq.clone();
-                    let _ = events.send(GatewayEvent::Pin {
+                    events.send(GatewayEvent::Pin {
                         generation,
                         channel: channel.into(),
                         update: Box::new(update),
@@ -980,7 +1014,7 @@ fn receive_frame(
                     let position = sequence(&stream.cursor).map_err(Failure::Retry)?;
                     if next > position.saturating_add(1) || next > previous.saturating_add(1) {
                         if !replacement {
-                            let _ = events.send(GatewayEvent::Resync {
+                            events.send(GatewayEvent::Resync {
                                 generation,
                                 channel: channel.into(),
                             });
@@ -994,7 +1028,7 @@ fn receive_frame(
                         return Ok(false);
                     }
                     *cursor = update.seq.clone();
-                    let _ = events.send(GatewayEvent::Forward {
+                    events.send(GatewayEvent::Forward {
                         generation,
                         channel: channel.into(),
                         update: Box::new(update),
@@ -1021,7 +1055,7 @@ fn receive_frame(
                     let position = sequence(&stream.cursor).map_err(Failure::Retry)?;
                     if next > position.saturating_add(1) || next > previous.saturating_add(1) {
                         if !replacement {
-                            let _ = events.send(GatewayEvent::Resync {
+                            events.send(GatewayEvent::Resync {
                                 generation,
                                 channel: channel.into(),
                             });
@@ -1035,7 +1069,7 @@ fn receive_frame(
                         return Ok(false);
                     }
                     *cursor = update.seq.clone();
-                    let _ = events.send(GatewayEvent::Edit {
+                    events.send(GatewayEvent::Edit {
                         generation,
                         channel: channel.into(),
                         update: Box::new(update),
@@ -1043,7 +1077,7 @@ fn receive_frame(
                 }
                 Some("resync_required") => {
                     if !replacement {
-                        let _ = events.send(GatewayEvent::Resync {
+                        events.send(GatewayEvent::Resync {
                             generation,
                             channel: channel.into(),
                         });
@@ -1072,7 +1106,7 @@ fn receive_frame(
                         .as_str()
                         .ok_or_else(|| Failure::Retry("Invalid typing revision.".into()))?;
                     sequence(revision).map_err(Failure::Retry)?;
-                    let _ = events.send(GatewayEvent::Typing {
+                    events.send(GatewayEvent::Typing {
                         generation,
                         channel: channel.into(),
                         author,
@@ -1102,7 +1136,7 @@ fn receive_frame(
                         .extra_presence
                         .insert(value["id"].as_str().unwrap_or_default().into(), members);
                 } else {
-                    let _ = events.send(GatewayEvent::ExtraPresence {
+                    events.send(GatewayEvent::ExtraPresence {
                         generation,
                         space: space.clone(),
                         members,
@@ -1125,7 +1159,7 @@ fn receive_frame(
                 if replacement {
                     stream.presence = Some(members);
                 } else {
-                    let _ = events.send(GatewayEvent::Presence {
+                    events.send(GatewayEvent::Presence {
                         generation,
                         space: space.clone(),
                         members,
@@ -1157,7 +1191,7 @@ fn receive_frame(
             let participants = serde::Deserialize::deserialize(&event["participants"])
                 .map_err(|_| Failure::Retry("Invalid voice roster.".into()))?;
             *previous = Some(revision);
-            let _ = events.send(GatewayEvent::VoiceRoster {
+            events.send(GatewayEvent::VoiceRoster {
                 generation: media_epoch,
                 channel: channel.id.clone(),
                 participants,
@@ -1177,7 +1211,7 @@ fn receive_frame(
             let (channel, _) = media_subscriptions
                 .remove(value["id"].as_str().unwrap())
                 .unwrap();
-            let _ = events.send(GatewayEvent::VoiceUnavailable {
+            events.send(GatewayEvent::VoiceUnavailable {
                 generation: media_epoch,
                 channel: channel.id.clone(),
                 revoked: value["status"]
@@ -1212,7 +1246,7 @@ fn receive_frame(
                 ));
             }
             if !replacement {
-                let _ = events.send(GatewayEvent::Resync {
+                events.send(GatewayEvent::Resync {
                     generation,
                     channel: channel.into(),
                 });

@@ -174,10 +174,12 @@ impl Rope {
                     y[i + 1] += ny * wb;
                 }
                 for c in obstacles {
+                    let r_sq = c.r * c.r;
                     for i in 1..last {
                         let (dx, dy) = (x[i] - c.x, y[i] - c.y);
-                        let distance = (dx * dx + dy * dy).sqrt();
-                        if distance < c.r && distance > 1e-6 {
+                        let dist_sq = dx * dx + dy * dy;
+                        if dist_sq < r_sq && dist_sq > 1e-12 {
+                            let distance = dist_sq.sqrt();
                             x[i] = c.x + dx / distance * c.r;
                             y[i] = c.y + dy / distance * c.r;
                         }
@@ -269,16 +271,24 @@ fn back(mouth: Point, turn: f64) -> Point {
 }
 
 impl Anchors {
-    fn avatars(&self) -> Vec<Circle> {
-        [(self.target, self.target_r), (self.source, self.source_r)]
-            .into_iter()
-            .filter(|(_, r)| *r > 0.0)
-            .map(|(p, r)| Circle {
-                x: p.x + r,
-                y: p.y,
-                r: r + 1.5,
-            })
-            .collect()
+    fn avatars(&self) -> ([Circle; 2], usize) {
+        let mut out = [Circle {
+            x: 0.0,
+            y: 0.0,
+            r: 0.0,
+        }; 2];
+        let mut len = 0;
+        for (p, r) in [(self.target, self.target_r), (self.source, self.source_r)] {
+            if r > 0.0 {
+                out[len] = Circle {
+                    x: p.x + r,
+                    y: p.y,
+                    r: r + 1.5,
+                };
+                len += 1;
+            }
+        }
+        (out, len)
     }
 }
 
@@ -286,7 +296,8 @@ impl Dangle {
     pub fn new(key: &str, anchors: Anchors) -> Self {
         let (start, end) = (back(anchors.target, 0.0), back(anchors.source, 0.0));
         let mut rope = Rope::new(start, end, Feel::of(key));
-        rope.settle(start, end, &anchors.avatars());
+        let (obstacles, count) = anchors.avatars();
+        rope.settle(start, end, &obstacles[..count]);
         Self {
             rest_target: rope.angle(false),
             rest_source: rope.angle(true),
@@ -331,8 +342,12 @@ impl Dangle {
         self.quiet = 0;
         self.moving = false;
         self.screen_y = None;
-        self.rope
-            .settle(back(a.target, 0.0), back(a.source, 0.0), &a.avatars());
+        let (obstacles, count) = a.avatars();
+        self.rope.settle(
+            back(a.target, 0.0),
+            back(a.source, 0.0),
+            &obstacles[..count],
+        );
     }
 
     /// Advances `dt` seconds (since the last tick) with the row at `screen_y`
@@ -370,11 +385,12 @@ impl Dangle {
         // Only a change of speed is felt, as real inertia.
         let acceleration = (self.velocity - before) / dt;
         let a = self.anchors;
+        let (obstacles, count) = a.avatars();
         let moved = self.rope.step(
             back(a.target, self.target_turn),
             back(a.source, self.source_turn),
             dt,
-            &a.avatars(),
+            &obstacles[..count],
             acceleration,
             0.0,
         );

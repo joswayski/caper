@@ -24,7 +24,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -668,8 +671,13 @@ private class AudioTestMeterState {
 
 /** Web's ConnectionDiagnostics, limited to the join phases Android measures. */
 @Composable internal fun ConnectionDetailsDialog(voice: VoiceState, close: () -> Unit) = CaperDialog("Connection details", close) {
-    // Web samples stats every second; sample while this dialog is open.
-    LaunchedEffect(Unit) { while (isActive) { VoiceCallService.refreshDiagnostics(); delay(2_000) } }
+    // Web samples stats every second; sample while this dialog is open and visible.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (isActive) { VoiceCallService.refreshDiagnostics(); delay(2_000) }
+        }
+    }
     val clipboard = LocalClipboardManager.current
     var copyStatus by remember { mutableStateOf("") }
     val sampled by VoiceCallService.diagnostics.collectAsStateWithLifecycle()

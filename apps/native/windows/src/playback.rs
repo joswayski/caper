@@ -571,29 +571,40 @@ impl App {
             .is_some_and(|t| t.c.messages.iter().any(|m| contains_voice(m, id)))
     }
 
-    fn voice_message_redraw(&mut self, id: Option<String>) {
-        if id
-            .as_deref()
-            .is_some_and(|id| id.starts_with("staged-voice-"))
-        {
+    fn voice_message_redraw_rows(&mut self, id: Option<&str>, rows: Vec<usize>, emit_event: bool) {
+        if id.is_some_and(|id| id.starts_with("staged-voice-")) {
             self.dirty.composer = true;
             self.need = true;
             return;
         }
         if let Some(id) = id {
-            self.dirty.thread |= self.thread_voice_shown(&id);
-            let rows = self.voice_message_rows(&id);
+            self.dirty.thread |= self.thread_voice_shown(id);
             self.redraw.extend(rows);
-            self.events |= EV_ROWS;
+            if emit_event {
+                self.events |= EV_ROWS;
+            }
             self.need = true;
         }
     }
 
-    /// The clock runs only while a voice message plays or starts.
-    fn arm_playback(&self) {
+    fn voice_message_redraw(&mut self, id: Option<String>) {
+        let rows = id
+            .as_deref()
+            .filter(|id| !id.starts_with("staged-voice-"))
+            .map(|id| self.voice_message_rows(id))
+            .unwrap_or_default();
+        self.voice_message_redraw_rows(id.as_deref(), rows, true);
+    }
+
+    /// The clock runs only while a voice message plays or starts; while
+    /// minimized or hidden in the tray, poll slowly just to notice playback end.
+    pub(crate) fn arm_playback(&self) {
+        use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
         unsafe {
             if self.playback.running() {
-                SetTimer(Some(self.hwnd), TIMER_PLAYBACK, 33, None);
+                let shown = !IsIconic(self.hwnd).as_bool() && IsWindowVisible(self.hwnd).as_bool();
+                let ms = if shown { 33 } else { 250 };
+                SetTimer(Some(self.hwnd), TIMER_PLAYBACK, ms, None);
             } else {
                 let _ = KillTimer(Some(self.hwnd), TIMER_PLAYBACK);
             }
@@ -651,6 +662,7 @@ impl App {
     /// The clock's step: the player advances; the end, or its message
     /// leaving the conversation, returns it to idle.
     pub fn playback_tick(&mut self) {
+        use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
         let ended = self
             .playback
             .current
@@ -661,15 +673,23 @@ impl App {
                 p.state() == State::Ended
             });
         let id = self.playback.id().map(str::to_owned);
+        let rows = id
+            .as_deref()
+            .filter(|id| !id.starts_with("staged-voice-"))
+            .map(|id| self.voice_message_rows(id))
+            .unwrap_or_default();
         let gone = id.as_deref().is_some_and(|id| {
-            self.voice_message_rows(id).is_empty()
-                && !self.thread_voice_shown(id)
-                && !self.staged_shown(id)
+            rows.is_empty() && !self.thread_voice_shown(id) && !self.staged_shown(id)
         });
-        if ended || gone {
+        let stopped = ended || gone;
+        if stopped {
             self.playback.stop();
         }
-        self.voice_message_redraw(id);
+        let shown =
+            unsafe { !IsIconic(self.hwnd).as_bool() && IsWindowVisible(self.hwnd).as_bool() };
+        if shown || stopped {
+            self.voice_message_redraw_rows(id.as_deref(), rows, stopped);
+        }
         self.arm_playback();
     }
 
