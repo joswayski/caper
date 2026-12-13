@@ -265,6 +265,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -304,8 +305,6 @@ class MainActivity : ComponentActivity() {
             level == android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
             EmojiArtwork.trimMemory()
             AttachDrawerCache.trimMemory()
-        }
-        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
             AttachmentImages.trimMemory(this)
         }
     }
@@ -480,20 +479,26 @@ internal data class VoiceJoinIntent(
             } while (isActive)
         }
     }
-    LaunchedEffect(workspaceReady, lifecycle, whatsNew.unread.isNotEmpty()) {
-        if (!workspaceReady || whatsNew.unread.isEmpty()) return@LaunchedEffect
+    val windowInfo = androidx.compose.ui.platform.LocalWindowInfo.current
+    val voiceIdle = voice.phase == VoiceState.Phase.IDLE || voice.phase == VoiceState.Phase.FAILED
+    LaunchedEffect(
+        workspaceReady,
+        lifecycle,
+        whatsNew.unread.isNotEmpty(),
+        overlay == null,
+        settingsPage == null,
+        voiceIdle,
+        windowInfo.isWindowFocused,
+    ) {
+        if (!workspaceReady || whatsNew.unread.isEmpty() || overlay != null || settingsPage != null || !voiceIdle || !windowInfo.isWindowFocused) {
+            return@LaunchedEffect
+        }
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            while (isActive) {
-                delay(500)
-                val notes = viewModel.whatsNew.state.value
-                if (notes.unread.isEmpty()) break
-                // Native dialogs, sheets, permission prompts and focusable menus take
-                // window focus, including ones owned by nested message views.
-                val idle = VoiceCallService.state.value.phase.let { it == VoiceState.Phase.IDLE || it == VoiceState.Phase.FAILED }
-                if (overlay == null && settingsPage == null && idle && view.hasWindowFocus() && notes.unread.isNotEmpty()) {
-                    overlay = Overlay.WhatsNew(notes.snapshot?.copy(releases = notes.unread.asReversed()), automatic = true)
-                    break
-                }
+            delay(500)
+            val notes = viewModel.whatsNew.state.value
+            val idle = VoiceCallService.state.value.phase.let { it == VoiceState.Phase.IDLE || it == VoiceState.Phase.FAILED }
+            if (overlay == null && settingsPage == null && idle && view.hasWindowFocus() && notes.unread.isNotEmpty()) {
+                overlay = Overlay.WhatsNew(notes.snapshot?.copy(releases = notes.unread.asReversed()), automatic = true)
             }
         }
     }
@@ -1360,7 +1365,7 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
       if (state.account != null) {
         val dndLabel = rememberDndLabel(state.notificationSettings?.pausedUntil)
         val dndOn = dndLabel != null
-        val inbox by viewModel.activityInbox.collectAsState()
+        val inbox by viewModel.activityInbox.collectAsStateWithLifecycle()
         val unreadCount = inbox.unreadCount
         var activityOpen by remember { mutableStateOf(false) }
         HorizontalDivider(Modifier.padding(horizontal = 12.dp), color = BorderSubtle)
@@ -3268,6 +3273,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
     // isn't enough: emulators and phones with one paired still report it while you tap.
     val inputModes = androidx.compose.ui.platform.LocalInputModeManager.current
     val latestDraft by rememberUpdatedState(draft)
+    val windowInfo = androidx.compose.ui.platform.LocalWindowInfo.current
     LaunchedEffect(focusRequest, focusEnabled) {
         val request = focusRequest ?: return@LaunchedEffect
         if (!focusEnabled) return@LaunchedEffect
@@ -3275,7 +3281,10 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
         if (request.keyboardOnly && request.typed.isEmpty() && inputModes.inputMode != androidx.compose.ui.input.InputMode.Keyboard) { consumeFocus(request.id); return@LaunchedEffect }
         // Modal sheets own the window until disposed. Wait for the destination's
         // window and mounted/enabled field, not an arbitrary animation delay.
-        do { withFrameNanos { } } while (!view.hasWindowFocus())
+        if (!windowInfo.isWindowFocused) {
+            snapshotFlow { windowInfo.isWindowFocused }.first { it }
+        }
+        withFrameNanos { }
         if (requester.requestFocus()) {
             withFrameNanos { }
             if (!request.keyboardOnly) keyboard?.show()
@@ -5000,19 +5009,19 @@ private class PickerChoice(val key: String, val entry: EmojiEntry?, val custom: 
     val dangle = remember(motionKey) { arrayOfNulls<Rope.Dangle>(1) }
     val screenY = remember(motionKey) { FloatArray(1) }
     var frame by remember(motionKey) { mutableIntStateOf(0) }
-    var motion by remember(motionKey) { mutableStateOf<Job?>(null) }
+    val motion = remember(motionKey) { arrayOfNulls<Job>(1) }
     // The heading row grows with the text size; the upper cup follows its avatar's centre.
     var headingHeight by remember { mutableIntStateOf(0) }
     val ropePath = remember(motionKey) { Path() }
     DisposableEffect(motionKey, hidden, still) {
-        onDispose { motion?.cancel(); motion = null }
+        onDispose { motion[0]?.cancel(); motion[0] = null }
     }
     val action = if (onOpen == null || reference.deleted) Modifier else Modifier.clickable(role = Role.Button, onClickLabel = "View original message", onClick = onOpen)
     Column(Modifier.fillMaxWidth().onGloballyPositioned { coordinates ->
         screenY[0] = coordinates.positionInWindow().y / density
         val current = dangle[0]
-        if (!hidden && !still && current != null && motion?.isActive != true && current.tick(screenY[0].toDouble(), 1.0 / 60.0, true)) {
-            motion = scope.launch {
+        if (!hidden && !still && current != null && motion[0]?.isActive != true && current.tick(screenY[0].toDouble(), 1.0 / 60.0, true)) {
+            motion[0] = scope.launch {
                 var previousTime = withFrameNanos { it }
                 while (isActive) {
                     val time = withFrameNanos { it }
@@ -5363,10 +5372,15 @@ internal const val DELETED_REPLY = "Original message was deleted."
                 }
             }
             if (!deleted) gif?.let { MessageGif(it) }
-            if (!deleted) MessageAttachments(
-                attachments, pending, onAttachmentFailed, attachmentProgress, localAttachmentPreviews,
-                caption = listOf(author, timeLabel(createdAt, hour24)).filter { it.isNotEmpty() }.joinToString(" · "),
-            )
+            if (!deleted) {
+                val caption = remember(author, createdAt, hour24) {
+                    listOf(author, timeLabel(createdAt, hour24)).filter { it.isNotEmpty() }.joinToString(" · ")
+                }
+                MessageAttachments(
+                    attachments, pending, onAttachmentFailed, attachmentProgress, localAttachmentPreviews,
+                    caption = caption,
+                )
+            }
             if (!deleted) MessageEmbeds(embeds)
             if (!deleted && !pending) {
                 val cardLinks = remember(links) { links.mapNotNull { chat.caper.android.data.messageLink(it.href) }.distinctBy { it.second }.take(5) }

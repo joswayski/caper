@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{
-    Arc, Mutex,
+    Arc, Condvar, Mutex,
     mpsc::{self, Receiver, Sender},
 };
 use std::thread;
@@ -1717,11 +1717,13 @@ fn prepare_navigation_read(
     Ok((detail, history))
 }
 
+type VisibleLease = (Mutex<Option<(String, Instant)>>, Condvar);
+
 pub struct Worker<H: Host> {
     commands: Sender<Command>,
     pub events: Receiver<Event>,
     host: H,
-    visible_conversation: Arc<Mutex<Option<(String, Instant)>>>,
+    visible_conversation: Arc<VisibleLease>,
 }
 
 impl<H: Host> Worker<H> {
@@ -1729,7 +1731,7 @@ impl<H: Host> Worker<H> {
         let (commands, incoming) = mpsc::channel();
         let (events, outgoing) = mpsc::channel();
         let repaint = host.clone();
-        let visible_conversation = Arc::new(Mutex::new(None));
+        let visible_conversation = Arc::new((Mutex::new(None), Condvar::new()));
         let visible = visible_conversation.clone();
         thread::spawn(move || manage(api, repaint, incoming, events, visible));
         Self {
@@ -1749,8 +1751,9 @@ impl<H: Host> Worker<H> {
     }
 
     pub fn showing(&self, conversation: Option<&str>) {
-        *self.visible_conversation.lock().unwrap() =
-            conversation.map(|id| (id.to_owned(), Instant::now()));
+        let (lock, cvar) = &*self.visible_conversation;
+        *lock.lock().unwrap() = conversation.map(|id| (id.to_owned(), Instant::now()));
+        cvar.notify_all();
     }
 }
 
@@ -1758,38 +1761,43 @@ impl<H: Host> Worker<H> {
 /// lease, so an idle window needn't repaint on a timer: a stale lease asks for
 /// one pass and waits for it. An unfocused or minimized window doesn't renew,
 /// so stale focus can't suppress alerts.
-fn reading(
-    visible: &Mutex<Option<(String, Instant)>>,
-    host: &impl Host,
-    conversation: Option<&str>,
-) -> bool {
-    let renewed_since = |since: Instant| {
-        visible
-            .lock()
-            .unwrap()
-            .as_ref()
-            .is_some_and(|(id, at)| Some(id.as_str()) == conversation && *at >= since)
-    };
+fn reading(visible: &VisibleLease, host: &impl Host, conversation: Option<&str>) -> bool {
+    let (lock, cvar) = visible;
     let asked = Instant::now();
-    if renewed_since(asked.checked_sub(Duration::from_secs(2)).unwrap_or(asked)) {
-        return true;
-    }
-    if !visible
-        .lock()
-        .unwrap()
-        .as_ref()
-        .is_some_and(|(id, _)| Some(id.as_str()) == conversation)
+    let recent = asked.checked_sub(Duration::from_secs(2)).unwrap_or(asked);
     {
-        return false;
-    }
-    host.wake();
-    while asked.elapsed() < Duration::from_millis(500) {
-        thread::sleep(Duration::from_millis(10));
-        if renewed_since(asked) {
+        let guard = lock.lock().unwrap();
+        let Some((id, at)) = guard.as_ref() else {
+            return false;
+        };
+        if Some(id.as_str()) != conversation {
+            return false;
+        }
+        if *at >= recent {
             return true;
         }
     }
-    false
+    host.wake();
+    let deadline = asked + Duration::from_millis(500);
+    let mut guard = lock.lock().unwrap();
+    loop {
+        if guard
+            .as_ref()
+            .is_some_and(|(id, at)| Some(id.as_str()) == conversation && *at >= asked)
+        {
+            return true;
+        }
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            return false;
+        };
+        let (next, timed_out) = cvar.wait_timeout(guard, remaining).unwrap();
+        guard = next;
+        if timed_out.timed_out() {
+            return guard
+                .as_ref()
+                .is_some_and(|(id, at)| Some(id.as_str()) == conversation && *at >= asked);
+        }
+    }
 }
 
 /// How often the worker looks for input in other apps (`system_idle`).
@@ -1802,7 +1810,7 @@ fn manage<H: Host>(
     host: H,
     incoming: Receiver<Command>,
     events: Sender<Event>,
-    visible: Arc<Mutex<Option<(String, Instant)>>>,
+    visible: Arc<VisibleLease>,
 ) {
     let mut gateway: Option<gateway::GatewayControl> = None;
     // `WatchPresence`'s members, and the space the open gateway watches.
@@ -1829,15 +1837,25 @@ fn manage<H: Host>(
             }
             held.is_some()
         });
-        let wake = channel_reads
+        let next_read = channel_reads
             .values()
             .filter(|(_, held)| held.is_some())
             .map(|(sent, _)| *sent + CHANNEL_READ_SPACING)
-            .fold(looked + SYSTEM_INPUT_EVERY, Instant::min);
+            .min();
+        let active_session = gateway.is_some() || notifications.is_some();
+        let wake = match (active_session, next_read) {
+            (true, Some(read_at)) => Some(read_at.min(looked + SYSTEM_INPUT_EVERY)),
+            (true, None) => Some(looked + SYSTEM_INPUT_EVERY),
+            (false, Some(read_at)) => Some(read_at),
+            (false, None) => None,
+        };
         // A held read whose spacing has passed goes out like a new one.
-        let received = match due {
-            Some(read) => Ok(read),
-            None => incoming.recv_timeout(wake.saturating_duration_since(now)),
+        let received = match (due, wake) {
+            (Some(read), _) => Ok(read),
+            (None, Some(wake)) => incoming.recv_timeout(wake.saturating_duration_since(now)),
+            (None, None) => incoming
+                .recv()
+                .map_err(|_| mpsc::RecvTimeoutError::Disconnected),
         };
         let command = match received {
             Ok(Command::ReadChannel {

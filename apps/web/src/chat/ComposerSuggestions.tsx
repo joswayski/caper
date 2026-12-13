@@ -61,7 +61,8 @@ export function useComposerSuggestions({
   const [selected, setSelected] = useState(0);
   const selectionKey = `${draft}:${selection.start}:${selection.end}`;
   const suggesting = focused && !composing && dismissed !== selectionKey;
-  const projection = useMemo(() => (suggesting ? formattedMessage(draft) : undefined), [suggesting, draft]);
+  const maySuggest = suggesting && (draft.includes(":") || draft.includes("@"));
+  const projection = useMemo(() => (maySuggest ? formattedMessage(draft) : undefined), [maySuggest, draft]);
   const visible = useMemo(() => (projection ? projection.runs.map((run) => run.text).join("") : ""), [projection]);
   const start = projection ? countLessThan(projection.sourceIndices, selection.start) : 0;
   const end = projection ? countLessThan(projection.sourceIndices, selection.end) : 0;
@@ -72,7 +73,7 @@ export function useComposerSuggestions({
       start: projection.sourceIndices[token.start],
       end: projection.sourceIndices[token.end - 1] + 1,
     };
-  const token = suggesting ? sourceToken(emojiToken(visible, start, end)) : undefined;
+  const token = maySuggest ? sourceToken(emojiToken(visible, start, end)) : undefined;
   const emojiOpen = !!token;
   const emojiQuery = token?.query;
   const emojiOptions = useMemo(
@@ -80,8 +81,12 @@ export function useComposerSuggestions({
     [emojiChoices, emojiQuery],
   );
   // `:` and `@` tokens never overlap; only one popup can be open.
-  const mention = suggesting && !token ? sourceToken(mentionToken(visible, start, end)) : undefined;
-  const mentionOptions = mention ? mentionSuggestions(people ?? [], mention.query, specialMentions) : [];
+  const mention = maySuggest && !token ? sourceToken(mentionToken(visible, start, end)) : undefined;
+  const mentionQuery = mention?.query;
+  const mentionOptions = useMemo(
+    () => (mentionQuery !== undefined ? mentionSuggestions(people ?? [], mentionQuery, specialMentions) : []),
+    [mentionQuery, people, specialMentions],
+  );
   const mentionOpen = mentionOptions.length > 0;
   const optionCount = token ? emojiOptions.length : mentionOptions.length;
   const activeOption = Math.min(selected, Math.max(0, optionCount - 1));

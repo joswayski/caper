@@ -20,6 +20,12 @@ use windows_numerics::{Matrix3x2, Vector2};
 thread_local! {
     static CURRENT: RefCell<Option<ID2D1DeviceContext>> = const { RefCell::new(None) };
     static COLOR_GLYPHS: RefCell<Option<ColorGlyphs>> = const { RefCell::new(None) };
+    static RENDERER: RefCell<Option<IDWriteTextRenderer>> = const { RefCell::new(None) };
+}
+
+/// Drops cached colour-glyph bitmaps while the window is hidden in the tray.
+pub fn release_hidden() {
+    COLOR_GLYPHS.with_borrow_mut(|c| *c = None);
 }
 
 /// The device context of the layout being drawn, for inline objects.
@@ -29,6 +35,21 @@ pub fn with_current_dc(f: impl FnOnce(&ID2D1DeviceContext)) {
             f(dc);
         }
     });
+}
+
+struct DrawCtx<'a> {
+    dc: &'a ID2D1DeviceContext,
+    brush: &'a ID2D1Brush,
+}
+
+impl DrawCtx<'_> {
+    fn brush(&self, effect: &Ref<IUnknown>) -> ID2D1Brush {
+        effect
+            .ok()
+            .ok()
+            .and_then(|e| e.cast().ok())
+            .unwrap_or_else(|| self.brush.clone())
+    }
 }
 
 /// Draws `layout` at (x, y) with `brush` as the default colour. Ranges with a
@@ -41,36 +62,20 @@ pub fn draw(
     y: f32,
     brush: &ID2D1SolidColorBrush,
 ) {
-    let Ok(brush) = brush.cast() else { return };
+    let Ok(brush): Result<ID2D1Brush> = brush.cast() else {
+        return;
+    };
     let previous = CURRENT.with(|c| c.replace(Some(dc.clone())));
-    let r: IDWriteTextRenderer = Renderer {
-        dc: dc.clone(),
-        color: dc.cast().ok(),
-        brush,
-    }
-    .into();
+    let r = RENDERER.with_borrow_mut(|slot| slot.get_or_insert_with(|| Renderer.into()).clone());
+    let ctx = DrawCtx { dc, brush: &brush };
     unsafe {
-        let _ = layout.Draw(None, &r, x, y);
+        let _ = layout.Draw(Some((&raw const ctx).cast()), &r, x, y);
     }
     CURRENT.with(|c| *c.borrow_mut() = previous);
 }
 
 #[implement(IDWriteTextRenderer)]
-struct Renderer {
-    dc: ID2D1DeviceContext,
-    color: Option<ID2D1DeviceContext7>,
-    brush: ID2D1Brush,
-}
-
-impl Renderer {
-    fn brush(&self, effect: &Ref<IUnknown>) -> ID2D1Brush {
-        effect
-            .ok()
-            .ok()
-            .and_then(|e| e.cast().ok())
-            .unwrap_or_else(|| self.brush.clone())
-    }
-}
+struct Renderer;
 
 /// Whether a range's drawing effect hides it (a brush at opacity 0).
 fn hidden(effect: &Ref<IUnknown>) -> bool {
@@ -81,6 +86,14 @@ fn hidden(effect: &Ref<IUnknown>) -> bool {
         .is_some_and(|b| unsafe { b.GetOpacity() } <= 0.0)
 }
 
+unsafe fn draw_ctx<'a>(context: *const core::ffi::c_void) -> Option<&'a DrawCtx<'a>> {
+    if context.is_null() {
+        None
+    } else {
+        Some(unsafe { &*context.cast::<DrawCtx<'a>>() })
+    }
+}
+
 impl IDWritePixelSnapping_Impl for Renderer_Impl {
     fn IsPixelSnappingDisabled(&self, _: *const core::ffi::c_void) -> Result<BOOL> {
         Ok(false.into())
@@ -88,12 +101,15 @@ impl IDWritePixelSnapping_Impl for Renderer_Impl {
 
     fn GetCurrentTransform(
         &self,
-        _: *const core::ffi::c_void,
+        context: *const core::ffi::c_void,
         t: *mut DWRITE_MATRIX,
     ) -> Result<()> {
+        let Some(ctx) = (unsafe { draw_ctx(context) }) else {
+            return Ok(());
+        };
         let mut m = Matrix3x2::default();
         unsafe {
-            self.dc.GetTransform(&mut m);
+            ctx.dc.GetTransform(&mut m);
             *t = DWRITE_MATRIX {
                 m11: m.M11,
                 m12: m.M12,
@@ -114,7 +130,7 @@ impl IDWritePixelSnapping_Impl for Renderer_Impl {
 impl IDWriteTextRenderer_Impl for Renderer_Impl {
     fn DrawGlyphRun(
         &self,
-        _: *const core::ffi::c_void,
+        context: *const core::ffi::c_void,
         x: f32,
         y: f32,
         mode: DWRITE_MEASURING_MODE,
@@ -125,6 +141,9 @@ impl IDWriteTextRenderer_Impl for Renderer_Impl {
         if hidden(&effect) {
             return Ok(());
         }
+        let Some(ctx) = (unsafe { draw_ctx(context) }) else {
+            return Ok(());
+        };
         unsafe {
             let run = &*run;
             let is_color = run
@@ -132,14 +151,14 @@ impl IDWriteTextRenderer_Impl for Renderer_Impl {
                 .as_ref()
                 .and_then(|f| f.cast::<IDWriteFontFace2>().ok())
                 .is_some_and(|f| f.IsColorFont().as_bool());
-            if is_color && self.color.is_some() {
-                draw_color_run(&self.dc, x, y, run);
+            if is_color && ctx.dc.cast::<ID2D1DeviceContext7>().is_ok() {
+                draw_color_run(ctx.dc, x, y, run);
             } else {
-                self.dc.DrawGlyphRun(
+                ctx.dc.DrawGlyphRun(
                     Vector2 { X: x, Y: y },
                     run,
                     Some(desc),
-                    &self.brush(&effect),
+                    &ctx.brush(&effect),
                     mode,
                 );
             }
@@ -149,7 +168,7 @@ impl IDWriteTextRenderer_Impl for Renderer_Impl {
 
     fn DrawUnderline(
         &self,
-        _: *const core::ffi::c_void,
+        context: *const core::ffi::c_void,
         x: f32,
         y: f32,
         u: *const DWRITE_UNDERLINE,
@@ -158,16 +177,19 @@ impl IDWriteTextRenderer_Impl for Renderer_Impl {
         if hidden(&effect) {
             return Ok(());
         }
+        let Some(ctx) = (unsafe { draw_ctx(context) }) else {
+            return Ok(());
+        };
         unsafe {
             let u = &*u;
-            self.dc.FillRectangle(
+            ctx.dc.FillRectangle(
                 &rect(
                     x,
                     y + u.offset,
                     x + u.width,
                     y + u.offset + u.thickness.max(1.0),
                 ),
-                &self.brush(&effect),
+                &ctx.brush(&effect),
             );
         }
         Ok(())
@@ -175,7 +197,7 @@ impl IDWriteTextRenderer_Impl for Renderer_Impl {
 
     fn DrawStrikethrough(
         &self,
-        _: *const core::ffi::c_void,
+        context: *const core::ffi::c_void,
         x: f32,
         y: f32,
         s: *const DWRITE_STRIKETHROUGH,
@@ -184,16 +206,19 @@ impl IDWriteTextRenderer_Impl for Renderer_Impl {
         if hidden(&effect) {
             return Ok(());
         }
+        let Some(ctx) = (unsafe { draw_ctx(context) }) else {
+            return Ok(());
+        };
         unsafe {
             let s = &*s;
-            self.dc.FillRectangle(
+            ctx.dc.FillRectangle(
                 &rect(
                     x,
                     y + s.offset,
                     x + s.width,
                     y + s.offset + s.thickness.max(1.0),
                 ),
-                &self.brush(&effect),
+                &ctx.brush(&effect),
             );
         }
         Ok(())

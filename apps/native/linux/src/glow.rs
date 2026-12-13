@@ -327,25 +327,23 @@ impl Motion {
             .map_or(99.0, |at| at.elapsed().as_secs_f32())
     }
 
-    /// How often the glow wants frames, advancing the drift clock while
-    /// visible and animated. Without `drift` (power saver) it rests still
-    /// once a change has played out.
-    fn pace(&mut self, animate: bool, drift: bool) -> Pace {
+    /// How often the glow wants frames, advancing the clock during hops and
+    /// selection glints; at rest the last frame stays (matching web, Apple,
+    /// and Windows), and a scroll, resize, focus or theme change draws again.
+    fn pace(&mut self, animate: bool, _drift: bool) -> Pace {
         let visible = animate && (self.space_y.is_some() || self.row_y.is_some());
         if !visible {
             self.clock_at = None;
             return Pace::Still;
         }
-        let now = Instant::now();
-        if let Some(at) = self.clock_at {
-            // At most a tenth of a second, so a stalled frame doesn't jump.
-            self.clock = (self.clock + (now - at).as_secs_f32().min(0.1)) % 3600.0;
-        }
-        self.clock_at = Some(now);
         if self.moving || self.last.is_some() || self.since_select() < 1.2 {
+            let now = Instant::now();
+            if let Some(at) = self.clock_at {
+                // At most a tenth of a second, so a stalled frame doesn't jump.
+                self.clock = (self.clock + (now - at).as_secs_f32().min(0.1)) % 3600.0;
+            }
+            self.clock_at = Some(now);
             Pace::Fast
-        } else if drift {
-            Pace::Slow
         } else {
             self.clock_at = None;
             Pace::Still
@@ -699,12 +697,8 @@ impl RailGlow {
             return Some(Pace::Still);
         }
         let motion = crate::images::motion();
-        let animate = motion
-            && self
-                .host
-                .root()
-                .and_downcast::<gtk::Window>()
-                .is_some_and(|window| window.is_active());
+        let animate =
+            motion && !crate::animate::window_inactive_or_minimized(self.host.upcast_ref());
         let mut state = self.state.borrow_mut();
 
         let (rail_w, rail_h) = (self.rail.width(), self.rail.height());
@@ -1049,7 +1043,7 @@ mod tests {
             false,
         );
         assert!(m.follow(&t0, 64.0, true, 0));
-        assert_eq!(m.pace(true, true), Pace::Slow);
+        assert_eq!(m.pace(true, true), Pace::Still);
         assert_eq!(m.pace(true, false), Pace::Still, "no drift in power saver");
         assert_eq!(m.space_pres.value, 1.0);
         assert_eq!(m.row_pres.value, 1.0);

@@ -451,17 +451,18 @@ impl App {
                 return glib::ControlFlow::Break;
             };
             let active_rec = app.recording.borrow().is_some();
-            let active_dict = app
-                .dictation
-                .borrow()
-                .as_ref()
-                .is_some_and(|d| d.error.is_none());
+            let active_dict = app.dictation.borrow().as_ref().is_some_and(|d| {
+                d.error.is_none() && d.started_at.elapsed() < FINISHING_HINT_DELAY
+            });
             let active_prev_play = app
                 .voice_preview
                 .borrow()
                 .as_ref()
                 .is_some_and(|p| app.images.voice.staged_state(&p.prepared).0);
             if !active_rec && !active_dict && !active_prev_play {
+                // One final pass lets dictation flip to the spinner if its
+                // delay just elapsed before parking the 60 Hz timer.
+                app.render_recording();
                 app.recording_ticking.set(false);
                 return glib::ControlFlow::Break;
             }
@@ -898,37 +899,59 @@ impl App {
                 bar.meter.set_visible(note.is_empty());
                 bar.meter.queue_draw();
 
+                let set_tip = |widget: &gtk::Button, tip: &str| {
+                    if widget.tooltip_text().as_deref() != Some(tip) {
+                        widget.set_tooltip_text(Some(tip));
+                    }
+                };
                 bar.discard.set_visible(true);
-                bar.discard.set_tooltip_text(Some(if is_voice {
-                    "Discard voice note"
-                } else {
-                    "Cancel dictation"
-                }));
+                set_tip(
+                    &bar.discard,
+                    if is_voice {
+                        "Discard voice note"
+                    } else {
+                        "Cancel dictation"
+                    },
+                );
                 bar.stop.set_visible(true);
                 bar.stop.set_sensitive(live);
-                bar.stop.set_tooltip_text(Some(if is_voice {
-                    "Stop to preview voice note"
-                } else {
-                    "Stop and insert into draft"
-                }));
+                set_tip(
+                    &bar.stop,
+                    if is_voice {
+                        "Stop to preview voice note"
+                    } else {
+                        "Stop and insert into draft"
+                    },
+                );
                 bar.send.set_visible(true);
                 bar.send.set_sensitive(live);
-                bar.send.set_tooltip_text(Some(if is_voice {
-                    "Send voice note"
-                } else {
-                    "Finish and send"
-                }));
+                set_tip(
+                    &bar.send,
+                    if is_voice {
+                        "Send voice note"
+                    } else {
+                        "Finish and send"
+                    },
+                );
             } else if let Some(preview) = prev_here {
+                let set_tip = |widget: &gtk::Button, tip: &str| {
+                    if widget.tooltip_text().as_deref() != Some(tip) {
+                        widget.set_tooltip_text(Some(tip));
+                    }
+                };
                 bar.root.add_css_class("voice-note-pill");
                 let (playing, _) = self.images.voice.staged_state(&preview.prepared);
                 bar.play.set_visible(true);
                 bar.play_face
                     .set_visible_child_name(if playing { "pause" } else { "play" });
-                bar.play.set_tooltip_text(Some(if playing {
-                    "Pause voice note"
-                } else {
-                    "Play voice note"
-                }));
+                set_tip(
+                    &bar.play,
+                    if playing {
+                        "Pause voice note"
+                    } else {
+                        "Play voice note"
+                    },
+                );
                 bar.draft_preview.set_visible(false);
                 bar.note.set_visible(false);
                 bar.meter.set_visible(true);
@@ -937,11 +960,11 @@ impl App {
                 bar.timer.set_visible(false);
                 bar.resume.set_visible(false);
                 bar.discard.set_visible(true);
-                bar.discard.set_tooltip_text(Some("Discard voice note"));
+                set_tip(&bar.discard, "Discard voice note");
                 bar.stop.set_visible(false);
                 bar.send.set_visible(true);
                 bar.send.set_sensitive(true);
-                bar.send.set_tooltip_text(Some("Send voice note"));
+                set_tip(&bar.send, "Send voice note");
             }
 
             let row = &composer.dictation;
@@ -956,7 +979,7 @@ impl App {
                 .mic_face
                 .set_visible_child_name(if busy { "busy" } else { "mic" });
             composer.mic_busy.set_spinning(busy);
-            if busy {
+            if busy && composer.mic.tooltip_text().as_deref() != Some("Transcribing…") {
                 composer.mic.set_tooltip_text(Some("Transcribing…"));
             }
             let failed = shown

@@ -165,11 +165,12 @@ public final class VoicePresenceModel {
                 }
             }
         }
-        rosters[channelID] = people
-        if !people.isEmpty, let milliseconds = event["sessionStartedAt"] as? NSNumber {
-            sessionStartedAt[channelID] = milliseconds.doubleValue
-        } else {
-            sessionStartedAt.removeValue(forKey: channelID)
+        if rosters[channelID] != people {
+            rosters[channelID] = people
+        }
+        let nextStart: Double? = !people.isEmpty ? (event["sessionStartedAt"] as? NSNumber)?.doubleValue : nil
+        if sessionStartedAt[channelID] != nextStart {
+            sessionStartedAt[channelID] = nextStart
         }
     }
 }

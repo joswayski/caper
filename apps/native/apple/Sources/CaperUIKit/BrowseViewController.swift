@@ -124,6 +124,8 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
     private let observer = ModelObserver()
     /// Observed on its own so speaking level ticks only toggle the self avatar ring.
     private let speakingObserver = ModelObserver()
+    /// Observed on its own so member presence changes only update the self status dot.
+    private let presenceObserver = ModelObserver()
     private lazy var updateButton = UpdateAvailableButton(api: model.api)
 
     private func openSettings() {
@@ -191,6 +193,7 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         applyWide()
         observer.start { [weak self] in self?.render() }
         speakingObserver.start { [weak self] in self?.renderSpeaking() }
+        presenceObserver.start { [weak self] in self?.renderPresence() }
     }
 
     private func applyWide() {
@@ -810,6 +813,20 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
             ? ProfilePicturePolicy.cornerRadius(side: 34) : 17
     }
 
+    private func renderPresence() {
+        let account = model.account
+        let presence = live ? model.ownPresence : nil
+        presenceDot.backgroundColor = switch presence {
+        case .online?: UIKitStyle.green
+        case .idle?: UIColor(red: 0.72, green: 0.60, blue: 0.35, alpha: 1)
+        default: UIKitStyle.border
+        }
+        let status = presence.map { $0.rawValue.prefix(1).uppercased() + $0.rawValue.dropFirst() } ?? "Status unavailable"
+        let pause = live && account != nil ? model.doNotDisturb : nil
+        let end = pause.map { DoNotDisturbLabels.endLabel($0) }
+        profile.accessibilityValue = end.map { "\(status), \(DoNotDisturbLabels.title), \($0)" } ?? status
+    }
+
     // MARK: Rendering
 
     private var live: Bool { model.phase == .ready && !model.restoringWorkspace }
@@ -915,17 +932,8 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         accountAvatar.show(name: name, avatarID: account?.avatarId, picture: account?.avatarPicture)
         profile.accessibilityLabel = name.isEmpty ? "Sign in to edit your profile" : "Status and profile for \(name)"
         profile.showsMenuAsPrimaryAction = live && account != nil
-        let presence = live ? model.ownPresence : nil
-        presenceDot.backgroundColor = switch presence {
-        case .online?: UIKitStyle.green
-        case .idle?: UIColor(red: 0.72, green: 0.60, blue: 0.35, alpha: 1)
-        default: UIKitStyle.border
-        }
-        let status = presence.map { $0.rawValue.prefix(1).uppercased() + $0.rawValue.dropFirst() } ?? "Status unavailable"
         // Do Not Disturb: a moon over the avatar and the subtitle, with its end spoken.
         let pause = live && account != nil ? model.doNotDisturb : nil
-        let end = pause.map { DoNotDisturbLabels.endLabel($0) }
-        profile.accessibilityValue = end.map { "\(status), \(DoNotDisturbLabels.title), \($0)" } ?? status
         presenceDot.isHidden = pause != nil
         moonBadge.isHidden = pause == nil
         accountStatus.isHidden = pause == nil

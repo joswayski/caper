@@ -270,22 +270,32 @@ pub fn hands(native: &impl IsA<gtk::Widget>) {
     let motion = gtk::EventControllerMotion::new();
     motion.set_name(Some("hands"));
     motion.set_propagation_phase(gtk::PropagationPhase::Capture);
-    let point = |motion: &gtk::EventControllerMotion, x: f64, y: f64| {
-        let Some(native) = motion.widget() else {
-            return;
-        };
-        let Some(target) = native.pick(x, y, gtk::PickFlags::DEFAULT) else {
-            return;
-        };
-        if let Some(widget) = std::iter::successors(Some(target), gtk::Widget::parent)
-            .take_while(|widget| widget.cursor().is_none())
-            .find(clickable)
-        {
-            widget.set_cursor_from_name(Some("pointer"));
+    let last = std::rc::Rc::new(std::cell::Cell::new(0usize));
+    let point = {
+        let last = last.clone();
+        move |motion: &gtk::EventControllerMotion, x: f64, y: f64| {
+            let Some(native) = motion.widget() else {
+                return;
+            };
+            let Some(target) = native.pick(x, y, gtk::PickFlags::DEFAULT) else {
+                last.set(0);
+                return;
+            };
+            let ptr = target.as_ptr() as usize;
+            if last.replace(ptr) == ptr {
+                return;
+            }
+            if let Some(widget) = std::iter::successors(Some(target), gtk::Widget::parent)
+                .take_while(|widget| widget.cursor().is_none())
+                .find(clickable)
+            {
+                widget.set_cursor_from_name(Some("pointer"));
+            }
         }
     };
-    motion.connect_enter(point);
+    motion.connect_enter(point.clone());
     motion.connect_motion(point);
+    motion.connect_leave(move |_| last.set(0));
     native.add_controller(motion);
 }
 

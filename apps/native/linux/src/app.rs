@@ -5749,7 +5749,6 @@ impl App {
             glib::idle_add_local_once(move || app.focus_composer());
         }
         self.render_profile();
-        self.render_inbox();
         self.render_updates();
         self.poll_whats_new();
         self.poll_invite_links();

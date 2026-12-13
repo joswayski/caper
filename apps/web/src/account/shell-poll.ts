@@ -11,10 +11,16 @@ export const LIVE_POLL_MS = 60_000;
 let live = false;
 let session = 0;
 
+const listeners = new Set<() => void>();
+
 /** Reported by the notification feed's subscription, once per tab. */
 export function setAccountFeedLive(next: boolean) {
+  const changed = next !== live;
   if (next && !live) session += 1;
   live = next;
+  if (changed) {
+    for (const listener of listeners) listener();
+  }
 }
 
 /**
@@ -37,11 +43,34 @@ export function wakeGapMs() {
 
 export function shellPoll(run: () => void): () => void {
   let last = Date.now();
-  const timer = setInterval(() => {
-    // Timers drift: a tick slightly short of the minute still counts as due.
-    if (live && Date.now() - last < LIVE_POLL_MS - POLL_MS / 2) return;
-    last = Date.now();
-    run();
-  }, POLL_MS);
-  return () => clearInterval(timer);
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  const schedule = () => {
+    if (stopped) return;
+    if (timer !== undefined) clearTimeout(timer);
+    const interval = live ? LIVE_POLL_MS : POLL_MS;
+    const elapsed = Date.now() - last;
+    const wait = Math.max(0, interval - elapsed);
+    timer = setTimeout(() => {
+      timer = undefined;
+      if (stopped) return;
+      // Timers drift: a tick slightly short of the minute still counts as due.
+      if (live && Date.now() - last < LIVE_POLL_MS - POLL_MS / 2) {
+        schedule();
+        return;
+      }
+      last = Date.now();
+      run();
+      schedule();
+    }, wait);
+  };
+
+  listeners.add(schedule);
+  schedule();
+  return () => {
+    stopped = true;
+    listeners.delete(schedule);
+    if (timer !== undefined) clearTimeout(timer);
+  };
 }

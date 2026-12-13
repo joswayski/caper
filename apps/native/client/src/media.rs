@@ -70,12 +70,34 @@ fn owner(key: &str) -> &str {
 pub trait Textures {
     type Texture;
     type Id: Copy + PartialEq + std::fmt::Debug;
+    /// When true, `Media` converts decoded RGBA pixels in place to
+    /// premultiplied BGRA on the background fetch thread so `create` and
+    /// `update` can upload directly without swizzling on the UI thread.
+    const PREMULTIPLIED_BGRA: bool = false;
     /// Make a texture for cache key `key` (an attachment id, or a spoiler-cover key);
     /// `None` when the GPU cannot (a lost device), which shows as a failed image.
     fn create(&mut self, key: &str, image: &Rgba) -> Option<Self::Texture>;
     /// Replace a texture's pixels (the next GIF frame); same size as created.
     fn update(&mut self, texture: &mut Self::Texture, image: &Rgba);
     fn id(texture: &Self::Texture) -> Self::Id;
+}
+
+/// Converts unmultiplied RGBA pixels in place to premultiplied BGRA.
+fn rgba_to_premultiplied_bgra(pixels: &mut [u8]) {
+    for p in pixels.as_chunks_mut::<4>().0 {
+        let a = p[3];
+        if a == 255 {
+            p.swap(0, 2);
+        } else if a == 0 {
+            *p = [0, 0, 0, 0];
+        } else {
+            let a32 = u32::from(a);
+            let r = ((u32::from(p[0]) * a32 + 127) / 255) as u8;
+            let g = ((u32::from(p[1]) * a32 + 127) / 255) as u8;
+            let b = ((u32::from(p[2]) * a32 + 127) / 255) as u8;
+            *p = [b, g, r, a];
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -123,6 +145,7 @@ struct Fetched {
 
 struct Animation {
     frames: ImageFrames,
+    duration_nanos: u128,
     started: Instant,
     shown: usize,
     /// When its tile last drew it.
@@ -133,8 +156,7 @@ struct Animation {
 impl Animation {
     /// The frame `elapsed` into the loop, and how long until the next one.
     fn frame_at(&self, elapsed: Duration) -> (usize, Duration) {
-        let duration: Duration = self.frames.iter().map(|(_, delay)| *delay).sum();
-        let mut time = elapsed.as_nanos() % duration.as_nanos().max(1);
+        let mut time = elapsed.as_nanos() % self.duration_nanos.max(1);
         for (index, (_, delay)) in self.frames.iter().enumerate() {
             let length = delay.as_nanos();
             if time < length {
@@ -171,6 +193,10 @@ pub struct Media<T: Textures> {
     /// GIF files by attachment, so one that scrolls back after its frames
     /// were released, or opens in the viewer, needs no download.
     files: AnimationFiles,
+    /// Whether an insert or prior budget overrun requires an eviction check.
+    evict_dirty: bool,
+    /// Whether any `Entry::Ready` currently holds decoded animation frames.
+    has_animated: bool,
 }
 
 impl<T: Textures> Media<T> {
@@ -188,6 +214,25 @@ impl<T: Textures> Media<T> {
             });
         }
         self.edge = edge;
+    }
+
+    /// Releases cached GPU textures and decoded/raw animation bytes while the
+    /// window is hidden in the tray. Locally uploaded images stay because they
+    /// have no URL to fetch again; remote images reload on demand when shown.
+    pub fn release_hidden(&mut self) {
+        self.images
+            .retain(|key, entry| self.local.contains(key) || !matches!(entry, Entry::Ready { .. }));
+        self.files.clear();
+        self.has_animated = self.images.values().any(|entry| {
+            matches!(
+                entry,
+                Entry::Ready {
+                    animation: Some(_),
+                    ..
+                }
+            )
+        });
+        self.evict_dirty = false;
     }
 
     /// `api` is `None` in tests and fixtures, which never fetch. `wake` is
@@ -211,6 +256,8 @@ impl<T: Textures> Media<T> {
             frame: 0,
             edge: crate::attachments::THUMBNAIL_EDGE,
             files: AnimationFiles::default(),
+            evict_dirty: false,
+            has_animated: false,
         }
     }
 
@@ -226,6 +273,8 @@ impl<T: Textures> Media<T> {
         self.open_after_refresh = None;
         // Fetches still running keep the old one.
         self.files = AnimationFiles::default();
+        self.evict_dirty = false;
+        self.has_animated = false;
     }
 
     pub fn resolve(&self, attachment: &Attachment) -> Attachment {
@@ -308,24 +357,29 @@ impl<T: Textures> Media<T> {
     pub fn local_spoiler(&mut self, textures: &mut T, id: &str, image: &Rgba) -> ImageState<T::Id> {
         let cover_id = spoiler_key(id);
         if !self.images.contains_key(&cover_id)
-            && let Some(blurred) = blur(image)
-            && let Some(texture) = textures.create(&cover_id, &blurred)
+            && let Some(mut blurred) = blur(image)
         {
-            self.images.insert(
-                cover_id.clone(),
-                Entry::Ready {
-                    texture,
-                    used: self.frame,
-                    bytes: blurred.pixels.len(),
-                    animation: None,
-                },
-            );
-            self.local.insert(cover_id.clone());
+            if T::PREMULTIPLIED_BGRA {
+                rgba_to_premultiplied_bgra(&mut blurred.pixels);
+            }
+            if let Some(texture) = textures.create(&cover_id, &blurred) {
+                self.images.insert(
+                    cover_id.clone(),
+                    Entry::Ready {
+                        texture,
+                        used: self.frame,
+                        bytes: blurred.pixels.len(),
+                        animation: None,
+                    },
+                );
+                self.local.insert(cover_id.clone());
+                self.evict_dirty = true;
+            }
         }
         self.image_request(&cover_id, None, false)
     }
 
-    fn insert_original(&mut self, textures: &mut T, id: &str, image: Rgba) {
+    fn insert_original(&mut self, textures: &mut T, id: &str, mut image: Rgba) {
         // A late local thumbnail must not replace an already loading/playing GIF.
         if matches!(
             self.images.get(id),
@@ -338,6 +392,9 @@ impl<T: Textures> Media<T> {
             )
         ) {
             return;
+        }
+        if T::PREMULTIPLIED_BGRA {
+            rgba_to_premultiplied_bgra(&mut image.pixels);
         }
         let Some(texture) = textures.create(id, &image) else {
             return;
@@ -352,6 +409,7 @@ impl<T: Textures> Media<T> {
                 animation: None,
             },
         );
+        self.evict_dirty = true;
     }
 
     /// The ready texture for a cache key (an attachment id, or
@@ -502,6 +560,9 @@ impl<T: Textures> Media<T> {
     /// When a [`Media::poll`] next releases GIF frames that have not been
     /// drawn: `None` while it holds none.
     pub fn next_release(&self) -> Option<Duration> {
+        if !self.has_animated {
+            return None;
+        }
         self.images
             .values()
             .filter_map(|entry| match entry {
@@ -519,6 +580,9 @@ impl<T: Textures> Media<T> {
     pub fn poll(&mut self, textures: &mut T, now: Instant) {
         self.frame += 1;
         let results: Vec<_> = self.receiver.try_iter().collect();
+        if !results.is_empty() {
+            self.evict_dirty = true;
+        }
         for fetched in results {
             if fetched.generation != self.generation {
                 continue;
@@ -542,18 +606,28 @@ impl<T: Textures> Media<T> {
                         );
                         continue;
                     };
+                    if gif {
+                        self.has_animated = true;
+                    }
                     self.images.insert(
                         fetched.id,
                         Entry::Ready {
                             texture,
                             used: self.frame,
                             bytes: frames[0].0.pixels.len(),
-                            animation: gif.then(|| Animation {
-                                bytes: frames.iter().map(|(image, _)| image.pixels.len()).sum(),
-                                frames,
-                                started: now,
-                                shown: 0,
-                                seen: now,
+                            animation: gif.then(|| {
+                                let bytes =
+                                    frames.iter().map(|(image, _)| image.pixels.len()).sum();
+                                let duration_nanos =
+                                    frames.iter().map(|(_, delay)| delay.as_nanos()).sum();
+                                Animation {
+                                    frames,
+                                    duration_nanos,
+                                    started: now,
+                                    shown: 0,
+                                    seen: now,
+                                    bytes,
+                                }
                             }),
                         },
                     );
@@ -593,13 +667,14 @@ impl<T: Textures> Media<T> {
             let generation = self.generation;
             let edge = self.edge;
             let files = self.files.clone();
+            let premul_bgra = T::PREMULTIPLIED_BGRA;
             std::thread::spawn(move || {
                 // GIF and WebP keep every composited frame and its delay,
                 // never the uploaded poster; stills decode for display
                 // only, within memory limits.
                 let file = owner(&id);
                 let result = files.fetch(&api, file, &url).and_then(|bytes| {
-                    let frames = if id.starts_with(FULL_KEY) {
+                    let mut frames = if id.starts_with(FULL_KEY) {
                         if gif {
                             decode_animation_at(&bytes, FULL_EDGE, FULL_ANIMATION_BYTES)
                         } else {
@@ -622,6 +697,11 @@ impl<T: Textures> Media<T> {
                     if frames.as_ref().is_some_and(|frames| frames.len() > 1) {
                         files.keep(file, bytes);
                     }
+                    if premul_bgra && let Some(frames) = frames.as_mut() {
+                        for (image, _) in frames.iter_mut() {
+                            rgba_to_premultiplied_bgra(&mut image.pixels);
+                        }
+                    }
                     frames.ok_or(None)
                 });
                 let _ = sender.send(Fetched {
@@ -632,58 +712,100 @@ impl<T: Textures> Media<T> {
                 wake();
             });
         }
+        const MAX_FRESH: usize = 512;
+        while self.fresh.len() > MAX_FRESH {
+            self.fresh.pop_first();
+        }
+        const MAX_RETRIED: usize = 512;
+        while self.retried.len() > MAX_RETRIED {
+            self.retried.pop_first();
+        }
         // GIF frames are much larger than one texture. Release animations
         // whose tiles have been out of view for a while, not just at 200
         // images, then the least recently drawn past the budget.
-        self.images.retain(|_, entry| {
-            !matches!(entry,
-                Entry::Ready { animation: Some(animation), .. }
-                    if now.saturating_duration_since(animation.seen) >= GIF_IDLE
-            )
-        });
-        let mut bytes: usize = self
-            .images
-            .values()
-            .filter_map(|entry| match entry {
-                Entry::Ready {
+        if self.has_animated {
+            let mut remaining_animated = false;
+            self.images.retain(|_, entry| {
+                if let Entry::Ready {
                     animation: Some(animation),
                     ..
-                } => Some(animation.bytes),
-                _ => None,
-            })
-            .sum();
-        // This runs every frame: within the budget (as usual), nothing is
-        // listed, cloned or sorted.
-        let mut animated: Vec<(Instant, u64, usize, String)> = if bytes > GIF_BUDGET {
-            self.images
-                .iter()
-                .filter_map(|(id, entry)| match entry {
+                } = entry
+                {
+                    if now.saturating_duration_since(animation.seen) >= GIF_IDLE {
+                        return false;
+                    }
+                    remaining_animated = true;
+                }
+                true
+            });
+            self.has_animated = remaining_animated;
+        }
+        if !self.evict_dirty {
+            return;
+        }
+        let mut stay_dirty = false;
+        if self.has_animated {
+            let mut bytes: usize = self
+                .images
+                .values()
+                .filter_map(|entry| match entry {
                     Entry::Ready {
                         animation: Some(animation),
-                        used,
                         ..
-                    } => Some((animation.seen, *used, animation.bytes, id.clone())),
+                    } => Some(animation.bytes),
                     _ => None,
                 })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        animated.sort();
-        for (_, used, size, id) in animated {
-            // Tiles drawn last frame stay, so on-screen GIFs never reload.
-            if bytes <= GIF_BUDGET || used + 1 >= self.frame {
-                break;
+                .sum();
+            if bytes > GIF_BUDGET {
+                let mut animated: Vec<(Instant, u64, usize, String)> = self
+                    .images
+                    .iter()
+                    .filter_map(|(id, entry)| match entry {
+                        Entry::Ready {
+                            animation: Some(animation),
+                            used,
+                            ..
+                        } => Some((animation.seen, *used, animation.bytes, id.clone())),
+                        _ => None,
+                    })
+                    .collect();
+                animated.sort();
+                for (_, used, size, id) in animated {
+                    // Tiles drawn last frame stay, so on-screen GIFs never reload.
+                    if bytes <= GIF_BUDGET || used + 1 >= self.frame {
+                        break;
+                    }
+                    self.images.remove(&id);
+                    self.local.remove(&id);
+                    bytes -= size;
+                }
+                if bytes > GIF_BUDGET {
+                    stay_dirty = true;
+                }
             }
-            self.images.remove(&id);
-            self.local.remove(&id);
-            bytes -= size;
         }
-        let ready = self
-            .images
-            .values()
-            .filter(|entry| matches!(entry, Entry::Ready { .. }))
-            .count();
+        let mut ready = 0usize;
+        let mut still = 0usize;
+        let mut failed = 0usize;
+        for entry in self.images.values() {
+            match entry {
+                Entry::Ready {
+                    animation: None,
+                    bytes,
+                    ..
+                } => {
+                    ready += 1;
+                    still += *bytes;
+                }
+                Entry::Ready { .. } => {
+                    ready += 1;
+                }
+                Entry::Failed { .. } => {
+                    failed += 1;
+                }
+                Entry::Loading { .. } => {}
+            }
+        }
         if ready > MAX_TEXTURES {
             let mut used: Vec<(u64, String)> = self
                 .images
@@ -695,22 +817,17 @@ impl<T: Textures> Media<T> {
                 .collect();
             used.sort();
             for (_, id) in used.into_iter().take(ready - MAX_TEXTURES) {
-                self.images.remove(&id);
-                self.local.remove(&id);
-            }
-        }
-        let mut still: usize = self
-            .images
-            .values()
-            .filter_map(|entry| match entry {
-                Entry::Ready {
+                if let Some(Entry::Ready {
                     animation: None,
                     bytes,
                     ..
-                } => Some(*bytes),
-                _ => None,
-            })
-            .sum();
+                }) = self.images.remove(&id)
+                {
+                    still = still.saturating_sub(bytes);
+                }
+                self.local.remove(&id);
+            }
+        }
         if still > STILL_BUDGET {
             let mut stills: Vec<(u64, usize, String)> = self
                 .images
@@ -735,14 +852,12 @@ impl<T: Textures> Media<T> {
                 self.images.remove(&id);
                 still -= size;
             }
+            if still > STILL_BUDGET {
+                stay_dirty = true;
+            }
         }
         // Cap failed/refresh/retried metadata so long sessions don't leak unboundedly.
         const MAX_FAILED: usize = 512;
-        let failed = self
-            .images
-            .values()
-            .filter(|entry| matches!(entry, Entry::Failed { .. }))
-            .count();
         if failed > MAX_FAILED {
             let excess = failed - MAX_FAILED;
             let drop_ids: Vec<String> = self
@@ -756,14 +871,7 @@ impl<T: Textures> Media<T> {
                 self.images.remove(&id);
             }
         }
-        const MAX_FRESH: usize = 512;
-        while self.fresh.len() > MAX_FRESH {
-            self.fresh.pop_first();
-        }
-        const MAX_RETRIED: usize = 512;
-        while self.retried.len() > MAX_RETRIED {
-            self.retried.pop_first();
-        }
+        self.evict_dirty = stay_dirty;
     }
 }
 

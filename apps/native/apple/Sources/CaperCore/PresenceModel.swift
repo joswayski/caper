@@ -273,7 +273,8 @@ public final class PresenceModel {
             }
             next[id] = status
         }
-        retryTask?.cancel(); retries = 0; loading = false
+        retryTask?.cancel(); retries = 0
+        if loading { loading = false }
         if let spaceID {
             snapshots[spaceID] = next
             snapshotOrder.removeAll { $0 == spaceID }
@@ -283,6 +284,8 @@ public final class PresenceModel {
                 if oldest != spaceID { snapshots.removeValue(forKey: oldest) }
             }
         }
-        statuses = next; online = true; error = nil
+        if statuses != next { statuses = next }
+        if !online { online = true }
+        if error != nil { error = nil }
     }
 }

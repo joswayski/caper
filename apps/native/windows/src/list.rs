@@ -631,12 +631,15 @@ pub struct Rows {
     dangles: HashMap<String, (Dangle, std::time::Instant)>,
 }
 
-/// Set while a drawn reply string still moves: the frame loop draws again.
-static DANGLING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+thread_local! {
+    /// Row indices whose drawn reply strings are still swinging: the frame loop
+    /// queues those rows for redraw instead of spinning empty frames.
+    static DANGLING: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
+}
 
-/// Whether a reply string moved in the frame just drawn (and clears it).
-pub fn take_dangling() -> bool {
-    DANGLING.swap(false, std::sync::atomic::Ordering::Relaxed)
+/// Row indices whose reply strings moved in the frame just drawn (and clears them).
+pub fn take_dangling() -> Vec<usize> {
+    DANGLING.with_borrow_mut(std::mem::take)
 }
 
 impl Rows {
@@ -2429,7 +2432,7 @@ fn draw_content(
             let dt = (now - *last).as_secs_f64();
             *last = now;
             if dangle.tick(f64::from(y), dt, crate::files::motion()) {
-                DANGLING.store(true, std::sync::atomic::Ordering::Relaxed);
+                DANGLING.with_borrow_mut(|rows| rows.push(media_row));
             }
             reply_string(g, dc, dangle, y);
         }

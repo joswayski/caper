@@ -155,7 +155,11 @@ impl Default for Cache {
 impl Cache {
     fn touch(&mut self, asset: &str) {
         self.clock = self.clock.wrapping_add(1);
-        self.used.insert(asset.to_owned(), self.clock);
+        if let Some(slot) = self.used.get_mut(asset) {
+            *slot = self.clock;
+        } else {
+            self.used.insert(asset.to_owned(), self.clock);
+        }
     }
 
     fn trim_decoded(&mut self) {
@@ -736,13 +740,25 @@ pub fn circle(
     Ok(())
 }
 
+/// Drops cached avatar/mascot GPU bitmaps and decoded frames while hidden in
+/// the tray (glow colours stay cached so rail styling returns instantly).
+pub fn release_hidden() {
+    CACHE.with_borrow_mut(|c| {
+        c.pictures.clear();
+        c.decoded.clear();
+        c.mascots.clear();
+        c.used.clear();
+    });
+}
+
 impl crate::App {
-    /// A custom emoji's picture arrived: rows with custom reactions lay out
-    /// again, so their `:name:` gives way to the picture.
+    /// A custom emoji's picture arrived: realized rows with custom reactions
+    /// lay out again, so their `:name:` gives way to the picture.
     pub fn emoji_pictures_loaded(&mut self) {
         let custom = |m: &crate::model::Message| m.reactions.iter().any(|r| r.custom.is_some());
-        for i in 0..self.c.messages.len() {
-            if custom(&self.c.messages[i])
+        for i in self.rows.lo..self.c.messages.len() {
+            if self.rows.row(i).is_some()
+                && custom(&self.c.messages[i])
                 && let Err(e) = self.rows.replace(&self.g, &self.c, i)
             {
                 eprintln!("reaction layout failed: {e:?}");
@@ -750,8 +766,9 @@ impl crate::App {
         }
         let g = &self.g;
         if let Some(t) = &mut self.thread {
-            for i in 0..t.c.messages.len() {
-                if custom(&t.c.messages[i])
+            for i in t.rows.lo..t.c.messages.len() {
+                if t.rows.row(i).is_some()
+                    && custom(&t.c.messages[i])
                     && let Err(e) = t.rows.replace(g, &t.c, i)
                 {
                     eprintln!("reaction layout failed: {e:?}");

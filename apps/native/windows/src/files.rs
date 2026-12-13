@@ -104,13 +104,6 @@ pub fn clear_frame_scratch() {
 /// Direct2D bitmaps for the shared media cache.
 pub struct D2d(pub ID2D1DeviceContext);
 
-/// Unmultiplied RGBA to premultiplied BGRA, Direct2D's bitmap format.
-fn bgra(image: &caper_client::Rgba) -> Vec<u8> {
-    let mut out = Vec::new();
-    bgra_into(&image.pixels, &mut out);
-    out
-}
-
 /// Unmultiplied RGBA to premultiplied BGRA into a reused buffer, fast-pathing
 /// fully opaque and transparent pixels.
 fn bgra_into(rgba: &[u8], out: &mut Vec<u8>) {
@@ -164,6 +157,7 @@ pub fn update_rgba(
 impl Textures for D2d {
     type Texture = ID2D1Bitmap1;
     type Id = usize;
+    const PREMULTIPLIED_BGRA: bool = true;
 
     fn create(&mut self, _key: &str, image: &caper_client::Rgba) -> Option<ID2D1Bitmap1> {
         let (w, h) = (image.size[0].max(1) as u32, image.size[1].max(1) as u32);
@@ -177,14 +171,13 @@ impl Textures for D2d {
             bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
             colorContext: std::mem::ManuallyDrop::new(None),
         };
-        let pixels = bgra(image);
         let size = D2D_SIZE_U {
             width: w,
             height: h,
         };
         unsafe {
             self.0
-                .CreateBitmap(size, Some(pixels.as_ptr().cast()), w * 4, &props)
+                .CreateBitmap(size, Some(image.pixels.as_ptr().cast()), w * 4, &props)
                 .or_else(|_| {
                     // An image too large for the device: a 1×1 stand-in keeps
                     // the cache's bookkeeping simple.
@@ -204,14 +197,14 @@ impl Textures for D2d {
     }
 
     fn update(&mut self, texture: &mut ID2D1Bitmap1, image: &caper_client::Rgba) {
-        // A GIF's every frame lands here: convert into one reused buffer.
-        FRAME.with_borrow_mut(|pixels| {
-            bgra_into(&image.pixels, pixels);
-            unsafe {
-                let _ =
-                    texture.CopyFromMemory(None, pixels.as_ptr().cast(), image.size[0] as u32 * 4);
-            }
-        });
+        // Frames are converted to premultiplied BGRA once on the decode thread.
+        unsafe {
+            let _ = texture.CopyFromMemory(
+                None,
+                image.pixels.as_ptr().cast(),
+                image.size[0] as u32 * 4,
+            );
+        }
     }
 
     fn id(texture: &ID2D1Bitmap1) -> usize {

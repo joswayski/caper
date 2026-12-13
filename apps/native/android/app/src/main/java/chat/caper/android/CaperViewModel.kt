@@ -378,6 +378,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     private val pinWorkers = mutableMapOf<String, Job>()
     private var reactionIntentVersion = 0L
     private var directRefresh: Job? = null
+    private var urlRefresh: Job? = null
     private var voiceActivityRefresh: Job? = null
     private var peopleRefresh: Job? = null
     private var pendingDirectIntent: String? = null
@@ -494,9 +495,6 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         loadHome()
         // Working copies only matter to this process; drop any left by an earlier one.
         viewModelScope.launch(Dispatchers.IO) { uploadRoot.listFiles()?.filter { it != uploadSession }?.forEach { it.deleteRecursively() } }
-        // Message file links live 1–2 hours and refresh 10 minutes before expiry; checking every
-        // 5 minutes keeps a long-open screen inside that window.
-        viewModelScope.launch { while (true) { delay(5 * 60_000L); if (foreground) refreshExpiringUrls() } }
         viewModelScope.launch { state.map { it.selectedChannel?.id }.distinctUntilChanged().collect { publishForegroundConversation(); refreshThreadUnread() } }
         viewModelScope.launch { PushActivity.received.collect { scheduleUnreadRefresh() } }
         // A DM call's push while the app is open rings here, like the live event.
@@ -2399,6 +2397,8 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         if (!active) {
             directRefresh?.cancel()
             directRefresh = null
+            urlRefresh?.cancel()
+            urlRefresh = null
             presenceTimeout?.cancel()
             presenceTimeout = null
             gatewayStatus?.cancel()
@@ -2421,6 +2421,10 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         if (accountToken != null) startDirectRefresh(immediate = false)
         refreshDirectConversations()
         refreshExpiringUrls()
+        urlRefresh?.cancel()
+        // Message file links live 1–2 hours and refresh 10 minutes before expiry; checking every
+        // 5 minutes while foregrounded keeps a long-open screen inside that window.
+        urlRefresh = viewModelScope.launch { while (true) { delay(5 * 60_000L); if (foreground) refreshExpiringUrls() } }
         // The zone may have changed while away.
         reportTimeZone()
         mutable.value.selectedChannel?.id?.let { renewDraftUploads(it) }

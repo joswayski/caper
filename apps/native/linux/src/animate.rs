@@ -162,9 +162,27 @@ pub fn window_inactive_or_minimized(widget: &gtk::Widget) -> bool {
 }
 
 /// Whether `widget` is on screen: drawable, in an active window that is not
-/// minimized.
+/// minimized, and intersecting its enclosing scrolled viewport (if any).
 pub fn visible(widget: &gtk::Widget) -> bool {
-    widget.is_drawable() && !window_inactive_or_minimized(widget)
+    if !widget.is_drawable() || window_inactive_or_minimized(widget) {
+        return false;
+    }
+    let mut ancestor = widget.parent();
+    while let Some(parent) = ancestor {
+        if parent.is::<gtk::ScrolledWindow>() {
+            let Some(bounds) = widget.compute_bounds(&parent) else {
+                return false;
+            };
+            let w = parent.width() as f32;
+            let h = parent.height() as f32;
+            return bounds.x() + bounds.width() > 0.0
+                && bounds.x() < w
+                && bounds.y() + bounds.height() > 0.0
+                && bounds.y() < h;
+        }
+        ancestor = parent.parent();
+    }
+    true
 }
 
 /// Moves every visible picture whose frame changed, drops pictures that are

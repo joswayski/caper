@@ -170,7 +170,9 @@ export default function Tooltip({
     const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(sync) : undefined;
     observer?.observe(anchor);
     if (anchor.parentElement) observer?.observe(anchor.parentElement);
-    const poll = setInterval(sync, 200);
+    const poll = setInterval(() => {
+      if (document.visibilityState === "visible") sync();
+    }, 200);
     window.addEventListener("resize", onResize);
     window.visualViewport?.addEventListener("resize", onResize);
     window.visualViewport?.addEventListener("scroll", onScroll);

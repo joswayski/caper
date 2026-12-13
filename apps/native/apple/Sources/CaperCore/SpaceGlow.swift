@@ -2079,24 +2079,33 @@ public typealias SpaceGlowColor = UIColor
         let stageH = max(Float(stageHeight), 1)
         let railBot = railBottom.map { Float($0) } ?? stageH
 
-        let didScroll = driver.mutate { s -> Bool in
-            s.navMode = true
-            s.geometry = geometry
-            s.sidebarWidth = Float(sidebarWidth)
-            s.stageHeight = stageH
-            s.headerHeight = max(Float(headerHeight), 0)
-            s.railTop = Float(railTop)
-            s.railBottom = railBot
-            s.railTopOffset = Float(railTopOffset)
-            s.sidebarTopOffset = Float(sidebarTopOffset)
-            s.centers = tiles.map { Float($0.center) }
-            s.palettes = spacePalettes
-            s.dmCenters = directItems.map { Float($0.center) }
-            s.dmPalettes = dmPalettes
-            s.navTargetColors = targetColors
+        let nextCenters = tiles.map { Float($0.center) }
+        let nextDmCenters = directItems.map { Float($0.center) }
+        let nextSidebarWidth = Float(sidebarWidth)
+        let nextHeaderHeight = max(Float(headerHeight), 0)
+        let nextRailTop = Float(railTop)
+        let nextRailTopOffset = Float(railTopOffset)
+        let nextSidebarTopOffset = Float(sidebarTopOffset)
+        let nextRowRadius = activeRow.map { Float($0.radius) }
 
+        let (changed, didScroll) = driver.mutate { s -> (Bool, Bool) in
             let hasAny = spaceTargetY != nil || rowRect != nil
             if !hasAny {
+                let wasActive = s.navActive || s.navSpaceTargetY != nil || s.navRowRect != nil
+                s.navMode = true
+                s.geometry = geometry
+                s.sidebarWidth = nextSidebarWidth
+                s.stageHeight = stageH
+                s.headerHeight = nextHeaderHeight
+                s.railTop = nextRailTop
+                s.railBottom = railBot
+                s.railTopOffset = nextRailTopOffset
+                s.sidebarTopOffset = nextSidebarTopOffset
+                s.centers = nextCenters
+                s.palettes = spacePalettes
+                s.dmCenters = nextDmCenters
+                s.dmPalettes = dmPalettes
+                s.navTargetColors = targetColors
                 s.navActive = false
                 s.navSpaceTargetY = nil
                 s.navRowRect = nil
@@ -2106,17 +2115,58 @@ public typealias SpaceGlowColor = UIColor
                 s.navInDirect = false
                 s.navSpacePres.snap(0)
                 s.navRowPres.snap(0)
-                s.stale = true
-                return false
+                if wasActive { s.stale = true }
+                return (wasActive, false)
             }
 
             let first = !s.navActive
             let awaitingRowMeasure = !first && expectingRow && rowRect == nil
+            let nextSpace = inDirect ? nil : selectedSpace
+            let nextRowKey = awaitingRowMeasure ? s.navSelectedRowKey : activeRow?.key
+            let sameInputs = !first
+                && s.navMode
+                && s.geometry == geometry
+                && s.sidebarWidth == nextSidebarWidth
+                && s.stageHeight == stageH
+                && s.headerHeight == nextHeaderHeight
+                && s.railTop == nextRailTop
+                && s.railBottom == railBot
+                && s.railTopOffset == nextRailTopOffset
+                && s.sidebarTopOffset == nextSidebarTopOffset
+                && s.centers == nextCenters
+                && s.palettes == spacePalettes
+                && s.dmCenters == nextDmCenters
+                && s.dmPalettes == dmPalettes
+                && s.navTargetColors == targetColors
+                && s.navSelectedSpace == nextSpace
+                && s.navSelectedRowKey == nextRowKey
+                && s.navInDirect == inDirect
+                && s.navSpaceTargetY == spaceTargetY
+                && s.navRowRect == rowRect
+                && s.navExpectingRow == expectingRow
+                && (nextRowRadius == nil || s.navRowRadius == nextRowRadius)
+            if sameInputs {
+                return (false, false)
+            }
+
+            s.navMode = true
+            s.geometry = geometry
+            s.sidebarWidth = nextSidebarWidth
+            s.stageHeight = stageH
+            s.headerHeight = nextHeaderHeight
+            s.railTop = nextRailTop
+            s.railBottom = railBot
+            s.railTopOffset = nextRailTopOffset
+            s.sidebarTopOffset = nextSidebarTopOffset
+            s.centers = nextCenters
+            s.palettes = spacePalettes
+            s.dmCenters = nextDmCenters
+            s.dmPalettes = dmPalettes
+            s.navTargetColors = targetColors
+
             let prevSpace = s.navSelectedSpace
             let prevRowKey = s.navSelectedRowKey
             let prevDirect = s.navInDirect
-            let nextSpace = inDirect ? nil : selectedSpace
-            let nextRowKey = awaitingRowMeasure ? prevRowKey : activeRow?.key
             let selectionChanged = nextSpace != prevSpace || nextRowKey != prevRowKey || inDirect != prevDirect
             let prevRowRect = s.navRowRect
             let prevSpaceTargetY = s.navSpaceTargetY
@@ -2165,7 +2215,7 @@ public typealias SpaceGlowColor = UIColor
             s.navSpaceTargetY = spaceTargetY
             s.navRowRect = rowRect
             s.navExpectingRow = expectingRow
-            if let activeRow { s.navRowRadius = Float(activeRow.radius) }
+            if let nextRowRadius { s.navRowRadius = nextRowRadius }
 
             let samePresence = (prevSpaceTargetY != nil) == (spaceTargetY != nil) && (prevRowRect != nil) == (rowRect != nil)
             let sameRowShape: Bool = {
@@ -2191,14 +2241,16 @@ public typealias SpaceGlowColor = UIColor
                 s.navMoving = true
             }
             s.stale = true
-            return scrolled
+            return (true, scrolled)
         }
         self.tiles = tiles
         self.directItems = directItems
         self.activeDirectPicture = activeDirectPicture
         self.geometry = geometry
         self.selectedID = inDirect ? nil : selectedSpace
-        refresh(syncScroll: didScroll)
+        if changed {
+            refresh(syncScroll: didScroll)
+        }
     }
 
     /// The Metal layer covers the rail from its top, in whole 512-point steps

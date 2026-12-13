@@ -700,6 +700,9 @@ pub struct Live {
     background: bool,
     /// A 15 s unread read skipped in the background, made once it is back.
     unread_skipped: bool,
+    /// When the window moved to the background, so returning after 15 s
+    /// catches up without waking `TIMER_UNREAD` while hidden or inactive.
+    background_since: Option<Instant>,
     /// Who reacted, per message, for the chips' cards (the shared cache).
     reactors: HashMap<String, ReactorCache>,
     /// Spaces and channels with anything new (and mentions of you), as the
@@ -1117,6 +1120,7 @@ impl Live {
             foreground: false,
             background: false,
             unread_skipped: false,
+            background_since: None,
             reactors: HashMap::new(),
             unread_spaces: Vec::new(),
             unread_revision: 0,
@@ -4711,9 +4715,20 @@ impl Live {
     /// unread read skipped meanwhile is made now; the spaces and voice
     /// activity polls are overdue and run in this drain.
     pub fn set_background(&mut self, background: bool) {
+        let was_background = self.background;
         self.background = background;
-        if !background && self.unread_skipped {
-            self.refresh_unread();
+        if background {
+            if !was_background {
+                self.background_since = Some(Instant::now());
+            }
+        } else {
+            let overdue = self
+                .background_since
+                .take()
+                .is_some_and(|at| at.elapsed() >= Duration::from_secs(15));
+            if self.unread_skipped || overdue {
+                self.refresh_unread();
+            }
         }
     }
 

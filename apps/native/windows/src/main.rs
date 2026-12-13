@@ -482,6 +482,8 @@ pub struct App {
     glow: glow::Glow,
     /// Whether the glow's drift timer (`TIMER_GLOW`) is armed.
     glow_timer: bool,
+    /// Whether the 15 s unread poll timer (`TIMER_UNREAD`) is armed.
+    unread_timer: bool,
     /// Whether `icon_motion`'s step timer is armed.
     icon_timer: bool,
     /// The account bar's audio control under a held button.
@@ -1080,6 +1082,7 @@ impl App {
                 rail_drag: None,
                 glow: glow::Glow::default(),
                 glow_timer: false,
+                unread_timer: false,
                 icon_timer: false,
                 audio_pressed: None,
                 hover_channel: None,
@@ -2103,7 +2106,7 @@ impl App {
     /// Arms or stops the drift timer. Armed only when it isn't, as
     /// `SetTimer` restarts a running timer and frames drawn for anything
     /// else would keep the drift from ever ticking.
-    fn set_glow_timer(&mut self, on: bool) {
+    pub(crate) fn set_glow_timer(&mut self, on: bool) {
         if self.glow_timer == on {
             return;
         }
@@ -2113,6 +2116,23 @@ impl App {
             } else {
                 self.glow_timer = false;
                 let _ = KillTimer(Some(self.hwnd), TIMER_GLOW);
+            }
+        }
+    }
+
+    /// Arms or stops the 15 s unread timer (`TIMER_UNREAD`) so backgrounded,
+    /// minimized, or tray-hidden windows do not wake the UI thread every 15 s.
+    pub(crate) fn set_unread_timer(&mut self, on: bool) {
+        let want = on && self.live.is_some();
+        if self.unread_timer == want {
+            return;
+        }
+        unsafe {
+            if want {
+                self.unread_timer = SetTimer(Some(self.hwnd), TIMER_UNREAD, 15_000, None) != 0;
+            } else {
+                self.unread_timer = false;
+                let _ = KillTimer(Some(self.hwnd), TIMER_UNREAD);
             }
         }
     }
@@ -2277,6 +2297,9 @@ impl App {
     }
 
     pub fn on_dm_title(&self, x: f32, y: f32) -> bool {
+        if y < 0.0 || y >= HEADER_H {
+            return false;
+        }
         self.dm_title_rect()
             .is_some_and(|(rx, ry, rw, rh)| x >= rx && x < rx + rw && y >= ry && y < ry + rh)
     }
@@ -3327,50 +3350,50 @@ impl App {
         };
         let (mut space, mut channel, mut member, mut direct) = (None, None, None, None);
         let (mut channel_options, mut space_options) = (false, false);
+        let nav = self.navigation_shown();
+        let side_right = RAIL_W + self.sidebar_w();
         if let Some((x, y)) = self.pointer {
-            space = if self.inbox_at(x, y).is_some() {
-                None
-            } else {
-                (0..self.c.spaces.len()).find(|&i| inside(Self::space_rect(i), x, y))
-            };
+            if nav && x < RAIL_W && self.inbox_at(x, y).is_none() {
+                space = (0..self.c.spaces.len()).find(|&i| inside(Self::space_rect(i), x, y));
+            }
             // A lifted tile stays hovered wherever the pointer takes it.
             if let Some(d) = self.rail_drag.as_ref().filter(|d| d.lifted) {
                 space = Some(d.index);
             }
-            // One layout for the whole scan: `channel_rect` lays out every
-            // channel each call.
-            let rows = self.channel_layout().rows;
-            let (left, width) = (RAIL_W + 12.0, self.sidebar_w() - 24.0);
-            channel = rows.iter().position(|top| {
-                top.is_some_and(|top| inside((left, top, width, CHANNEL_H - 2.0), x, y))
-            });
+            if nav && x >= RAIL_W && x < side_right && !self.on_account_panel(x, y) {
+                // One layout for the whole scan: `channel_rect` lays out every
+                // channel each call.
+                let rows = self.channel_layout().rows;
+                let (left, width) = (RAIL_W + 12.0, self.sidebar_w() - 24.0);
+                channel = rows.iter().position(|top| {
+                    top.is_some_and(|top| inside((left, top, width, CHANNEL_H - 2.0), x, y))
+                });
+                // The voice drawer covers the DM rows under it.
+                direct = if self.on_call(x, y) {
+                    None
+                } else {
+                    self.direct_at(x, y)
+                };
+                channel_options = channel.is_some_and(|i| {
+                    self.channel_scope(i).is_some() && inside(self.channel_options_rect(i), x, y)
+                });
+                space_options =
+                    self.space_scope().is_some() && inside(self.space_options_rect(), x, y);
+            } else if nav && x >= RAIL_W && x < side_right {
+                space_options =
+                    self.space_scope().is_some() && inside(self.space_options_rect(), x, y);
+            }
             // A hidden member list leaves its column to the conversation.
             // Rows scrolled under its heading aren't there.
-            if self.members_w() > 0.0 && y >= self.members_list_top() {
+            if self.members_w() > 0.0 && x >= self.members_x() && y >= self.members_list_top() {
                 let shown = self.shown_members();
                 let (online, more) = (self.shown_online(&shown), self.shown_watched(&shown));
                 member = (0..shown.len())
                     .find(|&k| inside(self.member_slot_rect(k, online, more), x, y))
                     .map(|k| shown[k]);
             }
-            // The voice drawer covers the DM rows under it.
-            direct = if self.on_call(x, y) {
-                None
-            } else {
-                self.direct_at(x, y)
-            };
-            channel_options = channel.is_some_and(|i| {
-                self.channel_scope(i).is_some() && inside(self.channel_options_rect(i), x, y)
-            });
-            space_options = self.space_scope().is_some() && inside(self.space_options_rect(), x, y);
-            // The bottom account card (and its attached voice drawer) covers sidebar rows under it.
-            if self.on_account_panel(x, y) {
-                channel = None;
-                direct = None;
-                channel_options = false;
-            }
         }
-        if !self.navigation_shown() {
+        if !nav {
             space = None;
             channel = None;
             direct = None;
@@ -3385,7 +3408,7 @@ impl App {
         let invite = self
             .pointer
             .filter(|&(x, y)| {
-                self.navigation_shown()
+                nav && x < side_right
                     && !self.on_account_panel(x, y)
                     && self.inbox_at(x, y).is_none()
             })
@@ -3687,7 +3710,9 @@ impl App {
                 self.shine_tick();
                 self.arm_signin_timer();
                 self.resume_clicker_timer();
-                // The space glow's drift resumes.
+                self.set_unread_timer(true);
+                self.arm_call_timer();
+                // The space glow redraws on focus return.
                 self.dirty.rail = true;
                 self.need = true;
                 // Polls that waited in the background run now.
@@ -3698,6 +3723,9 @@ impl App {
                 files::release_fine_timers_now();
                 self.pause_clicker_timer();
                 self.set_glow_timer(false);
+                self.set_unread_timer(false);
+                self.arm_call_timer();
+                self.inline_video_follow();
             }
         }
         // Battery saver turned on or off (`glow::watch_battery_saver`), or the
@@ -3911,6 +3939,9 @@ impl App {
                 if wp.0 == SIZE_MINIMIZED as usize {
                     files::release_fine_timers_now();
                     self.pause_clicker_timer();
+                    self.set_glow_timer(false);
+                    self.set_unread_timer(false);
+                    self.inline_video_follow();
                     self.g.trim();
                     self.arm_release_hidden();
                 } else {
@@ -3918,6 +3949,9 @@ impl App {
                     self.resume_gifs();
                     self.arm_call_timer();
                     self.resume_clicker_timer();
+                    if self.in_front() {
+                        self.set_unread_timer(true);
+                    }
                     // Polls that waited while minimized catch up.
                     unsafe {
                         let _ = PostMessageW(Some(self.hwnd), live::WM_LIVE, WPARAM(0), LPARAM(0));
@@ -5607,7 +5641,13 @@ impl App {
             }
             self.drawn = None;
             self.released = true;
+            avatars::release_hidden();
+            if let Some(live) = &mut self.live {
+                live.media.release_hidden();
+            }
         }
+        glow::release();
+        text::release_hidden();
         emoji::release();
         self.g.trim();
     }
@@ -7941,9 +7981,7 @@ fn main() -> Result<()> {
         if active {
             SetTimer(Some(hwnd), TIMER_BENCH, 50, None);
         }
-        if with_app(|a| a.live.is_some()) == Some(true) {
-            SetTimer(Some(hwnd), TIMER_UNREAD, 15_000, None);
-        }
+        with_app(|a| a.set_unread_timer(true));
         // Opens maximized for people, as egui does; development and bench
         // runs keep the 1440 by 900 window.
         let people = !cfg!(debug_assertions) && !active && live::production();
@@ -7988,8 +8026,11 @@ fn main() -> Result<()> {
                     if let Err(e) = a.frame() {
                         eprintln!("frame failed: {e:?}");
                     }
-                    // A reply string still swinging draws again next tick.
-                    if list::take_dangling() {
+                    // Reply strings still swinging redraw their own rows next
+                    // tick while the window is watched.
+                    let dangling = list::take_dangling();
+                    if !dangling.is_empty() && a.gifs_watched() {
+                        a.redraw.extend(dangling);
                         a.need = true;
                     }
                 }

@@ -101,8 +101,15 @@ import AppKit
     public override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         visibility.track(window)
-        if window != nil { loadPicture() }
-        showPicture()
+        if window != nil {
+            loadPicture()
+            showPicture()
+        } else {
+            loading?.cancel(); loading = nil
+            frames = nil; requestKey = nil
+            pictureLayer.removeAnimation(forKey: "frames")
+            pictureLayer.contents = nil
+        }
     }
     // A hidden view or ancestor (such as the conversation while browsing)
     // keeps the first frame, like a covered window.
@@ -622,7 +629,14 @@ import UIKit
 
     public override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window != nil { loadPicture(); showPicture() }
+        if window != nil {
+            loadPicture()
+            showPicture()
+        } else {
+            loading?.cancel(); loading = nil
+            frames = nil; requestKey = nil
+            imageView.image = nil
+        }
     }
 
     private var scale: CGFloat { window?.screen.scale ?? UIScreen.main.scale }

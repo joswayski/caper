@@ -467,11 +467,12 @@ import CaperCore
         let railBottom = hasFooter ? railScroll.convert(NSPoint(x: 0, y: railScroll.bounds.height), to: sidebar).y : stageHeight
         let canScrollDown = railScroll.contentView.bounds.maxY < rail.bounds.height - 2
         railFade.isHidden = !(hasFooter && canScrollDown)
+        let spacePictures = Dictionary(model.spaces.map { ($0.id, $0.iconPicture) }, uniquingKeysWith: { first, _ in first })
         let tiles = zip(railSpaceIDs, tops).map { id, top in
             SpaceGlowTile(
                 id: id,
                 center: railScrollOffset + top + NativeRailFace.inset + NativeRailFace.side / 2,
-                picture: model.spaces.first { $0.id == id }?.iconPicture
+                picture: spacePictures[id] ?? nil
             )
         }
         // A space opening from a DM holds the glow on its tile, not the DM still shown.
@@ -484,7 +485,8 @@ import CaperCore
         var directItems: [SpaceGlowDirectItem] = []
 
         if inDirect, let dmID = model.selectedDirectMessageID {
-            let conversation = model.directMessages.first { $0.id == dmID }
+            let directByID = Dictionary(model.directMessages.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let conversation = directByID[dmID]
             if let conversation {
                 if conversation.isSelf(accountID: model.account?.id) {
                     expectingRow = true
@@ -515,7 +517,7 @@ import CaperCore
             for (id, rowView) in directRows {
                 let rect = rowView.convert(rowView.bounds, to: sidebar)
                 guard rect.height > 0 else { continue }
-                let conv = model.directMessages.first { $0.id == id }
+                let conv = directByID[id]
                 let pic = conv?.peer?.avatarPicture ?? conv?.pictured(accountID: model.account?.id).first?.avatarPicture
                 directItems.append(SpaceGlowDirectItem(center: rect.midY, picture: pic))
             }

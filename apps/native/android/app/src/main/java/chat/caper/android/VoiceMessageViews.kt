@@ -365,8 +365,11 @@ internal object VoicePlayback {
             position.longValue = initial
             seeked?.value = null
         }
+        var lastFrameMs = 0L
         while (playing && isActive) {
-            withFrameMillis {
+            withFrameMillis { frameMs ->
+                if (frameMs - lastFrameMs < 33L) return@withFrameMillis
+                lastFrameMs = frameMs
                 val next = VoicePlayback.position(id) ?: position.longValue
                 if (next != position.longValue) {
                     position.longValue = next
@@ -1386,7 +1389,13 @@ private val BotanicalInk = Color(0xFF090A0C)
     var frameMs by remember { mutableLongStateOf(0L) }
     LaunchedEffect(still, state.recording) {
         if (!still && state.recording) {
-            while (isActive) withFrameMillis { frameMs = it }
+            var lastMs = 0L
+            while (isActive) withFrameMillis { now ->
+                if (now - lastMs >= 33L) {
+                    lastMs = now
+                    frameMs = now
+                }
+            }
         }
     }
     Spacer(modifier.fillMaxHeight().drawBehind {

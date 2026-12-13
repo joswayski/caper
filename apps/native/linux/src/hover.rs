@@ -191,6 +191,23 @@ fn text(widget: &gtk::Widget) -> Option<Rc<str>> {
     })
 }
 
+/// Whether `widget` carries a non-empty Caper tip, without allocating an `Rc<str>`.
+fn has_tip(widget: &gtk::Widget) -> bool {
+    if widget.has_css_class("rich-tip") {
+        return false;
+    }
+    let key = widget.as_ptr() as usize;
+    let in_map = STATE.with_borrow(|state| {
+        state.texts.get(&key).is_some_and(|(owner, text)| {
+            !text.trim().is_empty() && owner.upgrade().is_some_and(|owner| &owner == widget)
+        })
+    });
+    in_map
+        || widget
+            .tooltip_text()
+            .is_some_and(|text| !text.trim().is_empty())
+}
+
 /// The control with a tip under the pointer, in whichever window or
 /// popover `event` happened. GTK's own tooltip is switched off on it and
 /// on any ancestor that has one, so only Caper's shows.
@@ -202,7 +219,7 @@ fn target(event: &gdk::Event) -> Option<gtk::Widget> {
     let mut widget = native.pick(x - dx, y - dy, gtk::PickFlags::INSENSITIVE);
     let mut found = None;
     while let Some(current) = widget {
-        if found.is_none() && text(&current).is_some() {
+        if found.is_none() && has_tip(&current) {
             found = Some(current.clone());
         }
         if current.has_tooltip() && !current.has_css_class("rich-tip") {

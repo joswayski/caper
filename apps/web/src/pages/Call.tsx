@@ -1385,7 +1385,9 @@ export default function Call({
       if (document.visibilityState !== "visible") return;
       void getAccount()
         .then((next) => {
-          if (current && next) setAccount(next);
+          if (current && next) {
+            setAccount((prev) => (prev && JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
+          }
         })
         .catch(() => undefined);
     };

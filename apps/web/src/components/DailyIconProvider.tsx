@@ -8,32 +8,51 @@ export default function DailyIconProvider({ children }: { children: ReactNode })
   const [index, setIndex] = useState<number | null>(null);
   useEffect(() => {
     let saved: DailyIcon | null = null;
+    let timer: number | undefined;
+
+    const scheduleMidnight = () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      const now = new Date();
+      const nextMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 1).getTime();
+      const delay = Math.max(1_000, Math.min(nextMidnight - now.getTime(), 24 * 60 * 60 * 1_000));
+      timer = window.setTimeout(refresh, delay);
+    };
 
     const refresh = () => {
+      let storedRaw: string | null = null;
       try {
-        const stored = localStorage.getItem("caper.daily-icon.v1");
-        if (stored) saved = JSON.parse(stored);
+        storedRaw = localStorage.getItem("caper.daily-icon.v1");
+        if (storedRaw) saved = JSON.parse(storedRaw);
       } catch {
         /* Storage may be unavailable; retain this tab's choice. */
       }
-      saved = dailyIcon(saved, Date.now());
-      try {
-        localStorage.setItem("caper.daily-icon.v1", JSON.stringify(saved));
-      } catch {
-        /* Rotation still works in this tab. */
+      const next = dailyIcon(saved, Date.now());
+      saved = next;
+      const serialized = JSON.stringify(next);
+      if (serialized !== storedRaw) {
+        try {
+          localStorage.setItem("caper.daily-icon.v1", serialized);
+        } catch {
+          /* Rotation still works in this tab. */
+        }
       }
-      setIndex(saved.index);
+      setIndex(next.index);
+      scheduleMidnight();
     };
+
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") refresh();
+    };
+
     refresh();
-    const timer = window.setInterval(refresh, 60_000);
     window.addEventListener("focus", refresh);
     window.addEventListener("storage", refresh);
-    document.addEventListener("visibilitychange", refresh);
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
-      window.clearInterval(timer);
+      if (timer !== undefined) window.clearTimeout(timer);
       window.removeEventListener("focus", refresh);
       window.removeEventListener("storage", refresh);
-      document.removeEventListener("visibilitychange", refresh);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, []);
   return <DailyIconContext.Provider value={index}>{children}</DailyIconContext.Provider>;

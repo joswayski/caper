@@ -274,9 +274,13 @@ fn execute_disk_op(path: &Path, op: DiskOp) {
     }
 }
 
+/// Coalesce rapid keystrokes before writing the drafts JSON file; explicit
+/// flushes (`flush_disk_path`) and removals commit immediately.
+const DISK_WRITE_DEBOUNCE: Duration = Duration::from_millis(400);
+
 #[derive(Default)]
 struct WriterState {
-    pending: BTreeMap<PathBuf, DiskOp>,
+    pending: BTreeMap<PathBuf, (DiskOp, Instant)>,
     in_flight: BTreeSet<PathBuf>,
 }
 
@@ -299,15 +303,33 @@ fn disk_writer() -> Option<&'static DiskWriter> {
                 loop {
                     let (path, op) = {
                         let mut state = writer.state.lock().unwrap_or_else(PoisonError::into_inner);
-                        while state.pending.is_empty() {
-                            state = writer
-                                .notify
-                                .wait(state)
-                                .unwrap_or_else(PoisonError::into_inner);
+                        loop {
+                            if state.pending.is_empty() {
+                                state = writer
+                                    .notify
+                                    .wait(state)
+                                    .unwrap_or_else(PoisonError::into_inner);
+                                continue;
+                            }
+                            let now = Instant::now();
+                            let next = state
+                                .pending
+                                .iter()
+                                .min_by_key(|(_, (_, due))| *due)
+                                .map(|(path, (_, due))| (path.clone(), *due))
+                                .expect("non-empty pending");
+                            if next.1 > now {
+                                let (guard, _) = writer
+                                    .notify
+                                    .wait_timeout(state, next.1.saturating_duration_since(now))
+                                    .unwrap_or_else(PoisonError::into_inner);
+                                state = guard;
+                                continue;
+                            }
+                            let (op, _) = state.pending.remove(&next.0).expect("present pending");
+                            state.in_flight.insert(next.0.clone());
+                            break (next.0, op);
                         }
-                        let (path, op) = state.pending.pop_first().expect("non-empty pending");
-                        state.in_flight.insert(path.clone());
-                        (path, op)
                     };
                     execute_disk_op(&path, op);
                     let mut state = writer.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -324,8 +346,12 @@ fn enqueue_disk_op(path: PathBuf, op: DiskOp) {
         execute_disk_op(&path, op);
         return;
     };
+    let due = match op {
+        DiskOp::Write(_) => Instant::now() + DISK_WRITE_DEBOUNCE,
+        DiskOp::Remove { .. } => Instant::now(),
+    };
     let mut state = writer.state.lock().unwrap_or_else(PoisonError::into_inner);
-    state.pending.insert(path, op);
+    state.pending.insert(path, (op, due));
     writer.notify.notify_all();
 }
 
@@ -334,6 +360,10 @@ fn flush_disk_path(path: &Path) {
         return;
     };
     let mut state = writer.state.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, due)) = state.pending.get_mut(path) {
+        *due = Instant::now();
+        writer.notify.notify_all();
+    }
     while state.pending.contains_key(path) || state.in_flight.contains(path) {
         state = writer
             .notify

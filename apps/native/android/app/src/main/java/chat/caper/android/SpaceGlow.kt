@@ -52,7 +52,6 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.acos
@@ -1893,6 +1892,7 @@ internal class NavGlowHostState {
 
     internal var spaces: List<Space> = emptyList()
     internal var hasShader by mutableStateOf(false)
+    internal var sharedShader: Any? = null
 
     private var spSpring = SpaceGlow.Spring.at(37f)
     private var spX = SpaceGlow.Follow.at(30f)
@@ -2227,39 +2227,37 @@ internal class NavGlowHostState {
 
             val glinting = sinceSelect < GLINT_DONE
             if (!moving && !glinting) {
-                // At rest, wake immediately on selection/scroll/layout changes or tick gently
-                // at ~15 fps while visible and resumed so the glow noise drifts softly.
+                // At rest, park with zero CPU/GPU wakeups until selection, scroll, or layout changes
+                // (matching Web, Apple, Windows, and Linux).
                 val savedSpY = selSpace?.let { spaceCentersInRoot[it] }
                 val savedRoot = rootBounds
                 val savedFooterBot = railViewportBottomInRoot
                 val savedHasFooter = hasRailFooter
-                val woke = withTimeoutOrNull(66L) {
-                    snapshotFlow {
-                        listOf(
-                            selectedSpaceState.value,
-                            activeRowKeyState.value,
-                            inDirectState.value,
-                            activeRowShown,
-                            selSpace?.let { spaceCentersInRoot[it] },
-                            rowKey?.let { rowRectsInRoot[it] },
-                            coveredState.value,
-                            rootBounds,
-                            railViewportBottomInRoot,
-                            hasRailFooter,
-                        )
-                    }.first {
-                        val nextSp = if (inDirectState.value) null else selectedSpaceState.value
-                        val nextRowKey = if (inDirectState.value || activeRowShown) activeRowKeyState.value else null
-                        nextSp != selSpace || nextRowKey != rowKey ||
-                            inDirectState.value != inDirect || coveredState.value != covered ||
-                            (selSpace?.let { spaceCentersInRoot[it] }) != savedSpY ||
-                            (nextRowKey?.let { rowRectsInRoot[it] }) != rawRowRect ||
-                            rootBounds != savedRoot ||
-                            railViewportBottomInRoot != savedFooterBot ||
-                            hasRailFooter != savedHasFooter
-                    }
+                snapshotFlow {
+                    listOf(
+                        selectedSpaceState.value,
+                        activeRowKeyState.value,
+                        inDirectState.value,
+                        activeRowShown,
+                        selSpace?.let { spaceCentersInRoot[it] },
+                        rowKey?.let { rowRectsInRoot[it] },
+                        coveredState.value,
+                        rootBounds,
+                        railViewportBottomInRoot,
+                        hasRailFooter,
+                    )
+                }.first {
+                    val nextSp = if (inDirectState.value) null else selectedSpaceState.value
+                    val nextRowKey = if (inDirectState.value || activeRowShown) activeRowKeyState.value else null
+                    nextSp != selSpace || nextRowKey != rowKey ||
+                        inDirectState.value != inDirect || coveredState.value != covered ||
+                        (selSpace?.let { spaceCentersInRoot[it] }) != savedSpY ||
+                        (nextRowKey?.let { rowRectsInRoot[it] }) != rawRowRect ||
+                        rootBounds != savedRoot ||
+                        railViewportBottomInRoot != savedFooterBot ||
+                        hasRailFooter != savedHasFooter
                 }
-                if (woke != null) wokeFromIdle = true
+                wokeFromIdle = true
             }
         }
     }
@@ -2278,18 +2276,20 @@ internal val LocalNavGlow = compositionLocalOf<NavGlowHostState?> { null }
 ): NavGlowHostState {
     val density = LocalDensity.current.density
     val still = glowStill()
+    val paused = covered || LocalSpaceGlowPaused.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val host = remember { NavGlowHostState() }
-    val hasShader = remember {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) runCatching { NavGlowShader() }.isSuccess else false
+    val shader = remember {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) runCatching { NavGlowShader() }.getOrNull() else null
     }
-    host.hasShader = hasShader
+    host.sharedShader = shader
+    host.hasShader = shader != null
     val spacesState = rememberUpdatedState(spaces)
     val spaceState = rememberUpdatedState(selectedSpaceId)
     val rowKeyState = rememberUpdatedState(activeRowKey)
     val directState = rememberUpdatedState(inDirect)
     val dmAssetState = rememberUpdatedState(activeDirectAsset)
-    val coveredState = rememberUpdatedState(covered)
+    val coveredState = rememberUpdatedState(paused)
     LaunchedEffect(lifecycle, still, density) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             host.run(density, spacesState, spaceState, rowKeyState, directState, dmAssetState, coveredState, still)
@@ -2301,9 +2301,6 @@ internal val LocalNavGlow = compositionLocalOf<NavGlowHostState?> { null }
 /** Draws the rail slice (`0..railWidth`) of the unified nav glow behind the rail tiles. */
 @Composable internal fun Modifier.navGlowRail(host: NavGlowHostState?): Modifier {
     if (host == null) return this
-    val shader = remember {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) runCatching { NavGlowShader() }.getOrNull() else null
-    }
     return this
         .onGloballyPositioned { coords ->
             host.railWidthPx = coords.size.width.toFloat()
@@ -2311,6 +2308,7 @@ internal val LocalNavGlow = compositionLocalOf<NavGlowHostState?> { null }
         .drawBehind {
             if (!host.active) return@drawBehind
             val frame = host.currentFrame(density)
+            val shader = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) host.sharedShader as? NavGlowShader else null
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && shader != null) {
                 shader.drawSlice(this, frame, leftOffset = 0f, topOffset = 0f)
             } else if (frame.spacePresence > 0.2f && frame.spaceY - frame.tileHalf < frame.railBottom) {
@@ -2329,9 +2327,6 @@ internal val LocalNavGlow = compositionLocalOf<NavGlowHostState?> { null }
 /** Draws the sidebar slice (`railWidth..railWidth + sidebarWidth`) behind channel & DM rows. */
 @Composable internal fun Modifier.navGlowSidebar(host: NavGlowHostState?): Modifier {
     if (host == null) return this
-    val shader = remember {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) runCatching { NavGlowShader() }.getOrNull() else null
-    }
     return this
         .onGloballyPositioned { coords ->
             host.sidebarTopInRoot = coords.boundsInRoot().top
@@ -2340,6 +2335,7 @@ internal val LocalNavGlow = compositionLocalOf<NavGlowHostState?> { null }
             if (!host.active) return@drawBehind
             val frame = host.currentFrame(density)
             val topOff = host.sidebarTopOffsetDp(density)
+            val shader = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) host.sharedShader as? NavGlowShader else null
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && shader != null) {
                 shader.drawSlice(this, frame, leftOffset = frame.railWidth, topOffset = topOff)
             } else if (frame.rowPresence > 0.2f) {

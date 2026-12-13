@@ -483,7 +483,9 @@ impl Stage {
         };
         let state = player.state();
         let shown = self.frame.paintable().is_some();
-        self.spinner.set_visible(!shown && player.error().is_none());
+        let spinning = !shown && player.error().is_none();
+        self.spinner.set_visible(spinning);
+        self.spinner.set_spinning(spinning);
         if let Some(error) = player.error() {
             self.notice.set_label(error);
         }

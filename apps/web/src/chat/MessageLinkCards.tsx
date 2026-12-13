@@ -113,6 +113,38 @@ const sameResolved = (a: ResolvedMessageLink | null | undefined, b: ResolvedMess
   return a.spaceId === b.spaceId && JSON.stringify(a.message) === JSON.stringify(b.message);
 };
 
+const cardRefreshers = new Set<() => void>();
+let cardRefreshTimer: ReturnType<typeof setInterval> | undefined;
+
+function runCardRefreshes() {
+  if (document.visibilityState !== "visible") return;
+  for (const load of cardRefreshers) load();
+}
+
+function runFocusedCardRefreshes() {
+  if (document.hasFocus()) runCardRefreshes();
+}
+
+function subscribeCardRefresh(load: () => void) {
+  if (cardRefreshers.size === 0) {
+    // Refresh only while someone is using the window: one left open in the
+    // background catches up when it is focused again.
+    cardRefreshTimer = setInterval(runFocusedCardRefreshes, REFRESH_MS);
+    document.addEventListener("visibilitychange", runCardRefreshes);
+    window.addEventListener("focus", runCardRefreshes);
+  }
+  cardRefreshers.add(load);
+  return () => {
+    cardRefreshers.delete(load);
+    if (cardRefreshers.size === 0) {
+      if (cardRefreshTimer !== undefined) clearInterval(cardRefreshTimer);
+      cardRefreshTimer = undefined;
+      document.removeEventListener("visibilitychange", runCardRefreshes);
+      window.removeEventListener("focus", runCardRefreshes);
+    }
+  };
+}
+
 function MessageLinkCard({ link, href }: { link: MessageLink; href: string }) {
   const open = useOpenMessageLink();
   const [state, setState] = useState<{ value?: ResolvedMessageLink | null; failed?: boolean }>(() =>
@@ -128,16 +160,10 @@ function MessageLinkCard({ link, href }: { link: MessageLink; href: string }) {
       );
     };
     load();
-    // Refresh only while someone is using the window: one left open in the
-    // background catches up when it is focused again.
-    const timer = setInterval(() => document.hasFocus() && load(), REFRESH_MS);
-    document.addEventListener("visibilitychange", load);
-    window.addEventListener("focus", load);
+    const unsubscribe = subscribeCardRefresh(load);
     return () => {
       cancelled = true;
-      clearInterval(timer);
-      document.removeEventListener("visibilitychange", load);
-      window.removeEventListener("focus", load);
+      unsubscribe();
     };
   }, [link.channel, link.message]);
   // Loading and failures keep the plain link above; no card claims anything yet.

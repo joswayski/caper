@@ -1644,16 +1644,25 @@ impl App {
                 p != VPart::Status && self.voice_rect(p).is_some_and(|r| contains(r, x, y))
             });
         }
-        if !self.navigation_shown() || self.on_account_panel(x, y) {
+        if !self.navigation_shown()
+            || self.on_account_panel(x, y)
+            || x < RAIL_W
+            || x >= RAIL_W + self.sidebar_w()
+        {
             return None;
         }
-        (0..self.c.channels.len())
-            .find(|&i| {
-                self.channel_shown(i)
-                    && contains(self.join_rect(i), x, y)
-                    && self.join_action(i).is_some()
+        let rows = self.channel_layout().rows;
+        rows.iter()
+            .enumerate()
+            .find(|&(i, top)| {
+                top.is_some_and(|t| {
+                    y >= t
+                        && y < t + CHANNEL_H + CHANNEL_PRESENCE_H
+                        && contains(self.join_rect(i), x, y)
+                        && self.join_action(i).is_some()
+                })
             })
-            .map(VPart::Join)
+            .map(|(i, _)| VPart::Join(i))
     }
 
     /// A press on your own call's presence sub-row opens the drawer's list:
@@ -2008,17 +2017,21 @@ impl App {
     /// mini-preview stays smooth.
     pub fn arm_call_timer(&self) {
         let calling = self.live.as_ref().is_some_and(|l| l.in_voice());
-        let live_preview = self.live.as_ref().is_some_and(|l| {
-            l.in_voice() && l.voice.share.is_some() && !self.call_ui.preview_hidden
-        });
+        let front = self.in_front();
+        let live_preview = front
+            && self.live.as_ref().is_some_and(|l| {
+                l.in_voice() && l.voice.share.is_some() && !self.call_ui.preview_hidden
+            });
         unsafe {
             if calling && !IsIconic(self.hwnd).as_bool() && IsWindowVisible(self.hwnd).as_bool() {
-                SetTimer(
-                    Some(self.hwnd),
-                    TIMER_CALL,
-                    if live_preview { 33 } else { 80 },
-                    None,
-                );
+                let interval = if live_preview {
+                    33
+                } else if front {
+                    80
+                } else {
+                    250
+                };
+                SetTimer(Some(self.hwnd), TIMER_CALL, interval, None);
             } else {
                 let _ = KillTimer(Some(self.hwnd), TIMER_CALL);
             }
@@ -2030,6 +2043,7 @@ impl App {
     /// preview frame changed since the last step.
     pub fn call_tick(&mut self) {
         let now = std::time::Instant::now();
+        let front = self.in_front();
         let speaking = self.live.as_ref().map_or_else(Vec::new, |live| {
             live.voice
                 .state
@@ -2043,7 +2057,8 @@ impl App {
         });
         let mut preview_updated = false;
         if let Some(live) = &self.live {
-            if live.voice.share.is_some()
+            if front
+                && live.voice.share.is_some()
                 && !self.call_ui.preview_hidden
                 && let Some(frame) = live.voice.own_screen_frame()
             {

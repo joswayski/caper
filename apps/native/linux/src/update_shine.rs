@@ -68,12 +68,47 @@ pub fn shine(button: &gtk::Button) -> gtk::Overlay {
         }
     });
     // Repaints only while a sweep crosses; between them a timer waits.
+    // Parks completely while unfocused or minimized and resumes on is-active.
+    type ActiveSignal = Rc<Cell<Option<(glib::WeakRef<gtk::Window>, glib::SignalHandlerId)>>>;
     let ticking: Rc<Cell<Option<gtk::TickCallbackId>>> = Rc::default();
     let timer: Rc<Cell<Option<glib::SourceId>>> = Rc::default();
+    let active_signal: ActiveSignal = Rc::default();
     layer.connect_map({
-        let (start, ticking, timer) = (start.clone(), ticking.clone(), timer.clone());
+        let (start, ticking, timer, active_signal) = (
+            start.clone(),
+            ticking.clone(),
+            timer.clone(),
+            active_signal.clone(),
+        );
         move |layer| {
             start.set(Some(Instant::now()));
+            if let Some((old_window, id)) = active_signal.take()
+                && let Some(window) = old_window.upgrade()
+            {
+                window.disconnect(id);
+            }
+            if let Some(window) = layer.root().and_downcast::<gtk::Window>() {
+                let (layer_weak, start, ticking, timer) = (
+                    layer.downgrade(),
+                    start.clone(),
+                    ticking.clone(),
+                    timer.clone(),
+                );
+                let id = window.connect_is_active_notify(move |_| {
+                    if let Some(layer) = layer_weak.upgrade() {
+                        if let Some(id) = timer.take() {
+                            id.remove();
+                        }
+                        let active = ticking.take();
+                        let running = active.is_some();
+                        ticking.set(active);
+                        if sweeping(&layer) && !running {
+                            sweep_after(&layer, &start, &ticking, &timer);
+                        }
+                    }
+                });
+                active_signal.set(Some((window.downgrade(), id)));
+            }
             sweep_after(layer, &start, &ticking, &timer);
         }
     });
@@ -83,6 +118,11 @@ pub fn shine(button: &gtk::Button) -> gtk::Overlay {
         }
         if let Some(id) = timer.take() {
             id.remove();
+        }
+        if let Some((old_window, id)) = active_signal.take()
+            && let Some(window) = old_window.upgrade()
+        {
+            window.disconnect(id);
         }
     });
     overlay
@@ -94,11 +134,7 @@ const SHINE_PERIOD: f64 = 6.0;
 
 /// Sweeps play with animations on and the window in front.
 fn sweeping(layer: &gtk::DrawingArea) -> bool {
-    crate::images::motion()
-        && layer
-            .root()
-            .and_downcast::<gtk::Window>()
-            .is_some_and(|window| window.is_active())
+    crate::images::motion() && !crate::animate::window_inactive_or_minimized(layer.upcast_ref())
 }
 
 /// Waits for the next sweep, then repaints every frame while it crosses.
@@ -111,8 +147,11 @@ fn sweep_after(
     let Some(started) = start.get() else {
         return;
     };
+    if !sweeping(layer) {
+        return;
+    }
     let phase = started.elapsed().as_secs_f64() % SHINE_PERIOD;
-    if phase < SHINE_SWEEP && sweeping(layer) {
+    if phase < SHINE_SWEEP {
         let (start, ticking_done, timer) = (start.clone(), ticking.clone(), timer.clone());
         let id = layer.add_tick_callback(move |layer, _| {
             layer.queue_draw();

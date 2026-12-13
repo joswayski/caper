@@ -13,14 +13,23 @@ export function emojiCode(emoji: string) {
   return Array.from(emoji, (point) => point.codePointAt(0)!.toString(16)).join("-");
 }
 
+// Unicode property escapes work at our browser floor; Intl.Segmenter does not.
+const EMOJI_SEGMENT_PATTERN =
+  /\p{Regional_Indicator}{2}|[0-9#*]\ufe0f?\u20e3|\p{Extended_Pictographic}[\ufe0e\ufe0f\p{Emoji_Modifier}]*(?:\u200d\p{Extended_Pictographic}[\ufe0e\ufe0f\p{Emoji_Modifier}]*)*(?:[\u{e0020}-\u{e007e}]+\u{e007f})?/gu;
+function hasNonAscii(text: string) {
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.charCodeAt(i) > 0x7f) return true;
+  }
+  return false;
+}
+
 /** Keep joined emoji, flags, keycaps and skin tones together when inspecting a draft. */
 export function emojiSegments(text: string) {
+  if (!text) return [];
+  if (!hasNonAscii(text)) return [{ text }];
   const segments: { text: string; emoji?: true }[] = [];
-  // Unicode property escapes work at our browser floor; Intl.Segmenter does not.
-  const pattern =
-    /\p{Regional_Indicator}{2}|[0-9#*]\ufe0f?\u20e3|\p{Extended_Pictographic}[\ufe0e\ufe0f\p{Emoji_Modifier}]*(?:\u200d\p{Extended_Pictographic}[\ufe0e\ufe0f\p{Emoji_Modifier}]*)*(?:[\u{e0020}-\u{e007e}]+\u{e007f})?/gu;
   let cursor = 0;
-  for (const match of text.matchAll(pattern)) {
+  for (const match of text.matchAll(EMOJI_SEGMENT_PATTERN)) {
     if (match.index > cursor) segments.push({ text: text.slice(cursor, match.index) });
     segments.push({ text: match[0], emoji: true });
     cursor = match.index + match[0].length;

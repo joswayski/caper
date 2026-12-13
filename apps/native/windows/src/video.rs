@@ -724,6 +724,8 @@ impl App {
             && self.dialog.is_none()
             && self.pins.is_none()
             && !unsafe { IsIconic(self.hwnd) }.as_bool()
+            && unsafe { IsWindowVisible(self.hwnd) }.as_bool()
+            && (!v.attachment.animated || self.gifs_watched())
             && self.video_tile_rect(c).is_some_and(|r| {
                 r.1 + r.3 > history_y
                     && r.1
@@ -752,17 +754,19 @@ impl App {
             let _ = KillTimer(Some(self.hwnd), TIMER_VIDEO);
         }
         self.inline_video_follow();
+        let fit = [
+            (caper_client::attachments::MAX_WIDTH * self.scale).ceil(),
+            (caper_client::attachments::MAX_HEIGHT * self.scale).ceil(),
+        ];
         let Some(v) = &mut self.playback.video else {
             return;
         };
         if v.outside && matches!(v.video.state, VideoState::Probing(_)) {
             return;
         }
-        let polled = v.video.poll(
-            v.attachment.duration_ms,
-            v.attachment.animated,
-            [1920.0, 1080.0],
-        );
+        let polled = v
+            .video
+            .poll(v.attachment.duration_ms, v.attachment.animated, fit);
         if polled == Some(true)
             && let Some(l) = &mut self.live
         {

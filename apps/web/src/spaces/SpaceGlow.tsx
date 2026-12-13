@@ -1076,7 +1076,7 @@ const SpaceGlow = memo(function SpaceGlow({
         themeDirty = false;
       }
 
-      const scale = Math.min(devicePixelRatio || 1, 4);
+      const scale = Math.min(devicePixelRatio || 1, 2);
       let nearCount = 0;
       for (let i = 0; i < railTilesY.length && nearCount < MAX_TILES; i++) {
         if (Math.abs(railTilesY[i] - spaceY.y) < 130) tileBuffer[nearCount++] = railTilesY[i];

@@ -248,6 +248,9 @@ private fun adRequest(context: Context, gridWidth: Int): KlipyAdRequest {
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             val width = maxWidth.value.toInt()
             LaunchedEffect(width) { gridWidth = width }
+            val visibleIndices by remember {
+                derivedStateOf { grid.layoutInfo.visibleItemsInfo.mapTo(HashSet()) { it.index } }
+            }
             LazyVerticalStaggeredGrid(
                 StaggeredGridCells.Fixed(2), Modifier.fillMaxSize(), state = grid,
                 contentPadding = PaddingValues(bottom = 12.dp),
@@ -260,7 +263,7 @@ private fun adRequest(context: Context, gridWidth: Int): KlipyAdRequest {
                     when (val item = results[index]) {
                         is KlipyItem.Ad -> KlipyAdTile(item)
                         is KlipyItem.Result -> {
-                            val visible by remember(index) { derivedStateOf { grid.layoutInfo.visibleItemsInfo.any { it.index == index } } }
+                            val visible = index in visibleIndices
                             GifTile(item, item.gif.sticker, still || !resumed || !visible) {
                                 select(item.gif, shown?.first ?: kind, shown?.second.orEmpty())
                             }

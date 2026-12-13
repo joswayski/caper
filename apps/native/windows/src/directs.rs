@@ -1217,6 +1217,9 @@ impl App {
     }
 
     pub fn direct_at(&self, x: f32, y: f32) -> Option<Spot> {
+        if x < RAIL_W || x >= RAIL_W + self.sidebar_w() {
+            return None;
+        }
         // Above the section (over the channels) nothing here is hit: no
         // rows to build on every pointer move.
         let top = self.directs_top() + GAP;

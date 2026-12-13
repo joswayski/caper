@@ -16,9 +16,14 @@ final class InputActivity {
     private var last: ContinuousClock.Instant?
     #if os(macOS)
     private var looked = ContinuousClock.now
+    private var screenAsleep = false
+    private var idleTimer: Timer?
     #endif
 
     init(report: @escaping () -> Void) { self.report = report }
+    #if os(macOS)
+    isolated deinit { idleTimer?.invalidate() }
+    #endif
 
     func start() {
         guard observers.isEmpty else { return }
@@ -28,10 +33,15 @@ final class InputActivity {
             MainActor.assumeIsolated { self?.noteInput() }
             return event
         }) { observers.append(monitor) }
-        looked = .now
-        observers.append(Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.lookForSystemInput() }
+        let ws = NSWorkspace.shared.notificationCenter
+        observers.append(ws.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.setScreenAsleep(true) }
         })
+        observers.append(ws.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.setScreenAsleep(false) }
+        })
+        screenAsleep = false
+        armIdleTimer()
         #else
         for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
             scene.windows.forEach(attach)
@@ -58,6 +68,23 @@ final class InputActivity {
     }
 
     #if os(macOS)
+    private func armIdleTimer() {
+        idleTimer?.invalidate()
+        guard !screenAsleep else { idleTimer = nil; return }
+        looked = .now
+        let timer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.lookForSystemInput() }
+        }
+        timer.tolerance = 2.0
+        idleTimer = timer
+    }
+
+    private func setScreenAsleep(_ asleep: Bool) {
+        guard screenAsleep != asleep else { return }
+        screenAsleep = asleep
+        armIdleTimer()
+    }
+
     /// Keys, clicks and pointer movement in any app since the last look.
     private func lookForSystemInput() {
         let now = ContinuousClock.now

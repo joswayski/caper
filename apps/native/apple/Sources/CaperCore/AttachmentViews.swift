@@ -256,10 +256,13 @@ final class AttachmentImageLoader: @unchecked Sendable {
         let kept = animationFiles.object(forKey: fileKey)
         let data: Data
         if let kept { data = kept as Data } else { data = try await fetch(url) }
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { throw AttachmentLoadError.undecodable }
+        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else { throw AttachmentLoadError.undecodable }
         if let animation = try Self.decodeAnimation(source, maxPixelSize: maxPixelSize, maxFrames: Self.maxAnimationFrames,
                                                     byteLimit: animationByteLimit ?? Self.maxAnimationBytes) {
-            if kept == nil { animationFiles.setObject(data as NSData, forKey: fileKey, cost: data.count) }
+            if kept == nil {
+                let compact = data.withUnsafeBytes { Data($0) }
+                animationFiles.setObject(compact as NSData, forKey: fileKey, cost: compact.count)
+            }
             if key.hasSuffix(":inline-gif"), let first = animation.images.first {
                 // Keep only a still for transitions; caching it as `key` would stop future playback.
                 // `cachedPreview` reads only inline posters, so viewer and KLIPY frames keep none.

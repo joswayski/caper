@@ -194,27 +194,35 @@ export default function MentionTextarea({
   useLayoutEffect(() => {
     const field = input.current!;
     const buildDecorations = (doc: EditorState["doc"]) => {
+      const text = doc.textContent;
+      if (!text) return DecorationSet.empty;
       const decorations: Decoration[] = [];
       let position = 0;
-      const text = doc.textContent;
-      for (const segment of draftMentionSegments(text, current.current.people, current.current.specialMentions)) {
+      const mentionSegments = text.includes("@")
+        ? draftMentionSegments(text, current.current.people, current.current.specialMentions)
+        : [{ text, mention: false as const }];
+      for (const segment of mentionSegments) {
         if (segment.mention)
           decorations.push(
             Decoration.inline(position, position + segment.text.length, { class: "chat-draft-mention" }),
           );
-        for (const part of linkSegments(segment.text)) {
-          if (part.href) {
-            decorations.push(
-              Decoration.inline(position, position + part.text.length, {
-                class: "chat-draft-link",
-                spellcheck: "false",
-              }),
-              // Reserve decorative icon space on the first character, without
-              // adding a document position, clipboard character or keyboard stop.
-              Decoration.inline(position, position + Array.from(part.text)[0].length, { class: "chat-link-start" }),
-            );
+        if (segment.text.includes(".") || segment.text.includes("://")) {
+          for (const part of linkSegments(segment.text)) {
+            if (part.href) {
+              decorations.push(
+                Decoration.inline(position, position + part.text.length, {
+                  class: "chat-draft-link",
+                  spellcheck: "false",
+                }),
+                // Reserve decorative icon space on the first character, without
+                // adding a document position, clipboard character or keyboard stop.
+                Decoration.inline(position, position + Array.from(part.text)[0].length, { class: "chat-link-start" }),
+              );
+            }
+            position += part.text.length;
           }
-          position += part.text.length;
+        } else {
+          position += segment.text.length;
         }
       }
       position = 0;
@@ -223,7 +231,7 @@ export default function MentionTextarea({
           decorations.push(Decoration.inline(position, position + part.text.length, { "data-emoji": "" }));
         position += part.text.length;
       }
-      return DecorationSet.create(doc, decorations);
+      return decorations.length > 0 ? DecorationSet.create(doc, decorations) : DecorationSet.empty;
     };
     const decorationPlugin = new Plugin<DecorationSet>({
       key: decorationsKey,

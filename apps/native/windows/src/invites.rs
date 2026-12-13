@@ -548,10 +548,67 @@ impl App {
     }
 
     pub fn invite_at(&self, x: f32, y: f32) -> Option<Spot> {
-        self.invite_spots().into_iter().find(|&s| {
-            let (l, t, w, h) = self.invite_rect(s);
-            x >= l && x < l + w && y >= t && y < t + h
-        })
+        let sw = self.sidebar_w();
+        let right = RAIL_W + sw;
+        if x < 0.0 || x >= right || !self.live.as_ref().is_some_and(|_| self.c.is_live()) {
+            return None;
+        }
+        let inside = |(l, t, w, h): Rect| x >= l && x < l + w && y >= t && y < t + h;
+        let (spaces, channels) = self.invite_names();
+        if x < RAIL_W {
+            let base = self.c.spaces.len();
+            for k in 0..spaces.len() {
+                if inside(Self::space_rect(base + k)) {
+                    return Some(Spot::Space(k));
+                }
+            }
+            if inside(Self::space_rect(base + spaces.len())) {
+                return Some(Spot::Create);
+            }
+            if inside(Self::space_rect(base + spaces.len() + 1)) {
+                return Some(Spot::Join);
+            }
+            return None;
+        }
+        let owner = self
+            .live
+            .as_ref()
+            .is_some_and(|l| l.can(caper_client::permissions::MANAGE_CHANNELS));
+        if owner {
+            if inside(self.invite_rect(Spot::NewChannel)) {
+                return Some(Spot::NewChannel);
+            }
+            if inside(self.category_rect(Spot::NewCategory)) {
+                return Some(Spot::NewCategory);
+            }
+        }
+        let layout = self.channel_layout();
+        let button = crate::categories::BUTTON;
+        let owner_w = if owner { 2.0 * button + 8.0 } else { 0.0 };
+        for &(k, heading_y) in &layout.headings {
+            let top = heading_y + 4.0;
+            if y < top || y >= top + button {
+                continue;
+            }
+            if inside((RAIL_W + 12.0, top, (sw - 24.0 - owner_w).max(40.0), button)) {
+                return Some(Spot::Category(k));
+            }
+            if owner {
+                if inside((right - 40.0 - button - 4.0, top, button, button)) {
+                    return Some(Spot::CategoryChannel(k));
+                }
+                if inside((right - 40.0, top, button, button)) {
+                    return Some(Spot::CategoryEdit(k));
+                }
+            }
+        }
+        let ch_top = layout.bottom + GAP + LABEL_H;
+        for k in 0..channels.len() {
+            if inside((RAIL_W + 12.0, ch_top + PITCH * k as f32, sw - 24.0, ROW_H)) {
+                return Some(Spot::Channel(k));
+            }
+        }
+        None
     }
 
     /// A spot's accessible name, as web names its buttons.

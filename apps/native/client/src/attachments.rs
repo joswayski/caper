@@ -69,6 +69,25 @@ pub const MAX_REFRESH_IDS: usize = 100;
 
 /// Unix seconds at which a signed URL stops working, if it says.
 pub fn url_expiry(url: &str) -> Option<i64> {
+    if let Some(rest) = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        && !rest.bytes().any(|b| b.is_ascii_control() || b == b' ')
+    {
+        let (_, query) = rest.split_once('?')?;
+        let query = query.split_once('#').map_or(query, |(q, _)| q);
+        for pair in query.split('&') {
+            if let Some(value) = pair.strip_prefix("exp=") {
+                if !value.contains('%') {
+                    return value.parse::<i64>().ok().filter(|expiry| *expiry > 0);
+                }
+                break;
+            }
+        }
+        if !query.contains('%') {
+            return None;
+        }
+    }
     url::Url::parse(url)
         .ok()?
         .query_pairs()
@@ -203,6 +222,13 @@ impl AnimationFiles {
         {
             kept.bytes -= old.len();
         }
+    }
+
+    /// Drops all kept animation files to free RAM while the window is hidden.
+    pub fn clear(&self) {
+        let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.files.clear();
+        kept.bytes = 0;
     }
 }
 

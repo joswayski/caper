@@ -32,7 +32,7 @@ pub const HEADING_H: f32 = 36.0;
 pub const LIMIT: usize = 50;
 const NAME_MAX: usize = 50;
 /// An owner's heading buttons: 28 DIPs each, ending 12 DIPs in.
-const BUTTON: f32 = 28.0;
+pub const BUTTON: f32 = 28.0;
 /// A category choice's pill, and the emoji buttons beside the name.
 const CHOICE_H: f32 = 32.0;
 const BUTTON_H: f32 = 36.0;

@@ -533,7 +533,7 @@ impl App {
                 .attach(&button, (index % 3) as i32, (index / 3) as i32, 1, 1);
             self.images
                 .media
-                .bind(&picture, &klipy::media_key(url), url);
+                .bind_tile(&picture, &klipy::media_key(url), url, (TILE, height));
             let (weak, gif, query) = (Rc::downgrade(self), gif.clone(), picker.shown.1.clone());
             let kind = picker.shown.0;
             button.connect_clicked(move |_| {

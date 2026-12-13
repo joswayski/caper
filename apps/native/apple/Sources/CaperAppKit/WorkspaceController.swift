@@ -1200,8 +1200,10 @@ import CaperCore
         // The counter sits under the field, which moves up to make room.
         let hideCounter = composerScroll.isHidden || count < 3000
         if counter.isHidden != hideCounter { counter.isHidden = hideCounter; view.needsLayout = true }
-        counter.stringValue = "\(count.formatted()) / 4,000"
-        counter.textColor = AppKitComposerCounter.color(count)
+        if !hideCounter {
+            counter.stringValue = "\(count.formatted()) / 4,000"
+            counter.textColor = AppKitComposerCounter.color(count)
+        }
         let hideJoin = inThread || !model.previewingChannel
         if join.isHidden != hideJoin { join.isHidden = hideJoin; view.needsLayout = true }
         // Beside Join channel the explanation may take two lines.
@@ -1210,7 +1212,8 @@ import CaperCore
         status.cell?.truncatesLastVisibleLine = true
         join.isEnabled = joiningChannelID == nil
         join.title = joiningChannelID == model.selectedChannelID ? "Joining…" : "Join channel"
-        broadcast.isHidden = !inThread || hidden
+        let hideBroadcast = !inThread || hidden
+        if broadcast.isHidden != hideBroadcast { broadcast.isHidden = hideBroadcast; view.needsLayout = true }
         let broadcastTitle = "Also send to \(model.selectedDirectMessage?.title ?? "#\(chat.channelName)")"
         if broadcast.title != broadcastTitle { broadcast.title = broadcastTitle; view.needsLayout = true }
         broadcast.setAccessibilityLabel(broadcast.title)
@@ -1222,14 +1225,22 @@ import CaperCore
             banner.heightChanged = { [weak self] in self?.view.needsLayout = true }
             stage.addSubview(banner, positioned: .below, relativeTo: suggestions)
             replyDraft = banner
-        } else if !hasQuote { replyDraft?.removeFromSuperview(); replyDraft = nil }
+            view.needsLayout = true
+        } else if !hasQuote, replyDraft != nil {
+            replyDraft?.removeFromSuperview(); replyDraft = nil
+            view.needsLayout = true
+        }
         let hasLink = !composerScroll.isHidden && chat.draftPreviewLink(inThread: inThread) != nil
         if hasLink, linkPreview == nil {
             let card = media.composerLinkPreview(inThread: inThread)
             card.heightChanged = { [weak self] in self?.view.needsLayout = true }
             stage.addSubview(card, positioned: .below, relativeTo: suggestions)
             linkPreview = card
-        } else if !hasLink { linkPreview?.removeFromSuperview(); linkPreview = nil }
+            view.needsLayout = true
+        } else if !hasLink, linkPreview != nil {
+            linkPreview?.removeFromSuperview(); linkPreview = nil
+            view.needsLayout = true
+        }
         let detached = inThread ? chat.threadHasNewer : chat.hasNewer
         let loadingNewer = inThread ? chat.threadLoading : chat.loadingNewer
         newer.title = loadingNewer ? "Loading…" : inThread ? "Load newer replies" : "Load newer messages"
@@ -1241,12 +1252,15 @@ import CaperCore
         // Keystrokes change only the composer, not timeline geometry.
         let pending = chat.pendingMessage.flatMap { $0.threadRootId == root ? $0 : nil }
         let historyError = inThread ? chat.threadError : chat.olderError
-        retry.isHidden = !(chat.loadFailed || historyError != nil || chat.sessionError != nil || (pending != nil && !chat.sending && !chat.sendRejected))
+        let hideRetry = !(chat.loadFailed || historyError != nil || chat.sessionError != nil || (pending != nil && !chat.sending && !chat.sendRejected))
+        if retry.isHidden != hideRetry { retry.isHidden = hideRetry; view.needsLayout = true }
         retry.isEnabled = inThread ? !chat.threadLoading : !chat.loadingOlder
-        editRejected.isHidden = !chat.sendRejected || pending == nil
+        let hideEditRejected = !chat.sendRejected || pending == nil
+        if editRejected.isHidden != hideEditRejected { editRejected.isHidden = hideEditRejected; view.needsLayout = true }
         // Layout consumes focus only once the requested pane is on screen.
-        _ = chat.composerFocusRequest(inThread: inThread)
-        view.needsLayout = true
+        if chat.composerFocusRequest(inThread: inThread) != nil {
+            view.needsLayout = true
+        }
         refreshSuggestions()
         if startedRecording {
             typing.end()

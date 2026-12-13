@@ -404,26 +404,29 @@ impl Glow {
         self.drift_due = true;
     }
 
-    /// How often the glow wants frames. The drift clock advances only on the
-    /// frames the glow asked for (every frame while moving or glinting, else
-    /// a drift tick), so other repaints draw the cached glow.
+    /// How often the glow wants frames. Runs at display refresh during hops
+    /// and selection glints; at rest the last frame stays (matching web and
+    /// Apple), and a scroll, resize, focus or theme change draws again.
     pub fn pace(&mut self, animate: bool) -> Pace {
-        let drift = std::mem::take(&mut self.drift_due);
+        let _ = std::mem::take(&mut self.drift_due);
         let visible = animate && (self.space_y.is_some() || self.row_y.is_some());
         if !visible {
             self.clock_at = None;
             return Pace::Still;
         }
         let fast = self.moving || self.last.is_some() || self.since_select() < 1.2;
-        if fast || drift {
+        if fast {
             let now = Instant::now();
             if let Some(at) = self.clock_at {
                 // At most a tenth of a second, so a stalled frame doesn't jump.
                 self.clock = (self.clock + (now - at).as_secs_f32().min(0.1)) % 3600.0;
             }
             self.clock_at = Some(now);
+            Pace::Fast
+        } else {
+            self.clock_at = None;
+            Pace::Still
         }
-        if fast { Pace::Fast } else { Pace::Slow }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -708,6 +711,18 @@ fn render_slice(
     })
 }
 
+/// Releases cached glow slice bitmaps when the window is hidden in the tray.
+pub fn release() {
+    BITMAPS.with_borrow_mut(|cache| {
+        cache[0] = None;
+        cache[1] = None;
+    });
+    KEYS.with_borrow_mut(|keys| {
+        keys[0].clear();
+        keys[1].clear();
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -734,7 +749,7 @@ mod tests {
         let mut g = Glow::default();
         let t0 = sample_target(Some((0, 27.0)), Some((0, (72.0, 80.0, 196.0, 32.0))), false);
         assert_eq!(g.follow_nav(&t0, 60.0, true), (true, true));
-        assert_eq!(g.pace(true), Pace::Slow);
+        assert_eq!(g.pace(true), Pace::Still);
 
         // Switching to a DM starts draining the space lobe while moving to the DM row.
         let dm = sample_target(None, Some((100, (72.0, 220.0, 196.0, 32.0))), true);
@@ -750,27 +765,20 @@ mod tests {
     }
 
     #[test]
-    fn drift_clock_steps_only_on_drift_ticks_and_fast_frames() {
+    fn drift_clock_rests_when_still_and_steps_on_fast_frames() {
         let pause = || std::thread::sleep(std::time::Duration::from_millis(5));
         let mut g = Glow::default();
         let t0 = sample_target(Some((0, 27.0)), Some((0, (72.0, 80.0, 196.0, 32.0))), false);
         g.follow_nav(&t0, 60.0, true);
-        g.drift();
-        assert_eq!(g.pace(true), Pace::Slow);
+        assert_eq!(g.pace(true), Pace::Still);
         pause();
-        // A repaint for something else (a hover, a badge) keeps the phase,
-        // so the cached bitmap stays valid.
-        assert_eq!(g.pace(true), Pace::Slow);
+        // At rest, no frames are requested and the clock stays frozen.
+        g.drift();
+        assert_eq!(g.pace(true), Pace::Still);
         assert_eq!(g.clock, 0.0);
-        g.drift();
-        assert_eq!(g.pace(true), Pace::Slow);
-        let drifted = g.clock;
-        assert!(drifted > 0.0);
-        pause();
-        // Out of sight the clock holds, and a pending tick is dropped.
-        g.drift();
+        // Out of sight the clock holds.
         assert_eq!(g.pace(false), Pace::Still);
-        assert_eq!(g.clock, drifted);
+        assert_eq!(g.clock, 0.0);
         // A switch steps it on every frame.
         let dm = sample_target(None, Some((100, (72.0, 220.0, 196.0, 32.0))), true);
         g.follow_nav(&dm, 60.0, true);
@@ -778,7 +786,7 @@ mod tests {
         pause();
         g.follow_nav(&dm, 60.0, true);
         assert_eq!(g.pace(true), Pace::Fast);
-        assert!(g.clock > drifted);
+        assert!(g.clock > 0.0);
     }
 
     #[test]

@@ -280,15 +280,27 @@ import AppKit
     var onSeek: ((Double) -> Void)?
     isolated deinit { timer?.invalidate() }
     override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); update() }
+    override func viewDidHide() { super.viewDidHide(); update() }
+    override func viewDidUnhide() { super.viewDidUnhide(); update() }
     func update() {
         let playing = previewRecording.map { VoiceMessagePlayer.shared.isPlayingLocal($0.fileURL) } ?? false
-        let animating = window != nil && !CaperAccessibility.reduceMotion && (VoiceMessageRecorder.shared.phase == .recording || playing)
+        let visible = window.map { $0.occlusionState.contains(.visible) } == true && !isHiddenOrHasHiddenAncestor
+        let animating = visible && !CaperAccessibility.reduceMotion && (VoiceMessageRecorder.shared.phase == .recording || playing)
         if animating, timer == nil {
-            timer = Timer.scheduledTimer(withTimeInterval: 1 / 60, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated { self?.needsDisplay = true }
+            let t = Timer.scheduledTimer(withTimeInterval: 1 / 60, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    if self.isHiddenOrHasHiddenAncestor || self.window?.occlusionState.contains(.visible) != true {
+                        self.update()
+                        return
+                    }
+                    self.needsDisplay = true
+                }
             }
+            t.tolerance = 0.004
+            timer = t
         } else if !animating { timer?.invalidate(); timer = nil }
-        needsDisplay = true
+        if visible { needsDisplay = true }
     }
     override func mouseDown(with event: NSEvent) {
         guard previewRecording != nil, bounds.width > 1 else { super.mouseDown(with: event); return }
@@ -668,13 +680,23 @@ import UIKit
     }
     func update() {
         let playing = previewRecording.map { VoiceMessagePlayer.shared.isPlayingLocal($0.fileURL) } ?? false
-        let animating = window != nil && !CaperAccessibility.reduceMotion && (VoiceMessageRecorder.shared.phase == .recording || playing)
+        let visible = window != nil && !isHidden && UIApplication.shared.applicationState != .background
+        let animating = visible && !CaperAccessibility.reduceMotion && (VoiceMessageRecorder.shared.phase == .recording || playing)
         if animating, timer == nil {
-            timer = Timer.scheduledTimer(withTimeInterval: 1 / 60, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated { self?.setNeedsDisplay() }
+            let t = Timer.scheduledTimer(withTimeInterval: 1 / 60, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    if self.isHidden || self.window == nil || UIApplication.shared.applicationState == .background {
+                        self.update()
+                        return
+                    }
+                    self.setNeedsDisplay()
+                }
             }
+            t.tolerance = 0.004
+            timer = t
         } else if !animating { timer?.invalidate(); timer = nil }
-        setNeedsDisplay()
+        if visible { setNeedsDisplay() }
     }
     override func draw(_ rect: CGRect) {
         guard let cg = UIGraphicsGetCurrentContext() else { return }

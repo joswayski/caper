@@ -232,6 +232,11 @@ impl crate::App {
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
         }
+        crate::files::release_fine_timers_now();
+        self.pause_clicker_timer();
+        self.set_glow_timer(false);
+        self.set_unread_timer(false);
+        self.inline_video_follow();
         self.g.trim();
         self.arm_release_hidden();
         self.arm_call_timer();
