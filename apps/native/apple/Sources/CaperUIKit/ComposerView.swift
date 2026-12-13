@@ -164,6 +164,9 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             UIFocusSystem.focusSystem(for: self)?.requestFocusUpdate(to: target.isEnabled && !target.isHidden ? target : self)
         }
         textView.formatSelection = { [weak self] in self?.format($0) }
+        // A new composer's first layout can measure the draft before the
+        // stack gives the text view its width; measure again once it has one.
+        textView.widthChanged = { [weak self] in self?.refresh() }
         let touchDown = TouchDownObserver(target: nil, action: nil)
         touchDown.cancelsTouchesInView = false
         touchDown.delaysTouchesEnded = false
@@ -532,6 +535,10 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     func textViewDidBeginEditing(_ textView: UITextView) { render() }
     func textViewDidEndEditing(_ textView: UITextView) {
         editingEnded = CACurrentMediaTime()
+        // The system took the keyboard while the scene was away, or just as it
+        // came back: focus returns with the scene, or now.
+        if away { editingWhenAway = true }
+        else if editingEnded < refocusUntil { DispatchQueue.main.async { [weak self] in self?.refocus() } }
         // Swiped away with the timeline. A camera or picker the drawer opened
         // only covers it; the drawer comes back when that closes.
         // Leaving the foreground (a screenshot, too) only takes it away for now.
@@ -741,6 +748,11 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     private var away = false
     /// The field had focus when the scene left the foreground.
     private var editingWhenAway = false
+    /// Until when, after the scene returns with the field focused, a resign
+    /// still counts as the system's. The screenshot editor takes keyboard
+    /// focus from another process (`_UIRemoteKeyboards` resigns the field),
+    /// and that resign can land after the scene is active again.
+    private var refocusUntil: CFTimeInterval = -.infinity
     /// When editing last ended, and when a screenshot found the field focused.
     /// The screenshot editor can take the keyboard before the scene reports
     /// leaving, so focus that ended just before still counts as editing.
@@ -761,7 +773,10 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         away = false
         let editing = editingWhenAway; editingWhenAway = false
         if drawer != nil { restoreDrawer() }
-        else if editing { DispatchQueue.main.async { [weak self] in self?.refocus() } }
+        else if editing {
+            refocusUntil = CACurrentMediaTime() + 1.5
+            DispatchQueue.main.async { [weak self] in self?.refocus() }
+        }
     }
     /// Back from the screenshot editor, the window may not be key yet: retry
     /// briefly until the field takes the keyboard again.

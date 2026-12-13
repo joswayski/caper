@@ -430,6 +430,15 @@ public typealias PlatformComposerFont = NSFont
 #if os(iOS)
 public final class ComposerTextView: UITextView {
     public let composerGlyphs = ComposerGlyphs()
+    /// The view took a new width, so its owner can measure the draft again.
+    public var widthChanged: (() -> Void)?
+    private var laidOutWidth: CGFloat = 0
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        guard bounds.width != laidOutWidth else { return }
+        laidOutWidth = bounds.width
+        widthChanged?()
+    }
     private var navigationRange: NSRange?
     private var navigationAnchor = 0
     @objc private func moveVisible(_ command: UIKeyCommand) {
