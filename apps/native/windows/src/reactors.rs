@@ -301,43 +301,67 @@ impl Dialog {
                             },
                         );
                     }
-                    let custom = match p {
-                        Part::ReactorTab(k) => v.shown.customs.get(k).and_then(|c| c.0.clone()),
-                        _ => None,
-                    };
-                    let label = match p {
-                        Part::Close => "×".into(),
-                        Part::ReactorTab(k) => format!(
-                            "{}  {}",
-                            crate::emoji::reaction_text(&v.shown.tabs[k].0, custom.as_ref()),
-                            v.shown.tabs[k].1
-                        ),
-                        _ => self.reactor_name(p),
-                    };
-                    let format = if p == Part::Title {
-                        &g.formats.dialog_title
-                    } else if button(p) {
-                        &g.formats.button
+                    if p == Part::Close {
+                        crate::icons::draw(
+                            dc,
+                            crate::icons::Icon::Close,
+                            rect(x + 8.0, y + 8.0, x + w - 8.0, y + h - 8.0),
+                            if self.hover == Some(p) {
+                                text()
+                            } else {
+                                text_muted()
+                            },
+                            1.0,
+                        );
                     } else {
-                        &g.formats.dialog_note
-                    };
-                    let l = layout(g, &label, format, if button(p) { w - 16.0 } else { w })?;
-                    crate::emoji::apply_reactions(&l, &label, custom.as_slice(), 14.0, 1.0, 1.0)?;
-                    crate::text::draw(
-                        dc,
-                        &l,
-                        x + if button(p) { 8.0 } else { 0.0 },
-                        y + if button(p) {
-                            (h - height(&l)) / 2.0
+                        let custom = match p {
+                            Part::ReactorTab(k) => v.shown.customs.get(k).and_then(|c| c.0.clone()),
+                            _ => None,
+                        };
+                        let label = match p {
+                            Part::ReactorTab(k) => format!(
+                                "{}  {}",
+                                crate::emoji::reaction_text(&v.shown.tabs[k].0, custom.as_ref()),
+                                v.shown.tabs[k].1
+                            ),
+                            _ => self.reactor_name(p),
+                        };
+                        let format = if p == Part::Title {
+                            &g.formats.dialog_title
+                        } else if button(p) {
+                            &g.formats.button
                         } else {
-                            0.0
-                        },
-                        if p == Part::Error {
-                            &g.brushes.error
-                        } else {
-                            &g.brushes.text
-                        },
-                    );
+                            &g.formats.dialog_note
+                        };
+                        let l = layout(g, &label, format, if button(p) { w - 16.0 } else { w })?;
+                        crate::emoji::apply_reactions(
+                            &l,
+                            &label,
+                            custom.as_slice(),
+                            14.0,
+                            1.0,
+                            1.0,
+                        )?;
+                        crate::text::draw(
+                            dc,
+                            &l,
+                            x + if button(p) {
+                                ((w - width(&l)) / 2.0).max(8.0)
+                            } else {
+                                0.0
+                            },
+                            y + if button(p) {
+                                (h - height(&l)) / 2.0
+                            } else {
+                                0.0
+                            },
+                            if p == Part::Error {
+                                &g.brushes.error
+                            } else {
+                                &g.brushes.text
+                            },
+                        );
+                    }
                 }
                 if p.in_body() {
                     dc.PopAxisAlignedClip();

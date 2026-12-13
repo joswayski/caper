@@ -800,6 +800,7 @@ pub struct App {
     /// Dynamic theme token overrides (Obsidian Dark, Paper Light, or custom .capertheme.json).
     theme_style: gtk::CssProvider,
     zoom: Cell<f64>,
+    zoom_wheel: Cell<f64>,
     /// Hides "Zoom N%" when the latest change is two seconds old.
     zoom_shown: Cell<u64>,
     /// `pin_tail` is moving the list: its scrolling is not the reader's.
@@ -1130,6 +1131,7 @@ pub fn start(
         style,
         theme_style,
         zoom: Cell::new(zoom),
+        zoom_wheel: Cell::new(0.0),
         zoom_shown: Cell::new(0),
         settling: Cell::new(false),
         thread_settling: Cell::new(false),
@@ -1699,6 +1701,7 @@ impl App {
                 return glib::Propagation::Proceed;
             }
             if let Some(next) = zoom_key(app.zoom.get(), key, modifiers) {
+                app.zoom_wheel.set(0.0);
                 app.set_zoom(next);
                 return glib::Propagation::Stop;
             }
@@ -1765,8 +1768,9 @@ impl App {
             _ => glib::Propagation::Proceed,
         });
         self.ui.window.add_controller(escape);
+        self.install_zoom_scroll(&self.ui.window);
         // Zoom also works from Settings and every other dialog window, as
-        // on the desktop: each gets the same keys when it opens.
+        // on the desktop: each gets the same keys and Ctrl+scroll when it opens.
         let weak = Rc::downgrade(self);
         gtk::Window::toplevels().connect_items_changed(move |list, position, _, added| {
             for index in position..position + added {
@@ -1779,13 +1783,14 @@ impl App {
                 };
                 let keys = gtk::EventControllerKey::new();
                 keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-                let weak = weak.clone();
+                let weak_keys = weak.clone();
                 keys.connect_key_pressed(move |_, key, _, modifiers| {
-                    let Some(app) = weak.upgrade() else {
+                    let Some(app) = weak_keys.upgrade() else {
                         return glib::Propagation::Proceed;
                     };
                     match zoom_key(app.zoom.get(), key, modifiers) {
                         Some(next) => {
+                            app.zoom_wheel.set(0.0);
                             app.set_zoom(next);
                             glib::Propagation::Stop
                         }
@@ -1793,8 +1798,49 @@ impl App {
                     }
                 });
                 window.add_controller(keys);
+                if let Some(app) = weak.upgrade() {
+                    app.install_zoom_scroll(&window);
+                }
             }
         });
+    }
+
+    /// Ctrl+scroll zooms the interface anywhere outside the media viewer,
+    /// where Ctrl+scroll zooms the picture instead.
+    fn install_zoom_scroll(self: &Rc<Self>, window: &impl IsA<gtk::Widget>) {
+        let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+        scroll.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(self);
+        scroll.connect_scroll(move |controller, _, dy| {
+            if controller
+                .widget()
+                .is_some_and(|widget| widget.has_css_class("viewer"))
+            {
+                return glib::Propagation::Proceed;
+            }
+            let modifiers = controller.current_event_state();
+            if !modifiers.contains(gdk::ModifierType::CONTROL_MASK)
+                || modifiers.intersects(gdk::ModifierType::ALT_MASK | gdk::ModifierType::SUPER_MASK)
+            {
+                return glib::Propagation::Proceed;
+            }
+            let Some(app) = weak.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            app.active();
+            let notches = match controller.unit() {
+                gdk::ScrollUnit::Surface => -dy / 40.0,
+                _ => -dy,
+            };
+            let mut accum = app.zoom_wheel.get();
+            let steps = crate::zoom::wheel_steps(&mut accum, notches);
+            app.zoom_wheel.set(accum);
+            if steps != 0 {
+                app.set_zoom(crate::zoom::zoom_steps(app.zoom.get(), steps));
+            }
+            glib::Propagation::Stop
+        });
+        window.add_controller(scroll);
     }
 
     fn set_zoom(self: &Rc<Self>, factor: f64) {

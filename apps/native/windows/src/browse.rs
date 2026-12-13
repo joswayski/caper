@@ -54,7 +54,10 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("Mute or unmute (in a call)", "Ctrl+Shift+M"),
     ("Deafen or undeafen (in a call)", "Ctrl+Shift+D"),
     ("Settings", "Ctrl+,"),
-    ("Zoom in, out, reset", "Ctrl+= / Ctrl+\u{2212} / Ctrl+0"),
+    (
+        "Zoom in, out, reset",
+        "Ctrl+= / Ctrl+\u{2212} / Ctrl+scroll / Ctrl+0",
+    ),
     ("Keyboard shortcuts", "Ctrl+/"),
 ];
 

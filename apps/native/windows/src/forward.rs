@@ -769,71 +769,81 @@ impl Dialog {
                             },
                         );
                     }
-                    let check = matches!(p, Part::Forward(Control::Destination(_)));
-                    let label = if p == Part::Close {
-                        "×".into()
-                    } else {
-                        self.forward_name(p)
-                    };
-                    let format = if p == Part::Title {
-                        &g.formats.dialog_title
-                    } else if action {
-                        &g.formats.button
-                    } else {
-                        &g.formats.dialog_note
-                    };
-                    let l = layout(
-                        g,
-                        &label,
-                        format,
-                        w - if check {
-                            44.0
-                        } else if action {
-                            16.0
-                        } else {
-                            0.0
-                        },
-                    )?;
-                    let brush = if primary {
-                        g.solid(crate::theme::on_action())?
-                    } else if p == Part::Error {
-                        g.solid(crate::theme::error())?
-                    } else if action && enabled {
-                        g.solid(crate::theme::text())?
-                    } else {
-                        g.solid(crate::theme::text_muted())?
-                    };
-                    // A destination's text starts where the search field's
-                    // does, 10 DIPs in, matching its checkbox's 10 DIP inset.
-                    crate::text::draw(
-                        dc,
-                        &l,
-                        x + if check {
-                            10.0
-                        } else if action {
-                            8.0
-                        } else {
-                            0.0
-                        },
-                        y + if action { (h - height(&l)) / 2.0 } else { 0.0 },
-                        &brush,
-                    );
-                    if check {
-                        let cb = rect(
-                            x + w - 28.0,
-                            y + (h - 18.0) / 2.0,
-                            x + w - 10.0,
-                            y + (h + 18.0) / 2.0,
+                    if p == Part::Close {
+                        crate::icons::draw(
+                            dc,
+                            crate::icons::Icon::Close,
+                            rect(x + 8.0, y + 8.0, x + w - 8.0, y + h - 8.0),
+                            if self.hover == Some(p) {
+                                crate::theme::text()
+                            } else {
+                                crate::theme::text_muted()
+                            },
+                            1.0,
                         );
-                        stroke_round(dc, cb, RADIUS_SMALL, &g.brushes.border);
-                        if self.forward_checked(p) {
-                            crate::icons::draw(
-                                dc,
-                                crate::icons::Icon::Check,
-                                cb,
-                                crate::theme::text(),
-                                1.0,
+                    } else {
+                        let check = matches!(p, Part::Forward(Control::Destination(_)));
+                        let label = self.forward_name(p);
+                        let format = if p == Part::Title {
+                            &g.formats.dialog_title
+                        } else if action {
+                            &g.formats.button
+                        } else {
+                            &g.formats.dialog_note
+                        };
+                        let l = layout(
+                            g,
+                            &label,
+                            format,
+                            w - if check {
+                                44.0
+                            } else if action {
+                                16.0
+                            } else {
+                                0.0
+                            },
+                        )?;
+                        let brush = if primary {
+                            g.solid(crate::theme::on_action())?
+                        } else if p == Part::Error {
+                            g.solid(crate::theme::error())?
+                        } else if action && enabled {
+                            g.solid(crate::theme::text())?
+                        } else {
+                            g.solid(crate::theme::text_muted())?
+                        };
+                        // A destination's text starts where the search field's
+                        // does, 10 DIPs in, matching its checkbox's 10 DIP inset.
+                        crate::text::draw(
+                            dc,
+                            &l,
+                            x + if check {
+                                10.0
+                            } else if action {
+                                8.0
+                            } else {
+                                0.0
+                            },
+                            y + if action { (h - height(&l)) / 2.0 } else { 0.0 },
+                            &brush,
+                        );
+                        if check {
+                            let cb = rect(
+                                x + w - 28.0,
+                                y + (h - 18.0) / 2.0,
+                                x + w - 10.0,
+                                y + (h + 18.0) / 2.0,
                             );
+                            stroke_round(dc, cb, RADIUS_SMALL, &g.brushes.border);
+                            if self.forward_checked(p) {
+                                crate::icons::draw(
+                                    dc,
+                                    crate::icons::Icon::Check,
+                                    cb,
+                                    crate::theme::text(),
+                                    1.0,
+                                );
+                            }
                         }
                     }
                     Ok(())

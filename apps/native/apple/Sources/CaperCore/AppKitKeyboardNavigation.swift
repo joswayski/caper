@@ -83,7 +83,7 @@ import AppKit
 /// ⌘/: every keyboard shortcut, in Apple's key names.
 @MainActor final class AppKitShortcutHelp: AppKitSettingsDialog {
     init(close: @escaping () -> Void) {
-        super.init(title: "Keyboard shortcuts", detail: "Also in the menu bar, under Go and Help.",
+        super.init(title: "Keyboard shortcuts", detail: "Also in the menu bar, under View, Go, and Help.",
                    closeLabel: "Close keyboard shortcuts", identifier: "keyboard-shortcuts", close: close)
         var rows: [NSView] = []
         for section in KeyboardNavigation.shortcuts {

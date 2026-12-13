@@ -67,7 +67,10 @@ const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Jump to latest (from the messages)", "End"),
             ("New line", "Shift+Enter"),
             ("Bold, italic, underline, code", "Ctrl+B / I / U / E"),
-            ("Zoom in, out, reset", "Ctrl+= / Ctrl+− / Ctrl+0"),
+            (
+                "Zoom in, out, reset",
+                "Ctrl+= / Ctrl+− / Ctrl+scroll / Ctrl+0",
+            ),
         ],
     ),
     (

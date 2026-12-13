@@ -81,6 +81,7 @@ public enum KeyboardNavigation {
         navigation.append(("Settings", "⌘,"))
         conversation.append(("Jump to latest (from the messages)", "End"))
         conversation.append(("New line", "⇧Return"))
+        conversation.append(("Zoom in, out, reset", "⌘= / ⌘− / ⌘+scroll / ⌘0"))
         #endif
         navigation.append(("Keyboard shortcuts", "⌘/"))
         conversation.append(("Bold, italic, underline, code", "⌘B / ⌘I / ⌘U / ⌘E"))
@@ -231,4 +232,40 @@ public struct SwitcherItem: Identifiable, Sendable {
 
     /// In a call (⌘⇧M / ⌘⇧D apply).
     public var inVoiceCall: Bool { voice.phase == .connected }
+}
+
+/// Interface zoom steps and scroll-wheel accumulation, matching Windows and Linux
+/// (10% steps between 20% and 500%, rounded to the tenth).
+public enum InterfaceZoom {
+    public static let minFactor: Double = 0.2
+    public static let maxFactor: Double = 5.0
+    public static let step: Double = 0.1
+
+    public static func valid(_ factor: Double) -> Double {
+        guard factor.isFinite else { return 1.0 }
+        return roundToTenth(min(maxFactor, max(minFactor, factor)))
+    }
+
+    /// Applies `steps` × 10% (`steps == 0` resets to 100%).
+    public static func stepped(_ factor: Double, steps: Int) -> Double {
+        if steps == 0 { return 1.0 }
+        return valid(factor + step * Double(steps))
+    }
+
+    /// Whole 10% zoom steps from one scroll delta (`notches`, positive = zoom in),
+    /// carrying fractional trackpad or precision-wheel deltas in `accum`.
+    public static func wheelSteps(accum: inout Double, notches: Double) -> Int {
+        guard notches.isFinite, notches != 0 else { return 0 }
+        if accum != 0, (accum > 0) != (notches > 0) {
+            accum = 0
+        }
+        accum += notches
+        let steps = Int(accum.rounded(.towardZero))
+        accum -= Double(steps)
+        return steps
+    }
+
+    private static func roundToTenth(_ factor: Double) -> Double {
+        (factor * 10.0).rounded() / 10.0
+    }
 }

@@ -512,6 +512,14 @@ impl IDWriteInlineObject_Impl for CustomInline_Impl {
     }
 }
 
+/// Baseline offset for an inline emoji of height `size` beside `font_size`
+/// text, placing the emoji's vertical centre at the text's cap-height middle
+/// (~0.35 em above the baseline) so larger custom emoji stay centred with
+/// their count instead of pushing it downward.
+fn inline_baseline(size: f32, font_size: f32) -> f32 {
+    (size * 0.5 + font_size * 0.35).min(size)
+}
+
 /// Draws `customs`, in order, over each [`OBJECT`] in `text` (from
 /// [`reaction_text`]), `scale` times the font size and `custom_scale` times
 /// that again, then Twemoji as [`apply`].
@@ -524,6 +532,7 @@ pub fn apply_reactions(
     custom_scale: f32,
 ) -> Result<()> {
     let size = font_size * scale * custom_scale;
+    let baseline = inline_baseline(size, font_size);
     let mut customs = customs.iter();
     for (at, unit) in (0u32..).zip(text.encode_utf16()) {
         if unit == OBJECT as u16
@@ -533,7 +542,7 @@ pub fn apply_reactions(
                 emoji: emoji.clone(),
                 size,
                 pad: 0.5,
-                baseline: size * 0.82,
+                baseline,
             }
             .into();
             unsafe {
@@ -559,14 +568,15 @@ pub fn apply(
     scale: f32,
 ) -> Result<Vec<Range<usize>>> {
     let size = font_size * scale;
+    let baseline = inline_baseline(size, font_size);
     let mut out = Vec::new();
     for (r, entry) in inline(text) {
-        // Sit the square so its centre is near the x-height middle of the text around it.
+        // Sit the square so its centre is near the cap-height middle of the text around it.
         let obj: IDWriteInlineObject = Inline {
             entry,
             size,
             pad: 0.5,
-            baseline: size * 0.82,
+            baseline,
         }
         .into();
         unsafe {
@@ -598,5 +608,16 @@ mod tests {
         assert_eq!(inline("♥\u{fe0f}").len(), 1);
         // Digits and '#' are never emoji on their own.
         assert!(inline("#1 ünïcödé").is_empty());
+    }
+
+    #[test]
+    fn inline_baseline_centres_larger_custom_emoji_on_cap_middle() {
+        // Custom reaction chip (19.8 DIP beside 12 DIP count): centre sits
+        // 0.35 * 12 = 4.2 DIP above the baseline, leaving balanced overhang.
+        let b = inline_baseline(19.8, 12.0);
+        assert!((b - 14.1).abs() < 1e-4, "got {b}");
+        assert!(((b - 19.8 / 2.0) - 12.0 * 0.35).abs() < 1e-4);
+        // Never exceeds the emoji's own height when the emoji is smaller than the font.
+        assert_eq!(inline_baseline(6.0, 20.0), 6.0);
     }
 }

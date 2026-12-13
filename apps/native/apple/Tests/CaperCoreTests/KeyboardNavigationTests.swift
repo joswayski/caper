@@ -38,4 +38,33 @@ final class KeyboardNavigationTests: XCTestCase {
                                                        unreadOnly: item.unreadOnly), item.result, "\(item)")
         }
     }
+
+    func testInterfaceZoomStepsAndWheelAccumulation() {
+        var factor = 1.0
+        var seen: [Int] = []
+        for step in [1, 1, -1, 0, -1] {
+            factor = InterfaceZoom.stepped(factor, steps: step)
+            seen.append(Int((factor * 100).rounded()))
+        }
+        XCTAssertEqual(seen, [110, 120, 110, 100, 90])
+        XCTAssertEqual(InterfaceZoom.stepped(0.2, steps: -1), 0.2)
+        XCTAssertEqual(InterfaceZoom.stepped(5.0, steps: 1), 5.0)
+        XCTAssertEqual(InterfaceZoom.valid(.nan), 1.0)
+        XCTAssertEqual(InterfaceZoom.valid(9.0), 5.0)
+
+        var accum = 0.0
+        XCTAssertEqual(InterfaceZoom.wheelSteps(accum: &accum, notches: 1.0), 1)
+        XCTAssertEqual(accum, 0.0)
+        XCTAssertEqual(InterfaceZoom.wheelSteps(accum: &accum, notches: -1.0), -1)
+        XCTAssertEqual(InterfaceZoom.wheelSteps(accum: &accum, notches: 0.25), 0)
+        XCTAssertEqual(InterfaceZoom.wheelSteps(accum: &accum, notches: 0.25), 0)
+        XCTAssertEqual(InterfaceZoom.wheelSteps(accum: &accum, notches: 0.25), 0)
+        XCTAssertEqual(InterfaceZoom.wheelSteps(accum: &accum, notches: 0.25), 1)
+        XCTAssertEqual(accum, 0.0)
+        // Reversing mid-notch discards the leftover opposite fraction.
+        XCTAssertEqual(InterfaceZoom.wheelSteps(accum: &accum, notches: 0.5), 0)
+        XCTAssertEqual(InterfaceZoom.wheelSteps(accum: &accum, notches: -0.5), 0)
+        XCTAssertEqual(InterfaceZoom.wheelSteps(accum: &accum, notches: -0.5), -1)
+        XCTAssertEqual(InterfaceZoom.wheelSteps(accum: &accum, notches: .nan), 0)
+    }
 }

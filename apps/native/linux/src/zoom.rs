@@ -8,11 +8,31 @@ const MIN: f64 = 0.2;
 const MAX: f64 = 5.0;
 
 pub fn zoom_in(factor: f64) -> f64 {
-    round((factor + STEP).clamp(MIN, MAX))
+    zoom_steps(factor, 1)
 }
 
 pub fn zoom_out(factor: f64) -> f64 {
-    round((factor - STEP).clamp(MIN, MAX))
+    zoom_steps(factor, -1)
+}
+
+/// Applies `steps` × 10% zoom steps within the limits, rounded to the tenth.
+pub fn zoom_steps(factor: f64, steps: i32) -> f64 {
+    round((factor + STEP * f64::from(steps)).clamp(MIN, MAX))
+}
+
+/// Whole 10% zoom steps from a scroll delta (`notches`, positive = zoom in),
+/// carrying fractional smooth-scroll or touchpad deltas in `accum`.
+pub fn wheel_steps(accum: &mut f64, notches: f64) -> i32 {
+    if !notches.is_finite() || notches == 0.0 {
+        return 0;
+    }
+    if *accum != 0.0 && accum.signum() != notches.signum() {
+        *accum = 0.0;
+    }
+    *accum += notches;
+    let steps = accum.trunc() as i32;
+    *accum -= f64::from(steps);
+    steps
 }
 
 /// A saved factor, kept within the limits.
@@ -95,9 +115,28 @@ mod tests {
     fn steps_follow_egui() {
         assert_eq!(zoom_in(1.0), 1.1);
         assert_eq!(zoom_out(1.0), 0.9);
+        assert_eq!(zoom_steps(1.0, 2), 1.2);
+        assert_eq!(zoom_steps(1.0, -2), 0.8);
         assert_eq!(zoom_in(5.0), 5.0);
         assert_eq!(zoom_out(0.2), 0.2);
         assert_eq!(valid(f64::NAN), 1.0);
         assert_eq!(valid(9.0), 5.0);
+    }
+
+    #[test]
+    fn wheel_steps_accumulates_smooth_deltas_and_resets_on_reversal() {
+        let mut accum = 0.0;
+        assert_eq!(wheel_steps(&mut accum, 1.0), 1);
+        assert_eq!(accum, 0.0);
+        assert_eq!(wheel_steps(&mut accum, -1.0), -1);
+        assert_eq!(wheel_steps(&mut accum, 0.25), 0);
+        assert_eq!(wheel_steps(&mut accum, 0.25), 0);
+        assert_eq!(wheel_steps(&mut accum, 0.25), 0);
+        assert_eq!(wheel_steps(&mut accum, 0.25), 1);
+        assert_eq!(accum, 0.0);
+        assert_eq!(wheel_steps(&mut accum, 0.5), 0);
+        assert_eq!(wheel_steps(&mut accum, -0.5), 0);
+        assert_eq!(wheel_steps(&mut accum, -0.5), -1);
+        assert_eq!(wheel_steps(&mut accum, f64::NAN), 0);
     }
 }

@@ -2728,7 +2728,8 @@ fn draw_content(
             };
             fill_round(dc, r, radius, fill);
             stroke_round(dc, r, radius, border);
-            crate::text::draw(dc, l, r.left + pad, r.top + 3.0, label);
+            let y = r.top + (r.bottom - r.top - gfx::metrics(l).height) / 2.0;
+            crate::text::draw(dc, l, r.left + pad, y, label);
         }
     }
     Ok(())

@@ -72,7 +72,10 @@ final class CaperAppKitApp: NSObject, NSApplicationDelegate, NSMenuItemValidatio
         window.contentMinSize = NSSize(width: 390, height: 578)
         // Closing only hides it while Caper keeps running; the Dock brings it back.
         window.isReleasedWhenClosed = false
-        window.contentViewController = AppKitRootController(model: model, settings: settings, updater: updater)
+        let root = AppKitRootController(model: model, settings: settings, updater: updater)
+        window.contentViewController = root
+        window.onZoomSteps = { [weak root] steps in root?.zoomBy(steps) }
+        window.onScrollZoom = { [weak root] notches in root?.zoomByWheel(notches) }
         window.setContentSize(NSSize(width: fixture ? 1440 : 1180, height: fixture ? 900 : 760))
         window.center()
         // Reopens where you left it, including after restart to update.
@@ -199,6 +202,12 @@ final class CaperAppKitApp: NSObject, NSApplicationDelegate, NSMenuItemValidatio
     private var workspace: WorkspaceController? {
         window?.contentViewController?.children.lazy.compactMap { $0 as? WorkspaceController }.first
     }
+    private var rootController: AppKitRootController? {
+        window?.contentViewController as? AppKitRootController
+    }
+    @objc private func zoomIn(_ sender: Any?) { rootController?.zoomBy(1) }
+    @objc private func zoomOut(_ sender: Any?) { rootController?.zoomBy(-1) }
+    @objc private func resetZoom(_ sender: Any?) { rootController?.zoomBy(0) }
     @objc private func quickSwitcher(_ sender: Any?) { workspace?.toggleQuickSwitcher() }
     @objc private func shortcutHelp(_ sender: Any?) { workspace?.toggleShortcutHelp() }
     @objc private func previousConversation(_ sender: Any?) { workspace?.stepConversation(forward: false, unreadOnly: false) }
@@ -263,6 +272,12 @@ final class CaperAppKitApp: NSObject, NSApplicationDelegate, NSMenuItemValidatio
             entry.image = item.image(size: 16)
         }
         edit.submenu = editMenu; menu.addItem(edit)
+        let viewItem = NSMenuItem()
+        let viewMenu = NSMenu(title: "View")
+        viewMenu.addItem(withTitle: "Zoom In", action: #selector(zoomIn(_:)), keyEquivalent: "=").target = self
+        viewMenu.addItem(withTitle: "Zoom Out", action: #selector(zoomOut(_:)), keyEquivalent: "-").target = self
+        viewMenu.addItem(withTitle: "Actual Size", action: #selector(resetZoom(_:)), keyEquivalent: "0").target = self
+        viewItem.submenu = viewMenu; menu.addItem(viewItem)
         // Keyboard navigation, as on every client: ⌘K, ⌥↑/↓ (with ⇧ the
         // unread ones) and, in a call, ⌘⇧M and ⌘⇧D.
         let go = NSMenuItem()
@@ -290,7 +305,7 @@ final class CaperAppKitApp: NSObject, NSApplicationDelegate, NSMenuItemValidatio
         windowMenu.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         windowMenu.addItem(.separator())
         // Brings the main window back after it was closed.
-        windowMenu.addItem(withTitle: "Caper", action: #selector(showMainWindow(_:)), keyEquivalent: "0").target = self
+        windowMenu.addItem(withTitle: "Caper", action: #selector(showMainWindow(_:)), keyEquivalent: "").target = self
         windowItem.submenu = windowMenu; menu.addItem(windowItem)
         let help = NSMenuItem()
         let helpMenu = NSMenu(title: "Help")
@@ -303,7 +318,49 @@ final class CaperAppKitApp: NSObject, NSApplicationDelegate, NSMenuItemValidatio
 
 /// Tab order for the main window: see KeyboardTabOrder.
 @MainActor final class CaperWindow: NSWindow {
+    var onZoomSteps: ((Int) -> Void)?
+    var onScrollZoom: ((Double) -> Void)?
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.type == .keyDown {
+            let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            let commandOnly = mods == .command || mods == [.command, .numericPad]
+            let commandShift = mods == [.command, .shift]
+            if (commandShift && event.charactersIgnoringModifiers == "+")
+                || (commandOnly && event.keyCode == 69)
+            {
+                onZoomSteps?(1)
+                return true
+            }
+            if commandOnly && event.keyCode == 78 {
+                onZoomSteps?(-1)
+                return true
+            }
+            if commandOnly && event.keyCode == 82 {
+                onZoomSteps?(0)
+                return true
+            }
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
     override func sendEvent(_ event: NSEvent) {
+        if event.type == .scrollWheel, event.momentumPhase.isEmpty {
+            let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            if (mods == .command || mods == .control), !isOverMediaViewer(event), let onScrollZoom {
+                let raw = event.isDirectionInvertedFromDevice ? -event.scrollingDeltaY : event.scrollingDeltaY
+                let notches: Double
+                if event.hasPreciseScrollingDeltas {
+                    notches = Double(raw) / 40.0
+                } else if raw != 0 {
+                    notches = raw > 0 ? 1.0 : -1.0
+                } else {
+                    notches = 0
+                }
+                if notches != 0 { onScrollZoom(notches) }
+                return
+            }
+        }
         if event.type == .leftMouseDown,
            let textResponder = firstResponder as? NSTextView,
            let contentView {
@@ -324,6 +381,17 @@ final class CaperAppKitApp: NSObject, NSApplicationDelegate, NSMenuItemValidatio
             }
         }
         super.sendEvent(event)
+    }
+
+    private func isOverMediaViewer(_ event: NSEvent) -> Bool {
+        guard let contentView else { return false }
+        let pt = contentView.convert(event.locationInWindow, from: nil)
+        var view = contentView.hitTest(pt)
+        while let current = view {
+            if current.accessibilityIdentifier() == "media-viewer" { return true }
+            view = current.superview
+        }
+        return false
     }
     override func selectNextKeyView(_ sender: Any?) { KeyboardTabOrder.step(in: self, forward: true) }
     override func selectPreviousKeyView(_ sender: Any?) { KeyboardTabOrder.step(in: self, forward: false) }
@@ -346,6 +414,7 @@ private final class TabbingFieldEditor: NSTextView {
 }
 
 @MainActor final class AppKitRootController: NSViewController {
+    private static let zoomDefaultsKey = "caper.interfaceZoom"
     private let model: AppModel
     private let settings: AppKitSettingsPresenter
     private let updater: AppUpdater?
@@ -355,13 +424,48 @@ private final class TabbingFieldEditor: NSTextView {
     private enum RootScreen: Equatable { case loading, signIn, workspace }
     private var shownScreen: RootScreen?
     private var review: NSView?
+    private var zoom: Double
+    private var zoomWheel: Double = 0
 
     init(model: AppModel, settings: AppKitSettingsPresenter, updater: AppUpdater?) {
-        self.model = model; self.settings = settings; self.updater = updater; super.init(nibName: nil, bundle: nil)
+        self.model = model; self.settings = settings; self.updater = updater
+        if let saved = UserDefaults.standard.object(forKey: Self.zoomDefaultsKey) as? Double {
+            self.zoom = InterfaceZoom.valid(saved)
+        } else {
+            self.zoom = 1.0
+        }
+        super.init(nibName: nil, bundle: nil)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    override func loadView() { view = RootView(NativeStyle.blackout) }
+    private var rootView: RootView? { view as? RootView }
+    private var contentHost: NSView { rootView?.zoomHost ?? view }
+
+    override func loadView() {
+        let root = RootView(NativeStyle.blackout)
+        root.applyZoom(CGFloat(zoom), announce: false)
+        view = root
+    }
+
+    func zoomBy(_ steps: Int) {
+        zoomWheel = 0
+        setZoom(InterfaceZoom.stepped(zoom, steps: steps))
+    }
+
+    func zoomByWheel(_ notches: Double) {
+        let steps = InterfaceZoom.wheelSteps(accum: &zoomWheel, notches: notches)
+        if steps != 0 {
+            setZoom(InterfaceZoom.stepped(zoom, steps: steps))
+        }
+    }
+
+    private func setZoom(_ next: Double) {
+        guard next != zoom else { return }
+        zoom = next
+        UserDefaults.standard.set(next, forKey: Self.zoomDefaultsKey)
+        rootView?.applyZoom(CGFloat(next), announce: true)
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         addChild(whatsNew)
@@ -381,7 +485,7 @@ private final class TabbingFieldEditor: NSTextView {
     /// stays inert underneath until it closes.
     private func showReview(_ update: DesktopUpdate?) {
         review?.removeFromSuperview(); review = nil
-        (view as? RootView)?.modal = nil
+        rootView?.modal = nil
         guard let update, let updater else { return }
         let model = model
         let host = AppKitUpdateReview(update: update,
@@ -398,11 +502,11 @@ private final class TabbingFieldEditor: NSTextView {
                 await model.sendUpdateReport(error: error, installed: String(installed.dropFirst("Installed: ".count)),
                                              target: update.version)
             } : nil)
-        host.frame = view.bounds
+        host.frame = contentHost.bounds
         host.autoresizingMask = [.width, .height]
-        view.addSubview(host)
+        contentHost.addSubview(host)
         review = host
-        (view as? RootView)?.modal = host
+        rootView?.modal = host
         view.window?.makeFirstResponder(host)
         view.window?.deminiaturize(nil)
         view.window?.makeKeyAndOrderFront(nil)
@@ -432,11 +536,11 @@ private final class TabbingFieldEditor: NSTextView {
             child = SignInController(model: model)
         }
         addChild(child)
-        child.view.frame = view.bounds
+        child.view.frame = contentHost.bounds
         child.view.autoresizingMask = [.width, .height]
         if wasLoading && next == .workspace, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, let overlay = outgoing.first {
             overlay.view.wantsLayer = true
-            view.addSubview(child.view, positioned: .below, relativeTo: overlay.view)
+            contentHost.addSubview(child.view, positioned: .below, relativeTo: overlay.view)
             child.view.layoutSubtreeIfNeeded()
             NSAnimationContext.runAnimationGroup({ context in
                 context.duration = 0.2
@@ -449,10 +553,10 @@ private final class TabbingFieldEditor: NSTextView {
             })
         } else {
             for old in outgoing { old.view.removeFromSuperview(); old.removeFromParent() }
-            view.addSubview(child.view)
+            contentHost.addSubview(child.view)
         }
         // A review open while Caper finishes loading stays on top.
-        if let review { view.addSubview(review) }
+        if let review { contentHost.addSubview(review) }
     }
 }
 
@@ -521,7 +625,87 @@ private final class TabbingFieldEditor: NSTextView {
 }
 
 /// While the update review is open, VoiceOver reaches only the review.
+/// Hosts `zoomHost` (scaled to the interface zoom) and the transient "Zoom N%" pill.
 private final class RootView: NativeView {
     weak var modal: NSView?
+    let zoomHost = NativeView(.clear)
+    private let zoomPill = ZoomNoticePill(NativeStyle.surface)
+    private let zoomNotice = NativeStyle.label("", size: 12, bold: true)
+    private var zoom: CGFloat = 1.0
+    private var noticeToken = 0
+
+    override init(_ color: @autoclosure @escaping () -> NSColor = .clear) {
+        super.init(color())
+        zoomHost.autoresizingMask = []
+        addSubview(zoomHost)
+        zoomPill.layer?.cornerRadius = 13
+        zoomPill.layer?.borderWidth = 1
+        zoomPill.layer?.borderColor = NativeStyle.border.cgColor
+        zoomPill.isHidden = true
+        zoomPill.setAccessibilityElement(false)
+        zoomNotice.alignment = .center
+        zoomNotice.setAccessibilityElement(false)
+        zoomPill.addSubview(zoomNotice)
+        addSubview(zoomPill)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func applyZoom(_ factor: CGFloat, announce: Bool) {
+        zoom = factor
+        applyZoomBounds()
+        guard announce else { return }
+        zoomNotice.stringValue = "Zoom \(Int((factor * 100).rounded()))%"
+        zoomPill.isHidden = false
+        layoutNotice()
+        noticeToken += 1
+        let token = noticeToken
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard let self, self.noticeToken == token else { return }
+            self.zoomPill.isHidden = true
+        }
+    }
+
+    override func applyTheme() {
+        super.applyTheme()
+        zoomPill.layer?.borderColor = NativeStyle.border.cgColor
+        zoomNotice.textColor = NativeStyle.text
+    }
+
+    override func layout() {
+        super.layout()
+        applyZoomBounds()
+        layoutNotice()
+    }
+
+    private func applyZoomBounds() {
+        let size = bounds.size
+        guard size.width > 0, size.height > 0 else { return }
+        zoomHost.frame = bounds
+        let scaled = NSSize(width: size.width / zoom, height: size.height / zoom)
+        if zoomHost.bounds.size != scaled {
+            zoomHost.setBoundsSize(scaled)
+        }
+        for subview in zoomHost.subviews {
+            subview.frame = zoomHost.bounds
+        }
+        zoomHost.needsLayout = true
+        zoomHost.needsDisplay = true
+    }
+
+    private func layoutNotice() {
+        guard !zoomPill.isHidden else { return }
+        zoomNotice.sizeToFit()
+        let labelSize = zoomNotice.frame.size
+        let pillWidth = ceil(labelSize.width) + 24
+        let pillHeight = ceil(labelSize.height) + 14
+        zoomPill.frame = NSRect(x: max(16, bounds.width - 16 - pillWidth), y: 16, width: pillWidth, height: pillHeight)
+        zoomNotice.frame = NSRect(x: 12, y: (pillHeight - labelSize.height) / 2, width: labelSize.width, height: labelSize.height)
+    }
+
     override func accessibilityChildren() -> [Any]? { modal.map { [$0] } ?? super.accessibilityChildren() }
+}
+
+private final class ZoomNoticePill: NativeView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }

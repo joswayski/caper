@@ -421,10 +421,11 @@ pub struct App {
     pub composer: Composer,
     /// DIPs to pixels: the monitor's DPI scale times the zoom.
     pub scale: f32,
-    /// The monitor's DPI scale; Ctrl +/−/0 zoom on top of it, as egui's,
+    /// The monitor's DPI scale; Ctrl +/−/0 and Ctrl+wheel zoom on top of it,
     /// and whether its notice shows.
     dpi: f32,
     zoom: f32,
+    zoom_wheel: f32,
     zoom_notice: bool,
     zoom_p: Panel,
     pub w: f32,
@@ -1036,6 +1037,7 @@ impl App {
                 scale,
                 dpi: scale,
                 zoom: 1.0,
+                zoom_wheel: 0.0,
                 zoom_notice: false,
                 zoom_p,
                 split_p,
@@ -3731,9 +3733,24 @@ impl App {
                 _ => None,
             };
             if let Some(steps) = steps {
+                self.zoom_wheel = 0.0;
                 self.zoom_by(steps);
                 return Some(LRESULT(0));
             }
+        }
+        // Ctrl + wheel (and Precision Touchpad pinch, which sets MK_CONTROL)
+        // zooms everywhere outside the media viewer, where wheel zooms the image.
+        const MK_CONTROL_FLAG: usize = 0x0008;
+        let wheel_ctrl = ctrl
+            || ((wp.0 & MK_CONTROL_FLAG) != 0 && unsafe { GetKeyState(VK_MENU.0 as i32) >= 0 });
+        if msg == WM_MOUSEWHEEL && wheel_ctrl && self.viewer.is_none() {
+            let delta = ((wp.0 >> 16) & 0xffff) as i16;
+            let steps =
+                window_state::wheel_zoom_steps(&mut self.zoom_wheel, f32::from(delta) / 120.0);
+            if steps != 0 {
+                self.zoom_by(steps);
+            }
+            return Some(LRESULT(0));
         }
         // Ctrl+K, Ctrl+/, Alt+Up/Down and Ctrl+Shift+M/D, as on web.
         if matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN)
