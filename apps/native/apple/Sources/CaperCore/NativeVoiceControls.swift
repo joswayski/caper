@@ -314,7 +314,13 @@ import AppKit
         guard let cg = NSGraphicsContext.current?.cgContext else { return }
         if let preview = previewRecording {
             let progress = VoiceMessagePlayer.shared.localProgress(for: preview)
-            VoiceStrataMeter.drawPreviewBars(in: cg, rect: bounds, waveform: preview.waveform, progress: progress)
+            VoiceStrataMeter.drawPreviewWave(
+                in: cg,
+                rect: bounds,
+                waveform: preview.waveform,
+                progress: progress,
+                seed: VoiceMessageRecorder.shared.strataMeter.seed
+            )
             return
         }
         let recorder = VoiceMessageRecorder.shared
@@ -720,7 +726,13 @@ import UIKit
         guard let cg = UIGraphicsGetCurrentContext() else { return }
         if let preview = previewRecording {
             let progress = VoiceMessagePlayer.shared.localProgress(for: preview)
-            VoiceStrataMeter.drawPreviewBars(in: cg, rect: bounds, waveform: preview.waveform, progress: progress)
+            VoiceStrataMeter.drawPreviewWave(
+                in: cg,
+                rect: bounds,
+                waveform: preview.waveform,
+                progress: progress,
+                seed: VoiceMessageRecorder.shared.strataMeter.seed
+            )
             return
         }
         let recorder = VoiceMessageRecorder.shared

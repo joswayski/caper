@@ -85,7 +85,7 @@ mod rail_drag;
 #[path = "reactors.rs"]
 mod reactors;
 #[path = "recording.rs"]
-mod recording;
+pub(crate) mod recording;
 #[path = "requests.rs"]
 mod requests;
 #[path = "roles.rs"]

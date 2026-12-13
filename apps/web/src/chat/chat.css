@@ -7314,7 +7314,7 @@ a.chat-draft-preview {
 .chat-voice-pill-scrub {
   flex: 1 1 0;
   min-width: 48px;
-  height: 28px;
+  height: 30px;
   display: block;
 }
 .chat-voice-pill-scrub {
@@ -7613,30 +7613,20 @@ a.chat-draft-preview {
   outline-offset: 2px;
 }
 .chat-voice-wave {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 2px;
-  height: 28px;
+  position: relative;
+  display: block;
+  height: 30px;
   overflow: hidden;
   min-width: 0;
   border-radius: var(--radius-small);
   cursor: pointer;
   touch-action: none;
 }
-/* Evenly spaced, fully rounded 3px bars; silence is a neat 3px line. The
-   bar at the playhead fills partially. */
-.chat-voice-wave > span {
-  --unplayed: color-mix(in srgb, var(--text-muted) 42%, transparent);
-  flex: none;
-  width: 3px;
-  min-height: 3px;
-  border-radius: var(--radius-pill);
-  background: linear-gradient(to right, var(--text) var(--fill, 0%), var(--unplayed) var(--fill, 0%));
+.chat-voice-wave-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
   pointer-events: none;
-}
-.chat-voice-wave > span[data-played] {
-  background: var(--text);
 }
 /* The staged chip: a compact player beside the composer's files. */
 .chat-voice[data-compact] {

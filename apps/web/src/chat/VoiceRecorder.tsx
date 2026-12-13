@@ -12,7 +12,7 @@ import { ArrowUp, CircleAlert, Mic, Pause, Play, Plus, RotateCcw, Square, Trash2
 import { haptics } from "../haptics.ts";
 import { callAudio } from "../media/call-audio.ts";
 import type { ComposerInput } from "./MentionTextarea.tsx";
-import { drawPreviewWaveform, StrataWave } from "./strata.ts";
+import { drawPreviewWaveform, type StrataSeed, StrataWave } from "./strata.ts";
 import {
   claimVoicePlayback,
   decodeWaveform,
@@ -382,7 +382,7 @@ export function useVoiceRecorder({
       setHint(undefined);
       setFailed(undefined);
       const id = ++session.current;
-      strata.current = new StrataWave("botanical");
+      strata.current = new StrataWave("prismatic");
       const baseMs = base?.durationMs ?? 0;
       setElapsed(baseMs);
       setFlowSafe({ kind: "voice-note", phase: "starting", base });
@@ -624,6 +624,7 @@ export function useVoiceRecorder({
       <VoiceNotePreviewPill
         recording={flow.recording}
         url={flow.url}
+        seed={strata.current.seed}
         canResume={flow.recording.durationMs < MAX_VOICE_MS - 2_000}
         onResume={() => void startVoiceNote(flow.recording)}
         onDiscard={() => resetAll(true)}
@@ -722,6 +723,7 @@ export function useVoiceRecorder({
 function VoiceNotePreviewPill({
   recording,
   url,
+  seed,
   canResume,
   onResume,
   onDiscard,
@@ -729,6 +731,7 @@ function VoiceNotePreviewPill({
 }: {
   recording: VoiceRecording;
   url: string;
+  seed: StrataSeed;
   canResume: boolean;
   onResume: () => void;
   onDiscard: () => void;
@@ -756,15 +759,9 @@ function VoiceNotePreviewPill({
       }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, h);
-      const style = getComputedStyle(canvas);
-      const played = style.getPropertyValue("--accent-soft-text").trim() || "#b9d9a3";
-      const unplayed = style.getPropertyValue("--text-muted").trim() || "rgba(185, 217, 163, 0.35)";
-      drawPreviewWaveform(ctx, w, h, peaks, ratio, {
-        played,
-        unplayed: unplayed.startsWith("#") ? `${unplayed}59` : unplayed,
-      });
+      drawPreviewWaveform(ctx, w, h, peaks, ratio, seed);
     },
-    [peaks],
+    [peaks, seed],
   );
 
   useEffect(() => {

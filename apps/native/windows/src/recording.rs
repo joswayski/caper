@@ -18,7 +18,7 @@ use crate::overlay::Rect;
 use crate::{App, EV_SCREEN};
 use caper_client::uploads::{Body, Prepared};
 use caper_client::voice_note::{
-    self, LiveDictation, Recorder, RecorderEvent, StrataMeter, StrataTheme,
+    self, LiveDictation, Recorder, RecorderEvent, StrataMeter, StrataSeed, StrataTheme,
 };
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -127,6 +127,7 @@ pub struct VoicePreview {
     channel: String,
     prepared: Arc<Prepared>,
     samples: Vec<i16>,
+    seed: StrataSeed,
 }
 
 pub enum Rec {
@@ -376,38 +377,179 @@ pub(crate) fn draw_strata_wave(
     Ok(())
 }
 
-/// Draws static botanical preview waveform bars for a stopped voice note.
-fn draw_preview_bars(
+/// Draws a static scrubbable Multi-strata prismatic waveform for a voice note.
+pub(crate) fn draw_preview_strata(
+    g: &Gfx,
     dc: &ID2D1DeviceContext,
     r: D2D_RECT_F,
     peaks: &[u8],
     progress: f32,
+    seed: &StrataSeed,
 ) -> Result<()> {
     let width = r.right - r.left;
     let height = r.bottom - r.top;
     if width <= 4.0 || height <= 4.0 {
         return Ok(());
     }
-    let bar_w = 2.5_f32;
-    let step = 5.0_f32;
-    let count = ((width / step).floor() as usize).clamp(8, 96);
-    let levels = voice_note::bars(peaks, count);
+    let factory = unsafe { g.d2d.GetFactory()? };
     let mid_y = r.top + height / 2.0;
-    let played = unsafe { dc.CreateSolidColorBrush(&gfx::color(0x77A659, 0.95), None)? };
-    let unplayed = unsafe { dc.CreateSolidColorBrush(&gfx::color(0x77A659, 0.34), None)? };
-    let total_w = (count.saturating_sub(1) as f32) * step + bar_w;
-    let x0 = r.left + ((width - total_w) * 0.5).max(0.0);
-    for (i, lvl) in levels.iter().enumerate() {
-        let h = (3.0_f32).max(lvl.clamp(0.0, 1.0) * (height - 6.0));
-        let x = x0 + i as f32 * step;
-        let frac = (i as f32 + 0.5) / count.max(1) as f32;
-        let brush = if frac <= progress { &played } else { &unplayed };
-        fill_round(
-            dc,
-            rect(x, mid_y - h / 2.0, x + bar_w, mid_y + h / 2.0),
-            bar_w / 2.0,
-            brush,
-        );
+    let pts = ((width / 4.5).round() as usize).clamp(32, 96);
+    let dx = width / (pts - 1) as f32;
+    let colors = seed.colors;
+    let clamped = progress.clamp(0.0, 1.0);
+
+    let make_grad = |opacity: f32| -> Result<ID2D1LinearGradientBrush> {
+        let stops = [
+            D2D1_GRADIENT_STOP {
+                position: 0.0,
+                color: gfx::color(colors[0], opacity * 0.72),
+            },
+            D2D1_GRADIENT_STOP {
+                position: 0.25,
+                color: gfx::color(colors[1], opacity),
+            },
+            D2D1_GRADIENT_STOP {
+                position: 0.55,
+                color: gfx::color(colors[2], opacity),
+            },
+            D2D1_GRADIENT_STOP {
+                position: 0.82,
+                color: gfx::color(colors[3], opacity),
+            },
+            D2D1_GRADIENT_STOP {
+                position: 1.0,
+                color: gfx::color(colors[4], opacity * 0.8),
+            },
+        ];
+        let collection = unsafe {
+            dc.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?
+        };
+        let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+            startPoint: Vector2 {
+                X: r.left,
+                Y: mid_y,
+            },
+            endPoint: Vector2 {
+                X: r.right,
+                Y: mid_y,
+            },
+        };
+        unsafe { dc.CreateLinearGradientBrush(&props, None, &collection) }
+    };
+
+    let profiles: [Vec<f32>; 4] = [
+        StrataMeter::preview_profile(seed, peaks, 3, pts, height),
+        StrataMeter::preview_profile(seed, peaks, 2, pts, height),
+        StrataMeter::preview_profile(seed, peaks, 1, pts, height),
+        StrataMeter::preview_profile(seed, peaks, 0, pts, height),
+    ];
+
+    let paint_strata = |intensity: f32| -> Result<()> {
+        for (idx, alpha) in [(0usize, 0.17 * intensity), (1usize, 0.22 * intensity)] {
+            let prof = &profiles[idx];
+            let geo = unsafe { factory.CreatePathGeometry()? };
+            let sink = unsafe { geo.Open()? };
+            unsafe {
+                sink.BeginFigure(
+                    Vector2 {
+                        X: r.left,
+                        Y: mid_y - prof[0],
+                    },
+                    D2D1_FIGURE_BEGIN_FILLED,
+                );
+                for (i, amp) in prof.iter().enumerate().skip(1) {
+                    sink.AddLine(Vector2 {
+                        X: r.left + i as f32 * dx,
+                        Y: mid_y - amp,
+                    });
+                }
+                for (i, amp) in prof.iter().enumerate().rev() {
+                    sink.AddLine(Vector2 {
+                        X: r.left + i as f32 * dx,
+                        Y: mid_y + amp,
+                    });
+                }
+                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                sink.Close()?;
+                let brush = make_grad(alpha)?;
+                dc.FillGeometry(&geo, &brush, None);
+            }
+        }
+
+        let specs = [
+            (0usize, 1.0_f32, 0.50_f32),
+            (1, 1.55, 0.94),
+            (2, 1.15, 0.72),
+            (3, 1.0, 0.66),
+        ];
+        for (idx, stroke_w, alpha) in specs {
+            let prof = &profiles[idx];
+            let brush = make_grad(alpha * intensity)?;
+            let bot_brush = make_grad(alpha * intensity * 0.58)?;
+            for (sign, b, w) in [
+                (-1.0_f32, &brush, stroke_w),
+                (1.0, &bot_brush, stroke_w * 0.82),
+            ] {
+                let geo = unsafe { factory.CreatePathGeometry()? };
+                let sink = unsafe { geo.Open()? };
+                unsafe {
+                    sink.BeginFigure(
+                        Vector2 {
+                            X: r.left,
+                            Y: mid_y + sign * prof[0],
+                        },
+                        D2D1_FIGURE_BEGIN_HOLLOW,
+                    );
+                    for (i, amp) in prof.iter().enumerate().skip(1) {
+                        sink.AddLine(Vector2 {
+                            X: r.left + i as f32 * dx,
+                            Y: mid_y + sign * amp,
+                        });
+                    }
+                    sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                    sink.Close()?;
+                    dc.DrawGeometry(&geo, b, w, None);
+                }
+            }
+        }
+        Ok(())
+    };
+
+    if clamped <= 0.002 {
+        unsafe { dc.PushAxisAlignedClip(&r, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
+        let res = paint_strata(0.92);
+        unsafe { dc.PopAxisAlignedClip() };
+        return res;
+    }
+
+    let split_x = r.left + clamped * width;
+    let right_clip = rect(split_x, r.top, r.right, r.bottom);
+    unsafe { dc.PushAxisAlignedClip(&right_clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
+    paint_strata(0.42)?;
+    unsafe { dc.PopAxisAlignedClip() };
+
+    let left_clip = rect(r.left, r.top, split_x, r.bottom);
+    unsafe { dc.PushAxisAlignedClip(&left_clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
+    paint_strata(1.0)?;
+    unsafe { dc.PopAxisAlignedClip() };
+
+    if clamped < 0.998 {
+        let head = unsafe { dc.CreateSolidColorBrush(&gfx::color(0xF4F4F6, 0.88), None)? };
+        unsafe {
+            dc.DrawLine(
+                Vector2 {
+                    X: split_x,
+                    Y: r.top + 3.0,
+                },
+                Vector2 {
+                    X: split_x,
+                    Y: r.bottom - 3.0,
+                },
+                &head,
+                1.5,
+                None,
+            );
+        }
     }
     Ok(())
 }
@@ -485,10 +627,7 @@ impl App {
             dictation.as_ref(),
             || {},
         );
-        let theme = match mode {
-            Mode::Dictate => StrataTheme::Prismatic,
-            Mode::VoiceNote => StrataTheme::Botanical,
-        };
+        let theme = StrataTheme::Prismatic;
         self.rec = Some(Rec::Recording(Recording {
             channel,
             mode,
@@ -617,6 +756,7 @@ impl App {
                             channel: r.channel,
                             prepared,
                             samples,
+                            seed: r.meter.seed,
                         }));
                     }
                     Mode::Dictate => {
@@ -1310,8 +1450,13 @@ impl App {
                     (status.right - time_w - 8.0).max(status.left + 20.0),
                     BAR_H - 6.0,
                 );
-                let peaks = v.prepared.waveform.as_deref().unwrap_or(&[]);
-                draw_preview_bars(dc, bars_rect, peaks, progress)?;
+                let peaks = v
+                    .prepared
+                    .waveform
+                    .as_deref()
+                    .and_then(voice_note::decode_base64)
+                    .unwrap_or_default();
+                draw_preview_strata(g, dc, bars_rect, &peaks, progress, &v.seed)?;
                 let green_brush = g.solid(0x88BC6A)?;
                 crate::text::draw(
                     dc,

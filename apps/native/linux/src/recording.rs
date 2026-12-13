@@ -15,7 +15,7 @@ use super::{App, State};
 use crate::uploads::DraftFile;
 use caper_client::uploads::{Body, Prepared};
 use caper_client::voice_note::{
-    self, LiveDictation, Recorder, RecorderEvent, StrataMeter, StrataTheme,
+    self, LiveDictation, Recorder, RecorderEvent, StrataMeter, StrataSeed, StrataTheme,
 };
 use caper_client::worker::Command;
 use gtk::{cairo, gdk, glib, prelude::*};
@@ -81,6 +81,7 @@ pub(super) struct VoicePreview {
     origin: Origin,
     prepared: Arc<Prepared>,
     samples: Vec<i16>,
+    seed: StrataSeed,
 }
 
 /// A voice message sending on its own once uploaded, with the reply that
@@ -241,8 +242,13 @@ impl App {
                     } else {
                         0.0
                     };
-                    let peaks = preview.prepared.waveform.as_deref().unwrap_or(&[]);
-                    draw_preview_cairo(cr, width, height, peaks, progress);
+                    let peaks = preview
+                        .prepared
+                        .waveform
+                        .as_deref()
+                        .and_then(voice_note::decode_base64)
+                        .unwrap_or_default();
+                    draw_preview_cairo(cr, width, height, &peaks, progress, &preview.seed);
                 }
             });
             let row = &composer.dictation;
@@ -346,10 +352,7 @@ impl App {
         };
         let recorder =
             Recorder::start_with_prefix(prefix, input, gain, strength, live.as_ref(), || {});
-        let theme = match mode {
-            Mode::Dictate => StrataTheme::Prismatic,
-            Mode::VoiceNote => StrataTheme::Botanical,
-        };
+        let theme = StrataTheme::Prismatic;
         self.recording.replace(Some(Recording {
             origin,
             mode,
@@ -530,6 +533,7 @@ impl App {
                             origin: recording.origin,
                             prepared,
                             samples,
+                            seed: recording.meter.seed,
                         }));
                     }
                     Mode::Dictate => {
@@ -1146,58 +1150,115 @@ fn draw_strata_cairo(
     }
 }
 
-/// Draws static botanical preview waveform bars with playback progress for a stopped voice note.
-fn draw_preview_cairo(cr: &cairo::Context, width: i32, height: i32, peaks: &[u8], progress: f32) {
+/// Draws a static scrubbable Multi-strata prismatic waveform for a voice note.
+pub(crate) fn draw_preview_cairo(
+    cr: &cairo::Context,
+    width: i32,
+    height: i32,
+    peaks: &[u8],
+    progress: f32,
+    seed: &StrataSeed,
+) {
     let (w, h) = (f64::from(width), f64::from(height));
     if w <= 4.0 || h <= 4.0 {
         return;
     }
-    const BAR: f64 = 2.5;
-    const STEP: f64 = 5.0;
-    let count = ((w / STEP).floor() as usize).clamp(8, 96);
-    let levels = voice_note::bars(peaks, count);
-    let total_w = (count.saturating_sub(1) as f64) * STEP + BAR;
-    let x0 = ((w - total_w) * 0.5).max(0.0);
     let mid_y = h / 2.0;
-    let (r, g, b) = rgb_f64(0x77A659);
+    let pts = ((w / 4.5).round() as usize).clamp(32, 96);
+    let dx = w / (pts - 1) as f64;
+    let colors = seed.colors;
+    let clamped = f64::from(progress.clamp(0.0, 1.0));
 
-    for (i, lvl) in levels.iter().enumerate() {
-        let bar_h = 3.0_f64.max(f64::from(lvl.clamp(0.0, 1.0)) * (h - 6.0));
-        let x = x0 + i as f64 * STEP;
-        let frac = (i as f32 + 0.5) / count.max(1) as f32;
-        cr.set_source_rgba(r, g, b, if frac <= progress { 0.95 } else { 0.34 });
-        let top = mid_y - bar_h / 2.0;
-        let radius = (BAR / 2.0).min(bar_h / 2.0);
-        cr.new_sub_path();
-        cr.arc(
-            x + BAR - radius,
-            top + radius,
-            radius,
-            -std::f64::consts::FRAC_PI_2,
-            0.0,
-        );
-        cr.arc(
-            x + BAR - radius,
-            top + bar_h - radius,
-            radius,
-            0.0,
-            std::f64::consts::FRAC_PI_2,
-        );
-        cr.arc(
-            x + radius,
-            top + bar_h - radius,
-            radius,
-            std::f64::consts::FRAC_PI_2,
-            std::f64::consts::PI,
-        );
-        cr.arc(
-            x + radius,
-            top + radius,
-            radius,
-            std::f64::consts::PI,
-            1.5 * std::f64::consts::PI,
-        );
-        cr.close_path();
-        let _ = cr.fill();
+    let make_grad = |opacity: f64| -> cairo::LinearGradient {
+        let g = cairo::LinearGradient::new(0.0, mid_y, w, mid_y);
+        let (r0, g0, b0) = rgb_f64(colors[0]);
+        let (r1, g1, b1) = rgb_f64(colors[1]);
+        let (r2, g2, b2) = rgb_f64(colors[2]);
+        let (r3, g3, b3) = rgb_f64(colors[3]);
+        let (r4, g4, b4) = rgb_f64(colors[4]);
+        g.add_color_stop_rgba(0.0, r0, g0, b0, opacity * 0.72);
+        g.add_color_stop_rgba(0.25, r1, g1, b1, opacity);
+        g.add_color_stop_rgba(0.55, r2, g2, b2, opacity);
+        g.add_color_stop_rgba(0.82, r3, g3, b3, opacity);
+        g.add_color_stop_rgba(1.0, r4, g4, b4, opacity * 0.8);
+        g
+    };
+
+    let profiles: [Vec<f32>; 4] = [
+        StrataMeter::preview_profile(seed, peaks, 3, pts, h as f32),
+        StrataMeter::preview_profile(seed, peaks, 2, pts, h as f32),
+        StrataMeter::preview_profile(seed, peaks, 1, pts, h as f32),
+        StrataMeter::preview_profile(seed, peaks, 0, pts, h as f32),
+    ];
+
+    let paint_strata = |intensity: f64| {
+        for (idx, alpha) in [(0usize, 0.17 * intensity), (1usize, 0.22 * intensity)] {
+            let prof = &profiles[idx];
+            let fill = make_grad(alpha);
+            let _ = cr.set_source(&fill);
+            cr.new_path();
+            cr.move_to(0.0, mid_y - f64::from(prof[0]));
+            for (i, amp) in prof.iter().enumerate().skip(1) {
+                cr.line_to(i as f64 * dx, mid_y - f64::from(*amp));
+            }
+            for (i, amp) in prof.iter().enumerate().rev() {
+                cr.line_to(i as f64 * dx, mid_y + f64::from(*amp));
+            }
+            cr.close_path();
+            let _ = cr.fill();
+        }
+
+        let specs = [
+            (0usize, 1.0_f64, 0.50_f64),
+            (1, 1.55, 0.94),
+            (2, 1.15, 0.72),
+            (3, 1.0, 0.66),
+        ];
+        cr.set_line_cap(cairo::LineCap::Round);
+        cr.set_line_join(cairo::LineJoin::Round);
+        for (idx, stroke_w, alpha) in specs {
+            let prof = &profiles[idx];
+            let top = make_grad(alpha * intensity);
+            let bot = make_grad(alpha * intensity * 0.58);
+            for (sign, grad, lw) in [(-1.0_f64, &top, stroke_w), (1.0, &bot, stroke_w * 0.82)] {
+                let _ = cr.set_source(grad);
+                cr.set_line_width(lw);
+                cr.new_path();
+                cr.move_to(0.0, mid_y + sign * f64::from(prof[0]));
+                for (i, amp) in prof.iter().enumerate().skip(1) {
+                    cr.line_to(i as f64 * dx, mid_y + sign * f64::from(*amp));
+                }
+                let _ = cr.stroke();
+            }
+        }
+    };
+
+    if clamped <= 0.002 {
+        paint_strata(0.92);
+        return;
+    }
+
+    let split_x = clamped * w;
+    let _ = cr.save();
+    cr.rectangle(split_x, 0.0, w - split_x, h);
+    cr.clip();
+    paint_strata(0.42);
+    let _ = cr.restore();
+
+    let _ = cr.save();
+    cr.rectangle(0.0, 0.0, split_x, h);
+    cr.clip();
+    paint_strata(1.0);
+    let _ = cr.restore();
+
+    if clamped < 0.998 {
+        let (r, g, b) = rgb_f64(0xF4F4F6);
+        cr.set_source_rgba(r, g, b, 0.88);
+        cr.set_line_width(1.5);
+        cr.set_line_cap(cairo::LineCap::Round);
+        cr.new_path();
+        cr.move_to(split_x, 3.0);
+        cr.line_to(split_x, h - 3.0);
+        let _ = cr.stroke();
     }
 }

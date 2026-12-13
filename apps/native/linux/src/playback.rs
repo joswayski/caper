@@ -24,9 +24,6 @@ use std::time::Duration;
 const PLAYING_TICK: Duration = Duration::from_millis(33);
 const IDLE_TICK: Duration = Duration::from_secs(1);
 
-/// Waveform bars: 3 px wide, 5 px apart, as on the desktop.
-const BAR: f64 = 3.0;
-const PITCH: f64 = 5.0;
 /// The card's width: the desktop's, in a timeline wider than it.
 const WIDTH: i32 = 320;
 /// The transcript's, inside its rule (`.voice-transcript`).
@@ -582,35 +579,13 @@ pub fn chip(
     root
 }
 
-/// The bars that fit `width`, the played part (0–1) bright over the rest.
+/// Multi-strata prismatic waveform fitted to `width × height`, split at `played` (0–1).
 fn draw_wave(cr: &cairo::Context, width: i32, height: i32, peaks: Option<&str>, played: f32) {
-    let (width, height) = (f64::from(width), f64::from(height));
-    let count = (((width + PITCH - BAR) / PITCH).floor() as usize).max(1);
-    let levels = voice_note::bars(peaks, count);
-    cr.set_line_width(BAR);
-    cr.set_line_cap(cairo::LineCap::Round);
-    let draw = |cr: &cairo::Context| {
-        for (index, level) in levels.iter().enumerate() {
-            let x = index as f64 * PITCH + BAR / 2.0;
-            // Never shorter than its own width: silence reads as dots.
-            let half = ((f64::from(level.clamp(0.0, 1.0)) * height).max(BAR) - BAR) / 2.0;
-            cr.move_to(x, height / 2.0 - half);
-            cr.line_to(x, height / 2.0 + half);
-        }
-        let _ = cr.stroke();
-    };
-    // Muted at 45%, then text colour over the played part.
-    cr.set_source_rgba(0.725, 0.737, 0.745, 0.45);
-    draw(cr);
-    let played = f64::from(played.clamp(0.0, 1.0));
-    if played > 0.0 {
-        let _ = cr.save();
-        cr.rectangle(0.0, 0.0, width * played, height);
-        cr.clip();
-        cr.set_source_rgb(0.953, 0.957, 0.961);
-        draw(cr);
-        let _ = cr.restore();
-    }
+    let decoded = peaks
+        .and_then(voice_note::decode_base64)
+        .unwrap_or_default();
+    let seed = voice_note::StrataSeed::from_waveform(&decoded);
+    crate::app::recording::draw_preview_cairo(cr, width, height, &decoded, played, &seed);
 }
 
 /// "Transcribing…" while pending; the text in three lines until "View

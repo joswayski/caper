@@ -1,10 +1,9 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import { Pause, Play } from "lucide-react";
 import { haptics } from "../haptics.ts";
 import type { ChatAttachment } from "./types.ts";
+import { createStrataSeedFromWaveform, drawPreviewWaveform } from "./strata.ts";
 import {
-  barFill,
-  barsFor,
   claimVoicePlayback,
   decodeWaveform,
   formatVoiceDuration,
@@ -47,26 +46,52 @@ export function VoicePlayer({
   const pendingSeek = useRef<number>(undefined);
   const duration = attachment.durationMs || mediaDuration || 0;
   const waveform = useMemo(() => decodeWaveform(attachment.waveform), [attachment.waveform]);
-  // As many evenly spaced bars as fit the waveform's width.
+  const peaks = useMemo(() => resampleWaveform(waveform, 56), [waveform]);
+  const seed = useMemo(
+    () => createStrataSeedFromWaveform(waveform ?? attachment.waveform),
+    [waveform, attachment.waveform],
+  );
   const wave = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
   const timeEl = useRef<HTMLSpanElement>(null);
-  const [count, setCount] = useState(VOICE_BARS);
-  useLayoutEffect(() => {
-    const element = wave.current;
-    if (!element) return;
-    const measure = () => {
-      if (element.clientWidth) setCount(barsFor(element.clientWidth));
-    };
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, []);
-  const bars = useMemo(() => resampleWaveform(waveform, count), [waveform, count]);
   const currentPosition = playing ? positionRef.current : position;
   const progress = duration ? Math.min(1, currentPosition / duration) : 0;
   const started = playing || currentPosition > 0;
   positionRef.current = currentPosition;
+
+  const paintWave = useCallback(
+    (nextProgress: number) => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const w = canvas.clientWidth;
+      const h = canvas.clientHeight;
+      if (!w || !h) return;
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const cw = Math.round(w * dpr);
+      const ch = Math.round(h * dpr);
+      if (canvas.width !== cw || canvas.height !== ch) {
+        canvas.width = cw;
+        canvas.height = ch;
+      }
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      drawPreviewWaveform(ctx, w, h, peaks, nextProgress, seed);
+    },
+    [peaks, seed],
+  );
+
+  useLayoutEffect(() => {
+    paintWave(progress);
+    const element = wave.current;
+    if (!element) return;
+    const observer = new ResizeObserver(() => {
+      const current = duration ? Math.min(1, positionRef.current / duration) : 0;
+      paintWave(current);
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [paintWave, progress, duration]);
 
   useEffect(() => {
     if (!playing) return;
@@ -83,21 +108,9 @@ export function VoicePlayer({
       const ms = element.currentTime * 1_000;
       positionRef.current = ms;
       const nextProgress = duration ? Math.min(1, ms / duration) : 0;
+      paintWave(nextProgress);
       const waveEl = wave.current;
       if (waveEl) {
-        const children = waveEl.children;
-        for (let index = 0; index < children.length; index++) {
-          const bar = children[index] as HTMLElement;
-          const fill = barFill(index, children.length, nextProgress);
-          if (fill >= 1) {
-            if (!bar.hasAttribute("data-played")) bar.setAttribute("data-played", "true");
-            if (bar.style.getPropertyValue("--fill")) bar.style.removeProperty("--fill");
-          } else {
-            if (bar.hasAttribute("data-played")) bar.removeAttribute("data-played");
-            if (fill > 0) bar.style.setProperty("--fill", `${fill * 100}%`);
-            else if (bar.style.getPropertyValue("--fill")) bar.style.removeProperty("--fill");
-          }
-        }
         const second = Math.round(ms / 1_000);
         if (second !== lastSecond) {
           lastSecond = second;
@@ -118,7 +131,7 @@ export function VoicePlayer({
       cancelAnimationFrame(frame);
       clearTimeout(timer);
     };
-  }, [playing, duration, bars.length]);
+  }, [playing, duration, paintWave]);
   useEffect(() => {
     const element = audio.current;
     return () => {
@@ -205,19 +218,7 @@ export function VoicePlayer({
           event.preventDefault();
         }}
       >
-        {bars.map((height, index) => {
-          const fill = barFill(index, bars.length, progress);
-          return (
-            <span
-              key={index}
-              data-played={fill >= 1 || undefined}
-              style={{
-                height: `${height * 100}%`,
-                ...(fill > 0 && fill < 1 ? { "--fill": `${fill * 100}%` } : {}),
-              }}
-            />
-          );
-        })}
+        <canvas ref={canvasRef} className="chat-voice-wave-canvas" aria-hidden="true" />
       </div>
       <span ref={timeEl} className="chat-voice-time" aria-hidden="true">
         {time}
