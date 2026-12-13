@@ -82,6 +82,28 @@
   font-weight: 500;
 }
 
+/* The space chooser's arrow sits as far in as its text, not at the edge. */
+.add-emoji-select {
+  position: relative;
+  display: grid;
+}
+.space-field .add-emoji-select select {
+  appearance: none;
+  padding: 0 40px 0 12px;
+}
+.space-field .add-emoji-select select:focus {
+  border-color: var(--terracotta);
+  outline: 2px solid rgb(var(--accent-rgb) / 0.22);
+}
+.add-emoji-select > svg {
+  position: absolute;
+  top: 50%;
+  right: 14px;
+  color: var(--text-muted);
+  pointer-events: none;
+  transform: translateY(-50%);
+}
+
 /* Manage space -> Emoji, framed like the dialog's other sections (.member-manager). */
 .space-emoji-settings {
   display: grid;

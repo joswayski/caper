@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { ImagePlus } from "lucide-react";
+import { ChevronDown, ImagePlus } from "lucide-react";
 import { Dialog } from "./Dialog";
 import {
   closeAddEmoji,
@@ -147,13 +147,16 @@ function AddEmojiDialog({ initialSpaceId, onClose }: { initialSpaceId?: string; 
           {allowed.length > 1 && (
             <label className="space-field add-emoji-step">
               <strong>3. Add it to</strong>
-              <select value={chosen?.id} onChange={(event) => setSpaceId(event.target.value)}>
-                {allowed.map((space) => (
-                  <option key={space.id} value={space.id}>
-                    {space.name}
-                  </option>
-                ))}
-              </select>
+              <span className="add-emoji-select">
+                <select value={chosen?.id} onChange={(event) => setSpaceId(event.target.value)}>
+                  {allowed.map((space) => (
+                    <option key={space.id} value={space.id}>
+                      {space.name}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown size={16} aria-hidden="true" />
+              </span>
             </label>
           )}
           {error && (
