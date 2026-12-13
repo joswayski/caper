@@ -22,12 +22,12 @@ import CaperCore
         label.cell?.wraps = true
         button.font = NativeStyle.font(13, bold: true)
         button.toolTip = JumpToLatest.button
-        // Web's lift off the history: 0 8px 24px at 35% black. NSShadow
-        // offsets are in window coordinates, so -8 is downward.
+        // A soft lift off the history: 0 4px 16px at 28% black. NSShadow
+        // offsets are in window coordinates, so -4 is downward.
         let lift = NSShadow()
-        lift.shadowColor = NSColor.black.withAlphaComponent(0.35)
-        lift.shadowBlurRadius = 24
-        lift.shadowOffset = NSSize(width: 0, height: -8)
+        lift.shadowColor = NSColor.black.withAlphaComponent(0.28)
+        lift.shadowBlurRadius = 16
+        lift.shadowOffset = NSSize(width: 0, height: -4)
         shadow = lift
         [label, button].forEach { addSubview($0) }
         isHidden = true

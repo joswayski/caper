@@ -147,7 +147,7 @@ internal fun jumpToastCount(detached: Boolean, shown: Boolean, unseen: Int): Int
     Box(modifier.entrance(MOTION_FAST, dy = 6.dp)) {
         Box(
             Modifier.size(44.dp)
-                .dropShadow(shape, Shadow(24.dp, color = Color.Black.copy(alpha = 0.35f), offset = DpOffset(0.dp, 8.dp)))
+                .dropShadow(shape, Shadow(16.dp, color = Color.Black.copy(alpha = 0.28f), offset = DpOffset(0.dp, 4.dp)))
                 .clip(shape).background(SurfaceRaised)
                 .border(1.dp, if (unseen > 0) Terracotta else BorderSubtle, shape)
                 .clickable(onClick = onClick)
@@ -177,7 +177,7 @@ internal fun jumpToastCount(detached: Boolean, shown: Boolean, unseen: Int): Int
     val shape = PillShape
     Row(
         modifier.entrance(MOTION_FAST, dy = 6.dp)
-            .dropShadow(shape, Shadow(24.dp, color = Color.Black.copy(alpha = 0.35f), offset = DpOffset(0.dp, 8.dp)))
+            .dropShadow(shape, Shadow(16.dp, color = Color.Black.copy(alpha = 0.28f), offset = DpOffset(0.dp, 4.dp)))
             .background(SurfaceRaised, shape)
             .border(1.dp, if (unseen > 0) Terracotta else BorderSubtle, shape)
             .padding(start = 14.dp, top = 6.dp, end = 6.dp, bottom = 6.dp),

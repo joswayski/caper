@@ -30,8 +30,8 @@
   },
   "action": {
     "primary": "#f4f4f6",
-    "primaryHover": "#ffffff",
-    "primaryPress": "#e2e3e8",
+    "primaryHover": "#dfe0e5",
+    "primaryPress": "#cdced5",
     "onPrimary": "#090a0c"
   },
   "accent": {

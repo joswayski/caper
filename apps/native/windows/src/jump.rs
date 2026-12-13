@@ -34,11 +34,13 @@ const BUTTON_H: f32 = 30.0;
 const BUTTON_PAD: f32 = 12.0;
 /// From the history's bottom, and the least room left at either side.
 const INSET: f32 = 12.0;
-/// Room around the toast on its panel for its drop shadow (0 8px 24px,
-/// black at 35%, drawn as stacked translucent layers).
-const MARGIN: f32 = 24.0;
-const SHADOW_Y: f32 = 8.0;
-const SHADOW_LAYERS: u8 = 8;
+/// Room around the toast on its panel for its drop shadow (about 0 4px
+/// 16px): stacked translucent layers, packed close to the toast so it fades
+/// out smoothly instead of ending on a hard edge.
+const MARGIN: f32 = 18.0;
+const SHADOW_Y: f32 = 4.0;
+const SHADOW_SPREAD: f32 = 14.0;
+const SHADOW_LAYERS: u8 = 14;
 
 /// What a panel last drew: the state, the button's hover, keyboard focus,
 /// the scale and the toast's size.
@@ -119,7 +121,9 @@ fn paint(g: &gfx::Gfx, dc: &ID2D1DeviceContext, t: &Toast, look: Drawn) -> Resul
         )?
     };
     for k in (1..=SHADOW_LAYERS).rev() {
-        let s = f32::from(k) * (MARGIN - SHADOW_Y) / f32::from(SHADOW_LAYERS);
+        // Squared steps: most layers overlap near the toast, few reach out.
+        let f = f32::from(k) / f32::from(SHADOW_LAYERS);
+        let s = f * f * SHADOW_SPREAD;
         let r = gfx::rect(x - s, y + SHADOW_Y - s, x + t.w + s, y + SHADOW_Y + t.h + s);
         gfx::fill_round(dc, r, RADIUS_PILL, &shade);
     }

@@ -102,7 +102,7 @@ public struct CaperThemeDocument: Codable, Equatable, Sendable {
         ),
         borders: .init(default: "#24262f", translucent: "rgb(255 255 255 / 8%)", subtle: "rgb(255 255 255 / 5%)", rim: "rgb(255 255 255 / 6%)"),
         text: .init(primary: "#f4f4f6", message: "#e4e5ea", muted: "#8f919c", link: "#6eb8ff", linkHover: "#a3d3ff"),
-        action: .init(primary: "#f4f4f6", primaryHover: "#ffffff", primaryPress: "#e2e3e8", onPrimary: "#090a0c"),
+        action: .init(primary: "#f4f4f6", primaryHover: "#dfe0e5", primaryPress: "#cdced5", onPrimary: "#090a0c"),
         accent: .init(primary: "#4e7835", bright: "#77a659", softText: "#b9d9a3", surface: "#172314", border: "#3f612c"),
         brand: .init(caper: "#638e46", caperBright: "#7aa85c", resizeHighlight: "#2e3430"),
         status: .init(

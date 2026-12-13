@@ -377,10 +377,12 @@
 }
 @media (hover: hover) {
   .chat-jump-latest button:hover {
+    background: var(--action-hover);
     box-shadow: var(--btn-primary-shadow-hover);
   }
 }
 .chat-jump-latest button:active {
+  background: var(--action-press);
   box-shadow: var(--btn-primary-shadow-active);
 }
 /* The arrow and count badge belong to the phone layout below. */

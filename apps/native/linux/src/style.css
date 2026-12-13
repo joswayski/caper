@@ -22,8 +22,8 @@
 @define-color caper_accent_surface #172314;
 @define-color caper_accent_border #3f612c;
 @define-color caper_action #f4f4f6;
-@define-color caper_action_hover #ffffff;
-@define-color caper_action_press #e2e3e8;
+@define-color caper_action_hover #dfe0e5;
+@define-color caper_action_press #cdced5;
 @define-color caper_on_action #090a0c;
 @define-color caper_green #638e46;
 @define-color caper_resize_highlight #2e3430;
@@ -4587,7 +4587,7 @@ button.send.arriving {
   color: @caper_text;
   font-size: 13px;
   font-weight: 600;
-  box-shadow: 0 8px 24px alpha(black, 0.35);
+  box-shadow: 0 4px 16px alpha(black, 0.28);
 }
 
 .jump-latest.unread {

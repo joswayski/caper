@@ -24,8 +24,8 @@ pub const ACCENT_SOFT_TEXT: u32 = 0xB9D9A3;
 pub const ERROR: u32 = 0xFF9685;
 /// Primary actions (`.primary`): warm chalk white at rest, brighter on hover, darker pressed.
 pub const ACTION: u32 = 0xF4F4F6;
-pub const ACTION_HOVER: u32 = 0xFFFFFF;
-pub const ACTION_PRESS: u32 = 0xE2E3E8;
+pub const ACTION_HOVER: u32 = 0xDFE0E5;
+pub const ACTION_PRESS: u32 = 0xCDCED5;
 pub const CAPER: u32 = 0x638E46;
 /// Voice under way: live session emerald.
 pub const VOICE_GREEN: u32 = 0x4CC970;

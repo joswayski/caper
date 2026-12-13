@@ -24,11 +24,11 @@ final class JumpToLatestToast: UIView {
         backgroundColor = UIKitStyle.raised
         layer.cornerRadius = CaperTheme.Radius.popover
         layer.borderWidth = 1
-        // Web's lift off the history: 0 8px 24px at 35% black.
+        // A soft lift off the history: 0 4px 16px at 28% black.
         layer.shadowColor = UIColor.black.cgColor
-        layer.shadowOpacity = 0.35
-        layer.shadowRadius = 12
-        layer.shadowOffset = CGSize(width: 0, height: 8)
+        layer.shadowOpacity = 0.28
+        layer.shadowRadius = 8
+        layer.shadowOffset = CGSize(width: 0, height: 4)
 
         label.numberOfLines = 2
         label.lineBreakMode = .byWordWrapping

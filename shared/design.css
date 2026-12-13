@@ -27,8 +27,8 @@
   --terracotta: var(--accent);
   --terracotta-bright: var(--accent-bright);
   --action: #f4f4f6;
-  --action-hover: #ffffff;
-  --action-press: #e2e3e8;
+  --action-hover: #dfe0e5;
+  --action-press: #cdced5;
   --on-action: #090a0c;
   --caper: #638e46;
   --caper-bright: #7aa85c;
