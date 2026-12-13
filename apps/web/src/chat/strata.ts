@@ -1,8 +1,9 @@
 /**
- * Multi-strata Signal Drift waveform renderer used by inline dictation (prismatic
- * palette, randomized per session) and voice note recording (botanical palette).
- * Four decay-staggered amplitude rings drive smooth quadratic Bezier contours
- * with organic turbulence and a wide, soft left-edge fade.
+ * Multi-strata Signal Drift waveform renderer used by inline dictation and voice
+ * notes (live recording, inline preview, and sent voice-message playback), using
+ * randomized prismatic Update-shine colours. Four decay-staggered amplitude rings
+ * drive smooth quadratic Bezier contours with organic turbulence and a wide, soft
+ * left-edge fade.
  */
 
 export type Rgb = readonly [number, number, number];
@@ -73,6 +74,31 @@ export function createStrataSeed(theme: StrataTheme, random: () => number = Math
     speed: [range(2.6, 3.8), range(3.2, 4.6), range(3.8, 5.2), range(4.2, 5.8)],
     turbulence: [range(0.05, 0.1), range(0.08, 0.14), range(0.1, 0.17), range(0.12, 0.2)],
   };
+}
+
+/** Deterministic prismatic seed hashed from a voice note's waveform so each sent
+ * voice note has its own vibrant palette that stays stable across re-renders. */
+export function createStrataSeedFromWaveform(waveform?: Uint8Array | string | null): StrataSeed {
+  let h = 2166136261;
+  if (typeof waveform === "string") {
+    for (let i = 0; i < waveform.length; i++) {
+      h ^= waveform.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+  } else if (waveform) {
+    for (let i = 0; i < waveform.length; i++) {
+      h ^= waveform[i] ?? 0;
+      h = Math.imul(h, 16777619);
+    }
+  }
+  let state = h >>> 0 || 0x9e3779b9;
+  const next = () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  return createStrataSeed("prismatic", next);
 }
 
 /** Wide smooth left fade (left 38%) and soft right entry (right 6%). */
@@ -283,30 +309,161 @@ function buildMirroredPath(ctx: CanvasRenderingContext2D, xs: Float32Array, topY
   ctx.closePath();
 }
 
-/** Draws a static scrubbable bar waveform for the inline voice-note preview pill. */
+/** Draws a static scrubbable Multi-strata prismatic waveform for the inline voice-note preview pill. */
 export function drawPreviewWaveform(
   ctx: CanvasRenderingContext2D,
   width: number,
   height: number,
   peaks: readonly number[],
   progress: number,
-  colors: { played: string; unplayed: string },
+  seed: StrataSeed = createStrataSeed("prismatic"),
 ) {
   if (width <= 0 || height <= 0) return;
-  const barW = 2.4;
-  const step = 4.8;
-  const count = Math.max(12, Math.floor(width / step));
+  const clampedProgress = Math.max(0, Math.min(1, progress));
   const mid = height / 2;
-  for (let i = 0; i < count; i++) {
-    const u = count > 1 ? i / (count - 1) : 0;
-    const value = peaks.length ? peaks[Math.min(peaks.length - 1, Math.floor(u * peaks.length))] : 0.15;
-    const barH = Math.max(3, Math.max(0.12, value) * height * 0.88);
-    ctx.fillStyle = u <= progress ? colors.played : colors.unplayed;
-    const x = i * step + 1;
-    const y = mid - barH / 2;
+  const pts = Math.max(48, Math.min(96, Math.round(width / 4)));
+  const xs = new Float32Array(pts);
+  for (let i = 0; i < pts; i++) xs[i] = (i / (pts - 1)) * width;
+
+  // Smooth the recorded peaks with different radii per stratum so the 4 nested
+  // contours echo the live Multi-strata Signal Drift aesthetic.
+  const samplePeak = (u: number, radius: number): number => {
+    if (!peaks.length) return 0.18;
+    const center = u * (peaks.length - 1);
+    if (radius <= 0) {
+      const lo = Math.max(0, Math.min(peaks.length - 1, Math.floor(center)));
+      const hi = Math.min(peaks.length - 1, lo + 1);
+      const t = center - lo;
+      return peaks[lo] * (1 - t) + peaks[hi] * t;
+    }
+    let sum = 0;
+    let weight = 0;
+    const span = Math.ceil(radius * 2);
+    const base = Math.round(center);
+    for (let d = -span; d <= span; d++) {
+      const idx = Math.max(0, Math.min(peaks.length - 1, base + d));
+      const w = Math.exp(-((d * d) / (2 * radius * radius)));
+      sum += peaks[idx] * w;
+      weight += w;
+    }
+    return weight > 0 ? sum / weight : 0.18;
+  };
+
+  const radii = [2.6, 1.5, 0.7, 0.25] as const;
+  const profiles = ([3, 2, 1, 0] as const).map((k, idx) => {
+    const topY = new Float32Array(pts);
+    const botY = new Float32Array(pts);
+    const scale = SCALES[k];
+    const maxAmp = height * 0.45 * scale;
+    const fa = seed.freqA[k];
+    const pa = seed.phaseA[k];
+    const turb = seed.turbulence[k] * 0.6;
+    for (let i = 0; i < pts; i++) {
+      const u = i / (pts - 1);
+      // Soft symmetric edge feather (8% each side) so the whole clip stays visible for scrubbing.
+      const edgeL = Math.sin(Math.min(1, u / 0.08) * (Math.PI / 2));
+      const edgeR = Math.sin(Math.min(1, (1 - u) / 0.08) * (Math.PI / 2));
+      const env = Math.max(0.18, edgeL * edgeR);
+      const raw = samplePeak(u, radii[idx]);
+      const v = Math.max(0.06, Math.min(1, raw ** 0.78));
+      const ripple = 1 + turb * Math.sin(u * fa * 0.65 + pa);
+      const amp = Math.max(0.8 * env, v * ripple * maxAmp * env);
+      topY[i] = mid - amp;
+      botY[i] = mid + amp;
+    }
+    return { k, topY, botY };
+  });
+
+  const [c0, c1, c2, c3, c4] = seed.colors;
+  const strataColors: readonly [Rgb, Rgb, Rgb, Rgb] = [c4, c2, c1, c0];
+  const prismHighlight = c3;
+
+  const paintStrata = (intensity: number) => {
+    const fillSpecs: readonly { profileIndex: number; alphaL: number; alphaR: number }[] = [
+      { profileIndex: 0, alphaL: 0.14 * intensity, alphaR: 0.2 * intensity },
+      { profileIndex: 1, alphaL: 0.18 * intensity, alphaR: 0.26 * intensity },
+    ];
+    for (const spec of fillSpecs) {
+      const p = profiles[spec.profileIndex];
+      const grad = ctx.createLinearGradient(0, 0, width, 0);
+      grad.addColorStop(0, rgba(c0, spec.alphaL * 0.55));
+      grad.addColorStop(0.28, rgba(c1, spec.alphaL));
+      grad.addColorStop(0.62, rgba(c2, (spec.alphaL + spec.alphaR) * 0.6));
+      grad.addColorStop(0.88, rgba(c3, spec.alphaR));
+      grad.addColorStop(1, rgba(c4, spec.alphaL * 0.55));
+      buildMirroredPath(ctx, xs, p.topY, p.botY);
+      ctx.fillStyle = grad;
+      ctx.fill();
+    }
+
+    const lineSpecs = [
+      { lwTop: 1.0, lwBot: 0.9, alphaMid: 0.42 * intensity, alphaPeak: 0.58 * intensity, botRatio: 0.58 },
+      { lwTop: 1.55, lwBot: 1.15, alphaMid: 0.85 * intensity, alphaPeak: 0.98 * intensity, botRatio: 0.56 },
+      { lwTop: 1.15, lwBot: 1.0, alphaMid: 0.62 * intensity, alphaPeak: 0.82 * intensity, botRatio: 0.58 },
+      { lwTop: 1.0, lwBot: 0.9, alphaMid: 0.54 * intensity, alphaPeak: 0.78 * intensity, botRatio: 0.62 },
+    ] as const;
+
+    for (let i = 0; i < profiles.length; i++) {
+      const p = profiles[i];
+      const spec = lineSpecs[i];
+      const primary = strataColors[p.k];
+      const secondary = seed.colors[(p.k + 2) % seed.colors.length];
+      const grad = ctx.createLinearGradient(0, 0, width, 0);
+      grad.addColorStop(0, rgba(primary, spec.alphaMid * 0.65));
+      grad.addColorStop(0.25, rgba(primary, spec.alphaMid));
+      grad.addColorStop(0.55, rgba(secondary, spec.alphaPeak));
+      grad.addColorStop(0.82, rgba(i === 1 ? [238, 240, 246] : prismHighlight, spec.alphaPeak));
+      grad.addColorStop(1, rgba(c4, spec.alphaMid * 0.75));
+
+      ctx.strokeStyle = grad;
+      ctx.lineWidth = spec.lwTop;
+      ctx.beginPath();
+      traceSmoothCurve(ctx, xs, p.topY);
+      ctx.stroke();
+
+      ctx.globalAlpha = spec.botRatio;
+      ctx.lineWidth = spec.lwBot;
+      ctx.beginPath();
+      traceSmoothCurve(ctx, xs, p.botY);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+  };
+
+  if (clampedProgress <= 0.002) {
+    // At rest (0:00): show the full vivid prismatic waveform so it looks vibrant immediately.
+    paintStrata(0.92);
+    return;
+  }
+
+  const splitX = clampedProgress * width;
+
+  // Unplayed region (right of playhead): softly dimmed prismatic, never flat gray.
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(splitX, 0, Math.max(0, width - splitX), height);
+  ctx.clip();
+  paintStrata(0.42);
+  ctx.restore();
+
+  // Played region (left of playhead): full luminous prismatic.
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, 0, splitX, height);
+  ctx.clip();
+  paintStrata(1.0);
+  ctx.restore();
+
+  // Crisp chalk playhead marker while playing or scrubbed.
+  if (clampedProgress < 0.998) {
+    ctx.save();
+    ctx.strokeStyle = "rgba(244, 244, 246, 0.88)";
+    ctx.lineWidth = 1.5;
+    ctx.lineCap = "round";
     ctx.beginPath();
-    if (ctx.roundRect) ctx.roundRect(x, y, barW, barH, 1.2);
-    else ctx.rect(x, y, barW, barH);
-    ctx.fill();
+    ctx.moveTo(splitX, 3);
+    ctx.lineTo(splitX, height - 3);
+    ctx.stroke();
+    ctx.restore();
   }
 }

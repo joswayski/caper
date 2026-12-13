@@ -29,9 +29,6 @@ pub const TIMER_PLAYBACK: usize = 14;
 pub const BAR_H: f32 = 48.0;
 const MIN_W: f32 = 180.0;
 const MAX_W: f32 = 320.0;
-/// Waveform bars: 3 px wide, 5 px apart.
-const WAVE_BAR: f32 = 3.0;
-const WAVE_PITCH: f32 = 5.0;
 /// The transcript sits right of its 2 px rule.
 const RULE_PAD: f32 = 12.0;
 const TOGGLE_H: f32 = 18.0;
@@ -323,8 +320,7 @@ pub fn draw(
     Ok(())
 }
 
-/// The bars that fit `r`, the played part (0–1) in text colour over the
-/// muted rest.
+/// Multi-strata prismatic waveform fitted to `r`, split at `played` (0–1).
 pub fn waveform(
     g: &Gfx,
     dc: &ID2D1DeviceContext,
@@ -332,37 +328,11 @@ pub fn waveform(
     peaks: Option<&str>,
     played: f32,
 ) -> Result<()> {
-    let width = r.right - r.left;
-    let height = r.bottom - r.top;
-    let count = (((width + WAVE_PITCH - WAVE_BAR) / WAVE_PITCH).floor() as usize).max(1);
-    let levels = voice_note::bars(peaks, count);
-    let split = r.left + width * played.clamp(0.0, 1.0);
-    let rest =
-        unsafe { dc.CreateSolidColorBrush(&gfx::color(crate::theme::text_muted(), 0.45), None)? };
-    for (k, level) in levels.iter().enumerate() {
-        let x = r.left + k as f32 * WAVE_PITCH;
-        // Never shorter than its own width: silence reads as dots.
-        let h = (level.clamp(0.0, 1.0) * height).max(WAVE_BAR);
-        let bar = rect(
-            x,
-            r.top + (height - h) / 2.0,
-            x + WAVE_BAR,
-            r.top + (height + h) / 2.0,
-        );
-        fill_round(dc, bar, WAVE_BAR / 2.0, &rest);
-        // The boundary bar is lit as far as it has played.
-        if split > x {
-            unsafe {
-                dc.PushAxisAlignedClip(
-                    &rect(x, bar.top - 1.0, split.min(x + WAVE_BAR), bar.bottom + 1.0),
-                    D2D1_ANTIALIAS_MODE_ALIASED,
-                );
-            }
-            fill_round(dc, bar, WAVE_BAR / 2.0, &g.brushes.text);
-            unsafe { dc.PopAxisAlignedClip() };
-        }
-    }
-    Ok(())
+    let decoded = peaks
+        .and_then(voice_note::decode_base64)
+        .unwrap_or_default();
+    let seed = voice_note::StrataSeed::from_waveform(&decoded);
+    crate::recording::draw_preview_strata(g, dc, r, &decoded, played, &seed)
 }
 
 /// The player id of a recording staged in the composer: stable while it

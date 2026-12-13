@@ -60,6 +60,40 @@ public struct VoiceStrataSeed: Equatable, Sendable {
             jitter: Double.random(in: 0.72...1.32)
         )
     }
+
+    /// Deterministic prismatic seed hashed from waveform bytes so each sent voice
+    /// note keeps its own randomized prismatic palette across redraws.
+    public static func fromWaveform(_ waveform: [UInt8]?) -> VoiceStrataSeed {
+        var h: UInt64 = 0xcbf29ce484222325
+        if let bytes = waveform {
+            for b in bytes {
+                h ^= UInt64(b)
+                h = h &* 0x100000001b3
+            }
+        }
+        var state = h == 0 ? 0x9e3779b97f4a7c15 : h
+        func nextUnit() -> Double {
+            state &+= 0x9e3779b97f4a7c15
+            var z = state
+            z = (z ^ (z >> 30)) &* 0xbf58476d1ce4e5b9
+            z = (z ^ (z >> 27)) &* 0x94d049bb133111eb
+            z = z ^ (z >> 31)
+            return Double(z >> 11) / Double(1 << 53)
+        }
+        var palette = prismaticPalette
+        for i in stride(from: palette.count - 1, through: 1, by: -1) {
+            let j = Int(nextUnit() * Double(i + 1)) % (i + 1)
+            palette.swapAt(i, j)
+        }
+        return VoiceStrataSeed(
+            colors: palette,
+            freqA: 2.3 + nextUnit() * 2.1,
+            freqB: 5.5 + nextUnit() * 3.5,
+            phaseA: nextUnit() * Double.pi * 2,
+            phaseB: nextUnit() * Double.pi * 2,
+            jitter: 0.72 + nextUnit() * 0.60
+        )
+    }
 }
 
 /// Staggered 4-layer Multi-strata ring buffer with organic turbulence and wide 38% left fade.
@@ -227,31 +261,158 @@ public struct VoiceStrataMeter: Sendable {
         }
     }
 
-    /// Draws static scrubbable botanical preview bars for a stopped voice note.
-    public static func drawPreviewBars(in context: CGContext, rect: CGRect, waveform: [UInt8]?, progress: Double) {
+    /// Draws a static scrubbable Multi-strata prismatic waveform for voice-note
+    /// preview pills and sent voice messages.
+    public static func drawPreviewWave(
+        in context: CGContext,
+        rect: CGRect,
+        waveform: [UInt8]?,
+        progress: Double,
+        seed: VoiceStrataSeed? = nil
+    ) {
         guard rect.width > 4, rect.height > 4 else { return }
-        let barW: CGFloat = 3.0
-        let gap: CGFloat = 2.0
-        let step = barW + gap
-        let count = max(1, Int((rect.width + gap) / step))
-        let samples = VoiceWaveform.resample(waveform, count: count)
+        let activeSeed = seed ?? VoiceStrataSeed.fromWaveform(waveform)
         let midY = rect.midY
-        let maxH = max(4.0, rect.height - 2.0)
+        let points = max(28, min(88, Int((rect.width / 4.5).rounded())))
+        let dx = rect.width / CGFloat(points - 1)
+        let peaks = VoiceWaveform.resample(waveform, count: 56)
+        let clamped = min(1.0, max(0.0, progress))
+        let space = CGColorSpaceCreateDeviceRGB()
 
-        let playedColor = CGColor(srgbRed: 0.467, green: 0.651, blue: 0.349, alpha: 0.96)   // #77A659
-        let unplayedColor = CGColor(srgbRed: 0.467, green: 0.651, blue: 0.349, alpha: 0.32)
-
-        for (index, norm) in samples.enumerated() {
-            let h = max(3.0, CGFloat(norm) * maxH)
-            let x = rect.minX + CGFloat(index) * step
-            let y = midY - h / 2.0
-            let barRect = CGRect(x: x, y: y, width: barW, height: h)
-            let fill = VoicePlaybackPosition.playedFill(progress: progress, bar: index, count: count)
-            context.setFillColor(fill >= 0.5 ? playedColor : unplayedColor)
-            let path = CGPath(roundedRect: barRect, cornerWidth: barW / 2.0, cornerHeight: barW / 2.0, transform: nil)
-            context.addPath(path)
-            context.fillPath()
+        let makeGradient: (Double) -> CGGradient? = { opacity in
+            let stops: [(CGFloat, Double)] = [
+                (0.0, opacity * 0.72),
+                (0.25, opacity),
+                (0.55, opacity),
+                (0.82, opacity),
+                (1.0, opacity * 0.80),
+            ]
+            var comps: [CGFloat] = []
+            var locs: [CGFloat] = []
+            for (idx, (loc, a)) in stops.enumerated() {
+                let c = activeSeed.colors[idx % activeSeed.colors.count]
+                comps.append(contentsOf: [CGFloat(c.r), CGFloat(c.g), CGFloat(c.b), CGFloat(min(1, max(0, a)))])
+                locs.append(loc)
+            }
+            return CGGradient(colorSpace: space, colorComponents: comps, locations: locs, count: stops.count)
         }
+
+        let radii: [Double] = [2.6, 1.5, 0.7, 0.25]
+        let scales: [Double] = [1.08, 0.90, 0.68, 0.42]
+        func samplePeak(_ u: Double, radius: Double) -> Double {
+            guard !peaks.isEmpty else { return 0.18 }
+            let center = u * Double(peaks.count - 1)
+            let span = Int(ceil(radius * 2.0))
+            let base = Int(center.rounded())
+            let last = peaks.count - 1
+            var sum = 0.0
+            var weight = 0.0
+            for d in -span...span {
+                let idx = min(last, max(0, base + d))
+                let w = exp(-(Double(d * d)) / (2.0 * radius * radius))
+                sum += peaks[idx] * w
+                weight += w
+            }
+            return weight > 0 ? sum / weight : 0.18
+        }
+
+        var profiles: [[CGFloat]] = []
+        profiles.reserveCapacity(4)
+        for layer in 0..<4 {
+            let maxAmp = Double(rect.height) * 0.45 * scales[layer]
+            let r = radii[layer]
+            var prof: [CGFloat] = []
+            prof.reserveCapacity(points)
+            for i in 0..<points {
+                let u = Double(i) / Double(points - 1)
+                let edgeL = sin(min(1.0, u / 0.08) * (.pi / 2.0))
+                let edgeR = sin(min(1.0, (1.0 - u) / 0.08) * (.pi / 2.0))
+                let env = max(0.18, edgeL * edgeR)
+                let v = min(1.0, max(0.06, pow(samplePeak(u, radius: r), 0.78)))
+                let ripple = 1.0 + 0.09 * activeSeed.jitter * sin(u * activeSeed.freqA * 3.1 + activeSeed.phaseA + Double(layer) * 0.9)
+                prof.append(CGFloat(max(0.8 * env, v * ripple * maxAmp * env)))
+            }
+            profiles.append(prof)
+        }
+
+        func paintStrata(intensity: Double) {
+            for (idx, alpha) in [(0, 0.17 * intensity), (1, 0.22 * intensity)] {
+                let prof = profiles[idx]
+                let path = CGMutablePath()
+                path.move(to: CGPoint(x: rect.minX, y: midY - prof[0]))
+                for i in 1..<points {
+                    path.addLine(to: CGPoint(x: rect.minX + CGFloat(i) * dx, y: midY - prof[i]))
+                }
+                for i in stride(from: points - 1, through: 0, by: -1) {
+                    path.addLine(to: CGPoint(x: rect.minX + CGFloat(i) * dx, y: midY + prof[i]))
+                }
+                path.closeSubpath()
+                if let grad = makeGradient(alpha) {
+                    context.saveGState()
+                    context.addPath(path)
+                    context.clip()
+                    context.drawLinearGradient(grad, start: CGPoint(x: rect.minX, y: midY), end: CGPoint(x: rect.maxX, y: midY), options: [])
+                    context.restoreGState()
+                }
+            }
+
+            let specs: [(Int, CGFloat, Double)] = [(0, 1.0, 0.50), (1, 1.55, 0.94), (2, 1.15, 0.72), (3, 1.0, 0.66)]
+            for (idx, lw, alpha) in specs {
+                let prof = profiles[idx]
+                for (sign, mult, w) in [(CGFloat(-1), 1.0, lw), (CGFloat(1), 0.58, lw * 0.82)] {
+                    let strokePath = CGMutablePath()
+                    strokePath.move(to: CGPoint(x: rect.minX, y: midY + sign * prof[0]))
+                    for i in 1..<points {
+                        strokePath.addLine(to: CGPoint(x: rect.minX + CGFloat(i) * dx, y: midY + sign * prof[i]))
+                    }
+                    if let grad = makeGradient(alpha * intensity * mult) {
+                        context.saveGState()
+                        context.addPath(strokePath)
+                        context.setLineWidth(w)
+                        context.setLineCap(.round)
+                        context.setLineJoin(.round)
+                        context.replacePathWithStrokedPath()
+                        context.clip()
+                        context.drawLinearGradient(grad, start: CGPoint(x: rect.minX, y: midY), end: CGPoint(x: rect.maxX, y: midY), options: [])
+                        context.restoreGState()
+                    }
+                }
+            }
+        }
+
+        if clamped <= 0.002 {
+            context.saveGState()
+            context.clip(to: rect)
+            paintStrata(intensity: 0.92)
+            context.restoreGState()
+            return
+        }
+
+        let splitX = rect.minX + CGFloat(clamped) * rect.width
+        context.saveGState()
+        context.clip(to: CGRect(x: splitX, y: rect.minY, width: rect.maxX - splitX, height: rect.height))
+        paintStrata(intensity: 0.42)
+        context.restoreGState()
+
+        context.saveGState()
+        context.clip(to: CGRect(x: rect.minX, y: rect.minY, width: splitX - rect.minX, height: rect.height))
+        paintStrata(intensity: 1.0)
+        context.restoreGState()
+
+        if clamped < 0.998 {
+            context.saveGState()
+            context.setStrokeColor(CGColor(srgbRed: 0.957, green: 0.957, blue: 0.965, alpha: 0.88))
+            context.setLineWidth(1.5)
+            context.setLineCap(.round)
+            context.move(to: CGPoint(x: splitX, y: rect.minY + 3))
+            context.addLine(to: CGPoint(x: splitX, y: rect.maxY - 3))
+            context.strokePath()
+            context.restoreGState()
+        }
+    }
+
+    public static func drawPreviewBars(in context: CGContext, rect: CGRect, waveform: [UInt8]?, progress: Double) {
+        drawPreviewWave(in: context, rect: rect, waveform: waveform, progress: progress, seed: nil)
     }
 }
 

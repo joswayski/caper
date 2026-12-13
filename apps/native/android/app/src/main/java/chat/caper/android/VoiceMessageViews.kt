@@ -99,15 +99,11 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -386,37 +382,21 @@ internal object VoicePlayback {
 
 // --- Waveform drawing ------------------------------------------------------------------------------
 
-private val BarWidth = 3.dp
-private val BarGap = 2.dp
-private val BarMinHeight = 3.dp
-
-/** One bar: fully rounded caps, vertically centred, at least [BarMinHeight] tall so silence is a neat line. */
-private fun DrawScope.waveformBar(x: Float, level: Float, color: Color) {
-    val width = BarWidth.toPx()
-    val height = maxOf(BarMinHeight.toPx(), level.coerceIn(0f, 1f) * size.height)
-    drawRoundRect(color, Offset(x, (size.height - height) / 2), Size(width, height), CornerRadius(width / 2))
-}
-
 /**
- * The stored waveform as evenly spaced bars across the width (linear interpolation of the 64
- * levels), the played part in the text colour and the rest muted; the bar at [progress] is
- * partly filled.
+ * Multi-strata prismatic waveform for sent voice messages, staged voice chips, and
+ * inline voice-note previews, split at [progress] with a chalk playhead.
  */
-private fun Modifier.waveform(levels: FloatArray?, progress: () -> Float, unplayed: Color): Modifier = drawWithCache {
-    val bar = BarWidth.toPx()
-    val gap = BarGap.toPx()
-    val count = maxOf(1, ((size.width + gap) / (bar + gap)).toInt())
-    val heights = VoiceMessages.interpolate(levels, count)
-    // Centre the bar run in the width.
-    val inset = (size.width - (count * bar + (count - 1) * gap)) / 2
+private fun Modifier.waveform(
+    levels: FloatArray?,
+    progress: () -> Float,
+    unplayed: Color,
+    seed: VoiceStrataSeed? = null,
+): Modifier = drawWithCache {
+    val activeSeed = seed ?: VoiceStrataSeed.fromWaveform(levels)
+    @Suppress("UNUSED_VARIABLE")
+    val ignored = unplayed
     onDrawBehind {
-        val played = progress()
-        heights.forEachIndexed { index, level ->
-            val x = inset + index * (bar + gap)
-            val fill = VoiceMessages.playedFraction(x / size.width, (x + bar) / size.width, played)
-            if (fill < 1f) waveformBar(x, level, unplayed)
-            if (fill > 0f) clipRect(left = x, right = x + bar * fill) { waveformBar(x, level, Text) }
-        }
+        drawPreviewStrataWave(activeSeed, levels, progress())
     }
 }
 
@@ -856,7 +836,7 @@ private class VoiceNoteRecorder(context: Context) {
         elapsedMs = prefixDurationMs
         lift = 0f
         live.clear()
-        strataMeter.reset(if (dictate) VoiceStrataTheme.PRISMATIC else VoiceStrataTheme.BOTANICAL)
+        strataMeter.reset(VoiceStrataTheme.PRISMATIC)
         bars = emptyList()
         notice = null
         view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
@@ -1305,7 +1285,7 @@ private val BotanicalInk = Color(0xFF090A0C)
                             VoicePlayback.seek(context, previewId, { preview.file.toURI().toString() }, targetMs) {}
                         }
                     }
-                    .waveform(levels, { progress }, BotanicalAccent.copy(alpha = 0.32f)),
+                    .waveform(levels, { progress }, BotanicalAccent.copy(alpha = 0.32f), seed = state.strataMeter.seed),
             )
 
             Text(

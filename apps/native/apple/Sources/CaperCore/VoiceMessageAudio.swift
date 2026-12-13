@@ -218,7 +218,7 @@ final class VoiceMessageRecorder {
         self.owner = owner
         self.resumingFrom = prior
         self.prefixDurationMs = prior?.durationMs ?? 0
-        self.strataMeter.reset(theme: dictating ? .prismatic : .botanical)
+        self.strataMeter.reset(theme: .prismatic)
         phase = .starting
         clearNotice(for: owner)
         // Stop any playing voice message when recording starts.

@@ -152,6 +152,17 @@ impl StrataSeed {
             .map_or(0xCAFE_BABE, |d| d.as_nanos() as u64);
         Self::from_seed(theme, nanos)
     }
+
+    /// Deterministic prismatic seed derived from a voice note's waveform peaks so each
+    /// sent voice note keeps its own vibrant palette across redraws.
+    pub fn from_waveform(peaks: &[u8]) -> Self {
+        let mut h: u64 = 0xcbf29ce484222325;
+        for &b in peaks {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        Self::from_seed(StrataTheme::Prismatic, h)
+    }
 }
 
 /// Wide smooth left fade (left 38%) and soft right entry (right 6%).
@@ -294,6 +305,55 @@ impl StrataMeter {
                         * ((u * fa - t * sp + pa).sin() * 0.65
                             + (u * fb + t * sp * 0.62 + pb).sin() * 0.35);
                 (0.55 * env).max(v.powf(0.88) * ripple * max_amp * env)
+            })
+            .collect()
+    }
+
+    /// Computes static smoothed Multi-strata half-height offsets from recorded waveform
+    /// `peaks` (0–255) for the inline voice-note preview pill.
+    pub fn preview_profile(
+        seed: &StrataSeed,
+        peaks: &[u8],
+        k: usize,
+        pts: usize,
+        height: f32,
+    ) -> Vec<f32> {
+        const RADII: [f32; 4] = [0.25, 0.7, 1.5, 2.6];
+        let max_amp = height * 0.45 * STRATA_SCALES[k];
+        let fa = seed.freq_a[k];
+        let pa = seed.phase_a[k];
+        let turb = seed.turbulence[k] * 0.6;
+        let radius = RADII[k];
+        let denom = (pts.saturating_sub(1)).max(1) as f32;
+
+        let sample_peak = |u: f32| -> f32 {
+            if peaks.is_empty() {
+                return 0.18;
+            }
+            let center = u * (peaks.len().saturating_sub(1)) as f32;
+            let span = (radius * 2.0).ceil() as isize;
+            let base = center.round() as isize;
+            let last = (peaks.len() - 1) as isize;
+            let mut sum = 0.0_f32;
+            let mut weight = 0.0_f32;
+            for d in -span..=span {
+                let idx = (base + d).clamp(0, last) as usize;
+                let w = (-((d as f32) * (d as f32)) / (2.0 * radius * radius)).exp();
+                sum += (peaks[idx] as f32 / 255.0) * w;
+                weight += w;
+            }
+            if weight > 0.0 { sum / weight } else { 0.18 }
+        };
+
+        (0..pts)
+            .map(|i| {
+                let u = i as f32 / denom;
+                let edge_l = ((u / 0.08).min(1.0) * std::f32::consts::FRAC_PI_2).sin();
+                let edge_r = (((1.0 - u) / 0.08).min(1.0) * std::f32::consts::FRAC_PI_2).sin();
+                let env = (edge_l * edge_r).max(0.18);
+                let v = sample_peak(u).powf(0.78).clamp(0.06, 1.0);
+                let ripple = 1.0 + turb * (u * fa * 0.65 + pa).sin();
+                (0.8 * env).max(v * ripple * max_amp * env)
             })
             .collect()
     }

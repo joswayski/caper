@@ -109,10 +109,7 @@ struct VoiceProgressWaveform: View {
     }
 }
 
-/// Evenly spaced 3-point bars with fully rounded caps and a 2-point gap,
-/// vertically centred, at least 3 points tall so silence is a neat flat line.
-/// Played bars (the boundary one partly) draw in the text colour. The live
-/// recording meter is `VoiceLiveBars`.
+/// Multi-strata prismatic waveform for sent voice messages and inline voice-note previews.
 struct VoiceWaveformBars: View {
     enum Source: Equatable {
         /// A sent note's waveform bytes (nil: flat line), linearly resampled to fit.
@@ -120,6 +117,7 @@ struct VoiceWaveformBars: View {
     }
     let source: Source
     var playedFraction: Double = 0
+    var seed: VoiceStrataSeed? = nil
     var barWidth: CGFloat = 3
     var gap: CGFloat = 2
     var minimumHeight: CGFloat = 3
@@ -128,33 +126,21 @@ struct VoiceWaveformBars: View {
 
     var body: some View {
         Canvas { context, size in
-            let step = barWidth + gap
-            let count = VoiceWaveform.barCount(available: Double(size.width), width: Double(barWidth), gap: Double(gap))
             switch source {
             case .waveform(let bytes):
-                for (index, value) in VoiceWaveform.resample(bytes, count: count).enumerated() {
-                    let rect = bar(x: CGFloat(index) * step, value: value, size: size)
-                    let fill = VoicePlaybackPosition.playedFill(progress: playedFraction, bar: index, count: count)
-                    draw(&context, rect, fill: CGFloat(fill))
+                context.withCGContext { cg in
+                    VoiceStrataMeter.drawPreviewWave(
+                        in: cg,
+                        rect: CGRect(origin: .zero, size: size),
+                        waveform: bytes,
+                        progress: playedFraction,
+                        seed: seed
+                    )
                 }
             }
         }
         .clipped()
         .accessibilityHidden(true)
-    }
-
-    private func bar(x: CGFloat, value: Double, size: CGSize) -> CGRect {
-        let height = min(size.height, max(minimumHeight, CGFloat(value) * size.height))
-        return CGRect(x: x, y: (size.height - height) / 2, width: barWidth, height: height)
-    }
-
-    private func draw(_ context: inout GraphicsContext, _ rect: CGRect, fill: CGFloat) {
-        let shape = Path(roundedRect: rect, cornerRadius: barWidth / 2)
-        if fill < 1 { context.fill(shape, with: .color(unplayed)) }
-        guard fill > 0 else { return }
-        var playedPart = context
-        playedPart.clip(to: Path(CGRect(x: rect.minX, y: rect.minY, width: rect.width * fill, height: rect.height)))
-        playedPart.fill(shape, with: .color(played))
     }
 }
 
@@ -749,8 +735,7 @@ struct VoiceRecordingBar: View {
                 TimelineView(.animation(paused: !playing)) { _ in
                     let progress = player.localProgress(for: recording)
                     VoiceWaveformBars(source: .waveform(recording.waveform), playedFraction: progress,
-                                      played: Color(red: 0.467, green: 0.651, blue: 0.349),
-                                      unplayed: Color(red: 0.467, green: 0.651, blue: 0.349).opacity(0.32))
+                                      seed: recorder.strataMeter.seed)
                 }
                 .contentShape(Rectangle())
                 .onTapGesture(coordinateSpace: .local) { location in

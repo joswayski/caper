@@ -78,31 +78,52 @@ import QuartzCore
     }
 }
 
-/// Both tile implementations use the same waveform geometry and playback
-/// clock. The clipping layer preserves the partly played boundary bar.
+/// Draws a static Multi-strata prismatic waveform for sent and staged voice messages
+/// on both AppKit and UIKit.
 @MainActor final class NativeVoiceWaveform {
     let layer = CALayer()
-    private let unplayed = CAShapeLayer(), played = CAShapeLayer(), clip = CALayer()
+    private var lastBytes: [UInt8]?
+    private var seed: VoiceStrataSeed?
     init(playedColor: CGColor, unplayedColor: CGColor) {
-        unplayed.fillColor = unplayedColor; played.fillColor = playedColor
-        clip.masksToBounds = true; clip.addSublayer(played)
-        layer.addSublayer(unplayed); layer.addSublayer(clip)
+        _ = (playedColor, unplayedColor)
+        layer.contentsScale = 2
+        layer.contentsGravity = .resize
     }
     func update(_ voice: ChatAttachment?, frame: CGRect) {
         CATransaction.begin(); CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
         layer.frame = frame; layer.isHidden = voice == nil
-        guard let voice else { return }
-        let path = CGMutablePath(), width = frame.width, height = frame.height
-        let count = VoiceWaveform.barCount(available: width, width: 3, gap: 2)
-        for (index, value) in VoiceWaveform.resample(voice.waveformBytes, count: count).enumerated() {
-            let barHeight = max(3, CGFloat(value) * height)
-            path.addRoundedRect(in: CGRect(x: CGFloat(index) * 5, y: (height - barHeight) / 2, width: 3, height: barHeight), cornerWidth: 1.5, cornerHeight: 1.5)
+        guard let voice, frame.width > 2, frame.height > 2 else {
+            layer.contents = nil
+            return
         }
-        unplayed.frame = layer.bounds; unplayed.path = path
-        played.frame = layer.bounds; played.path = path
+        let bytes = voice.waveformBytes
+        if bytes != lastBytes || seed == nil {
+            lastBytes = bytes
+            seed = VoiceStrataSeed.fromWaveform(bytes)
+        }
         let fraction = VoicePlaybackPosition.progress(elapsedMs: VoiceMessagePlayer.shared.preciseElapsedMs(for: voice) ?? 0, durationMs: voice.durationMs)
-        clip.frame = CGRect(x: 0, y: 0, width: width * fraction, height: height)
+        let scale: CGFloat = 2
+        let pw = max(1, Int((frame.width * scale).rounded()))
+        let ph = max(1, Int((frame.height * scale).rounded()))
+        guard let ctx = CGContext(
+            data: nil,
+            width: pw,
+            height: ph,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return }
+        ctx.scaleBy(x: scale, y: scale)
+        VoiceStrataMeter.drawPreviewWave(
+            in: ctx,
+            rect: CGRect(origin: .zero, size: frame.size),
+            waveform: bytes,
+            progress: fraction,
+            seed: seed
+        )
+        layer.contents = ctx.makeImage()
     }
 }
 

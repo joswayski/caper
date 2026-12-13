@@ -14,7 +14,13 @@ import {
 } from "../chat/types.ts";
 import { AttachmentUpload, voicePreparedFile, type UploadTransport } from "../chat/uploads.ts";
 import { VOICE_BARS, VoiceTranscript } from "../chat/VoiceMessage.tsx";
-import { createStrataSeed, PRISMATIC_PALETTE, strataEnvelope, StrataWave } from "../chat/strata.ts";
+import {
+  createStrataSeed,
+  createStrataSeedFromWaveform,
+  PRISMATIC_PALETTE,
+  strataEnvelope,
+  StrataWave,
+} from "../chat/strata.ts";
 import {
   attachmentLabel,
   attachmentsExcerpt,
@@ -293,7 +299,7 @@ test("voice attachments validate, keep their fields and render the voice player;
   const html = renderToStaticMarkup(createElement(MessageAttachments, { attachments: [voice, song] }));
   assert.match(html, /aria-label="Play voice message"/);
   assert.match(html, /role="slider"/);
-  assert.equal(html.match(/<span style="height:/g)?.length, VOICE_BARS, "every bar before measuring");
+  assert.match(html, /<canvas class="chat-voice-wave-canvas"/, "prismatic waveform canvas");
   assert.match(html, />0:04</, "idle shows the total duration");
   assert.match(html, /Transcribing…/);
   assert.doesNotMatch(html, /Voice message\.m4a/, "the filename is not shown");
@@ -649,4 +655,12 @@ test("StrataWave randomizes prismatic palette and turbulence with a wider smooth
   const frac = wave.step(114, false);
   assert.ok(frac > 0.45 && frac < 0.55);
   assert.equal(wave.step(200, true), 0);
+
+  // Deterministic per-waveform prismatic seed for sent voice notes.
+  const wfSeed1 = createStrataSeedFromWaveform(new Uint8Array([10, 40, 180, 240, 60]));
+  const wfSeed1Again = createStrataSeedFromWaveform(new Uint8Array([10, 40, 180, 240, 60]));
+  const wfSeed2 = createStrataSeedFromWaveform(new Uint8Array([220, 12, 95, 30, 200]));
+  assert.deepEqual(wfSeed1, wfSeed1Again);
+  assert.equal(wfSeed1.colors.length, PRISMATIC_PALETTE.length);
+  assert.notDeepEqual(wfSeed1.colors, wfSeed2.colors);
 });
