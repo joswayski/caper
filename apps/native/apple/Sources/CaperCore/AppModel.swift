@@ -368,6 +368,8 @@ public final class AppModel {
         set { detailSnapshot = newValue?.keepingPermissions(of: detailSnapshot) }
     }
     public var selectedSpaceID: String?
+    /// The space the open conversation is in; a direct message has none.
+    public var conversationSpaceID: String? { selectedDirectMessageID == nil ? selectedSpaceID : nil }
     public var selectedChannelID: String? { didSet { if selectedChannelID != oldValue {
         clearMarkedUnread()
         removeShownNotifications()

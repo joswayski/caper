@@ -2863,9 +2863,14 @@ fn fill(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handler) {
                 if chip.mine { ", including you" } else { "" }
             ),
         );
-        // Web's 18px emoji beside a 12px count.
+        // Web's 18px emoji (a custom one at `CHIP_SIZE`) beside a 12px count.
         let content = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-        content.append(&images.reaction_emoji(&chip.emoji, chip.custom.as_ref(), 18, "13.5pt"));
+        let size = if chip.custom.is_some() {
+            caper_client::custom_emoji::CHIP_SIZE
+        } else {
+            18
+        };
+        content.append(&images.reaction_emoji(&chip.emoji, chip.custom.as_ref(), size, "13.5pt"));
         content.append(&gtk::Label::new(Some(&chip.count.to_string())));
         button.set_child(Some(&content));
         button.add_css_class("reaction");

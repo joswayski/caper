@@ -14,7 +14,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -103,14 +102,11 @@ import kotlinx.coroutines.launch
     }
 }
 
-private val PreviewLight = Color(0xFFF4F4F6)
-private val PreviewDark = Color(0xFF090A0C)
-
 private enum class AddEmojiStage { Idle, Preparing, Saving }
 
 /**
  * Add emoji, from a reaction picker or a space's settings: choose a picture (prepared on the
- * device so it always fits), see it on light and dark, name it, choose the space when more than
+ * device so it always fits), preview it, name it, choose the space when more than
  * one allows it, and save. A name clash keeps the upload, so another name sends only the name.
  */
 @Composable internal fun AddEmojiDialog(viewModel: CaperViewModel, initialSpaceId: String?, close: () -> Unit) {
@@ -186,17 +182,15 @@ private enum class AddEmojiStage { Idle, Preparing, Saving }
                             .apply { if (animate) decoderFactory(animatedDecoderFactory()) }.build()
                     }
                 }
-                listOf(PreviewLight to "Preview on a light background", PreviewDark to "Preview on a dark background").forEach { (tone, description) ->
-                    Box(
-                        Modifier.size(64.dp).clip(RoundedCornerShape(10.dp)).background(tone)
-                            .border(1.dp, Border, RoundedCornerShape(10.dp)).padding(12.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (request != null) AsyncImage(
-                            model = request, contentDescription = description, imageLoader = AttachmentImages.loader(context),
-                            modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit,
-                        ) else Icon(painterResource(R.drawable.lucide_image), null, Modifier.size(22.dp), tint = if (tone == PreviewLight) PreviewDark.copy(alpha = .45f) else PreviewLight.copy(alpha = .45f))
-                    }
+                Box(
+                    Modifier.size(64.dp).clip(RoundedCornerShape(10.dp)).background(SurfaceComposer)
+                        .border(1.dp, Border, RoundedCornerShape(10.dp)).padding(8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (request != null) AsyncImage(
+                        model = request, contentDescription = "Preview", imageLoader = AttachmentImages.loader(context),
+                        modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit,
+                    ) else Icon(painterResource(R.drawable.lucide_image), null, Modifier.size(22.dp), tint = TextMuted)
                 }
                 OutlinedButton(choose, enabled = stage == AddEmojiStage.Idle, shape = MaterialTheme.shapes.small, colors = neutralOutlinedButtonColors(), border = BorderStroke(1.dp, Border)) {
                     Text(when {
@@ -209,16 +203,14 @@ private enum class AddEmojiStage { Idle, Preparing, Saving }
         }
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("2. Give it a name", fontSize = 13.sp, fontWeight = FontWeight.Bold)
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(":", Modifier.clearAndSetSemantics {}, color = TextMuted, fontWeight = FontWeight.Bold)
-                OutlinedTextField(
-                    name, { name = typedEmojiName(it); error = null }, Modifier.weight(1f).semantics { contentDescription = "Emoji name" },
-                    enabled = !saving, singleLine = true, placeholder = { Text("party_parrot") },
-                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { if (stage == AddEmojiStage.Idle && picture != null && name.isNotBlank()) submit() }),
-                )
-                Text(":", Modifier.clearAndSetSemantics {}, color = TextMuted, fontWeight = FontWeight.Bold)
-            }
+            // The colons sit inside the field, around the name.
+            val colon = @Composable { Text(":", Modifier.clearAndSetSemantics {}, color = TextMuted, fontWeight = FontWeight.Bold) }
+            OutlinedTextField(
+                name, { name = typedEmojiName(it); error = null }, Modifier.fillMaxWidth().semantics { contentDescription = "Emoji name" },
+                enabled = !saving, singleLine = true, placeholder = { Text("party_parrot") }, prefix = colon, suffix = colon,
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { if (stage == AddEmojiStage.Idle && picture != null && name.isNotBlank()) submit() }),
+            )
         }
         if (allowed.size > 1) Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text("3. Add it to", fontSize = 13.sp, fontWeight = FontWeight.Bold)

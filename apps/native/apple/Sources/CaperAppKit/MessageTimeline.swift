@@ -1561,7 +1561,7 @@ enum PendingAction { case retry, edit, dismiss }
             if CustomEmojiRules.isCustom(reaction.emoji) {
                 // A space's custom emoji: its picture (`:name:` until it loads) before the count.
                 let art = button.subviews.compactMap { $0 as? AppKitReactionEmoji }.first ?? { () -> AppKitReactionEmoji in
-                    let art = AppKitReactionEmoji(side: 18, textSize: 11)
+                    let art = AppKitReactionEmoji(side: CustomEmojiRules.chipSide, textSize: 11)
                     art.translatesAutoresizingMaskIntoConstraints = false
                     button.addSubview(art)
                     NSLayoutConstraint.activate([art.leadingAnchor.constraint(equalTo: button.leadingAnchor, constant: 8),

@@ -22,7 +22,7 @@ type Tabs = Vec<(String, glib::WeakRef<gtk::Button>)>;
 
 /// What a reaction picker adds to the standard emoji.
 pub struct Custom {
-    /// Opens Add emoji, with the space whose category shows chosen.
+    /// Opens Add emoji, given the space whose category shows, if one does.
     pub add: Rc<dyn Fn(Option<String>)>,
 }
 
@@ -419,16 +419,11 @@ pub fn show(
         let (popover, category) = (popover.downgrade(), category.clone());
         add.connect_clicked(move |_| {
             let current = category.borrow().clone();
-            let space = current.strip_prefix("space:").and_then(|id| {
-                custom_emoji::catalog()?
-                    .into_iter()
-                    .find(|space| space.id == id && space.can_create)
-                    .map(|space| space.id)
-            });
+            let shown = current.strip_prefix("space:").map(str::to_owned);
             if let Some(popover) = popover.upgrade() {
                 popover.popdown();
             }
-            (custom.add)(space);
+            (custom.add)(shown);
         });
     }
     let (popover_ref, pick) = (popover.downgrade(), Rc::new(pick));

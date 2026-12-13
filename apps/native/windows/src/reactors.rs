@@ -181,7 +181,7 @@ impl Dialog {
                 crate::emoji::reaction_text(emoji, custom.as_ref())
             );
             let l = layout(g, &text, &g.formats.button, inner)?;
-            crate::emoji::apply_reactions(&l, &text, custom.as_slice(), 14.0, 1.0)?;
+            crate::emoji::apply_reactions(&l, &text, custom.as_slice(), 14.0, 1.0, 1.0)?;
             let tw = (width(&l) + 20.0).min(inner);
             if x > 0.0 && x + tw > inner {
                 x = 0.0;
@@ -322,7 +322,7 @@ impl Dialog {
                         &g.formats.dialog_note
                     };
                     let l = layout(g, &label, format, if button(p) { w - 16.0 } else { w })?;
-                    crate::emoji::apply_reactions(&l, &label, custom.as_slice(), 14.0, 1.0)?;
+                    crate::emoji::apply_reactions(&l, &label, custom.as_slice(), 14.0, 1.0, 1.0)?;
                     crate::text::draw(
                         dc,
                         &l,

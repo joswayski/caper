@@ -2889,9 +2889,11 @@ An emoji you may not edit is `404`, like one that doesn't exist.
   with the space's icon or initial as its tab; search also matches custom
   names. Choosing one reacts with `custom:{id}`.
 - Offers **Add emoji** in the reaction picker when you may add emoji to any
-  space (`canCreate`). It opens a form: choose an image,
-  see it on light and dark backgrounds, name it (suggested from the file name),
-  pick the space when there is more than one, and Save.
+  space (`canCreate`). It opens a form: choose an image and see it, name it
+  (suggested from the file name; the field shows the surrounding colons), pick
+  the space when there is more than one, and Save. The space starts as the
+  message's space when you may add there, else the space whose emoji the
+  picker shows.
 - Lists a space's emoji in its settings (**Emoji**), with who added each, Add
   emoji, and rename and remove where the API allows them (`canCreate` for your
   own, `canManage` for anyone's).

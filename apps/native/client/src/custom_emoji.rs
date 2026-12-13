@@ -21,6 +21,9 @@ pub const MAX_BYTES: usize = 256 * 1024;
 pub const MAX_EDGE: u32 = 256;
 /// Stills and shrunk GIFs are at most this edge.
 pub const EDGE: u32 = 128;
+/// A custom emoji's size in a reaction chip, in px: larger than a standard
+/// emoji's 18, since custom pictures carry detail and often a margin.
+pub const CHIP_SIZE: i32 = 22;
 /// A still steps down through these edges until it fits [`MAX_BYTES`].
 const STILL_EDGES: [u32; 3] = [EDGE, 96, 64];
 
@@ -47,9 +50,6 @@ pub const SECTION_TITLE: &str = "Emoji";
 pub const SECTION_DESCRIPTION: &str =
     "Custom emoji that members can use in reactions across Caper.";
 pub const SECTION_EMPTY: &str = "No custom emoji yet.";
-/// Light and dark preview squares (`#F4F4F6`, `#090A0C`).
-pub const PREVIEW_LIGHT: u32 = 0xF4F4F6;
-pub const PREVIEW_DARK: u32 = 0x090A0C;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -318,6 +318,18 @@ pub fn picker_spaces(spaces: &[EmojiSpace]) -> Vec<&EmojiSpace> {
 /// Spaces you may add emoji to; Add emoji shows when there is any.
 pub fn creatable(spaces: &[EmojiSpace]) -> Vec<&EmojiSpace> {
     spaces.iter().filter(|space| space.can_create).collect()
+}
+
+/// Where a reaction picker's Add emoji puts the emoji: the space the
+/// message is in (`here`), else the space whose emoji show (`shown`),
+/// whichever you may add to first.
+pub fn add_space(spaces: &[EmojiSpace], here: Option<&str>, shown: Option<&str>) -> Option<String> {
+    [here, shown].into_iter().flatten().find_map(|id| {
+        spaces
+            .iter()
+            .find(|space| space.id == id && space.can_create)
+            .map(|space| space.id.clone())
+    })
 }
 
 /// Custom emoji whose name contains `query` (trimmed, lowercased), with
@@ -645,7 +657,7 @@ pub enum Operation {
 #[derive(Clone, Debug)]
 pub struct Picked {
     pub picture: Arc<Prepared>,
-    /// The prepared picture decoded whole, for the light and dark previews.
+    /// The prepared picture decoded whole, for the preview.
     pub preview: Option<pictures::Frames>,
     /// The name suggested from the file's name.
     pub name: String,
@@ -940,6 +952,19 @@ mod tests {
         assert_eq!(spaces[0].emojis.len(), 1, "a malformed emoji is skipped");
         assert_eq!(picker_spaces(&spaces).len(), 1);
         assert_eq!(creatable(&spaces).len(), 1);
+        let mut both = spaces.clone();
+        both[1].can_create = true;
+        assert_eq!(
+            add_space(&both, Some("s2"), Some("s1")).as_deref(),
+            Some("s2"),
+            "the message's space wins over the shown tab"
+        );
+        assert_eq!(
+            add_space(&spaces, Some("s2"), Some("s1")).as_deref(),
+            Some("s1"),
+            "a space you can't add to gives way to the shown one"
+        );
+        assert_eq!(add_space(&spaces, Some("s2"), None), None);
         assert_eq!(
             search(&spaces, "Party P").len(),
             1,

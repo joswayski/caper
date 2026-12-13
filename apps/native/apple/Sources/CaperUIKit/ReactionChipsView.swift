@@ -121,7 +121,8 @@ private final class ChipButton: UIControl {
 
     func configure(_ chip: ReactionChipsView.Chip, messageID: String, enabled: Bool) {
         emoji = chip.emoji
-        // Caper's artwork, the glyph, or a custom emoji (`:name:` until its picture loads).
+        // Caper's artwork, the glyph, or a custom emoji (`:name:` until its picture loads), drawn larger.
+        artwork.side = CustomEmojiRules.isCustom(chip.emoji) ? CustomEmojiRules.chipSide : 18
         artwork.show(chip.emoji, custom: chip.custom)
         count.text = "\(chip.count)"
         count.sizeToFit()
@@ -140,7 +141,7 @@ private final class ChipButton: UIControl {
         setNeedsLayout()
     }
 
-    /// 7 + emoji (18, or a custom emoji's `:name:`) + 4 + count + 7.
+    /// 7 + emoji (18, a custom one 22, or its `:name:`) + 4 + count + 7.
     private func measure() {
         let width = 7 + artwork.slotWidth + 4 + ceil(count.bounds.width) + 7
         fittingSize = CGSize(width: width, height: ReactionChipsView.rowHeight)
@@ -149,7 +150,7 @@ private final class ChipButton: UIControl {
     override func layoutSubviews() {
         super.layoutSubviews()
         pill.frame = CGRect(x: 0, y: (bounds.height - 28) / 2, width: bounds.width, height: 28)
-        artwork.frame = CGRect(x: 7, y: 5, width: artwork.slotWidth, height: 18)
+        artwork.frame = CGRect(x: 7, y: (28 - artwork.side) / 2, width: artwork.slotWidth, height: artwork.side)
         count.frame.origin = CGPoint(x: artwork.frame.maxX + 4, y: (28 - count.bounds.height) / 2)
     }
 

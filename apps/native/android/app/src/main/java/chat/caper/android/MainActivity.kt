@@ -3973,7 +3973,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
     }
     pickerTarget?.let { target ->
         val canReact = state.canParticipate && (state.chatAuthorId ?: state.account?.id) != null && state.channelAllows(Permission.ADD_REACTIONS)
-        if (canReact) EmojiPicker(onDismiss = { pickerTarget = null }, reactions = viewModel) { emoji ->
+        if (canReact) EmojiPicker(onDismiss = { pickerTarget = null }, reactions = viewModel, spaceId = state.conversationSpaceId) { emoji ->
             pickerTarget = null
             Haptics.tap(view)
             viewModel.setReaction(target.id, emoji, true)
@@ -4671,7 +4671,7 @@ internal fun pageBoundary(before: List<String>, now: List<String>): String? =
             onHistory = { actionTarget = null; historyTarget = current },
             onViewReactions = { current.reactions.firstOrNull()?.let { reactorsTarget = current.id to it.emoji }; actionTarget = null })
     }
-    pickerTarget?.let { target -> EmojiPicker({ pickerTarget = null }, reactions = viewModel) { emoji -> pickerTarget = null; Haptics.tap(view); viewModel.setReaction(target.id, emoji, true) } }
+    pickerTarget?.let { target -> EmojiPicker({ pickerTarget = null }, reactions = viewModel, spaceId = state.conversationSpaceId) { emoji -> pickerTarget = null; Haptics.tap(view); viewModel.setReaction(target.id, emoji, true) } }
     forwardTarget?.let { target -> key(target.id) { ForwardPickerSheet(target, viewModel) { forwardTarget = null } } }
     reactorsTarget?.let { (id, emoji) ->
         state.pinnedMessages.find { it.id == id }?.let { current ->
@@ -4708,10 +4708,11 @@ private val emojiPickerCategories = listOf(
 internal val emojiPickerOrder: Comparator<EmojiEntry> = chat.caper.android.ui.emojiPickerEntryOrder
 
 /** [reactions]: a reaction picker, which also offers your spaces' custom emoji and Add emoji. Message text stays standard. */
-@Composable internal fun EmojiPicker(onDismiss: () -> Unit, title: String = "Add reaction", reactions: CaperViewModel? = null, select: (String) -> Unit) {
+/** [spaceId]: the message's space, where Add emoji adds when you may. */
+@Composable internal fun EmojiPicker(onDismiss: () -> Unit, title: String = "Add reaction", reactions: CaperViewModel? = null, spaceId: String? = null, select: (String) -> Unit) {
     Dialog(onDismissRequest = onDismiss) {
         Surface(shape = PopoverShape, color = SurfaceRaised, border = BorderStroke(1.dp, Border), modifier = Modifier.swipeCancelsPresses().fillMaxWidth().heightIn(min = 420.dp, max = 520.dp)) {
-            EmojiPickerContent(onDismiss, title, reactions, select)
+            EmojiPickerContent(onDismiss, title, reactions, spaceId, select)
         }
     }
 }
@@ -4719,7 +4720,7 @@ internal val emojiPickerOrder: Comparator<EmojiEntry> = chat.caper.android.ui.em
 /** One picker cell: a standard emoji, or a space's custom emoji. */
 private class PickerChoice(val key: String, val entry: EmojiEntry?, val custom: CustomEmoji?)
 
-@Composable internal fun EmojiPickerContent(onDismiss: () -> Unit, title: String = "Insert emoji", reactions: CaperViewModel? = null, select: (String) -> Unit) {
+@Composable internal fun EmojiPickerContent(onDismiss: () -> Unit, title: String = "Insert emoji", reactions: CaperViewModel? = null, spaceId: String? = null, select: (String) -> Unit) {
     val context = LocalContext.current
     // Picker order, as on web: smileys and people first, flags last (precomputed off Main during catalog load).
     val catalog = remember { EmojiArtwork.pickerCatalog(context) }
@@ -4797,7 +4798,11 @@ private class PickerChoice(val key: String, val entry: EmojiEntry?, val custom: 
             Text("Add emoji")
         }
     }
-    if (adding && reactions != null) AddEmojiDialog(reactions, space?.takeIf { it.canCreate }?.id) { adding = false }
+    if (adding && reactions != null) {
+        // The message's space first, then the one whose emoji show.
+        val target = listOfNotNull(spaceId, space?.id).firstOrNull { id -> emojiSpaces.orEmpty().any { it.id == id && it.canCreate } }
+        AddEmojiDialog(reactions, target) { adding = false }
+    }
 }
 @Composable private fun ReplyContext(reference: MessageReply, state: MessageRowState, motionKey: String, onOpen: (() -> Unit)? = null) {
     val hidden = reference.author.id in state.blockedIds && reference.author.id != (state.chatAuthorId ?: state.account?.id)

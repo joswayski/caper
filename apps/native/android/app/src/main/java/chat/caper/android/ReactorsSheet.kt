@@ -76,7 +76,8 @@ internal const val ShowReactorsLabel = "Show who reacted"
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        ReactionEmoji(reaction.emoji, reaction.custom, 19.dp)
+        // A custom emoji draws larger: custom pictures carry detail and often a margin.
+        ReactionEmoji(reaction.emoji, reaction.custom, if (reaction.custom != null) 23.dp else 19.dp)
         Spacer(Modifier.width(5.dp))
         // Web's chip: a muted count, light terracotta on your own reaction, in tabular figures.
         Text(

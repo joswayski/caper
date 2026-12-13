@@ -1680,11 +1680,12 @@ impl Dialog {
                 | Kind::TypingStatus => (fh - LINE) / 2.0,
                 _ => FIELD_PAD_Y,
             };
-            // Create a channel's field starts after its # or lock.
-            let icon = if self.kind == Kind::CreateChannel {
-                crate::manage::ICON_W
-            } else {
-                0.0
+            // Create a channel's field starts after its # or lock, Add
+            // emoji's after its opening colon.
+            let icon = match self.kind {
+                Kind::CreateChannel => crate::manage::ICON_W,
+                Kind::AddEmoji => crate::space_emoji::COLON_W,
+                _ => 0.0,
             };
             self.field_origin = (fx + FIELD_PAD_X + icon, fy + pad);
         }

@@ -26,7 +26,7 @@ pub(super) struct EmojiUi {
 struct AddDialog {
     window: gtk::Window,
     choose: gtk::Button,
-    previews: [gtk::Image; 2],
+    preview: gtk::Image,
     name: gtk::Entry,
     spaces: gtk::Box,
     dropdown: Option<(gtk::DropDown, Vec<String>)>,
@@ -79,14 +79,20 @@ impl App {
     }
 
     /// What a reaction picker adds: your spaces' emoji (loaded again as it
-    /// opens; the last list shows meanwhile) and Add emoji.
-    pub(super) fn reaction_custom(self: &Rc<Self>) -> crate::picker::Custom {
+    /// opens; the last list shows meanwhile) and Add emoji, which goes to
+    /// `here`, the message's space, when you may add there.
+    pub(super) fn reaction_custom(self: &Rc<Self>, here: Option<String>) -> crate::picker::Custom {
         self.send_emoji(Operation::Catalog);
         let weak = Rc::downgrade(self);
         crate::picker::Custom {
-            add: Rc::new(move |space| {
+            add: Rc::new(move |shown| {
                 if let Some(app) = weak.upgrade() {
-                    app.open_add_emoji(space);
+                    let spaces = custom::catalog().unwrap_or_default();
+                    app.open_add_emoji(custom::add_space(
+                        &spaces,
+                        here.as_deref(),
+                        shown.as_deref(),
+                    ));
                 }
             }),
         }
@@ -135,9 +141,7 @@ impl App {
                             .as_ref()
                             .and_then(|frames| frames.first())
                             .and_then(|(image, _)| crate::media::texture(image));
-                        for preview in &add.previews {
-                            preview.set_paintable(first.as_ref());
-                        }
+                        add.preview.set_paintable(first.as_ref());
                         if add.name.text().trim().is_empty() {
                             suggested = Some((add.name.clone(), picked.name));
                         }
@@ -247,25 +251,14 @@ impl App {
         root.append(&heading(custom::CHOOSE_STEP));
         root.append(&hint(custom::CHOOSE_HINT));
         let line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-        let previews = ["light", "dark"].map(|tone| {
-            let frame = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-            frame.add_css_class("add-emoji-preview");
-            frame.add_css_class(tone);
-            // The dark one repeats the light one: screen readers skip it.
-            let image: gtk::Image = if tone == "light" {
-                crate::app::named("GtkImage", "Preview on a light background")
-            } else {
-                gtk::Image::builder()
-                    .accessible_role(gtk::AccessibleRole::Presentation)
-                    .build()
-            };
-            image.set_pixel_size(48);
-            image.set_hexpand(true);
-            image.set_vexpand(true);
-            frame.append(&image);
-            line.append(&frame);
-            image
-        });
+        let frame = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        frame.add_css_class("add-emoji-preview");
+        let preview: gtk::Image = crate::app::named("GtkImage", "Preview");
+        preview.set_pixel_size(48);
+        preview.set_hexpand(true);
+        preview.set_vexpand(true);
+        frame.append(&preview);
+        line.append(&frame);
         let choose = button("Choose picture", "");
         choose.set_valign(gtk::Align::Center);
         line.append(&choose);
@@ -273,7 +266,9 @@ impl App {
 
         let name_label = heading(custom::NAME_STEP);
         root.append(&name_label);
-        let name_line = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        let name_line = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        name_line.add_css_class("token-field");
+        name_line.add_css_class("add-emoji-name");
         name_line.append(&label(":", &["muted"]));
         let name = gtk::Entry::new();
         name.set_placeholder_text(Some(custom::NAME_PLACEHOLDER));
@@ -352,7 +347,7 @@ impl App {
         self.emoji_ui.borrow_mut().add = Some(AddDialog {
             window: window.clone(),
             choose: choose.clone(),
-            previews,
+            preview,
             name,
             spaces,
             dropdown: None,

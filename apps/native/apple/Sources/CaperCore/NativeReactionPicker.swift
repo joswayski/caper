@@ -32,6 +32,15 @@ enum NativeEmojiPickerCatalog {
         return custom.map { .custom($0) } + choices(query: query, category: category).map { .standard($0) }
     }
 
+    /// Where a reaction picker's Add emoji adds: the message's space
+    /// (`here`), else the space whose `category` shows, whichever you may
+    /// add to first.
+    @MainActor static func addSpace(here: String?, category: String) -> String? {
+        let shown = category.hasPrefix("space:") ? String(category.dropFirst("space:".count)) : nil
+        let creatable = CustomEmojiCatalog.shared.creatable
+        return [here, shown].compactMap { $0 }.first { id in creatable.contains { $0.id == id } }
+    }
+
     /// The heading over the grid.
     static func heading(searching: Bool, category: String, spaces: [EmojiSpace]) -> String {
         if searching { return "Search results" }
@@ -93,8 +102,12 @@ private final class AppKitPickerPassthrough: NSView {
     private let observation = AppKitObservation()
     private var themeObserver: NSObjectProtocol?
 
-    init(title: String = "Add reaction", custom: Bool = false, close: @escaping () -> Void, select: @escaping (String) -> Void) {
-        pickerTitle = title; self.custom = custom; self.close = close; self.select = select
+    /// The message's space, where Add emoji adds when you may.
+    private let spaceID: String?
+
+    init(title: String = "Add reaction", custom: Bool = false, spaceID: String? = nil,
+         close: @escaping () -> Void, select: @escaping (String) -> Void) {
+        pickerTitle = title; self.custom = custom; self.spaceID = spaceID; self.close = close; self.select = select
         super.init(nibName: nil, bundle: nil)
         preferredContentSize = NSSize(width: 352, height: custom ? 460 : 420)
     }
@@ -236,10 +249,9 @@ private final class AppKitPickerPassthrough: NSView {
         DispatchQueue.main.async { [weak self] in self?.gridScrolled() }
     }
 
-    /// Closes the picker and opens the form over the window, with the shown space chosen.
+    /// Closes the picker and opens the form over the window, with the message's space chosen.
     private func addEmoji() {
-        let window = view.window, space = spaces.first { NativeEmojiPickerCatalog.spaceCategory($0) == category }
-        let spaceID = space?.canCreate == true ? space?.id : nil
+        let window = view.window, spaceID = NativeEmojiPickerCatalog.addSpace(here: self.spaceID, category: category)
         close()
         DispatchQueue.main.async { AppKitAddEmoji.present(spaceID: spaceID, over: window) }
     }
@@ -322,9 +334,12 @@ struct NativeReactionPickerBridge: UIViewControllerRepresentable {
     private var spaces: [EmojiSpace] = []
     private var observing = false
 
-    init(title: String = "Add reaction", embedded: Bool = false, custom: Bool = false,
+    /// The message's space, where Add emoji adds when you may.
+    private let spaceID: String?
+
+    init(title: String = "Add reaction", embedded: Bool = false, custom: Bool = false, spaceID: String? = nil,
          close: @escaping () -> Void, select: @escaping (String) -> Void) {
-        self.select = select; self.close = close; self.embedded = embedded; self.custom = custom
+        self.select = select; self.close = close; self.embedded = embedded; self.custom = custom; self.spaceID = spaceID
         let layout = UICollectionViewFlowLayout()
         layout.itemSize = CGSize(width: 44, height: 44); layout.minimumInteritemSpacing = 8; layout.minimumLineSpacing = 8
         grid = UICollectionView(frame: .zero, collectionViewLayout: layout)
@@ -449,10 +464,9 @@ struct NativeReactionPickerBridge: UIViewControllerRepresentable {
         empty.isHidden = !choices.isEmpty; grid.reloadData(); grid.setContentOffset(.zero, animated: false)
     }
 
-    /// Closes the picker and opens the form, with the shown space chosen.
+    /// Closes the picker and opens the form, with the message's space chosen.
     private func addEmoji() {
-        let space = spaces.first { NativeEmojiPickerCatalog.spaceCategory($0) == category }
-        let spaceID = space?.canCreate == true ? space?.id : nil
+        let spaceID = NativeEmojiPickerCatalog.addSpace(here: self.spaceID, category: category)
         guard let presenter = presentingViewController else { return }
         dismiss(animated: false) {
             presenter.present(UIKitHosting.addEmoji(spaceID: spaceID), animated: !CaperAccessibility.reduceMotion)

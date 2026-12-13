@@ -78,6 +78,7 @@ export function preloadReactionPicker() {
 export default function MessageActions({
   message,
   target,
+  spaceId,
   authorId,
   canReact,
   canPin,
@@ -101,6 +102,8 @@ export default function MessageActions({
 }: {
   message: ChatMessage;
   target: MessageActionTarget;
+  /** The space the message is in; Add emoji defaults to it. */
+  spaceId?: string;
   authorId?: string;
   canReact: boolean;
   canPin: boolean;
@@ -341,7 +344,12 @@ export default function MessageActions({
           </div>
         ) : (
           <div className="chat-reaction-picker-body">
-            <ReactionPicker autoFocus={!target.drawer} custom onSelect={(emoji) => react(emoji, true)} />
+            <ReactionPicker
+              autoFocus={!target.drawer}
+              custom
+              spaceId={spaceId}
+              onSelect={(emoji) => react(emoji, true)}
+            />
           </div>
         )}
       </div>

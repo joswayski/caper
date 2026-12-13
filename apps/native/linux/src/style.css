@@ -4688,20 +4688,28 @@ image.custom-emoji {
   padding-top: 4px;
 }
 
-/* Add emoji's previews: the picture on light and dark squares. */
+/* Add emoji's preview: the picture on the field fill, beside its name. */
 .add-emoji-preview {
   min-width: 64px;
   min-height: 64px;
   border-radius: 10px;
   border: 1px solid @caper_border;
+  background: @caper_surface_composer;
 }
 
-.add-emoji-preview.light {
-  background: #f4f4f6;
+/* Add emoji's name: the colons sit inside the field, around a frameless
+   entry, as the name reads in a message. */
+.add-emoji-name {
+  padding: 0 13px;
 }
 
-.add-emoji-preview.dark {
-  background: #090a0c;
+.add-emoji-name > entry,
+.add-emoji-name > entry:focus-within {
+  background: none;
+  border: none;
+  box-shadow: none;
+  min-height: 38px;
+  padding: 0 2px;
 }
 
 .space-emoji-row {

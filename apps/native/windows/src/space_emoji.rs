@@ -23,8 +23,8 @@ use windows::Win32::Graphics::DirectWrite::DWRITE_WORD_WRAPPING_NO_WRAP;
 use windows::core::Result;
 
 /// `Part::EmojiForm`s: the steps' labels, the hint, Choose picture, the
-/// light and dark previews, the colons around the name, and space choice
-/// `k` at `SPACE + k`.
+/// preview, the colons inside the name field, and space choice `k` at
+/// `SPACE + k`.
 pub const STEP_CHOOSE: u8 = 0;
 pub const HINT: u8 = 1;
 pub const CHOOSE: u8 = 2;
@@ -57,7 +57,7 @@ const TILE: f32 = 64.0;
 const TILE_PAD: f32 = 12.0;
 const BUTTON_H: f32 = 36.0;
 const CHOICE_H: f32 = 32.0;
-const COLON_W: f32 = 12.0;
+pub(crate) const COLON_W: f32 = 12.0;
 const ROW_H: f32 = 48.0;
 const FACE: f32 = 32.0;
 const ICON_BUTTON: f32 = 32.0;
@@ -218,7 +218,7 @@ impl Dialog {
             CHOOSE if form.is_some_and(|f| f.preparing) => "Preparing\u{2026}".into(),
             CHOOSE if form.is_some_and(|f| f.picture.is_some()) => "Choose another".into(),
             CHOOSE => "Choose picture".into(),
-            PREVIEW => "Preview on light and dark backgrounds".into(),
+            PREVIEW => "Preview".into(),
             STEP_NAME => custom::NAME_STEP.into(),
             COLON_OPEN | COLON_CLOSE => ":".into(),
             STEP_SPACE => custom::SPACE_STEP.into(),
@@ -258,8 +258,9 @@ impl Dialog {
         }
     }
 
-    /// The steps, from `y`: the picture and its previews, the name between
-    /// colons, and the spaces when more than one allows adding.
+    /// The steps, from `y`: the picture and its preview, the name between
+    /// colons inside its field, and the spaces when more than one allows
+    /// adding.
     pub(crate) fn relayout_add_emoji(
         &mut self,
         g: &Gfx,
@@ -285,8 +286,8 @@ impl Dialog {
         let shown = self.add_emoji.as_ref().is_some_and(|f| f.preview.is_some());
         let mut x = 0.0;
         if shown {
-            parts.push((Part::EmojiForm(PREVIEW), (0.0, y, 2.0 * TILE + 8.0, TILE)));
-            x = 2.0 * TILE + 8.0 + 16.0;
+            parts.push((Part::EmojiForm(PREVIEW), (0.0, y, TILE, TILE)));
+            x = TILE + 16.0;
         }
         let widest = ["Choose picture", "Choose another", "Preparing\u{2026}"]
             .iter()
@@ -310,17 +311,19 @@ impl Dialog {
         y += if shown { TILE } else { BUTTON_H };
         y += 18.0;
         y += text(parts, STEP_NAME, &g.formats.direct_name, y)? + 6.0;
-        let fw = (inner - 2.0 * (COLON_W + 6.0)).max(60.0);
+        // The text starts after the opening colon (`Dialog::relayout`
+        // offsets the caret by `COLON_W`); the colons draw over the field.
+        let text_w = (inner - 2.0 * (FIELD_PAD_X + COLON_W)).max(40.0);
         self.field
-            .relayout_with(g, &g.formats.composer, 15.0, fw - 2.0 * FIELD_PAD_X)?;
+            .relayout_with(g, &g.formats.composer, 15.0, text_w)?;
+        parts.push((Part::Field, (0.0, y, inner, DIRECT_FIELD_H)));
         parts.push((
             Part::EmojiForm(COLON_OPEN),
-            (0.0, y, COLON_W, DIRECT_FIELD_H),
+            (FIELD_PAD_X, y, COLON_W, DIRECT_FIELD_H),
         ));
-        parts.push((Part::Field, (COLON_W + 6.0, y, fw, DIRECT_FIELD_H)));
         parts.push((
             Part::EmojiForm(COLON_CLOSE),
-            (inner - COLON_W, y, COLON_W, DIRECT_FIELD_H),
+            (inner - FIELD_PAD_X - COLON_W, y, COLON_W, DIRECT_FIELD_H),
         ));
         y += DIRECT_FIELD_H;
         let spaces = creatable();
@@ -381,27 +384,20 @@ impl Dialog {
                 Tone::Secondary,
             )?,
             PREVIEW => {
-                let key = self.add_emoji.as_ref().and_then(|f| f.preview.clone());
-                for (n, color) in [custom::PREVIEW_LIGHT, custom::PREVIEW_DARK]
-                    .into_iter()
-                    .enumerate()
-                {
-                    let tx = x + n as f32 * (TILE + 8.0);
-                    let tile = rect(tx, y, tx + TILE, y + TILE);
-                    fill_round(dc, tile, 10.0, &g.solid(color)?);
-                    stroke_round(dc, tile, 10.0, &g.brushes.border);
-                    if let Some(key) = &key {
-                        avatars::draw_local(
-                            dc,
-                            key,
-                            rect(
-                                tx + TILE_PAD,
-                                y + TILE_PAD,
-                                tx + TILE - TILE_PAD,
-                                y + TILE - TILE_PAD,
-                            ),
-                        );
-                    }
+                let tile = rect(x, y, x + TILE, y + TILE);
+                fill_round(dc, tile, 10.0, &g.brushes.composer);
+                stroke_round(dc, tile, 10.0, &g.brushes.border);
+                if let Some(key) = self.add_emoji.as_ref().and_then(|f| f.preview.as_ref()) {
+                    avatars::draw_local(
+                        dc,
+                        key,
+                        rect(
+                            x + TILE_PAD,
+                            y + TILE_PAD,
+                            x + TILE - TILE_PAD,
+                            y + TILE - TILE_PAD,
+                        ),
+                    );
                 }
             }
             _ => {

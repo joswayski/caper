@@ -513,15 +513,17 @@ impl IDWriteInlineObject_Impl for CustomInline_Impl {
 }
 
 /// Draws `customs`, in order, over each [`OBJECT`] in `text` (from
-/// [`reaction_text`]), `scale` times the font size, then Twemoji as [`apply`].
+/// [`reaction_text`]), `scale` times the font size and `custom_scale` times
+/// that again, then Twemoji as [`apply`].
 pub fn apply_reactions(
     layout: &IDWriteTextLayout,
     text: &str,
     customs: &[CustomEmoji],
     font_size: f32,
     scale: f32,
+    custom_scale: f32,
 ) -> Result<()> {
-    let size = font_size * scale;
+    let size = font_size * scale * custom_scale;
     let mut customs = customs.iter();
     for (at, unit) in (0u32..).zip(text.encode_utf16()) {
         if unit == OBJECT as u16

@@ -158,6 +158,9 @@ public enum CustomEmojiError: Error, Equatable, Sendable {
 /// Pure custom emoji rules, shared by both apps and the unit tests.
 public enum CustomEmojiRules {
     public static let prefix = "custom:"
+    /// A custom emoji's side in a reaction chip: larger than a standard
+    /// emoji's 18, since custom pictures carry detail and often a margin.
+    public static let chipSide: CGFloat = 22
     /// Uploads are prepared to fit these; the API refuses more.
     public static let maxBytes = 256 * 1_024
     public static let maxEdge = 256

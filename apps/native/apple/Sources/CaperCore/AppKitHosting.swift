@@ -1108,10 +1108,10 @@ public enum AppKitComposerCounter {
     }
 
     public func reaction(to message: ChatMessage, from anchor: NSView, composer: ComposerTextView) {
-        let chat = model.chat, context = model.chat.editingContext
+        let chat = model.chat, context = model.chat.editingContext, spaceID = model.conversationSpaceID
         guard chat.canInteract, !message.isDeleted, chat.channelID == message.channelId else { return }
         showController(from: anchor, composer: composer, reactionMessageID: message.id) { close in
-            AppKitReactionPicker(custom: true, close: close) { emoji in
+            AppKitReactionPicker(custom: true, spaceID: spaceID, close: close) { emoji in
                 close()
                 Task {
                     guard chat.editingContext == context, chat.canInteract,

@@ -102,15 +102,9 @@ function AddEmojiDialog({ initialSpaceId, onClose }: { initialSpaceId?: string; 
             <strong>1. Choose a picture</strong>
             <p>Square images with transparent backgrounds work best. Larger images are resized automatically.</p>
             <div className="add-emoji-picture">
-              {(["light", "dark"] as const).map((tone) => (
-                <span key={tone} className={`add-emoji-preview add-emoji-preview-${tone}`}>
-                  {preview ? (
-                    <img src={preview} alt={tone === "light" ? "Preview on a light background" : ""} />
-                  ) : (
-                    <ImagePlus aria-hidden="true" />
-                  )}
-                </span>
-              ))}
+              <span className="add-emoji-preview">
+                {preview ? <img src={preview} alt="Preview" /> : <ImagePlus aria-hidden="true" />}
+              </span>
               <button
                 type="button"
                 className="secondary"

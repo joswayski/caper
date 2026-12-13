@@ -1953,14 +1953,16 @@ impl App {
                 self.events |= EV_FOCUS;
             }
             PPart::Add => {
-                let space = p
-                    .space()
-                    .and_then(|space| {
-                        custom::catalog()?
-                            .into_iter()
-                            .find(|s| s.id == space.id && s.can_create)
-                    })
-                    .map(|space| space.id);
+                // The message's space first, then the one whose emoji show.
+                let here = self
+                    .c
+                    .direct
+                    .is_none()
+                    .then(|| self.ids.spaces.get(self.c.space))
+                    .flatten();
+                let shown = p.space().map(|space| space.id.as_str());
+                let spaces = custom::catalog().unwrap_or_default();
+                let space = custom::add_space(&spaces, here.map(String::as_str), shown);
                 self.close_picker();
                 return self.open_add_emoji(space);
             }

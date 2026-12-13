@@ -1374,7 +1374,7 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
         if picker {
             let chat = model.chat
             guard chat.canAddReactions else { return }
-            present(UIKitHosting.reactionPicker { emoji in
+            present(UIKitHosting.reactionPicker(spaceID: model.conversationSpaceID) { emoji in
                 Task { await chat.setReaction(messageID: id, emoji: emoji, active: true) }
             }, animated: true)
         } else {

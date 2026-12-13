@@ -1536,6 +1536,10 @@ button.chat-reply-source {
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
+/* A custom emoji draws larger (MessageReactions.tsx) in a chip of the same height. */
+.chat-reaction:has(> .chat-custom-emoji) {
+  padding-block: 1px;
+}
 .chat-reaction {
   cursor: pointer;
   transition:

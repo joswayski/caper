@@ -160,7 +160,7 @@ final class PinsViewController: UIViewController, UICollectionViewDelegate {
         let chat = model.chat
         guard let message = chat.displayedPins.first(where: { $0.id == id }) else { return }
         if picker {
-            present(UIKitHosting.reactionPicker { emoji in
+            present(UIKitHosting.reactionPicker(spaceID: model.conversationSpaceID) { emoji in
                 Task { await chat.setReaction(messageID: id, emoji: emoji, active: true) }
             }, animated: true)
         } else {

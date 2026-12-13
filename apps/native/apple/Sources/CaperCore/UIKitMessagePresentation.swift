@@ -159,7 +159,7 @@ import Observation
             }
             let add = Self.reactionTile(selected: false) { [weak self] in
                 guard let self else { return }
-                let picker = UIKitHosting.reactionPicker { [weak self] in self?.react($0, toggle: false) }
+                let picker = UIKitHosting.reactionPicker(spaceID: self.model.conversationSpaceID) { [weak self] in self?.react($0, toggle: false) }
                 self.present(picker, animated: !CaperAccessibility.reduceMotion)
             }
             add.configuration?.image = UIKitVoiceControls.icon("smile-plus", size: 22)

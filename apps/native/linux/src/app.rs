@@ -5346,13 +5346,21 @@ impl App {
                 })
                 .unwrap_or_default()
         };
+        let here = {
+            let state = self.state.borrow();
+            state
+                .direct
+                .is_none()
+                .then(|| state.space.clone())
+                .flatten()
+        };
         let app = self.clone();
         crate::picker::show(
             &self.images,
             anchor,
             "Add a reaction",
             mine,
-            Some(self.reaction_custom()),
+            Some(self.reaction_custom(here)),
             move |emoji, active| {
                 app.react(id.clone(), emoji, active);
             },

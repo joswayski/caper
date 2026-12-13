@@ -41,12 +41,15 @@ export default function ReactionPicker({
   onSelect,
   autoFocus = true,
   custom = false,
+  spaceId,
 }: {
   onSelect: (emoji: string) => void;
   /** Touch drawers skip it: the keyboard would cover the half-height drawer. */
   autoFocus?: boolean;
   /** Reactions: also offer your spaces' custom emoji, and Add emoji. Message text stays standard. */
   custom?: boolean;
+  /** The message's space: Add emoji adds there when you may, else to the space whose emoji show. */
+  spaceId?: string;
 }) {
   const [category, setCategory] = useState(categories[0].category);
   const [query, setQuery] = useState("");
@@ -193,7 +196,15 @@ export default function ReactionPicker({
       )}
       {canAdd && (
         <div className="chat-emoji-footer">
-          <button type="button" onClick={() => requestAddEmoji(space?.canCreate ? space.id : undefined)}>
+          <button
+            type="button"
+            onClick={() =>
+              requestAddEmoji(
+                spaces?.find((item) => item.id === spaceId && item.canCreate)?.id ??
+                  (space?.canCreate ? space.id : undefined),
+              )
+            }
+          >
             <Plus size={16} aria-hidden="true" />
             Add emoji
           </button>

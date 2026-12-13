@@ -366,6 +366,7 @@ export default function Chat({
   accountId,
   identityReady,
   channelId,
+  spaceId,
   channelName: expectedChannelName,
   direct = false,
   directPeerId,
@@ -409,6 +410,8 @@ export default function Chat({
   accountId?: string;
   identityReady: boolean;
   channelId?: string;
+  /** The channel's space; DMs have none. */
+  spaceId?: string;
   channelName?: string;
   direct?: boolean;
   directPeerId?: string;
@@ -3015,6 +3018,7 @@ export default function Chat({
               key={actionMessage.id}
               message={actionMessage}
               target={actionTarget}
+              spaceId={spaceId}
               authorId={viewerId}
               canReact={canReact && !!state.author}
               canPin={!readOnly && access.pin && !!state.author}

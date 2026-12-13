@@ -1078,6 +1078,8 @@ data class AppUiState(
 
     /** The open DM, when one is selected. */
     val selectedDirect: DirectConversation? get() = selectedDirectId?.let { id -> directConversations.firstOrNull { it.id == id } }
+    /** The space the open conversation is in; a direct message has none. */
+    val conversationSpaceId: String? get() = if (selectedDirectId == null) selectedSpace?.space?.id else null
 
     /** The open DM when you can call there (see [DirectConversation.callable]), and not a feedback visit. */
     val callableDirect: DirectConversation? get() = selectedDirect?.takeIf { visit == null && it.callable(account?.id, blockedIds) }

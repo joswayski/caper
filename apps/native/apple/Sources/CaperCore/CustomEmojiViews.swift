@@ -158,19 +158,18 @@ import AppKit
     }
 }
 
-/// A light (#F4F4F6) or dark (#090A0C) square showing the prepared emoji.
+/// A square on the field fill showing the prepared emoji.
 @MainActor private final class AppKitEmojiPreview: NSView {
     let picture = AppKitReactionEmoji(side: 48)
     private let placeholder = NSImageView()
-    init(light: Bool) {
+    init() {
         super.init(frame: .zero)
         wantsLayer = true
         layer?.cornerRadius = 10
-        layer?.backgroundColor = (light ? NSColor(red: 0xF4 / 255, green: 0xF4 / 255, blue: 0xF6 / 255, alpha: 1)
-            : NSColor(red: 0x09 / 255, green: 0x0A / 255, blue: 0x0C / 255, alpha: 1)).cgColor
+        layer?.backgroundColor = AppKitKit.composer.cgColor
         layer?.borderWidth = 1; layer?.borderColor = AppKitKit.border.cgColor
         placeholder.image = NSImage(systemSymbolName: "photo.badge.plus", accessibilityDescription: nil)
-        placeholder.contentTintColor = light ? NSColor(white: 0.45, alpha: 1) : NSColor(white: 0.6, alpha: 1)
+        placeholder.contentTintColor = AppKitKit.muted
         translatesAutoresizingMaskIntoConstraints = false
         for view in [picture, placeholder] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false; addSubview(view)
@@ -180,8 +179,8 @@ import AppKit
             widthAnchor.constraint(equalToConstant: 64), heightAnchor.constraint(equalToConstant: 64),
             picture.widthAnchor.constraint(equalToConstant: 48), picture.heightAnchor.constraint(equalToConstant: 48),
         ])
-        setAccessibilityElement(light); setAccessibilityRole(.image)
-        setAccessibilityLabel("Preview on a light background")
+        setAccessibilityElement(true); setAccessibilityRole(.image)
+        setAccessibilityLabel("Preview")
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     func show(_ frames: ProfilePictureFrames?) {
@@ -192,7 +191,7 @@ import AppKit
 /// The Add emoji form, as a sheet over the window (web's AddEmojiDialog).
 @MainActor final class AppKitAddEmoji: AppKitSettingsDialog, NSTextFieldDelegate {
     private let state: NativeAddEmoji
-    private let light = AppKitEmojiPreview(light: true), dark = AppKitEmojiPreview(light: false)
+    private let preview = AppKitEmojiPreview()
     private let name = AppKitKitField()
     private let spaces = NSPopUpButton(frame: .zero, pullsDown: false)
     private let spaceHeading = AppKitSettingsDialog.heading("3. Add it to")
@@ -236,11 +235,15 @@ import AppKit
         name.setAccessibilityLabel("Emoji name"); name.setAccessibilityIdentifier("add-emoji-name")
         spaces.target = self; spaces.action = #selector(spaceChosen)
         spaces.setAccessibilityLabel("Add it to")
-        let pictureRow = NSStackView(views: [light, dark, choose]); pictureRow.spacing = 12; pictureRow.alignment = .centerY
+        let pictureRow = NSStackView(views: [preview, choose]); pictureRow.spacing = 12; pictureRow.alignment = .centerY
         let colon = { () -> NSTextField in AppKitKit.label(":", size: 16, weight: .bold, color: AppKitKit.muted, wraps: false) }
         let open = colon(), shut = colon()
         open.setAccessibilityElement(false); shut.setAccessibilityElement(false)
-        let nameRow = NSStackView(views: [open, name, shut]); nameRow.spacing = 6; nameRow.alignment = .centerY
+        // The colons sit inside the field: the row draws its fill and border.
+        let nameRow = NSStackView(views: [open, name, shut]); nameRow.spacing = 0; nameRow.alignment = .centerY
+        nameRow.edgeInsets = NSEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
+        nameRow.wantsLayer = true; nameRow.layer?.cornerRadius = CaperTheme.Radius.control; nameRow.layer?.borderWidth = 1
+        name.outline = nameRow
         name.setContentHuggingPriority(.init(1), for: .horizontal)
         open.setContentCompressionResistancePriority(.required, for: .horizontal)
         shut.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -277,7 +280,7 @@ import AppKit
     }
 
     private func render() {
-        light.show(state.preview); dark.show(state.preview)
+        preview.show(state.preview)
         if name.stringValue != state.name { name.stringValue = state.name }
         let busy = state.busy, saving = state.stage == .saving
         choose.title = state.chooseTitle; choose.isEnabled = !busy
@@ -430,7 +433,8 @@ import UIKit
 @MainActor public final class UIKitReactionEmoji: UIView {
     private let imageView = UIImageView()
     private let text = UILabel()
-    private let side: CGFloat
+    /// Set before `show`, which sizes the picture it loads to it.
+    public var side: CGFloat { didSet { if side != oldValue { invalidateIntrinsicContentSize(); setNeedsLayout() } } }
     private let textFont: UIFont
     private var emoji = ""
     private var custom: CustomEmoji?
@@ -538,17 +542,16 @@ import UIKit
     }
 }
 
-/// A light (#F4F4F6) or dark (#090A0C) square showing the prepared emoji.
+/// A square on the field fill showing the prepared emoji.
 @MainActor private final class UIKitEmojiPreview: UIView {
     private let picture = UIKitReactionEmoji(side: 48)
     private let placeholder = UIImageView(image: UIImage(systemName: "photo.badge.plus"))
-    init(light: Bool) {
+    init() {
         super.init(frame: .zero)
-        backgroundColor = light ? UIColor(red: 0xF4 / 255, green: 0xF4 / 255, blue: 0xF6 / 255, alpha: 1)
-            : UIColor(red: 0x09 / 255, green: 0x0A / 255, blue: 0x0C / 255, alpha: 1)
+        backgroundColor = UIColor(CaperTheme.composer)
         layer.cornerRadius = 10; layer.cornerCurve = .continuous; layer.borderWidth = 1
         layer.borderColor = UIColor(CaperTheme.border).cgColor
-        placeholder.tintColor = light ? UIColor(white: 0.45, alpha: 1) : UIColor(white: 0.6, alpha: 1)
+        placeholder.tintColor = UIColor(CaperTheme.muted)
         translatesAutoresizingMaskIntoConstraints = false
         for view in [picture, placeholder] as [UIView] {
             view.translatesAutoresizingMaskIntoConstraints = false; addSubview(view)
@@ -558,8 +561,8 @@ import UIKit
             widthAnchor.constraint(equalToConstant: 64), heightAnchor.constraint(equalToConstant: 64),
             picture.widthAnchor.constraint(equalToConstant: 48), picture.heightAnchor.constraint(equalToConstant: 48),
         ])
-        isAccessibilityElement = light; accessibilityTraits = .image
-        accessibilityLabel = "Preview on a light background"
+        isAccessibilityElement = true; accessibilityTraits = .image
+        accessibilityLabel = "Preview"
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     func show(_ frames: ProfilePictureFrames?) {
@@ -584,7 +587,7 @@ extension UIKitHosting {
 /// The Add emoji form (web's AddEmojiDialog).
 @MainActor final class UIKitAddEmoji: UIKitMessageDialog, PHPickerViewControllerDelegate, UIDocumentPickerDelegate {
     private let state: NativeAddEmoji
-    private let light = UIKitEmojiPreview(light: true), dark = UIKitEmojiPreview(light: false)
+    private let preview = UIKitEmojiPreview()
     private let name = UIKitMessageDialog.workspaceField("party_parrot", label: "Emoji name")
     private let spaceHeading = UIKitMessageDialog.label("3. Add it to", size: 14, bold: true)
     private let failure = UIKitMessageDialog.label("", error: true)
@@ -616,13 +619,15 @@ extension UIKitHosting {
         cancel = Self.button("Cancel") { [weak self] in if let self, !self.dismissDisabled { self.close() } }
         save = Self.button("Save", primary: true) { [state] in state.save() }
         save.accessibilityIdentifier = "add-emoji-save"
-        let pictureRow = UIStackView(arrangedSubviews: [light, dark, choose]); pictureRow.spacing = 12; pictureRow.alignment = .center
+        let pictureRow = UIStackView(arrangedSubviews: [preview, choose]); pictureRow.spacing = 12; pictureRow.alignment = .center
+        // The colons sit inside the field, around the name.
         let open = Self.label(":", size: 16, bold: true), shut = Self.label(":", size: 16, bold: true)
         for colon in [open, shut] {
             colon.textColor = UIColor(CaperTheme.muted); colon.isAccessibilityElement = false
-            colon.setContentHuggingPriority(.required, for: .horizontal)
+            colon.textAlignment = .center; colon.widthAnchor.constraint(equalToConstant: 18).isActive = true
         }
-        let nameRow = UIStackView(arrangedSubviews: [open, name, shut]); nameRow.spacing = 6; nameRow.alignment = .center
+        name.leftView = open; name.leftViewMode = .always
+        name.rightView = shut; name.rightViewMode = .always
         let actions = UIStackView(arrangedSubviews: [cancel, save]); actions.spacing = 8; actions.distribution = .fillEqually
         failure.isHidden = true
         let description = Self.label("Everyone in the space can react with it, anywhere in Caper.")
@@ -630,7 +635,7 @@ extension UIKitHosting {
         let hint = Self.label("Square pictures with transparent backgrounds work best. Big ones are shrunk to fit.")
         hint.textColor = UIColor(CaperTheme.muted)
         [description, Self.label("1. Choose a picture", size: 14, bold: true), hint, pictureRow,
-         Self.label("2. Give it a name", size: 14, bold: true), nameRow, spaceHeading, spaces, failure, actions].forEach(body.addArrangedSubview)
+         Self.label("2. Give it a name", size: 14, bold: true), name, spaceHeading, spaces, failure, actions].forEach(body.addArrangedSubview)
         state.start()
         observe()
     }
@@ -638,7 +643,7 @@ extension UIKitHosting {
     override func stop() { super.stop(); state.stop() }
 
     override func render() {
-        light.show(state.preview); dark.show(state.preview)
+        preview.show(state.preview)
         if name.text != state.name { name.text = state.name }
         let saving = state.stage == .saving
         choose.configuration?.title = state.chooseTitle; choose.isEnabled = !state.busy

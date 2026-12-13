@@ -25,6 +25,9 @@ import {
   type ReactionList,
 } from "./reactors.ts";
 
+/** A custom emoji in a chip, larger than a standard one's 18px: custom pictures carry detail and often a margin. */
+const CUSTOM_CHIP_SIZE = 22;
+
 export interface ReactionSave {
   emoji: string;
   active: boolean;
@@ -235,7 +238,7 @@ const ReactionChip = memo(function ReactionChip({
           show(event.currentTarget as HTMLElement);
         }}
       >
-        <ReactionEmoji emoji={emoji} custom={custom} size={18} lazy />
+        <ReactionEmoji emoji={emoji} custom={custom} size={custom ? CUSTOM_CHIP_SIZE : 18} lazy />
         <span>{authorIds.length}</span>
       </button>
       {open && buttonRef.current && (

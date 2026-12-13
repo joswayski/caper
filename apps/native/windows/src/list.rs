@@ -416,7 +416,7 @@ impl ForwardCard {
             .filter(crate::avatars::emoji_ready)
             .collect();
         let summary_layout = g.layout(&gfx::wide(&summary), &g.formats.quote_meta, inner)?;
-        emoji::apply_reactions(&summary_layout, &summary, &customs, 12.0, 1.0)?;
+        emoji::apply_reactions(&summary_layout, &summary, &customs, 12.0, 1.0, 1.0)?;
         Ok(Self {
             label: g.layout(&gfx::wide(label), &g.formats.quote_meta, inner)?,
             original,
@@ -1082,7 +1082,9 @@ fn build(g: &Gfx, c: &Conversation, i: usize, width: f32) -> Result<Row> {
             r.count
         );
         let l = g.layout(&gfx::wide(&label), &g.formats.reaction, 10_000.0)?;
-        emoji::apply_reactions(&l, &label, r.custom.as_slice(), 12.0, 1.35)?;
+        // A custom emoji draws at web's `CHIP_SIZE` to a standard one's 18.
+        let custom = caper_client::custom_emoji::CHIP_SIZE as f32 / 18.0;
+        emoji::apply_reactions(&l, &label, r.custom.as_slice(), 12.0, 1.35, custom)?;
         reactions.push((
             l.clone(),
             gfx::metrics(&l).widthIncludingTrailingWhitespace,

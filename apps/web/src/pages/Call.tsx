@@ -3155,6 +3155,7 @@ export default function Call({
               onSent={onSent}
               visitor={!!channel?.visitor}
               channelId={channel?.id}
+              spaceId={channel?.direct ? undefined : spaceId}
               channelName={channel?.name}
               initialHistory={initialHistory}
               initialHistoryError={initialHistoryError}

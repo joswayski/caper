@@ -60,11 +60,12 @@ import UniformTypeIdentifiers
         return host
     }
 
-    /// The full emoji picker, for a reaction.
-    public static func reactionPicker(select: @escaping (String) -> Void) -> UIViewController {
+    /// The full emoji picker, for a reaction to a message in `spaceID`
+    /// (where its Add emoji adds, when you may).
+    public static func reactionPicker(spaceID: String?, select: @escaping (String) -> Void) -> UIViewController {
         let box = WeakController()
         let close: () -> Void = { box.value?.dismiss(animated: false) }
-        let host = UIKitReactionPicker(custom: true, close: close) { emoji in close(); select(emoji) }
+        let host = UIKitReactionPicker(custom: true, spaceID: spaceID, close: close) { emoji in close(); select(emoji) }
         box.value = host
         sheet(host, background: CaperTheme.surface)
         return host

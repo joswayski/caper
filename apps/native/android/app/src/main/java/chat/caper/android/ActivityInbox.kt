@@ -239,7 +239,7 @@ private data class ActivityInboxAccountSlice(
         }
     }
     reacting?.let { item ->
-        EmojiPicker({ reacting = null }, reactions = viewModel) { emoji ->
+        EmojiPicker({ reacting = null }, reactions = viewModel, spaceId = item.spaceId) { emoji ->
             reacting = null
             if (viewModel.accountEpoch == epoch) viewModel.reactToActivity(item, emoji)
         }
