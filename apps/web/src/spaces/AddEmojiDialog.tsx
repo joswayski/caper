@@ -99,21 +99,24 @@ function AddEmojiDialog({ initialSpaceId, onClose }: { initialSpaceId?: string; 
       <form className="add-emoji" onSubmit={(event) => void submit(event)}>
         <fieldset disabled={stage === "saving"}>
           <div className="add-emoji-step">
-            <strong>1. Choose a picture</strong>
-            <p>Square images with transparent backgrounds work best. Larger images are resized automatically.</p>
-            <div className="add-emoji-picture">
+            <strong>Picture</strong>
+            <div className="add-emoji-picture-card">
               <span className="add-emoji-preview">
-                {preview ? <img src={preview} alt="Preview" /> : <ImagePlus aria-hidden="true" />}
+                {preview ? <img src={preview} alt="Preview" /> : <ImagePlus size={20} aria-hidden="true" />}
               </span>
-              <button
-                type="button"
-                className="secondary"
-                data-initial-focus
-                disabled={busy}
-                onClick={() => input.current?.click()}
-              >
-                {stage === "preparing" ? "Preparing…" : picture ? "Choose another" : "Choose picture"}
-              </button>
+              <div className="add-emoji-picture-meta">
+                <span>{picture ? "Ready to save" : "PNG, WebP, or GIF"}</span>
+                <p>Square images with transparent backgrounds work best. Larger images are resized automatically.</p>
+                <button
+                  type="button"
+                  className="secondary"
+                  data-initial-focus
+                  disabled={busy}
+                  onClick={() => input.current?.click()}
+                >
+                  {stage === "preparing" ? "Preparing…" : picture ? "Choose another" : "Choose picture"}
+                </button>
+              </div>
               <input
                 ref={input}
                 type="file"
@@ -127,7 +130,7 @@ function AddEmojiDialog({ initialSpaceId, onClose }: { initialSpaceId?: string; 
             </div>
           </div>
           <label className="space-field add-emoji-step">
-            <strong>2. Give it a name</strong>
+            <strong>Name</strong>
             <span className="add-emoji-name">
               <span aria-hidden="true">:</span>
               <input
@@ -146,7 +149,7 @@ function AddEmojiDialog({ initialSpaceId, onClose }: { initialSpaceId?: string; 
           </label>
           {allowed.length > 1 && (
             <label className="space-field add-emoji-step">
-              <strong>3. Add it to</strong>
+              <strong>Space</strong>
               <span className="add-emoji-select">
                 <select value={chosen?.id} onChange={(event) => setSpaceId(event.target.value)}>
                   {allowed.map((space) => (

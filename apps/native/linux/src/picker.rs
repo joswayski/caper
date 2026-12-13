@@ -5,7 +5,7 @@
 //! (`caper_client::custom_emoji`); message text stays standard.
 
 use crate::app::named;
-use crate::images::{Avatar, AvatarView, Images};
+use crate::images::{Avatar, AvatarView, Icon, Images};
 use crate::ui::label;
 use caper_client::custom_emoji::{self, CustomEmoji};
 use caper_client::emoji::{self, Entry};
@@ -13,6 +13,22 @@ use gtk::{gio, glib, prelude::*};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::{Rc, Weak};
+
+/// Monochrome Lucide icon for each standard emoji category, matching web,
+/// Apple, Android, and Windows.
+fn category_icon(id: &str) -> Icon {
+    match id {
+        "smileys_people" => Icon::Smile,
+        "animals_nature" => Icon::PawPrint,
+        "food_drink" => Icon::Utensils,
+        "travel_places" => Icon::Plane,
+        "activities" => Icon::Trophy,
+        "objects" => Icon::Lightbulb,
+        "symbols" => Icon::Hash,
+        "flags" => Icon::Flag,
+        _ => Icon::Smile,
+    }
+}
 
 /// The picker's own refill, held weakly by the tabs it builds.
 type Refill = Option<Weak<dyn Fn()>>;
@@ -70,34 +86,61 @@ pub fn show(
 ) {
     let popover = gtk::Popover::new();
     popover.add_css_class("emoji-picker");
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    root.set_size_request(352, 430);
-    root.append(&label(title, &["picker-title"]));
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    root.set_size_request(368, 436);
 
-    let standard_tabs = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    standard_tabs.set_homogeneous(true);
-    standard_tabs.set_hexpand(true);
-    // Your spaces' categories, after the standard ones.
-    let space_tabs = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    space_tabs.set_homogeneous(true);
-    let tab_row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    tab_row.append(&standard_tabs);
-    tab_row.append(&space_tabs);
-    let tab_scroller = gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::Automatic)
-        .vscrollbar_policy(gtk::PolicyType::Never)
-        .child(&tab_row)
-        .build();
-    root.append(&tab_scroller);
+    // Top search-first header on the elevated sheet.
+    let head = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    head.add_css_class("emoji-head");
+    let title_label = label(title, &["picker-title"]);
+    title_label.set_xalign(0.0);
+    head.append(&title_label);
     let search: gtk::SearchEntry = crate::app::named("GtkSearchEntry", "Search emoji");
+    search.add_css_class("emoji-search");
     search.set_placeholder_text(Some("Search emoji"));
-    root.append(&search);
+    head.append(&search);
+    root.append(&head);
+
+    // Recessed grid canvas in the middle.
+    let canvas = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    canvas.add_css_class("emoji-canvas");
+    canvas.set_vexpand(true);
+
+    let section_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    section_row.add_css_class("emoji-section-row");
     let section = label(emoji::CATEGORIES[0].1, &["muted", "small"]);
     section.set_xalign(0.0);
-    root.append(&section);
+    section.set_hexpand(true);
+    section_row.append(&section);
+    let inline_add: gtk::Button = named("GtkButton", custom_emoji::TITLE);
+    inline_add.add_css_class("flat");
+    inline_add.add_css_class("emoji-inline-add");
+    let inline_add_line = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    inline_add_line.append(&images.icon_image(Icon::Plus, "#8f919c", 13));
+    inline_add_line.append(&gtk::Label::new(Some(custom_emoji::TITLE)));
+    inline_add.set_child(Some(&inline_add_line));
+    inline_add.set_visible(false);
+    section_row.append(&inline_add);
+    canvas.append(&section_row);
+
+    let empty_box = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    empty_box.set_valign(gtk::Align::Center);
+    empty_box.set_halign(gtk::Align::Center);
+    empty_box.set_vexpand(true);
+    empty_box.set_visible(false);
     let empty = label("No results. Try another search.", &["muted", "small"]);
-    empty.set_visible(false);
-    root.append(&empty);
+    empty_box.append(&empty);
+    let empty_add: gtk::Button = named("GtkButton", custom_emoji::TITLE);
+    empty_add.add_css_class("flat");
+    empty_add.add_css_class("emoji-inline-add");
+    let empty_add_line = gtk::Box::new(gtk::Orientation::Horizontal, 5);
+    empty_add_line.append(&images.icon_image(Icon::Plus, "#8f919c", 14));
+    empty_add_line.append(&gtk::Label::new(Some(custom_emoji::TITLE)));
+    empty_add.set_child(Some(&empty_add_line));
+    empty_add.set_halign(gtk::Align::Center);
+    empty_add.set_visible(false);
+    empty_box.append(&empty_add);
+    canvas.append(&empty_box);
 
     let store = gio::ListStore::new::<glib::BoxedAnyObject>();
     let factory = gtk::SignalListItemFactory::new();
@@ -162,38 +205,53 @@ pub fn show(
         .vexpand(true)
         .child(&grid)
         .build();
-    root.append(&scroller);
-    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    footer.add_css_class("emoji-footer");
+    canvas.append(&scroller);
+    root.append(&canvas);
+
+    // Bottom docked category rail: monochrome Lucide icons + space tabs + compact `+`.
+    let dock = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    dock.add_css_class("emoji-dock");
+    let standard_tabs = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+    let rail_divider = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    rail_divider.add_css_class("emoji-rail-divider");
+    rail_divider.set_valign(gtk::Align::Center);
+    rail_divider.set_visible(false);
+    // Your spaces' categories, after the standard ones.
+    let space_tabs = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+    let tab_row = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+    tab_row.append(&standard_tabs);
+    tab_row.append(&rail_divider);
+    tab_row.append(&space_tabs);
+    let tab_scroller = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Automatic)
+        .vscrollbar_policy(gtk::PolicyType::Never)
+        .hexpand(true)
+        .child(&tab_row)
+        .build();
+    tab_scroller.add_css_class("emoji-rail");
+    dock.append(&tab_scroller);
+
     let add: gtk::Button = named("GtkButton", custom_emoji::TITLE);
     add.add_css_class("flat");
-    let add_line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    add_line.append(&images.icon_image(crate::images::Icon::Plus, "#b9bcbe", 16));
-    add_line.append(&gtk::Label::new(Some(custom_emoji::TITLE)));
-    add.set_child(Some(&add_line));
-    footer.append(&add);
-    footer.set_visible(false);
-    root.append(&footer);
+    add.add_css_class("emoji-add-compact");
+    add.set_tooltip_text(Some(custom_emoji::TITLE));
+    add.set_child(Some(&images.icon_image(Icon::Plus, "#b9d9a3", 16)));
+    add.set_visible(false);
+    dock.append(&add);
+    root.append(&dock);
     popover.set_child(Some(&root));
 
     // `smileys_people`…`flags`, or `space:{id}`.
     let category = Rc::new(RefCell::new(emoji::CATEGORIES[0].0.to_owned()));
     let custom_on = custom.is_some();
-    let _warm = images.warm_emoji(
-        emoji::CATEGORIES
-            .iter()
-            .filter_map(|(_, _, icon)| emoji::find(icon)),
-    );
     let tab_buttons: Vec<(String, gtk::Button)> = emoji::CATEGORIES
         .iter()
-        .map(|(id, name, icon)| {
+        .map(|(id, name, _)| {
             let button: gtk::Button = named("GtkButton", name);
             button.add_css_class("flat");
             button.add_css_class("emoji-tab");
             button.set_tooltip_text(Some(name));
-            if let Some(entry) = emoji::find(icon) {
-                button.set_child(Some(&images.emoji_image(entry, 22)));
-            }
+            button.set_child(Some(&images.icon_image(category_icon(id), "#8f919c", 16)));
             standard_tabs.append(&button);
             ((*id).to_owned(), button)
         })
@@ -211,14 +269,28 @@ pub fn show(
             .iter()
             .map(|(id, tab)| (id.clone(), tab.downgrade()))
             .collect();
-        let (store, search, section, empty, category, scroller, footer) = (
+        let (
+            store,
+            search,
+            section,
+            empty_box,
+            category,
+            scroller,
+            add_btn,
+            inline_add,
+            empty_add,
+            rail_divider,
+        ) = (
             store.clone(),
             search.downgrade(),
             section.clone(),
-            empty.clone(),
+            empty_box.clone(),
             category.clone(),
             scroller.clone(),
-            footer.downgrade(),
+            add.downgrade(),
+            inline_add.downgrade(),
+            empty_add.downgrade(),
+            rail_divider.downgrade(),
         );
         let (images, space_tabs, built, space_buttons, shown_keys, filling) = (
             Rc::downgrade(images),
@@ -245,6 +317,10 @@ pub fn show(
                 Vec::new()
             };
             let with_emoji = custom_emoji::picker_spaces(&spaces);
+            let can_add = !custom_emoji::creatable(&spaces).is_empty();
+            if let Some(divider) = rail_divider.upgrade() {
+                divider.set_visible(!with_emoji.is_empty());
+            }
             // A space whose emoji were all removed falls back to the first category.
             let current = category.borrow().clone();
             let space = with_emoji
@@ -281,7 +357,7 @@ pub fn show(
                     button.add_css_class("flat");
                     button.add_css_class("emoji-tab");
                     button.set_tooltip_text(Some(&space.name));
-                    let tile = AvatarView::new(22, false);
+                    let tile = AvatarView::new(20, false);
                     tile.set(
                         &images,
                         &Avatar::new(&space.name, None, &space.icon_asset, &space.icon_url),
@@ -324,11 +400,17 @@ pub fn show(
             let selected = |key: &str| query.is_empty() && key == current;
             for (id, tab) in &tabs {
                 if let Some(tab) = tab.upgrade() {
-                    if selected(id) {
+                    let is_selected = selected(id);
+                    if is_selected {
                         tab.add_css_class("selected");
                     } else {
                         tab.remove_css_class("selected");
                     }
+                    tab.set_child(Some(&images.icon_image(
+                        category_icon(id),
+                        if is_selected { "#f4f4f6" } else { "#8f919c" },
+                        16,
+                    )));
                 }
             }
             for (key, tab) in space_buttons.borrow().iter() {
@@ -370,9 +452,17 @@ pub fn show(
                 scroller.vadjustment().set_value(0.0);
                 *shown_keys.borrow_mut() = keys;
             }
-            empty.set_visible(store.n_items() == 0);
-            if let Some(footer) = footer.upgrade() {
-                footer.set_visible(!custom_emoji::creatable(&spaces).is_empty());
+            let is_empty = store.n_items() == 0;
+            empty_box.set_visible(is_empty);
+            scroller.set_visible(!is_empty);
+            if let Some(add) = add_btn.upgrade() {
+                add.set_visible(can_add);
+            }
+            if let Some(inline) = inline_add.upgrade() {
+                inline.set_visible(can_add && query.is_empty() && space.is_some());
+            }
+            if let Some(empty_btn) = empty_add.upgrade() {
+                empty_btn.set_visible(can_add && is_empty);
             }
             filling.set(false);
         });
@@ -416,15 +506,21 @@ pub fn show(
         }
     });
     if let Some(custom) = custom {
-        let (popover, category) = (popover.downgrade(), category.clone());
-        add.connect_clicked(move |_| {
-            let current = category.borrow().clone();
-            let shown = current.strip_prefix("space:").map(str::to_owned);
-            if let Some(popover) = popover.upgrade() {
-                popover.popdown();
+        let add_handler = Rc::new({
+            let (popover, category, open_add) = (popover.downgrade(), category.clone(), custom.add);
+            move || {
+                let current = category.borrow().clone();
+                let shown = current.strip_prefix("space:").map(str::to_owned);
+                if let Some(popover) = popover.upgrade() {
+                    popover.popdown();
+                }
+                (open_add)(shown);
             }
-            (custom.add)(shown);
         });
+        for btn in [&add, &inline_add, &empty_add] {
+            let handler = add_handler.clone();
+            btn.connect_clicked(move |_| handler());
+        }
     }
     let (popover_ref, pick) = (popover.downgrade(), Rc::new(pick));
     let activate = move |position: u32| {

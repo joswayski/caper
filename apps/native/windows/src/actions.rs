@@ -205,21 +205,41 @@ pub fn draw_bar(
 // ---------------------------------------------------------------------------
 // The reaction picker.
 
-const PICKER_W: f32 = 364.0;
+const PICKER_W: f32 = 368.0;
 const PICKER_H: f32 = 442.0;
-const M: f32 = 6.0;
+const M: f32 = 10.0;
 const INNER_W: f32 = PICKER_W - 2.0 * M;
-const CAT_Y: f32 = M + 30.0 + 6.0;
-const CAT_H: f32 = 40.0;
-const SEARCH_Y: f32 = CAT_Y + CAT_H + 10.0;
-const SEARCH_H: f32 = 26.0;
-const LABEL_Y: f32 = SEARCH_Y + SEARCH_H + 6.0;
-const GRID_Y: f32 = LABEL_Y + 17.0 + 6.0;
+const CLOSE_S: f32 = 28.0;
+const SEARCH_Y: f32 = M;
+const SEARCH_H: f32 = 34.0;
+const SEARCH_W: f32 = INNER_W - CLOSE_S - 6.0;
+const SEARCH_ICON_PAD: f32 = 30.0;
+const CANVAS_Y: f32 = SEARCH_Y + SEARCH_H + 10.0;
+const LABEL_Y: f32 = CANVAS_Y + 8.0;
+const GRID_Y: f32 = LABEL_Y + 20.0;
 const CELL_H: f32 = 40.0;
 const COLUMNS: usize = 8;
 const CELL_W: f32 = INNER_W / COLUMNS as f32;
-/// Add emoji's row at the bottom of a reaction picker.
-const FOOTER_H: f32 = 36.0;
+/// Bottom docked category rail + compact Add emoji button.
+const DOCK_H: f32 = 48.0;
+const DOCK_Y: f32 = PICKER_H - DOCK_H;
+const RAIL_H: f32 = 34.0;
+const RAIL_Y: f32 = DOCK_Y + (DOCK_H - RAIL_H) / 2.0;
+const ADD_S: f32 = 34.0;
+
+fn category_icon(k: usize) -> Icon {
+    match CATEGORIES.get(k).map(|c| c.0) {
+        Some("smileys_people") => Icon::Smile,
+        Some("animals_nature") => Icon::PawPrint,
+        Some("food_drink") => Icon::Utensils,
+        Some("travel_places") => Icon::Plane,
+        Some("activities") => Icon::Trophy,
+        Some("objects") => Icon::Lightbulb,
+        Some("symbols") => Icon::Hash,
+        Some("flags") => Icon::Flag,
+        _ => Icon::Smile,
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum PPart {
@@ -307,7 +327,7 @@ impl Picker {
             caret_on: true,
             ..Default::default()
         };
-        search.width = INNER_W - 12.0;
+        search.width = SEARCH_W - SEARCH_ICON_PAD - 8.0;
         let mut p = Self {
             row,
             id,
@@ -410,7 +430,15 @@ impl Picker {
     }
 
     fn grid_h(&self) -> f32 {
-        PICKER_H - M - GRID_Y - if self.can_add { FOOTER_H } else { 0.0 }
+        DOCK_Y - GRID_Y - 4.0
+    }
+
+    fn rail_w(&self) -> f32 {
+        if self.can_add {
+            INNER_W - ADD_S - 6.0
+        } else {
+            INNER_W
+        }
     }
 
     fn max_scroll(&self) -> f32 {
@@ -429,13 +457,19 @@ impl Picker {
     /// A part's rectangle relative to the picker's top-left.
     fn local(&self, part: PPart) -> Rect {
         match part {
-            PPart::Close => (M + INNER_W - 28.0, M + 1.0, 28.0, 28.0),
+            PPart::Close => (
+                M + INNER_W - CLOSE_S,
+                SEARCH_Y + (SEARCH_H - CLOSE_S) / 2.0,
+                CLOSE_S,
+                CLOSE_S,
+            ),
             PPart::Category(k) => {
-                let w = INNER_W / self.tabs() as f32;
-                (M + w * k as f32, CAT_Y, w, CAT_H)
+                let inner_rail = self.rail_w() - 6.0;
+                let w = inner_rail / self.tabs().max(1) as f32;
+                (M + 3.0 + w * k as f32, RAIL_Y + 3.0, w, RAIL_H - 6.0)
             }
-            PPart::Add => (M, PICKER_H - M - FOOTER_H + 4.0, INNER_W, FOOTER_H - 4.0),
-            PPart::Search => (M, SEARCH_Y, INNER_W, SEARCH_H),
+            PPart::Add => (M + INNER_W - ADD_S, RAIL_Y, ADD_S, ADD_S),
+            PPart::Search => (M, SEARCH_Y, SEARCH_W, SEARCH_H),
             PPart::Emoji(i) => (
                 M + CELL_W * (i % COLUMNS) as f32,
                 GRID_Y + CELL_H * (i / COLUMNS) as f32 - self.scroll,
@@ -451,10 +485,9 @@ impl Picker {
     }
 
     pub fn parts(&self) -> Vec<PPart> {
-        let mut out = vec![PPart::Close];
-        out.extend((0..self.tabs()).map(PPart::Category));
-        out.push(PPart::Search);
+        let mut out = vec![PPart::Search, PPart::Close];
         out.extend(self.visible().map(PPart::Emoji));
+        out.extend((0..self.tabs()).map(PPart::Category));
         if self.can_add {
             out.push(PPart::Add);
         }
@@ -478,7 +511,7 @@ impl Picker {
     /// Client DIP origin of the search text.
     pub fn text_origin(&self) -> (f32, f32) {
         (
-            self.x + M + 6.0,
+            self.x + M + SEARCH_ICON_PAD,
             self.y + SEARCH_Y + (SEARCH_H - LINE) / 2.0,
         )
     }
@@ -507,11 +540,61 @@ impl Picker {
         unsafe {
             dc.Clear(Some(&D2D1_COLOR_F::default()));
             let body = rect(0.0, 0.0, PICKER_W, PICKER_H);
-            fill_round(dc, body, RADIUS_POPOVER, &g.brushes.surface);
+            fill_round(dc, body, RADIUS_POPOVER, &g.brushes.raised);
+            // Recessed conversation canvas in the middle.
+            dc.FillRectangle(
+                &rect(1.0, CANVAS_Y, PICKER_W - 1.0, DOCK_Y),
+                &g.brushes.surface,
+            );
+            dc.FillRectangle(
+                &rect(1.0, CANVAS_Y, PICKER_W - 1.0, CANVAS_Y + 1.0),
+                &g.brushes.border,
+            );
+            dc.FillRectangle(
+                &rect(1.0, DOCK_Y, PICKER_W - 1.0, DOCK_Y + 1.0),
+                &g.brushes.border,
+            );
             stroke_round(dc, body, RADIUS_POPOVER, &g.brushes.border);
-            let title = g.layout(&gfx::wide(self.title()), &g.formats.section, 1e6)?;
-            let th = gfx::metrics(&title).height;
-            crate::text::draw(dc, &title, M, M + (30.0 - th) / 2.0, &g.brushes.text);
+
+            // Top search-first well + close button.
+            let (sx, sy, sw, sh) = self.local(PPart::Search);
+            let field = rect(sx, sy, sx + sw, sy + sh);
+            fill_round(dc, field, RADIUS, &g.brushes.blackout);
+            let stroke = if self.search.focused {
+                g.brushes.terracotta_bright.clone()
+            } else if self.hover == Some(PPart::Search) {
+                g.brushes.terracotta.clone()
+            } else {
+                g.brushes.border.clone()
+            };
+            stroke_round(dc, field, RADIUS, &stroke);
+            icons::draw(
+                dc,
+                Icon::Search,
+                rect(
+                    sx + 9.0,
+                    sy + (sh - 15.0) / 2.0,
+                    sx + 24.0,
+                    sy + (sh + 15.0) / 2.0,
+                ),
+                crate::theme::text_muted(),
+                1.0,
+            );
+            dc.PushAxisAlignedClip(
+                &rect(
+                    sx + SEARCH_ICON_PAD - 2.0,
+                    sy + 1.0,
+                    sx + sw - 6.0,
+                    sy + sh - 1.0,
+                ),
+                D2D1_ANTIALIAS_MODE_ALIASED,
+            );
+            let hint = g.layout(&gfx::wide("Search emoji"), &g.formats.composer, 1e6)?;
+            let (ox, oy) = (sx + SEARCH_ICON_PAD, sy + (sh - LINE) / 2.0);
+            self.search
+                .draw_text(g, dc, ox, oy, Some((&hint, &g.brushes.hint)));
+            dc.PopAxisAlignedClip();
+
             let (cx, cy, cw, ch) = self.local(PPart::Close);
             let close_hover = self.hover == Some(PPart::Close);
             if close_hover {
@@ -520,7 +603,7 @@ impl Picker {
             icons::draw(
                 dc,
                 Icon::Close,
-                rect(cx + 5.0, cy + 5.0, cx + cw - 5.0, cy + ch - 5.0),
+                rect(cx + 6.0, cy + 6.0, cx + cw - 6.0, cy + ch - 6.0),
                 if close_hover {
                     crate::theme::text()
                 } else {
@@ -528,71 +611,8 @@ impl Picker {
                 },
                 1.0,
             );
-            for k in 0..self.tabs() {
-                let (x, y, w, h) = self.local(PPart::Category(k));
-                if self.hover == Some(PPart::Category(k)) {
-                    fill_round(
-                        dc,
-                        rect(x + 2.0, y + 2.0, x + w - 2.0, y + h - 2.0),
-                        RADIUS_ITEM,
-                        &g.brushes.hover,
-                    );
-                }
-                let (mx, my) = (x + w / 2.0, y + h / 2.0);
-                let tile = rect(mx - 11.0, my - 11.0, mx + 11.0, my + 11.0);
-                match CATEGORIES.get(k) {
-                    Some((_, _, icon)) => {
-                        if let Some(entry) = emoji::find(icon) {
-                            emoji::draw(dc, entry, tile);
-                        }
-                    }
-                    // A space's tab: its icon, else its initial.
-                    None => {
-                        let space = &self.spaces[k - CATEGORIES.len()];
-                        let icon =
-                            crate::avatars::Avatar::new(None, &space.icon_asset, &space.icon_url);
-                        if !crate::avatars::draw(dc, &icon, tile, 6.0) {
-                            fill_round(dc, tile, 6.0, &g.brushes.raised);
-                            let l =
-                                g.layout(&gfx::wide(&space.initial()), &g.formats.picker, 22.0)?;
-                            let m = gfx::metrics(&l);
-                            crate::text::draw(
-                                dc,
-                                &l,
-                                mx - m.widthIncludingTrailingWhitespace / 2.0,
-                                my - m.height / 2.0,
-                                &g.brushes.text,
-                            );
-                        }
-                    }
-                }
-                if self.selected_category() == Some(k) {
-                    dc.FillRectangle(
-                        &rect(x + 2.0, y + h - 1.0, x + w - 2.0, y + h + 1.0),
-                        &g.brushes.terracotta,
-                    );
-                }
-            }
-            let (sx, sy, sw, sh) = self.local(PPart::Search);
-            let field = rect(sx, sy, sx + sw, sy + sh);
-            fill_round(dc, field, RADIUS, &g.brushes.composer);
-            let stroke = if self.search.focused {
-                g.brushes.terracotta.clone()
-            } else if self.hover == Some(PPart::Search) {
-                g.brushes.terracotta_bright.clone()
-            } else {
-                g.brushes.border.clone()
-            };
-            stroke_round(dc, field, RADIUS, &stroke);
-            dc.PushAxisAlignedClip(
-                &rect(sx + 2.0, sy + 1.0, sx + sw - 2.0, sy + sh - 1.0),
-                D2D1_ANTIALIAS_MODE_ALIASED,
-            );
-            let hint = g.layout(&gfx::wide("Search emoji"), &g.formats.composer, 1e6)?;
-            let (ox, oy) = (sx + 6.0, sy + (sh - LINE) / 2.0);
-            self.search
-                .draw_text(g, dc, ox, oy, Some((&hint, &g.brushes.hint)));
-            dc.PopAxisAlignedClip();
+
+            // Section heading and emoji grid inside the recessed canvas.
             let label = if !self.search.text.is_empty() {
                 "Search results"
             } else if let Some(space) = self.space() {
@@ -643,27 +663,101 @@ impl Picker {
                 }
             });
             dc.PopAxisAlignedClip();
+
+            // Bottom docked category rail: recessed track + monochrome Lucide icons + space tabs.
+            let rail = rect(M, RAIL_Y, M + self.rail_w(), RAIL_Y + RAIL_H);
+            fill_round(dc, rail, RADIUS, &g.brushes.blackout);
+            stroke_round(dc, rail, RADIUS, &g.brushes.border);
+            for k in 0..self.tabs() {
+                let (x, y, w, h) = self.local(PPart::Category(k));
+                let is_selected = self.selected_category() == Some(k);
+                let is_hovered = self.hover == Some(PPart::Category(k));
+                if is_selected {
+                    fill_round(
+                        dc,
+                        rect(x + 1.0, y, x + w - 1.0, y + h),
+                        RADIUS_ITEM,
+                        &g.brushes.composer,
+                    );
+                } else if is_hovered {
+                    fill_round(
+                        dc,
+                        rect(x + 1.0, y, x + w - 1.0, y + h),
+                        RADIUS_ITEM,
+                        &g.brushes.hover,
+                    );
+                }
+                let (mx, my) = (x + w / 2.0, y + h / 2.0);
+                if k < CATEGORIES.len() {
+                    let glyph = rect(mx - 8.0, my - 8.0, mx + 8.0, my + 8.0);
+                    icons::draw(
+                        dc,
+                        category_icon(k),
+                        glyph,
+                        if is_selected || is_hovered {
+                            crate::theme::text()
+                        } else {
+                            crate::theme::text_muted()
+                        },
+                        1.0,
+                    );
+                } else {
+                    if k == CATEGORIES.len() {
+                        dc.FillRectangle(
+                            &rect(x - 0.5, y + 5.0, x + 0.5, y + h - 5.0),
+                            &g.brushes.border,
+                        );
+                    }
+                    let tile = rect(mx - 10.0, my - 10.0, mx + 10.0, my + 10.0);
+                    let space = &self.spaces[k - CATEGORIES.len()];
+                    let icon =
+                        crate::avatars::Avatar::new(None, &space.icon_asset, &space.icon_url);
+                    if !crate::avatars::draw(dc, &icon, tile, 5.0) {
+                        fill_round(dc, tile, 5.0, &g.brushes.raised);
+                        let l = g.layout(&gfx::wide(&space.initial()), &g.formats.picker, 20.0)?;
+                        let m = gfx::metrics(&l);
+                        crate::text::draw(
+                            dc,
+                            &l,
+                            mx - m.widthIncludingTrailingWhitespace / 2.0,
+                            my - m.height / 2.0,
+                            &g.brushes.text,
+                        );
+                    }
+                }
+                if is_selected {
+                    dc.FillRectangle(
+                        &rect(mx - 6.0, y + h - 2.0, mx + 6.0, y + h),
+                        &g.brushes.terracotta_bright,
+                    );
+                }
+            }
             if self.can_add {
                 let (x, y, w, h) = self.local(PPart::Add);
-                dc.FillRectangle(&rect(x, y - 4.0, x + w, y - 3.0), &g.brushes.border);
-                if self.hover == Some(PPart::Add) {
-                    fill_round(dc, rect(x, y, x + w, y + h), 8.0, &g.brushes.hover);
-                }
+                let pill = rect(x, y, x + w, y + h);
+                fill_round(
+                    dc,
+                    pill,
+                    RADIUS,
+                    if self.hover == Some(PPart::Add) {
+                        &g.brushes.pressed
+                    } else {
+                        &g.brushes.selected
+                    },
+                );
+                stroke_round(dc, pill, RADIUS, &g.brushes.terracotta);
                 icons::draw(
                     dc,
                     Icon::Plus,
                     rect(
-                        x + 8.0,
+                        x + (w - 16.0) / 2.0,
                         y + (h - 16.0) / 2.0,
-                        x + 24.0,
+                        x + (w + 16.0) / 2.0,
                         y + (h + 16.0) / 2.0,
                     ),
-                    crate::theme::text_muted(),
+                    crate::theme::text(),
                     1.0,
                 );
-                let l = g.layout(&gfx::wide(custom::TITLE), &g.formats.picker, w)?;
-                let lh = gfx::metrics(&l).height;
-                crate::text::draw(dc, &l, x + 30.0, y + (h - lh) / 2.0, &g.brushes.text);
             }
         }
         Ok(())

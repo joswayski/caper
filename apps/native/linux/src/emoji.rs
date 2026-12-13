@@ -249,20 +249,25 @@ impl App {
         root.append(&intro);
 
         root.append(&heading(custom::CHOOSE_STEP));
-        root.append(&hint(custom::CHOOSE_HINT));
-        let line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        let picture_card = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        picture_card.add_css_class("add-emoji-picture-card");
         let frame = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         frame.add_css_class("add-emoji-preview");
         let preview: gtk::Image = crate::app::named("GtkImage", "Preview");
-        preview.set_pixel_size(48);
+        preview.set_pixel_size(44);
         preview.set_hexpand(true);
         preview.set_vexpand(true);
         frame.append(&preview);
-        line.append(&frame);
+        picture_card.append(&frame);
+        let meta = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        meta.set_valign(gtk::Align::Center);
+        meta.set_hexpand(true);
+        meta.append(&hint(custom::CHOOSE_HINT));
         let choose = button("Choose picture", "");
-        choose.set_valign(gtk::Align::Center);
-        line.append(&choose);
-        root.append(&line);
+        choose.set_halign(gtk::Align::Start);
+        meta.append(&choose);
+        picture_card.append(&meta);
+        root.append(&picture_card);
 
         let name_label = heading(custom::NAME_STEP);
         root.append(&name_label);

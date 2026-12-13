@@ -1,7 +1,7 @@
 /* Add emoji (AddEmojiDialog.tsx) and a space's Emoji settings. */
 .add-emoji fieldset {
   display: grid;
-  gap: 18px;
+  gap: 16px;
   min-width: 0;
   margin: 0;
   padding: 0;
@@ -9,56 +9,100 @@
 }
 .add-emoji-step {
   display: grid;
-  gap: 6px;
+  gap: 7px;
 }
 .add-emoji-step > strong {
-  font-size: 0.85rem;
-}
-.add-emoji-step > p {
-  margin: 0;
   color: var(--text-muted);
-  font-size: 0.8rem;
+  font-size: 0.78rem;
+  font-weight: 600;
 }
-.add-emoji-picture {
+.add-emoji-picture-card {
   display: flex;
   align-items: center;
-  gap: 10px;
-  margin-top: 6px;
+  gap: 14px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface-conversation);
 }
-/* The picture on the field fill, beside the name it gets. */
+/* Recessed preview square matching the reaction picker's search well. */
 .add-emoji-preview {
   display: grid;
   place-items: center;
-  width: 64px;
-  height: 64px;
+  flex: 0 0 auto;
+  width: 60px;
+  height: 60px;
   border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--surface-composer);
+  border-radius: var(--radius);
+  background: var(--blackout);
+  box-shadow:
+    inset 0 1px 2px rgb(0 0 0 / 50%),
+    0 1px 0 rgb(255 255 255 / 5%);
   color: var(--text-muted);
+}
+:root[data-appearance="light"] .add-emoji-preview {
+  background: var(--surface-composer);
+  box-shadow:
+    inset 0 1px 2px rgb(15 23 42 / 9%),
+    0 1px 0 rgb(255 255 255 / 80%);
 }
 .add-emoji-preview img {
   width: 40px;
   height: 40px;
   object-fit: contain;
 }
-.add-emoji-picture > button {
-  margin-left: 6px;
+.add-emoji-picture-meta {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  justify-items: start;
+}
+.add-emoji-picture-meta > span {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text);
+}
+.add-emoji-picture-meta > p {
+  margin: 0 0 4px;
+  color: var(--text-muted);
+  font-size: 0.76rem;
+  line-height: 1.35;
 }
 .add-emoji-name {
   display: flex;
   align-items: center;
   gap: 2px;
+  min-height: 42px;
   padding-left: 12px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  background: var(--surface-composer);
+  background: var(--blackout);
+  box-shadow:
+    inset 0 1px 2px rgb(0 0 0 / 50%),
+    0 1px 0 rgb(255 255 255 / 5%);
   color: var(--text-muted);
   font-size: 0.85rem;
   font-weight: 500;
+  transition:
+    border-color var(--motion-hover) var(--ease-hover),
+    box-shadow var(--motion-hover) var(--ease-hover);
+}
+:root[data-appearance="light"] .add-emoji-name {
+  background: var(--surface-composer);
+  box-shadow:
+    inset 0 1px 2px rgb(15 23 42 / 9%),
+    0 1px 0 rgb(255 255 255 / 80%);
 }
 .add-emoji-name:focus-within {
-  border-color: var(--terracotta);
-  outline: 2px solid rgb(var(--accent-rgb) / 0.22);
+  border-color: var(--accent-bright);
+  box-shadow:
+    inset 0 1px 2px rgb(0 0 0 / 45%),
+    0 0 0 2px rgb(var(--accent-rgb) / 22%);
+}
+:root[data-appearance="light"] .add-emoji-name:focus-within {
+  box-shadow:
+    inset 0 1px 2px rgb(15 23 42 / 9%),
+    0 0 0 2px rgb(var(--accent-rgb) / 16%);
 }
 .space-field .add-emoji-name input {
   flex: 1;
@@ -76,10 +120,19 @@
   border: 1px solid var(--border);
   border-radius: var(--radius);
   color: var(--text);
-  background: var(--surface-composer);
+  background: var(--blackout);
+  box-shadow:
+    inset 0 1px 2px rgb(0 0 0 / 50%),
+    0 1px 0 rgb(255 255 255 / 5%);
   font: inherit;
   font-size: 0.85rem;
   font-weight: 500;
+}
+:root[data-appearance="light"] .space-field select {
+  background: var(--surface-composer);
+  box-shadow:
+    inset 0 1px 2px rgb(15 23 42 / 9%),
+    0 1px 0 rgb(255 255 255 / 80%);
 }
 
 /* The space chooser's arrow sits as far in as its text, not at the edge. */
@@ -92,8 +145,8 @@
   padding: 0 40px 0 12px;
 }
 .space-field .add-emoji-select select:focus {
-  border-color: var(--terracotta);
-  outline: 2px solid rgb(var(--accent-rgb) / 0.22);
+  border-color: var(--accent-bright);
+  outline: 2px solid rgb(var(--accent-rgb) / 22%);
 }
 .add-emoji-select > svg {
   position: absolute;

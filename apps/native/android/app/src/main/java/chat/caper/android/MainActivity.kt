@@ -4726,10 +4726,14 @@ internal fun pageBoundary(before: List<String>, now: List<String>): String? =
 }
 
 private val emojiPickerCategories = listOf(
-    Triple("smileys_people", "Smileys & people", "😀"), Triple("animals_nature", "Animals & nature", "🐱"),
-    Triple("food_drink", "Food & drink", "🍔"), Triple("travel_places", "Travel & places", "🚌"),
-    Triple("activities", "Activities", "⚽"), Triple("objects", "Objects", "👕"),
-    Triple("symbols", "Symbols", "🎵"), Triple("flags", "Flags", "🏁"),
+    Triple("smileys_people", "Smileys & people", R.drawable.lucide_smile),
+    Triple("animals_nature", "Animals & nature", R.drawable.lucide_paw_print),
+    Triple("food_drink", "Food & drink", R.drawable.lucide_utensils),
+    Triple("travel_places", "Travel & places", R.drawable.lucide_plane),
+    Triple("activities", "Activities", R.drawable.lucide_trophy),
+    Triple("objects", "Objects", R.drawable.lucide_lightbulb),
+    Triple("symbols", "Symbols", R.drawable.lucide_hash),
+    Triple("flags", "Flags", R.drawable.lucide_flag),
 )
 /**
  * Picker order approximating web's: smileys (the emoticon block, then other faces) before people, then the other
@@ -4739,10 +4743,16 @@ internal val emojiPickerOrder: Comparator<EmojiEntry> = chat.caper.android.ui.em
 
 /** [reactions]: a reaction picker, which also offers your spaces' custom emoji and Add emoji. Message text stays standard. */
 /** [spaceId]: the message's space, where Add emoji adds when you may. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable internal fun EmojiPicker(onDismiss: () -> Unit, title: String = "Add reaction", reactions: CaperViewModel? = null, spaceId: String? = null, select: (String) -> Unit) {
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(shape = PopoverShape, color = SurfaceRaised, border = BorderStroke(1.dp, Border), modifier = Modifier.swipeCancelsPresses().fillMaxWidth().heightIn(min = 420.dp, max = 520.dp)) {
-            EmojiPickerContent(onDismiss, title, reactions, spaceId, select)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = SurfaceRaised,
+        contentColor = Text,
+    ) {
+        Box(Modifier.swipeCancelsPresses().fillMaxWidth().fillMaxHeight(0.88f).navigationBarsPadding().imePadding().semantics { paneTitle = title }) {
+            EmojiPickerContent(onDismiss, title, reactions, spaceId, autoFocus = true, showClose = true, select = select)
         }
     }
 }
@@ -4750,13 +4760,25 @@ internal val emojiPickerOrder: Comparator<EmojiEntry> = chat.caper.android.ui.em
 /** One picker cell: a standard emoji, or a space's custom emoji. */
 private class PickerChoice(val key: String, val entry: EmojiEntry?, val custom: CustomEmoji?)
 
-@Composable internal fun EmojiPickerContent(onDismiss: () -> Unit, title: String = "Insert emoji", reactions: CaperViewModel? = null, spaceId: String? = null, select: (String) -> Unit) {
+@Composable internal fun EmojiPickerContent(
+    onDismiss: () -> Unit,
+    title: String = "Insert emoji",
+    reactions: CaperViewModel? = null,
+    spaceId: String? = null,
+    autoFocus: Boolean = false,
+    showClose: Boolean = false,
+    select: (String) -> Unit,
+) {
     val context = LocalContext.current
     // Picker order, as on web: smileys and people first, flags last (precomputed off Main during catalog load).
     val catalog = remember { EmojiArtwork.pickerCatalog(context) }
     var query by rememberSaveable { mutableStateOf("") }
     var category by rememberSaveable { mutableStateOf(emojiPickerCategories.first().first) }
     var adding by remember { mutableStateOf(false) }
+    val searchFocus = remember { FocusRequester() }
+    val searchInteractions = remember { MutableInteractionSource() }
+    val searchFocused by searchInteractions.collectIsFocusedAsState()
+    LaunchedEffect(autoFocus) { if (autoFocus) searchFocus.requestFocus() }
     // Show the last list at once and refresh it each time a reaction picker opens; a failure leaves none.
     val emojiSpacesFlow = remember(reactions) { reactions?.state?.map { it.emojiSpaces }?.distinctUntilChanged() }
     val emojiSpaces = emojiSpacesFlow?.collectAsStateWithLifecycle(initialValue = reactions?.state?.value?.emojiSpaces ?: emptyList())?.value
@@ -4781,51 +4803,180 @@ private class PickerChoice(val key: String, val entry: EmojiEntry?, val custom: 
         }.map { PickerChoice(it.id, it, null) }
         custom + standard
     }
-    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) { Text(title, Modifier.weight(1f), fontWeight = FontWeight.Bold); TextButton(onDismiss, shape = MaterialTheme.shapes.small, colors = neutralTextButtonColors()) { Text("Close") } }
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-            emojiPickerCategories.forEach { (id, name, icon) ->
-                val active = query.isBlank() && current == id
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    IconButton({ category = id; query = "" }, Modifier.size(48.dp).semantics { contentDescription = name; selected = active }) {
-                        EmojiImage(icon, null, Modifier.size(22.dp))
+    Column(Modifier.fillMaxSize().background(SurfaceRaised)) {
+        // Top search bar (search-first): recessed Blackout well + compact circular Close button.
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                Modifier.weight(1f).heightIn(min = 42.dp).clip(RoundedCornerShape(RadiusControl)).background(Blackout)
+                    .border(1.dp, if (searchFocused) TerracottaBright else BorderSubtle, RoundedCornerShape(RadiusControl))
+                    .padding(horizontal = 11.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(painterResource(R.drawable.lucide_search), null, Modifier.size(16.dp), tint = TextMuted)
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    if (query.isEmpty()) Text("Search emoji", color = TextMuted, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    BasicTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        singleLine = true,
+                        interactionSource = searchInteractions,
+                        textStyle = LocalTextStyle.current.copy(color = Text, fontSize = 14.sp),
+                        cursorBrush = SolidColor(TerracottaBright),
+                        modifier = Modifier.fillMaxWidth().focusRequester(searchFocus).semantics { contentDescription = "Search emoji" },
+                    )
+                }
+                if (query.isNotEmpty()) {
+                    Box(
+                        Modifier.size(22.dp).clip(CircleShape).background(Border)
+                            .clickable(role = Role.Button, onClickLabel = "Clear search") { query = "" },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(painterResource(R.drawable.lucide_x), "Clear search", Modifier.size(12.dp), tint = Text)
                     }
-                    Box(Modifier.width(44.dp).height(2.dp).background(if (active) TerracottaBright else Color.Transparent))
                 }
             }
-            // Each of your spaces with emoji, after the standard categories, by its icon or initial.
-            spaces.forEach { item ->
-                val active = query.isBlank() && current == "space:${item.id}"
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    IconButton({ category = "space:${item.id}"; query = "" }, Modifier.size(48.dp).semantics { contentDescription = item.name; selected = active }) {
-                        EmojiSpaceTab(item.name, item.iconAsset, item.iconUrl)
-                    }
-                    Box(Modifier.width(44.dp).height(2.dp).background(if (active) TerracottaBright else Color.Transparent))
+            if (showClose) {
+                Box(
+                    Modifier.size(38.dp).clip(CircleShape).background(BorderSubtle)
+                        .border(1.dp, BorderSubtle, CircleShape)
+                        .clickable(role = Role.Button, onClickLabel = "Close", onClick = onDismiss),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(painterResource(R.drawable.lucide_x), "Close", Modifier.size(16.dp), tint = TextMuted)
                 }
             }
         }
-        OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), placeholder = { Text("Search emoji") }, singleLine = true)
-        Text(when {
-            query.isNotBlank() -> "Search results"
-            space != null -> space.name
-            else -> emojiPickerCategories.first { it.first == current }.second
-        }, color = TextMuted, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (shown.isEmpty()) Box(Modifier.fillMaxWidth().weight(1f, fill = false).height(120.dp), contentAlignment = Alignment.Center) { Text("No emoji found.", color = TextMuted) }
-        else LazyVerticalGrid(GridCells.Adaptive(48.dp), state = grid, modifier = Modifier.weight(1f)) {
-            gridItems(shown, key = { it.key }) { choice ->
-                val custom = choice.custom
-                if (custom != null) IconButton({ select(choice.key) }, Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).semantics { contentDescription = customEmojiLabel(custom) }) {
-                    ReactionEmoji(choice.key, custom, 30.dp)
-                } else {
-                    val entry = checkNotNull(choice.entry)
-                    IconButton({ select(entry.emoji) }, Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).semantics { contentDescription = entry.name }) { EmojiImage(entry.emoji, null, Modifier.size(30.dp)) }
+        // Middle recessed grid canvas.
+        HorizontalDivider(color = BorderSubtle)
+        Column(Modifier.weight(1f).fillMaxWidth().background(SurfaceConversation)) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 14.dp, end = 12.dp, top = 8.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    when {
+                        query.isNotBlank() -> "Search results"
+                        space != null -> space.name
+                        else -> emojiPickerCategories.first { it.first == current }.second
+                    },
+                    color = TextMuted,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (canAdd && query.isBlank() && space != null) {
+                    Row(
+                        Modifier.clip(CircleShape).background(SurfaceRaised).border(1.dp, BorderSubtle, CircleShape)
+                            .clickable(role = Role.Button) { adding = true }
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(painterResource(R.drawable.lucide_plus), null, Modifier.size(13.dp), tint = Text)
+                        Text("Add emoji", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Text)
+                    }
+                }
+            }
+            if (shown.isEmpty()) {
+                Column(
+                    Modifier.fillMaxWidth().weight(1f).padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
+                ) {
+                    Text("No emoji found.", color = TextMuted, fontSize = 13.sp)
+                    if (canAdd) {
+                        Row(
+                            Modifier.clip(CircleShape).background(SurfaceRaised).border(1.dp, BorderSubtle, CircleShape)
+                                .clickable(role = Role.Button) { adding = true }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(painterResource(R.drawable.lucide_plus), null, Modifier.size(14.dp), tint = Text)
+                            Text("Add emoji", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Text)
+                        }
+                    }
+                }
+            } else {
+                LazyVerticalGrid(
+                    GridCells.Adaptive(46.dp),
+                    state = grid,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                ) {
+                    gridItems(shown, key = { it.key }) { choice ->
+                        val custom = choice.custom
+                        if (custom != null) IconButton({ select(choice.key) }, Modifier.sizeIn(minWidth = 46.dp, minHeight = 46.dp).semantics { contentDescription = customEmojiLabel(custom) }) {
+                            ReactionEmoji(choice.key, custom, 30.dp)
+                        } else {
+                            val entry = checkNotNull(choice.entry)
+                            IconButton({ select(entry.emoji) }, Modifier.sizeIn(minWidth = 46.dp, minHeight = 46.dp).semantics { contentDescription = entry.name }) { EmojiImage(entry.emoji, null, Modifier.size(30.dp)) }
+                        }
+                    }
                 }
             }
         }
-        if (canAdd) OutlinedButton({ adding = true }, shape = MaterialTheme.shapes.small, colors = neutralOutlinedButtonColors(), border = BorderStroke(1.dp, Border)) {
-            Icon(painterResource(R.drawable.lucide_plus), null, Modifier.size(16.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("Add emoji")
+        // Bottom compact monochrome Lucide category dock riding above the keyboard.
+        HorizontalDivider(color = BorderSubtle)
+        Box(Modifier.fillMaxWidth().background(SurfaceRaised).padding(horizontal = 10.dp, vertical = 7.dp)) {
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(11.dp)).background(Blackout)
+                    .border(1.dp, BorderSubtle, RoundedCornerShape(11.dp))
+                    .horizontalScroll(rememberScrollState())
+                    .padding(3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                emojiPickerCategories.forEach { (id, name, icon) ->
+                    val active = query.isBlank() && current == id
+                    Box(
+                        Modifier.size(width = 36.dp, height = 34.dp).clip(RoundedCornerShape(RadiusItem))
+                            .background(if (active) SurfaceComposer else Color.Transparent)
+                            .clickable(role = Role.Tab) { category = id; query = "" }
+                            .semantics { contentDescription = name; selected = active },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(painterResource(icon), null, Modifier.size(16.dp), tint = if (active) Text else TextMuted)
+                        if (active) Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 2.dp).width(12.dp).height(2.dp).clip(CircleShape).background(TerracottaBright))
+                    }
+                }
+                if (spaces.isNotEmpty() || canAdd) {
+                    Box(Modifier.padding(horizontal = 3.dp).width(1.dp).height(16.dp).background(BorderSubtle))
+                }
+                // Each of your spaces with emoji, after the standard categories, by its icon or initial.
+                spaces.forEach { item ->
+                    val active = query.isBlank() && current == "space:${item.id}"
+                    Box(
+                        Modifier.size(width = 36.dp, height = 34.dp).clip(RoundedCornerShape(RadiusItem))
+                            .background(if (active) SurfaceComposer else Color.Transparent)
+                            .clickable(role = Role.Tab) { category = "space:${item.id}"; query = "" }
+                            .semantics { contentDescription = item.name; selected = active },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        EmojiSpaceTab(item.name, item.iconAsset, item.iconUrl, size = 20.dp)
+                        if (active) Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 2.dp).width(12.dp).height(2.dp).clip(CircleShape).background(TerracottaBright))
+                    }
+                }
+                if (canAdd) {
+                    Box(
+                        Modifier.padding(start = 2.dp).size(width = 34.dp, height = 34.dp).clip(RoundedCornerShape(RadiusItem))
+                            .background(TerracottaDark)
+                            .border(1.dp, TerracottaBorder, RoundedCornerShape(RadiusItem))
+                            .clickable(role = Role.Button) { adding = true }
+                            .semantics { contentDescription = "Add emoji" },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(painterResource(R.drawable.lucide_plus), null, Modifier.size(16.dp), tint = TerracottaLight)
+                    }
+                }
+            }
         }
     }
     if (adding && reactions != null) {

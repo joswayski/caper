@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Plus, Search, X } from "lucide-react";
+import { Flag, Hash, Lightbulb, PawPrint, Plane, Plus, Search, Smile, Trophy, Utensils, X } from "lucide-react";
 import { VirtuosoGrid, type VirtuosoGridHandle } from "react-virtuoso";
 import english from "emoji-picker-react/dist/data/emojis-en";
 import { emojiAsset, emojiNames, preloadEmojiImages } from "./emoji.ts";
@@ -9,14 +9,14 @@ import ReactionEmoji from "./ReactionEmoji.tsx";
 import { customKey, loadEmojiSpaces, requestAddEmoji, useEmojiSpaces, type CustomEmoji } from "./custom-emoji.ts";
 
 const categories = [
-  { category: "smileys_people", name: "Smileys & people", icon: "1f600" },
-  { category: "animals_nature", name: "Animals & nature", icon: "1f431" },
-  { category: "food_drink", name: "Food & drink", icon: "1f354" },
-  { category: "travel_places", name: "Travel & places", icon: "1f68c" },
-  { category: "activities", name: "Activities", icon: "26bd" },
-  { category: "objects", name: "Objects", icon: "1f455" },
-  { category: "symbols", name: "Symbols", icon: "1f3b5" },
-  { category: "flags", name: "Flags", icon: "1f3c1" },
+  { category: "smileys_people", name: "Smileys & people", Icon: Smile },
+  { category: "animals_nature", name: "Animals & nature", Icon: PawPrint },
+  { category: "food_drink", name: "Food & drink", Icon: Utensils },
+  { category: "travel_places", name: "Travel & places", Icon: Plane },
+  { category: "activities", name: "Activities", Icon: Trophy },
+  { category: "objects", name: "Objects", Icon: Lightbulb },
+  { category: "symbols", name: "Symbols", Icon: Hash },
+  { category: "flags", name: "Flags", Icon: Flag },
 ];
 const choices = Object.entries(english.emojis).flatMap(([category, entries]) =>
   entries
@@ -39,12 +39,14 @@ type Choice =
 
 export default function ReactionPicker({
   onSelect,
+  onClose,
   autoFocus = true,
   custom = false,
   spaceId,
 }: {
   onSelect: (emoji: string) => void;
-  /** Touch drawers skip it: the keyboard would cover the half-height drawer. */
+  /** When set, shows the compact close button beside the search bar instead of a separate title bar. */
+  onClose?: () => void;
   autoFocus?: boolean;
   /** Reactions: also offer your spaces' custom emoji, and Add emoji. Message text stays standard. */
   custom?: boolean;
@@ -120,96 +122,136 @@ export default function ReactionPicker({
       ),
     [onSelect],
   );
+  const openAddEmoji = useCallback(() => {
+    requestAddEmoji(
+      spaces?.find((item) => item.id === spaceId && item.canCreate)?.id ?? (space?.canCreate ? space.id : undefined),
+    );
+  }, [spaces, spaceId, space]);
   const label = term ? "Search results" : (space?.name ?? categories.find((item) => item.category === current)!.name);
   // A single grid owns visibility. Category jumps must not depend on a second
   // IntersectionObserver deciding whether an otherwise visible section exists.
   return (
     <div className="chat-emoji-picker">
-      <div className="chat-emoji-categories" role="group" aria-label="Emoji categories">
-        {categories.map((item) => (
+      <div className="chat-emoji-search-bar">
+        <div className="chat-emoji-search">
+          <Search size={16} aria-hidden="true" />
+          <input
+            aria-label="Search emoji"
+            placeholder="Search emoji"
+            autoFocus={autoFocus}
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+          />
+          {query && (
+            <button
+              type="button"
+              className="chat-emoji-search-clear"
+              aria-label="Clear search"
+              title="Clear search"
+              onClick={() => setQuery("")}
+            >
+              <X size={13} />
+            </button>
+          )}
+        </div>
+        {onClose && (
           <button
-            key={item.category}
             type="button"
-            data-category={item.category}
-            aria-label={item.name}
-            aria-pressed={!term && current === item.category}
-            title={item.name}
-            onPointerEnter={() => void preloadEmojiImages(item.category)}
-            onFocus={() => void preloadEmojiImages(item.category)}
-            onClick={() => {
-              setCategory(item.category);
-              setQuery("");
-              void preloadEmojiImages(item.category);
-            }}
+            className="chat-emoji-close"
+            aria-label="Close emoji picker"
+            title="Close"
+            onClick={onClose}
           >
-            <img src={emojiAsset(item.icon)} alt="" width={22} height={22} loading="eager" />
-          </button>
-        ))}
-        {withEmoji.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            data-space={item.id}
-            aria-label={item.name}
-            aria-pressed={!term && current === `space:${item.id}`}
-            title={item.name}
-            onClick={() => {
-              setCategory(`space:${item.id}`);
-              setQuery("");
-            }}
-          >
-            <span className="chat-emoji-space-tile">
-              <SpaceIcon space={item} />
-            </span>
-          </button>
-        ))}
-      </div>
-      <div className="chat-emoji-search">
-        <Search size={18} aria-hidden="true" />
-        <input
-          aria-label="Search emoji"
-          placeholder="Search emoji"
-          autoFocus={autoFocus}
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-        />
-        {query && (
-          <button type="button" aria-label="Clear search" title="Clear search" onClick={() => setQuery("")}>
-            <X size={16} />
+            <X size={15} />
           </button>
         )}
       </div>
-      <strong className="chat-emoji-category-label">{label}</strong>
-      <span className={shown.length ? "sr-only" : "chat-emoji-empty"} role="status">
-        {shown.length ? `${shown.length} emoji` : "No results. Try another search."}
-      </span>
-      {!!shown.length && (
-        <VirtuosoGrid
-          ref={gridRef}
-          className="chat-emoji-grid"
-          data={shown}
-          increaseViewportBy={80}
-          listClassName="chat-emoji-grid-list"
-          itemClassName="chat-emoji-grid-item"
-          itemContent={renderChoice}
-        />
-      )}
-      {canAdd && (
-        <div className="chat-emoji-footer">
+      <div className="chat-emoji-canvas">
+        <div className="chat-emoji-section-header">
+          <strong className="chat-emoji-category-label">{label}</strong>
+          {canAdd && !term && space && (
+            <button type="button" className="chat-emoji-inline-add" onClick={openAddEmoji}>
+              <Plus size={13} aria-hidden="true" />
+              Add emoji
+            </button>
+          )}
+        </div>
+        <span className={shown.length ? "sr-only" : "chat-emoji-empty"} role="status">
+          {shown.length ? `${shown.length} emoji` : "No results. Try another search."}
+        </span>
+        {!shown.length && canAdd && (
+          <div className="chat-emoji-empty-actions">
+            <button type="button" className="chat-emoji-inline-add" onClick={openAddEmoji}>
+              <Plus size={13} aria-hidden="true" />
+              Add emoji
+            </button>
+          </div>
+        )}
+        {!!shown.length && (
+          <VirtuosoGrid
+            ref={gridRef}
+            className="chat-emoji-grid"
+            data={shown}
+            increaseViewportBy={80}
+            listClassName="chat-emoji-grid-list"
+            itemClassName="chat-emoji-grid-item"
+            itemContent={renderChoice}
+          />
+        )}
+      </div>
+      <div className="chat-emoji-dock">
+        <div className="chat-emoji-categories" role="group" aria-label="Emoji categories">
+          {categories.map(({ category: id, name, Icon }) => (
+            <button
+              key={id}
+              type="button"
+              data-category={id}
+              aria-label={name}
+              aria-pressed={!term && current === id}
+              title={name}
+              onPointerEnter={() => void preloadEmojiImages(id)}
+              onFocus={() => void preloadEmojiImages(id)}
+              onClick={() => {
+                setCategory(id);
+                setQuery("");
+                void preloadEmojiImages(id);
+              }}
+            >
+              <Icon size={16} strokeWidth={1.8} aria-hidden="true" />
+            </button>
+          ))}
+          {withEmoji.length > 0 && <span className="chat-emoji-rail-divider" aria-hidden="true" />}
+          {withEmoji.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              data-space={item.id}
+              aria-label={item.name}
+              aria-pressed={!term && current === `space:${item.id}`}
+              title={item.name}
+              onClick={() => {
+                setCategory(`space:${item.id}`);
+                setQuery("");
+              }}
+            >
+              <span className="chat-emoji-space-tile">
+                <SpaceIcon space={item} />
+              </span>
+            </button>
+          ))}
+        </div>
+        {canAdd && (
           <button
             type="button"
-            onClick={() =>
-              requestAddEmoji(
-                spaces?.find((item) => item.id === spaceId && item.canCreate)?.id ??
-                  (space?.canCreate ? space.id : undefined),
-              )
-            }
+            className="chat-emoji-add-tab"
+            aria-label="Add emoji"
+            title="Add emoji"
+            onClick={openAddEmoji}
           >
             <Plus size={16} aria-hidden="true" />
-            Add emoji
           </button>
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 }

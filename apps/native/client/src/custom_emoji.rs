@@ -29,11 +29,10 @@ const STILL_EDGES: [u32; 3] = [EDGE, 96, 64];
 
 pub const TITLE: &str = "Add emoji";
 pub const DESCRIPTION: &str = "Everyone in the space can react with it, anywhere in Caper.";
-pub const CHOOSE_STEP: &str = "1. Choose a picture";
-pub const CHOOSE_HINT: &str =
-    "Square pictures with transparent backgrounds work best. Big ones are shrunk to fit.";
-pub const NAME_STEP: &str = "2. Give it a name";
-pub const SPACE_STEP: &str = "3. Add it to";
+pub const CHOOSE_STEP: &str = "Picture";
+pub const CHOOSE_HINT: &str = "Square images with transparent backgrounds work best. Larger images are resized automatically.";
+pub const NAME_STEP: &str = "Name";
+pub const SPACE_STEP: &str = "Space";
 pub const NAME_PLACEHOLDER: &str = "party_parrot";
 pub const NAME_RULE: &str = "Use 2–32 letters, numbers or underscores.";
 pub const CHOOSE_FIRST: &str = "Choose a picture first.";

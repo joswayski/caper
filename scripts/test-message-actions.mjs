@@ -56,28 +56,26 @@ const visibleEmojiImages = `(() => {
 function checkEmojiCategories(layout) {
   assert.equal(
     evaluate(
-      `document.querySelector('.chat-emoji-categories').getBoundingClientRect().bottom <= document.querySelector('.chat-emoji-search').getBoundingClientRect().top`,
+      `document.querySelector('.chat-emoji-search').getBoundingClientRect().bottom <= document.querySelector('.chat-emoji-grid').getBoundingClientRect().top && document.querySelector('.chat-emoji-grid').getBoundingClientRect().bottom <= document.querySelector('.chat-emoji-categories').getBoundingClientRect().top`,
     ),
     true,
   );
-  wait(
-    'document.querySelectorAll(".chat-emoji-categories img").length === 8 && [...document.querySelectorAll(".chat-emoji-categories img")].every(image => image.complete && image.naturalWidth > 0)',
-  );
-  for (const [category, firstEmoji, icon] of [
-    ["animals_nature", "1f435", "1f431"],
-    ["food_drink", "1f347", "1f354"],
-    ["travel_places", "1f30d", "1f68c"],
-    ["activities", "1f383", "26bd"],
-    ["objects", "1f453", "1f455"],
-    ["symbols", "1f3e7", "1f3b5"],
-    ["flags", "1f3c1", "1f3c1"],
-    ["smileys_people", "1f600", "1f600"],
+  wait('document.querySelectorAll(".chat-emoji-categories button[data-category] svg").length === 8');
+  for (const [category, firstEmoji] of [
+    ["animals_nature", "1f435"],
+    ["food_drink", "1f347"],
+    ["travel_places", "1f30d"],
+    ["activities", "1f383"],
+    ["objects", "1f453"],
+    ["symbols", "1f3e7"],
+    ["flags", "1f3c1"],
+    ["smileys_people", "1f600"],
   ]) {
     const tab = `[data-category="${category}"]`;
     assert.equal(
-      evaluate(`document.querySelector('${tab} img').getAttribute('src')`),
-      emojiAsset(icon),
-      "Category artwork must match the native Twemoji icons",
+      evaluate(`!!document.querySelector('${tab} svg')`),
+      true,
+      "Category tabs must render monochrome vector icons",
     );
     browser("click", tab);
     wait(
@@ -98,11 +96,10 @@ function checkEmojiCategories(layout) {
       "none",
       "Clicking a category must not show the circular focus ring",
     );
-    assert.deepEqual(
-      evaluate(
-        `(() => { const tab = document.querySelector('${tab}'); const underline = getComputedStyle(tab, '::after'); return [getComputedStyle(tab).color, underline.height, underline.backgroundColor]; })()`,
-      ),
-      ["rgb(243, 244, 245)", "2px", "rgb(182, 77, 50)"],
+    assert.equal(
+      evaluate(`getComputedStyle(document.querySelector('${tab}'), '::after').height`),
+      "2px",
+      "Selected category must show the 2px accent indicator",
     );
     screenshot(`emoji-${layout}-${category}`);
   }
@@ -230,9 +227,7 @@ try {
   wait(
     `${visibleEmojiImages}.length >= 24 && ${visibleEmojiImages}.every(image => image.complete && image.naturalWidth > 0)`,
   );
-  wait(
-    '[...document.querySelectorAll(".chat-emoji-categories img")].every(image => image.complete && image.naturalWidth > 0)',
-  );
+  wait('document.querySelectorAll(".chat-emoji-categories button[data-category] svg").length === 8');
   // The grid eagerly loads its overscan. Chromium can reuse those images
   // without a new Resource Timing entry, so count only genuinely cold assets.
   const loadedAssets = new Set(evaluate(`${preloadedImages}.map(resource => new URL(resource.name).pathname)`));
@@ -647,8 +642,8 @@ try {
   assert.equal(evaluate('!!document.querySelector(".chat-actions-overlay")'), false);
   checkEmojiCategories("desktop");
   browser("fill", ".chat-reaction-picker input", "");
-  browser("focus", ".chat-reaction-picker input");
-  browser("press", "Shift+Tab");
+  browser("focus", '.chat-emoji-categories button[data-category="smileys_people"]');
+  browser("press", "Tab");
   wait('!!document.activeElement?.closest(".chat-emoji-categories")');
   assert.equal(
     evaluate(

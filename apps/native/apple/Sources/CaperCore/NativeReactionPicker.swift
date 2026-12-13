@@ -4,10 +4,10 @@ import SwiftUI
 /// Both native pickers use the same catalog and search order as autocomplete.
 enum NativeEmojiPickerCatalog {
     static let categories = [
-        ("smileys_people", "Smileys & people", "😀"), ("animals_nature", "Animals & nature", "🐱"),
-        ("food_drink", "Food & drink", "🍔"), ("travel_places", "Travel & places", "🚌"),
-        ("activities", "Activities", "⚽"), ("objects", "Objects", "👕"),
-        ("symbols", "Symbols", "🎵"), ("flags", "Flags", "🏁"),
+        ("smileys_people", "Smileys & people", "smile"), ("animals_nature", "Animals & nature", "paw-print"),
+        ("food_drink", "Food & drink", "utensils"), ("travel_places", "Travel & places", "plane"),
+        ("activities", "Activities", "trophy"), ("objects", "Objects", "lightbulb"),
+        ("symbols", "Symbols", "hash"), ("flags", "Flags", "flag"),
     ]
     static func choices(query: String, category: String) -> [EmojiCatalogEntry] {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -89,16 +89,22 @@ private final class AppKitPickerPassthrough: NSView {
     /// A reaction picker: also your spaces' custom emoji, and Add emoji.
     private let custom: Bool
     private let search = AppKitKitField(height: 36)
-    private let heading = AppKitKit.label("", size: 12)
-    private let empty = AppKitKit.label("No emoji found. Try another search.")
+    private let heading = AppKitKit.label("", size: 12, weight: .semibold, color: AppKitKit.muted)
+    private lazy var inlineAdd = AppKitKitButton("Add emoji", kind: .plain, icon: "plus") { [weak self] in self?.addEmoji() }
+    private let empty = AppKitKit.label("No emoji found. Try another search.", size: 13, color: AppKitKit.muted)
     private let grid = NSCollectionView()
     private let scroll = NSScrollView()
+    private let canvas = NSView()
+    private let dock = NSView()
+    private let railTrack = NSView()
     private let tabs = NSStackView()
+    private let railDivider = NSView()
     private var category = "smileys_people"
     private var choices: [NativeEmojiChoice] = []
     private var categories: [(id: String, button: AppKitKitButton)] = []
     private var spaces: [EmojiSpace] = []
     private var add: AppKitKitButton?
+    private var canAdd = false
     private let observation = AppKitObservation()
     private var themeObserver: NSObjectProtocol?
 
@@ -115,67 +121,139 @@ private final class AppKitPickerPassthrough: NSView {
     isolated deinit {
         if let themeObserver { NotificationCenter.default.removeObserver(themeObserver) }
     }
+    private func applyTheme() {
+        view.layer?.backgroundColor = AppKitKit.raised.cgColor
+        canvas.layer?.backgroundColor = CaperThemeStore.conversationColor.cgColor
+        canvas.layer?.borderColor = AppKitKit.border.cgColor
+        dock.layer?.backgroundColor = AppKitKit.raised.cgColor
+        railTrack.layer?.backgroundColor = CaperThemeStore.frameColor.cgColor
+        railTrack.layer?.borderColor = AppKitKit.border.cgColor
+        railDivider.layer?.backgroundColor = AppKitKit.border.cgColor
+    }
     override func loadView() {
-        view = NSView(); view.wantsLayer = true; view.layer?.backgroundColor = AppKitKit.surface.cgColor
+        view = NSView(); view.wantsLayer = true
         view.setAccessibilityIdentifier("reaction-picker"); view.setAccessibilityLabel(pickerTitle)
-        let title = AppKitKit.label(pickerTitle, size: 14, weight: .bold)
+
         let cancel = AppKitKitButton("Cancel", action: close); cancel.keyEquivalent = "\u{1b}"
-        let header = NSStackView(views: [title, NSView(), cancel]); header.spacing = 8
-        tabs.orientation = .horizontal; tabs.spacing = 4; tabs.translatesAutoresizingMaskIntoConstraints = false
-        for item in NativeEmojiPickerCatalog.categories {
-            // The category name is the accessibility label and tooltip; as a
-            // title AppKitKitButton would draw it over the emoji.
-            let button = tab(id: item.0, name: item.1)
-            if let entry = EmojiArtwork.entry(for: item.2), let image = EmojiArtwork.image(for: entry) {
-                button.image = NSImage(cgImage: image, size: NSSize(width: 22, height: 22))
-            }
-            tabs.addArrangedSubview(button); categories.append((item.0, button))
-        }
-        // Space categories can outgrow the width; the row scrolls sideways.
-        let tabScroll = NSScrollView(); tabScroll.drawsBackground = false
-        tabScroll.hasHorizontalScroller = false; tabScroll.hasVerticalScroller = false
-        tabScroll.documentView = tabs
-        tabScroll.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            tabScroll.heightAnchor.constraint(equalToConstant: 40),
-            tabs.topAnchor.constraint(equalTo: tabScroll.contentView.topAnchor),
-            tabs.leadingAnchor.constraint(equalTo: tabScroll.contentView.leadingAnchor),
-            tabs.heightAnchor.constraint(equalToConstant: 40),
-        ])
         search.placeholderString = "Search emoji"; search.setAccessibilityLabel("Search emoji")
         search.setAccessibilityIdentifier("reaction-picker-search"); search.delegate = self
+        let searchRow = NSStackView(views: [search, cancel])
+        searchRow.orientation = .horizontal; searchRow.spacing = 8; searchRow.alignment = .centerY
+        searchRow.translatesAutoresizingMaskIntoConstraints = false
+
+        canvas.wantsLayer = true; canvas.layer?.borderWidth = 1; canvas.translatesAutoresizingMaskIntoConstraints = false
+        heading.translatesAutoresizingMaskIntoConstraints = false
+        inlineAdd.setAccessibilityIdentifier("reaction-picker-inline-add")
+        inlineAdd.isHidden = true
+        let headerRow = NSStackView(views: [heading, NSView(), inlineAdd])
+        headerRow.orientation = .horizontal; headerRow.spacing = 6; headerRow.alignment = .centerY
+        headerRow.translatesAutoresizingMaskIntoConstraints = false
+
         empty.setAccessibilityIdentifier("reaction-picker-empty")
+        empty.alignment = .center; empty.translatesAutoresizingMaskIntoConstraints = false
+
         let layout = NSCollectionViewFlowLayout()
-        layout.itemSize = NSSize(width: 44, height: 44); layout.minimumInteritemSpacing = 8; layout.minimumLineSpacing = 8
+        layout.itemSize = NSSize(width: 40, height: 40); layout.minimumInteritemSpacing = 4; layout.minimumLineSpacing = 4
         grid.collectionViewLayout = layout; grid.dataSource = self; grid.backgroundColors = [.clear]
         grid.register(AppKitEmojiItem.self, forItemWithIdentifier: NSUserInterfaceItemIdentifier("emoji"))
         scroll.setAccessibilityIdentifier("reaction-picker-grid")
         scroll.documentView = grid; scroll.hasVerticalScroller = true; scroll.drawsBackground = false
+        scroll.translatesAutoresizingMaskIntoConstraints = false
         // Only the cell under the pointer stays lit while the grid scrolls beneath it.
         scroll.contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(gridScrolled),
                                                name: NSView.boundsDidChangeNotification, object: scroll.contentView)
-        var rows: [NSView] = [header, tabScroll, search, heading, empty, scroll]
-        if custom {
-            let add = AppKitKitButton("Add emoji", kind: .plain, icon: "plus") { [weak self] in self?.addEmoji() }
-            add.setAccessibilityIdentifier("reaction-picker-add-emoji"); add.isHidden = true
-            self.add = add; rows.append(add)
-        }
-        let stack = AppKitKit.stack(rows, spacing: 10)
-        view.addSubview(stack)
-        for child in rows { AppKitKit.fillWidth(child, of: stack) }
+
+        canvas.addSubview(headerRow); canvas.addSubview(empty); canvas.addSubview(scroll)
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
-            stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
-            stack.topAnchor.constraint(equalTo: view.topAnchor, constant: 12),
-            stack.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -12),
+            headerRow.leadingAnchor.constraint(equalTo: canvas.leadingAnchor, constant: 12),
+            headerRow.trailingAnchor.constraint(equalTo: canvas.trailingAnchor, constant: -12),
+            headerRow.topAnchor.constraint(equalTo: canvas.topAnchor, constant: 8),
+            empty.leadingAnchor.constraint(equalTo: canvas.leadingAnchor, constant: 16),
+            empty.trailingAnchor.constraint(equalTo: canvas.trailingAnchor, constant: -16),
+            empty.topAnchor.constraint(equalTo: headerRow.bottomAnchor, constant: 16),
+            scroll.leadingAnchor.constraint(equalTo: canvas.leadingAnchor, constant: 8),
+            scroll.trailingAnchor.constraint(equalTo: canvas.trailingAnchor, constant: -8),
+            scroll.topAnchor.constraint(equalTo: headerRow.bottomAnchor, constant: 4),
+            scroll.bottomAnchor.constraint(equalTo: canvas.bottomAnchor, constant: -6),
         ])
+
+        dock.wantsLayer = true; dock.translatesAutoresizingMaskIntoConstraints = false
+        railTrack.wantsLayer = true; railTrack.layer?.cornerRadius = 11; railTrack.layer?.borderWidth = 1
+        railTrack.translatesAutoresizingMaskIntoConstraints = false
+
+        tabs.orientation = .horizontal; tabs.spacing = 2; tabs.alignment = .centerY
+        tabs.translatesAutoresizingMaskIntoConstraints = false
+        for item in NativeEmojiPickerCatalog.categories {
+            let button = tab(id: item.0, name: item.1)
+            if let icon = (NSImage(named: "caper-\(item.2)") ?? caperResourceBundle.image(forResource: "caper-\(item.2)"))?.copy() as? NSImage {
+                icon.size = NSSize(width: 16, height: 16); icon.isTemplate = true
+                button.image = icon
+            }
+            tabs.addArrangedSubview(button); categories.append((item.0, button))
+        }
+        railDivider.wantsLayer = true; railDivider.translatesAutoresizingMaskIntoConstraints = false
+        railDivider.widthAnchor.constraint(equalToConstant: 1).isActive = true
+        railDivider.heightAnchor.constraint(equalToConstant: 16).isActive = true
+        railDivider.isHidden = true
+        tabs.addArrangedSubview(railDivider)
+
+        if custom {
+            let addButton = AppKitKitButton("", kind: .plain) { [weak self] in self?.addEmoji() }
+            addButton.imagePosition = .imageOnly; addButton.minimumHeight = 30
+            addButton.setAccessibilityLabel("Add emoji"); addButton.toolTip = "Add emoji"
+            addButton.setAccessibilityIdentifier("reaction-picker-add-emoji")
+            if let plus = (NSImage(named: "caper-plus") ?? caperResourceBundle.image(forResource: "caper-plus"))?.copy() as? NSImage {
+                plus.size = NSSize(width: 15, height: 15); plus.isTemplate = true
+                addButton.image = plus
+            }
+            addButton.widthAnchor.constraint(equalToConstant: 30).isActive = true
+            addButton.isHidden = true
+            self.add = addButton
+            tabs.addArrangedSubview(addButton)
+        }
+
+        let tabScroll = NSScrollView(); tabScroll.drawsBackground = false
+        tabScroll.hasHorizontalScroller = false; tabScroll.hasVerticalScroller = false
+        tabScroll.documentView = tabs
+        tabScroll.translatesAutoresizingMaskIntoConstraints = false
+        railTrack.addSubview(tabScroll)
+        dock.addSubview(railTrack)
+        NSLayoutConstraint.activate([
+            tabScroll.leadingAnchor.constraint(equalTo: railTrack.leadingAnchor, constant: 3),
+            tabScroll.trailingAnchor.constraint(equalTo: railTrack.trailingAnchor, constant: -3),
+            tabScroll.topAnchor.constraint(equalTo: railTrack.topAnchor, constant: 3),
+            tabScroll.bottomAnchor.constraint(equalTo: railTrack.bottomAnchor, constant: -3),
+            tabScroll.heightAnchor.constraint(equalToConstant: 30),
+            tabs.topAnchor.constraint(equalTo: tabScroll.contentView.topAnchor),
+            tabs.leadingAnchor.constraint(equalTo: tabScroll.contentView.leadingAnchor),
+            tabs.heightAnchor.constraint(equalToConstant: 30),
+            railTrack.leadingAnchor.constraint(equalTo: dock.leadingAnchor, constant: 10),
+            railTrack.trailingAnchor.constraint(equalTo: dock.trailingAnchor, constant: -10),
+            railTrack.topAnchor.constraint(equalTo: dock.topAnchor, constant: 6),
+            railTrack.bottomAnchor.constraint(equalTo: dock.bottomAnchor, constant: -8),
+        ])
+
+        view.addSubview(searchRow); view.addSubview(canvas); view.addSubview(dock)
+        NSLayoutConstraint.activate([
+            searchRow.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 10),
+            searchRow.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -10),
+            searchRow.topAnchor.constraint(equalTo: view.topAnchor, constant: 10),
+            canvas.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: -1),
+            canvas.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: 1),
+            canvas.topAnchor.constraint(equalTo: searchRow.bottomAnchor, constant: 10),
+            canvas.bottomAnchor.constraint(equalTo: dock.topAnchor),
+            dock.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            dock.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            dock.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
+        applyTheme()
         themeObserver = NotificationCenter.default.addObserver(
             forName: CaperThemeStore.didChangeNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.view.layer?.backgroundColor = AppKitKit.surface.cgColor }
+            MainActor.assumeIsolated { self?.applyTheme() }
         }
         if custom {
             // Show the last list at once and refresh it each time a picker opens.
@@ -200,34 +278,38 @@ private final class AppKitPickerPassthrough: NSView {
             self?.category = id; self?.search.stringValue = ""; self?.reload()
         }
         button.imagePosition = .imageOnly
-        button.minimumHeight = 40; button.setAccessibilityLabel(name)
+        button.minimumHeight = 30; button.setAccessibilityLabel(name)
         button.setAccessibilityIdentifier("emoji-category-\(id)"); button.toolTip = name
-        button.widthAnchor.constraint(equalToConstant: 37).isActive = true
+        button.widthAnchor.constraint(equalToConstant: 32).isActive = true
         return button
     }
 
     /// One tab per space with emoji, drawn with its icon or initial.
     private func showSpaces(_ spaces: [EmojiSpace], canAdd: Bool) {
+        self.canAdd = canAdd
         add?.isHidden = !canAdd
+        railDivider.isHidden = spaces.isEmpty && !canAdd
         if spaces != self.spaces {
             self.spaces = spaces
             for entry in categories where entry.id.hasPrefix("space:") { entry.button.removeFromSuperview() }
             categories.removeAll { $0.id.hasPrefix("space:") }
-            for space in spaces {
+            let insertBase = tabs.arrangedSubviews.firstIndex(of: railDivider).map { $0 + 1 } ?? tabs.arrangedSubviews.count
+            for (offset, space) in spaces.enumerated() {
                 let id = NativeEmojiPickerCatalog.spaceCategory(space)
                 let button = tab(id: id, name: space.name)
-                let icon = AppKitAvatar(corner: ProfilePicturePolicy.cornerRadius(side: 22))
+                let icon = AppKitAvatar(corner: ProfilePicturePolicy.cornerRadius(side: 20))
                 icon.update(name: space.name, avatarId: nil, picture: space.iconPicture)
                 let holder = AppKitPickerPassthrough(); holder.translatesAutoresizingMaskIntoConstraints = false
                 icon.translatesAutoresizingMaskIntoConstraints = false
                 holder.addSubview(icon); button.addSubview(holder)
                 NSLayoutConstraint.activate([
                     holder.centerXAnchor.constraint(equalTo: button.centerXAnchor), holder.centerYAnchor.constraint(equalTo: button.centerYAnchor),
-                    holder.widthAnchor.constraint(equalToConstant: 22), holder.heightAnchor.constraint(equalToConstant: 22),
+                    holder.widthAnchor.constraint(equalToConstant: 20), holder.heightAnchor.constraint(equalToConstant: 20),
                     icon.leadingAnchor.constraint(equalTo: holder.leadingAnchor), icon.trailingAnchor.constraint(equalTo: holder.trailingAnchor),
                     icon.topAnchor.constraint(equalTo: holder.topAnchor), icon.bottomAnchor.constraint(equalTo: holder.bottomAnchor),
                 ])
-                tabs.addArrangedSubview(button); categories.append((id, button))
+                tabs.insertArrangedSubview(button, at: insertBase + offset)
+                categories.append((id, button))
             }
         }
         reload()
@@ -244,6 +326,7 @@ private final class AppKitPickerPassthrough: NSView {
             button.showsSelection = selected
         }
         heading.stringValue = NativeEmojiPickerCatalog.heading(searching: searching, category: category, spaces: spaces)
+        inlineAdd.isHidden = !(custom && canAdd && !searching && category.hasPrefix("space:"))
         empty.isHidden = !choices.isEmpty
         grid.reloadData(); scroll.contentView.scroll(to: .zero); scroll.reflectScrolledClipView(scroll.contentView)
         DispatchQueue.main.async { [weak self] in self?.gridScrolled() }
@@ -316,23 +399,39 @@ struct NativeReactionPickerBridge: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: UIKitReactionPicker, context: Context) {}
 }
 
-@MainActor final class UIKitReactionPicker: UIViewController, UICollectionViewDataSource {
+@MainActor final class UIKitReactionPicker: UIViewController, UICollectionViewDataSource, UITextFieldDelegate {
     private let select: (String) -> Void
     private let close: () -> Void
     private let embedded: Bool
     /// A reaction picker: also your spaces' custom emoji, and Add emoji.
     private let custom: Bool
+    private let searchWell = UIView()
     private let search = UITextField()
-    private let heading = UIKitMessageDialog.label("", bold: true)
+    private let clearSearch = UIButton(type: .system)
+    private var dismissButton: UIButton?
+    private let canvas = UIView()
+    private let canvasTopBorder = UIView()
+    private let heading = UILabel()
+    private lazy var inlineAdd = makeInlineAddButton()
+    private let emptyBox = UIStackView()
     private let empty = UIKitMessageDialog.label("No emoji found. Try another search.")
+    private lazy var emptyAdd = makeInlineAddButton()
     private let grid: UICollectionView
+    private let gridLayout: UICollectionViewFlowLayout
+    private let dock = UIView()
+    private let dockTopBorder = UIView()
+    private let railTrack = UIView()
     private let tabs = UIStackView()
+    private let railDivider = UIView()
     private var add: UIButton?
     private var category = "smileys_people"
     private var choices: [NativeEmojiChoice] = []
-    private var categories: [(id: String, button: UIButton)] = []
+    private var categories: [(id: String, button: UIButton, indicator: UIView)] = []
     private var spaces: [EmojiSpace] = []
+    private var canAdd = false
     private var observing = false
+    private var didAutoFocus = false
+    private var lastGridWidth: CGFloat = 0
 
     /// The message's space, where Add emoji adds when you may.
     private let spaceID: String?
@@ -341,60 +440,257 @@ struct NativeReactionPickerBridge: UIViewControllerRepresentable {
          close: @escaping () -> Void, select: @escaping (String) -> Void) {
         self.select = select; self.close = close; self.embedded = embedded; self.custom = custom; self.spaceID = spaceID
         let layout = UICollectionViewFlowLayout()
-        layout.itemSize = CGSize(width: 44, height: 44); layout.minimumInteritemSpacing = 8; layout.minimumLineSpacing = 8
+        layout.itemSize = CGSize(width: 44, height: 44); layout.minimumInteritemSpacing = 2; layout.minimumLineSpacing = 2
+        layout.sectionInset = UIEdgeInsets(top: 2, left: 10, bottom: 12, right: 10)
+        gridLayout = layout
         grid = UICollectionView(frame: .zero, collectionViewLayout: layout)
         super.init(nibName: nil, bundle: nil); self.title = title
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private static let wellFill = CaperTheme.themed(0x090A0C, 0xE9EBF0)
+    private static let activeTabFill = CaperTheme.themed(0x252832, 0xFFFFFF)
+    private static let addFill = CaperTheme.themed(0x172314, 0xEAF1E5)
+    private static let addBorder = CaperTheme.themed(0x3F612C, 0xA1BE8D)
+    private static let addTint = CaperTheme.themed(0xB9D9A3, 0x264215)
+
+    private func syncLayerColors() {
+        searchWell.layer.borderColor = (search.isFirstResponder ? CaperTheme.UI.terracottaBright : CaperTheme.UI.borderSubtle).cgColor
+        dismissButton?.layer.borderColor = CaperTheme.UI.borderSubtle.cgColor
+        railTrack.layer.borderColor = CaperTheme.UI.borderSubtle.cgColor
+        add?.layer.borderColor = Self.addBorder.cgColor
+        inlineAdd.layer.borderColor = CaperTheme.UI.borderSubtle.cgColor
+        emptyAdd.layer.borderColor = CaperTheme.UI.borderSubtle.cgColor
+    }
+
+    private func makeInlineAddButton() -> UIButton {
+        var config = UIButton.Configuration.plain()
+        config.title = "Add emoji"
+        config.image = UIKitVoiceControls.icon("plus", size: 13)
+        config.imagePadding = 4
+        config.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10)
+        config.baseForegroundColor = CaperTheme.UI.text
+        config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var attributes = incoming
+            attributes.font = UIFontMetrics(forTextStyle: .caption1).scaledFont(for: UIFont(name: "Figtree-SemiBold", size: 12) ?? .systemFont(ofSize: 12, weight: .semibold))
+            return attributes
+        }
+        let button = UIButton(configuration: config, primaryAction: UIAction { [weak self] _ in self?.addEmoji() })
+        button.backgroundColor = CaperTheme.UI.raised
+        button.layer.cornerRadius = 13
+        button.layer.borderWidth = 1
+        button.layer.borderColor = CaperTheme.UI.borderSubtle.cgColor
+        button.translatesAutoresizingMaskIntoConstraints = false
+        return button
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = UIColor(CaperTheme.surface); overrideUserInterfaceStyle = CaperTheme.interfaceStyle
+        view.backgroundColor = CaperTheme.UI.raised; overrideUserInterfaceStyle = CaperTheme.interfaceStyle
         view.accessibilityIdentifier = "reaction-picker"
-        let cancel = UIKitMessageDialog.button("Cancel", action: close)
-        let header = UIKitMessageDialog.header(UIKitMessageDialog.label(title ?? "", size: 20, bold: true), cancel, spacing: 8)
-        header.isHidden = embedded
-        for item in NativeEmojiPickerCatalog.categories {
-            let button = tab(id: item.0, name: item.1)
-            if let entry = EmojiArtwork.entry(for: item.2), let image = EmojiArtwork.image(for: entry) {
-                button.setImage(UIImage(cgImage: image, scale: CGFloat(image.width) / 22, orientation: .up).withRenderingMode(.alwaysOriginal), for: .normal)
-            }
-            tabs.addArrangedSubview(button); categories.append((item.0, button))
-        }
-        // Space categories can outgrow the width; the row scrolls sideways.
-        tabs.spacing = 4; tabs.translatesAutoresizingMaskIntoConstraints = false
-        let tabScroll = UIScrollView(); tabScroll.showsHorizontalScrollIndicator = false; tabScroll.addSubview(tabs)
+
+        // Top recessed search well + compact circular close button.
+        searchWell.backgroundColor = Self.wellFill
+        searchWell.layer.cornerRadius = CaperTheme.Radius.control
+        searchWell.layer.borderWidth = 1
+        searchWell.translatesAutoresizingMaskIntoConstraints = false
+
+        let searchIcon = UIImageView(image: UIKitVoiceControls.icon("search", size: 15))
+        searchIcon.tintColor = CaperTheme.UI.muted
+        searchIcon.contentMode = .scaleAspectFit
+        searchIcon.translatesAutoresizingMaskIntoConstraints = false
+
+        search.placeholder = "Search emoji"; search.accessibilityLabel = search.placeholder
+        search.accessibilityIdentifier = "reaction-picker-search"; search.borderStyle = .none
+        search.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: UIFont(name: "Figtree-Regular", size: 15) ?? .systemFont(ofSize: 15))
+        search.textColor = CaperTheme.UI.text
+        search.tintColor = CaperTheme.UI.terracottaBright
+        search.attributedPlaceholder = NSAttributedString(string: "Search emoji", attributes: [.foregroundColor: CaperTheme.UI.muted])
+        search.autocorrectionType = .no; search.autocapitalizationType = .none; search.returnKeyType = .search
+        search.delegate = self
+        search.addTarget(self, action: #selector(reload), for: .editingChanged)
+        search.translatesAutoresizingMaskIntoConstraints = false
+
+        clearSearch.setImage(UIKitVoiceControls.icon("x", size: 11), for: .normal)
+        clearSearch.tintColor = CaperTheme.UI.text
+        clearSearch.backgroundColor = CaperTheme.UI.borderSubtle
+        clearSearch.layer.cornerRadius = 11
+        clearSearch.accessibilityLabel = "Clear search"
+        clearSearch.isHidden = true
+        clearSearch.translatesAutoresizingMaskIntoConstraints = false
+        clearSearch.addAction(UIAction { [weak self] _ in
+            self?.search.text = ""; self?.reload()
+        }, for: .touchUpInside)
+
+        searchWell.addSubview(searchIcon); searchWell.addSubview(search); searchWell.addSubview(clearSearch)
         NSLayoutConstraint.activate([
+            searchWell.heightAnchor.constraint(greaterThanOrEqualToConstant: 40),
+            searchIcon.leadingAnchor.constraint(equalTo: searchWell.leadingAnchor, constant: 11),
+            searchIcon.centerYAnchor.constraint(equalTo: searchWell.centerYAnchor),
+            searchIcon.widthAnchor.constraint(equalToConstant: 16), searchIcon.heightAnchor.constraint(equalToConstant: 16),
+            search.leadingAnchor.constraint(equalTo: searchIcon.trailingAnchor, constant: 8),
+            search.trailingAnchor.constraint(equalTo: clearSearch.leadingAnchor, constant: -6),
+            search.topAnchor.constraint(equalTo: searchWell.topAnchor, constant: 6),
+            search.bottomAnchor.constraint(equalTo: searchWell.bottomAnchor, constant: -6),
+            clearSearch.trailingAnchor.constraint(equalTo: searchWell.trailingAnchor, constant: -9),
+            clearSearch.centerYAnchor.constraint(equalTo: searchWell.centerYAnchor),
+            clearSearch.widthAnchor.constraint(equalToConstant: 22), clearSearch.heightAnchor.constraint(equalToConstant: 22),
+        ])
+
+        let searchRow = UIStackView(arrangedSubviews: [searchWell])
+        searchRow.axis = .horizontal; searchRow.spacing = 8; searchRow.alignment = .center
+        searchRow.translatesAutoresizingMaskIntoConstraints = false
+        if !embedded {
+            let dismissButton = UIButton(type: .system)
+            dismissButton.setImage(UIKitVoiceControls.icon("x", size: 15), for: .normal)
+            dismissButton.tintColor = CaperTheme.UI.muted
+            dismissButton.backgroundColor = CaperTheme.hoverWash
+            dismissButton.layer.cornerRadius = 18
+            dismissButton.layer.borderWidth = 1
+            dismissButton.layer.borderColor = CaperTheme.UI.borderSubtle.cgColor
+            dismissButton.accessibilityLabel = "Cancel"
+            dismissButton.accessibilityIdentifier = "reaction-picker-close"
+            dismissButton.translatesAutoresizingMaskIntoConstraints = false
+            dismissButton.addAction(UIAction { [weak self] _ in self?.close() }, for: .touchUpInside)
+            NSLayoutConstraint.activate([
+                dismissButton.widthAnchor.constraint(equalToConstant: 36),
+                dismissButton.heightAnchor.constraint(equalToConstant: 36),
+            ])
+            self.dismissButton = dismissButton
+            searchRow.addArrangedSubview(dismissButton)
+        }
+
+        // Middle recessed grid canvas.
+        canvas.backgroundColor = CaperTheme.UI.conversation
+        canvas.translatesAutoresizingMaskIntoConstraints = false
+        canvasTopBorder.backgroundColor = CaperTheme.UI.borderSubtle
+        canvasTopBorder.translatesAutoresizingMaskIntoConstraints = false
+
+        heading.font = UIFontMetrics(forTextStyle: .caption1).scaledFont(for: UIFont(name: "Figtree-SemiBold", size: 12) ?? .systemFont(ofSize: 12, weight: .semibold))
+        heading.adjustsFontForContentSizeCategory = true
+        heading.textColor = CaperTheme.UI.muted
+        heading.translatesAutoresizingMaskIntoConstraints = false
+
+        inlineAdd.isHidden = true
+        emptyAdd.isHidden = true
+        let headerRow = UIStackView(arrangedSubviews: [heading, UIView(), inlineAdd])
+        headerRow.axis = .horizontal; headerRow.spacing = 8; headerRow.alignment = .center
+        headerRow.translatesAutoresizingMaskIntoConstraints = false
+
+        empty.accessibilityIdentifier = "reaction-picker-empty"
+        empty.textColor = CaperTheme.UI.muted; empty.textAlignment = .center
+        emptyBox.axis = .vertical; emptyBox.spacing = 10; emptyBox.alignment = .center
+        emptyBox.addArrangedSubview(empty); emptyBox.addArrangedSubview(emptyAdd)
+        emptyBox.isHidden = true; emptyBox.translatesAutoresizingMaskIntoConstraints = false
+
+        grid.backgroundColor = .clear; grid.dataSource = self; grid.keyboardDismissMode = .interactive
+        grid.accessibilityIdentifier = "reaction-picker-grid"
+        grid.register(UIKitEmojiCell.self, forCellWithReuseIdentifier: "emoji")
+        grid.translatesAutoresizingMaskIntoConstraints = false
+
+        canvas.addSubview(canvasTopBorder); canvas.addSubview(headerRow); canvas.addSubview(emptyBox); canvas.addSubview(grid)
+        NSLayoutConstraint.activate([
+            canvasTopBorder.leadingAnchor.constraint(equalTo: canvas.leadingAnchor),
+            canvasTopBorder.trailingAnchor.constraint(equalTo: canvas.trailingAnchor),
+            canvasTopBorder.topAnchor.constraint(equalTo: canvas.topAnchor),
+            canvasTopBorder.heightAnchor.constraint(equalToConstant: 1.0 / UIScreen.main.scale),
+            headerRow.leadingAnchor.constraint(equalTo: canvas.leadingAnchor, constant: 14),
+            headerRow.trailingAnchor.constraint(equalTo: canvas.trailingAnchor, constant: -14),
+            headerRow.topAnchor.constraint(equalTo: canvasTopBorder.bottomAnchor, constant: 8),
+            emptyBox.leadingAnchor.constraint(equalTo: canvas.leadingAnchor, constant: 16),
+            emptyBox.trailingAnchor.constraint(equalTo: canvas.trailingAnchor, constant: -16),
+            emptyBox.topAnchor.constraint(equalTo: headerRow.bottomAnchor, constant: 24),
+            grid.leadingAnchor.constraint(equalTo: canvas.leadingAnchor),
+            grid.trailingAnchor.constraint(equalTo: canvas.trailingAnchor),
+            grid.topAnchor.constraint(equalTo: headerRow.bottomAnchor, constant: 4),
+            grid.bottomAnchor.constraint(equalTo: canvas.bottomAnchor),
+        ])
+
+        // Bottom compact monochrome Lucide category dock riding directly above the keyboard.
+        dock.backgroundColor = CaperTheme.UI.raised
+        dock.translatesAutoresizingMaskIntoConstraints = false
+        dockTopBorder.backgroundColor = CaperTheme.UI.borderSubtle
+        dockTopBorder.translatesAutoresizingMaskIntoConstraints = false
+
+        railTrack.backgroundColor = Self.wellFill
+        railTrack.layer.cornerRadius = 11
+        railTrack.layer.borderWidth = 1
+        railTrack.translatesAutoresizingMaskIntoConstraints = false
+
+        for item in NativeEmojiPickerCatalog.categories {
+            let (button, indicator) = tab(id: item.0, name: item.1)
+            button.setImage(UIKitVoiceControls.icon(item.2, size: 16), for: .normal)
+            tabs.addArrangedSubview(button); categories.append((item.0, button, indicator))
+        }
+        railDivider.backgroundColor = CaperTheme.UI.borderSubtle
+        railDivider.translatesAutoresizingMaskIntoConstraints = false
+        railDivider.widthAnchor.constraint(equalToConstant: 1).isActive = true
+        railDivider.heightAnchor.constraint(equalToConstant: 16).isActive = true
+        railDivider.isHidden = true
+        tabs.addArrangedSubview(railDivider)
+
+        if custom {
+            let addButton = UIButton(type: .system)
+            addButton.setImage(UIKitVoiceControls.icon("plus", size: 15), for: .normal)
+            addButton.tintColor = Self.addTint
+            addButton.backgroundColor = Self.addFill
+            addButton.layer.cornerRadius = CaperTheme.Radius.item
+            addButton.layer.borderWidth = 1
+            addButton.layer.borderColor = Self.addBorder.cgColor
+            addButton.accessibilityLabel = "Add emoji"
+            addButton.accessibilityIdentifier = "reaction-picker-add-emoji"
+            addButton.translatesAutoresizingMaskIntoConstraints = false
+            addButton.widthAnchor.constraint(equalToConstant: 32).isActive = true
+            addButton.heightAnchor.constraint(equalToConstant: 32).isActive = true
+            addButton.addAction(UIAction { [weak self] _ in self?.addEmoji() }, for: .touchUpInside)
+            addButton.isHidden = true
+            self.add = addButton
+            tabs.addArrangedSubview(addButton)
+        }
+
+        tabs.spacing = 2; tabs.alignment = .center; tabs.translatesAutoresizingMaskIntoConstraints = false
+        let tabScroll = UIScrollView(); tabScroll.showsHorizontalScrollIndicator = false
+        tabScroll.translatesAutoresizingMaskIntoConstraints = false
+        tabScroll.addSubview(tabs)
+        railTrack.addSubview(tabScroll)
+        dock.addSubview(dockTopBorder); dock.addSubview(railTrack)
+        NSLayoutConstraint.activate([
+            dockTopBorder.leadingAnchor.constraint(equalTo: dock.leadingAnchor),
+            dockTopBorder.trailingAnchor.constraint(equalTo: dock.trailingAnchor),
+            dockTopBorder.topAnchor.constraint(equalTo: dock.topAnchor),
+            dockTopBorder.heightAnchor.constraint(equalToConstant: 1.0 / UIScreen.main.scale),
+            railTrack.leadingAnchor.constraint(equalTo: dock.leadingAnchor, constant: 10),
+            railTrack.trailingAnchor.constraint(equalTo: dock.trailingAnchor, constant: -10),
+            railTrack.topAnchor.constraint(equalTo: dockTopBorder.bottomAnchor, constant: 6),
+            railTrack.bottomAnchor.constraint(equalTo: dock.bottomAnchor, constant: -8),
+            railTrack.heightAnchor.constraint(equalToConstant: 38),
+            tabScroll.leadingAnchor.constraint(equalTo: railTrack.leadingAnchor, constant: 3),
+            tabScroll.trailingAnchor.constraint(equalTo: railTrack.trailingAnchor, constant: -3),
+            tabScroll.topAnchor.constraint(equalTo: railTrack.topAnchor, constant: 3),
+            tabScroll.bottomAnchor.constraint(equalTo: railTrack.bottomAnchor, constant: -3),
             tabs.leadingAnchor.constraint(equalTo: tabScroll.contentLayoutGuide.leadingAnchor),
             tabs.trailingAnchor.constraint(equalTo: tabScroll.contentLayoutGuide.trailingAnchor),
             tabs.topAnchor.constraint(equalTo: tabScroll.contentLayoutGuide.topAnchor),
             tabs.bottomAnchor.constraint(equalTo: tabScroll.contentLayoutGuide.bottomAnchor),
             tabs.heightAnchor.constraint(equalTo: tabScroll.frameLayoutGuide.heightAnchor),
-            tabScroll.heightAnchor.constraint(equalToConstant: 44),
         ])
-        search.placeholder = "Search emoji"; search.accessibilityLabel = search.placeholder
-        search.accessibilityIdentifier = "reaction-picker-search"; search.borderStyle = .roundedRect
-        search.autocorrectionType = .no; search.autocapitalizationType = .none
-        search.addTarget(self, action: #selector(reload), for: .editingChanged)
-        search.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-        empty.accessibilityIdentifier = "reaction-picker-empty"
-        grid.backgroundColor = .clear; grid.dataSource = self; grid.keyboardDismissMode = .interactive
-        grid.accessibilityIdentifier = "reaction-picker-grid"
-        grid.register(UIKitEmojiCell.self, forCellWithReuseIdentifier: "emoji")
-        var rows: [UIView] = [header, tabScroll, search, heading, empty, grid]
-        if custom {
-            let add = UIKitMessageDialog.button("Add emoji", icon: "plus") { [weak self] in self?.addEmoji() }
-            add.accessibilityIdentifier = "reaction-picker-add-emoji"; add.isHidden = true
-            self.add = add; rows.append(add)
-        }
-        let stack = UIStackView(arrangedSubviews: rows)
-        stack.axis = .vertical; stack.spacing = 10; stack.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(stack)
+
+        view.addSubview(searchRow); view.addSubview(canvas); view.addSubview(dock)
+        let topPadding: CGFloat = embedded ? 6 : 14
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
-            stack.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
-            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 12),
-            stack.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor, constant: -12),
+            searchRow.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
+            searchRow.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
+            searchRow.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: topPadding),
+            canvas.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            canvas.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            canvas.topAnchor.constraint(equalTo: searchRow.bottomAnchor, constant: 10),
+            canvas.bottomAnchor.constraint(equalTo: dock.topAnchor),
+            dock.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            dock.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            dock.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
         ])
+
+        syncLayerColors()
         if custom {
             // Show the last list at once and refresh it each time a picker opens.
             CustomEmojiCatalog.shared.refresh()
@@ -403,10 +699,40 @@ struct NativeReactionPickerBridge: UIViewControllerRepresentable {
             reload()
         }
     }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        if !embedded && !didAutoFocus {
+            didAutoFocus = true
+            search.becomeFirstResponder()
+        }
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        syncLayerColors()
+        let available = grid.bounds.width - gridLayout.sectionInset.left - gridLayout.sectionInset.right
+        guard available > 0, abs(available - lastGridWidth) > 0.5 else { return }
+        lastGridWidth = available
+        let columns: CGFloat = available >= 310 ? 7 : 6
+        let cell = floor((available - (columns - 1) * gridLayout.minimumInteritemSpacing) / columns)
+        if cell >= 36 {
+            gridLayout.itemSize = CGSize(width: cell, height: cell)
+        }
+    }
+
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         if isBeingDismissed || presentingViewController == nil { observing = false }
     }
+
+    func textFieldDidBeginEditing(_ textField: UITextField) { syncLayerColors() }
+    func textFieldDidEndEditing(_ textField: UITextField) { syncLayerColors() }
+    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+        textField.resignFirstResponder()
+        return true
+    }
+
     private func observe() {
         guard observing else { return }
         let catalog = CustomEmojiCatalog.shared
@@ -417,33 +743,53 @@ struct NativeReactionPickerBridge: UIViewControllerRepresentable {
     override var keyCommands: [UIKeyCommand]? { [UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(cancel))] }
     @objc private func cancel() { close() }
 
-    private func tab(id: String, name: String) -> UIButton {
+    private func tab(id: String, name: String) -> (UIButton, UIView) {
         let button = UIButton(type: .system)
         button.accessibilityLabel = name; button.accessibilityIdentifier = "emoji-category-\(id)"
+        button.layer.cornerRadius = CaperTheme.Radius.item
         button.addAction(UIAction { [weak self] _ in
             self?.category = id; self?.search.text = ""; self?.reload()
         }, for: .touchUpInside)
-        button.widthAnchor.constraint(equalToConstant: 40).isActive = true
-        return button
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.widthAnchor.constraint(equalToConstant: 34).isActive = true
+        button.heightAnchor.constraint(equalToConstant: 32).isActive = true
+        let indicator = UIView()
+        indicator.backgroundColor = CaperTheme.UI.terracottaBright
+        indicator.layer.cornerRadius = 1
+        indicator.isUserInteractionEnabled = false
+        indicator.isHidden = true
+        indicator.translatesAutoresizingMaskIntoConstraints = false
+        button.addSubview(indicator)
+        NSLayoutConstraint.activate([
+            indicator.centerXAnchor.constraint(equalTo: button.centerXAnchor),
+            indicator.bottomAnchor.constraint(equalTo: button.bottomAnchor, constant: -2),
+            indicator.widthAnchor.constraint(equalToConstant: 12),
+            indicator.heightAnchor.constraint(equalToConstant: 2),
+        ])
+        return (button, indicator)
     }
 
     /// One tab per space with emoji, drawn with its icon or initial.
     private func showSpaces(_ spaces: [EmojiSpace], canAdd: Bool) {
+        self.canAdd = canAdd
         add?.isHidden = !canAdd
+        railDivider.isHidden = spaces.isEmpty && !canAdd
         if spaces != self.spaces {
             self.spaces = spaces
             for entry in categories where entry.id.hasPrefix("space:") { entry.button.removeFromSuperview() }
             categories.removeAll { $0.id.hasPrefix("space:") }
-            for space in spaces {
+            let insertBase = tabs.arrangedSubviews.firstIndex(of: railDivider).map { $0 + 1 } ?? tabs.arrangedSubviews.count
+            for (offset, space) in spaces.enumerated() {
                 let id = NativeEmojiPickerCatalog.spaceCategory(space)
-                let button = tab(id: id, name: space.name)
-                let icon = UIKitAvatar(side: 24, corner: ProfilePicturePolicy.cornerRadius(side: 24))
+                let (button, indicator) = tab(id: id, name: space.name)
+                let icon = UIKitAvatar(side: 20, corner: ProfilePicturePolicy.cornerRadius(side: 20))
                 icon.show(name: space.name, avatarID: nil, picture: space.iconPicture)
                 icon.isUserInteractionEnabled = false
                 button.addSubview(icon)
                 NSLayoutConstraint.activate([icon.centerXAnchor.constraint(equalTo: button.centerXAnchor),
                                              icon.centerYAnchor.constraint(equalTo: button.centerYAnchor)])
-                tabs.addArrangedSubview(button); categories.append((id, button))
+                tabs.insertArrangedSubview(button, at: insertBase + offset)
+                categories.append((id, button, indicator))
             }
         }
         reload()
@@ -451,17 +797,21 @@ struct NativeReactionPickerBridge: UIViewControllerRepresentable {
 
     @objc private func reload() {
         let query = search.text ?? "", searching = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        clearSearch.isHidden = query.isEmpty
         // A space whose emoji were all removed falls back to the first category.
         if !categories.contains(where: { $0.id == category }) { category = "smileys_people" }
         choices = NativeEmojiPickerCatalog.choices(query: query, category: category, spaces: spaces)
-        for (id, button) in categories {
+        for (id, button, indicator) in categories {
             let selected = !searching && category == id
-            button.backgroundColor = selected ? UIColor(CaperTheme.border) : .clear
-            button.layer.cornerRadius = 8
+            button.backgroundColor = selected ? Self.activeTabFill : .clear
+            button.tintColor = selected ? CaperTheme.UI.text : CaperTheme.UI.muted
+            indicator.isHidden = !selected
             button.accessibilityTraits = selected ? [.button, .selected] : .button
         }
         heading.text = NativeEmojiPickerCatalog.heading(searching: searching, category: category, spaces: spaces)
-        empty.isHidden = !choices.isEmpty; grid.reloadData(); grid.setContentOffset(.zero, animated: false)
+        inlineAdd.isHidden = !(custom && canAdd && !searching && category.hasPrefix("space:"))
+        emptyAdd.isHidden = !(custom && canAdd)
+        emptyBox.isHidden = !choices.isEmpty; grid.reloadData(); grid.setContentOffset(.zero, animated: false)
     }
 
     /// Closes the picker and opens the form, with the message's space chosen.

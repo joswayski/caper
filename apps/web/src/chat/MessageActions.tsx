@@ -195,17 +195,14 @@ export default function MessageActions({
         {...getFloatingProps()}
       >
         {target.drawer && <div className="chat-drawer-handle" aria-hidden="true" />}
-        <div className="chat-reaction-picker-heading">
-          <strong>{mode === "actions" ? "Message actions" : "Add a reaction"}</strong>
-          <button
-            type="button"
-            aria-label={mode === "actions" ? "Close message actions" : "Close emoji picker"}
-            title="Close"
-            onClick={onClose}
-          >
-            <X size={16} />
-          </button>
-        </div>
+        {mode === "actions" && (
+          <div className="chat-reaction-picker-heading">
+            <strong>Message actions</strong>
+            <button type="button" aria-label="Close message actions" title="Close" onClick={onClose}>
+              <X size={16} />
+            </button>
+          </div>
+        )}
         {mode === "actions" ? (
           <div className="chat-message-actions-body">
             {/* Touch sheets and pinned cards have no quick-reaction toolbar. */}
@@ -345,9 +342,10 @@ export default function MessageActions({
         ) : (
           <div className="chat-reaction-picker-body">
             <ReactionPicker
-              autoFocus={!target.drawer}
+              autoFocus
               custom
               spaceId={spaceId}
+              onClose={onClose}
               onSelect={(emoji) => react(emoji, true)}
             />
           </div>

@@ -71,7 +71,8 @@ import UniformTypeIdentifiers
         let close: () -> Void = { box.value?.dismiss(animated: false) }
         let host = UIKitReactionPicker(custom: true, spaceID: spaceID, close: close) { emoji in close(); select(emoji) }
         box.value = host
-        sheet(host, background: CaperTheme.surface)
+        sheet(host, background: CaperTheme.raised)
+        host.sheetPresentationController?.detents = [.large()]
         return host
     }
 

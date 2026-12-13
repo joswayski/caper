@@ -158,15 +158,15 @@ import AppKit
     }
 }
 
-/// A square on the field fill showing the prepared emoji.
+/// A square on the recessed well fill showing the prepared emoji.
 @MainActor private final class AppKitEmojiPreview: NSView {
-    let picture = AppKitReactionEmoji(side: 48)
+    let picture = AppKitReactionEmoji(side: 44)
     private let placeholder = NSImageView()
     init() {
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = 10
-        layer?.backgroundColor = AppKitKit.composer.cgColor
+        layer?.cornerRadius = CaperTheme.Radius.control
+        layer?.backgroundColor = CaperThemeStore.frameColor.cgColor
         layer?.borderWidth = 1; layer?.borderColor = AppKitKit.border.cgColor
         placeholder.image = NSImage(systemSymbolName: "photo.badge.plus", accessibilityDescription: nil)
         placeholder.contentTintColor = AppKitKit.muted
@@ -176,8 +176,8 @@ import AppKit
             NSLayoutConstraint.activate([view.centerXAnchor.constraint(equalTo: centerXAnchor), view.centerYAnchor.constraint(equalTo: centerYAnchor)])
         }
         NSLayoutConstraint.activate([
-            widthAnchor.constraint(equalToConstant: 64), heightAnchor.constraint(equalToConstant: 64),
-            picture.widthAnchor.constraint(equalToConstant: 48), picture.heightAnchor.constraint(equalToConstant: 48),
+            widthAnchor.constraint(equalToConstant: 60), heightAnchor.constraint(equalToConstant: 60),
+            picture.widthAnchor.constraint(equalToConstant: 44), picture.heightAnchor.constraint(equalToConstant: 44),
         ])
         setAccessibilityElement(true); setAccessibilityRole(.image)
         setAccessibilityLabel("Preview")
@@ -192,9 +192,10 @@ import AppKit
 @MainActor final class AppKitAddEmoji: AppKitSettingsDialog, NSTextFieldDelegate {
     private let state: NativeAddEmoji
     private let preview = AppKitEmojiPreview()
+    private let previewStatus = AppKitKit.label("PNG, WebP, or GIF", size: 13, weight: .semibold)
     private let name = AppKitKitField()
     private let spaces = NSPopUpButton(frame: .zero, pullsDown: false)
-    private let spaceHeading = AppKitSettingsDialog.heading("3. Add it to")
+    private let spaceHeading = AppKitKit.label("Space", size: 12, weight: .semibold, color: AppKitKit.muted)
     private let failure = AppKitKit.label("", size: 12, color: AppKitKit.error)
     private var choose: AppKitKitButton!, cancel: AppKitKitButton!, save: AppKitKitButton!
     private var started = false
@@ -235,7 +236,22 @@ import AppKit
         name.setAccessibilityLabel("Emoji name"); name.setAccessibilityIdentifier("add-emoji-name")
         spaces.target = self; spaces.action = #selector(spaceChosen)
         spaces.setAccessibilityLabel("Add it to")
-        let pictureRow = NSStackView(views: [preview, choose]); pictureRow.spacing = 12; pictureRow.alignment = .centerY
+        let pictureCard = NSView()
+        pictureCard.wantsLayer = true
+        pictureCard.layer?.backgroundColor = CaperThemeStore.conversationColor.cgColor
+        pictureCard.layer?.cornerRadius = CaperTheme.Radius.card
+        pictureCard.layer?.borderWidth = 1; pictureCard.layer?.borderColor = AppKitKit.border.cgColor
+        let pictureMeta = AppKitKit.stack([previewStatus,
+            Self.note("Square images with transparent backgrounds work best."), choose], spacing: 6)
+        let pictureRow = NSStackView(views: [preview, pictureMeta]); pictureRow.spacing = 14; pictureRow.alignment = .centerY
+        pictureRow.translatesAutoresizingMaskIntoConstraints = false
+        pictureCard.addSubview(pictureRow)
+        NSLayoutConstraint.activate([
+            pictureRow.leadingAnchor.constraint(equalTo: pictureCard.leadingAnchor, constant: 12),
+            pictureRow.trailingAnchor.constraint(equalTo: pictureCard.trailingAnchor, constant: -12),
+            pictureRow.topAnchor.constraint(equalTo: pictureCard.topAnchor, constant: 12),
+            pictureRow.bottomAnchor.constraint(equalTo: pictureCard.bottomAnchor, constant: -12),
+        ])
         let colon = { () -> NSTextField in AppKitKit.label(":", size: 16, weight: .bold, color: AppKitKit.muted, wraps: false) }
         let open = colon(), shut = colon()
         open.setAccessibilityElement(false); shut.setAccessibilityElement(false)
@@ -250,9 +266,9 @@ import AppKit
         let spacer = NSView(); spacer.setContentHuggingPriority(.init(1), for: .horizontal)
         let actions = NSStackView(views: [spacer, cancel, save]); actions.spacing = 8
         failure.isHidden = true
-        setRows([Self.heading("1. Choose a picture"),
-                 Self.note("Square pictures with transparent backgrounds work best. Big ones are shrunk to fit."),
-                 pictureRow, Self.heading("2. Give it a name"), nameRow, spaceHeading, spaces, failure, actions])
+        setRows([AppKitKit.label("Picture", size: 12, weight: .semibold, color: AppKitKit.muted),
+                 pictureCard, AppKitKit.label("Name", size: 12, weight: .semibold, color: AppKitKit.muted),
+                 nameRow, spaceHeading, spaces, failure, actions])
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
@@ -281,6 +297,7 @@ import AppKit
 
     private func render() {
         preview.show(state.preview)
+        previewStatus.stringValue = state.picture != nil ? "Ready to save" : "PNG, WebP, or GIF"
         if name.stringValue != state.name { name.stringValue = state.name }
         let busy = state.busy, saving = state.stage == .saving
         choose.title = state.chooseTitle; choose.isEnabled = !busy
@@ -542,29 +559,34 @@ import UIKit
     }
 }
 
-/// A square on the field fill showing the prepared emoji.
+/// A square on the recessed well fill showing the prepared emoji.
 @MainActor private final class UIKitEmojiPreview: UIView {
-    private let picture = UIKitReactionEmoji(side: 48)
+    private static let wellFill = CaperTheme.themed(0x090A0C, 0xE9EBF0)
+    private let picture = UIKitReactionEmoji(side: 44)
     private let placeholder = UIImageView(image: UIImage(systemName: "photo.badge.plus"))
     init() {
         super.init(frame: .zero)
-        backgroundColor = UIColor(CaperTheme.composer)
-        layer.cornerRadius = 10; layer.cornerCurve = .continuous; layer.borderWidth = 1
-        layer.borderColor = UIColor(CaperTheme.border).cgColor
-        placeholder.tintColor = UIColor(CaperTheme.muted)
+        backgroundColor = Self.wellFill
+        layer.cornerRadius = CaperTheme.Radius.control; layer.cornerCurve = .continuous; layer.borderWidth = 1
+        layer.borderColor = CaperTheme.UI.borderSubtle.cgColor
+        placeholder.tintColor = CaperTheme.UI.muted
         translatesAutoresizingMaskIntoConstraints = false
         for view in [picture, placeholder] as [UIView] {
             view.translatesAutoresizingMaskIntoConstraints = false; addSubview(view)
             NSLayoutConstraint.activate([view.centerXAnchor.constraint(equalTo: centerXAnchor), view.centerYAnchor.constraint(equalTo: centerYAnchor)])
         }
         NSLayoutConstraint.activate([
-            widthAnchor.constraint(equalToConstant: 64), heightAnchor.constraint(equalToConstant: 64),
-            picture.widthAnchor.constraint(equalToConstant: 48), picture.heightAnchor.constraint(equalToConstant: 48),
+            widthAnchor.constraint(equalToConstant: 60), heightAnchor.constraint(equalToConstant: 60),
+            picture.widthAnchor.constraint(equalToConstant: 44), picture.heightAnchor.constraint(equalToConstant: 44),
         ])
         isAccessibilityElement = true; accessibilityTraits = .image
         accessibilityLabel = "Preview"
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        layer.borderColor = CaperTheme.UI.borderSubtle.cgColor
+    }
     func show(_ frames: ProfilePictureFrames?) {
         picture.show(frames: frames); picture.isHidden = frames == nil; placeholder.isHidden = frames != nil
     }
@@ -586,10 +608,13 @@ extension UIKitHosting {
 
 /// The Add emoji form (web's AddEmojiDialog).
 @MainActor final class UIKitAddEmoji: UIKitMessageDialog, PHPickerViewControllerDelegate, UIDocumentPickerDelegate {
+    private static let wellFill = CaperTheme.themed(0x090A0C, 0xE9EBF0)
     private let state: NativeAddEmoji
     private let preview = UIKitEmojiPreview()
+    private let previewStatus = UIKitMessageDialog.label("PNG, WebP, or GIF", size: 13, bold: true)
+    private let pictureCard = UIView()
     private let name = UIKitMessageDialog.workspaceField("party_parrot", label: "Emoji name")
-    private let spaceHeading = UIKitMessageDialog.label("3. Add it to", size: 14, bold: true)
+    private let spaceHeading = UIKitMessageDialog.label("Space", size: 12, bold: true)
     private let failure = UIKitMessageDialog.label("", error: true)
     private var choose: UIButton!, spaces: UIButton!, cancel: UIButton!, save: UIButton!
     override var dismissDisabled: Bool { state.stage == .saving }
@@ -609,6 +634,9 @@ extension UIKitHosting {
             UIAction(title: "Photo Library", image: UIImage(systemName: "photo.on.rectangle")) { [weak self] _ in self?.choosePhoto() },
             UIAction(title: "Files", image: UIImage(systemName: "folder")) { [weak self] _ in self?.chooseFile() },
         ])
+        name.backgroundColor = Self.wellFill
+        name.layer.borderColor = CaperTheme.UI.borderSubtle.cgColor
+        name.tintColor = CaperTheme.UI.terracottaBright
         name.autocapitalizationType = .none; name.autocorrectionType = .no; name.spellCheckingType = .no
         name.accessibilityIdentifier = "add-emoji-name"; name.returnKeyType = .done
         name.addAction(UIAction { [weak self] _ in guard let self else { return }; self.state.name = CustomEmojiRules.typedName(self.name.text ?? ""); self.state.error = nil
@@ -616,34 +644,67 @@ extension UIKitHosting {
         }, for: .editingChanged)
         name.addAction(UIAction { [weak self] _ in if self?.state.canSave == true { self?.state.save() } }, for: .editingDidEndOnExit)
         spaces = Self.button("") {}; spaces.showsMenuAsPrimaryAction = true; spaces.accessibilityLabel = "Add it to"
+        spaces.configuration?.image = UIKitVoiceControls.icon("chevron-down", size: 15)
+        spaces.configuration?.imagePlacement = .trailing
+        spaces.configuration?.imagePadding = 8
+        spaces.configuration?.background.backgroundColor = Self.wellFill
+        spaces.configuration?.background.strokeColor = CaperTheme.UI.borderSubtle
+        spaces.configuration?.background.strokeWidth = 1
+        spaces.contentHorizontalAlignment = .fill
         cancel = Self.button("Cancel") { [weak self] in if let self, !self.dismissDisabled { self.close() } }
         save = Self.button("Save", primary: true) { [state] in state.save() }
         save.accessibilityIdentifier = "add-emoji-save"
-        let pictureRow = UIStackView(arrangedSubviews: [preview, choose]); pictureRow.spacing = 12; pictureRow.alignment = .center
+
+        // Unified ceramic preview card matching the reaction picker's depth tiers.
+        pictureCard.backgroundColor = CaperTheme.UI.conversation
+        pictureCard.layer.cornerRadius = CaperTheme.Radius.card; pictureCard.layer.cornerCurve = .continuous
+        pictureCard.layer.borderWidth = 1; pictureCard.layer.borderColor = CaperTheme.UI.borderSubtle.cgColor
+        let hint = Self.label("Square images with transparent backgrounds work best.", size: 12)
+        hint.textColor = CaperTheme.UI.muted
+        let meta = UIStackView(arrangedSubviews: [previewStatus, hint, choose])
+        meta.axis = .vertical; meta.spacing = 6; meta.alignment = .leading
+        let pictureRow = UIStackView(arrangedSubviews: [preview, meta])
+        pictureRow.spacing = 12; pictureRow.alignment = .center
+        pictureRow.translatesAutoresizingMaskIntoConstraints = false
+        pictureCard.addSubview(pictureRow)
+        NSLayoutConstraint.activate([
+            pictureRow.leadingAnchor.constraint(equalTo: pictureCard.leadingAnchor, constant: 12),
+            pictureRow.trailingAnchor.constraint(equalTo: pictureCard.trailingAnchor, constant: -12),
+            pictureRow.topAnchor.constraint(equalTo: pictureCard.topAnchor, constant: 12),
+            pictureRow.bottomAnchor.constraint(equalTo: pictureCard.bottomAnchor, constant: -12),
+        ])
+
         // The colons sit inside the field, around the name.
         let open = Self.label(":", size: 16, bold: true), shut = Self.label(":", size: 16, bold: true)
         for colon in [open, shut] {
-            colon.textColor = UIColor(CaperTheme.muted); colon.isAccessibilityElement = false
-            colon.textAlignment = .center; colon.widthAnchor.constraint(equalToConstant: 18).isActive = true
+            colon.textColor = CaperTheme.UI.muted; colon.isAccessibilityElement = false
+            colon.textAlignment = .center; colon.widthAnchor.constraint(equalToConstant: 22).isActive = true
         }
         name.leftView = open; name.leftViewMode = .always
         name.rightView = shut; name.rightViewMode = .always
         let actions = UIStackView(arrangedSubviews: [cancel, save]); actions.spacing = 8; actions.distribution = .fillEqually
         failure.isHidden = true
         let description = Self.label("Everyone in the space can react with it, anywhere in Caper.")
-        description.textColor = UIColor(CaperTheme.muted)
-        let hint = Self.label("Square pictures with transparent backgrounds work best. Big ones are shrunk to fit.")
-        hint.textColor = UIColor(CaperTheme.muted)
-        [description, Self.label("1. Choose a picture", size: 14, bold: true), hint, pictureRow,
-         Self.label("2. Give it a name", size: 14, bold: true), name, spaceHeading, spaces, failure, actions].forEach(body.addArrangedSubview)
+        description.textColor = CaperTheme.UI.muted
+        let pictureLabel = Self.label("Picture", size: 12, bold: true); pictureLabel.textColor = CaperTheme.UI.muted
+        let nameLabel = Self.label("Name", size: 12, bold: true); nameLabel.textColor = CaperTheme.UI.muted
+        spaceHeading.textColor = CaperTheme.UI.muted
+        [description, pictureLabel, pictureCard, nameLabel, name, spaceHeading, spaces, failure, actions].forEach(body.addArrangedSubview)
         state.start()
         observe()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        pictureCard.layer.borderColor = CaperTheme.UI.borderSubtle.cgColor
+        name.layer.borderColor = CaperTheme.UI.borderSubtle.cgColor
     }
 
     override func stop() { super.stop(); state.stop() }
 
     override func render() {
         preview.show(state.preview)
+        previewStatus.text = state.picture != nil ? "Ready to save" : "PNG, WebP, or GIF"
         if name.text != state.name { name.text = state.name }
         let saving = state.stage == .saving
         choose.configuration?.title = state.chooseTitle; choose.isEnabled = !state.busy

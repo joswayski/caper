@@ -96,9 +96,10 @@ import kotlinx.coroutines.launch
 }
 
 /** A space's tab in a reaction picker: its icon, or its initial while there is none. */
-@Composable internal fun EmojiSpaceTab(name: String, iconAsset: String?, iconUrl: String?) {
-    Box(Modifier.size(24.dp).clip(RoundedCornerShape(7.dp)).background(Border), contentAlignment = Alignment.Center) {
-        SpaceTileFace(name, iconAsset, iconUrl, 24.dp, TextMuted, fontSize = 12.sp)
+@Composable internal fun EmojiSpaceTab(name: String, iconAsset: String?, iconUrl: String?, size: Dp = 24.dp) {
+    val corner = (size * 0.28f).coerceAtLeast(5.dp)
+    Box(Modifier.size(size).clip(RoundedCornerShape(corner)).background(Border), contentAlignment = Alignment.Center) {
+        SpaceTileFace(name, iconAsset, iconUrl, size, TextMuted, fontSize = (size.value * 0.5f).sp)
     }
 }
 
@@ -171,10 +172,14 @@ private enum class AddEmojiStage { Idle, Preparing, Saving }
     }
     val saving = stage == AddEmojiStage.Saving
     CaperDialog("Add emoji", close, description = "Everyone in the space can react with it, anywhere in Caper.", busy = saving) {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("1. Choose a picture", fontSize = 13.sp, fontWeight = FontWeight.Bold)
-            Text("Square pictures with transparent backgrounds work best. Big ones are shrunk to fit.", color = TextMuted, fontSize = 12.sp)
-            Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Picture", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = TextMuted)
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(RadiusCard)).background(SurfaceConversation)
+                    .border(1.dp, BorderSubtle, RoundedCornerShape(RadiusCard)).padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 val animate = !reducedMotion()
                 val request = remember(picture, animate) {
                     picture?.let { prepared ->
@@ -183,8 +188,8 @@ private enum class AddEmojiStage { Idle, Preparing, Saving }
                     }
                 }
                 Box(
-                    Modifier.size(64.dp).clip(RoundedCornerShape(10.dp)).background(SurfaceComposer)
-                        .border(1.dp, Border, RoundedCornerShape(10.dp)).padding(8.dp),
+                    Modifier.size(56.dp).clip(RoundedCornerShape(RadiusControl)).background(Blackout)
+                        .border(1.dp, BorderSubtle, RoundedCornerShape(RadiusControl)).padding(8.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (request != null) AsyncImage(
@@ -192,40 +197,71 @@ private enum class AddEmojiStage { Idle, Preparing, Saving }
                         modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit,
                     ) else Icon(painterResource(R.drawable.lucide_image), null, Modifier.size(22.dp), tint = TextMuted)
                 }
-                OutlinedButton(choose, enabled = stage == AddEmojiStage.Idle, shape = MaterialTheme.shapes.small, colors = neutralOutlinedButtonColors(), border = BorderStroke(1.dp, Border)) {
-                    Text(when {
-                        stage == AddEmojiStage.Preparing -> "Preparing…"
-                        picture != null -> "Choose another"
-                        else -> "Choose picture"
-                    })
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        if (picture != null) "Ready to save" else "PNG, WebP, or GIF",
+                        fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Text,
+                    )
+                    Text(
+                        "Square images with transparent backgrounds work best.",
+                        color = TextMuted, fontSize = 11.sp,
+                    )
+                    OutlinedButton(
+                        choose,
+                        enabled = stage == AddEmojiStage.Idle,
+                        shape = RoundedCornerShape(RadiusControl),
+                        colors = neutralOutlinedButtonColors(),
+                        border = BorderStroke(1.dp, Border),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Text(when {
+                            stage == AddEmojiStage.Preparing -> "Preparing…"
+                            picture != null -> "Choose another"
+                            else -> "Choose picture"
+                        }, fontSize = 12.sp)
+                    }
                 }
             }
         }
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("2. Give it a name", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            Text("Name", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = TextMuted)
             // The colons sit inside the field, around the name.
             val colon = @Composable { Text(":", Modifier.clearAndSetSemantics {}, color = TextMuted, fontWeight = FontWeight.Bold) }
             OutlinedTextField(
                 name, { name = typedEmojiName(it); error = null }, Modifier.fillMaxWidth().semantics { contentDescription = "Emoji name" },
                 enabled = !saving, singleLine = true, placeholder = { Text("party_parrot") }, prefix = colon, suffix = colon,
+                shape = RoundedCornerShape(RadiusControl),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = Blackout,
+                    unfocusedContainerColor = Blackout,
+                    focusedBorderColor = TerracottaBright,
+                    unfocusedBorderColor = BorderSubtle,
+                ),
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { if (stage == AddEmojiStage.Idle && picture != null && name.isNotBlank()) submit() }),
             )
         }
-        if (allowed.size > 1) Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text("3. Add it to", fontSize = 13.sp, fontWeight = FontWeight.Bold)
-            allowed.forEach { space ->
-                val selected = space.id == chosen?.id
-                Row(
-                    Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(MaterialTheme.shapes.small)
-                        .selectable(selected, enabled = !saving, role = Role.RadioButton) { spaceId = space.id },
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    RadioButton(selected, null, enabled = !saving)
-                    Spacer(Modifier.width(8.dp))
-                    EmojiSpaceTab(space.name, space.iconAsset, space.iconUrl)
-                    Spacer(Modifier.width(8.dp))
-                    Text(space.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (allowed.size > 1) Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Space", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = TextMuted)
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(RadiusCard)).background(SurfaceConversation)
+                    .border(1.dp, BorderSubtle, RoundedCornerShape(RadiusCard)).selectableGroup(),
+            ) {
+                allowed.forEachIndexed { index, space ->
+                    if (index > 0) HorizontalDivider(color = BorderSubtle)
+                    val selected = space.id == chosen?.id
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            .selectable(selected, enabled = !saving, role = Role.RadioButton) { spaceId = space.id }
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(selected, null, enabled = !saving)
+                        Spacer(Modifier.width(8.dp))
+                        EmojiSpaceTab(space.name, space.iconAsset, space.iconUrl)
+                        Spacer(Modifier.width(8.dp))
+                        Text(space.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
         }
