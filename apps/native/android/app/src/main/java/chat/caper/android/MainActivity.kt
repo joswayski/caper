@@ -123,6 +123,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.input.InputMode
@@ -1214,7 +1215,10 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
             }.fillMaxWidth().onPlaced { tile ->
                 val centre = tile.positionInParent().y + tile.size.height / 2f
                 if (tileCentres[space.id] != centre) tileCentres[space.id] = centre
-                val rootCenterY = tile.boundsInRoot().center.y
+            }.onGloballyPositioned { tile ->
+                // onPlaced misses the rail's scroll, which moves the tile without re-placing it.
+                // Unclipped, so a tile partly under the footer still reports its true centre.
+                val rootCenterY = tile.positionInRoot().y + tile.size.height / 2f
                 if (navGlow != null && navGlow.spaceCentersInRoot[space.id] != rootCenterY) {
                     navGlow.spaceCentersInRoot[space.id] = rootCenterY
                 }
