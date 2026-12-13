@@ -974,7 +974,12 @@ private class VoiceNoteRecorder(context: Context) {
                     } else {
                         finished
                     }
-                    preview = combined
+                    if (sendAfter) {
+                        val direct = onSendVoiceDirect
+                        if (direct != null) direct(combined) else onRecorded(combined)
+                    } else {
+                        preview = combined
+                    }
                 }
             }
         }
@@ -1231,10 +1236,10 @@ private val BotanicalAccent = Color(0xFF77A659)
 private val BotanicalInk = Color(0xFF090A0C)
 
 /**
- * Inline composer voice bar (fixed 48dp height, zero layout shift):
- * - Dictation: `[Prismatic Multi-strata waveform] [■ Stop] [↑ Send]` (no timer, no live text)
- * - Voice note recording: botanical pill `[0:14] [Botanical Multi-strata waveform] [×] [■ Stop]`
- * - Voice note preview: botanical pill `[▶/❚❚] [Scrubbable bars] [0:14] [+ Resume] [×] [↑ Send]`
+ * Full-width composer voice bar (replaces the composer pill in-place):
+ * - Dictation: `[×] [Prismatic Multi-strata waveform] [■ Stop] [↑ Send]`
+ * - Voice note recording: botanical pill `[×] [Live Multi-strata waveform] [■ Stop] [↑ Send]`
+ * - Voice note preview: botanical pill `[×] [▶/❚❚] [Scrubbable waveform] [↑ Send]`
  */
 @Composable internal fun VoiceRecordingBar(state: VoiceRecorderState, modifier: Modifier = Modifier) {
     val still = reducedMotion()
@@ -1248,7 +1253,7 @@ private val BotanicalInk = Color(0xFF090A0C)
             .height(48.dp)
             .background(containerBg, ComposerShape)
             .border(1.dp, containerBorder, ComposerShape)
-            .padding(start = 10.dp, end = 6.dp),
+            .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -1262,6 +1267,14 @@ private val BotanicalInk = Color(0xFF090A0C)
                 (position.toFloat() / preview.durationMs.toFloat()).coerceIn(0f, 1f)
             } else 0f
             val levels = remember(preview.waveform) { VoiceMessages.decodeWaveform(preview.waveform) }
+
+            Box(
+                Modifier.size(32.dp).clip(CircleShape)
+                    .clickable(role = Role.Button, onClickLabel = "Discard voice note") { state.discardPreview() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(painterResource(R.drawable.lucide_x), "Discard voice note", Modifier.size(16.dp), tint = TextMuted)
+            }
 
             Box(
                 Modifier.size(30.dp).clip(CircleShape).background(BotanicalAccent)
@@ -1288,29 +1301,8 @@ private val BotanicalInk = Color(0xFF090A0C)
                     .waveform(levels, { progress }, BotanicalAccent.copy(alpha = 0.32f), seed = state.strataMeter.seed),
             )
 
-            Text(
-                VoiceMessages.clock(preview.durationMs),
-                color = TextMuted, fontSize = 12.sp, fontWeight = FontWeight.Medium, style = TabularNumbers,
-            )
-
             Box(
-                Modifier.size(28.dp).clip(CircleShape).background(BotanicalFill)
-                    .clickable(role = Role.Button, onClickLabel = "Resume recording") { state.resumePreview() },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(painterResource(R.drawable.lucide_plus), "Resume recording", Modifier.size(14.dp), tint = BotanicalAccent)
-            }
-
-            Box(
-                Modifier.size(28.dp).clip(CircleShape)
-                    .clickable(role = Role.Button, onClickLabel = "Discard voice note") { state.discardPreview() },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(painterResource(R.drawable.lucide_x), "Discard voice note", Modifier.size(15.dp), tint = TextMuted)
-            }
-
-            Box(
-                Modifier.size(32.dp).clip(CircleShape).background(Action)
+                Modifier.size(34.dp).clip(CircleShape).background(Action)
                     .clickable(role = Role.Button, onClickLabel = "Send voice note") { state.sendPreview() },
                 contentAlignment = Alignment.Center,
             ) {
@@ -1320,10 +1312,18 @@ private val BotanicalInk = Color(0xFF090A0C)
                 )
             }
         } else if (state.dictating) {
+            Box(
+                Modifier.size(32.dp).clip(CircleShape)
+                    .clickable(role = Role.Button, onClickLabel = "Cancel dictation") { state.discard(haptic = true) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(painterResource(R.drawable.lucide_x), "Cancel dictation", Modifier.size(16.dp), tint = TextMuted)
+            }
+
             LiveStrataWave(state, still, Modifier.weight(1f).height(28.dp))
 
             Box(
-                Modifier.size(32.dp).clip(CircleShape).background(SurfaceRaised).border(1.dp, Border, CircleShape)
+                Modifier.size(34.dp).clip(CircleShape).background(SurfaceRaised).border(1.dp, Border, CircleShape)
                     .clickable(role = Role.Button, onClickLabel = "Stop and insert into draft") {
                         state.stop(asVoice = false, sendAfter = false)
                     },
@@ -1333,7 +1333,7 @@ private val BotanicalInk = Color(0xFF090A0C)
             }
 
             Box(
-                Modifier.size(32.dp).clip(CircleShape).background(Action)
+                Modifier.size(34.dp).clip(CircleShape).background(Action)
                     .clickable(role = Role.Button, onClickLabel = "Finish and send") {
                         state.stop(asVoice = false, sendAfter = true)
                     },
@@ -1345,30 +1345,37 @@ private val BotanicalInk = Color(0xFF090A0C)
                 )
             }
         } else {
-            Text(
-                VoiceMessages.clock(state.elapsedMs),
-                Modifier.semantics { contentDescription = "Recording, ${VoiceMessages.clock(state.elapsedMs)}" },
-                color = BotanicalAccent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, style = TabularNumbers,
-            )
+            Box(
+                Modifier.size(32.dp).clip(CircleShape)
+                    .clickable(role = Role.Button, onClickLabel = "Discard voice note") { state.discard(haptic = true) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(painterResource(R.drawable.lucide_x), "Discard voice note", Modifier.size(16.dp), tint = TextMuted)
+            }
 
             LiveStrataWave(state, still, Modifier.weight(1f).height(28.dp))
 
             Box(
-                Modifier.size(28.dp).clip(CircleShape)
-                    .clickable(role = Role.Button, onClickLabel = "Discard voice note") { state.discard(haptic = true) },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(painterResource(R.drawable.lucide_x), "Discard voice note", Modifier.size(15.dp), tint = TextMuted)
-            }
-
-            Box(
-                Modifier.size(32.dp).clip(CircleShape).background(BotanicalAccent)
+                Modifier.size(34.dp).clip(CircleShape).background(SurfaceRaised).border(1.dp, Border, CircleShape)
                     .clickable(role = Role.Button, onClickLabel = "Stop and preview voice note") {
                         state.stop(asVoice = true, sendAfter = false)
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                Box(Modifier.size(10.dp).background(BotanicalInk, RoundedCornerShape(2.dp)))
+                Box(Modifier.size(10.dp).background(Text, RoundedCornerShape(2.dp)))
+            }
+
+            Box(
+                Modifier.size(34.dp).clip(CircleShape).background(Action)
+                    .clickable(role = Role.Button, onClickLabel = "Send voice note") {
+                        state.stop(asVoice = true, sendAfter = true)
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painterResource(R.drawable.lucide_arrow_down), "Send voice note",
+                    Modifier.size(16.dp).graphicsLayer { rotationZ = 180f }, tint = OnAction,
+                )
             }
         }
     }
@@ -1435,7 +1442,4 @@ private val BotanicalInk = Color(0xFF090A0C)
         text, Modifier.fillMaxWidth().padding(bottom = 6.dp).semantics { liveRegion = LiveRegionMode.Polite },
         color = if (state.noticeIsError) ErrorText else TextMuted, fontSize = 12.sp,
     )
-    if (state.showsBar) {
-        VoiceRecordingBar(state, Modifier.padding(bottom = 8.dp).fillMaxWidth())
-    }
 }

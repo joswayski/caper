@@ -766,6 +766,8 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
                                                          dockMoved: { [weak composer] in composer?.drawerDidMove($0) },
                                                          dockOverflow: { [weak composer] in composer?.drawerOverflow ?? 0 },
                                                          startVoiceNote: { [weak self] in self?.voice.startVoiceNote() },
+                                                         schedule: self.model.chat.showsSchedule ? { [weak self] in self?.composer.scheduleTapped?() } : nil,
+                                                         canSchedule: { [weak self] in self?.model.chat.canSchedule ?? false },
                                                          close: { [weak composer] in composer?.hideDrawer(keyboard: false) }) else { return }
             composer.showDrawer(drawer)
         }

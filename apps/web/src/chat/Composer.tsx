@@ -18,12 +18,13 @@ import { editDraft, flushDraftSync, readDraft, saveDraft, watchServerDrafts } fr
 import { DraftEmbed } from "./Embeds.tsx";
 import { fetchPreview, previewLink, type ChatEmbed } from "./embeds.ts";
 import EmojiButton from "./EmojiButton.tsx";
+import { haptics } from "../haptics.ts";
 import type { ChatGif } from "./klipy.ts";
 import MentionTextarea, { type ComposerInput } from "./MentionTextarea.tsx";
 import type { MentionCandidate } from "./mentions.ts";
 import { MAX_ATTACHMENTS } from "./uploads.ts";
 import { useVoiceRecorder, type VoiceComposer } from "./VoiceRecorder.tsx";
-import { ScheduleButton } from "./ScheduleMessage.tsx";
+import { ScheduleDialogModal } from "./ScheduleMessage.tsx";
 
 /** Files picked for the next message; the conversation owns their uploads. */
 export interface ComposerAttachments {
@@ -205,6 +206,9 @@ export default function Composer({
 }: ComposerProps) {
   const [draft, setDraft] = useState(() => (draftKey ? readDraft(draftKey) : ""));
   const [validationError, setValidationError] = useState<string>();
+  const [scheduleOpen, setScheduleOpen] = useState(false);
+  const sendHoldTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const sendLongPressed = useRef(false);
   const composerRef = useRef<ComposerInput>(null);
   const people = useMemo(() => mentionMembers?.filter((member) => member.id !== authorId), [mentionMembers, authorId]);
   const suggestions = useComposerSuggestions({
@@ -396,6 +400,7 @@ export default function Composer({
   };
   const error = validationError ?? attachments?.error;
   const canAttach = !!attachments?.enabled;
+  const showsPlus = !!attachments || showsSchedule;
   const voice = useVoiceRecorder({
     voice: attachments?.voice,
     // One send at a time: a voice message waits for the pending one.
@@ -404,6 +409,15 @@ export default function Composer({
     returnFocus: composerRef,
     onSendText: (text) => void submit(text),
   });
+
+  const clearSendHold = () => {
+    if (sendHoldTimer.current !== undefined) {
+      clearTimeout(sendHoldTimer.current);
+      sendHoldTimer.current = undefined;
+    }
+  };
+
+  useEffect(() => () => clearSendHold(), []);
 
   return (
     <>
@@ -427,11 +441,10 @@ export default function Composer({
         )}
         {voice.voicePill ?? (
           <form
-            data-attach={!!attachments || undefined}
+            data-attach={showsPlus || undefined}
             data-voice={!!attachments?.voice || undefined}
             data-dictating={voice.dictating}
             data-send={sendable || undefined}
-            data-schedule={showsSchedule || undefined}
             onSubmit={(event) => {
               event.preventDefault();
               // Send leaves once the draft clears: keep a keyboard user's focus in the draft.
@@ -439,21 +452,27 @@ export default function Composer({
               void submit();
             }}
           >
-            {attachments && (
+            {showsPlus && (
               <AttachmentPicker
                 title={
-                  !canAttach
+                  attachments && !canAttach
                     ? (attachments.disabledReason ?? "Checking file uploads…")
-                    : attachments.drafts.length >= MAX_ATTACHMENTS
+                    : attachments && attachments.drafts.length >= MAX_ATTACHMENTS
                       ? `You can attach up to ${MAX_ATTACHMENTS} files.`
-                      : "Attach files"
+                      : !attachments && showsSchedule
+                        ? "Schedule message"
+                        : "Attach files"
                 }
-                disabled={!canAttach || disabled || !!voice.dictating}
-                count={attachments.drafts.length}
-                onAdd={attachments.onAdd}
-                onVoiceNote={voice.startVoiceNote}
-                voiceNoteDisabled={!!attachments.voice?.blockedReason || !!voice.active}
-                voiceNoteReason={attachments.voice?.blockedReason}
+                disabled={(!canAttach && !(showsSchedule && identityReady)) || disabled || !!voice.dictating}
+                filesEnabled={!!attachments && canAttach}
+                count={attachments?.drafts.length ?? 0}
+                onAdd={attachments?.onAdd}
+                onVoiceNote={attachments ? voice.startVoiceNote : undefined}
+                voiceNoteDisabled={!!attachments?.voice?.blockedReason || !!voice.active}
+                voiceNoteReason={attachments?.voice?.blockedReason}
+                onSchedule={showsSchedule ? () => setScheduleOpen(true) : undefined}
+                scheduleDisabled={!schedulable || !!attachments?.sendWaiting}
+                scheduleReason={schedulable ? undefined : "Type a message to schedule"}
               />
             )}
             <label className="sr-only" htmlFor="chat-message">
@@ -520,26 +539,40 @@ export default function Composer({
                   }
                 />
                 {voice.button}
-                {showsSchedule && (
-                  <ScheduleButton
-                    channelId={channelId}
-                    disabled={disabled || !schedulable || attachments?.sendWaiting}
-                    title={schedulable ? "Schedule message" : "Type a message to schedule"}
-                    onSchedule={schedule}
-                    returnFocus={composerRef}
-                  />
-                )}
-                {/* Touch layouts get a send button once there is something to send, as
-                  in the native apps; a keyboard's Enter still sends everywhere. */}
+                {/* Touch layouts swap Mic -> Send in one clean trailing slot;
+                  long-pressing Send opens Schedule message when available. */}
                 {sendable && (
                   <button
                     type="submit"
                     className="chat-composer-send chat-composer-send-touch"
                     aria-label="Send message"
-                    title="Send"
+                    title={schedulable ? "Send (hold to schedule)" : "Send"}
                     disabled={disabled || !identityReady || sending || sendRejected || attachments?.sendWaiting}
                     // Keep the keyboard open: tapping send must not blur the textarea.
                     onMouseDown={(event) => event.preventDefault()}
+                    onClick={(event) => {
+                      if (sendLongPressed.current) {
+                        event.preventDefault();
+                        sendLongPressed.current = false;
+                      }
+                    }}
+                    onPointerDown={(event) => {
+                      sendLongPressed.current = false;
+                      if (!schedulable || attachments?.sendWaiting || event.button !== 0) return;
+                      clearSendHold();
+                      sendHoldTimer.current = setTimeout(() => {
+                        sendHoldTimer.current = undefined;
+                        sendLongPressed.current = true;
+                        haptics.hold();
+                        setScheduleOpen(true);
+                      }, 500);
+                    }}
+                    onPointerUp={clearSendHold}
+                    onPointerCancel={clearSendHold}
+                    onPointerLeave={clearSendHold}
+                    onContextMenu={(event) => {
+                      if (schedulable && !attachments?.sendWaiting) event.preventDefault();
+                    }}
                   >
                     <Send size={16} aria-hidden="true" />
                   </button>
@@ -564,6 +597,17 @@ export default function Composer({
           </form>
         )}
       </div>
+      {showsSchedule && (
+        <ScheduleDialogModal
+          open={scheduleOpen}
+          channelId={channelId}
+          onClose={() => {
+            setScheduleOpen(false);
+            composerRef.current?.focus();
+          }}
+          onSchedule={schedule}
+        />
+      )}
     </>
   );
 }

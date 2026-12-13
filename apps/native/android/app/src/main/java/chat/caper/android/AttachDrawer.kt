@@ -100,6 +100,8 @@ internal class AttachDrawerHost(
     val canSend: Boolean,
     val send: () -> Unit,
     val startVoiceNote: (() -> Unit)? = null,
+    val schedule: (() -> Unit)? = null,
+    val canSchedule: Boolean = false,
 )
 
 /**
@@ -508,6 +510,17 @@ private fun formatDuration(ms: Long): String {
                         DrawerTab("Voice note", R.drawable.lucide_audio_lines, selected = false, Modifier.weight(1f)) {
                             onDismiss()
                             voiceNote()
+                        }
+                    }
+                    val schedule = host.schedule
+                    if (!single && schedule != null) {
+                        DrawerTab("Schedule", R.drawable.lucide_clock, selected = false, Modifier.weight(1f).alpha(if (host.canSchedule) 1f else 0.45f)) {
+                            if (!host.canSchedule) {
+                                refuse()
+                            } else {
+                                onDismiss()
+                                schedule()
+                            }
                         }
                     }
                 }

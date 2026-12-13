@@ -1027,23 +1027,43 @@ private val LocalSettingsFocus = staticCompositionLocalOf<FocusRequester?> { nul
  *  not a solid fill; disabled, it steps back to neutral chrome. While the composer has nothing to
  *  send ([visible] false) it is gone, not disabled: no space, focus or announcement, so the field
  *  widens. It fades and scales up into place each time it returns; hiding is instant. */
-@Composable internal fun ComposerSendButton(onClick: () -> Unit, modifier: Modifier, enabled: Boolean, visible: Boolean) {
+@Composable internal fun ComposerSendButton(
+    onClick: () -> Unit,
+    modifier: Modifier,
+    enabled: Boolean,
+    visible: Boolean,
+    onLongClick: (() -> Unit)? = null,
+) {
     if (!visible) return
-    val shape = MaterialTheme.shapes.small
     val shown = Modifier.entrance(MOTION_FAST, scale = 0.85f).then(modifier)
-    LabelTooltip("Send") {
+    LabelTooltip(if (onLongClick != null) "Send (hold to schedule)" else "Send") {
         val interactions = remember { MutableInteractionSource() }
-        FilledIconButton(
-        onClick,
-        if (enabled) shown.shadow(8.dp, shape, clip = false, ambientColor = Text, spotColor = Text).border(1.dp, Text.copy(alpha = 0.24f), shape) else shown,
-        enabled = enabled, shape = shape,
-        colors = IconButtonDefaults.filledIconButtonColors(
-            containerColor = Text.copy(alpha = 0.09f), contentColor = Text,
-            disabledContainerColor = SurfaceRaised, disabledContentColor = TextMuted,
-        ),
-        interactionSource = interactions,
-    // The paper plane's weight sits up and right of its box: nudge it to look centred.
-    ) { Icon(painterResource(R.drawable.lucide_send), null, Modifier.offset(x = (-1).dp, y = 1.dp).size(20.dp).iconMotion(IconMotion.Send, interactions)) } }
+        val bg = if (enabled) Action else SurfaceRaised
+        val fg = if (enabled) OnAction else TextMuted
+        Box(
+            shown
+                .clip(CircleShape)
+                .background(bg, CircleShape)
+                .combinedClickable(
+                    enabled = enabled,
+                    role = Role.Button,
+                    interactionSource = interactions,
+                    indication = null,
+                    onLongClickLabel = if (onLongClick != null) "Schedule message" else null,
+                    onLongClick = onLongClick,
+                    onClick = onClick,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            // The paper plane's weight sits up and right of its box: nudge it to look centred.
+            Icon(
+                painterResource(R.drawable.lucide_send),
+                null,
+                Modifier.offset(x = (-1).dp, y = 1.dp).size(17.dp).iconMotion(IconMotion.Send, interactions),
+                tint = fg,
+            )
+        }
+    }
 }
 
 /** A space tile lifted in the rail: its place and every tile's centre when it lifted, and where it is now. */
@@ -2675,9 +2695,11 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                             focusEnabled = !thread.loading, consumeFocus = viewModel::consumeComposerFocus,
                             editLast = { files.isEmpty() && viewModel.editLast(thread.rootId) }) { field, change ->
                             Box(Modifier.voiceRecordingKeys(recorder)) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
-                                    // Borderless, with no shell, on the floating backdrop; the shell's 4dp inset stays, centring Send.
-                                    Box(Modifier.weight(1f).padding(4.dp)) {
+                                if (recorder.showsBar) {
+                                    VoiceRecordingBar(recorder, Modifier.fillMaxWidth().padding(4.dp))
+                                } else {
+                                    val showSend = draft.text.isNotBlank() || files.isNotEmpty() || pending?.error != null
+                                    Box(Modifier.fillMaxWidth().padding(4.dp)) {
                                         EmojiTextField(draft, change, Modifier.fillMaxWidth().attachmentPaste(canAttach) { viewModel.addAttachments(it, target) }.then(field), placeholder = { Text("Reply to thread…", maxLines = 1, overflow = TextOverflow.Ellipsis) }, maxLines = 5,
                                             keyboardAttachment = if (canAttach) { uri -> viewModel.addAttachments(listOf(uri), target).singleOrNull() } else null,
                                             visualTransformation = transformation,
@@ -2689,25 +2711,27 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                                                         startVoiceNote = if (state.uploadsEnabled && canAttach) { { recorder.startVoiceNote() } } else null), dock = dock)
                                             } } else null,
                                             trailingIcon = {
-                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Row(Modifier.padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                                                     // Sent at once as its own reply; the draft stays, and "Also send to" applies like a reply's.
                                                     EmojiInsertButton(!thread.loading, load = viewModel::klipyPage, mediaAvailable = state.klipy != null && state.channelAllows(Permission.ATTACH_FILES),
                                                         sendMedia = { gif, kind, query ->
                                                             !thread.loading && state.chatAuthorId != null && state.pendingMessage == null &&
                                                                 viewModel.sendGif(gif, kind, query, thread.rootId, broadcast).also { if (it) { broadcast = false; Haptics.tap(view) } }
                                                         }) { emoji -> insertEmojiAtSelection(draft, emoji)?.let { draft = it } }
-                                                    if (state.uploadsEnabled) VoiceRecordButton(recorder, canAttach, voiceBlocked)
+                                                    if (showSend) {
+                                                        ComposerSendButton(
+                                                            sendReply, Modifier.padding(horizontal = 4.dp).size(34.dp).semantics { contentDescription = "Send reply" },
+                                                            enabled = !thread.loading && state.chatAuthorId != null && state.pendingMessage?.rejected != true && (draft.text.isNotBlank() || files.isNotEmpty()),
+                                                            visible = true,
+                                                        )
+                                                    } else if (state.uploadsEnabled) {
+                                                        VoiceRecordButton(recorder, canAttach, voiceBlocked)
+                                                    }
                                                 }
                                             },
                                             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences), enabled = !thread.loading, colors = composerFieldColors(floating = true), shape = ComposerShape,
                                             below = preview.embed?.let { embed -> @Composable { ComposerLinkPreview(embed, preview.remove) } })
                                     }
-                                    ComposerSendButton(
-                                        sendReply, Modifier.padding(bottom = 8.dp).size(48.dp).semantics { contentDescription = "Send reply" },
-                                        enabled = !thread.loading && state.chatAuthorId != null && state.pendingMessage?.rejected != true && (draft.text.isNotBlank() || files.isNotEmpty()),
-                                        // Text, files (a staged voice reply is one) or this thread's failed reply.
-                                        visible = draft.text.isNotBlank() || files.isNotEmpty() || pending?.error != null,
-                                    )
                                 }
                             }
                         }
@@ -3118,10 +3142,11 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                             }
                         }
                         recorder.onSendDraft = ::sendDraft
-                        // Schedule message: always visible in the conversation's own composer (disabled until there is something to send); never a GIF or voice message.
+                        // Schedule message lives inside `+ → Schedule` and hold-to-schedule on Send.
                         val showSchedule = state.account != null && state.chatAuthorId != null &&
                             state.pendingMessage?.rejected != true && state.drafts.none { it.voice }
                         val canSchedule = showSchedule && hasContent && !scheduled.scheduling
+                        var scheduleOpen by remember(channel.id) { mutableStateOf(false) }
                         fun scheduleDraft(at: java.time.Instant, zone: String) {
                             val sent = draft.text
                             val scheduling = viewModel.scheduleDraft(sent, at, zone, suppressEmbeds = preview.removed(sent)) {
@@ -3129,6 +3154,9 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                                 if (draft.text == sent) { viewModel.setTyping(false); updateDraft(TextFieldValue("")) }
                             }
                             if (scheduling) Haptics.tap(view)
+                        }
+                        if (scheduleOpen) {
+                            ScheduleDialog(channel.id, viewModel, { scheduleOpen = false }, ::scheduleDraft)
                         }
                         fun submit() {
                             val pending = state.pendingMessage
@@ -3151,56 +3179,58 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                             consumeFocus = viewModel::consumeComposerFocus,
                             editLast = { state.drafts.isEmpty() && viewModel.editLast(null) }) { field, change ->
                             Box(Modifier.voiceRecordingKeys(recorder)) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
-                                    // Borderless, with no shell, on the floating backdrop; the shell's 4dp inset stays, centring Send.
-                                    Box(Modifier.weight(1f).padding(4.dp)) {
-                                    EmojiTextField(
-                                        draft, change, modifier = Modifier.fillMaxWidth().attachmentPaste(canAttach) { viewModel.addAttachments(it, target) }.then(field),
-                                        keyboardAttachment = if (canAttach) { uri -> viewModel.addAttachments(listOf(uri), target).singleOrNull() } else null,
-                                        // One line: a long channel or DM name would otherwise wrap and grow the empty field.
-                                        placeholder = { Text(if (channel.direct) "Message ${channel.name}" else "Message #${channel.name}", maxLines = 1, overflow = TextOverflow.Ellipsis) }, maxLines = 6,
-                                        visualTransformation = transformation,
-                                        // Reserve the icon inside the field while uploads/session become ready.
-                                        // Read-only previews and locked DMs have no composer.
-                                        // Hidden without Attach files in this channel.
-                                        leadingIcon = if (state.channelAllows(Permission.ATTACH_FILES)) { {
-                                            AttachButton(attachDisabledReason(state), { viewModel.addAttachments(it, target) }, pick = { pickFiles(target, it) },
-                                                drawer = AttachDrawerHost(state.drafts, viewModel::removeDraft,
-                                                    canSend = hasContent && state.pendingMessage?.rejected != true && state.chatAuthorId != null, send = ::sendDraft,
-                                                    startVoiceNote = if (state.uploadsEnabled && canAttach) { { recorder.startVoiceNote() } } else null), dock = dock)
-                                        } } else null,
-                                        // The `:name:` shortcut still works; this is the visible way in.
-                                        trailingIcon = {
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                // Sent at once as its own message; the draft stays.
-                                                EmojiInsertButton(!state.messagesLoading && state.messagesError == null,
-                                                    load = viewModel::klipyPage, mediaAvailable = state.klipy != null && state.channelAllows(Permission.ATTACH_FILES),
-                                                    sendMedia = { gif, kind, query ->
-                                                        !state.messagesLoading && state.messagesError == null && state.pendingMessage == null && state.chatAuthorId != null && viewModel.sendGif(gif, kind, query).also { if (it) Haptics.tap(view) }
-                                                    }) { emoji ->
-                                                    insertEmojiAtSelection(draft, emoji)?.let { updateDraft(it); viewModel.setTyping(true) }
+                                if (recorder.showsBar) {
+                                    VoiceRecordingBar(recorder, Modifier.fillMaxWidth().padding(4.dp))
+                                } else {
+                                    val showSend = hasContent || state.pendingMessage?.takeIf { it.threadRootId == null }?.error != null
+                                    Box(Modifier.fillMaxWidth().padding(4.dp)) {
+                                        EmojiTextField(
+                                            draft, change, modifier = Modifier.fillMaxWidth().attachmentPaste(canAttach) { viewModel.addAttachments(it, target) }.then(field),
+                                            keyboardAttachment = if (canAttach) { uri -> viewModel.addAttachments(listOf(uri), target).singleOrNull() } else null,
+                                            // One line: a long channel or DM name would otherwise wrap and grow the empty field.
+                                            placeholder = { Text(if (channel.direct) "Message ${channel.name}" else "Message #${channel.name}", maxLines = 1, overflow = TextOverflow.Ellipsis) }, maxLines = 6,
+                                            visualTransformation = transformation,
+                                            // Hidden without Attach files in this channel.
+                                            leadingIcon = if (state.channelAllows(Permission.ATTACH_FILES)) { {
+                                                AttachButton(attachDisabledReason(state), { viewModel.addAttachments(it, target) }, pick = { pickFiles(target, it) },
+                                                    drawer = AttachDrawerHost(state.drafts, viewModel::removeDraft,
+                                                        canSend = hasContent && state.pendingMessage?.rejected != true && state.chatAuthorId != null, send = ::sendDraft,
+                                                        startVoiceNote = if (state.uploadsEnabled && canAttach) { { recorder.startVoiceNote() } } else null,
+                                                        schedule = if (showSchedule) { { scheduleOpen = true } } else null,
+                                                        canSchedule = canSchedule), dock = dock)
+                                            } } else null,
+                                            // The `:name:` shortcut still works; this is the visible way in.
+                                            trailingIcon = {
+                                                Row(Modifier.padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                    // Sent at once as its own message; the draft stays.
+                                                    EmojiInsertButton(!state.messagesLoading && state.messagesError == null,
+                                                        load = viewModel::klipyPage, mediaAvailable = state.klipy != null && state.channelAllows(Permission.ATTACH_FILES),
+                                                        sendMedia = { gif, kind, query ->
+                                                            !state.messagesLoading && state.messagesError == null && state.pendingMessage == null && state.chatAuthorId != null && viewModel.sendGif(gif, kind, query).also { if (it) Haptics.tap(view) }
+                                                        }) { emoji ->
+                                                        insertEmojiAtSelection(draft, emoji)?.let { updateDraft(it); viewModel.setTyping(true) }
+                                                    }
+                                                    if (showSend) {
+                                                        ComposerSendButton(
+                                                            { sendDraft() },
+                                                            Modifier.padding(horizontal = 4.dp).size(34.dp).semantics { contentDescription = "Send" },
+                                                            enabled = hasContent && state.pendingMessage?.rejected != true && state.chatAuthorId != null,
+                                                            visible = true,
+                                                            onLongClick = if (canSchedule) { { Haptics.tap(view); scheduleOpen = true } } else null,
+                                                        )
+                                                    } else if (state.uploadsEnabled) {
+                                                        // Wherever files can be sent: hidden when uploads are unavailable.
+                                                        VoiceRecordButton(recorder, canAttach, voiceBlocked)
+                                                    }
                                                 }
-                                                // Wherever files can be sent: hidden when uploads are unavailable.
-                                                if (state.uploadsEnabled) VoiceRecordButton(recorder, canAttach, voiceBlocked)
-                                            }
-                                        },
-                                        enabled = !state.messagesLoading && state.messagesError == null,
-                                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                                        colors = composerFieldColors(floating = true),
-                                        shape = ComposerShape,
-                                        below = preview.embed?.let { embed -> @Composable { ComposerLinkPreview(embed, preview.remove) } },
-                                    )
+                                            },
+                                            enabled = !state.messagesLoading && state.messagesError == null,
+                                            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                                            colors = composerFieldColors(floating = true),
+                                            shape = ComposerShape,
+                                            below = preview.embed?.let { embed -> @Composable { ComposerLinkPreview(embed, preview.remove) } },
+                                        )
                                     }
-                                    // Always visible beside the composer for writable conversations; enabled once there is something to send.
-                                    if (showSchedule) ScheduleButton(channel.id, viewModel, enabled = canSchedule, schedule = ::scheduleDraft,
-                                        modifier = Modifier.padding(bottom = 8.dp))
-                                    ComposerSendButton(
-                                        { sendDraft() },
-                                        // Centred on a one-line field (56dp in the 4dp trough), and near the bottom as the field grows.
-                                        Modifier.padding(bottom = 8.dp).size(48.dp).semantics { contentDescription = "Send" }, enabled = hasContent && state.pendingMessage?.rejected != true && state.chatAuthorId != null,
-                                        // Text, files (a staged voice message is one) or this conversation's failed send.
-                                        visible = hasContent || state.pendingMessage?.takeIf { it.threadRootId == null }?.error != null,
-                                    )
                                 }
                             }
                         }

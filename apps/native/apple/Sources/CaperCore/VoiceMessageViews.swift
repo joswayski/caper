@@ -308,13 +308,15 @@ struct VoiceTarget {
     }
 
     /// Stops recording: dictation transcribes into the draft (and sends when `sendAfter`
-    /// is true); a voice note moves into the inline botanical preview pill with `+ Resume`.
+    /// is true); a voice note either sends right away (`sendAfter`) or moves into preview.
     @MainActor static func finish(_ target: VoiceTarget, asVoice: Bool = false, sendAfter: Bool = false) async {
         let recorder = VoiceMessageRecorder.shared
         let dictating = recorder.dictating && !asVoice && target.dictates
         guard recorder.isRecording(target.owner), let finished = await recorder.finish(keepingLive: dictating) else { return }
         if dictating {
             transcribe(finished.recording, for: target, live: finished.live, sendAfter: sendAfter)
+        } else if sendAfter {
+            await target.send(finished.recording)
         } else {
             recorder.preview = (target.owner, target, finished.recording)
         }
@@ -622,14 +624,14 @@ struct VoiceComposerCover: ViewModifier {
 }
 #endif
 
-/// Inline composer voice bar:
-/// - Dictation: `[Prismatic Multi-strata waveform] [■ Stop] [↑ Send]` (no timer, no live text, zero layout shift)
-/// - Voice note recording: botanical pill `[0:14] [Botanical Multi-strata waveform] [×] [■ Stop]`
-/// - Voice note preview: botanical pill `[▶/❚❚] [Scrubbable bars] [0:14] [+ Resume] [×] [↑ Send]`
+/// Full-width composer voice bar (replaces the composer pill in-place):
+/// - Dictation: `[×] [Prismatic Multi-strata waveform] [■ Stop] [↑ Send]`
+/// - Voice note recording: botanical pill `[×] [Live Multi-strata waveform] [■ Stop] [↑ Send]`
+/// - Voice note preview: botanical pill `[×] [▶/❚❚] [Scrubbable waveform] [↑ Send]`
 #if os(iOS)
 struct VoiceRecordingBar: View {
     let target: VoiceTarget
-    var height: CGFloat = 42
+    var height: CGFloat = 44
     var compact = false
     private var recorder: VoiceMessageRecorder { .shared }
     private var player: VoiceMessagePlayer { .shared }
@@ -652,6 +654,13 @@ struct VoiceRecordingBar: View {
 
     private var dictationBar: some View {
         HStack(spacing: 8) {
+            Button { recorder.cancel() } label: {
+                CaperIcon(name: "x", size: 16).foregroundStyle(CaperTheme.muted)
+                    .frame(width: 30, height: 30).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Cancel dictation")
+            .accessibilityIdentifier("\(target.identifier)-discard")
             VoiceLiveBars()
             Button {
                 let target = target
@@ -660,7 +669,7 @@ struct VoiceRecordingBar: View {
                 Image(systemName: "stop.fill")
                     .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(CaperTheme.text)
-                    .frame(width: 30, height: 30)
+                    .frame(width: 32, height: 32)
                     .background(Circle().fill(CaperTheme.raised))
                     .overlay(Circle().stroke(CaperTheme.border))
             }
@@ -674,46 +683,58 @@ struct VoiceRecordingBar: View {
                 Image(systemName: "arrow.up")
                     .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(CaperTheme.onAction)
-                    .frame(width: 30, height: 30)
+                    .frame(width: 32, height: 32)
                     .background(Circle().fill(CaperTheme.action))
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Finish and send")
             .accessibilityIdentifier("\(target.identifier)-send")
         }
-        .padding(.leading, 8).padding(.trailing, 6)
+        .padding(.horizontal, 6)
         .background(CaperTheme.composer)
+        .clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.composer))
+        .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.composer).stroke(CaperTheme.border))
     }
 
     private var voiceNoteRecordingPill: some View {
         HStack(spacing: 8) {
-            Text(VoiceDuration.format(ms: recorder.elapsedMs))
-                .font(CaperTheme.font(12, weight: .semibold)).monospacedDigit()
-                .foregroundStyle(Color(red: 0.467, green: 0.651, blue: 0.349))
-                .fixedSize()
-            VoiceLiveBars()
             Button { recorder.cancel() } label: {
-                CaperIcon(name: "x", size: 15).foregroundStyle(CaperTheme.muted)
-                    .frame(width: 28, height: 28).contentShape(Rectangle())
+                CaperIcon(name: "x", size: 16).foregroundStyle(CaperTheme.muted)
+                    .frame(width: 30, height: 30).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(VoiceMessage.discardLabel)
             .accessibilityIdentifier("\(target.identifier)-discard")
+            VoiceLiveBars()
             Button {
                 let target = target
-                Task { await VoiceTarget.finish(target, asVoice: true) }
+                Task { await VoiceTarget.finish(target, asVoice: true, sendAfter: false) }
             } label: {
                 Image(systemName: "stop.fill")
                     .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(Color(red: 0.035, green: 0.039, blue: 0.047))
-                    .frame(width: 30, height: 30)
-                    .background(Circle().fill(Color(red: 0.467, green: 0.651, blue: 0.349)))
+                    .foregroundStyle(CaperTheme.text)
+                    .frame(width: 32, height: 32)
+                    .background(Circle().fill(CaperTheme.raised))
+                    .overlay(Circle().stroke(CaperTheme.border))
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Stop and preview voice note")
             .accessibilityIdentifier("\(target.identifier)-stop")
+            Button {
+                let target = target
+                Task { await VoiceTarget.finish(target, asVoice: true, sendAfter: true) }
+            } label: {
+                Image(systemName: "arrow.up")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(CaperTheme.onAction)
+                    .frame(width: 32, height: 32)
+                    .background(Circle().fill(CaperTheme.action))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Send voice note")
+            .accessibilityIdentifier("\(target.identifier)-send")
         }
-        .padding(.leading, 12).padding(.trailing, 6)
+        .padding(.horizontal, 6)
         .background(Color(red: 0.388, green: 0.557, blue: 0.275).opacity(0.14))
         .clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.composer))
         .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.composer).stroke(Color(red: 0.467, green: 0.651, blue: 0.349).opacity(0.38)))
@@ -722,11 +743,18 @@ struct VoiceRecordingBar: View {
     private func previewPill(_ recording: VoiceRecording) -> some View {
         let playing = player.isPlayingLocal(recording.fileURL)
         return HStack(spacing: 8) {
+            Button { recorder.discardPreview(for: target.owner) } label: {
+                CaperIcon(name: "x", size: 16).foregroundStyle(CaperTheme.muted)
+                    .frame(width: 30, height: 30).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(VoiceMessage.discardLabel)
+            .accessibilityIdentifier("\(target.identifier)-discard")
             Button { player.toggleLocal(recording) } label: {
                 Image(systemName: playing ? "pause.fill" : "play.fill")
                     .font(.system(size: 12, weight: .bold))
                     .foregroundStyle(Color(red: 0.035, green: 0.039, blue: 0.047))
-                    .frame(width: 28, height: 28)
+                    .frame(width: 30, height: 30)
                     .background(Circle().fill(Color(red: 0.467, green: 0.651, blue: 0.349)))
             }
             .buttonStyle(.plain)
@@ -743,42 +771,19 @@ struct VoiceRecordingBar: View {
                     player.seekLocal(recording, fraction: fraction)
                 }
             }
-            .frame(height: 24)
-            Text(VoiceDuration.format(ms: recording.durationMs))
-                .font(CaperTheme.font(12, weight: .medium)).monospacedDigit()
-                .foregroundStyle(CaperTheme.muted)
-                .fixedSize()
-            Button {
-                let target = target
-                Task {
-                    await recorder.start(for: target.owner, handsFree: true, dictating: false, resumingFrom: recording) {
-                        Task { @MainActor in await VoiceTarget.finish(target, asVoice: true) }
-                    }
-                }
-            } label: {
-                CaperIcon(name: "plus", size: 14).foregroundStyle(Color(red: 0.467, green: 0.651, blue: 0.349))
-                    .frame(width: 26, height: 26)
-                    .background(Circle().fill(Color(red: 0.388, green: 0.557, blue: 0.275).opacity(0.18)))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Resume recording")
-            Button { recorder.discardPreview(for: target.owner) } label: {
-                CaperIcon(name: "x", size: 14).foregroundStyle(CaperTheme.muted)
-                    .frame(width: 26, height: 26)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(VoiceMessage.discardLabel)
+            .frame(height: 26)
             Button { recorder.sendPreview(for: target.owner) } label: {
                 Image(systemName: "arrow.up")
                     .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(CaperTheme.onAction)
-                    .frame(width: 30, height: 30)
+                    .frame(width: 32, height: 32)
                     .background(Circle().fill(CaperTheme.action))
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Send voice note")
+            .accessibilityIdentifier("\(target.identifier)-send")
         }
-        .padding(.leading, 8).padding(.trailing, 6)
+        .padding(.horizontal, 6)
         .background(Color(red: 0.388, green: 0.557, blue: 0.275).opacity(0.14))
         .clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.composer))
         .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.composer).stroke(Color(red: 0.467, green: 0.651, blue: 0.349).opacity(0.38)))

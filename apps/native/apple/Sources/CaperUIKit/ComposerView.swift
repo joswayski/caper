@@ -47,23 +47,22 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     private let fieldBottomShade = CAGradientLayer()
     private let fieldBottomShadeMask = CAShapeLayer()
     private let fieldRow = UIStackView()
-    private lazy var attach = IconButton(icon: "plus", label: "Attach files", size: 18, side: 42) { [weak self] in self?.attachTapped?() }
-    private lazy var emoji = IconButton(icon: "smile", label: "Emojis, GIFs and stickers", size: 18, side: 42) { [weak self] in self?.emojiTapped?() }
-    private lazy var send = IconButton(icon: "send", label: "Send message", size: 16, side: 42) { [weak self] in self?.submit() }
-    /// Schedule message, beside Send while there is something to send (with
-    /// or without a reply set): a tap opens the date and time picker.
-    private lazy var schedule: IconButton = {
-        let button = IconButton(icon: "clock", label: "Schedule message", size: 18, side: 42) { [weak self] in self?.scheduleTapped?() }
-        button.tintColor = UIKitStyle.muted
-        button.accessibilityIdentifier = "schedule-message"
-        button.isHidden = true
-        return button
-    }()
-    /// Opens the Schedule message picker.
+    /// Holds either `field` (idle/typing) or `recordingBar` (recording/preview) at full width.
+    private let composerRow = UIStackView()
+    /// Single trailing slot inside `field`: shows `microphone` when empty or `send` when there is content.
+    private let trailingSlot = UIView()
+    private lazy var attach = IconButton(icon: "plus", label: "Attach files", size: 18, side: 38) { [weak self] in self?.attachTapped?() }
+    private lazy var emoji = IconButton(icon: "smile", label: "Emojis, GIFs and stickers", size: 18, side: 36) { [weak self] in self?.emojiTapped?() }
+    private lazy var send = IconButton(icon: "send", label: "Send message", size: 15, side: 34) { [weak self] in
+        guard let self, !self.sendLongPressed else { return }
+        self.submit()
+    }
+    /// Opens the Schedule message picker (triggered from `+ → Schedule` or long-pressing Send).
     var scheduleTapped: (() -> Void)?
-    private var scheduleOnly: [NSLayoutConstraint] = []
-    private var scheduleShown: [NSLayoutConstraint] = []
-    /// SwiftUI leaves: staged files and voice notices; the microphone; its recording bar.
+    private var canSchedule = false
+    private var sendLongPressed = false
+    private var hasDraftContent = false
+    /// SwiftUI/UIKit leaves: staged files and voice notices; the microphone; its recording bar.
     private let accessories = HostedView()
     private let microphone = HostedView()
     /// `@` and `:` suggestions from the shared autocomplete, above the box.
@@ -72,24 +71,15 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     private var dismissed = false
     /// Bold, Italic and the other styles, above the box while text is selected.
     private let formatBar = ComposerFormatBar()
-    /// The recording bar, above the box while the microphone records: the draft stays editable.
+    /// Full-width recording/preview bar replacing `field` in-place while active.
     private let recordingBar = HostedView()
-    private var recordingBarHeight: NSLayoutConstraint!
-    private var recordingBarGap: NSLayoutConstraint!
     private var showingRecording = false
-    /// Counts opens and closes, so a finished close never hides a bar that reopened.
-    private var voiceTransition = 0
-    /// The closing bar's last look while its room folds away.
-    private var recordingSnapshot: UIView?
     /// The draft's link card inside the box, and the length counter under it.
     private let linkPreview = HostedView()
     private let counter = UIKitStyle.label(size: 10, color: UIKitStyle.muted)
     private var fieldToBottom: NSLayoutConstraint!
     private var fieldToCounter: [NSLayoutConstraint] = []
     private var height: NSLayoutConstraint!
-    /// Send beside the box while there is something to send; otherwise the box takes its place.
-    private var sendShown: [NSLayoutConstraint] = []
-    private var fieldToEdge: NSLayoutConstraint!
     /// The shared draft rendering sets Inrond 14 itself, as SwiftUI does.
     private let font = UIKitStyle.font(14, scaled: false)
     /// Text edits; the owner writes them to the model's draft.
@@ -140,7 +130,11 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         field.layer.cornerRadius = CaperTheme.Radius.composer
         field.layer.cornerCurve = .continuous
         field.clipsToBounds = true
-        addSubview(field)
+
+        composerRow.axis = .vertical
+        composerRow.spacing = 0
+        composerRow.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(composerRow)
 
         textView.translatesAutoresizingMaskIntoConstraints = false
         textView.backgroundColor = .clear
@@ -204,12 +198,19 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         // not for every conversation that never opens it.
         attach.addAction(UIAction { _ in UIKitHosting.warmAttachGallery() }, for: .touchDown)
         emoji.accessibilityIdentifier = "composer-emoji"
+        trailingSlot.translatesAutoresizingMaskIntoConstraints = false
+        trailingSlot.setContentHuggingPriority(.required, for: .horizontal)
+        trailingSlot.setContentCompressionResistancePriority(.required, for: .horizontal)
         microphone.setContentHuggingPriority(.required, for: .horizontal)
         microphone.clipsToBounds = false
+        trailingSlot.addSubview(microphone)
+        trailingSlot.addSubview(send)
         fieldRow.addArrangedSubview(attach)
         fieldRow.addArrangedSubview(text)
         fieldRow.addArrangedSubview(emoji)
+        fieldRow.addArrangedSubview(trailingSlot)
         fieldRow.alignment = .bottom
+        fieldRow.spacing = 0
         fieldRow.translatesAutoresizingMaskIntoConstraints = false
         field.addSubview(fieldRow)
         blockedNote.translatesAutoresizingMaskIntoConstraints = false
@@ -231,16 +232,15 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         counter.isHidden = true
         addSubview(counter)
         recordingBar.isHidden = true
-        recordingBar.backgroundColor = UIKitStyle.composer
+        recordingBar.backgroundColor = .clear
         recordingBar.layer.cornerRadius = CaperTheme.Radius.composer
         recordingBar.layer.cornerCurve = .continuous
         recordingBar.clipsToBounds = true
-        addSubview(recordingBar)
-        // Outside the clipped box, so the held microphone's lock hint can rise above it.
-        addSubview(microphone)
+        composerRow.addArrangedSubview(field)
+        composerRow.addArrangedSubview(recordingBar)
 
-        send.layer.cornerRadius = 21 // A circle: half its 42pt side, as web's send pill.
-        send.layer.borderWidth = 1
+        send.layer.cornerRadius = 17 // A 34pt circle nestled inside the unified composer pill.
+        send.layer.borderWidth = 0
         send.accessibilityIdentifier = "send-message"
         // The paper plane's weight sits up and right of its box: nudge it to look centred.
         if let plane = send.image(for: .normal) {
@@ -250,8 +250,11 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         // Its own disabled image, so UIKit doesn't darken the glyph: disabled
         // reads as SwiftUI's muted icon on raised chrome.
         send.setImage(send.image(for: .normal), for: .disabled)
-        addSubview(send)
-        addSubview(schedule)
+        let holdSchedule = UILongPressGestureRecognizer(target: self, action: #selector(handleSendLongPress(_:)))
+        holdSchedule.minimumPressDuration = 0.5
+        holdSchedule.cancelsTouchesInView = true
+        send.addGestureRecognizer(holdSchedule)
+        send.isHidden = true
         addSubview(accessories)
         // Behind the box, so staged files rise out from behind it as the composer glides open.
         sendSubviewToBack(accessories)
@@ -261,31 +264,33 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         height = textView.heightAnchor.constraint(equalToConstant: 42)
         NSLayoutConstraint.activate([
             accessories.topAnchor.constraint(equalTo: topAnchor, constant: 4),
-            accessories.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
-            accessories.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -18),
+            accessories.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            accessories.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
             suggestions.topAnchor.constraint(equalTo: accessories.bottomAnchor),
-            suggestions.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
-            suggestions.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -18),
+            suggestions.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            suggestions.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
             formatBar.topAnchor.constraint(equalTo: suggestions.bottomAnchor),
-            formatBar.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
-            formatBar.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -18),
-            recordingBar.topAnchor.constraint(equalTo: formatBar.bottomAnchor, constant: 3),
-            recordingBar.leadingAnchor.constraint(equalTo: field.leadingAnchor),
-            recordingBar.trailingAnchor.constraint(equalTo: field.trailingAnchor),
-            field.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
-            send.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -18),
-            send.bottomAnchor.constraint(equalTo: field.bottomAnchor),
+            formatBar.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            formatBar.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            composerRow.topAnchor.constraint(equalTo: formatBar.bottomAnchor, constant: 3),
+            composerRow.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            composerRow.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            recordingBar.heightAnchor.constraint(equalToConstant: 44),
             fieldRow.leadingAnchor.constraint(equalTo: field.leadingAnchor, constant: 4),
-            fieldRow.trailingAnchor.constraint(equalTo: microphone.leadingAnchor, constant: -4),
+            fieldRow.trailingAnchor.constraint(equalTo: field.trailingAnchor, constant: -4),
             fieldRow.topAnchor.constraint(equalTo: field.topAnchor),
             linkPreview.topAnchor.constraint(equalTo: fieldRow.bottomAnchor),
             linkPreview.leadingAnchor.constraint(equalTo: field.leadingAnchor),
             linkPreview.trailingAnchor.constraint(equalTo: field.trailingAnchor),
             linkPreview.bottomAnchor.constraint(equalTo: field.bottomAnchor),
-            microphone.trailingAnchor.constraint(equalTo: field.trailingAnchor, constant: -2),
-            microphone.bottomAnchor.constraint(equalTo: fieldRow.bottomAnchor),
+            trailingSlot.widthAnchor.constraint(equalToConstant: 38),
+            trailingSlot.heightAnchor.constraint(equalToConstant: 42),
+            microphone.centerXAnchor.constraint(equalTo: trailingSlot.centerXAnchor),
+            microphone.centerYAnchor.constraint(equalTo: trailingSlot.centerYAnchor),
             microphone.widthAnchor.constraint(equalToConstant: 36),
             microphone.heightAnchor.constraint(equalToConstant: 42),
+            send.centerXAnchor.constraint(equalTo: trailingSlot.centerXAnchor),
+            send.centerYAnchor.constraint(equalTo: trailingSlot.centerYAnchor),
             textView.leadingAnchor.constraint(equalTo: text.leadingAnchor),
             textView.trailingAnchor.constraint(equalTo: text.trailingAnchor),
             textView.topAnchor.constraint(equalTo: text.topAnchor),
@@ -295,24 +300,10 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             placeholder.topAnchor.constraint(equalTo: textView.topAnchor, constant: 12),
             placeholder.trailingAnchor.constraint(lessThanOrEqualTo: textView.trailingAnchor),
         ])
-        recordingBarGap = field.topAnchor.constraint(equalTo: recordingBar.bottomAnchor)
-        recordingBarGap.isActive = true
-        // At least the controls' row; live dictation's words grow it upward.
-        recordingBarHeight = recordingBar.heightAnchor.constraint(greaterThanOrEqualToConstant: 42)
-        fieldToBottom = field.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8)
+        fieldToBottom = composerRow.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8)
         fieldToBottom.isActive = true
-        sendShown = [send.leadingAnchor.constraint(equalTo: field.trailingAnchor, constant: 8)]
-        schedule.bottomAnchor.constraint(equalTo: field.bottomAnchor).isActive = true
-        scheduleOnly = [schedule.leadingAnchor.constraint(equalTo: field.trailingAnchor, constant: 4),
-                        schedule.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -18)]
-        scheduleShown = [schedule.leadingAnchor.constraint(equalTo: field.trailingAnchor, constant: 4),
-                         send.leadingAnchor.constraint(equalTo: schedule.trailingAnchor, constant: 4)]
-        fieldToEdge = field.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -18)
-        // Hidden until there is something to send.
-        send.isHidden = true
-        fieldToEdge.isActive = true
         fieldToCounter = [
-            counter.topAnchor.constraint(equalTo: field.bottomAnchor, constant: 4),
+            counter.topAnchor.constraint(equalTo: composerRow.bottomAnchor, constant: 4),
             counter.centerXAnchor.constraint(equalTo: centerXAnchor),
             counter.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
         ]
@@ -320,8 +311,22 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    @objc private func handleSendLongPress(_ gesture: UILongPressGestureRecognizer) {
+        switch gesture.state {
+        case .began:
+            guard canSchedule else { return }
+            sendLongPressed = true
+            CaperHaptics.hold()
+            scheduleTapped?()
+        case .ended, .cancelled, .failed:
+            DispatchQueue.main.async { [weak self] in self?.sendLongPressed = false }
+        default:
+            break
+        }
+    }
+
     /// `hasContent`: the composer holds something to send (`AppModel.composerHasContent`).
-    /// Without it Send is hidden, not disabled, and the box takes its space.
+    /// Without it Send yields the single trailing slot inside the pill to the microphone.
     func configure(prompt: String, enabled: Bool, hasContent: Bool, canSend: Bool, sending: Bool, canAttach: Bool, attachReason: String?, canPickExpressions: Bool) {
         placeholder.text = prompt
         textView.accessibilityLabel = prompt
@@ -329,20 +334,15 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         if !enabled { suggestions.show(nil); formatBar.show(nil); textView.hideEmojiName() }
         send.isEnabled = enabled && canSend
         send.accessibilityValue = sending ? "Sending" : nil
-        // Disabled steps back to raised neutral chrome (below), not IconButton's fade.
+        // Disabled steps back to raised neutral chrome, not IconButton's fade.
         send.alpha = 1
-        // As web: a soft chalk glow when there is something to send, not a
-        // solid fill; otherwise the raised neutral chrome.
-        send.backgroundColor = send.isEnabled ? UIKitStyle.text.withAlphaComponent(0.09) : UIKitStyle.raised
-        send.tintColor = send.isEnabled ? UIKitStyle.text : UIKitStyle.muted
-        send.layer.borderColor = (send.isEnabled ? UIKitStyle.text.withAlphaComponent(0.24) : UIKitStyle.border).cgColor
-        send.layer.shadowColor = UIKitStyle.text.cgColor
-        send.layer.shadowOffset = .zero; send.layer.shadowRadius = 6
-        send.layer.shadowOpacity = send.isEnabled ? 0.3 : 0
+        send.backgroundColor = send.isEnabled ? UIKitStyle.action : UIKitStyle.raised
+        send.tintColor = send.isEnabled ? UIKitStyle.onAction : UIKitStyle.muted
         attach.isEnabled = enabled && canAttach
         attach.accessibilityValue = attachReason
         emoji.isEnabled = enabled && canPickExpressions
-        showSend(hasContent)
+        hasDraftContent = hasContent
+        updateTrailingSlot(animateSend: hasContent)
     }
 
     /// Attach files hides without the channel's Attach files bit.
@@ -358,43 +358,28 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         fieldRow.alpha = blocked ? 0 : 1
         fieldRow.isUserInteractionEnabled = !blocked
         fieldRow.accessibilityElementsHidden = blocked
-        if blocked { textView.resignFirstResponder(); showSend(false) }
+        if blocked { textView.resignFirstResponder(); hasDraftContent = false; updateTrailingSlot(animateSend: false) }
     }
 
-    /// Send shows only with something to send: it arrives (`SendArrival`)
-    /// and leaves at once, giving its space back to the box. Hidden, it is
-    /// neither focusable nor read by VoiceOver; the text view keeps the keyboard.
-    private func showSend(_ shown: Bool) {
-        guard shown == send.isHidden else { return }
-        if !shown {
+    /// Single trailing slot inside the pill: shows Send when there is content,
+    /// otherwise the microphone when available, or collapses completely.
+    private func updateTrailingSlot(animateSend: Bool) {
+        let showSend = hasDraftContent
+        let showMic = !showSend && microphone.content != nil && !showingRecording
+        let wasHidden = send.isHidden
+        if !showSend {
             send.layer.removeAllAnimations()
             send.transform = .identity
-            // Schedule goes with Send.
-            schedule.isHidden = true
         }
-        send.isHidden = !shown
-        arrangeTrailing()
-        if shown { SendArrival.play(send) }
+        send.isHidden = !showSend
+        microphone.isHidden = !showMic
+        trailingSlot.isHidden = !showSend && !showMic
+        if animateSend && showSend && wasHidden { SendArrival.play(send) }
     }
 
-    /// The clock button beside the composer (`ChatModel.showsSchedule`); stays
-    /// visible and dimmed until there is something to send.
+    /// Schedule lives inside `+ → Schedule` and long-pressing Send; no separate clock button.
     func showSchedule(_ shown: Bool, enabled: Bool) {
-        schedule.isEnabled = enabled
-        schedule.alpha = enabled ? 1 : 0.45
-        guard shown == schedule.isHidden else { return }
-        schedule.isHidden = !shown
-        arrangeTrailing()
-    }
-
-    /// The box ends at the screen's edge, at Schedule, at Send, or at Schedule then Send.
-    private func arrangeTrailing() {
-        NSLayoutConstraint.deactivate(sendShown + scheduleOnly + scheduleShown)
-        fieldToEdge.isActive = false
-        if !schedule.isHidden, !send.isHidden { NSLayoutConstraint.activate(scheduleShown) }
-        else if !schedule.isHidden { NSLayoutConstraint.activate(scheduleOnly) }
-        else if !send.isHidden { NSLayoutConstraint.activate(sendShown) }
-        else { fieldToEdge.isActive = true }
+        canSchedule = shown && enabled
     }
 
     /// The channel or thread draft's link card.
@@ -458,20 +443,18 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     /// The rows are folding away; the content leaves when they have.
     private var closingAccessories = false
 
-    /// Inline voice slot: swaps directly without janky fade/slide layout jumps.
+    /// Full-width voice bar replaces the composer pill in-place while active.
     func showVoice(button: UIView?, bar: UIView, recording: Bool) {
         microphone.show(button)
-        microphone.isHidden = button == nil || recording
-        guard recording != showingRecording else { return }
-        showingRecording = recording
-        voiceTransition += 1
-        recordingSnapshot?.removeFromSuperview(); recordingSnapshot = nil
-        recordingBar.show(recording ? bar : nil)
-        recordingBarHeight.isActive = recording
-        recordingBarGap.constant = recording ? 6 : 0
-        recordingBar.isHidden = !recording
-        recordingBar.alpha = 1
-        recordingBar.transform = .identity
+        if recording != showingRecording {
+            showingRecording = recording
+            recordingBar.show(recording ? bar : nil)
+            field.isHidden = recording
+            recordingBar.isHidden = !recording
+            recordingBar.alpha = 1
+            recordingBar.transform = .identity
+        }
+        updateTrailingSlot(animateSend: false)
     }
 
     /// The model's draft, written back only when it differs (a send clears it)

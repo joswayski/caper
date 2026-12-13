@@ -131,6 +131,23 @@ import Observation
             voiceTab.accessibilityIdentifier = "attach-drawer-voice-note"
             tabViews.append(voiceTab)
         }
+        if let schedule = draft?.schedule {
+            let enabled = draft?.canSchedule() ?? false
+            let scheduleTab = Self.tab("Schedule", icon: "clock", selected: false) { [weak self] in
+                guard let self else { return }
+                guard self.draft?.canSchedule() == true else {
+                    self.notice = "Type a message to schedule."
+                    UINotificationFeedbackGenerator().notificationOccurred(.warning)
+                    self.render()
+                    return
+                }
+                self.close()
+                schedule()
+            }
+            scheduleTab.alpha = enabled ? 1 : 0.45
+            scheduleTab.accessibilityIdentifier = "attach-drawer-schedule"
+            tabViews.append(scheduleTab)
+        }
         let tools = UIStackView(arrangedSubviews: tabViews); tools.distribution = .fillEqually
         let divider = UIView(); divider.backgroundColor = UIColor(CaperTheme.border)
         let stack = UIStackView(arrangedSubviews: [header, access, manage, settings, grid, divider, tools]); stack.axis = .vertical; stack.spacing = 8

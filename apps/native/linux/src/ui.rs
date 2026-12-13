@@ -678,6 +678,13 @@ impl RecordingBar {
         root.add_css_class("recording-bar");
         root.set_visible(false);
 
+        let discard: gtk::Button = crate::app::named("GtkButton", "Discard voice note");
+        discard.set_child(Some(&images.icon_image(Icon::Close, "#b9bcbe", 16)));
+        discard.set_tooltip_text(Some("Discard"));
+        discard.add_css_class("flat");
+        discard.set_valign(gtk::Align::Center);
+        root.append(&discard);
+
         let play: gtk::Button = crate::app::named("GtkButton", "Play voice note");
         let play_face = gtk::Stack::new();
         play_face.add_named(&images.icon_image(Icon::Play, "#ffffff", 14), Some("play"));
@@ -693,17 +700,10 @@ impl RecordingBar {
         root.append(&play);
 
         let draft_preview = label("", &["recording-draft-preview"]);
-        draft_preview.set_xalign(0.0);
-        draft_preview.set_ellipsize(pango::EllipsizeMode::End);
-        draft_preview.set_max_width_chars(28);
-        draft_preview.set_valign(gtk::Align::Center);
         draft_preview.set_visible(false);
-        root.append(&draft_preview);
 
         let timer = label("0:00", &["recording-timer"]);
-        timer.set_valign(gtk::Align::Center);
         timer.set_visible(false);
-        root.append(&timer);
 
         let meter = gtk::DrawingArea::new();
         meter.set_hexpand(true);
@@ -719,21 +719,7 @@ impl RecordingBar {
         root.append(&stage);
 
         let resume: gtk::Button = crate::app::named("GtkButton", "Resume recording");
-        resume.set_child(Some(&images.icon_image(Icon::Plus, "#88bc6a", 16)));
-        resume.set_tooltip_text(Some("Resume recording"));
-        resume.add_css_class("flat");
-        resume.add_css_class("recording-resume");
-        resume.set_valign(gtk::Align::Center);
         resume.set_visible(false);
-        root.append(&resume);
-
-        let discard: gtk::Button = crate::app::named("GtkButton", "Discard voice note");
-        discard.set_child(Some(&images.icon_image(Icon::Close, "#b9bcbe", 16)));
-        discard.set_tooltip_text(Some("Discard"));
-        discard.add_css_class("flat");
-        discard.set_valign(gtk::Align::Center);
-        discard.set_visible(false);
-        root.append(&discard);
 
         let stop: gtk::Button = crate::app::named("GtkButton", "Stop and insert text");
         stop.set_child(Some(&images.icon_image(Icon::Square, "#f4f4f6", 12)));
@@ -910,9 +896,10 @@ impl Composer {
                 schedule_allowed.clone(),
             );
             Rc::new(move || {
+                // Schedule lives inside the `+` menu instead of a separate composer clock button.
                 let visible = !thread && allowed.get();
                 let enabled = visible && (has_text(&field.buffer()) || shown.is_visible());
-                button.set_visible(visible);
+                button.set_visible(false);
                 button.set_sensitive(enabled);
                 button.set_tooltip_text(Some(if enabled {
                     "Schedule message"

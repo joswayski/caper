@@ -342,7 +342,10 @@ import kotlinx.coroutines.launch
     VoiceRecordingNotice(recorder)
     Box(Modifier.voiceRecordingKeys(recorder)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
-            ComposerShell(Modifier.weight(1f)) {
+        if (recorder.showsBar) {
+            VoiceRecordingBar(recorder, Modifier.fillMaxWidth())
+        } else {
+            ComposerShell(Modifier.fillMaxWidth()) {
                 EmojiTextField(
                     field, { value ->
                         val limited = if (value.text.codePointCount(0, value.text.length) <= 4000) value else {
@@ -361,28 +364,33 @@ import kotlinx.coroutines.launch
                                 !editable -> "Sending…"
                                 else -> null
                             }, add, interaction = { filePicker = it; pickerInteraction(it || emojiPicker) }, paste = paste,
-                            drawer = AttachDrawerHost(draft.files, remove, canSend = writable && draft.canSend, send = send),
+                            drawer = AttachDrawerHost(draft.files, remove, canSend = writable && draft.canSend, send = send,
+                                startVoiceNote = if (uploadsEnabled && recordVoice != null && editable) { { recorder.startVoiceNote() } } else null),
                         )
                     },
                     trailingIcon = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                             EmojiInsertButton(editable, interaction = { emojiPicker = it; pickerInteraction(it || filePicker) },
                                 load = loadMedia, mediaAvailable = mediaAvailable, sendMedia = sendMedia) { emoji ->
                                 if (editable) insertEmojiAtSelection(field, emoji)?.let { field = it; text(it.text) }
                             }
-                            if (uploadsEnabled && recordVoice != null) VoiceRecordButton(recorder, editable, voiceBlocked)
+                            if (draft.hasSomethingToSend) {
+                                ComposerSendButton(
+                                    send,
+                                    Modifier.padding(horizontal = 4.dp).size(34.dp).semantics { contentDescription = if (draft.uncertain) "Retry send" else sendLabel },
+                                    enabled = writable && draft.canSend,
+                                    visible = true,
+                                )
+                            } else if (uploadsEnabled && recordVoice != null) {
+                                VoiceRecordButton(recorder, editable, voiceBlocked)
+                            }
                         }
                     },
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                     enabled = editable, colors = composerFieldColors(),
                 )
             }
-            ComposerSendButton(
-                send,
-                Modifier.padding(bottom = 8.dp).size(48.dp).semantics { contentDescription = if (draft.uncertain) "Retry send" else sendLabel },
-                enabled = writable && draft.canSend,
-                visible = draft.hasSomethingToSend,
-            )
+        }
         }
     }
     draft.voice?.let { voice ->

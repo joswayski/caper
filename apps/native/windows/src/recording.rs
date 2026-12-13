@@ -691,7 +691,7 @@ impl App {
             && !r.sending()
         {
             r.stopping_at = Some(Instant::now());
-            r.send_after = r.mode == Mode::Dictate && send_after;
+            r.send_after = send_after;
             r.recorder.finish();
             if let Some(live) = &r.live {
                 live.finish();
@@ -759,12 +759,16 @@ impl App {
                 let prepared = Arc::new(*prepared);
                 match r.mode {
                     Mode::VoiceNote => {
-                        self.rec = Some(Rec::VoicePreview(VoicePreview {
-                            channel: r.channel,
-                            prepared,
-                            samples,
-                            seed: r.meter.seed,
-                        }));
+                        if r.send_after {
+                            self.send_voice_prepared(prepared);
+                        } else {
+                            self.rec = Some(Rec::VoicePreview(VoicePreview {
+                                channel: r.channel,
+                                prepared,
+                                samples,
+                                seed: r.meter.seed,
+                            }));
+                        }
                     }
                     Mode::Dictate => {
                         self.rec = Some(Rec::Dictation(Dictation {
@@ -788,15 +792,12 @@ impl App {
         self.rec_changed();
     }
 
-    /// Uploads and immediately sends the stopped voice-note preview (`↑ Send`).
-    fn send_voice_preview(&mut self) {
-        let Some(Rec::VoicePreview(prev)) = self.rec.take() else {
-            return;
-        };
+    /// Uploads and immediately sends a recorded voice note.
+    fn send_voice_prepared(&mut self, prepared: Arc<Prepared>) {
         self.playback.stop();
         let reply = self.reply.as_ref().map(|r| r.target.id.clone());
         if let Some(live) = &mut self.live {
-            match live.send_voice_now(prev.prepared, reply) {
+            match live.send_voice_now(prepared, reply) {
                 Ok(true) => self.cancel_reply(),
                 Ok(false) => {}
                 Err(e) => self.attach_error = Some(e),
@@ -805,6 +806,14 @@ impl App {
         self.drafts_changed();
         self.rec_changed();
         self.set_composer_focus(true);
+    }
+
+    /// Uploads and immediately sends the stopped voice-note preview (`↑ Send`).
+    fn send_voice_preview(&mut self) {
+        let Some(Rec::VoicePreview(prev)) = self.rec.take() else {
+            return;
+        };
+        self.send_voice_prepared(prev.prepared);
     }
 
     /// Stage by default; auto-send consumes only this recording and its reply.
@@ -936,8 +945,9 @@ impl App {
             right -= w + 6.0;
         };
         match rec {
-            Rec::Recording(r) if r.mode == Mode::Dictate => {
-                // Anchored right where the Mic button sits: [■ Stop] [↑ Send]
+            Rec::Recording(_) => {
+                // Full-width pill for both dictation and voice note: [×] [wave] [■ Stop] [↑ Send]
+                let discard = rect(7.0, cy - BTN / 2.0, 7.0 + BTN, cy + BTN / 2.0);
                 let send = rect(bw - 7.0 - BTN, cy - BTN / 2.0, bw - 7.0, cy + BTN / 2.0);
                 let stop = rect(
                     send.left - 6.0 - BTN,
@@ -945,52 +955,30 @@ impl App {
                     send.left - 6.0,
                     cy + BTN / 2.0,
                 );
+                out.push((RPart::Discard, discard));
                 out.push((
                     RPart::Status,
-                    rect(14.0, 6.0, stop.left - 10.0, BAR_H - 6.0),
+                    rect(discard.right + 8.0, 6.0, stop.left - 8.0, BAR_H - 6.0),
                 ));
                 out.push((RPart::Stop, stop));
                 out.push((RPart::Send, send));
             }
-            Rec::Recording(_) => {
-                // Botanical voice-note recording pill: [0:14] [wave] [× Discard] [■ Stop]
-                let stop = rect(bw - 7.0 - BTN, cy - BTN / 2.0, bw - 7.0, cy + BTN / 2.0);
-                let discard = rect(
-                    stop.left - 6.0 - BTN,
-                    cy - BTN / 2.0,
-                    stop.left - 6.0,
-                    cy + BTN / 2.0,
-                );
-                out.push((
-                    RPart::Status,
-                    rect(14.0, 6.0, discard.left - 8.0, BAR_H - 6.0),
-                ));
-                out.push((RPart::Discard, discard));
-                out.push((RPart::Stop, stop));
-            }
             Rec::VoicePreview(_) => {
-                // Inline playable preview: [▶/❚❚] [wave] [0:14] [+ Resume] [×] [↑ Send]
-                let play = rect(8.0, cy - BTN / 2.0, 8.0 + BTN, cy + BTN / 2.0);
+                // Clean full-width preview pill: [×] [▶/❚❚] [wave] [↑ Send]
+                let discard = rect(7.0, cy - BTN / 2.0, 7.0 + BTN, cy + BTN / 2.0);
+                let play = rect(
+                    discard.right + 6.0,
+                    cy - BTN / 2.0,
+                    discard.right + 6.0 + BTN,
+                    cy + BTN / 2.0,
+                );
                 let send = rect(bw - 7.0 - BTN, cy - BTN / 2.0, bw - 7.0, cy + BTN / 2.0);
-                let discard = rect(
-                    send.left - 6.0 - BTN,
-                    cy - BTN / 2.0,
-                    send.left - 6.0,
-                    cy + BTN / 2.0,
-                );
-                let resume = rect(
-                    discard.left - 6.0 - BTN,
-                    cy - BTN / 2.0,
-                    discard.left - 6.0,
-                    cy + BTN / 2.0,
-                );
+                out.push((RPart::Discard, discard));
                 out.push((RPart::Play, play));
                 out.push((
                     RPart::Status,
-                    rect(play.right + 8.0, 6.0, resume.left - 8.0, BAR_H - 6.0),
+                    rect(play.right + 8.0, 6.0, send.left - 8.0, BAR_H - 6.0),
                 ));
-                out.push((RPart::Resume, resume));
-                out.push((RPart::Discard, discard));
                 out.push((RPart::Send, send));
             }
             Rec::Dictation(d) => {
@@ -1027,7 +1015,10 @@ impl App {
                 Mode::Dictate => "Stop and insert into draft".into(),
                 Mode::VoiceNote => "Stop to preview voice note".into(),
             },
-            (Rec::Recording(_), RPart::Send) => "Finish and send".into(),
+            (Rec::Recording(r), RPart::Send) => match r.mode {
+                Mode::Dictate => "Finish and send".into(),
+                Mode::VoiceNote => "Send voice note".into(),
+            },
             (Rec::Recording(r), RPart::Status) => {
                 if r.started.is_none() {
                     if r.opened.elapsed() >= STARTING_HINT_DELAY {
@@ -1237,41 +1228,52 @@ impl App {
 
         let now = Instant::now();
         match rec {
-            Rec::Recording(r) if r.mode == Mode::Dictate => {
-                let status = at(RPart::Status).unwrap_or(rect(14.0, 6.0, bw - 80.0, BAR_H - 6.0));
-                let mut wave_left = status.left;
-                // Keep existing draft text visible on the left when non-empty.
-                let draft = String::from_utf16_lossy(&self.composer.text);
-                if !draft.trim().is_empty() {
-                    let max_draft_w = ((status.right - status.left) * 0.48).max(60.0);
-                    let dl = g.layout(
-                        &gfx::wide(draft.trim()),
-                        &self.g.formats.direct_note,
-                        max_draft_w,
-                    )?;
-                    let dm = gfx::metrics(&dl);
-                    let clip = rect(status.left, 4.0, status.left + max_draft_w, BAR_H - 4.0);
-                    unsafe { dc.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_ALIASED) };
-                    crate::text::draw(dc, &dl, status.left, cy - dm.height / 2.0, &g.brushes.text);
-                    unsafe { dc.PopAxisAlignedClip() };
-                    wave_left =
-                        (status.left + dm.widthIncludingTrailingWhitespace.min(max_draft_w) + 12.0)
-                            .min(status.right - 64.0);
+            Rec::Recording(r) => {
+                // Full-width pill for both dictation and voice note: [×] [wide live strata] [■ Stop] [↑ Send]
+                if let Some(d_rect) = at(RPart::Discard) {
+                    if self.rec_hover == Some(RPart::Discard) {
+                        fill_round(dc, d_rect, crate::theme::RADIUS_PILL, &g.brushes.hover);
+                    }
+                    let k = BTN * 0.25;
+                    icons::draw(
+                        dc,
+                        Icon::Close,
+                        rect(
+                            d_rect.left + k,
+                            d_rect.top + k,
+                            d_rect.right - k,
+                            d_rect.bottom - k,
+                        ),
+                        if self.rec_hover == Some(RPart::Discard) {
+                            crate::theme::text()
+                        } else {
+                            crate::theme::text_muted()
+                        },
+                        1.0,
+                    );
                 }
-                let wave_rect = rect(wave_left, 5.0, status.right, BAR_H - 5.0);
+
+                let status = at(RPart::Status).unwrap_or(rect(44.0, 6.0, bw - 84.0, BAR_H - 6.0));
+                let wave_rect = rect(status.left, 5.0, status.right, BAR_H - 5.0);
                 let live = r.started.is_some() && !r.sending();
                 let hint = self.rec_label(RPart::Status);
-                if live || hint.is_empty() {
+                if live || hint.is_empty() || r.started.is_none() {
                     let reduced = !crate::files::motion();
                     let (frac, t) = r.meter.phase(now, reduced);
                     draw_strata_wave(g, dc, wave_rect, &r.meter, frac, t)?;
                 } else {
                     let l = g.layout(&gfx::wide(&hint), &g.formats.direct_note, 1e6)?;
                     let m = gfx::metrics(&l);
-                    crate::text::draw(dc, &l, wave_left, cy - m.height / 2.0, &g.brushes.muted);
+                    crate::text::draw(
+                        dc,
+                        &l,
+                        wave_rect.left,
+                        cy - m.height / 2.0,
+                        &g.brushes.muted,
+                    );
                 }
 
-                // [■ Stop] (insert into draft)
+                // [■ Stop]
                 if let Some(s_rect) = at(RPart::Stop) {
                     let st = state(RPart::Stop);
                     if st == 2 {
@@ -1299,7 +1301,7 @@ impl App {
                         if st > 0 { 0.92 } else { 0.45 },
                     );
                 }
-                // [↑ Send] (finish and send immediately)
+                // [↑ Send]
                 if let Some(s_rect) = at(RPart::Send) {
                     let st = state(RPart::Send);
                     let fill = if st == 0 {
@@ -1329,37 +1331,20 @@ impl App {
                     );
                 }
             }
-            Rec::Recording(r) => {
-                // Botanical Voice Note recording pill: [0:14] [Botanical strata] [×] [■]
-                let status = at(RPart::Status).unwrap_or(rect(14.0, 6.0, bw - 80.0, BAR_H - 6.0));
-                let timer = voice_note::duration_label(r.elapsed().as_millis() as u64);
-                let tl = g.layout(&gfx::wide(&timer), &g.formats.menu_title, 1e6)?;
-                let tm = gfx::metrics(&tl);
-                let green_brush = g.solid(0x88BC6A)?;
-                crate::text::draw(dc, &tl, status.left, cy - tm.height / 2.0, &green_brush);
-                let wave_rect = rect(
-                    status.left + tm.widthIncludingTrailingWhitespace.max(32.0) + 10.0,
-                    5.0,
-                    status.right,
-                    BAR_H - 5.0,
-                );
-                let live = r.started.is_some() && !r.sending();
-                let hint = self.rec_label(RPart::Status);
-                if live || hint.is_empty() || r.started.is_none() {
-                    let reduced = !crate::files::motion();
-                    let (frac, t) = r.meter.phase(now, reduced);
-                    draw_strata_wave(g, dc, wave_rect, &r.meter, frac, t)?;
+            Rec::VoicePreview(v) => {
+                // Clean full-width Voice Note preview pill: [×] [▶/❚❚] [wide scrubbable wave] [↑ Send]
+                let view = self
+                    .playback
+                    .view()
+                    .filter(|pv| pv.id == crate::playback::staged_id(&v.prepared));
+                let playing = view.as_ref().is_some_and(|pv| pv.playing);
+                let total_ms = v.prepared.duration_ms.unwrap_or(0);
+                let pos_ms = view.as_ref().and_then(|pv| pv.position).unwrap_or(0);
+                let progress = if total_ms > 0 {
+                    (pos_ms as f32 / total_ms as f32).clamp(0.0, 1.0)
                 } else {
-                    let l = g.layout(&gfx::wide(&hint), &g.formats.direct_note, 1e6)?;
-                    let m = gfx::metrics(&l);
-                    crate::text::draw(
-                        dc,
-                        &l,
-                        wave_rect.left,
-                        cy - m.height / 2.0,
-                        &g.brushes.muted,
-                    );
-                }
+                    0.0
+                };
 
                 if let Some(d_rect) = at(RPart::Discard) {
                     if self.rec_hover == Some(RPart::Discard) {
@@ -1383,45 +1368,6 @@ impl App {
                         1.0,
                     );
                 }
-                if let Some(s_rect) = at(RPart::Stop) {
-                    let st = state(RPart::Stop);
-                    let fill = if st == 0 {
-                        crate::theme::surface_raised()
-                    } else if st == 2 {
-                        0x4E7835
-                    } else {
-                        0x638E46
-                    };
-                    fill_round(dc, s_rect, crate::theme::RADIUS_PILL, &g.solid(fill)?);
-                    let k = BTN * 0.28;
-                    icons::draw(
-                        dc,
-                        Icon::Square,
-                        rect(
-                            s_rect.left + k,
-                            s_rect.top + k,
-                            s_rect.right - k,
-                            s_rect.bottom - k,
-                        ),
-                        0xFFFFFF,
-                        if st > 0 { 1.0 } else { 0.45 },
-                    );
-                }
-            }
-            Rec::VoicePreview(v) => {
-                // Botanical Voice Note preview pill: [▶/❚❚] [bars] [0:14] [+ Resume] [×] [↑ Send]
-                let view = self
-                    .playback
-                    .view()
-                    .filter(|pv| pv.id == crate::playback::staged_id(&v.prepared));
-                let playing = view.as_ref().is_some_and(|pv| pv.playing);
-                let total_ms = v.prepared.duration_ms.unwrap_or(0);
-                let pos_ms = view.as_ref().and_then(|pv| pv.position).unwrap_or(0);
-                let progress = if total_ms > 0 {
-                    (pos_ms as f32 / total_ms as f32).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
 
                 if let Some(p_rect) = at(RPart::Play) {
                     let fill = if self.rec_hover == Some(RPart::Play) {
@@ -1445,16 +1391,11 @@ impl App {
                     );
                 }
 
-                let status = at(RPart::Status).unwrap_or(rect(46.0, 6.0, bw - 120.0, BAR_H - 6.0));
-                let shown_ms = if playing { pos_ms } else { total_ms };
-                let dur = voice_note::duration_label(shown_ms);
-                let dl = g.layout(&gfx::wide(&dur), &g.formats.menu_title, 1e6)?;
-                let dm = gfx::metrics(&dl);
-                let time_w = dm.widthIncludingTrailingWhitespace.max(30.0);
+                let status = at(RPart::Status).unwrap_or(rect(80.0, 6.0, bw - 48.0, BAR_H - 6.0));
                 let bars_rect = rect(
                     status.left,
                     6.0,
-                    (status.right - time_w - 8.0).max(status.left + 20.0),
+                    status.right.max(status.left + 20.0),
                     BAR_H - 6.0,
                 );
                 let peaks = v
@@ -1465,61 +1406,6 @@ impl App {
                     .and_then(voice_note::decode_base64)
                     .unwrap_or_default();
                 draw_preview_strata(g, dc, bars_rect, &peaks, progress, &v.seed)?;
-                let green_brush = g.solid(0x88BC6A)?;
-                crate::text::draw(
-                    dc,
-                    &dl,
-                    status.right - time_w,
-                    cy - dm.height / 2.0,
-                    &green_brush,
-                );
-
-                // [+ Resume]
-                if let Some(r_rect) = at(RPart::Resume) {
-                    if self.rec_hover == Some(RPart::Resume) {
-                        fill_round(dc, r_rect, crate::theme::RADIUS_PILL, &g.brushes.hover);
-                    }
-                    let k = BTN * 0.25;
-                    icons::draw(
-                        dc,
-                        Icon::Plus,
-                        rect(
-                            r_rect.left + k,
-                            r_rect.top + k,
-                            r_rect.right - k,
-                            r_rect.bottom - k,
-                        ),
-                        if self.rec_hover == Some(RPart::Resume) {
-                            crate::theme::text()
-                        } else {
-                            0x88BC6A
-                        },
-                        1.0,
-                    );
-                }
-                // [× Discard]
-                if let Some(d_rect) = at(RPart::Discard) {
-                    if self.rec_hover == Some(RPart::Discard) {
-                        fill_round(dc, d_rect, crate::theme::RADIUS_PILL, &g.brushes.hover);
-                    }
-                    let k = BTN * 0.25;
-                    icons::draw(
-                        dc,
-                        Icon::Close,
-                        rect(
-                            d_rect.left + k,
-                            d_rect.top + k,
-                            d_rect.right - k,
-                            d_rect.bottom - k,
-                        ),
-                        if self.rec_hover == Some(RPart::Discard) {
-                            crate::theme::text()
-                        } else {
-                            crate::theme::text_muted()
-                        },
-                        1.0,
-                    );
-                }
                 // [↑ Send]
                 if let Some(s_rect) = at(RPart::Send) {
                     let fill = if self.rec_hover == Some(RPart::Send) {

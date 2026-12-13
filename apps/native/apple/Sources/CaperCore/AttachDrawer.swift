@@ -71,8 +71,12 @@ struct AttachDrawerDraft {
     let send: () -> Void
     /// False once the draft can't take files (conversation changed, uploads off); the drawer closes.
     let valid: () -> Bool
-    /// Starts an inline iMessage-style voice note recording from `+ → Voice note`.
+    /// Starts an inline voice note recording from `+ → Voice note`.
     var startVoiceNote: (@MainActor () -> Void)? = nil
+    /// Opens the Schedule message picker from `+ → Schedule`.
+    var schedule: (@MainActor () -> Void)? = nil
+    /// Whether scheduling can proceed right now (draft has text or files).
+    var canSchedule: @MainActor () -> Bool = { false }
 }
 
 /// What the drawer is for: adding files to a message draft, or choosing one
@@ -517,6 +521,19 @@ struct AttachDrawer: View {
                     startVoiceNote()
                 }
                 .accessibilityIdentifier("attach-drawer-voice-note")
+            }
+            if let schedule = draft?.schedule {
+                let enabled = draft?.canSchedule() ?? false
+                toolbarItem("Schedule", icon: "clock", selected: false) {
+                    guard enabled else {
+                        UINotificationFeedbackGenerator().notificationOccurred(.warning)
+                        return
+                    }
+                    close()
+                    schedule()
+                }
+                .opacity(enabled ? 1 : 0.45)
+                .accessibilityIdentifier("attach-drawer-schedule")
             }
         }
         .padding(.horizontal, 12).padding(.top, 6).padding(.bottom, 4)

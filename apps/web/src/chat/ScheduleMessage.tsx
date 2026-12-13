@@ -195,7 +195,35 @@ function LocalTimesCard({
   );
 }
 
-/** The clock button beside Send: it opens the date and time dialog. */
+/** Controlled schedule date/time modal, used by both `+ → Schedule message` and `ScheduleButton`. */
+export function ScheduleDialogModal({
+  open,
+  channelId,
+  onClose,
+  onSchedule,
+}: {
+  open: boolean;
+  channelId?: string;
+  onClose: () => void;
+  onSchedule: (at: number, timeZone: string) => Promise<void>;
+}) {
+  const [theirs, setTheirs] = useState(false);
+  const audience = useAudience(channelId, open);
+  if (!open) return null;
+  return createPortal(
+    <ScheduleDialog
+      audience={audience}
+      theirs={theirs}
+      onTheirs={setTheirs}
+      confirm="Schedule message"
+      onClose={onClose}
+      onSchedule={onSchedule}
+    />,
+    document.body,
+  );
+}
+
+/** The clock button beside Forward: it opens the date and time dialog. */
 export function ScheduleButton({
   channelId,
   disabled,
@@ -210,9 +238,7 @@ export function ScheduleButton({
   returnFocus?: RefObject<HTMLElement | null>;
 }) {
   const [open, setOpen] = useState(false);
-  const [theirs, setTheirs] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
-  const audience = useAudience(channelId, open);
   return (
     <>
       <button
@@ -229,21 +255,15 @@ export function ScheduleButton({
         <CalendarClock size={18} aria-hidden="true" />
       </button>
       {/* Outside the composer's form: a dialog's fields must never submit the message. */}
-      {open &&
-        createPortal(
-          <ScheduleDialog
-            audience={audience}
-            theirs={theirs}
-            onTheirs={setTheirs}
-            confirm="Schedule message"
-            onClose={() => {
-              setOpen(false);
-              (returnFocus?.current ?? button.current)?.focus();
-            }}
-            onSchedule={onSchedule}
-          />,
-          document.body,
-        )}
+      <ScheduleDialogModal
+        open={open}
+        channelId={channelId}
+        onClose={() => {
+          setOpen(false);
+          (returnFocus?.current ?? button.current)?.focus();
+        }}
+        onSchedule={onSchedule}
+      />
     </>
   );
 }

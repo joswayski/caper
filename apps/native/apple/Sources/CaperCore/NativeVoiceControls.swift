@@ -84,11 +84,9 @@ import AppKit
     private var noticeKey: String?
     /// The microphone shook for this many nudges already.
     private var shook: Int?
-    private let timer = AppKitKit.label("", size: 12)
     private let waveform = AppKitVoiceMeter()
     private var record: AppKitKitButton!
     private var playButton: AppKitKitButton!
-    private var resumeButton: AppKitKitButton!
     private var discard: AppKitKitButton!
     private var stopButton: AppKitKitButton!
     private var sendButton: AppKitKitButton!
@@ -121,13 +119,6 @@ import AppKit
         playButton.widthAnchor.constraint(equalToConstant: 28).isActive = true
         playButton.heightAnchor.constraint(equalToConstant: 28).isActive = true
 
-        resumeButton = AppKitKitButton("", kind: .plain) { [session] in session.resumePreview() }
-        resumeButton.image = NSImage(systemSymbolName: "plus", accessibilityDescription: "Resume recording")
-        resumeButton.imagePosition = .imageOnly; resumeButton.minimumHeight = 28
-        resumeButton.toolTip = "Resume recording"
-        resumeButton.widthAnchor.constraint(equalToConstant: 28).isActive = true
-        resumeButton.heightAnchor.constraint(equalToConstant: 28).isActive = true
-
         discard = AppKitKitButton("", kind: .plain) { VoiceTarget.discardBar() }
         discard.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: VoiceMessage.discardLabel)
         discard.imagePosition = .imageOnly; discard.minimumHeight = 28
@@ -151,7 +142,7 @@ import AppKit
             if recorder.isPreviewing(session.current.owner) {
                 session.sendPreview()
             } else {
-                session.finish(asVoice: false, sendAfter: true)
+                session.finish(asVoice: !recorder.dictating, sendAfter: true)
             }
         }
         sendButton.image = NSImage(systemSymbolName: "arrow.up", accessibilityDescription: "Send")
@@ -161,10 +152,9 @@ import AppKit
 
         if kind == .microphone { addArrangedSubview(record); addArrangedSubview(spinner) }
         if kind == .bar {
-            edgeInsets = NSEdgeInsets(top: 0, left: 10, bottom: 0, right: 6)
-            timer.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
-            [playButton!, timer, waveform, resumeButton!, discard!, stopButton!, sendButton!].forEach(addArrangedSubview)
-            waveform.widthAnchor.constraint(greaterThanOrEqualToConstant: 36).isActive = true
+            edgeInsets = NSEdgeInsets(top: 0, left: 6, bottom: 0, right: 6)
+            [discard!, playButton!, waveform, stopButton!, sendButton!].forEach(addArrangedSubview)
+            waveform.widthAnchor.constraint(greaterThanOrEqualToConstant: 48).isActive = true
             waveform.heightAnchor.constraint(equalToConstant: 28).isActive = true
             waveform.onSeek = { [session] fraction in
                 if let preview = VoiceMessageRecorder.shared.preview, preview.owner == session.current.owner {
@@ -246,27 +236,21 @@ import AppKit
             let isPreview = preview != nil
 
             playButton.isHidden = !isPreview
-            timer.isHidden = !isVoiceNote
-            resumeButton.isHidden = !isPreview
-            discard.isHidden = !isVoiceNote
+            discard.isHidden = false
             stopButton.isHidden = isPreview
-            sendButton.isHidden = isVoiceNote && !isPreview
+            sendButton.isHidden = false
 
             if let preview {
                 let playing = VoiceMessagePlayer.shared.isPlayingLocal(preview.fileURL)
                 playButton.image = NSImage(systemSymbolName: playing ? "pause.fill" : "play.fill", accessibilityDescription: playing ? "Pause" : "Play")
-                timer.stringValue = VoiceDuration.format(ms: preview.durationMs)
-                timer.textColor = AppKitKit.muted
                 waveform.previewRecording = preview
             } else {
-                timer.stringValue = VoiceDuration.format(ms: recorder.elapsedMs)
-                timer.textColor = NSColor(srgbRed: 0.467, green: 0.651, blue: 0.349, alpha: 1)
                 waveform.previewRecording = nil
             }
             waveform.update()
 
-            // Botanical pill styling for voice note recording/preview; transparent inline shell for dictation.
-            layer?.cornerRadius = isVoiceNote ? 18 : 0
+            // Botanical pill styling for voice note recording/preview; neutral composer pill for dictation.
+            layer?.cornerRadius = CaperTheme.Radius.composer
             layer?.backgroundColor = isVoiceNote
                 ? NSColor(srgbRed: 0.388, green: 0.557, blue: 0.275, alpha: 0.14).cgColor
                 : NSColor.clear.cgColor
@@ -278,9 +262,11 @@ import AppKit
             stopButton.toolTip = isVoiceNote ? "Stop and preview voice note" : "Stop and insert into draft"
             stopButton.setAccessibilityLabel(stopButton.toolTip ?? "Stop")
             stopButton.setAccessibilityIdentifier("\(target.identifier)-stop")
-            sendButton.toolTip = isPreview ? "Send voice note" : "Finish and send"
+            sendButton.toolTip = isVoiceNote ? "Send voice note" : "Finish and send"
             sendButton.setAccessibilityLabel(sendButton.toolTip ?? "Send")
             sendButton.setAccessibilityIdentifier("\(target.identifier)-send")
+            discard.toolTip = isVoiceNote ? VoiceMessage.discardLabel : "Cancel dictation"
+            discard.setAccessibilityLabel(discard.toolTip ?? VoiceMessage.discardLabel)
             discard.setAccessibilityIdentifier("\(target.identifier)-discard")
             setAccessibilityIdentifier("\(target.identifier)-recording")
             setAccessibilityLabel(isPreview ? "Voice note preview" : isVoiceNote ? "Recording voice note" : "Dictating")
@@ -333,19 +319,17 @@ import AppKit
 import CoreText
 import UIKit
 
-/// The phone recorder:
-/// - Dictation: `[Prismatic Multi-strata waveform] [■ Stop] [↑ Send]` inline with zero layout shift
-/// - Voice note recording (`+ → Voice note`): botanical pill `[0:14] [Botanical Multi-strata waveform] [×] [■ Stop]`
-/// - Voice note preview: botanical pill `[▶/❚❚] [Scrubbable bars] [0:14] [+ Resume] [×] [↑ Send]`
+/// Full-width phone recorder (replaces the composer pill in-place):
+/// - Dictation: `[×] [Prismatic Multi-strata waveform] [■ Stop] [↑ Send]`
+/// - Voice note recording (`+ → Voice note`): botanical pill `[×] [Live Multi-strata waveform] [■ Stop] [↑ Send]`
+/// - Voice note preview: botanical pill `[×] [▶/❚❚] [Scrubbable waveform] [↑ Send]`
 @MainActor final class UIKitVoiceControls: UIStackView {
     enum Kind { case microphone, bar, notice }
     private let session: NativeVoiceSession
     private let kind: Kind
-    private let timer = UILabel()
     private let waveform = UIKitVoiceMeter()
     private var record: UIKitVoiceButton!
     private var playButton: UIButton!
-    private var resumeButton: UIButton!
     private var discard: UIButton!
     private var stopButton: UIButton!
     private var sendButton: UIButton!
@@ -353,58 +337,47 @@ import UIKit
     private var noticeKey: String?
     /// The microphone shook for this many nudges already.
     private var shook: Int?
-    /// Kept for hosts; bar height stays fixed at 42pt (zero layout shift).
+    /// Kept for hosts; bar height stays fixed at 44pt (zero layout shift).
     var heightChanged: (() -> Void)?
     init(session: NativeVoiceSession, kind: Kind) {
         self.session = session; self.kind = kind; super.init(frame: .zero)
         axis = kind == .notice ? .vertical : .horizontal; alignment = kind == .notice ? .fill : .center
-        spacing = kind == .notice ? 8 : 8
+        spacing = 8
         record = UIKitVoiceButton(session: session)
         record.widthAnchor.constraint(equalToConstant: 36).isActive = true; record.heightAnchor.constraint(equalToConstant: 42).isActive = true
 
         playButton = Self.circleButton(symbol: "play.fill", size: 12,
                                        fg: UIColor(red: 0.035, green: 0.039, blue: 0.047, alpha: 1),
-                                       bg: UIColor(red: 0.467, green: 0.651, blue: 0.349, alpha: 1), side: 28) { [session] in
+                                       bg: UIColor(red: 0.467, green: 0.651, blue: 0.349, alpha: 1), side: 30) { [session] in
             if let preview = VoiceMessageRecorder.shared.preview, preview.owner == session.current.owner {
                 VoiceMessagePlayer.shared.toggleLocal(preview.recording)
             }
         }
-        resumeButton = Self.circleButton(symbol: "plus", size: 13,
-                                         fg: UIColor(red: 0.467, green: 0.651, blue: 0.349, alpha: 1),
-                                         bg: UIColor(red: 0.388, green: 0.557, blue: 0.275, alpha: 0.18), side: 28) { [session] in
-            session.resumePreview()
-        }
-        resumeButton.accessibilityLabel = "Resume recording"
-        discard = Self.iconButton("x", size: 16, tint: UIColor(CaperTheme.muted), side: 28) { VoiceTarget.discardBar() }
+        discard = Self.iconButton("x", size: 16, tint: UIColor(CaperTheme.muted), side: 32) { VoiceTarget.discardBar() }
         stopButton = Self.circleButton(symbol: "stop.fill", size: 11,
                                        fg: UIColor(CaperTheme.text),
-                                       bg: UIColor(CaperTheme.raised), side: 30, bordered: true) { [session] in
+                                       bg: UIColor(CaperTheme.raised), side: 32, bordered: true) { [session] in
             let dictating = VoiceMessageRecorder.shared.dictating
             session.finish(asVoice: !dictating, sendAfter: false)
         }
         sendButton = Self.circleButton(symbol: "arrow.up", size: 13,
                                        fg: UIColor(CaperTheme.onAction),
-                                       bg: UIColor(CaperTheme.action), side: 30) { [session] in
-            if VoiceMessageRecorder.shared.isPreviewing(session.current.owner) {
+                                       bg: UIColor(CaperTheme.action), side: 32) { [session] in
+            let recorder = VoiceMessageRecorder.shared
+            if recorder.isPreviewing(session.current.owner) {
                 session.sendPreview()
             } else {
-                session.finish(asVoice: false, sendAfter: true)
+                session.finish(asVoice: !recorder.dictating, sendAfter: true)
             }
         }
 
         if kind == .microphone { addArrangedSubview(record) }
         if kind == .bar {
-            let base = UIFont(name: "Figtree-SemiBold", size: 13) ?? .systemFont(ofSize: 13, weight: .semibold)
-            timer.font = UIFont(descriptor: base.fontDescriptor.addingAttributes([.featureSettings: [[
-                UIFontDescriptor.FeatureKey.type: kNumberSpacingType, UIFontDescriptor.FeatureKey.selector: kMonospacedNumbersSelector,
-            ]]]), size: 13)
-            timer.setContentHuggingPriority(.required, for: .horizontal)
-            timer.setContentCompressionResistancePriority(.required, for: .horizontal)
-            [playButton!, timer, waveform, resumeButton!, discard!, stopButton!, sendButton!].forEach(addArrangedSubview)
+            [discard!, playButton!, waveform, stopButton!, sendButton!].forEach(addArrangedSubview)
             isLayoutMarginsRelativeArrangement = true
-            directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 10, bottom: 0, trailing: 6)
+            directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 6, bottom: 0, trailing: 6)
             waveform.heightAnchor.constraint(equalToConstant: 28).isActive = true
-            waveform.widthAnchor.constraint(greaterThanOrEqualToConstant: 28).isActive = true
+            waveform.widthAnchor.constraint(greaterThanOrEqualToConstant: 48).isActive = true
             waveform.onSeek = { [session] fraction in
                 if let preview = VoiceMessageRecorder.shared.preview, preview.owner == session.current.owner {
                     VoiceMessagePlayer.shared.seekLocal(preview.recording, fraction: fraction)
@@ -438,53 +411,34 @@ import UIKit
             let isPreview = preview != nil
 
             playButton.isHidden = !isPreview
-            timer.isHidden = !isVoiceNote
-            resumeButton.isHidden = !isPreview
-            discard.isHidden = !isVoiceNote
+            discard.isHidden = false
             stopButton.isHidden = isPreview
-            sendButton.isHidden = isVoiceNote && !isPreview
+            sendButton.isHidden = false
 
             if let preview {
                 let playing = VoiceMessagePlayer.shared.isPlayingLocal(preview.fileURL)
                 let sym = UIImage(systemName: playing ? "pause.fill" : "play.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .bold))
                 var cfg = playButton.configuration; cfg?.image = sym; playButton.configuration = cfg
                 playButton.accessibilityLabel = playing ? "Pause preview" : "Play preview"
-                timer.text = VoiceDuration.format(ms: preview.durationMs)
-                timer.textColor = UIColor(CaperTheme.muted)
                 waveform.previewRecording = preview
             } else {
-                timer.text = VoiceDuration.format(ms: recorder.elapsedMs)
-                timer.textColor = UIColor(red: 0.467, green: 0.651, blue: 0.349, alpha: 1)
                 waveform.previewRecording = nil
             }
             waveform.update()
 
-            if isVoiceNote && !isPreview {
-                var cfg = stopButton.configuration
-                cfg?.baseBackgroundColor = UIColor(red: 0.467, green: 0.651, blue: 0.349, alpha: 1)
-                cfg?.baseForegroundColor = UIColor(red: 0.035, green: 0.039, blue: 0.047, alpha: 1)
-                cfg?.background.strokeWidth = 0
-                stopButton.configuration = cfg
-            } else {
-                var cfg = stopButton.configuration
-                cfg?.baseBackgroundColor = UIColor(CaperTheme.raised)
-                cfg?.baseForegroundColor = UIColor(CaperTheme.text)
-                cfg?.background.strokeColor = UIColor(CaperTheme.border)
-                cfg?.background.strokeWidth = 1
-                stopButton.configuration = cfg
-            }
-
-            layer.cornerRadius = isVoiceNote ? 18 : 0
-            backgroundColor = isVoiceNote ? UIColor(red: 0.388, green: 0.557, blue: 0.275, alpha: 0.14) : .clear
-            layer.borderWidth = isVoiceNote ? 1 : 0
-            layer.borderColor = isVoiceNote ? UIColor(red: 0.467, green: 0.651, blue: 0.349, alpha: 0.38).cgColor : UIColor.clear.cgColor
+            layer.cornerRadius = CaperTheme.Radius.composer
+            backgroundColor = isVoiceNote ? UIColor(red: 0.388, green: 0.557, blue: 0.275, alpha: 0.14) : UIColor(CaperTheme.composer)
+            layer.borderWidth = 1
+            layer.borderColor = (isVoiceNote
+                ? UIColor(red: 0.467, green: 0.651, blue: 0.349, alpha: 0.38)
+                : UIColor(CaperTheme.border)).cgColor
 
             discard.accessibilityIdentifier = "\(target.identifier)-discard"
-            discard.accessibilityLabel = VoiceMessage.discardLabel
+            discard.accessibilityLabel = isVoiceNote ? VoiceMessage.discardLabel : "Cancel dictation"
             stopButton.accessibilityIdentifier = "\(target.identifier)-stop"
             stopButton.accessibilityLabel = isVoiceNote ? "Stop and preview voice note" : "Stop and insert into draft"
             sendButton.accessibilityIdentifier = "\(target.identifier)-send"
-            sendButton.accessibilityLabel = isPreview ? "Send voice note" : "Finish and send"
+            sendButton.accessibilityLabel = isVoiceNote ? "Send voice note" : "Finish and send"
             accessibilityIdentifier = "\(target.identifier)-recording"
             accessibilityLabel = isPreview ? "Voice note preview" : isVoiceNote ? "Recording voice note" : "Dictating"
         }

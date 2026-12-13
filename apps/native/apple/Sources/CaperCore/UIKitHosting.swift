@@ -20,6 +20,8 @@ import UniformTypeIdentifiers
                                     dockInset: CGFloat = 0, dockHeight: CGFloat = 0, dockRoom: @escaping () -> CGFloat = { 0 },
                                     dockMoved: @escaping (CGFloat) -> Void = { _ in }, dockOverflow: @escaping () -> CGFloat = { 0 },
                                     startVoiceNote: (@MainActor () -> Void)? = nil,
+                                    schedule: (@MainActor () -> Void)? = nil,
+                                    canSchedule: (@MainActor () -> Bool)? = nil,
                                     close: (() -> Void)? = nil) -> UIViewController? {
         guard let target = chat.attachmentTarget(inThread: inThread) else { return nil }
         let draft = AttachDrawerDraft(
@@ -29,7 +31,9 @@ import UniformTypeIdentifiers
             canSend: { chat.canPressSend(inThread: inThread) },
             send: { Task { await chat.send(inThread: inThread) } },
             valid: { chat.canAttach && chat.attachmentTarget(inThread: inThread) == target },
-            startVoiceNote: startVoiceNote)
+            startVoiceNote: startVoiceNote,
+            schedule: schedule,
+            canSchedule: canSchedule ?? { false })
         let box = WeakController()
         let host = UIKitAttachDrawer(mode: .attach(draft), presenter: presenter, dockInset: dockInset,
                                      dockHeight: dockHeight, dockRoom: dockRoom, dockMoved: dockMoved, dockOverflow: dockOverflow) { if let close { close() } else { box.value?.dismiss(animated: false) } }

@@ -73,6 +73,7 @@ pub enum Item {
     /// Composer attach menu items (`+`).
     AttachFile,
     AttachVoiceNote,
+    ScheduleMessage,
     Delete,
 }
 
@@ -100,6 +101,7 @@ impl Item {
             Self::MarkUnread => "Mark unread",
             Self::AttachFile => "Upload a file",
             Self::AttachVoiceNote => "Voice note",
+            Self::ScheduleMessage => "Schedule message",
             Self::Delete => "Delete message",
         }
     }
@@ -128,6 +130,7 @@ impl Item {
             Self::MarkUnread => Icon::EyeOff,
             Self::AttachFile => Icon::FileText,
             Self::AttachVoiceNote => Icon::AudioLines,
+            Self::ScheduleMessage => Icon::Clock,
             Self::Delete => Icon::Trash,
         }
     }
@@ -2550,16 +2553,24 @@ impl App {
         self.menu_opened();
     }
 
-    /// Composer `+` menu: upload files or record a voice note.
+    /// Composer `+` menu: upload files, record a voice note, or schedule a message.
     pub fn open_attach_menu(&mut self) {
-        if self.live.as_ref().is_none_or(|l| !l.can_attach()) {
+        let can_attach = self.live.as_ref().is_some_and(|l| l.can_attach());
+        let can_schedule = self.schedule_enabled();
+        if !can_attach && !can_schedule {
             return;
         }
         self.close_picker();
         self.suggest_dismiss();
-        let mut items = vec![Item::AttachFile];
-        if self.mic_blocked().is_none() && self.voice_note_allowed() {
-            items.push(Item::AttachVoiceNote);
+        let mut items = Vec::new();
+        if can_attach {
+            items.push(Item::AttachFile);
+            if self.mic_blocked().is_none() && self.voice_note_allowed() {
+                items.push(Item::AttachVoiceNote);
+            }
+        }
+        if can_schedule {
+            items.push(Item::ScheduleMessage);
         }
         let (x, y) = self
             .box_part_rect(crate::uploads::Part::Attach)
@@ -2634,6 +2645,10 @@ impl App {
         }
         if item == Item::AttachVoiceNote {
             self.start_voice_note();
+            return;
+        }
+        if item == Item::ScheduleMessage {
+            self.open_schedule();
             return;
         }
         let Some(live) = &mut self.live else {

@@ -422,16 +422,15 @@ impl App {
         self.keep_voice(prev.origin, prev.prepared, true);
     }
 
-    /// Stops recording: for dictation, `send_after = false` (`■`) inserts into draft,
-    /// `send_after = true` (`↑`) inserts and sends immediately. For voice notes, stops
-    /// into the inline playable preview pill.
+    /// Stops recording: `send_after = false` (`■`) inserts dictated text or opens voice-note preview;
+    /// `send_after = true` (`↑`) finishes and sends immediately.
     fn finish_recording(self: &Rc<Self>, send_after: bool) {
         if let Some(recording) = self.recording.borrow_mut().as_mut()
             && recording.started.is_some()
             && !recording.sending()
         {
             recording.stopping_at = Some(Instant::now());
-            recording.send_after = recording.mode == Mode::Dictate && send_after;
+            recording.send_after = send_after;
             recording.recorder.finish();
             if let Some(live) = &recording.live {
                 live.finish();
@@ -530,12 +529,16 @@ impl App {
                 let prepared = Arc::new(*prepared);
                 match recording.mode {
                     Mode::VoiceNote => {
-                        self.voice_preview.replace(Some(VoicePreview {
-                            origin: recording.origin,
-                            prepared,
-                            samples,
-                            seed: recording.meter.seed,
-                        }));
+                        if recording.send_after {
+                            self.keep_voice(recording.origin, prepared, true);
+                        } else {
+                            self.voice_preview.replace(Some(VoicePreview {
+                                origin: recording.origin,
+                                prepared,
+                                samples,
+                                seed: recording.meter.seed,
+                            }));
+                        }
                     }
                     Mode::Dictate => {
                         self.dictation.replace(Some(Dictation {
@@ -871,26 +874,8 @@ impl App {
 
                 bar.play.set_visible(false);
                 bar.resume.set_visible(false);
-
-                // Keep existing draft text visible beside the prismatic wave during dictation.
-                let draft = if !is_voice {
-                    composer.text().trim().to_owned()
-                } else {
-                    String::new()
-                };
-                bar.draft_preview.set_visible(!draft.is_empty());
-                if !draft.is_empty() && bar.draft_preview.label() != draft {
-                    bar.draft_preview.set_label(&draft);
-                }
-
-                // Timer shows ONLY for voice notes, never for dictation.
-                bar.timer.set_visible(is_voice);
-                if is_voice {
-                    let timer = voice_note::duration_label(recording.elapsed().as_millis() as u64);
-                    if bar.timer.label() != timer {
-                        bar.timer.set_label(&timer);
-                    }
-                }
+                bar.draft_preview.set_visible(false);
+                bar.timer.set_visible(false);
 
                 // Anti-flash delayed hints (350 ms startup / 250 ms finishing).
                 let note = if let Some(at) = recording.stopping_at {
@@ -913,7 +898,12 @@ impl App {
                 bar.meter.set_visible(note.is_empty());
                 bar.meter.queue_draw();
 
-                bar.discard.set_visible(is_voice);
+                bar.discard.set_visible(true);
+                bar.discard.set_tooltip_text(Some(if is_voice {
+                    "Discard voice note"
+                } else {
+                    "Cancel dictation"
+                }));
                 bar.stop.set_visible(true);
                 bar.stop.set_sensitive(live);
                 bar.stop.set_tooltip_text(Some(if is_voice {
@@ -921,12 +911,16 @@ impl App {
                 } else {
                     "Stop and insert into draft"
                 }));
-                bar.send.set_visible(!is_voice);
+                bar.send.set_visible(true);
                 bar.send.set_sensitive(live);
-                bar.send.set_tooltip_text(Some("Finish and send"));
+                bar.send.set_tooltip_text(Some(if is_voice {
+                    "Send voice note"
+                } else {
+                    "Finish and send"
+                }));
             } else if let Some(preview) = prev_here {
                 bar.root.add_css_class("voice-note-pill");
-                let (playing, pos) = self.images.voice.staged_state(&preview.prepared);
+                let (playing, _) = self.images.voice.staged_state(&preview.prepared);
                 bar.play.set_visible(true);
                 bar.play_face
                     .set_visible_child_name(if playing { "pause" } else { "play" });
@@ -940,16 +934,10 @@ impl App {
                 bar.meter.set_visible(true);
                 bar.meter.queue_draw();
 
-                let total_ms = preview.prepared.duration_ms.unwrap_or(0);
-                let shown_ms = if playing { pos.unwrap_or(0) } else { total_ms };
-                let timer = voice_note::duration_label(shown_ms);
-                bar.timer.set_visible(true);
-                if bar.timer.label() != timer {
-                    bar.timer.set_label(&timer);
-                }
-
-                bar.resume.set_visible(true);
+                bar.timer.set_visible(false);
+                bar.resume.set_visible(false);
                 bar.discard.set_visible(true);
+                bar.discard.set_tooltip_text(Some("Discard voice note"));
                 bar.stop.set_visible(false);
                 bar.send.set_visible(true);
                 bar.send.set_sensitive(true);

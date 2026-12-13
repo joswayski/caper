@@ -4096,6 +4096,29 @@ impl App {
             app.start_voice_note(thread);
         });
         menu.append(&voice_note);
+        if !thread {
+            let can_schedule = self.ui.composer.schedule.is_sensitive();
+            let schedule: gtk::Button = named("GtkButton", "Schedule message");
+            let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            line.append(&self.images.icon_image(Icon::Clock, "#b9bcbe", 16));
+            line.append(&label("Schedule message", &[]));
+            schedule.set_child(Some(&line));
+            schedule.add_css_class("flat");
+            schedule.set_sensitive(can_schedule);
+            schedule.set_tooltip_text(Some(if can_schedule {
+                "Schedule message"
+            } else {
+                "Type a message to schedule"
+            }));
+            let (app, popover_ref) = (self.clone(), popover.downgrade());
+            schedule.connect_clicked(move |_| {
+                if let Some(popover) = popover_ref.upgrade() {
+                    popover.popdown();
+                }
+                app.open_schedule(crate::scheduling::Target::Compose, None);
+            });
+            menu.append(&schedule);
+        }
         popover.set_child(Some(&menu));
         popup(&popover, anchor);
     }

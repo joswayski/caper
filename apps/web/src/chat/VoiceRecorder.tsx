@@ -8,7 +8,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { ArrowUp, CircleAlert, Mic, Pause, Play, Plus, RotateCcw, Square, Trash2, X } from "lucide-react";
+import { ArrowUp, CircleAlert, Mic, Pause, Play, RotateCcw, Square, Trash2, X } from "lucide-react";
 import { haptics } from "../haptics.ts";
 import { callAudio } from "../media/call-audio.ts";
 import type { ComposerInput } from "./MentionTextarea.tsx";
@@ -21,7 +21,6 @@ import {
   formatVoiceDuration,
   loudness,
   MAX_VOICE_MS,
-  mergeVoiceRecordings,
   openLiveDictation,
   releaseVoicePlayback,
   resampleWaveform,
@@ -65,21 +64,21 @@ const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)"
 type Flow =
   | { kind: "idle" }
   | { kind: "dictate"; phase: "starting" | "recording" | "finishing"; finishAction?: "draft" | "send" }
-  | { kind: "voice-note"; phase: "starting" | "recording"; base?: VoiceRecording }
+  | { kind: "voice-note"; phase: "starting" | "recording" }
   | { kind: "voice-note-preview"; recording: VoiceRecording; url: string };
 
 type FailedDictation = { recording: VoiceRecording; error: string; sendAfter?: boolean };
 
 /**
- * Composer microphone and iMessage-style voice note controller.
+ * Composer microphone and full-width voice note controller.
  *
- * - Clicking the microphone dictates inline inside the existing composer box:
- *   zero layout shift, randomized prismatic Multi-strata Signal Drift waveform,
- *   silent background live streaming, no timer, and Stop (■ insert into draft)
- *   + Send (↑ finish and send immediately) anchored where the mic sat.
- * - Choosing "+ → Voice note" opens a matching 44 px botanical-tinted pill for
- *   recording, then switches in place to a playable, scrubbable preview pill
- *   with + Resume (append more audio), × Discard, and ↑ Send.
+ * - Clicking the microphone dictates across the full composer pill with
+ *   `×` Cancel, a live prismatic Multi-strata waveform, `■` Stop (insert into draft),
+ *   and `↑` Send (finish and send immediately).
+ * - Choosing `+ → Voice note` replaces the composer pill at full width with a
+ *   botanical-tinted recording pill (`×`, wide live waveform, `■` Stop to preview,
+ *   `↑` Send immediately). Stopping opens the clean preview pill (`×`, `▶/❚❚`,
+ *   wide scrubbable waveform, `↑` Send) with no timer or redundant buttons.
  */
 export function useVoiceRecorder({
   voice,
@@ -285,47 +284,52 @@ export function useVoiceRecorder({
     [resetAll, returnFocus, setFlowSafe, transcribeAndApply],
   );
 
-  const stopVoiceNoteToPreview = useCallback(async () => {
-    const current = recorder.current;
-    const currentFlow = flowRef.current;
-    if (!current || currentFlow.kind !== "voice-note") {
-      resetAll(true);
-      return;
-    }
-    const base = currentFlow.base;
-    const id = session.current;
-    recorder.current = undefined;
-    try {
-      const recording = await current.stop();
-      if (session.current !== id) return;
-      if (!recording) {
-        if (base) {
-          // Resumed take was <1s: keep the existing preview recording intact.
-          setFlowSafe({ kind: "voice-note-preview", recording: base, url: URL.createObjectURL(base.blob) });
-          return;
-        }
-        setFlowSafe({ kind: "idle" });
-        setHint("Too short to keep. Record for at least a second.");
+  const sendPreviewRecording = useCallback(
+    (recording: VoiceRecording) => {
+      stopVoicePlayback();
+      setFlowSafe({ kind: "idle" });
+      if (voiceRef.current?.onSendVoice) voiceRef.current.onSendVoice(recording);
+      else voiceRef.current?.onRecorded(recording);
+    },
+    [setFlowSafe],
+  );
+
+  const finishVoiceNote = useCallback(
+    async (sendImmediately: boolean) => {
+      const current = recorder.current;
+      const currentFlow = flowRef.current;
+      if (!current || currentFlow.kind !== "voice-note") {
+        resetAll(true);
         return;
       }
-      const finalRecording = base ? await mergeVoiceRecordings(base, recording) : recording;
-      if (session.current !== id) return;
-      setElapsed(finalRecording.durationMs);
-      setFlowSafe({
-        kind: "voice-note-preview",
-        recording: finalRecording,
-        url: URL.createObjectURL(finalRecording.blob),
-      });
-    } catch (cause) {
-      if (session.current !== id) return;
-      if (base) {
-        setFlowSafe({ kind: "voice-note-preview", recording: base, url: URL.createObjectURL(base.blob) });
-      } else {
+      const id = session.current;
+      recorder.current = undefined;
+      try {
+        const recording = await current.stop();
+        if (session.current !== id) return;
+        if (!recording) {
+          setFlowSafe({ kind: "idle" });
+          setHint("Too short to keep. Record for at least a second.");
+          return;
+        }
+        if (sendImmediately) {
+          sendPreviewRecording(recording);
+          return;
+        }
+        setElapsed(recording.durationMs);
+        setFlowSafe({
+          kind: "voice-note-preview",
+          recording,
+          url: URL.createObjectURL(recording.blob),
+        });
+      } catch (cause) {
+        if (session.current !== id) return;
         setFlowSafe({ kind: "idle" });
+        setError(cause instanceof Error ? cause.message : "Recording failed. Try again.");
       }
-      setError(cause instanceof Error ? cause.message : "Recording failed. Try again.");
-    }
-  }, [resetAll, setFlowSafe]);
+    },
+    [resetAll, sendPreviewRecording, setFlowSafe],
+  );
 
   const startDictation = useCallback(async () => {
     if (flowRef.current.kind !== "idle" || disabled || !voiceRef.current) return;
@@ -373,56 +377,46 @@ export function useVoiceRecorder({
     }
   }, [disabled, finishDictation, resetAll, setFlowSafe]);
 
-  const startVoiceNote = useCallback(
-    async (base?: VoiceRecording) => {
-      if (disabled || !voiceRef.current) return;
-      if (flowRef.current.kind !== "idle" && flowRef.current.kind !== "voice-note-preview") return;
-      stopVoicePlayback();
-      setError(undefined);
-      setHint(undefined);
-      setFailed(undefined);
-      const id = ++session.current;
-      strata.current = new StrataWave("prismatic");
-      const baseMs = base?.durationMs ?? 0;
-      setElapsed(baseMs);
-      setFlowSafe({ kind: "voice-note", phase: "starting", base });
-      try {
-        const started = await startVoiceRecording({
-          onLevel: (rms) => {
-            if (session.current !== id) return;
-            strata.current.sample(loudness(rms));
-            const next = Math.min(MAX_VOICE_MS, baseMs + (performance.now() - started.startedAt));
-            setElapsed((shown) => (Math.floor(shown / 1000) === Math.floor(next / 1000) ? shown : next));
-            if (next >= MAX_VOICE_MS) void stopVoiceNoteToPreview();
-          },
-          onLimit: (lost) => {
-            if (session.current !== id) return;
-            void stopVoiceNoteToPreview();
-            if (lost) setError("The microphone disconnected, so the recording stopped.");
-          },
-        });
-        if (session.current !== id) {
-          started.cancel();
-          return;
-        }
-        recorder.current = started;
-        setFlowSafe({ kind: "voice-note", phase: "recording", base });
-      } catch (cause) {
-        if (session.current !== id) return;
-        if (base) {
-          setFlowSafe({ kind: "voice-note-preview", recording: base, url: URL.createObjectURL(base.blob) });
-        } else {
-          resetAll(false);
-        }
-        setError(
-          cause instanceof VoiceRecordingError || cause instanceof Error
-            ? cause.message
-            : "Recording failed. Try again.",
-        );
+  const startVoiceNote = useCallback(async () => {
+    if (disabled || !voiceRef.current) return;
+    if (flowRef.current.kind !== "idle") return;
+    stopVoicePlayback();
+    setError(undefined);
+    setHint(undefined);
+    setFailed(undefined);
+    const id = ++session.current;
+    strata.current = new StrataWave("prismatic");
+    setElapsed(0);
+    setFlowSafe({ kind: "voice-note", phase: "starting" });
+    try {
+      const started = await startVoiceRecording({
+        onLevel: (rms) => {
+          if (session.current !== id) return;
+          strata.current.sample(loudness(rms));
+          const next = Math.min(MAX_VOICE_MS, performance.now() - started.startedAt);
+          setElapsed((shown) => (Math.floor(shown / 1000) === Math.floor(next / 1000) ? shown : next));
+          if (next >= MAX_VOICE_MS) void finishVoiceNote(false);
+        },
+        onLimit: (lost) => {
+          if (session.current !== id) return;
+          void finishVoiceNote(false);
+          if (lost) setError("The microphone disconnected, so the recording stopped.");
+        },
+      });
+      if (session.current !== id) {
+        started.cancel();
+        return;
       }
-    },
-    [disabled, resetAll, setFlowSafe, stopVoiceNoteToPreview],
-  );
+      recorder.current = started;
+      setFlowSafe({ kind: "voice-note", phase: "recording" });
+    } catch (cause) {
+      if (session.current !== id) return;
+      resetAll(false);
+      setError(
+        cause instanceof VoiceRecordingError || cause instanceof Error ? cause.message : "Recording failed. Try again.",
+      );
+    }
+  }, [disabled, finishVoiceNote, resetAll, setFlowSafe]);
 
   // 60 fps Multi-strata canvas loop while dictating or recording a voice note.
   const drawing =
@@ -473,13 +467,17 @@ export function useVoiceRecorder({
         } else if (flow.kind === "voice-note" && flow.phase === "recording") {
           event.preventDefault();
           event.stopPropagation();
-          void stopVoiceNoteToPreview();
+          void finishVoiceNote(false);
+        } else if (flow.kind === "voice-note-preview") {
+          event.preventDefault();
+          event.stopPropagation();
+          sendPreviewRecording(flow.recording);
         }
       }
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [flow, finishDictation, resetAll, stopVoiceNoteToPreview]);
+  }, [flow, finishDictation, finishVoiceNote, resetAll, sendPreviewRecording]);
 
   // Never leave the microphone open or object URLs leaked on unmount.
   useEffect(
@@ -528,11 +526,21 @@ export function useVoiceRecorder({
   const inline =
     flow.kind === "dictate" ? (
       <div
-        className={`chat-dictate-inline${hasDraft ? " chat-dictate-inline-beside" : " chat-dictate-inline-full"}`}
+        className="chat-dictate-inline chat-dictate-inline-full"
         role="group"
         aria-label="Dictating"
         onMouseDown={(event) => event.preventDefault()}
       >
+        <button
+          type="button"
+          className="chat-voice-pill-discard"
+          aria-label="Cancel dictation"
+          title="Cancel (Esc)"
+          disabled={flow.phase === "finishing"}
+          onClick={() => resetAll(true)}
+        >
+          <X size={16} aria-hidden="true" />
+        </button>
         {flow.phase === "starting" && slowStarting ? (
           <span className="chat-dictate-hint">Starting mic…</span>
         ) : (
@@ -572,16 +580,6 @@ export function useVoiceRecorder({
       </div>
     ) : null;
 
-  const sendPreviewRecording = useCallback(
-    (recording: VoiceRecording) => {
-      stopVoicePlayback();
-      setFlowSafe({ kind: "idle" });
-      if (voiceRef.current?.onSendVoice) voiceRef.current.onSendVoice(recording);
-      else voiceRef.current?.onRecorded(recording);
-    },
-    [setFlowSafe],
-  );
-
   const voicePill =
     flow.kind === "voice-note" ? (
       <div
@@ -590,16 +588,6 @@ export function useVoiceRecorder({
         aria-label="Recording voice note"
         onMouseDown={(event) => event.preventDefault()}
       >
-        <span className="chat-voice-pill-duration" role="timer">
-          {formatVoiceDuration(elapsed, "floor")}
-        </span>
-        {flow.phase === "starting" && slowStarting ? (
-          <span className="chat-dictate-hint">Starting mic…</span>
-        ) : (
-          <div className="chat-voice-pill-wave">
-            <canvas ref={canvasRef} className="chat-dictate-canvas" aria-hidden="true" />
-          </div>
-        )}
         <button
           type="button"
           className="chat-voice-pill-discard"
@@ -609,15 +597,32 @@ export function useVoiceRecorder({
         >
           <X size={16} aria-hidden="true" />
         </button>
+        {flow.phase === "starting" && slowStarting ? (
+          <span className="chat-dictate-hint">Starting mic…</span>
+        ) : (
+          <div className="chat-voice-pill-wave">
+            <canvas ref={canvasRef} className="chat-dictate-canvas" aria-hidden="true" />
+          </div>
+        )}
         <button
           type="button"
           className="chat-voice-pill-stop"
           aria-label="Stop and preview voice note"
           title="Stop to preview (Enter)"
           disabled={flow.phase === "starting"}
-          onClick={() => void stopVoiceNoteToPreview()}
+          onClick={() => void finishVoiceNote(false)}
         >
           <Square size={11} fill="currentColor" aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          className="chat-voice-pill-send"
+          aria-label="Send voice note"
+          title="Send voice note"
+          disabled={flow.phase === "starting"}
+          onClick={() => void finishVoiceNote(true)}
+        >
+          <ArrowUp size={16} strokeWidth={2.4} aria-hidden="true" />
         </button>
       </div>
     ) : flow.kind === "voice-note-preview" ? (
@@ -625,8 +630,6 @@ export function useVoiceRecorder({
         recording={flow.recording}
         url={flow.url}
         seed={strata.current.seed}
-        canResume={flow.recording.durationMs < MAX_VOICE_MS - 2_000}
-        onResume={() => void startVoiceNote(flow.recording)}
         onDiscard={() => resetAll(true)}
         onSend={() => sendPreviewRecording(flow.recording)}
       />
@@ -719,21 +722,17 @@ export function useVoiceRecorder({
   };
 }
 
-/** Playable, scrubbable inline preview pill for a recorded voice note, with + Resume and ↑ Send. */
+/** Playable, scrubbable full-width preview pill for a recorded voice note. */
 function VoiceNotePreviewPill({
   recording,
   url,
   seed,
-  canResume,
-  onResume,
   onDiscard,
   onSend,
 }: {
   recording: VoiceRecording;
   url: string;
   seed: StrataSeed;
-  canResume: boolean;
-  onResume: () => void;
   onDiscard: () => void;
   onSend: () => void;
 }) {
@@ -840,8 +839,6 @@ function VoiceNotePreviewPill({
     }
   };
 
-  const shownMs = playing ? Math.max(0, duration * (1 - progress)) : duration;
-
   return (
     <div
       className="chat-voice-pill-bar chat-voice-pill-preview"
@@ -860,6 +857,15 @@ function VoiceNotePreviewPill({
           setProgress(0);
         }}
       />
+      <button
+        type="button"
+        className="chat-voice-pill-discard"
+        aria-label="Discard voice note"
+        title="Discard (Esc)"
+        onClick={onDiscard}
+      >
+        <X size={16} aria-hidden="true" />
+      </button>
       <button
         type="button"
         className="chat-voice-pill-play"
@@ -889,28 +895,6 @@ function VoiceNotePreviewPill({
           if (event.buttons === 1) scrub(event);
         }}
       />
-      <span className="chat-voice-pill-duration">{formatVoiceDuration(shownMs, playing ? "ceil" : "round")}</span>
-      {canResume && (
-        <button
-          type="button"
-          className="chat-voice-pill-resume"
-          aria-label="Resume recording"
-          title="Record more onto this voice note"
-          onClick={onResume}
-        >
-          <Plus size={14} aria-hidden="true" />
-          <span className="chat-voice-pill-resume-label">Resume</span>
-        </button>
-      )}
-      <button
-        type="button"
-        className="chat-voice-pill-discard"
-        aria-label="Discard voice note"
-        title="Discard (Esc)"
-        onClick={onDiscard}
-      >
-        <X size={16} aria-hidden="true" />
-      </button>
       <button
         type="button"
         className="chat-voice-pill-send"

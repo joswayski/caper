@@ -1141,7 +1141,7 @@ import CaperCore
             composerField.isHidden = composerScroll.isHidden
             view.needsLayout = true
         }
-        voiceComposer.button.isHidden = hidden
+        voiceComposer.button.isHidden = hidden || barShown
         if voiceComposer.bar.isHidden == barShown {
             voiceComposer.bar.isHidden = !barShown
         }
@@ -1154,14 +1154,11 @@ import CaperCore
             view.needsLayout = true
             if !hideSend { SendArrival.play(send) }
         }
-        let hideSchedule = inThread || composerScroll.isHidden || !chat.showsSchedule
-        if schedule.isHidden != hideSchedule {
-            schedule.isHidden = hideSchedule
+        // Schedule message now lives inside the `+` menu instead of a separate clock button.
+        if !schedule.isHidden {
+            schedule.isHidden = true
             view.needsLayout = true
         }
-        let enableSchedule = composer.isEditable && chat.canSchedule
-        schedule.isEnabled = enableSchedule
-        schedule.toolTip = enableSchedule ? "Schedule message" : "Type a message to schedule"
         // A scheduled forward's "Scheduled for …" shows on the bar for a
         // moment, then its summary; the composer's own show in the list.
         let barTitle = inThread || hidden ? nil
@@ -1189,8 +1186,8 @@ import CaperCore
                 scheduledChevron.image = NSImage(systemSymbolName: chevron, accessibilityDescription: nil)
             }
         }
-        attach.isHidden = composerScroll.isHidden || !chat.canAttachFiles
-        attach.isEnabled = chat.canAttach && composer.isEditable
+        attach.isHidden = composerScroll.isHidden || (!chat.canAttachFiles && (inThread || !chat.showsSchedule))
+        attach.isEnabled = (chat.canAttach || (!inThread && chat.showsSchedule)) && composer.isEditable
         attach.toolTip = chat.canAttach ? "Attach files" : chat.attachUnavailableReason
         attach.setAccessibilityValue(chat.canAttach ? "" : chat.attachUnavailableReason)
         emoji.isHidden = composerScroll.isHidden
@@ -1342,20 +1339,28 @@ import CaperCore
     private func showAttachMenu() {
         let menu = NSMenu()
         let count = (inThread ? model.chat.threadAttachmentDrafts : model.chat.attachmentDrafts).count
-        if count >= AttachmentPolicy.maxAttachments {
-            menu.addItem(withTitle: "You can attach up to \(AttachmentPolicy.maxAttachments) files.", action: nil, keyEquivalent: "")
-                .caperSymbol = "info.circle"
+        if model.chat.canAttachFiles {
+            if count >= AttachmentPolicy.maxAttachments {
+                menu.addItem(withTitle: "You can attach up to \(AttachmentPolicy.maxAttachments) files.", action: nil, keyEquivalent: "")
+                    .caperSymbol = "info.circle"
+            }
+            let item = menu.addItem(withTitle: "Upload a file", action: #selector(pickFiles), keyEquivalent: "")
+            item.target = self; item.caperSymbol = "arrow.up.doc"; item.isEnabled = count < AttachmentPolicy.maxAttachments
+            let voiceItem = menu.addItem(withTitle: "Voice note", action: #selector(recordVoiceNote), keyEquivalent: "")
+            voiceItem.target = self; voiceItem.caperSymbol = "waveform"; voiceItem.isEnabled = model.chat.canInteract && model.chat.canSendMessages
         }
-        let item = menu.addItem(withTitle: "Upload a file", action: #selector(pickFiles), keyEquivalent: "")
-        item.target = self; item.caperSymbol = "arrow.up.doc"; item.isEnabled = count < AttachmentPolicy.maxAttachments
-        let voiceItem = menu.addItem(withTitle: "Voice note", action: #selector(recordVoiceNote), keyEquivalent: "")
-        voiceItem.target = self; voiceItem.caperSymbol = "waveform"; voiceItem.isEnabled = model.chat.canInteract && model.chat.canSendMessages
+        if !inThread && model.chat.showsSchedule {
+            let scheduleItem = menu.addItem(withTitle: "Schedule message", action: #selector(scheduleFromMenu), keyEquivalent: "")
+            scheduleItem.target = self; scheduleItem.caperSymbol = "clock"
+            scheduleItem.isEnabled = composer.isEditable && model.chat.canSchedule
+        }
         menu.autoenablesItems = false
         CaperMenu.show(menu, below: attach)
     }
 
     @objc private func pickFiles() { media.pickFiles(inThread: inThread) }
     @objc private func recordVoiceNote() { voiceComposer.startVoiceNote() }
+    @objc private func scheduleFromMenu() { showSchedulePicker() }
 
     /// Schedule message opens the date and time picker; who the
     /// conversation reaches by time zone loads first.
@@ -1363,7 +1368,7 @@ import CaperCore
         let chat = model.chat
         Task { [weak self] in
             await chat.loadConversationTimeZones()
-            guard let self, !self.schedule.isHidden, chat.canSchedule else { return }
+            guard let self, !self.inThread, chat.showsSchedule, chat.canSchedule else { return }
             AppKitSchedule.presentCustomTime(chat: chat, in: self.view)
         }
     }

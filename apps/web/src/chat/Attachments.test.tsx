@@ -227,7 +227,7 @@ test.each([false, true])("the attachment slot stays present while availability c
   expect(attach).toContain(`title="${enabled ? "Attach files" : "File uploads are unavailable"}"`);
 });
 
-test("the schedule button stays visible when empty and enables with a draft", () => {
+test("scheduling lives under the + menu and hold-to-schedule on Send instead of a separate clock button", () => {
   const render = (drafts: DraftAttachment[] = []) =>
     renderToStaticMarkup(
       <Composer
@@ -252,17 +252,13 @@ test("the schedule button stays visible when empty and enables with a draft", ()
       />,
     );
   const empty = render();
-  expect(empty).toContain('data-schedule="true"');
-  const disabledButton = empty.match(/<button[^>]*aria-label="Schedule message"[^>]*>/)?.[0];
-  expect(disabledButton).toBeDefined();
-  expect(disabledButton).toContain('disabled=""');
-  expect(disabledButton).toContain('title="Type a message to schedule"');
+  expect(empty).not.toContain('aria-label="Schedule message"');
+  expect(empty).toContain('aria-label="Attach files"');
 
   const withFile = render([{ key: "1", name: "a.txt", sourceSize: 1, progress: 1 }]);
-  const enabledButton = withFile.match(/<button[^>]*aria-label="Schedule message"[^>]*>/)?.[0];
-  expect(enabledButton).toBeDefined();
-  expect(enabledButton!.includes('disabled=""')).toBe(false);
-  expect(enabledButton).toContain('title="Schedule message"');
+  const sendButton = withFile.match(/<button[^>]*aria-label="Send message"[^>]*>/)?.[0];
+  expect(sendButton).toBeDefined();
+  expect(sendButton).toContain('title="Send (hold to schedule)"');
 });
 
 // Attach stays enabled at the limit: its drawer shows the full capacity line.

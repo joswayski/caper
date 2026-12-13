@@ -1117,10 +1117,6 @@ impl App {
             (true, true) => MIC_W + EMOJI_W + GIF_W,
             (true, false) => MIC_W + EMOJI_W,
             _ => 0.0,
-        } + if self.schedule_shown() {
-            SCHEDULE_W
-        } else {
-            0.0
         };
         self.composer.inset = (left, top);
         Ok(top
@@ -1175,10 +1171,6 @@ impl App {
         if self.gif_shown() && inside(gif_rect(top, bw), x - bx, y - by) {
             return Some(Part::Gif);
         }
-        if self.schedule_shown() && inside(schedule_rect(top, bw, self.gif_shown()), x - bx, y - by)
-        {
-            return Some(Part::Schedule);
-        }
         part_at(&tiles, &drafts, top, x - bx, y - by)
     }
 
@@ -1216,9 +1208,6 @@ impl App {
             out.extend([Part::Spoiler(k), Part::Remove(k)]);
         }
         out.push(Part::Attach);
-        if self.schedule_shown() {
-            out.push(Part::Schedule);
-        }
         if self.gif_shown() {
             out.push(Part::Gif);
         }

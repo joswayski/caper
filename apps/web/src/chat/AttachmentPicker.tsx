@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { AudioLines, Camera, FileText, FileUp, Images, Plus, X, type LucideIcon } from "lucide-react";
+import { AudioLines, CalendarClock, Camera, FileText, FileUp, Images, Plus, X, type LucideIcon } from "lucide-react";
 import { haptics } from "../haptics.ts";
 import {
   autoUpdate,
@@ -21,7 +21,7 @@ import {
 import { attachCapacity } from "./attach.ts";
 
 interface AttachChoice {
-  id: "camera" | "media" | "files" | "voice";
+  id: "camera" | "media" | "files" | "voice" | "schedule";
   label: string;
   Icon: LucideIcon;
   accept?: string;
@@ -37,44 +37,54 @@ const fileChoices: AttachChoice[] = [
   { id: "files", label: "Files", Icon: FileText },
 ];
 const voiceChoice: AttachChoice = { id: "voice", label: "Voice note", Icon: AudioLines };
+const scheduleChoice: AttachChoice = { id: "schedule", label: "Schedule message", Icon: CalendarClock };
 const desktopChoices: AttachChoice[] = [{ id: "files", label: "Upload a file", Icon: FileUp }];
 
 export const touchLayout = () => window.matchMedia("(max-width: 760px), (pointer: coarse)").matches;
 const hasCamera = () => window.matchMedia("(pointer: coarse)").matches;
 
 /**
- * The composer's attach drawer: a bottom sheet on touch layouts and a menu
- * above the button elsewhere. It stays openable at the limit, where it says
- * so and choices nudge that line instead of opening a picker that couldn't
- * add anything.
+ * The composer's `+` menu/drawer: a bottom sheet on touch layouts and a menu
+ * above the button elsewhere. Holds file/photo attachments, Voice note, and
+ * Schedule message so the composer row stays clean and spacious.
  */
 export default function AttachmentPicker({
   disabled,
+  filesEnabled = true,
   title,
   count,
   onAdd,
   onVoiceNote,
   voiceNoteDisabled = false,
   voiceNoteReason,
+  onSchedule,
+  scheduleDisabled = false,
+  scheduleReason,
   onPickingChange,
   onRestoreFocus,
 }: {
-  /** Uploads unavailable or the conversation is read-only (not the file limit). */
+  /** Menu cannot be opened (composer read-only or dictating). */
   disabled: boolean;
+  /** Whether file/photo uploads are available in this conversation. */
+  filesEnabled?: boolean;
   title: string;
   /** Files already in this draft. */
   count: number;
-  onAdd: (files: File[]) => void;
-  /** Starts an iMessage-style voice note recording in the composer pill. */
+  onAdd?: (files: File[]) => void;
+  /** Starts an inline voice note recording in the full-width composer pill. */
   onVoiceNote?: () => void;
   voiceNoteDisabled?: boolean;
   voiceNoteReason?: string;
+  /** Opens the Schedule message dialog for the current draft. */
+  onSchedule?: () => void;
+  scheduleDisabled?: boolean;
+  scheduleReason?: string;
   onPickingChange?: (picking: boolean) => void;
   onRestoreFocus?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const [drawer, setDrawer] = useState(false);
-  const [choices, setChoices] = useState(desktopChoices);
+  const [choices, setChoices] = useState<AttachChoice[]>(desktopChoices);
   const [picking, setPicking] = useState(false);
   const [nudges, setNudges] = useState(0);
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
@@ -91,8 +101,16 @@ export default function AttachmentPicker({
       if (next) {
         const touch = touchLayout();
         setDrawer(touch);
-        const base = touch ? fileChoices.filter((choice) => choice.id !== "camera" || hasCamera()) : desktopChoices;
-        setChoices(onVoiceNote ? [...base, voiceChoice] : base);
+        const base =
+          filesEnabled && onAdd
+            ? touch
+              ? fileChoices.filter((choice) => choice.id !== "camera" || hasCamera())
+              : desktopChoices
+            : [];
+        const extras: AttachChoice[] = [];
+        if (filesEnabled && onVoiceNote) extras.push(voiceChoice);
+        if (onSchedule) extras.push(scheduleChoice);
+        setChoices([...base, ...extras]);
         setNudges(0);
       }
       setOpen(next);
@@ -130,7 +148,17 @@ export default function AttachmentPicker({
       onVoiceNote();
       return;
     }
-    if (capacity.full) {
+    if (choice.id === "schedule") {
+      if (scheduleDisabled || !onSchedule) {
+        setNudges((value) => value + 1);
+        haptics.refuse();
+        return;
+      }
+      setOpen(false);
+      onSchedule();
+      return;
+    }
+    if (capacity.full || !onAdd) {
       // Restart the nudge on every attempt, and buzz phones.
       setNudges((value) => value + 1);
       haptics.refuse();
@@ -148,15 +176,15 @@ export default function AttachmentPicker({
         ref={refs.setFloating}
         style={drawer ? undefined : floatingStyles}
         className={`chat-attach-drawer${drawer ? " chat-attach-drawer-sheet" : ""}`}
-        aria-label="Attach"
-        data-full={capacity.full || undefined}
+        aria-label="More actions"
+        data-full={(filesEnabled && capacity.full) || undefined}
         {...getFloatingProps()}
       >
         {drawer && <div className="chat-drawer-handle" aria-hidden="true" />}
-        {(drawer || capacity.full) && (
+        {(drawer || (filesEnabled && capacity.full)) && (
           <div className="chat-attach-heading">
-            {drawer && <strong>Attach</strong>}
-            {capacity.hint && (
+            {drawer && <strong>Add to message</strong>}
+            {filesEnabled && capacity.hint && (
               <p
                 key={nudges}
                 className="chat-attach-hint"
@@ -182,7 +210,10 @@ export default function AttachmentPicker({
         )}
         <div className="chat-attach-options">
           {choices.map((choice, index) => {
-            const itemDisabled = choice.id === "voice" ? voiceNoteDisabled : capacity.full;
+            const itemDisabled =
+              choice.id === "voice" ? voiceNoteDisabled : choice.id === "schedule" ? scheduleDisabled : capacity.full;
+            const itemTitle =
+              choice.id === "voice" ? voiceNoteReason : choice.id === "schedule" ? scheduleReason : undefined;
             return (
               <button
                 key={choice.id}
@@ -191,7 +222,7 @@ export default function AttachmentPicker({
                 }}
                 type="button"
                 aria-disabled={itemDisabled || undefined}
-                title={choice.id === "voice" ? voiceNoteReason : undefined}
+                title={itemTitle}
                 tabIndex={activeIndex === index || (activeIndex === null && index === 0) ? 0 : -1}
                 {...getItemProps({ onClick: () => choose(choice) })}
               >
