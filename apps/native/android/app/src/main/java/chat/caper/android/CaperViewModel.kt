@@ -378,7 +378,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     private val pinWorkers = mutableMapOf<String, Job>()
     private var reactionIntentVersion = 0L
     private var directRefresh: Job? = null
-    private var urlRefresh: Job? = null
+    private var urlRefreshJob: Job? = null
     private var voiceActivityRefresh: Job? = null
     private var peopleRefresh: Job? = null
     private var pendingDirectIntent: String? = null
@@ -2397,8 +2397,8 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         if (!active) {
             directRefresh?.cancel()
             directRefresh = null
-            urlRefresh?.cancel()
-            urlRefresh = null
+            urlRefreshJob?.cancel()
+            urlRefreshJob = null
             presenceTimeout?.cancel()
             presenceTimeout = null
             gatewayStatus?.cancel()
@@ -2421,10 +2421,10 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         if (accountToken != null) startDirectRefresh(immediate = false)
         refreshDirectConversations()
         refreshExpiringUrls()
-        urlRefresh?.cancel()
+        urlRefreshJob?.cancel()
         // Message file links live 1–2 hours and refresh 10 minutes before expiry; checking every
         // 5 minutes while foregrounded keeps a long-open screen inside that window.
-        urlRefresh = viewModelScope.launch { while (true) { delay(5 * 60_000L); if (foreground) refreshExpiringUrls() } }
+        urlRefreshJob = viewModelScope.launch { while (true) { delay(5 * 60_000L); if (foreground) refreshExpiringUrls() } }
         // The zone may have changed while away.
         reportTimeZone()
         mutable.value.selectedChannel?.id?.let { renewDraftUploads(it) }
