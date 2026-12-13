@@ -42,7 +42,7 @@ import {
 const repositoryUrl = "https://github.com/joswayski/caper";
 const xUrl = "https://x.com/josevalerio";
 const contactEmail = "jose@caper.chat";
-const feedbackInviteUrl = "https://caper.chat/invite/uz3HFpD8jV";
+const feedbackInviteUrl = "https://caper.chat/invite/feedback";
 const rotatingWords = ["people", "friends", "teammates", "family", "group"];
 
 type HomeProps = {
