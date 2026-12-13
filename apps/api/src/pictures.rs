@@ -683,13 +683,25 @@ pub(crate) async fn remove_icon(
     Ok(Json(crate::spaces::summary(pool, id).await?))
 }
 
-/// Loads every person's current custom picture (`avatarAsset`) referenced in
-/// `values` without mutating `values`, so callers can run it concurrently with
-/// independent attachment lookups.
+/// A referenced account as it is now: its custom picture and whether it is on
+/// the Caper feedback team (the ADMIN badge).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Current {
+    pub(crate) asset: Option<String>,
+    pub(crate) admin: bool,
+}
+
+/// Current state per account ID, from [`load_people`].
+pub(crate) type People = std::collections::HashMap<String, Current>;
+
+/// Loads every existing account referenced in `values` with its current
+/// custom picture (`avatarAsset`) and ADMIN status, without mutating
+/// `values`, so callers can run it concurrently with independent attachment
+/// lookups.
 pub(crate) async fn load_people<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     values: &[Value],
-) -> Result<std::collections::HashMap<String, String>, sqlx::Error> {
+) -> Result<People, sqlx::Error> {
     let mut ids = std::collections::HashSet::new();
     for value in values {
         people(value, &mut |id| {
@@ -697,41 +709,43 @@ pub(crate) async fn load_people<'e>(
         });
     }
     if ids.is_empty() {
-        return Ok(std::collections::HashMap::new());
+        return Ok(People::new());
     }
     let ids: Vec<String> = ids.into_iter().collect();
-    Ok(sqlx::query_as(
-        "SELECT external_id, avatar_asset FROM public.users
-         WHERE external_id = ANY($1) AND avatar_asset IS NOT NULL AND deleted_at IS NULL",
+    let rows: Vec<(String, Option<String>, bool)> = sqlx::query_as(
+        "SELECT u.external_id, u.avatar_asset,
+                EXISTS(SELECT 1 FROM public.feedback_team f WHERE f.user_id=u.id AND f.deleted_at IS NULL)
+         FROM public.users u
+         WHERE u.external_id = ANY($1) AND u.deleted_at IS NULL",
     )
     .bind(&ids)
     .fetch_all(executor)
-    .await?
-    .into_iter()
-    .collect())
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, asset, admin)| (id, Current { asset, admin }))
+        .collect())
 }
 
 /// Applies the map returned by [`load_people`] to `values`.
-pub(crate) fn apply_people(
-    values: &mut [Value],
-    pictures: &std::collections::HashMap<String, String>,
-) {
+pub(crate) fn apply_people(values: &mut [Value], people: &People) {
     for value in values.iter_mut() {
-        set_pictures(value, pictures);
+        set_pictures(value, people);
     }
 }
 
 /// Sets every person's current custom picture (`avatarAsset`) in messages
 /// and events by account ID, including nested people: thread participants,
 /// reply and forward authors. Stored payloads never keep a picture, so a
-/// changed or removed one is never shown from an old snapshot. One query.
+/// changed or removed one is never shown from an old snapshot. Message
+/// authors also take their current ADMIN status. One query.
 pub(crate) async fn enrich_people<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     values: &mut [Value],
 ) -> Result<(), sqlx::Error> {
-    let pictures = load_people(executor, values).await?;
-    if !pictures.is_empty() || values.iter().any(has_person) {
-        apply_people(values, &pictures);
+    let people = load_people(executor, values).await?;
+    if !people.is_empty() || values.iter().any(has_person) {
+        apply_people(values, &people);
     }
     Ok(())
 }
@@ -745,19 +759,15 @@ fn has_person(value: &Value) -> bool {
 }
 
 /// `enrich_people` without its query, for a payload whose only person is `id`
-/// and whose current picture (`asset`) the caller already read. Returns false,
-/// leaving `value` untouched, when it names anyone else.
-pub(crate) fn enrich_known(value: &mut Value, id: &str, asset: Option<&str>) -> bool {
+/// and whose current state the caller already read. Returns false, leaving
+/// `value` untouched, when it names anyone else.
+pub(crate) fn enrich_known(value: &mut Value, id: &str, current: Current) -> bool {
     let mut others = false;
     people(value, &mut |found| others |= found != id);
     if others {
         return false;
     }
-    let pictures = asset
-        .map(|asset| (id.to_owned(), asset.to_owned()))
-        .into_iter()
-        .collect();
-    set_pictures(value, &pictures);
+    set_pictures(value, &People::from([(id.to_owned(), current)]));
     true
 }
 
@@ -788,11 +798,12 @@ fn people(value: &Value, found: &mut impl FnMut(&str)) {
     }
 }
 
-fn set_pictures(value: &mut Value, pictures: &std::collections::HashMap<String, String>) {
+fn set_pictures(value: &mut Value, people: &People) {
     match value {
         Value::Object(object) => {
             if let Some(id) = person(object) {
-                match pictures.get(id) {
+                let current = people.get(id);
+                match current.and_then(|current| current.asset.as_deref()) {
                     Some(asset) => {
                         let asset = json!(asset);
                         object.insert("avatarAsset".into(), asset);
@@ -801,14 +812,25 @@ fn set_pictures(value: &mut Value, pictures: &std::collections::HashMap<String, 
                         object.remove("avatarAsset");
                     }
                 }
+                // Message authors (accounts, never guests) show the ADMIN
+                // badge for who they are now, not when the message was sent.
+                if let Some(current) = current
+                    && object.get("isGuest") == Some(&Value::Bool(false))
+                {
+                    if current.admin {
+                        object.insert("admin".into(), Value::Bool(true));
+                    } else {
+                        object.remove("admin");
+                    }
+                }
             }
             for child in object.values_mut() {
-                set_pictures(child, pictures);
+                set_pictures(child, people);
             }
         }
         Value::Array(items) => {
             for item in items {
-                set_pictures(item, pictures);
+                set_pictures(item, people);
             }
         }
         _ => {}

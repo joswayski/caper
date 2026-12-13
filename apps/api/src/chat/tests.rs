@@ -3424,6 +3424,17 @@ async fn history_shows_current_display_names_but_stores_the_original(pool: PgPoo
         .await
         .unwrap();
     assert_eq!(history["messages"][0]["author"]["name"], "Alice Renamed");
+    assert!(history["messages"][0]["author"].get("admin").is_none());
+    // Joining the feedback team badges messages sent before it.
+    sqlx::query("INSERT INTO public.feedback_team(user_id) VALUES($1)")
+        .bind(alice)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let history = history_page(&pool, "names-channel", None, Some(bob))
+        .await
+        .unwrap();
+    assert_eq!(history["messages"][0]["author"]["admin"], true);
     // An idempotent retry answers with the same current identity.
     let retried = persist(&pool, "names-channel", "alice", retry, "hello")
         .await

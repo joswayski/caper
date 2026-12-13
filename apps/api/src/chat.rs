@@ -935,8 +935,13 @@ async fn send(
         .as_str()
         .unwrap_or_default()
         .to_owned();
+    // The send just stamped the author's current ADMIN status.
+    let current = crate::pictures::Current {
+        asset: avatar_asset,
+        admin: payload["author"]["admin"] == true,
+    };
     let payload = if payload.get("replyTo").is_none()
-        && crate::pictures::enrich_known(&mut payload, &author, avatar_asset.as_deref())
+        && crate::pictures::enrich_known(&mut payload, &author, current)
     {
         payload
     } else {

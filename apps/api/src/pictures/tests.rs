@@ -386,7 +386,13 @@ fn people_are_found_by_account_id_wherever_they_are_nested() {
     assert_eq!(found, ["u1", "u1", "u2", "u3"]);
 
     let mut message = message;
-    let pictures = std::collections::HashMap::from([("u2".to_owned(), "p2".to_owned())]);
+    let pictures = People::from([(
+        "u2".to_owned(),
+        Current {
+            asset: Some("p2".to_owned()),
+            admin: false,
+        },
+    )]);
     set_pictures(&mut message, &pictures);
     assert!(message["author"].get("avatarAsset").is_none());
     assert_eq!(message["thread"]["participants"][0]["avatarAsset"], "p2");
@@ -396,6 +402,33 @@ fn people_are_found_by_account_id_wherever_they_are_nested() {
             .get("avatarAsset")
             .is_none()
     );
+}
+
+#[test]
+fn message_authors_show_their_current_admin_badge() {
+    // A team member's message stored before they joined, a stale badge from
+    // someone who left, a guest and a member list entry.
+    let mut values = [
+        json!({"author": {"id": "team", "name": "Jose", "isGuest": false, "avatarId": 1},
+               "replyTo": {"author": {"id": "former", "name": "Ex", "isGuest": false, "avatarId": 2, "admin": true}}}),
+        json!({"author": {"id": "team", "name": "Guest", "isGuest": true, "avatarId": 3}}),
+        json!({"members": [{"id": "team", "username": "jose", "avatarId": 1, "admin": false}]}),
+    ];
+    let people = People::from([
+        (
+            "team".to_owned(),
+            Current {
+                asset: None,
+                admin: true,
+            },
+        ),
+        ("former".to_owned(), Current::default()),
+    ]);
+    apply_people(&mut values, &people);
+    assert_eq!(values[0]["author"]["admin"], true);
+    assert!(values[0]["replyTo"]["author"].get("admin").is_none());
+    assert!(values[1]["author"].get("admin").is_none());
+    assert_eq!(values[2]["members"][0]["admin"], false);
 }
 
 #[tokio::test]
@@ -437,17 +470,21 @@ fn known_author_pictures_match_the_lookup_and_defer_to_it_for_others() {
     let picture = "a".repeat(ID_LENGTH);
     let author = json!({"id": "me", "avatarId": 3});
     let mut message = json!({"author": author, "thread": {"participants": [author]}});
-    assert!(enrich_known(&mut message, "me", Some(&picture)));
+    let current = |asset: Option<&str>| Current {
+        asset: asset.map(str::to_owned),
+        admin: false,
+    };
+    assert!(enrich_known(&mut message, "me", current(Some(&picture))));
     assert_eq!(message["author"]["avatarAsset"], picture.as_str());
     assert_eq!(
         message["thread"]["participants"][0]["avatarAsset"],
         picture.as_str()
     );
-    assert!(enrich_known(&mut message, "me", None));
+    assert!(enrich_known(&mut message, "me", current(None)));
     assert!(message["author"].get("avatarAsset").is_none());
     // Anyone else needs `enrich_people`; nothing is touched.
     let mut reply = json!({"author": author, "thread": {"participants": [author, {"id": "you", "avatarId": null}]}});
     let before = reply.clone();
-    assert!(!enrich_known(&mut reply, "me", Some(&picture)));
+    assert!(!enrich_known(&mut reply, "me", current(Some(&picture))));
     assert_eq!(reply, before);
 }
