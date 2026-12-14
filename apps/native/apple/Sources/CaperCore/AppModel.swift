@@ -5576,7 +5576,7 @@ public final class ChatModel {
         // delayed connection indicator. `error` is reserved for durable
         // history, session, subscription and send failures. Gateway reports a
         // rejected subscription with connected state, not reconnecting.
-        if state == .connected, let error { self.error = error }
+        if state == .connected, let error { self.error = FriendlyError.message(for: GatewayFailure(status: 0, message: error, code: nil)) }
         // A send whose outcome was unknown (the connection dropped) goes again
         // once the connection is back, as the same command and clientMessageId,
         // so a send that did land is not duplicated. Refusals and failed
@@ -5764,7 +5764,7 @@ public final class ChatModel {
             do { chatSession = try await sessionRequest } catch {
                 if let apiError = error as? APIError, [401, 403, 404].contains(apiError.status) { throw error }
                 chatSession = nil
-                sessionFailure = error.localizedDescription
+                sessionFailure = FriendlyError.message(for: error)
             }
             let signedIn = await api.isSignedIn
             // A late failure from a channel opened earlier never reaches the current one.
@@ -5856,7 +5856,7 @@ public final class ChatModel {
                 discardStagedFiles(channelID: channelID)
                 onAccessRevoked?(channelID)
             }
-            self.error = error.localizedDescription
+            self.error = FriendlyError.message(for: error)
             loadFailed = messages.isEmpty
         }
         if generation == requestGeneration { loading = false }
@@ -5889,7 +5889,7 @@ public final class ChatModel {
             session = chatSession; sessionError = nil
         } catch {
             guard generation == requestGeneration else { return }
-            sessionError = error.localizedDescription
+            sessionError = FriendlyError.message(for: error)
         }
     }
 
@@ -5913,8 +5913,8 @@ public final class ChatModel {
                 onAccessRevoked?(channelID)
                 await stop()
                 guard generation == requestGeneration + 1 else { return }
-                self.error = error.localizedDescription
-            } else { olderError = error.localizedDescription }
+                self.error = FriendlyError.message(for: error)
+            } else { olderError = FriendlyError.message(for: error) }
         }
     }
 
@@ -5969,7 +5969,7 @@ public final class ChatModel {
             focusedMessageID = id; focusRevision += 1; focusedAt = Date()
             return true
         } catch {
-            if generation == requestGeneration && request == historyAnchorRequest { jumpError = error.localizedDescription }
+            if generation == requestGeneration && request == historyAnchorRequest { jumpError = FriendlyError.message(for: error) }
             return false
         }
     }
@@ -5985,7 +5985,7 @@ public final class ChatModel {
             threadOnlyRows.subtract(page.messages.map(\.id)); merge(page.messages)
             hasNewer = page.hasNewer; windowEnd = page.hasNewer ? page.messages.last?.seq ?? windowEnd : nil
         } catch {
-            if generation == requestGeneration && request == historyAnchorRequest { self.error = error.localizedDescription }
+            if generation == requestGeneration && request == historyAnchorRequest { self.error = FriendlyError.message(for: error) }
         }
     }
 
@@ -6028,7 +6028,7 @@ public final class ChatModel {
             if let denied = error as? APIError, [401, 403, 404].contains(denied.status) {
                 closeThread(); await retryLoad(); return
             }
-            threadError = error.localizedDescription
+            threadError = FriendlyError.message(for: error)
         }
         if request == threadRequest { threadLoading = false }
     }
@@ -6660,6 +6660,12 @@ public final class ChatModel {
             onAccessRevoked?(eventChannelID)
             return
         }
+        // The gateway gave up on this feed after retrying: reload history and
+        // subscribe again, as web does, instead of going quiet.
+        if type == "subscription.error" {
+            requestResync(generation: eventGeneration, channelID: eventChannelID)
+            return
+        }
         if type == "typing.updated",
            event["channelId"] as? String == eventChannelID,
            let rawAuthor = event["author"],
@@ -6825,7 +6831,7 @@ public final class ChatModel {
                     await self.preview(history: history)
                 } catch {
                     guard self.generation == expectedGeneration, self.channelID == expectedChannelID, self.isPreview else { return }
-                    self.error = error.localizedDescription
+                    self.error = FriendlyError.message(for: error)
                 }
             } else {
                 await self.open(channelID: expectedChannelID, displayName: name, preservingPending: true, prepared: nil)

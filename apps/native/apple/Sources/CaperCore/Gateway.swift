@@ -64,7 +64,13 @@ public actor Gateway {
         let handler: Handler
         var appliedPosition: UInt64?
         var revision: Int?
+        var retries = 0
+        var retryTask: Task<Void, Never>?
     }
+
+    /// Web's MAX_SUBSCRIPTION_RETRIES: a feed the gateway briefly couldn't start
+    /// (502–504) subscribes again before its owner hears the error.
+    static let maxSubscriptionRetries = 8
 
     private struct StreamSubscription {
         var subscribed = false
@@ -229,7 +235,7 @@ public actor Gateway {
     }
 
     public func unsubscribe(_ id: String) async {
-        subscriptions.removeValue(forKey: id)
+        subscriptions.removeValue(forKey: id)?.retryTask?.cancel()
         if let active, active.hello { try? await send(["type": "unsubscribe", "id": id], on: active) }
         if let candidate, candidate.hello { try? await send(["type": "unsubscribe", "id": id], on: candidate) }
         active?.subscriptions.removeValue(forKey: id); candidate?.subscriptions.removeValue(forKey: id)
@@ -358,6 +364,7 @@ public actor Gateway {
         case "subscribed":
             guard let id = frame["id"] as? String, let logical = subscriptions[id], var value = stream.subscriptions[id] else { return }
             value.subscribed = true; stream.subscriptions[id] = value
+            if stream === active { subscriptions[id]?.retries = 0 }
             // The profiles feed has no `ready` or replay of its own: its handler
             // hears `ready` once the active stream has it, to reload what it
             // may have missed. A seamless handoff's candidate needs no reload.
@@ -371,6 +378,10 @@ public actor Gateway {
             guard let id = frame["id"] as? String, let subscription = subscriptions[id] else { return }
             if subscription.frame["kind"] as? String == "profiles" { await dropOptional(id, subscription: subscription, frame: frame); return }
             if stream === candidate { await failed(stream); return }
+            if [502, 503, 504].contains(frame["status"] as? Int ?? 0), subscription.retries < Self.maxSubscriptionRetries {
+                retrySubscription(id, on: stream); return
+            }
+            subscription.retryTask?.cancel()
             subscriptions.removeValue(forKey: id)
             await subscription.handler(["type": "subscription.error", "status": frame["status"] as? Int ?? 0,
                                         "error": frame["error"] as? String ?? "Live updates failed."])
@@ -519,6 +530,28 @@ public actor Gateway {
     private func reconnect(replacement: Bool) {
         reconnectTask = nil
         open(replacement: replacement && active != nil)
+    }
+
+    /// Web's backoff: 250 ms doubling to 4 s, ±25% jitter. Only the stream that
+    /// refused it resends; a replacement stream subscribes everything on hello.
+    private func retrySubscription(_ id: String, on stream: Stream) {
+        guard var subscription = subscriptions[id] else { return }
+        subscription.retryTask?.cancel()
+        let milliseconds = Double(min(250 << subscription.retries, 4_000)) * Double.random(in: 0.75...1.25)
+        subscription.retries += 1
+        subscription.retryTask = Task { [weak self, weak stream] in
+            try? await Task.sleep(for: .milliseconds(Int(milliseconds)))
+            guard !Task.isCancelled, let self, let stream else { return }
+            await self.resendSubscription(id, on: stream)
+        }
+        subscriptions[id] = subscription
+    }
+
+    private func resendSubscription(_ id: String, on stream: Stream) async {
+        guard subscriptions[id] != nil else { return }
+        subscriptions[id]?.retryTask = nil
+        guard stream === active, stream.hello, !stream.closed else { return }
+        do { try await sendSubscription(id, on: stream) } catch { await failed(stream) }
     }
 
     private func sendSubscription(_ id: String, on stream: Stream) async throws {

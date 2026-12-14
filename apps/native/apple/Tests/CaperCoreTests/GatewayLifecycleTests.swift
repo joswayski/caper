@@ -367,6 +367,28 @@ final class GatewayLifecycleTests: XCTestCase {
         await subject.stop()
     }
 
+    func testUnavailableSubscriptionIsSentAgainWithoutPublishingAnError() async {
+        let factory = SocketFactory(); var messages: [String] = []; var chatEvents: [String] = []
+        let subject = Gateway(baseURL: URL(string: "https://caper.invalid")!, socketFactory: { factory.make($0) },
+                              token: { nil }, state: { _, message in if let message { messages.append(message) } })
+        _ = await subject.subscribeChat(channelID: "chat", after: "4") { if let type = $0["type"] as? String { chatEvents.append(type) } }
+        await eventually { factory.socket(0) != nil }; let socket = factory.socket(0)!; socket.push(["type": "hello"])
+        let id = await subscribeID(socket, kind: "chat")
+        socket.push(["type": "error", "id": id, "status": 503, "error": "messages unavailable"])
+        await eventually("resubscribed") { socket.frames(type: "subscribe").filter { $0["id"] as? String == id }.count == 2 }
+        XCTAssertEqual(socket.frames(type: "subscribe").last?["after"] as? String, "4", "the retry resumes from the same cursor")
+        socket.push(["type": "subscribed", "id": id]); socket.push(["type": "event", "id": id, "event": ["type": "ready", "cursor": "4"]])
+        await eventually { chatEvents == ["ready"] }
+        XCTAssertTrue(messages.isEmpty, "a retried outage is not shown as an error")
+        XCTAssertFalse(socket.cancelled)
+        // A denial is never retried.
+        socket.push(["type": "error", "id": id, "status": 403, "error": "channel access denied"])
+        await eventually { chatEvents == ["ready", "subscription.error"] }
+        XCTAssertEqual(messages, ["channel access denied"])
+        XCTAssertEqual(socket.frames(type: "subscribe").count, 2)
+        await subject.stop()
+    }
+
     func testProfilesFeedUsesItsFixedIDAndAnOlderGatewayOnlyDropsIt() async {
         let factory = SocketFactory(); var messages: [String] = []; var profileEvents: [String] = []; var chatEvents = 0
         let subject = Gateway(baseURL: URL(string: "https://caper.invalid")!, socketFactory: { factory.make($0) },
