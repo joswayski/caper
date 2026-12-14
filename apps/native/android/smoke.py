@@ -606,7 +606,8 @@ def main() -> None:
     reveal("Notifications", anchor="Log out", up=True)
     tap(text="Notifications")
     notifications = capture("caper-android-settings-notifications", "Do Not Disturb")
-    assert find(notifications, text="Off") is not None, "Do Not Disturb starts off"
+    dnd = toggle(notifications, "Do Not Disturb")
+    assert dnd is not None and dnd.get("checked") == "false", "Do Not Disturb is a switch that starts off"
     assert find(notifications, text="Until tomorrow morning") is not None, "Missing Do Not Disturb preset"
     voice_started = find(notifications, description="When a voice call starts in a space")
     assert voice_started is not None and voice_started.get("class") == "android.widget.CheckBox", "Checkbox is named"
@@ -614,13 +615,9 @@ def main() -> None:
     adb("shell", "input", "keyevent", "KEYCODE_BACK")
     wait_for(text="Voice & audio")
     tap(text="Voice & audio")
-    audio_settings = capture("caper-android-audio-settings", "Audio test")
-    assert find(audio_settings, text="Connection details") is None, (
-        "Connection details are only offered while connected"
-    )
-    tap(text="Audio test")
+    # Voice & audio is one page: device pickers, volumes and the microphone test, without a separate dialog.
     audio = capture("caper-android-audio-prejoin", "Only you can hear audio tests.")
-    for label in ("Test microphone volume", "Voice processing", "Test speaker volume"):
+    for label in ("Input volume", "Output volume", "Voice processing"):
         assert find(audio, description=label) is not None, f"Missing labeled slider: {label}"
     for label in (
         "Microphone volume",
@@ -642,11 +639,11 @@ def main() -> None:
     ):
         assert find(audio, contains=removed) is None, f"Unexpected explanatory copy: {removed}"
     # Compact pickers (#725): the current device beside each volume, never an expanded route list.
-    for label in ("Microphone", "Audio output", "Microphone follows the communication route."):
+    for label in ("Microphone", "Audio output", "Uses the same device as audio output."):
         assert find(audio, text=label) is not None, f"Missing compact device picker copy: {label}"
-    assert find(audio, text="Connection details") is None
+    assert find(audio, text="Connection details") is None, "Connection details are only offered while connected"
     assert find(audio, text="25%") is not None
-    output = find(audio, description="Test speaker volume")
+    output = find(audio, description="Output volume")
     left, top, right, bottom = map(int, re.findall(r"\d+", output.attrib["bounds"]))
     # Compose's accessibility bounds include padding outside the touch track.
     # Drag the current 100% thumb past the minimum instead of tapping padding;
@@ -662,15 +659,14 @@ def main() -> None:
         "500",
     )
     wait_for(text="0%")
-    # The microphone test sits below the fold of the tall dialog.
+    # The microphone test sits below the fold of the tall page.
     lower = reveal("Test microphone", anchor="Only you can hear audio tests.")
-    assert find(lower, text="Input level") is not None, "Missing audio test copy: Input level"
-    # Closing the Audio test returns to Settings → Voice & audio.
-    tap(description="Close Audio test")
-    tap(text="Audio test")
+    assert find(lower, description="Microphone level inactive") is not None, "Missing the microphone level meter"
+    # Leaving and reopening Voice & audio keeps the saved output volume.
+    tap(description="Back to Settings")
+    tap(text="Voice & audio")
     capture("caper-android-audio-prejoin-zero-output", "0%")
     reveal("Test microphone", anchor="Only you can hear audio tests.")
-    tap(description="Close Audio test")
     tap(description="Back to Settings")
     tap(description="Close Settings")
 
@@ -826,10 +822,8 @@ def main() -> None:
     wait_for(text="planning")
     tap(description="User Settings")
     tap(text="Voice & audio")
-    tap(text="Audio test")
     audio_narrow = capture("caper-android-audio-prejoin-narrow", "Only you can hear audio tests.")
-    assert find(audio_narrow, description="Test microphone volume") is not None
-    tap(description="Close Audio test")
+    assert find(audio_narrow, description="Input volume") is not None
     # Back from a page returns to Settings, and from Settings to the app.
     adb("shell", "input", "keyevent", "KEYCODE_BACK")
     wait_for(description="Close Settings")
