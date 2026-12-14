@@ -93,7 +93,7 @@ public struct CaperThemeDocument: Codable, Equatable, Sendable {
     public static let obsidian = CaperThemeDocument(
         schema: "caper.theme.v1",
         id: "obsidian",
-        name: "Night",
+        name: "Dark",
         appearance: "dark",
         surfaces: .init(
             frame: "#090a0c", base: "#111216", sidebar: "#0d0e11", sidebarRaised: "#17191f",
@@ -106,7 +106,7 @@ public struct CaperThemeDocument: Codable, Equatable, Sendable {
         accent: .init(primary: "#4e7835", bright: "#77a659", softText: "#b9d9a3", surface: "#172314", border: "#3f612c"),
         brand: .init(caper: "#638e46", caperBright: "#7aa85c", resizeHighlight: "#2e3430"),
         status: .init(
-            voice: "#4cc970", pin: "#e2c36b", pinWash: "rgb(226 195 107 / 7%)", idle: "#d8a64f",
+            voice: "#4cc970", pin: "#e2c36b", pinWash: "rgb(226 195 107 / 11%)", idle: "#d8a64f",
             errorText: "#ff9685", danger: "#cf4254", dangerHover: "#e45265", dangerWash: "rgb(207 66 84 / 15%)",
             onDanger: "#ffffff", voiceOff: "#ff6e7f", voiceOffIcon: "#eb5265", voiceOffWash: "rgb(235 82 101 / 16%)"
         ),
@@ -116,7 +116,7 @@ public struct CaperThemeDocument: Codable, Equatable, Sendable {
     public static let paper = CaperThemeDocument(
         schema: "caper.theme.v1",
         id: "paper",
-        name: "Day",
+        name: "Light",
         appearance: "light",
         surfaces: .init(
             frame: "#eceef2", base: "#ffffff", sidebar: "#f1f2f6", sidebarRaised: "#e5e7ed",
@@ -129,7 +129,7 @@ public struct CaperThemeDocument: Codable, Equatable, Sendable {
         accent: .init(primary: "#456c2d", bright: "#3a5d24", softText: "#264215", surface: "#eaf1e5", border: "#a1be8d"),
         brand: .init(caper: "#567d3b", caperBright: "#476b2f", resizeHighlight: "#cdd3c9"),
         status: .init(
-            voice: "#238742", pin: "#b58918", pinWash: "rgb(181 137 24 / 10%)", idle: "#b47819",
+            voice: "#238742", pin: "#b58918", pinWash: "rgb(181 137 24 / 13%)", idle: "#b47819",
             errorText: "#c23244", danger: "#c83c4e", dangerHover: "#ad2b3d", dangerWash: "rgb(200 60 78 / 12%)",
             onDanger: "#ffffff", voiceOff: "#d63b4e", voiceOffIcon: "#d63b4e", voiceOffWash: "rgb(214 59 78 / 12%)"
         ),

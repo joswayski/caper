@@ -5582,6 +5582,12 @@ impl App {
                     let top = rows
                         .row(i)
                         .map_or(0.0, |r| list::highlight_top(r, c.messages[i].grouped));
+                    let pinned = c.messages[i].pinned_by.is_some();
+                    if pinned {
+                        let (rgb, alpha) = theme::pin_wash();
+                        let wash = dc.CreateSolidColorBrush(&gfx::color(rgb, alpha), None)?;
+                        dc.FillRectangle(&rect(0.0, y + top, lw, y + h), &wash);
+                    }
                     if focused == Some(i) {
                         g.brushes.focused.SetColor(&focus_color);
                         dc.FillRectangle(&rect(0.0, y + top, lw, y + h), &g.brushes.focused);
@@ -5594,6 +5600,9 @@ impl App {
                         g.brushes.terracotta.SetOpacity(strength);
                         dc.FillRectangle(&rect(0.0, y + top, 3.0, y + h), &g.brushes.terracotta);
                         g.brushes.terracotta.SetOpacity(1.0);
+                    } else if pinned {
+                        let gold = g.solid(theme::pin_gold())?;
+                        dc.FillRectangle(&rect(0.0, y + top, 3.0, y + h), &gold);
                     }
                     list::draw_row(g, dc, c, rows, i, y, rs, media.as_mut())?;
                     if hover == Some(i) || focused == Some(i) {

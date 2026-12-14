@@ -62,7 +62,7 @@ import SwiftUI
         let useSheet = !parityMode && parent != nil && parent?.attachedSheet == nil
         if window == nil {
             let window = AppKitSettingsSheetWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 540, height: 600),
+                contentRect: NSRect(x: 0, y: 0, width: 760, height: 600),
                 styleMask: useSheet ? [.titled] : [.titled, .closable],
                 backing: .buffered,
                 defer: false
@@ -82,7 +82,7 @@ import SwiftUI
                 updater: updater,
                 onClose: { [weak self] in self?.dismiss() }
             )
-            window.setContentSize(NSSize(width: 540, height: 600))
+            window.setContentSize(NSSize(width: 760, height: 600))
             window.center()
             self.window = window
         }
@@ -207,7 +207,7 @@ import SwiftUI
         wantsLayer = true
         setAccessibilityElement(true)
         setAccessibilityRole(.radioButton)
-        setAccessibilityLabel("\(preset.name) (\(preset.isLight ? "Light" : "Dark"))")
+        setAccessibilityLabel(preset.name)
         setAccessibilityValue(0)
         setAccessibilityIdentifier("appearance-theme-\(preset.id)")
         NSLayoutConstraint.activate([
@@ -356,25 +356,40 @@ import SwiftUI
             .font: AppKitKit.font(13, weight: .bold),
             .foregroundColor: AppKitKit.text,
         ]
-        let tagAttrs: [NSAttributedString.Key: Any] = [
-            .font: AppKitKit.font(11.5, weight: .medium),
-            .foregroundColor: AppKitKit.muted,
-        ]
         let titleStr = NSAttributedString(string: preset.name, attributes: titleAttrs)
-        let tagStr = NSAttributedString(string: preset.isLight ? "Light" : "Dark", attributes: tagAttrs)
         let metaY = swatchRect.maxY + 9
         titleStr.draw(at: NSPoint(x: cardRect.minX + 12, y: metaY))
-        let tagSize = tagStr.size()
-        tagStr.draw(at: NSPoint(x: cardRect.maxX - 12 - tagSize.width, y: metaY + 1))
     }
 }
 
-/// Every client's Settings sections in order: Profile, Typing status, Appearance,
-/// Notifications, Voice & audio, Startup, Privacy & blocked accounts, About
-/// and Log out, under a header that stays put while they scroll. Edit profile,
-/// Notifications, Privacy and the audio dialogs open as pages in this window;
-/// their close (or Escape) returns here.
+/// Sidebar-navigated Settings window: Account, Appearance, Notifications,
+/// Voice & audio (with embedded audio controls and unified microphone studio),
+/// Startup, Privacy, and About. Sub-pages (Notifications, Privacy, Edit profile)
+/// open inside this window and Escape returns here.
 @MainActor private final class AppKitSettingsController: NSViewController {
+    private enum Category: Int, CaseIterable {
+        case account, appearance, notifications, voice, startup, privacy, about
+
+        var title: String {
+            switch self {
+            case .account: return "Account"
+            case .appearance: return "Appearance"
+            case .notifications: return NotificationLabels.notifications
+            case .voice: return "Voice & audio"
+            case .startup: return "Startup"
+            case .privacy: return "Privacy"
+            case .about: return "About"
+            }
+        }
+
+        var requiresAccount: Bool {
+            switch self {
+            case .account, .notifications, .privacy: return true
+            case .appearance, .voice, .startup, .about: return false
+            }
+        }
+    }
+
     private let model: AppModel
     private let whatsNew: WhatsNewModel
     private let loginItem: CaperLoginItem
@@ -384,6 +399,13 @@ import SwiftUI
     private let closing = DesktopWindowSettings.shared
     private let themeStore = CaperThemeStore.shared
     private let observation = AppKitObservation()
+
+    private var activeCategory: Category = .account
+    private var navButtons: [Category: AppKitKitButton] = [:]
+    private var categoryPanes: [Category: NSView] = [:]
+    private let sidebarView = NSView()
+    private let sidebarDivider = NSView()
+    private let paneContainer = NSView()
 
     private lazy var header = AppKitDialogHeader(title: "Settings", closeLabel: "Close settings") { [weak self] in self?.onClose() }
     private lazy var obsidianCard = AppKitThemePresetCard(preset: .obsidian) { [weak self] in
@@ -428,19 +450,7 @@ import SwiftUI
         guard let self else { return }
         self.showPage(AppKitNotificationsDialog(model: self.model, close: { [weak self] in self?.closePage() }))
     }
-    /// Your call's input and output volume: they apply now in a call and to the next one.
-    private let inputGainLabel = AppKitKit.label("", size: 12), outputGainLabel = AppKitKit.label("", size: 12)
-    private lazy var inputGain = AppKitCaperSlider(value: 100, minValue: 0, maxValue: 200, defaultValue: 100) { [weak self] next in
-        self?.model.voice.setInputGain(Int(next.rounded()))
-    }
-    private lazy var outputGain = AppKitCaperSlider(value: 100, minValue: 0, maxValue: 200, defaultValue: 100) { [weak self] next in
-        self?.model.voice.setOutputGain(Int(next.rounded()))
-    }
-    private lazy var audioTest = AppKitKitButton("Audio test") { [weak self] in
-        guard let self else { return }
-        self.showPage(AppKitAudioTest(voice: self.model.voice, debugEnabled: self.model.account?.debugEnabled == true,
-                                      close: { [weak self] in self?.closePage() }))
-    }
+    private lazy var audioStudio = AppKitAudioStudioView(voice: model.voice, debugEnabled: model.account?.debugEnabled == true)
     private lazy var connection = AppKitKitButton("Connection details") { [weak self] in
         guard let self else { return }
         self.showPage(AppKitAudioDiagnostics(voice: self.model.voice, kind: .connection, close: { [weak self] in self?.closePage() }))
@@ -459,8 +469,7 @@ import SwiftUI
         self.onClose()
         Task { await model.logout() }
     }
-    /// Profile, Notifications, Privacy and Log out, shown while signed in.
-    private var accountViews: [NSView] = []
+    private var shellView: NSView!
     private var scroll: NSScrollView!
     private var page: NSView?
     private var profile: AppKitProfilePresentation?
@@ -486,7 +495,7 @@ import SwiftUI
     private var controls: DesktopUpdateControls { updater?.controls ?? DesktopUpdateControls() }
 
     override func loadView() {
-        let root = NSView(frame: NSRect(x: 0, y: 0, width: 540, height: 600))
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 760, height: 600))
         root.wantsLayer = true
         root.layer?.backgroundColor = AppKitKit.surface.cgColor
         check.setAccessibilityIdentifier("check-for-updates")
@@ -496,31 +505,17 @@ import SwiftUI
         // Built once, so its "Copied" feedback and keyboard focus survive renders.
         version.addArrangedSubview(appKitVersionControl())
         func section(_ title: String, _ rows: [NSView]) -> NSStackView {
-            AppKitKit.stack([AppKitKit.label(title, size: 12, weight: .bold, color: AppKitKit.muted)] + rows, spacing: 12)
+            let stack = AppKitKit.stack([AppKitKit.label(title, size: 12, weight: .bold, color: AppKitKit.muted)] + rows, spacing: 12)
+            for child in stack.arrangedSubviews where !(child is NSButton) && !(child is NSTextField) {
+                AppKitKit.fillWidth(child, of: stack)
+            }
+            return stack
         }
-
-        let appearanceNote = AppKitKit.label("Choose how Caper looks on this device.", size: 12, color: AppKitKit.muted)
-        let themeCards = NSStackView(views: [obsidianCard, paperCard])
-        themeCards.orientation = .horizontal
-        themeCards.distribution = .fillEqually
-        themeCards.spacing = 10
-        themeCards.translatesAutoresizingMaskIntoConstraints = false
-        let appearance = section("Appearance", [appearanceNote, themeCards])
-        let dateRows = AppKitKit.stack(dateChoices, spacing: 0)
-        dateRows.setAccessibilityElement(true); dateRows.setAccessibilityRole(.radioGroup); dateRows.setAccessibilityLabel("Date format")
-        appearance.addArrangedSubview(AppKitKit.label("Date format", size: 12, weight: .bold, color: AppKitKit.muted))
-        appearance.addArrangedSubview(dateRows)
-        for row in dateChoices { AppKitKit.fillWidth(row, of: dateRows) }
-        let timeRows = AppKitKit.stack(timeChoices, spacing: 0)
-        timeRows.setAccessibilityElement(true); timeRows.setAccessibilityRole(.radioGroup); timeRows.setAccessibilityLabel("Time format")
-        appearance.addArrangedSubview(AppKitKit.label("Time format", size: 12, weight: .bold, color: AppKitKit.muted))
-        appearance.addArrangedSubview(AppKitKit.label(CaperTimeFormat.settingsNote, size: 12, color: AppKitKit.muted))
-        appearance.addArrangedSubview(timeRows)
-        for row in timeChoices { AppKitKit.fillWidth(row, of: timeRows) }
-
         func row(_ views: [NSView]) -> NSStackView {
             let row = NSStackView(views: views); row.orientation = .horizontal; row.spacing = 8; return row
         }
+
+        // Account pane
         avatar.translatesAutoresizingMaskIntoConstraints = false
         avatar.widthAnchor.constraint(equalToConstant: 40).isActive = true
         avatar.heightAnchor.constraint(equalToConstant: 40).isActive = true
@@ -528,17 +523,59 @@ import SwiftUI
         let identity = row([avatar, names]); identity.spacing = 12; identity.alignment = .centerY
         identity.setAccessibilityElement(true); identity.setAccessibilityRole(.group); identity.setAccessibilityIdentifier("settings-profile")
         editProfile.setAccessibilityIdentifier("settings-edit-profile")
-        notificationSettings.setAccessibilityIdentifier("open-notifications")
-        pauseStatus.setAccessibilityIdentifier("settings-do-not-disturb-status")
-        privacy.setAccessibilityIdentifier("open-privacy")
-        logOut.setAccessibilityIdentifier("log-out")
         let profile = section("Profile", [identity, editProfile])
         let typing = section("Typing status", typingStatus.rows)
-        let notifications = section(NotificationLabels.notifications, [pauseStatus, notificationSettings])
-        inputGain.setAccessibilityLabel("Input volume"); inputGain.setAccessibilityIdentifier("settings-input-volume")
-        outputGain.setAccessibilityLabel("Output volume"); outputGain.setAccessibilityIdentifier("settings-output-volume")
-        let voice = section("Voice & audio", [sendOnStop, inputGainLabel, inputGain, outputGainLabel, outputGain, row([audioTest, connection, diagnostics])])
-        let privacySection = section("Privacy & blocked accounts", [privacy])
+        let accountPane = AppKitKit.stack([profile, AppKitKit.divider(), typing], spacing: 18)
+
+        // Appearance pane
+        let appearanceNote = AppKitKit.label("Choose how Caper looks on this device.", size: 12, color: AppKitKit.muted)
+        let themeCards = NSStackView(views: [obsidianCard, paperCard])
+        themeCards.orientation = .horizontal
+        themeCards.distribution = .fillEqually
+        themeCards.spacing = 10
+        themeCards.translatesAutoresizingMaskIntoConstraints = false
+        let dateRows = AppKitKit.stack(dateChoices, spacing: 0)
+        dateRows.setAccessibilityElement(true); dateRows.setAccessibilityRole(.radioGroup); dateRows.setAccessibilityLabel("Date format")
+        for r in dateChoices { AppKitKit.fillWidth(r, of: dateRows) }
+        let timeRows = AppKitKit.stack(timeChoices, spacing: 0)
+        timeRows.setAccessibilityElement(true); timeRows.setAccessibilityRole(.radioGroup); timeRows.setAccessibilityLabel("Time format")
+        for r in timeChoices { AppKitKit.fillWidth(r, of: timeRows) }
+        let appearancePane = AppKitKit.stack([
+            section("Theme", [appearanceNote, themeCards]),
+            AppKitKit.divider(),
+            section("Date format", [dateRows]),
+            AppKitKit.divider(),
+            section("Time format", [AppKitKit.label(CaperTimeFormat.settingsNote, size: 12, color: AppKitKit.muted), timeRows]),
+        ], spacing: 18)
+
+        // Notifications pane
+        notificationSettings.setAccessibilityIdentifier("open-notifications")
+        pauseStatus.setAccessibilityIdentifier("settings-do-not-disturb-status")
+        let notificationsPane = AppKitKit.stack([
+            section(NotificationLabels.notifications, [pauseStatus, notificationSettings]),
+        ], spacing: 18)
+
+        // Voice & audio pane (unified devices, volumes, speaker test, and microphone studio)
+        let callDiagnosticsRow = row([connection, diagnostics])
+        let voicePane = AppKitKit.stack([
+            section("Devices & microphone test", [audioStudio]),
+            AppKitKit.divider(),
+            section("Voice messages", [sendOnStop]),
+            callDiagnosticsRow,
+        ], spacing: 18)
+
+        // Startup pane
+        let startupPane = AppKitKit.stack([
+            section("Startup & window", [launch, startupNotes, keepRunning]),
+        ], spacing: 18)
+
+        // Privacy pane
+        privacy.setAccessibilityIdentifier("open-privacy")
+        let privacyPane = AppKitKit.stack([
+            section("Privacy & blocked accounts", [privacy]),
+        ], spacing: 18)
+
+        // About pane
         let buttons = row([check, notes])
         let aboutHeading = AppKitKit.label("About", size: 12, weight: .bold, color: AppKitKit.muted)
         clickerHint.isHidden = true
@@ -548,38 +585,127 @@ import SwiftUI
         aboutHeadRow.alignment = .centerY
         let about = AppKitKit.stack([aboutHeadRow, version, buttons, status], spacing: 12)
         AppKitKit.fillWidth(aboutHeadRow, of: about)
-        let dividers = (0..<8).map { _ in AppKitKit.divider() }
-        accountViews = [profile, dividers[0], typing, dividers[7], notifications, dividers[2], privacySection, dividers[5], dividers[6], logOut]
-        let content = AppKitKit.stack([
-            profile, dividers[0],
-            typing, dividers[7],
-            appearance, dividers[1],
-            notifications, dividers[2],
-            voice, dividers[3],
-            // Desktop-only: after Voice & audio, as on Windows and Linux.
-            section("Startup", [launch, startupNotes, keepRunning]), dividers[4],
-            privacySection, dividers[5],
-            about, dividers[6],
-            logOut,
-        ], spacing: 18)
-        for case let child as NSStackView in content.arrangedSubviews { AppKitKit.fillWidth(child, of: content) }
-        for view in content.arrangedSubviews where !(view is NSStackView) && !(view is NSButton) && !(view is NSTextField) {
-            AppKitKit.fillWidth(view, of: content)
+        let aboutPane = AppKitKit.stack([about], spacing: 18)
+
+        categoryPanes = [
+            .account: accountPane,
+            .appearance: appearancePane,
+            .notifications: notificationsPane,
+            .voice: voicePane,
+            .startup: startupPane,
+            .privacy: privacyPane,
+            .about: aboutPane,
+        ]
+
+        paneContainer.translatesAutoresizingMaskIntoConstraints = false
+        for (_, pane) in categoryPanes {
+            if let stack = pane as? NSStackView {
+                for child in stack.arrangedSubviews where !(child is NSButton) && !(child is NSTextField) {
+                    AppKitKit.fillWidth(child, of: stack)
+                }
+            }
+            pane.translatesAutoresizingMaskIntoConstraints = false
+            paneContainer.addSubview(pane)
+            NSLayoutConstraint.activate([
+                pane.leadingAnchor.constraint(equalTo: paneContainer.leadingAnchor),
+                pane.trailingAnchor.constraint(equalTo: paneContainer.trailingAnchor),
+                pane.topAnchor.constraint(equalTo: paneContainer.topAnchor),
+                pane.bottomAnchor.constraint(lessThanOrEqualTo: paneContainer.bottomAnchor),
+            ])
         }
-        for row in [themeCards, dateRows, timeRows, launch, keepRunning, sendOnStop, inputGain, outputGain] as [NSView] {
-            if let stack = row.superview as? NSStackView { AppKitKit.fillWidth(row, of: stack) }
+
+        // Left navigation sidebar
+        sidebarView.translatesAutoresizingMaskIntoConstraints = false
+        sidebarView.wantsLayer = true
+        sidebarView.layer?.backgroundColor = CaperThemeStore.sidebarColor.cgColor
+        sidebarDivider.translatesAutoresizingMaskIntoConstraints = false
+        sidebarDivider.wantsLayer = true
+        sidebarDivider.layer?.backgroundColor = AppKitKit.border.cgColor
+
+        let navStack = AppKitKit.stack([], spacing: 4)
+        for cat in Category.allCases {
+            let btn = AppKitKitButton(cat.title, kind: .plain) { [weak self] in
+                self?.selectCategory(cat)
+            }
+            btn.alignment = .left
+            btn.minimumHeight = 34
+            btn.fillsWidth = true
+            btn.setAccessibilityIdentifier("settings-tab-\(cat.title.lowercased().replacingOccurrences(of: " ", with: "-"))")
+            navButtons[cat] = btn
+            navStack.addArrangedSubview(btn)
+            AppKitKit.fillWidth(btn, of: navStack)
         }
-        let scroll = appKitKitScroll(content, insets: NSEdgeInsets(top: 22, left: 22, bottom: 22, right: 22))
+        logOut.setAccessibilityIdentifier("log-out")
+        logOut.fillsWidth = true
+        sidebarView.addSubview(navStack)
+        sidebarView.addSubview(logOut)
+        NSLayoutConstraint.activate([
+            sidebarView.widthAnchor.constraint(equalToConstant: 188),
+            navStack.leadingAnchor.constraint(equalTo: sidebarView.leadingAnchor, constant: 12),
+            navStack.trailingAnchor.constraint(equalTo: sidebarView.trailingAnchor, constant: -12),
+            navStack.topAnchor.constraint(equalTo: sidebarView.topAnchor, constant: 16),
+            logOut.leadingAnchor.constraint(equalTo: sidebarView.leadingAnchor, constant: 12),
+            logOut.trailingAnchor.constraint(equalTo: sidebarView.trailingAnchor, constant: -12),
+            logOut.bottomAnchor.constraint(equalTo: sidebarView.bottomAnchor, constant: -16),
+        ])
+
+        let scroll = appKitKitScroll(paneContainer, insets: NSEdgeInsets(top: 20, left: 24, bottom: 24, right: 24))
         self.scroll = scroll
         scroll.setAccessibilityIdentifier("desktop-settings")
-        root.addSubview(header); root.addSubview(scroll)
+
+        let shell = NSView()
+        shell.translatesAutoresizingMaskIntoConstraints = false
+        shell.addSubview(sidebarView)
+        shell.addSubview(sidebarDivider)
+        shell.addSubview(scroll)
+        NSLayoutConstraint.activate([
+            sidebarView.leadingAnchor.constraint(equalTo: shell.leadingAnchor),
+            sidebarView.topAnchor.constraint(equalTo: shell.topAnchor),
+            sidebarView.bottomAnchor.constraint(equalTo: shell.bottomAnchor),
+            sidebarDivider.leadingAnchor.constraint(equalTo: sidebarView.trailingAnchor),
+            sidebarDivider.topAnchor.constraint(equalTo: shell.topAnchor),
+            sidebarDivider.bottomAnchor.constraint(equalTo: shell.bottomAnchor),
+            sidebarDivider.widthAnchor.constraint(equalToConstant: 1),
+            scroll.leadingAnchor.constraint(equalTo: sidebarDivider.trailingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: shell.trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: shell.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: shell.bottomAnchor),
+        ])
+        shellView = shell
+
+        root.addSubview(header)
+        root.addSubview(shell)
         NSLayoutConstraint.activate([
             header.leadingAnchor.constraint(equalTo: root.leadingAnchor), header.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             header.topAnchor.constraint(equalTo: root.topAnchor),
-            scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor), scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            scroll.topAnchor.constraint(equalTo: header.bottomAnchor), scroll.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            shell.leadingAnchor.constraint(equalTo: root.leadingAnchor), shell.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            shell.topAnchor.constraint(equalTo: header.bottomAnchor), shell.bottomAnchor.constraint(equalTo: root.bottomAnchor),
         ])
         view = root
+        activeCategory = model.account != nil ? .account : .appearance
+        applyCategoryVisibility()
+    }
+
+    private func selectCategory(_ next: Category) {
+        if activeCategory == .voice && next != .voice {
+            audioStudio.stop()
+        }
+        activeCategory = next
+        applyCategoryVisibility()
+        scroll.contentView.scroll(to: .zero)
+    }
+
+    private func applyCategoryVisibility() {
+        let signedIn = model.account != nil
+        if !signedIn && activeCategory.requiresAccount {
+            activeCategory = .appearance
+        }
+        for cat in Category.allCases {
+            navButtons[cat]?.isHidden = !signedIn && cat.requiresAccount
+            navButtons[cat]?.showsSelection = cat == activeCategory
+            categoryPanes[cat]?.isHidden = cat != activeCategory
+        }
+        logOut.isHidden = !signedIn
     }
 
     override func viewDidLoad() {
@@ -608,7 +734,7 @@ import SwiftUI
         closePage()
         page = next
         next.translatesAutoresizingMaskIntoConstraints = false
-        scroll.isHidden = true; header.isHidden = true
+        shellView.isHidden = true; header.isHidden = true
         // A page returns to Settings, so its header leads with Back, not ✕.
         (next as? AppKitSettingsDialog)?.header.showBack()
         view.addSubview(next)
@@ -657,17 +783,19 @@ import SwiftUI
 
     /// Back to Settings from a page; nothing when none is open.
     func closePage() {
+        audioStudio.stop()
         guard let page else { return }
         self.page = nil
         if let profile { profile.stop(); profile.removeFromParent(); self.profile = nil }
         if let clickerHost { clickerHost.removeFromParent(); self.clickerHost = nil }
         page.removeFromSuperview()
-        scroll.isHidden = false; header.isHidden = false
+        shellView.isHidden = false; header.isHidden = false
     }
 
     /// Escape: true when a page was open. The profile editor asks before
     /// discarding changes; a page with a request running stays open.
     func cancelPage() -> Bool {
+        if activeCategory == .voice && audioStudio.hasOpenPopover { return true }
         guard let page else { return false }
         if let profile { profile.requestClose() }
         else if (page as? AppKitDialogContent)?.dismissDisabled != true { closePage() }
@@ -678,6 +806,8 @@ import SwiftUI
     @objc private func applicationBecameActive() { loginItem.refresh() }
     @objc private func handleThemeChange() {
         view.layer?.backgroundColor = AppKitKit.surface.cgColor
+        sidebarView.layer?.backgroundColor = CaperThemeStore.sidebarColor.cgColor
+        sidebarDivider.layer?.backgroundColor = AppKitKit.border.cgColor
         view.window?.backgroundColor = AppKitKit.surface
         view.window?.appearance = NSAppearance(named: themeStore.active.isLight ? .aqua : .darkAqua)
         obsidianCard.isSelected = themeStore.active.id != "paper"
@@ -692,12 +822,14 @@ import SwiftUI
                 voiceMessages.sendOnStop, closing.keepRunning, themeStore.active.id, dateFormat.format, dateFormat.timeFormat,
                 model.account?.id, model.account?.displayName, model.account?.username, model.account?.avatarId,
                 model.account?.avatarAsset, model.account?.debugEnabled, model.doNotDisturb,
-                model.voice.phase == .connected, model.voice.phase == .leaving, model.voice.inputGain, model.voice.outputGain,
+                model.voice.phase == .connected, model.voice.phase == .leaving,
                 c.isChecking, c.review != nil, c.check != nil, c.lastSuccessfulCheck, c.installedVersion, c.sourceRevision]
     }
 
     private func render() {
         view.layer?.backgroundColor = AppKitKit.surface.cgColor
+        sidebarView.layer?.backgroundColor = CaperThemeStore.sidebarColor.cgColor
+        sidebarDivider.layer?.backgroundColor = AppKitKit.border.cgColor
         obsidianCard.isSelected = themeStore.active.id != "paper"
         paperCard.isSelected = themeStore.active.id == "paper"
         for (format, row) in zip(CaperDateFormat.allCases, dateChoices) {
@@ -726,19 +858,14 @@ import SwiftUI
         sendOnStop.isOn = voiceMessages.sendOnStop
         keepRunning.isOn = closing.keepRunning
         let account = model.account
-        for view in accountViews where view.isHidden != (account == nil) { view.isHidden = account == nil }
+        applyCategoryVisibility()
         if let account {
             avatar.update(account)
             profileName.stringValue = account.displayName ?? account.username ?? ""
             profileUsername.stringValue = account.username.map { "@\($0)" } ?? ""
         }
         pauseStatus.stringValue = "\(DoNotDisturbLabels.title): \(DoNotDisturbLabels.status(model.doNotDisturb))"
-        inputGain.value = Double(model.voice.inputGain); outputGain.value = Double(model.voice.outputGain)
-        inputGainLabel.stringValue = "Input volume · \(model.voice.inputGain)%"
-        outputGainLabel.stringValue = "Output volume · \(model.voice.outputGain)%"
-        audioTest.isEnabled = model.voice.phase != .leaving
         connection.isHidden = model.voice.phase != .connected
-        // In a call; the Audio test has its own, while it captures.
         diagnostics.isHidden = account?.debugEnabled != true || model.voice.phase != .connected
 
         let c = controls

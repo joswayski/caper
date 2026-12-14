@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Mic, Play, RotateCcw, Square, Volume2 } from "lucide-react";
 import Slider from "../components/Slider";
+import { createStrataSeedFromWaveform, drawPreviewWaveform, StrataWave } from "../chat/strata";
 import { DEFAULT_VOICE_PROCESSING_STRENGTH } from "../media/voice-processing";
 import {
   createVoiceComparison,
@@ -8,105 +10,57 @@ import {
   type ReceivedRecording,
 } from "../media/recording";
 
-const INPUT_METER_SEGMENTS = 40;
-
-function InputMeter({ active, stream }: { active: boolean; stream: MediaStream }) {
-  const [levels, setLevels] = useState<number[]>(() => Array(INPUT_METER_SEGMENTS).fill(0));
-
-  useEffect(() => {
-    if (!active || typeof AudioContext === "undefined") {
-      setLevels(Array(INPUT_METER_SEGMENTS).fill(0));
-      return;
-    }
-    const context = new AudioContext();
-    const source = context.createMediaStreamSource(stream);
-    const analyser = context.createAnalyser();
-    analyser.fftSize = 256;
-    source.connect(analyser);
-    const samples = new Uint8Array(analyser.fftSize);
-    let frame = 0;
-    let lastUpdate = 0;
-    const read = (now: number) => {
-      if (!document.hidden && now - lastUpdate > 80) {
-        analyser.getByteTimeDomainData(samples);
-        const rms = Math.sqrt(samples.reduce((sum, sample) => sum + ((sample - 128) / 128) ** 2, 0) / samples.length);
-        // Browser microphone samples are quiet for normal speaking. Scale the
-        // display independently from the recorded signal so speech is legible.
-        setLevels((history) => [...history.slice(1), Math.min(1, Math.sqrt(rms) * 2.5)]);
-        lastUpdate = now;
-      }
-      frame = requestAnimationFrame(read);
-    };
-    void context.resume();
-    frame = requestAnimationFrame(read);
-    return () => {
-      cancelAnimationFrame(frame);
-      source.disconnect();
-      analyser.disconnect();
-      void context.close();
-    };
-  }, [active, stream]);
-
-  return (
-    <div className="mic-meter" aria-label={active ? "Received microphone level" : "Microphone level inactive"}>
-      {levels.map((level, index) => (
-        <i
-          key={index}
-          aria-hidden="true"
-          className={active ? "lit" : ""}
-          style={{ height: `${3 + Math.round(level * 8) * 4}px` }}
-        />
-      ))}
-    </div>
-  );
-}
-
 type SinkAudioContext = AudioContext & { sinkId: string | object; setSinkId(id: string): Promise<void> };
+type SampleMode = "natural" | "enhanced";
 
 interface Clip {
   url: string;
   silent: boolean;
+  peaks: number[];
+  duration: number;
 }
 
-function RecordingPlayback({
-  clip,
-  label,
+function formatSeconds(seconds: number) {
+  const whole = Math.max(0, Math.round(seconds));
+  const mins = Math.floor(whole / 60);
+  const secs = whole % 60;
+  return `${mins}:${secs.toString().padStart(2, "0")}`;
+}
+
+function HiddenAudioPlayer({
+  url,
   output,
   volume,
-  autoPlay,
-  manualPlayback = false,
+  playing,
   loop = false,
+  seekTo,
+  onTimeUpdate,
   onEnded,
-  onPlay,
-  onAudioElement,
   onDeviceError,
 }: {
-  clip: Clip;
-  label: string;
+  url: string;
   output: string;
   volume: number;
-  autoPlay: boolean;
-  /** Visible controls can start the sample when the browser blocks autoplay. */
-  manualPlayback?: boolean;
+  playing: boolean;
   loop?: boolean;
+  seekTo?: { fraction: number; seq: number };
+  onTimeUpdate?(currentTime: number, duration: number): void;
   onEnded?(): void;
-  onPlay?(): void;
-  onAudioElement?(element: HTMLAudioElement | null): void;
   onDeviceError(): void;
 }) {
   const ref = useRef<HTMLAudioElement>(null);
   const contextRef = useRef<SinkAudioContext | null>(null);
   const gainRef = useRef<GainNode | null>(null);
+
   useEffect(() => {
     const element = ref.current;
     return () => {
       element?.pause();
     };
   }, []);
+
   useEffect(() => {
     const element = ref.current;
-    // Keep native playback (and its device picker) on browsers without
-    // AudioContext output selection. Native volume is limited to 100%.
     if (!element || !("setSinkId" in AudioContext.prototype)) return;
     const context = new AudioContext() as SinkAudioContext;
     const source = context.createMediaElementSource(element);
@@ -122,55 +76,68 @@ function RecordingPlayback({
       void context.close();
     };
   }, []);
+
   useEffect(() => {
     if (gainRef.current) gainRef.current.gain.value = volume / 100;
     else if (ref.current) ref.current.volume = Math.min(volume / 100, 1);
-  }, [volume, clip.url]);
+  }, [volume, url]);
+
+  useEffect(() => {
+    const element = ref.current;
+    if (!element || !seekTo) return;
+    if (Number.isFinite(element.duration) && element.duration > 0) {
+      element.currentTime = Math.max(0, Math.min(element.duration - 0.01, seekTo.fraction * element.duration));
+    }
+  }, [seekTo]);
+
   useEffect(() => {
     const element = ref.current;
     if (!element) return;
     let current = true;
-    const prepare = async () => {
+    const sync = async () => {
+      if (!playing) {
+        element.pause();
+        return;
+      }
       const setSinkId = (element as HTMLMediaElement & { setSinkId?: (id: string) => Promise<void> }).setSinkId?.bind(
         element,
       );
       try {
-        // Re-selecting the current sink can leave Chromium's context suspended
-        // (playback stalls at 0:00), so only switch when the output differs.
         if (contextRef.current) {
           if (contextRef.current.sinkId !== output) await contextRef.current.setSinkId(output);
-        } else if (setSinkId) await setSinkId(output);
+          if (contextRef.current.state === "suspended") await contextRef.current.resume();
+        } else if (setSinkId) {
+          await setSinkId(output);
+        }
       } catch {
         if (current) onDeviceError();
         return;
       }
-      if (current && autoPlay)
-        void element.play().catch((error: unknown) => {
-          // Blocked or interrupted autoplay is not an output failure when people can press play.
-          const blocked = error instanceof DOMException && ["NotAllowedError", "AbortError"].includes(error.name);
-          if (current && !(manualPlayback && blocked)) onDeviceError();
-        });
+      if (!current) return;
+      void element.play().catch((error: unknown) => {
+        const blocked = error instanceof DOMException && ["NotAllowedError", "AbortError"].includes(error.name);
+        if (current && !blocked) onDeviceError();
+      });
     };
-    void prepare();
+    void sync();
     return () => {
       current = false;
     };
-  }, [autoPlay, clip.url, output]);
+  }, [playing, url, output]);
+
   return (
     <audio
-      ref={(element) => {
-        ref.current = element;
-        onAudioElement?.(element);
-      }}
-      aria-label={`${label} audio sample`}
-      controls
+      ref={ref}
+      hidden
       loop={loop}
-      src={clip.url}
+      src={url}
       onEnded={onEnded}
       onError={onDeviceError}
-      onPlay={() => {
-        void contextRef.current?.resume();
-        onPlay?.();
+      onTimeUpdate={(event) => {
+        const el = event.currentTarget;
+        if (Number.isFinite(el.duration) && el.duration > 0) {
+          onTimeUpdate?.(el.currentTime, el.duration);
+        }
       }}
     />
   );
@@ -183,30 +150,28 @@ export function SpeakerTest({ output, volume }: { output: string; volume: number
     <div className="speaker-test">
       <button
         type="button"
-        className="voice-button"
+        className={`voice-button${playing ? " is-active" : ""}`}
         aria-pressed={playing}
         onClick={() => {
           setError(false);
           setPlaying(!playing);
         }}
       >
-        {playing ? "Stop speaker test" : "Test speakers"}
+        {playing ? <Square size={14} aria-hidden="true" /> : <Volume2 size={14} aria-hidden="true" />}
+        <span>{playing ? "Stop test" : "Test speakers"}</span>
       </button>
       {playing && (
-        <span hidden>
-          <RecordingPlayback
-            clip={{ url: "/audio/speaker-test.wav", silent: false }}
-            label="Speaker test"
-            output={output}
-            volume={volume}
-            autoPlay
-            loop
-            onDeviceError={() => {
-              setPlaying(false);
-              setError(true);
-            }}
-          />
-        </span>
+        <HiddenAudioPlayer
+          url="/audio/speaker-test.wav"
+          output={output}
+          volume={volume}
+          playing
+          loop
+          onDeviceError={() => {
+            setPlaying(false);
+            setError(true);
+          }}
+        />
       )}
       {error && (
         <p className="call-error" role="alert">
@@ -217,33 +182,216 @@ export function SpeakerTest({ output, volume }: { output: string; volume: number
   );
 }
 
+/** Unified Multi-strata waveform canvas: live signal drift while recording,
+ * scrubbable recorded contour during review and playback, and calm resting line while idle. */
+function UnifiedStrataCanvas({
+  recording,
+  stream,
+  peaks,
+  progress,
+  canScrub,
+  onScrub,
+}: {
+  recording: boolean;
+  stream?: MediaStream;
+  peaks?: number[];
+  progress: number;
+  canScrub: boolean;
+  onScrub?(fraction: number): void;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const draggingRef = useRef(false);
+
+  const seed = useMemo(() => {
+    if (!peaks || peaks.length === 0) return createStrataSeedFromWaveform(null);
+    const bytes = new Uint8Array(peaks.length);
+    for (let i = 0; i < peaks.length; i++) bytes[i] = Math.round(Math.max(0, Math.min(1, peaks[i])) * 255);
+    return createStrataSeedFromWaveform(bytes);
+  }, [peaks]);
+
+  // Live Multi-strata Signal Drift animation while recording.
+  useEffect(() => {
+    if (!recording || !stream) return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    const wave = new StrataWave("prismatic");
+    const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+    let audioContext: AudioContext | undefined;
+    let source: MediaStreamAudioSourceNode | undefined;
+    let analyser: AnalyserNode | undefined;
+    let samples: Float32Array<ArrayBuffer> | undefined;
+
+    if (typeof AudioContext !== "undefined") {
+      try {
+        audioContext = new AudioContext();
+        source = audioContext.createMediaStreamSource(stream);
+        analyser = audioContext.createAnalyser();
+        analyser.fftSize = 512;
+        source.connect(analyser);
+        samples = new Float32Array(analyser.fftSize);
+        void audioContext.resume();
+      } catch {
+        audioContext = undefined;
+      }
+    }
+
+    let frame = 0;
+    const draw = (now: number) => {
+      if (analyser && samples) {
+        analyser.getFloatTimeDomainData(samples);
+        let sum = 0;
+        for (let i = 0; i < samples.length; i++) sum += samples[i] * samples[i];
+        const rms = Math.sqrt(sum / samples.length);
+        const db = rms > 1e-6 ? 20 * Math.log10(rms) : -50;
+        const perceptual = Math.max(0, Math.min(1, (db + 50) / 50));
+        wave.sample(perceptual);
+      }
+      const rect = canvas.getBoundingClientRect();
+      const dpr = window.devicePixelRatio || 1;
+      const w = Math.max(1, Math.round(rect.width));
+      const h = Math.max(1, Math.round(rect.height));
+      if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+        canvas.width = Math.round(w * dpr);
+        canvas.height = Math.round(h * dpr);
+      }
+      ctx.save();
+      ctx.scale(dpr, dpr);
+      ctx.clearRect(0, 0, w, h);
+      wave.draw(ctx, w, h, now, reduced);
+      ctx.restore();
+      frame = requestAnimationFrame(draw);
+    };
+    frame = requestAnimationFrame(draw);
+    return () => {
+      cancelAnimationFrame(frame);
+      source?.disconnect();
+      analyser?.disconnect();
+      if (audioContext) void audioContext.close();
+    };
+  }, [recording, stream]);
+
+  // Static / playback scrubbable preview waveform when not recording.
+  useEffect(() => {
+    if (recording) return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    const render = () => {
+      const rect = canvas.getBoundingClientRect();
+      const dpr = window.devicePixelRatio || 1;
+      const w = Math.max(1, Math.round(rect.width));
+      const h = Math.max(1, Math.round(rect.height));
+      if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+        canvas.width = Math.round(w * dpr);
+        canvas.height = Math.round(h * dpr);
+      }
+      ctx.save();
+      ctx.scale(dpr, dpr);
+      ctx.clearRect(0, 0, w, h);
+      if (peaks && peaks.length > 0) {
+        drawPreviewWaveform(ctx, w, h, peaks, progress, seed);
+      } else {
+        // Calm resting baseline matching the strata center axis.
+        const mid = h / 2;
+        const grad = ctx.createLinearGradient(0, 0, w, 0);
+        grad.addColorStop(0, "rgba(130, 145, 165, 0)");
+        grad.addColorStop(0.2, "rgba(130, 145, 165, 0.24)");
+        grad.addColorStop(0.5, "rgba(119, 166, 89, 0.34)");
+        grad.addColorStop(0.8, "rgba(130, 145, 165, 0.24)");
+        grad.addColorStop(1, "rgba(130, 145, 165, 0)");
+        ctx.strokeStyle = grad;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(0, mid);
+        ctx.lineTo(w, mid);
+        ctx.stroke();
+      }
+      ctx.restore();
+    };
+
+    render();
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(render) : undefined;
+    observer?.observe(canvas);
+    return () => observer?.disconnect();
+  }, [recording, peaks, progress, seed]);
+
+  const fractionFromEvent = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0) return 0;
+    return Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+  };
+
+  return (
+    <canvas
+      ref={canvasRef}
+      className={`mic-strata-canvas${canScrub ? " is-scrubbable" : ""}`}
+      aria-label={
+        recording
+          ? "Live microphone waveform"
+          : peaks && peaks.length > 0
+            ? "Recorded audio waveform"
+            : "Microphone waveform idle"
+      }
+      onPointerDown={(event) => {
+        if (!canScrub || !onScrub) return;
+        draggingRef.current = true;
+        event.currentTarget.setPointerCapture(event.pointerId);
+        onScrub(fractionFromEvent(event));
+      }}
+      onPointerMove={(event) => {
+        if (!draggingRef.current || !canScrub || !onScrub) return;
+        onScrub(fractionFromEvent(event));
+      }}
+      onPointerUp={(event) => {
+        if (!draggingRef.current) return;
+        draggingRef.current = false;
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      }}
+      onPointerCancel={() => {
+        draggingRef.current = false;
+      }}
+    />
+  );
+}
+
 export default function MicPlayback({
   stream,
+  preparing = false,
+  onRequestMonitor,
   output,
   volume = 100,
   processingStrength,
   onProcessingStrengthChange,
 }: {
-  stream: MediaStream;
+  stream?: MediaStream;
+  preparing?: boolean;
+  onRequestMonitor?(): void;
   output: string;
   volume?: number;
   processingStrength: number;
   onProcessingStrengthChange(strength: number): void;
 }) {
-  const urlsRef = useRef<{ natural?: string; processed?: string }>({});
-  const playbackRefs = useRef<{ natural?: HTMLAudioElement; processed?: HTMLAudioElement }>({});
+  const urlsRef = useRef<{ natural?: string; enhanced?: string }>({});
   const sessionRef = useRef<ReceivedRecording | undefined>(undefined);
   const generation = useRef(0);
+  const pendingStartRef = useRef(false);
   const [recording, setRecording] = useState(false);
   const [processing, setProcessing] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const [recordedBlob, setRecordedBlob] = useState<Blob>();
-  const [clips, setClips] = useState<{ natural?: Clip; processed?: Clip }>({});
-  const [naturalPlaybackEnded, setNaturalPlaybackEnded] = useState(false);
+  const [clips, setClips] = useState<{ natural?: Clip; enhanced?: Clip }>({});
+  const [mode, setMode] = useState<SampleMode>("natural");
+  const [playing, setPlaying] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [seekTo, setSeekTo] = useState<{ fraction: number; seq: number }>();
+  const [autoChainPending, setAutoChainPending] = useState(false);
   const [error, setError] = useState<string>();
   const [deviceError, setDeviceError] = useState(false);
-
-  const pauseSample = (sample: "natural" | "processed") => playbackRefs.current[sample]?.pause();
 
   const discardAll = () => {
     generation.current++;
@@ -257,12 +405,14 @@ export default function MicPlayback({
     setProcessing(false);
     setRecordedBlob(undefined);
     setClips({});
-    setNaturalPlaybackEnded(false);
+    setPlaying(false);
+    setProgress(0);
+    setAutoChainPending(false);
     setError(undefined);
     setDeviceError(false);
   };
 
-  const startRecording = () => {
+  const beginRecordingWithStream = (activeStream: MediaStream) => {
     generation.current++;
     sessionRef.current?.cancel();
     sessionRef.current = undefined;
@@ -272,13 +422,16 @@ export default function MicPlayback({
     urlsRef.current = {};
     setRecordedBlob(undefined);
     setClips({});
-    setNaturalPlaybackEnded(false);
+    setMode("natural");
+    setPlaying(false);
+    setProgress(0);
+    setAutoChainPending(true);
     setError(undefined);
     setDeviceError(false);
     setElapsed(0);
     const current = generation.current;
     try {
-      const session = recordReceivedAudio(stream);
+      const session = recordReceivedAudio(activeStream);
       sessionRef.current = session;
       setRecording(true);
       void session.result
@@ -288,7 +441,7 @@ export default function MicPlayback({
           setRecording(false);
           const url = URL.createObjectURL(blob);
           urlsRef.current.natural = url;
-          setClips({ natural: { url, silent: false } });
+          setClips({ natural: { url, silent: false, peaks: [], duration: elapsed } });
           setRecordedBlob(blob);
         })
         .catch((reason) => {
@@ -302,34 +455,67 @@ export default function MicPlayback({
     }
   };
 
+  const handleRecordClick = () => {
+    if (recording) {
+      sessionRef.current?.finish();
+      return;
+    }
+    if (!stream) {
+      pendingStartRef.current = true;
+      setError(undefined);
+      onRequestMonitor?.();
+      return;
+    }
+    beginRecordingWithStream(stream);
+  };
+
   useEffect(() => {
-    // Reconnects and device changes must never start a new recording implicitly.
+    if (stream && pendingStartRef.current) {
+      pendingStartRef.current = false;
+      beginRecordingWithStream(stream);
+    }
+  }, [stream]);
+
+  useEffect(() => {
     return () => discardAll();
   }, [stream]);
+
   useEffect(() => {
-    // A newly chosen output gets a fresh attempt; playback reports again if it also fails.
     setDeviceError(false);
   }, [output]);
+
   useEffect(() => {
     if (!recordedBlob) return;
     const current = ++generation.current;
-    const previous = urlsRef.current.processed;
+    const previous = urlsRef.current.enhanced;
     if (previous) URL.revokeObjectURL(previous);
-    delete urlsRef.current.processed;
-    setClips((existing) => ({ natural: existing.natural }));
+    delete urlsRef.current.enhanced;
     setProcessing(true);
     setError(undefined);
     const timer = window.setTimeout(() => {
       void createVoiceComparison(recordedBlob, processingStrength)
-        .then(({ processed, hasSignal }) => {
+        .then(({ processed, hasSignal, naturalPeaks, processedPeaks, duration }) => {
           if (generation.current !== current) return;
           const url = URL.createObjectURL(processed);
-          urlsRef.current.processed = url;
+          urlsRef.current.enhanced = url;
+          const firstReady = !previous;
           setClips((existing) => ({
-            natural: existing.natural && { ...existing.natural, silent: !hasSignal },
-            processed: { url, silent: !hasSignal },
+            natural: existing.natural
+              ? { ...existing.natural, silent: !hasSignal, peaks: naturalPeaks, duration }
+              : undefined,
+            enhanced: { url, silent: !hasSignal, peaks: processedPeaks, duration },
           }));
           setProcessing(false);
+          if (firstReady) {
+            setMode("natural");
+            setProgress(0);
+            setPlaying(true);
+          } else {
+            // Re-processed after adjusting Voice enhancement: preview Enhanced.
+            setMode("enhanced");
+            setProgress(0);
+            setPlaying(true);
+          }
         })
         .catch((reason) => {
           if (generation.current !== current) return;
@@ -339,6 +525,7 @@ export default function MicPlayback({
     }, 120);
     return () => window.clearTimeout(timer);
   }, [processingStrength, recordedBlob]);
+
   useEffect(() => {
     if (!recording) return;
     const started = performance.now();
@@ -348,20 +535,182 @@ export default function MicPlayback({
     );
     return () => window.clearInterval(timer);
   }, [recording]);
+
+  const activeClip = mode === "enhanced" ? (clips.enhanced ?? clips.natural) : (clips.natural ?? clips.enhanced);
+  const hasClip = Boolean(clips.natural || clips.enhanced);
+  const duration = activeClip?.duration || elapsed;
+
+  const switchMode = (next: SampleMode) => {
+    if (next === "enhanced" && !clips.enhanced) return;
+    if (next === "natural" && !clips.natural) return;
+    setAutoChainPending(false);
+    setMode(next);
+    setProgress(0);
+    setSeekTo({ fraction: 0, seq: Date.now() });
+    setPlaying(true);
+  };
+
   return (
     <section className="mic-test-card" aria-labelledby="mic-test-heading">
       <div className="mic-test-heading">
         <div>
-          <h3 id="mic-test-heading">{recording ? "Recording…" : "Test your microphone"}</h3>
+          <h4 id="mic-test-heading">{recording ? "Recording…" : "Microphone check"}</h4>
+          <p className="mic-test-copy">Only you can hear this. Record a quick clip to compare Natural and Enhanced.</p>
         </div>
-        {recording && (
-          <p className="recording-clock">
+        {recording ? (
+          <p className="recording-clock" role="status">
             <i aria-hidden="true" />
             {elapsed.toFixed(1)}s
           </p>
+        ) : (
+          <button
+            type="button"
+            className="mic-test-button"
+            disabled={preparing || processing}
+            onClick={handleRecordClick}
+          >
+            {preparing ? (
+              "Preparing…"
+            ) : hasClip ? (
+              <>
+                <RotateCcw size={14} aria-hidden="true" />
+                <span>Record again</span>
+              </>
+            ) : (
+              <>
+                <Mic size={14} aria-hidden="true" />
+                <span>Record test</span>
+              </>
+            )}
+          </button>
         )}
       </div>
-      <p className="mic-test-copy">Record a short clip to compare natural and enhanced audio.</p>
+
+      <div className={`mic-studio-stage${recording ? " is-recording" : ""}${hasClip ? " has-clip" : ""}`}>
+        <UnifiedStrataCanvas
+          recording={recording}
+          stream={stream}
+          peaks={hasClip ? activeClip?.peaks : undefined}
+          progress={playing ? progress : progress > 0 && progress < 1 ? progress : 0}
+          canScrub={!recording && Boolean(activeClip)}
+          onScrub={(fraction) => {
+            setProgress(fraction);
+            setSeekTo({ fraction, seq: Date.now() });
+            if (!playing) setPlaying(true);
+          }}
+        />
+        {!recording && !hasClip && (
+          <span className="mic-studio-placeholder">
+            {preparing ? "Connecting to microphone…" : "Press Record test and speak a few words"}
+          </span>
+        )}
+      </div>
+
+      {recording ? (
+        <div className="mic-studio-bar">
+          <button type="button" className="mic-test-button is-recording" onClick={() => sessionRef.current?.finish()}>
+            <Square size={13} aria-hidden="true" />
+            <span>Stop recording</span>
+          </button>
+          <span className="mic-studio-hint">Up to {MAX_RECORDING_SECONDS}s</span>
+        </div>
+      ) : hasClip ? (
+        <div className="mic-studio-bar" aria-label="Recorded samples">
+          <div className="mic-playback-transport">
+            <button
+              type="button"
+              className="mic-play-toggle"
+              aria-label={playing ? `Stop ${mode} sample` : `Play ${mode} sample`}
+              disabled={!activeClip || (mode === "enhanced" && processing)}
+              onClick={() => {
+                setAutoChainPending(false);
+                if (playing) {
+                  setPlaying(false);
+                } else {
+                  if (progress >= 0.99) {
+                    setProgress(0);
+                    setSeekTo({ fraction: 0, seq: Date.now() });
+                  }
+                  setPlaying(true);
+                }
+              }}
+            >
+              {playing ? <Square size={13} aria-hidden="true" /> : <Play size={14} aria-hidden="true" />}
+            </button>
+            <span className="mic-duration">
+              {playing ? formatSeconds(progress * duration) : formatSeconds(duration)}
+            </span>
+          </div>
+
+          <div className="mic-mode-switch" role="group" aria-label="Playback version">
+            <button
+              type="button"
+              className={mode === "natural" ? "is-selected" : undefined}
+              aria-pressed={mode === "natural"}
+              disabled={!clips.natural}
+              onClick={() => switchMode("natural")}
+            >
+              Natural
+            </button>
+            <button
+              type="button"
+              className={mode === "enhanced" ? "is-selected" : undefined}
+              aria-pressed={mode === "enhanced"}
+              disabled={!clips.enhanced || processing}
+              onClick={() => switchMode("enhanced")}
+            >
+              {processing ? "Enhancing…" : "Enhanced"}
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {activeClip && (
+        <HiddenAudioPlayer
+          url={activeClip.url}
+          output={output}
+          volume={volume}
+          playing={playing}
+          seekTo={seekTo}
+          onTimeUpdate={(currentTime, total) => {
+            setProgress(total > 0 ? Math.min(1, currentTime / total) : 0);
+          }}
+          onEnded={() => {
+            if (autoChainPending && mode === "natural" && clips.enhanced) {
+              setAutoChainPending(false);
+              setMode("enhanced");
+              setProgress(0);
+              setSeekTo({ fraction: 0, seq: Date.now() });
+              setPlaying(true);
+            } else {
+              setAutoChainPending(false);
+              setPlaying(false);
+              setProgress(0);
+            }
+          }}
+          onDeviceError={() => {
+            setPlaying(false);
+            setDeviceError(true);
+          }}
+        />
+      )}
+
+      {activeClip?.silent && (
+        <p className="call-error" role="alert">
+          No audio detected. Check your microphone and try again.
+        </p>
+      )}
+      {error && (
+        <p className="call-error" role="alert">
+          {error}
+        </p>
+      )}
+      {deviceError && (
+        <p className="call-error" role="alert">
+          Audio output unavailable. Choose another device.
+        </p>
+      )}
+
       <div className="voice-processing-control">
         <div className="voice-processing-heading">
           <span>Voice enhancement</span>
@@ -374,93 +723,11 @@ export default function MicPlayback({
           disabled={recording}
           onChange={onProcessingStrengthChange}
         />
-        <div>
+        <div className="voice-processing-scale">
           <small>Natural</small>
           <small>Enhanced</small>
         </div>
       </div>
-      <div className="mic-test-action-row">
-        {!recording && (
-          <button type="button" className="mic-test-button" disabled={processing} onClick={startRecording}>
-            {processing ? "Preparing…" : "Test microphone"}
-          </button>
-        )}
-        {recording && (
-          <button type="button" className="mic-test-button" onClick={() => sessionRef.current?.finish()}>
-            Stop recording
-          </button>
-        )}
-        <div className="mic-level">
-          <div className="mic-meter-label">
-            <span>Input level</span>
-          </div>
-          <InputMeter active={recording} stream={stream} />
-        </div>
-      </div>
-      {error && (
-        <p className="call-error" role="alert">
-          {error}
-        </p>
-      )}
-      {deviceError && (
-        <p className="call-error" role="alert">
-          Audio output unavailable. Choose another device.
-        </p>
-      )}
-      {(clips.natural || clips.processed) && (
-        <div className="mic-comparison" aria-label="Recorded samples">
-          <article>
-            <div>
-              <strong>Natural</strong>
-            </div>
-            {clips.natural ? (
-              <>
-                <RecordingPlayback
-                  clip={clips.natural}
-                  label="Natural"
-                  output={output}
-                  volume={volume}
-                  autoPlay
-                  manualPlayback
-                  onEnded={() => setNaturalPlaybackEnded(true)}
-                  onPlay={() => pauseSample("processed")}
-                  onAudioElement={(element) => {
-                    playbackRefs.current.natural = element ?? undefined;
-                  }}
-                  onDeviceError={() => setDeviceError(true)}
-                />
-                {clips.natural.silent && <p role="alert">No audio detected. Check your microphone and try again.</p>}
-              </>
-            ) : (
-              <p>Record to listen back.</p>
-            )}
-          </article>
-          <article className={clips.processed ? "latest" : undefined}>
-            <div>
-              <strong>Enhanced</strong>
-            </div>
-            {clips.processed ? (
-              <>
-                <RecordingPlayback
-                  clip={clips.processed}
-                  label="Enhanced"
-                  output={output}
-                  volume={volume}
-                  autoPlay={naturalPlaybackEnded}
-                  manualPlayback
-                  onPlay={() => pauseSample("natural")}
-                  onAudioElement={(element) => {
-                    playbackRefs.current.processed = element ?? undefined;
-                  }}
-                  onDeviceError={() => setDeviceError(true)}
-                />
-              </>
-            ) : (
-              <p>{processing ? "Preparing…" : "Record to compare."}</p>
-            )}
-          </article>
-        </div>
-      )}
     </section>
   );
 }

@@ -47,6 +47,7 @@ import { LazyBoundary } from "../components/LazyBoundary";
 // The profile and Settings dialogs' editors (pictures, crop editor, GIF
 // shrinking, themes, privacy) load when they first open, not with every conversation.
 const ProfileForm = lazy(() => import("../account/ProfileForm"));
+import type { SettingsTab } from "../account/Settings";
 const SettingsSections = lazy(() => import("../account/Settings"));
 import { getAccount, getRememberedAccount, subscribeAccount, type Account } from "../account/client";
 import { withPicture } from "../account/pictures";
@@ -844,11 +845,22 @@ export default function Call({
   const [chatAuthor, setChatAuthor] = useState<ChatAuthor>();
   const [identityReady, setIdentityReady] = useState(!!initialAccount);
   const [availability, setAvailability] = useState<Record<string, boolean>>({});
-  const [audioPanel, setAudioPanel] = useState<"mic" | "connection">();
+  const [audioPanel, setAudioPanel] = useState<"connection">();
   const [audioMenu, setAudioMenu] = useState<"input" | "output" | "profile">();
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("account");
   const settingsDialog = useRef<HTMLDialogElement>(null);
-  const closeSettings = () => setSettingsOpen(false);
+  const stopVoiceMonitor = () => {
+    ++actionGeneration.current;
+    setActionPending(false);
+    setActionError(undefined);
+    clientRef.current?.stopLocalMicTest();
+    if (state.monitoring) void act(() => clientRef.current!.setMonitoring(false));
+  };
+  const closeSettings = () => {
+    if (state.monitorStream || state.monitoring) stopVoiceMonitor();
+    setSettingsOpen(false);
+  };
   const settingsBackdrop = useBackdropDismiss(closeSettings);
   const doNotDisturb = useDoNotDisturb();
   const [whatsNewOpen, setWhatsNewOpen] = useState(false);
@@ -1712,13 +1724,6 @@ export default function Call({
   };
   callKeys.current = { mute: toggleMute, deafen: toggleDeafen };
   const closeAudioPanel = () => {
-    if (audioPanel === "mic") {
-      ++actionGeneration.current;
-      setActionPending(false);
-      setActionError(undefined);
-      clientRef.current?.stopLocalMicTest();
-      if (state.monitoring) void act(() => clientRef.current!.setMonitoring(false));
-    }
     setAudioPanel(undefined);
   };
   const joinBlocked = !identityReady || state.phase === "leaving" || available !== true || actionPending;
@@ -1876,9 +1881,8 @@ export default function Call({
     },
     [channel?.id, joinBlocked],
   );
-  const openMicTest = () => {
+  const startVoiceMonitor = () => {
     setVoiceError(undefined);
-    setAudioPanel("mic");
     void act(() =>
       connected ? clientRef.current!.setMonitoring(true) : clientRef.current!.startLocalMicTest(deviceId),
     );
@@ -3394,17 +3398,113 @@ export default function Call({
             <X aria-hidden="true" />
           </button>
         </div>
-        <div className="audio-dialog-body">
+        <div className="audio-dialog-body settings-dialog-body">
           <LazyBoundary resetKey={settingsOpen}>
             {settingsOpen && (
               <SettingsSections
                 account={account ?? undefined}
                 identityName={identityName}
                 identityReady={identityReady}
+                activeTab={settingsTab}
+                onTabChange={(next) => {
+                  if (settingsTab === "voice" && next !== "voice" && (state.monitorStream || state.monitoring)) {
+                    stopVoiceMonitor();
+                  }
+                  setSettingsTab(next);
+                }}
                 onEditProfile={() => setProfileOpen(true)}
                 onWhatsNew={!embedded && signedIn ? () => setWhatsNewOpen(true) : undefined}
                 voice={
-                  <>
+                  <div className="voice-settings-stack">
+                    {(actionError || voiceError) && (
+                      <p className="call-error" role="alert">
+                        {actionError || voiceError}
+                      </p>
+                    )}
+                    <div className="audio-test-devices">
+                      <div className="audio-device-card">
+                        <AudioDevicePicker
+                          title="Microphone"
+                          input
+                          devices={devices}
+                          value={deviceId}
+                          disabled={actionPending}
+                          onChange={(id) => {
+                            if (connected || state.monitorStream) {
+                              void act(
+                                () => {
+                                  if (connected) return clientRef.current!.changeMicrophone(id);
+                                  clientRef.current!.stopLocalMicTest();
+                                  return clientRef.current!.startLocalMicTest(id);
+                                },
+                                () => setDeviceId(id),
+                              );
+                            } else {
+                              setDeviceId(id);
+                            }
+                          }}
+                        />
+                        <div className="volume-control">
+                          <span>
+                            Input volume <output>{state.inputVolume}%</output>
+                          </span>
+                          <Slider
+                            label="Input volume"
+                            value={state.inputVolume}
+                            max={200}
+                            defaultValue={100}
+                            onChange={(value) => clientRef.current?.setInputVolume(value)}
+                          />
+                        </div>
+                      </div>
+                      <div className="audio-device-card">
+                        <AudioDevicePicker
+                          title="Speaker"
+                          devices={devices}
+                          value={output}
+                          disabled={!outputSelectable}
+                          onChange={setOutput}
+                        />
+                        {!outputSelectable && (
+                          <p className="noise-status">Switch speakers in your system audio settings.</p>
+                        )}
+                        <div className="volume-control">
+                          <span>
+                            Output volume <output>{outputVolume}%</output>
+                          </span>
+                          <Slider
+                            label="Output volume"
+                            value={outputVolume}
+                            max={200}
+                            defaultValue={100}
+                            onChange={setOutputVolume}
+                          />
+                        </div>
+                        <LazyBoundary>
+                          <SpeakerTest output={output} volume={outputVolume} />
+                        </LazyBoundary>
+                      </div>
+                    </div>
+
+                    <LazyBoundary resetKey={`${state.noiseSuppression}:${deviceId}`}>
+                      <MicPlayback
+                        key={`${state.noiseSuppression}:${deviceId}`}
+                        stream={state.monitorStream}
+                        preparing={actionPending}
+                        onRequestMonitor={
+                          identityReady && !controlsDisabled && state.phase !== "leaving"
+                            ? startVoiceMonitor
+                            : undefined
+                        }
+                        output={output}
+                        volume={outputVolume}
+                        processingStrength={state.voiceProcessingStrength ?? DEFAULT_VOICE_PROCESSING_STRENGTH}
+                        onProcessingStrengthChange={(strength) =>
+                          clientRef.current?.setVoiceProcessingStrength(strength)
+                        }
+                      />
+                    </LazyBoundary>
+
                     <fieldset>
                       <label>
                         <input
@@ -3422,50 +3522,29 @@ export default function Call({
                         </span>
                       </label>
                     </fieldset>
-                    <div className="volume-control">
-                      <span>
-                        Input volume <output>{state.inputVolume}%</output>
-                      </span>
-                      <Slider
-                        label="Input volume"
-                        value={state.inputVolume}
-                        max={200}
-                        defaultValue={100}
-                        onChange={(value) => clientRef.current?.setInputVolume(value)}
-                      />
-                    </div>
-                    <div className="volume-control">
-                      <span>
-                        Output volume <output>{outputVolume}%</output>
-                      </span>
-                      <Slider
-                        label="Output volume"
-                        value={outputVolume}
-                        max={200}
-                        defaultValue={100}
-                        onChange={setOutputVolume}
-                      />
-                    </div>
-                    <div className="settings-actions">
-                      <button
-                        type="button"
-                        className="privacy-notification-enable"
-                        disabled={!identityReady || controlsDisabled || state.phase === "leaving"}
-                        onClick={openMicTest}
-                      >
-                        Audio test
-                      </button>
-                      {state.diagnostics && (
-                        <button
-                          type="button"
-                          className="privacy-notification-enable"
-                          onClick={() => setAudioPanel("connection")}
-                        >
-                          Connection details
-                        </button>
-                      )}
-                    </div>
-                  </>
+
+                    {(state.diagnostics || account?.debugEnabled) && (
+                      <div className="voice-diagnostics-footer">
+                        {state.diagnostics && (
+                          <button
+                            type="button"
+                            className="privacy-notification-enable"
+                            onClick={() => setAudioPanel("connection")}
+                          >
+                            Connection details
+                          </button>
+                        )}
+                        {account?.debugEnabled && (
+                          <details>
+                            <summary>Audio diagnostics</summary>
+                            <LazyBoundary>
+                              <AudioDiagnostics client={clientRef.current} />
+                            </LazyBoundary>
+                          </details>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 }
               />
             )}
@@ -3511,11 +3590,11 @@ export default function Call({
         }}
       >
         <div className="audio-dialog-heading">
-          <h2 id="audio-dialog-title">{audioPanel === "mic" ? "Audio test" : "Connection details"}</h2>
+          <h2 id="audio-dialog-title">Connection details</h2>
           <button
             type="button"
             className="voice-icon-button"
-            aria-label={`Close ${audioPanel === "mic" ? "audio test" : "connection details"}`}
+            aria-label="Close connection details"
             title="Close"
             onClick={closeAudioPanel}
           >
@@ -3523,104 +3602,6 @@ export default function Call({
           </button>
         </div>
         <div className="audio-dialog-body">
-          {audioPanel && (actionError || voiceError) && (
-            <p className="call-error" role="alert">
-              {actionError || voiceError}
-            </p>
-          )}
-          {audioPanel === "mic" && (
-            <>
-              <p className="noise-status">Only you can hear audio tests.</p>
-              <div className="audio-test-devices">
-                <div>
-                  <AudioDevicePicker
-                    title="Microphone"
-                    input
-                    devices={devices}
-                    value={deviceId}
-                    disabled={actionPending}
-                    onChange={(id) => {
-                      void act(
-                        () => {
-                          if (connected) return clientRef.current!.changeMicrophone(id);
-                          clientRef.current!.stopLocalMicTest();
-                          return clientRef.current!.startLocalMicTest(id);
-                        },
-                        () => setDeviceId(id),
-                      );
-                    }}
-                  />
-                  <div className="volume-control">
-                    <span>
-                      Microphone volume <output>{state.inputVolume}%</output>
-                    </span>
-                    <Slider
-                      label="Test microphone volume"
-                      value={state.inputVolume}
-                      max={200}
-                      defaultValue={100}
-                      onChange={(value) => clientRef.current?.setInputVolume(value)}
-                    />
-                  </div>
-                </div>
-                <div>
-                  <AudioDevicePicker
-                    title="Speaker"
-                    devices={devices}
-                    value={output}
-                    disabled={!outputSelectable}
-                    onChange={setOutput}
-                  />
-                  {!outputSelectable && <p className="noise-status">Switch speakers in your system audio settings.</p>}
-                  <div className="volume-control">
-                    <span>
-                      Speaker volume <output>{outputVolume}%</output>
-                    </span>
-                    <Slider
-                      label="Test speaker volume"
-                      value={outputVolume}
-                      max={200}
-                      defaultValue={100}
-                      onChange={setOutputVolume}
-                    />
-                  </div>
-                  <LazyBoundary>
-                    <SpeakerTest output={output} volume={outputVolume} />
-                  </LazyBoundary>
-                </div>
-              </div>
-              {actionPending && (
-                <p className="noise-status" role="status">
-                  Preparing microphone…
-                </p>
-              )}
-              {!actionPending && actionError && !state.monitorStream && (
-                <button type="button" className="voice-button" onClick={openMicTest}>
-                  Try again
-                </button>
-              )}
-              {state.monitorStream && !actionPending && (
-                <LazyBoundary resetKey={`${state.noiseSuppression}:${deviceId}`}>
-                  <MicPlayback
-                    key={`${state.noiseSuppression}:${deviceId}`}
-                    stream={state.monitorStream}
-                    output={output}
-                    volume={outputVolume}
-                    processingStrength={state.voiceProcessingStrength ?? DEFAULT_VOICE_PROCESSING_STRENGTH}
-                    onProcessingStrengthChange={(strength) => clientRef.current?.setVoiceProcessingStrength(strength)}
-                  />
-                </LazyBoundary>
-              )}
-              {account?.debugEnabled && (
-                <details>
-                  <summary>Audio diagnostics</summary>
-                  <LazyBoundary>
-                    <AudioDiagnostics client={clientRef.current} />
-                  </LazyBoundary>
-                </details>
-              )}
-            </>
-          )}
           {audioPanel === "connection" &&
             (state.diagnostics ? (
               <ConnectionDiagnostics diagnostics={state.diagnostics} />

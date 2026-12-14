@@ -6,9 +6,11 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -17,6 +19,9 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -72,15 +77,13 @@ import kotlinx.coroutines.launch
 internal enum class AudioPanel { Test, Connection, Diagnostics }
 
 /**
- * Settings → Voice & audio: sending voice messages on stop, your input and output volume, the Audio test, and in a
- * call its connection details and diagnostics.
+ * Settings → Voice & audio: unified devices, volumes, speaker test, microphone studio,
+ * voice-message send-on-stop toggle, and in-call connection details & diagnostics.
  */
 @Composable internal fun VoiceAudioSettings(state: AppUiState, voice: VoiceState, open: (AudioPanel) -> Unit) {
-    // Off by default: stopping a recording stages it in the composer.
+    VoiceAudioStudioContent(voice)
+    HorizontalDivider(color = Border)
     VoiceSendOnStopSetting()
-    OwnVolumeSliders(voice)
-    val testable = voice.phase == VoiceState.Phase.IDLE || voice.phase == VoiceState.Phase.FAILED || voice.phase == VoiceState.Phase.CONNECTED
-    MenuButton("Audio test", testable) { open(AudioPanel.Test) }
     val sampled by VoiceCallService.diagnostics.collectAsStateWithLifecycle()
     if (voice.phase == VoiceState.Phase.CONNECTED && sampled.diagnostics != null) MenuButton("Connection details") { open(AudioPanel.Connection) }
     if (state.account?.debugEnabled == true && voice.phase == VoiceState.Phase.CONNECTED && sampled.processing.size == 5)
@@ -362,51 +365,38 @@ internal fun audioRouteIcon(type: Int, input: Boolean = false): Int = when (type
     Text(label, fontWeight = FontWeight.Bold, fontSize = 12.sp); Text("$value%", color = TextMuted, fontSize = 11.sp, style = TabularNumbers)
 }
 
-private const val INPUT_METER_SEGMENTS = 40
 private const val MAX_RECORDING_SECONDS = 30
 
-private class AudioTestMeterState {
-    var elapsed by mutableFloatStateOf(0f)
-    val levels = mutableStateListOf<Float>().apply { repeat(INPUT_METER_SEGMENTS) { add(0f) } }
-
-    fun reset() {
-        elapsed = 0f
-        for (index in levels.indices) levels[index] = 0f
-    }
-
-    fun pushLevel(value: Float) {
-        levels.removeAt(0)
-        levels.add(value)
-    }
-}
-
-@Composable private fun AudioTestElapsedBadge(meter: AudioTestMeterState) {
+@Composable private fun AudioTestElapsedBadge(elapsed: Float) {
     Box(Modifier.size(7.dp).clip(CircleShape).background(TerracottaBright))
     Spacer(Modifier.width(5.dp))
-    Text("%.1fs".format(meter.elapsed), color = TextMuted, fontSize = 11.sp, style = TabularNumbers)
+    Text("%.1fs".format(elapsed), color = TextMuted, fontSize = 11.sp, style = TabularNumbers)
 }
 
-@Composable private fun AudioTestLevelMeter(meter: AudioTestMeterState, testing: Boolean, modifier: Modifier = Modifier) {
-    Column(modifier) {
-        Text("Input level", color = TextMuted, fontSize = 10.sp)
-        Row(Modifier.fillMaxWidth().height(40.dp).semantics { contentDescription = if (testing) "Received microphone level" else "Microphone level inactive" },
-            horizontalArrangement = Arrangement.spacedBy(1.dp), verticalAlignment = Alignment.CenterVertically) {
-            meter.levels.forEach { level ->
-                Box(Modifier.weight(1f).height((3 + Math.round(level * 8) * 4).dp).clip(MaterialTheme.shapes.extraSmall)
-                    .background(if (testing) CaperGreen else Border))
-            }
-        }
+/** Standalone dialog wrapper when opened from an active call. */
+@Composable internal fun AudioTestDialog(voice: VoiceState, close: () -> Unit) {
+    CaperDialog("Voice & audio", close) {
+        VoiceAudioStudioContent(voice)
     }
 }
 
-/** Web's Audio test (Call.tsx audio dialog with MicPlayback and SpeakerTest). */
-@Composable internal fun AudioTestDialog(voice: VoiceState, close: () -> Unit) {
+/**
+ * Unified Voice & audio studio: device routing, input/output volumes, speaker test,
+ * voice enhancement, and a single Multi-strata waveform shared between live recording
+ * and Natural/Enhanced scrubbable playback.
+ */
+@Composable internal fun VoiceAudioStudioContent(voice: VoiceState) {
     val context = LocalContext.current
     val preferences = remember(context) { context.getSharedPreferences("audio", android.content.Context.MODE_PRIVATE) }
     var inputGain by remember { mutableIntStateOf(preferences.getInt("inputGain", 100)) }
     var strength by remember { mutableIntStateOf(preferences.getInt("strength", 25)) }
     var outputVolume by remember { mutableIntStateOf(preferences.getInt("outputVolume", 100)) }
     val currentOutputVolume by rememberUpdatedState(outputVolume)
+    var seenGain by remember { mutableIntStateOf(voice.inputGain) }
+    var seenVolume by remember { mutableIntStateOf(voice.outputVolume) }
+    LaunchedEffect(voice.inputGain) { if (voice.inputGain != seenGain) { seenGain = voice.inputGain; inputGain = voice.inputGain } }
+    LaunchedEffect(voice.outputVolume) { if (voice.outputVolume != seenVolume) { seenVolume = voice.outputVolume; outputVolume = voice.outputVolume } }
+
     var speakerPlaying by remember { mutableStateOf(false) }
     var speakerError by remember { mutableStateOf(false) }
     val inCall = voice.phase != VoiceState.Phase.IDLE && voice.phase != VoiceState.Phase.FAILED
@@ -416,8 +406,7 @@ private class AudioTestMeterState {
         catch (error: CancellationException) { throw error }
         catch (_: Throwable) { speakerPlaying = false; speakerError = true }
     }
-    // Preparation owns its scope until it can release the recorder, even when
-    // this dialog has already left composition.
+
     val cleanupScope = remember { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
     var generation by remember { mutableLongStateOf(0L) }
     var permissionGeneration by remember { mutableLongStateOf(0L) }
@@ -429,38 +418,55 @@ private class AudioTestMeterState {
     var recording by remember { mutableStateOf<MicComparison?>(null) }
     var playback by remember { mutableStateOf<Job?>(null) }
     var playingEnhanced by remember { mutableStateOf<Boolean?>(null) }
+    var playbackModeEnhanced by remember { mutableStateOf(false) }
+    var playbackProgress by remember { mutableFloatStateOf(0f) }
+    var elapsed by remember { mutableFloatStateOf(0f) }
     var timeout by remember { mutableStateOf<Job?>(null) }
     var testError by remember { mutableStateOf<String?>(null) }
     var deviceError by remember { mutableStateOf(false) }
-    val meter = remember { AudioTestMeterState() }
+
+    val strataMeter = remember { VoiceStrataMeter(VoiceStrataTheme.PRISMATIC) }
+    var waveFrameTick by remember { mutableLongStateOf(0L) }
+
+    val naturalWave = remember(recording) { recording?.waveformLevels(false) }
+    val enhancedWave = remember(recording) { recording?.waveformLevels(true) }
+    val activeWave = if (playbackModeEnhanced) enhancedWave else naturalWave
+    val previewSeed = remember(activeWave) { VoiceStrataSeed.fromWaveform(activeWave) }
+
     fun stopPlayback() {
         playback?.cancel()
-        recording?.stopPlayback() // Silence the AudioTrack before publication resumes.
+        recording?.stopPlayback()
         playback = null
         playingEnhanced = null
+        playbackProgress = 0f
     }
-    fun playClip(clip: MicComparison, enhanced: Boolean, thenEnhanced: Boolean = false) {
+
+    fun playClip(clip: MicComparison, enhanced: Boolean, startFraction: Float = 0f, thenEnhanced: Boolean = false) {
         stopPlayback()
+        playbackModeEnhanced = enhanced
         val ticket = generation
         val next = cleanupScope.launch(start = CoroutineStart.LAZY) {
             if (!dialogActive || ticket != generation || recording !== clip) return@launch
             playingEnhanced = enhanced
             var completed = false
-            try { clip.play(enhanced, outputVolume); completed = true }
+            try { clip.play(enhanced, outputVolume, startFraction); completed = true }
             catch (error: CancellationException) { throw error }
             catch (_: Throwable) { deviceError = true }
             finally {
                 if (playback === coroutineContext[Job]) {
                     playback = null
                     playingEnhanced = null
+                    playbackProgress = 0f
                 }
             }
-            // Web: Enhanced plays once Natural has ended.
-            if (completed && thenEnhanced && playback == null && dialogActive && ticket == generation && recording === clip) playClip(clip, true)
+            if (completed && thenEnhanced && playback == null && dialogActive && ticket == generation && recording === clip) {
+                playClip(clip, true, startFraction = 0f)
+            }
         }
         playback = next
         next.start()
     }
+
     fun teardownTest() {
         generation++
         timeout?.cancel(); timeout = null
@@ -476,10 +482,13 @@ private class AudioTestMeterState {
         binding?.let { VoiceCallService.resumeMicPublication(it) }
         binding = null
     }
+
     fun finished(result: MicComparison?) {
         recording = result
-        if (result != null && result.frames > 0) playClip(result, false, thenEnhanced = true)
+        playbackModeEnhanced = false
+        if (result != null && result.frames > 0) playClip(result, false, startFraction = 0f, thenEnhanced = true)
     }
+
     fun stopTest() {
         if (!testing) return
         testing = false
@@ -501,10 +510,12 @@ private class AudioTestMeterState {
             finished(result)
         }
     }
+
     fun armTimeout() {
         val ticket = generation
         timeout = cleanupScope.launch { delay(MAX_RECORDING_SECONDS * 1_000L); if (ticket == generation) stopTest() }
     }
+
     val microphonePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (!dialogActive || permissionGeneration != generation) Unit
         else if (!granted) {
@@ -546,93 +557,256 @@ private class AudioTestMeterState {
             }
         }
     }
-    LaunchedEffect(testing) {
-        if (!testing) { meter.reset(); return@LaunchedEffect }
-        val started = android.os.SystemClock.elapsedRealtime()
-        meter.elapsed = 0f
-        var lastLevel = 0L
-        while (isActive) {
-            val now = android.os.SystemClock.elapsedRealtime()
-            meter.elapsed = ((now - started) / 1_000f).coerceAtMost(MAX_RECORDING_SECONDS.toFloat())
-            if (now - lastLevel >= 80) {
+
+    LaunchedEffect(testing, playingEnhanced) {
+        if (testing) {
+            strataMeter.reset(VoiceStrataTheme.PRISMATIC)
+            val started = android.os.SystemClock.elapsedRealtime()
+            elapsed = 0f
+            while (isActive && testing) {
+                val now = android.os.SystemClock.elapsedRealtime()
+                elapsed = ((now - started) / 1_000f).coerceAtMost(MAX_RECORDING_SECONDS.toFloat())
                 val rms = prejoin?.level() ?: binding?.let { VoiceCallService.micComparisonLevel(it) } ?: 0f
-                // Web scales the display independently from the recorded signal so speech is legible.
-                meter.pushLevel(kotlin.math.min(1f, kotlin.math.sqrt(rms) * 2.5f))
-                lastLevel = now
+                val perceptual = if (rms <= 1e-6f) 0f else (((20.0 * kotlin.math.log10(rms.toDouble())) + 50.0) / 50.0).coerceIn(0.0, 1.0).toFloat()
+                strataMeter.sample(perceptual)
+                waveFrameTick = now
+                delay(33)
             }
-            delay(40)
+        } else if (playingEnhanced != null) {
+            while (isActive && playingEnhanced != null) {
+                playbackProgress = recording?.playbackProgress ?: 0f
+                waveFrameTick = android.os.SystemClock.elapsedRealtime()
+                delay(33)
+            }
         }
     }
-    DisposableEffect(Unit) { onDispose {
-        dialogActive = false
-        teardownTest()
-    } }
-    DisposableEffect(voice.channelId, voice.phase, voice.selectedRouteId) { onDispose {
-        if (dialogActive) teardownTest()
-    } }
-    CaperDialog("Audio test", close) {
-        Text("Only you can hear audio tests.", color = TextMuted, fontSize = 12.sp)
-        VolumeRow("Microphone volume", inputGain)
-        DefaultSlider(inputGain.toFloat(), { inputGain = it.toInt(); VoiceCallService.setInputGain(context, inputGain, persist = false); prejoin?.gain(inputGain) },
-            modifier = Modifier.semantics { contentDescription = "Test microphone volume" }, valueRange = 0f..200f, defaultValue = 100f,
-            onValueChangeFinished = { VoiceCallService.setInputGain(context, inputGain, persist = true) })
-        AudioDeviceSelector(true, voice)
-        VolumeRow("Speaker volume", outputVolume)
-        DefaultSlider(outputVolume.toFloat(), { outputVolume = it.toInt(); stopPlayback(); VoiceCallService.setOutputVolume(context, outputVolume, persist = false) },
-            modifier = Modifier.semantics { contentDescription = "Test speaker volume" }, valueRange = 0f..200f, defaultValue = 100f,
-            onValueChangeFinished = { VoiceCallService.setOutputVolume(context, outputVolume, persist = true) })
-        AudioDeviceSelector(false, voice)
-        OutlinedButton({ speakerError = false; speakerPlaying = !speakerPlaying }, shape = MaterialTheme.shapes.small, colors = neutralOutlinedButtonColors(),
-            modifier = Modifier.semantics { stateDescription = if (speakerPlaying) "On" else "Off" }) {
-            Text(if (speakerPlaying) "Stop speaker test" else "Test speakers")
+
+    DisposableEffect(Unit) {
+        onDispose {
+            dialogActive = false
+            teardownTest()
         }
-        if (speakerError) Text("Couldn’t play test audio. Check your output device and try again.", color = ErrorText, fontSize = 11.sp)
-        HorizontalDivider(color = Border)
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(if (testing) "Recording…" else "Test your microphone", Modifier.weight(1f), fontWeight = FontWeight.Bold, fontSize = 14.sp)
-            if (testing) AudioTestElapsedBadge(meter)
+    }
+    DisposableEffect(voice.channelId, voice.phase, voice.selectedRouteId) {
+        onDispose {
+            if (dialogActive) teardownTest()
         }
-        Text("Record a short clip to compare natural and enhanced audio.", color = TextMuted, fontSize = 12.sp)
-        Column {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Voice enhancement", fontWeight = FontWeight.Bold, fontSize = 12.sp); Text("$strength%", color = TextMuted, fontSize = 11.sp, style = TabularNumbers)
+    }
+
+    Text("Only you can hear audio tests.", color = TextMuted, fontSize = 12.sp)
+    Surface(color = SurfaceRaised, shape = CardShape, border = BorderStroke(1.dp, Border)) {
+        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            AudioDeviceSelector(true, voice)
+            VolumeRow("Microphone volume", inputGain)
+            DefaultSlider(
+                inputGain.toFloat(),
+                { inputGain = it.toInt(); VoiceCallService.setInputGain(context, inputGain, persist = false); prejoin?.gain(inputGain) },
+                modifier = Modifier.semantics { contentDescription = "Input volume" },
+                valueRange = 0f..200f,
+                defaultValue = 100f,
+                onValueChangeFinished = { VoiceCallService.setInputGain(context, inputGain, persist = true) },
+            )
+            HorizontalDivider(color = Border)
+            AudioDeviceSelector(false, voice)
+            VolumeRow("Speaker volume", outputVolume)
+            DefaultSlider(
+                outputVolume.toFloat(),
+                { outputVolume = it.toInt(); stopPlayback(); VoiceCallService.setOutputVolume(context, outputVolume, persist = false) },
+                modifier = Modifier.semantics { contentDescription = "Output volume" },
+                valueRange = 0f..200f,
+                defaultValue = 100f,
+                onValueChangeFinished = { VoiceCallService.setOutputVolume(context, outputVolume, persist = true) },
+            )
+            OutlinedButton(
+                { speakerError = false; speakerPlaying = !speakerPlaying },
+                shape = MaterialTheme.shapes.small,
+                colors = neutralOutlinedButtonColors(),
+                modifier = Modifier.semantics { stateDescription = if (speakerPlaying) "On" else "Off" },
+            ) {
+                Text(if (speakerPlaying) "Stop speaker test" else "Test speakers")
             }
-            DefaultSlider(strength.toFloat(), { strength = it.toInt(); VoiceCallService.setProcessingStrength(context, strength, persist = false); prejoin?.processingStrength(strength) },
-                modifier = Modifier.semantics { contentDescription = "Voice processing" }, enabled = !testing, valueRange = 0f..100f, defaultValue = 25f,
-                onValueChangeFinished = { VoiceCallService.setProcessingStrength(context, strength, persist = true) })
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Natural", color = TextMuted, fontSize = 10.sp); Text("Enhanced", color = TextMuted, fontSize = 10.sp)
-            }
+            if (speakerError) Text("Couldn’t play test audio. Check your output device and try again.", color = ErrorText, fontSize = 11.sp)
         }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            // Wide enough for every label, so the level meter beside it doesn't resize as it changes.
-            Button({ if (testing) stopTest() else {
-                finishing = true
-                permissionGeneration = generation
-                microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
-            } }, Modifier.widthIn(min = 160.dp), enabled = testing || !finishing, shape = MaterialTheme.shapes.small, colors = primaryButtonColors()) {
-                Text(if (testing) "Stop recording" else if (finishing) "Preparing…" else "Test microphone", maxLines = 1)
+    }
+
+    // Unified microphone check studio
+    Surface(color = SurfaceRaised, shape = CardShape, border = BorderStroke(1.dp, Border)) {
+        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(if (testing) "Recording…" else "Test your microphone", Modifier.weight(1f), fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                if (testing) {
+                    AudioTestElapsedBadge(elapsed)
+                } else {
+                    recording?.takeIf { it.frames > 0 }?.let { clip ->
+                        Text(
+                            "${if (playbackModeEnhanced) "Enhanced" else "Natural"} · %.1fs".format(clip.durationSeconds),
+                            color = TextMuted,
+                            fontSize = 11.sp,
+                            style = TabularNumbers,
+                        )
+                    }
+                }
             }
-            AudioTestLevelMeter(meter, testing, Modifier.weight(1f))
-        }
-        testError?.let { Text(it, color = ErrorText, fontSize = 11.sp) }
-        if (deviceError) Text("Audio output unavailable. Choose another device.", color = ErrorText, fontSize = 11.sp)
-        recording?.let { clip ->
-            val silent = remember(clip) { !clip.hasSignal() }
-            Column(Modifier.semantics { contentDescription = "Recorded samples" }, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(false, true).forEach { enhanced ->
-                    val label = if (enhanced) "Enhanced" else "Natural"
-                    val playing = playingEnhanced == enhanced
-                    Surface(color = SurfaceRaised, shape = CardShape, border = BorderStroke(1.dp, if (enhanced) TerracottaBorder else Border)) {
-                        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(label, Modifier.weight(1f), fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                IconButton({ if (playing) stopPlayback() else playClip(clip, enhanced) }, enabled = clip.frames > 0,
-                                    modifier = Modifier.semantics { contentDescription = "$label audio sample"; stateDescription = if (playing) "Playing" else "Paused" }) {
-                                    Icon(if (playing) painterResource(R.drawable.media_stop) else painterResource(R.drawable.media_play), null, tint = TextMuted)
-                                }
+            Text("Record a short clip to compare natural and enhanced audio on the same waveform.", color = TextMuted, fontSize = 12.sp)
+
+            Column {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Voice enhancement", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Text("$strength%", color = TextMuted, fontSize = 11.sp, style = TabularNumbers)
+                }
+                DefaultSlider(
+                    strength.toFloat(),
+                    { strength = it.toInt(); VoiceCallService.setProcessingStrength(context, strength, persist = false); prejoin?.processingStrength(strength) },
+                    modifier = Modifier.semantics { contentDescription = "Voice processing" },
+                    enabled = !testing,
+                    valueRange = 0f..100f,
+                    defaultValue = 25f,
+                    onValueChangeFinished = { VoiceCallService.setProcessingStrength(context, strength, persist = true) },
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Natural", color = TextMuted, fontSize = 10.sp)
+                    Text("Enhanced", color = TextMuted, fontSize = 10.sp)
+                }
+            }
+
+            // Unified Multi-strata waveform canvas (live while recording, scrubbable preview when recorded)
+            val clip = recording
+            val canSeek = !testing && clip != null && clip.frames > 0
+            val borderCol = Border
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(60.dp)
+                    .clip(MaterialTheme.shapes.small)
+                    .background(SurfaceComposer)
+                    .border(1.dp, borderCol, MaterialTheme.shapes.small)
+                    .pointerInput(canSeek, clip, playbackModeEnhanced) {
+                        if (!canSeek || clip == null) return@pointerInput
+                        detectTapGestures { offset ->
+                            val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 0.99f)
+                            playClip(clip, playbackModeEnhanced, startFraction = frac)
+                        }
+                    }
+                    .semantics {
+                        contentDescription = when {
+                            testing -> "Received microphone level"
+                            canSeek -> "Recorded audio waveform"
+                            else -> "Microphone level inactive"
+                        }
+                    },
+            ) {
+                Canvas(Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 4.dp)) {
+                    val tick = waveFrameTick
+                    if (testing) {
+                        drawStrataWave(strataMeter, scrollFraction = 0.0, phaseShift = (tick % 100_000L) / 420.0)
+                    } else if (activeWave != null && activeWave.isNotEmpty()) {
+                        drawPreviewStrataWave(previewSeed, activeWave, playbackProgress)
+                    } else {
+                        val y = size.height * 0.5f
+                        drawLine(
+                            color = borderCol,
+                            start = Offset(0f, y),
+                            end = Offset(size.width, y),
+                            strokeWidth = 1.5f * density,
+                            cap = StrokeCap.Round,
+                        )
+                    }
+                }
+            }
+
+            val testable = voice.phase == VoiceState.Phase.IDLE || voice.phase == VoiceState.Phase.FAILED || voice.phase == VoiceState.Phase.CONNECTED
+            Button(
+                {
+                    if (testing) stopTest() else {
+                        finishing = true
+                        permissionGeneration = generation
+                        microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
+                    }
+                },
+                Modifier.fillMaxWidth(),
+                enabled = testing || (!finishing && testable),
+                shape = MaterialTheme.shapes.small,
+                colors = primaryButtonColors(),
+            ) {
+                Text(
+                    when {
+                        testing -> "Stop recording"
+                        finishing -> "Preparing…"
+                        recording != null -> "Record again"
+                        else -> "Test microphone"
+                    },
+                    maxLines = 1,
+                )
+            }
+
+            testError?.let { Text(it, color = ErrorText, fontSize = 11.sp) }
+            if (deviceError) Text("Audio output unavailable. Choose another device.", color = ErrorText, fontSize = 11.sp)
+
+            if (clip != null && !testing) {
+                val silent = remember(clip) { !clip.hasSignal() }
+                if (silent) {
+                    Text("No audio detected. Check your microphone and try again.", color = ErrorText, fontSize = 11.sp)
+                }
+                Row(
+                    Modifier.fillMaxWidth().semantics { contentDescription = "Recorded samples" },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val isPlaying = playingEnhanced != null
+                    OutlinedButton(
+                        {
+                            if (isPlaying) stopPlayback()
+                            else playClip(clip, playbackModeEnhanced, startFraction = 0f)
+                        },
+                        enabled = clip.frames > 0,
+                        shape = MaterialTheme.shapes.small,
+                        colors = neutralOutlinedButtonColors(),
+                        modifier = Modifier.semantics {
+                            contentDescription = if (isPlaying) "Stop playback" else "Play recording"
+                            stateDescription = if (isPlaying) "Playing" else "Paused"
+                        },
+                    ) {
+                        Icon(
+                            painterResource(if (isPlaying) R.drawable.media_stop else R.drawable.media_play),
+                            null,
+                            Modifier.size(15.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (isPlaying) "Stop" else "Play")
+                    }
+                    Spacer(Modifier.weight(1f))
+                    // Segmented Natural | Enhanced selector
+                    Row(
+                        Modifier
+                            .clip(MaterialTheme.shapes.small)
+                            .background(Surface)
+                            .border(1.dp, Border, MaterialTheme.shapes.small)
+                            .padding(2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        listOf(false to "Natural", true to "Enhanced").forEach { (enh, label) ->
+                            val selected = playbackModeEnhanced == enh
+                            Box(
+                                Modifier
+                                    .clip(MaterialTheme.shapes.extraSmall)
+                                    .background(if (selected) SurfaceRaised else androidx.compose.ui.graphics.Color.Transparent)
+                                    .clickable(role = Role.RadioButton) {
+                                        playbackModeEnhanced = enh
+                                        if (playingEnhanced != null) {
+                                            val cur = playbackProgress
+                                            playClip(clip, enh, startFraction = if (cur >= 0.98f) 0f else cur)
+                                        }
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    label,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (selected) Text else TextMuted,
+                                )
                             }
-                            if (silent) Text("No audio detected. Check your microphone and try again.", color = ErrorText, fontSize = 11.sp)
                         }
                     }
                 }

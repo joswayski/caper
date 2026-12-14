@@ -61,7 +61,7 @@ val TerracottaWash = Color(0x294E7835)
 /** Text on an accent wash, such as your own reaction's count. */
 val TerracottaLight = Color(0xFFB9D9A3)
 val PinGold = Color(0xFFE2C36B)
-val PinGoldWash = Color(0x0FE2C36B)
+val PinGoldWash = Color(0x1CE2C36B)
 val Idle = Color(0xFFD8A64F)
 val Danger = Color(0xFFCF4254)
 val ErrorText = Color(0xFFFF9685)
@@ -126,7 +126,7 @@ object CaperThemeStore {
 
     val obsidian = CaperThemePalette(
         id = "obsidian",
-        name = "Night",
+        name = "Dark",
         isLight = false,
         blackout = Blackout,
         surface = Surface,
@@ -147,7 +147,7 @@ object CaperThemeStore {
 
     val paper = CaperThemePalette(
         id = "paper",
-        name = "Day",
+        name = "Light",
         isLight = true,
         blackout = Color(0xFFECEEF2),
         surface = Color(0xFFFFFFFF),

@@ -654,9 +654,10 @@ final class MessageRowView: UIView, UIGestureRecognizerDelegate, UITextViewDeleg
             .filter { !$0.isEmpty }.joined(separator: ", ")
 
         tint.backgroundColor = Self.background(row)
-        let highlighted = row.pinnedBy == nil && (row.mentionsViewer || row.repliesToViewer)
-        accent.isHidden = !(highlighted || row.revealedBlocked)
-        accent.backgroundColor = highlighted ? UIKitStyle.terracotta : UIKitStyle.border
+        let isPinned = row.pinnedBy != nil && !row.inPins
+        let highlighted = !isPinned && (row.mentionsViewer || row.repliesToViewer)
+        accent.isHidden = !(isPinned || highlighted || row.revealedBlocked)
+        accent.backgroundColor = isPinned ? UIKitStyle.pinGold : (highlighted ? UIKitStyle.terracotta : UIKitStyle.border)
         jumpStart = row.jumpAt
         paintJump()
 
@@ -925,7 +926,7 @@ final class MessageRowView: UIView, UIGestureRecognizerDelegate, UITextViewDeleg
     /// highlight fades over it (`paintJump`).
     private static func background(_ row: MessageRowState) -> UIColor {
         if row.inPins { return .clear }
-        if row.pinnedBy != nil { return row.pinMine ? UIKitStyle.terracotta.withAlphaComponent(0.12) : UIKitStyle.pinGold.withAlphaComponent(0.06) }
+        if row.pinnedBy != nil { return UIKitStyle.pinGold.withAlphaComponent(0.11) }
         if row.repliesToViewer { return UIKitStyle.terracotta.withAlphaComponent(0.12) }
         if row.mentionsViewer { return UIKitStyle.terracotta.withAlphaComponent(0.08) }
         if row.revealedBlocked { return UIKitStyle.surface }
@@ -935,7 +936,7 @@ final class MessageRowView: UIView, UIGestureRecognizerDelegate, UITextViewDeleg
 
     private static func pinBadge(_ text: String) -> NSAttributedString {
         let result = NSMutableAttributedString()
-        if let icon = UIKitStyle.icon("pin")?.resized(to: 12).withTintColor(UIKitStyle.muted, renderingMode: .alwaysOriginal) {
+        if let icon = UIKitStyle.icon("pin")?.resized(to: 12).withTintColor(UIKitStyle.pinGold, renderingMode: .alwaysOriginal) {
             let attachment = NSTextAttachment(image: icon)
             attachment.bounds = CGRect(x: 0, y: -2, width: 12, height: 12)
             result.append(NSAttributedString(attachment: attachment))

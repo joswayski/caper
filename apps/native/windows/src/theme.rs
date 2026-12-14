@@ -29,6 +29,8 @@ pub const ACTION_PRESS: u32 = 0xCDCED5;
 pub const CAPER: u32 = 0x638E46;
 /// Voice under way: live session emerald.
 pub const VOICE_GREEN: u32 = 0x4CC970;
+/// Pinned message highlight gold.
+pub const PIN_GOLD: u32 = 0xE2C36B;
 /// `--surface-hover`: white at 6%.
 pub const HOVER: (u32, f32) = (0xFFFFFF, 0.05);
 /// One concentric corner scale (shared/themes/schema.json radii).
@@ -79,6 +81,8 @@ pub struct Palette {
     /// A resize handle's line while hovered, dragged or keyboard-focused.
     pub resize_highlight: u32,
     pub voice_green: u32,
+    pub pin_gold: u32,
+    pub pin_wash: (u32, f32),
     /// A muted microphone or deafened output: its icon, and at 16% its wash.
     pub voice_off: u32,
     pub hover: (u32, f32),
@@ -109,6 +113,8 @@ impl Palette {
         caper: CAPER,
         resize_highlight: 0x2E3430,
         voice_green: VOICE_GREEN,
+        pin_gold: PIN_GOLD,
+        pin_wash: (PIN_GOLD, 0.11),
         voice_off: 0xFF6E7F,
         hover: HOVER,
         scrim: (0x090A0C, 0.6),
@@ -141,6 +147,11 @@ impl Palette {
             caper: hex(&doc.brand.caper, d.caper),
             resize_highlight: hex(&doc.brand.resize_highlight, d.resize_highlight),
             voice_green: hex(&doc.status.voice, d.voice_green),
+            pin_gold: hex(&doc.status.pin, d.pin_gold),
+            pin_wash: (
+                hex(&doc.status.pin, d.pin_gold),
+                if light { 0.13 } else { 0.11 },
+            ),
             voice_off: hex(&doc.status.voice_off, d.voice_off),
             hover: (
                 if light { 0x0F172A } else { 0xFFFFFF },
@@ -256,6 +267,14 @@ pub fn caper() -> u32 {
 
 pub fn voice_green() -> u32 {
     palette().voice_green
+}
+
+pub fn pin_gold() -> u32 {
+    palette().pin_gold
+}
+
+pub fn pin_wash() -> (u32, f32) {
+    palette().pin_wash
 }
 
 pub fn voice_off() -> u32 {

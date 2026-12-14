@@ -149,8 +149,7 @@ import CaperCore
         row.configure(message, grouped: false, day: nil, viewerID: viewer, revealedBlocked: false, canInteract: chat.canInteract,
             inThread: true, inPins: true, reactionError: chat.reactionErrors[message.id], pinError: chat.pinErrors[message.id],
             pinPending: chat.pendingPins.contains(message.id), react: react)
-        footer.backgroundColor = (message.pin?.author.id == viewer
-            ? NativeStyle.accent.withAlphaComponent(0.12) : NSColor(CaperTheme.pinGold).withAlphaComponent(0.06)).cgColor
+        footer.backgroundColor = NativeStyle.pinGold.withAlphaComponent(0.11).cgColor
         go.title = chat.jumpingToMessage ? "Loading message…" : "Go to message"
         go.setAccessibilityLabel(go.title); go.isEnabled = !chat.jumpingToMessage
         go.setAccessibilityIdentifier("go-to-message-\(message.id)"); setAccessibilityIdentifier("pinned-message-\(message.id)")

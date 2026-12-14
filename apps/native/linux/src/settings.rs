@@ -97,6 +97,7 @@ fn pause_change(preset: notifications::PausePreset) -> Change {
 
 pub(super) struct SettingsDialog {
     window: gtk::Window,
+    stack: gtk::Stack,
     profile_avatar: AvatarView,
     profile_name: gtk::Label,
     profile_username: gtk::Label,
@@ -104,8 +105,6 @@ pub(super) struct SettingsDialog {
     paper_card: gtk::Button,
     startup_error: gtk::Label,
     voice_send: gtk::Switch,
-    /// Input volume and Output volume.
-    volumes: [gtk::Scale; 2],
     connection: gtk::Button,
     diagnostics: gtk::Button,
     dnd_switch: gtk::Switch,
@@ -148,7 +147,7 @@ struct TypingSection {
     loaded: u64,
 }
 
-fn theme_preset_card(id: &str, title: &str, mode: &str) -> gtk::Button {
+fn theme_preset_card(id: &str, title: &str) -> gtk::Button {
     let card = gtk::Box::new(gtk::Orientation::Vertical, 10);
     let swatch = gtk::Box::new(gtk::Orientation::Horizontal, 5);
     swatch.add_css_class("theme-swatch");
@@ -197,10 +196,9 @@ fn theme_preset_card(id: &str, title: &str, mode: &str) -> gtk::Button {
     let name = label(title, &["theme-card-name"]);
     name.set_hexpand(true);
     meta.append(&name);
-    meta.append(&label(mode, &["muted", "small"]));
     card.append(&meta);
 
-    let button: gtk::Button = named("GtkButton", &format!("{title} ({mode})"));
+    let button: gtk::Button = named("GtkButton", title);
     button.add_css_class("theme-card");
     button.set_hexpand(true);
     button.set_child(Some(&card));
@@ -246,7 +244,14 @@ fn status(label: &gtk::Label, text: Option<&str>, error: bool) {
 
 impl App {
     pub(super) fn open_settings(self: &Rc<Self>) {
+        self.open_settings_tab("account");
+    }
+
+    pub(super) fn open_settings_tab(self: &Rc<Self>, initial_tab: &str) {
         if let Some(dialog) = self.settings.borrow().as_ref() {
+            if dialog.stack.child_by_name(initial_tab).is_some() {
+                dialog.stack.set_visible_child_name(initial_tab);
+            }
             dialog.window.present();
             return;
         }
@@ -277,26 +282,58 @@ impl App {
             .transient_for(&self.ui.window)
             .modal(true)
             .title("Settings")
-            .default_width(460)
-            .default_height(640)
+            .default_width(760)
+            .default_height(600)
             .build();
         window.add_css_class("caper");
         window.add_css_class("dialog");
-        let root = gtk::Box::new(gtk::Orientation::Vertical, 10);
-        root.add_css_class("dialog-body");
-        root.append(&label("Settings", &["dialog-title"]));
         let signed_in = self.state.borrow().account.is_some();
 
-        // Profile: your picture, name and @username, and Edit profile,
-        // which opens over Settings and returns to it.
+        let shell = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        shell.add_css_class("settings-shell");
+        let stack = gtk::Stack::new();
+        stack.set_transition_type(gtk::StackTransitionType::None);
+        stack.set_hexpand(true);
+        stack.set_vexpand(true);
+
+        let sidebar_col = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        sidebar_col.add_css_class("settings-sidebar");
+        sidebar_col.set_width_request(190);
+        let sidebar_title = label("Settings", &["dialog-title", "settings-sidebar-title"]);
+        sidebar_title.set_xalign(0.0);
+        sidebar_col.append(&sidebar_title);
+        let sidebar = gtk::StackSidebar::new();
+        sidebar.set_stack(&stack);
+        sidebar.set_vexpand(true);
+        sidebar_col.append(&sidebar);
+        shell.append(&sidebar_col);
+        shell.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+        shell.append(&stack);
+
+        let make_page = |name: &str, title: &str| {
+            let page = gtk::Box::new(gtk::Orientation::Vertical, 10);
+            page.add_css_class("dialog-body");
+            let scroll = gtk::ScrolledWindow::builder()
+                .hscrollbar_policy(gtk::PolicyType::Never)
+                .vexpand(true)
+                .hexpand(true)
+                .child(&page)
+                .build();
+            stack.add_titled(&scroll, Some(name), title);
+            page
+        };
+
+        // Profile: your picture, name and @username, and Edit profile.
         let profile_avatar = AvatarView::new(48, false);
         let profile_name = label("", &["author"]);
         profile_name.set_ellipsize(gtk::pango::EllipsizeMode::End);
         let profile_username = label("", &["muted", "small"]);
         profile_username.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        if signed_in {
-            section(&root, "Profile", true);
+        let typing = if signed_in {
+            let account_page = make_page("account", "Account");
+            section(&account_page, "Profile", true);
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+            row.add_css_class("audio-panel");
             row.append(&profile_avatar.root);
             let names = gtk::Box::new(gtk::Orientation::Vertical, 2);
             names.set_hexpand(true);
@@ -313,27 +350,53 @@ impl App {
                 }
             });
             row.append(&edit);
-            root.append(&row);
-        }
+            account_page.append(&row);
 
-        let typing = signed_in.then(|| self.typing_section(&root));
+            let typing = Some(self.typing_section(&account_page));
 
-        section(&root, "Appearance", !signed_in);
+            let rule = gtk::Separator::new(gtk::Orientation::Horizontal);
+            rule.add_css_class("settings-rule");
+            account_page.append(&rule);
+            let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            let log_out = gtk::Button::with_label("Log out");
+            let weak = Rc::downgrade(self);
+            log_out.connect_clicked(move |_| {
+                if let Some(app) = weak.upgrade() {
+                    app.sign_out();
+                }
+            });
+            actions.append(&log_out);
+            let quit = gtk::Button::with_label("Quit Caper");
+            let weak = Rc::downgrade(self);
+            quit.connect_clicked(move |_| {
+                if let Some(app) = weak.upgrade() {
+                    app.quit_app();
+                }
+            });
+            actions.append(&quit);
+            account_page.append(&actions);
+            typing
+        } else {
+            None
+        };
+
+        let appearance_page = make_page("appearance", "Appearance");
+        section(&appearance_page, "Appearance", true);
         let theme_note = label(
             "Choose how Caper looks on this device.",
             &["muted", "small"],
         );
         theme_note.set_wrap(true);
-        root.append(&theme_note);
+        appearance_page.append(&theme_note);
         let preset_row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         preset_row.set_homogeneous(true);
-        let obsidian_card = theme_preset_card("obsidian", "Night", "Dark");
-        let paper_card = theme_preset_card("paper", "Day", "Light");
+        let obsidian_card = theme_preset_card("obsidian", "Dark");
+        let paper_card = theme_preset_card("paper", "Light");
         preset_row.append(&obsidian_card);
         preset_row.append(&paper_card);
-        root.append(&preset_row);
+        appearance_page.append(&preset_row);
 
-        root.append(&label("Date format", &["settings-label", "settings-gap"]));
+        appearance_page.append(&label("Date format", &["settings-label", "settings-gap"]));
         let today = chrono::Local::now().date_naive();
         let chosen = self.date_format();
         let mut date_group: Option<gtk::CheckButton> = None;
@@ -354,7 +417,7 @@ impl App {
                     app.apply_date_format(format);
                 }
             });
-            root.append(&check);
+            appearance_page.append(&check);
             if format == DateFormat::Auto {
                 let note = label(
                     &format!(
@@ -366,11 +429,11 @@ impl App {
                 note.set_wrap(true);
                 note.set_xalign(0.0);
                 note.set_margin_start(28);
-                root.append(&note);
+                appearance_page.append(&note);
             }
         }
 
-        root.append(&label("Time format", &["settings-label", "settings-gap"]));
+        appearance_page.append(&label("Time format", &["settings-label", "settings-gap"]));
         let chosen = self.time_format();
         let mut time_group: Option<gtk::CheckButton> = None;
         for format in TimeFormat::ALL.into_iter().filter(|f| f.listed(chosen)) {
@@ -390,7 +453,7 @@ impl App {
                     app.apply_time_format(format);
                 }
             });
-            root.append(&check);
+            appearance_page.append(&check);
             if format == TimeFormat::Auto {
                 let note = label(
                     &format!(
@@ -402,7 +465,7 @@ impl App {
                 note.set_wrap(true);
                 note.set_xalign(0.0);
                 note.set_margin_start(28);
-                root.append(&note);
+                appearance_page.append(&note);
             }
         }
 
@@ -445,7 +508,8 @@ impl App {
         });
         let dnd_error = label("", &["error", "small"]);
         if signed_in {
-            section(&root, "Notifications", false);
+            let notif_page = make_page("notifications", "Notifications");
+            section(&notif_page, "Notifications", true);
             // Do Not Disturb: toggle switch (ON = forever, OFF = off), its
             // status, and timed presets only while off.
             let header = gtk::Box::new(gtk::Orientation::Horizontal, 12);
@@ -459,7 +523,7 @@ impl App {
             copy.append(&dnd_status);
             header.append(&copy);
             header.append(&dnd_switch);
-            root.append(&header);
+            notif_page.append(&header);
             for (title, preset) in PAUSE_PRESETS {
                 if matches!(preset, notifications::PausePreset::Forever) {
                     continue;
@@ -474,7 +538,7 @@ impl App {
                 dnd_preset_box.append(&button);
                 dnd_presets.push(button);
             }
-            root.append(&dnd_preset_box);
+            notif_page.append(&dnd_preset_box);
             let weak = Rc::downgrade(self);
             dnd_switch.connect_active_notify(move |switch| {
                 if let Some(app) = weak.upgrade() {
@@ -491,13 +555,13 @@ impl App {
                 }
             });
             dnd_error.set_wrap(true);
-            root.append(&dnd_error);
+            notif_page.append(&dnd_error);
 
-            root.append(&label(
+            notif_page.append(&label(
                 "Notify me about",
                 &["settings-label", "settings-gap"],
             ));
-            root.append(&dnd_paused[0]);
+            notif_page.append(&dnd_paused[0]);
             let mut group: Option<gtk::CheckButton> = None;
             for level in LEVELS {
                 let check = gtk::CheckButton::with_label(notifications::account_level_label(level));
@@ -511,7 +575,7 @@ impl App {
                         app.change_notifications(Scope::Account, Change::Level(Some(level)));
                     }
                 });
-                root.append(&check);
+                notif_page.append(&check);
                 levels.push((level, check));
             }
             let weak = Rc::downgrade(self);
@@ -531,88 +595,45 @@ impl App {
                     }
                 }
             });
-            root.append(&voice_started);
+            notif_page.append(&voice_started);
             dnd_paused[1].set_margin_start(28);
-            root.append(&dnd_paused[1]);
+            notif_page.append(&dnd_paused[1]);
             notifications_status.set_wrap(true);
-            root.append(&notifications_status);
+            notif_page.append(&notifications_status);
         }
 
-        section(&root, "Voice & audio", false);
+        let voice_page = make_page("voice", "Voice & audio");
+        section(&voice_page, "Voice & audio", true);
+        let audio_panel = self.build_audio_panel(&window);
+        voice_page.append(&audio_panel);
+        let voice_rule = gtk::Separator::new(gtk::Orientation::Horizontal);
+        voice_rule.add_css_class("settings-rule");
+        voice_page.append(&voice_rule);
         let voice_send = switch_row(
-            &root,
+            &voice_page,
             "Send voice messages immediately",
             "Send as soon as you stop recording. When off, recordings stay in the composer so you can review them first.",
         );
         voice_send.set_active(self.voice_send_on_stop());
-        // In a call now, and the next one when idle.
-        let volumes = [true, false].map(|input| {
-            let title = if input {
-                "Input volume"
-            } else {
-                "Output volume"
-            };
-            root.append(&label(title, &["settings-label", "settings-gap"]));
-            let scale = self.own_volume(input);
-            root.append(&scale);
-            scale
-        });
         let audio_buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         audio_buttons.add_css_class("settings-gap");
-        let audio_test = gtk::Button::with_label("Audio test");
-        // Connection details show during a call, and Audio diagnostics for
-        // debug accounts then too (`render_settings`): without a capture they
-        // have nothing to show, and the Audio test has its own.
         let connection = gtk::Button::with_label("Connection details");
         let diagnostics = gtk::Button::with_label("Audio diagnostics");
-        for (button, run) in [(&audio_test, 0), (&connection, 1), (&diagnostics, 2)] {
+        for (button, is_connection) in [(&connection, true), (&diagnostics, false)] {
             let weak = Rc::downgrade(self);
             button.connect_clicked(move |_| {
                 if let Some(app) = weak.upgrade() {
-                    match run {
-                        0 => app.open_audio(),
-                        other => app.open_report(other == 1),
-                    }
+                    app.open_report(is_connection);
                 }
             });
             audio_buttons.append(button);
         }
-        root.append(&audio_buttons);
-
-        section(&root, "Startup", false);
-        let startup = switch_row(
-            &root,
-            "Launch at login",
-            "Automatically open Caper when you sign in to your computer.",
-        );
-        let startup_error = label("", &["error", "small"]);
-        startup_error.set_wrap(true);
-        root.append(&startup_error);
-        match caper_client::startup::enabled() {
-            Ok(enabled) => {
-                startup.set_active(enabled);
-                status(&startup_error, None, false);
-            }
-            Err(error) => status(
-                &startup_error,
-                Some(&format!("Could not read startup settings: {error}")),
-                true,
-            ),
-        }
-
-        let keep_running = switch_row(
-            &root,
-            caper_client::background::SETTING_TITLE,
-            caper_client::background::SETTING_DETAIL,
-        );
-        keep_running.set_active(self.keep_running());
-        if let Some(row) = keep_running.parent() {
-            row.set_margin_top(8);
-        }
+        voice_page.append(&audio_buttons);
 
         if signed_in {
-            section(&root, "Privacy & blocked accounts", false);
-            root.append(&label("Who can message you", &["settings-label"]));
+            let privacy_page = make_page("privacy", "Privacy");
+            section(&privacy_page, "Privacy & blocked accounts", true);
+            privacy_page.append(&label("Who can message you", &["settings-label"]));
             let mut group: Option<gtk::CheckButton> = None;
             for (value, title, detail) in DM_PRIVACY {
                 let check = gtk::CheckButton::with_label(title);
@@ -626,22 +647,21 @@ impl App {
                         app.save_privacy(value);
                     }
                 });
-                root.append(&check);
+                privacy_page.append(&check);
                 if let Some(detail) = detail {
                     let detail = label(detail, &["muted", "small", "radio-detail"]);
                     detail.set_wrap(true);
-                    root.append(&detail);
+                    privacy_page.append(&detail);
                 }
                 privacy.push((value, check));
             }
             privacy_status.set_wrap(true);
-            root.append(&privacy_status);
-            root.append(&label(
+            privacy_page.append(&privacy_status);
+            privacy_page.append(&label(
                 "Blocked accounts",
                 &["settings-label", "settings-gap"],
             ));
-            root.append(&blocked);
-            // As desktop: the link leaves Caper, so it says so with an icon.
+            privacy_page.append(&blocked);
             let delete: gtk::LinkButton = named("GtkLinkButton", "Delete account");
             delete.set_uri(DELETE_ACCOUNT_URL);
             let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -650,35 +670,57 @@ impl App {
             delete.set_child(Some(&content));
             delete.add_css_class("danger-link");
             delete.set_halign(gtk::Align::Start);
-            root.append(&delete);
+            privacy_page.append(&delete);
         }
 
-        let updates = self.updates_section(&root);
+        let system_page = make_page("system", "System");
+        section(&system_page, "System", true);
+        let startup = switch_row(
+            &system_page,
+            "Launch at login",
+            "Automatically open Caper when you sign in to your computer.",
+        );
+        let startup_error = label("", &["error", "small"]);
+        startup_error.set_wrap(true);
+        system_page.append(&startup_error);
+        match caper_client::startup::enabled() {
+            Ok(enabled) => {
+                startup.set_active(enabled);
+                status(&startup_error, None, false);
+            }
+            Err(error) => status(
+                &startup_error,
+                Some(&format!("Could not read startup settings: {error}")),
+                true,
+            ),
+        }
 
-        let rule = gtk::Separator::new(gtk::Orientation::Horizontal);
-        rule.add_css_class("settings-rule");
-        root.append(&rule);
-        // Closing the window can keep Caper running, so it quits from here.
-        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        if signed_in {
-            let log_out = gtk::Button::with_label("Log out");
+        let keep_running = switch_row(
+            &system_page,
+            caper_client::background::SETTING_TITLE,
+            caper_client::background::SETTING_DETAIL,
+        );
+        keep_running.set_active(self.keep_running());
+        if let Some(row) = keep_running.parent() {
+            row.set_margin_top(8);
+        }
+        if !signed_in {
+            let rule = gtk::Separator::new(gtk::Orientation::Horizontal);
+            rule.add_css_class("settings-rule");
+            system_page.append(&rule);
+            let quit = gtk::Button::with_label("Quit Caper");
+            quit.set_halign(gtk::Align::Start);
             let weak = Rc::downgrade(self);
-            log_out.connect_clicked(move |_| {
+            quit.connect_clicked(move |_| {
                 if let Some(app) = weak.upgrade() {
-                    app.sign_out();
+                    app.quit_app();
                 }
             });
-            actions.append(&log_out);
+            system_page.append(&quit);
         }
-        let quit = gtk::Button::with_label("Quit Caper");
-        let weak = Rc::downgrade(self);
-        quit.connect_clicked(move |_| {
-            if let Some(app) = weak.upgrade() {
-                app.quit_app();
-            }
-        });
-        actions.append(&quit);
-        root.append(&actions);
+
+        let about_page = make_page("about", "About");
+        let updates = self.updates_section(&about_page);
 
         let weak = Rc::downgrade(self);
         startup.connect_state_set(move |switch, requested| {
@@ -717,14 +759,30 @@ impl App {
             }
         });
 
-        let scroll = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .child(&root)
-            .build();
-        window.set_child(Some(&scroll));
+        let weak = Rc::downgrade(self);
+        stack.connect_visible_child_name_notify(move |stack| {
+            let Some(app) = weak.upgrade() else {
+                return;
+            };
+            if stack.visible_child_name().as_deref() == Some("voice") {
+                app.voice.borrow_mut().refresh_devices();
+                app.render_audio();
+            } else {
+                app.stop_audio_tests();
+            }
+        });
+        if stack.child_by_name(initial_tab).is_some() {
+            stack.set_visible_child_name(initial_tab);
+            if initial_tab == "voice" {
+                self.voice.borrow_mut().refresh_devices();
+            }
+        }
+
+        window.set_child(Some(&shell));
         let weak = Rc::downgrade(self);
         window.connect_close_request(move |_| {
             if let Some(app) = weak.upgrade() {
+                app.close_audio();
                 app.settings.borrow_mut().take();
             }
             glib::Propagation::Proceed
@@ -743,6 +801,7 @@ impl App {
         window.add_controller(keys);
         *self.settings.borrow_mut() = Some(SettingsDialog {
             window: window.clone(),
+            stack,
             profile_avatar,
             profile_name,
             profile_username,
@@ -750,7 +809,6 @@ impl App {
             paper_card,
             startup_error,
             voice_send,
-            volumes,
             connection,
             diagnostics,
             dnd_switch,
@@ -775,6 +833,7 @@ impl App {
     }
 
     pub(super) fn close_settings(&self) {
+        self.close_audio();
         let dialog = self.settings.borrow_mut().take();
         if let Some(dialog) = dialog {
             dialog.window.destroy();
@@ -1337,17 +1396,6 @@ impl App {
             );
         }
         dialog.voice_send.set_active(self.voice_send_on_stop());
-        let volumes = self.voice.try_borrow().map(|voice| {
-            let preferences = &voice.preferences;
-            [preferences.input_percent, preferences.master_percent]
-        });
-        if let Ok(volumes) = volumes {
-            for (scale, value) in dialog.volumes.iter().zip(volumes) {
-                if scale.value().round() as u16 != value {
-                    scale.set_value(f64::from(value));
-                }
-            }
-        }
         dialog.connection.set_visible(
             self.voice
                 .try_borrow()

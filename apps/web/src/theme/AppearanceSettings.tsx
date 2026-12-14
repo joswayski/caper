@@ -80,7 +80,6 @@ export default function AppearanceSettings({ compact = false }: { compact?: bool
               </div>
               <div className="appearance-card-meta">
                 <strong>{preset.name}</strong>
-                <span>{preset.appearance === "dark" ? "Dark" : "Light"}</span>
               </div>
             </button>
           );

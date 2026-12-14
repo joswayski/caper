@@ -1277,15 +1277,12 @@ button.chat-reply-source {
   background-color: rgb(var(--accent-rgb) / 12%);
   box-shadow: inset 3px 0 var(--terracotta);
 }
-/* Your pins are terracotta; other people's pins keep the faded gold wash. */
-.chat-message-pinned-own {
-  --pin-wash: rgb(var(--accent-rgb) / 12%);
-}
-/* Keep pin ownership visible on hover/focus; thread and jump selections win. */
+/* Pinned messages get a warm golden wash and left accent stripe. */
 .chat-message-pinned,
 .chat-message-pinned:hover,
 .chat-message-pinned:focus-within {
   background-color: var(--pin-wash);
+  box-shadow: inset 3px 0 0 var(--pin-gold);
 }
 /* Follow-ups from the same person (grouping.ts): no avatar or name, symmetric
    vertical padding, and the time in the avatar column on hover. */
@@ -2291,6 +2288,7 @@ button.chat-reply-source {
 }
 .chat-pin-marker > svg {
   flex: 0 0 12px;
+  color: var(--pin-gold);
 }
 /* Clear the single 44px actions trigger shown instead of the four hover buttons. */
 @media (max-width: 760px), (pointer: coarse) {
@@ -2319,6 +2317,7 @@ button.chat-reply-source {
   border: 0;
   border-radius: var(--radius-card);
   background-color: var(--pin-wash);
+  box-shadow: inset 3px 0 0 var(--pin-gold);
   cursor: pointer;
 }
 .chat-pinned-message > .chat-avatar {

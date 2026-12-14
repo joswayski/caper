@@ -183,7 +183,7 @@ export function DocsShell({ children }: { children: ReactNode }) {
               className="docs-theme-btn"
               onClick={toggleTheme}
               aria-label={appearance === "dark" ? "Switch to light theme" : "Switch to dark theme"}
-              title={appearance === "dark" ? "Switch to Day (light)" : "Switch to Night (dark)"}
+              title={appearance === "dark" ? "Switch to Light theme" : "Switch to Dark theme"}
             >
               {appearance === "dark" ? <Sun size={16} aria-hidden="true" /> : <Moon size={16} aria-hidden="true" />}
             </button>

@@ -44,6 +44,9 @@ pub mod preferences;
 pub mod support;
 
 const CARD_W: f32 = 560.0;
+const SETTINGS_CARD_W: f32 = 760.0;
+const NAV_W: f32 = 188.0;
+const NAV_ITEM_H: f32 = 34.0;
 const PAD: f32 = 24.0;
 /// The title row above the scrolling body.
 const HEAD_H: f32 = 64.0;
@@ -231,8 +234,11 @@ pub enum SPart {
     SpeakerTest,
     MicTest,
     Meter,
-    /// The natural (false) or enhanced sample.
+    /// The natural (false) or enhanced sample toggle, plus Play/Stop transport.
     Sample(bool),
+    SamplePlay,
+    /// Sidebar category tab on `Page::Settings` (`Tab::ALL`).
+    Tab(usize),
     Connection,
     CopyReport,
     FeedbackRefresh,
@@ -307,6 +313,8 @@ impl SPart {
             Self::MicTest => 38,
             Self::Meter => 39,
             Self::Sample(e) => 40 + usize::from(e),
+            Self::SamplePlay => 42,
+            Self::Tab(k) => 94 + k,
             Self::VoiceSend => 43,
             Self::CheckUpdates => 44,
             Self::WhatsNew => 45,
@@ -412,6 +420,8 @@ impl SPart {
                 | Self::SpeakerTest
                 | Self::MicTest
                 | Self::Sample(_)
+                | Self::SamplePlay
+                | Self::Tab(_)
                 | Self::Connection
                 | Self::CopyReport
                 | Self::FeedbackRefresh
@@ -579,10 +589,59 @@ pub enum Page {
     Clicker,
 }
 
+/// Sidebar categories inside `Page::Settings`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Tab {
+    #[default]
+    Account,
+    Appearance,
+    Notifications,
+    Voice,
+    Privacy,
+    System,
+    About,
+}
+
+impl Tab {
+    pub const ALL: [Self; 7] = [
+        Self::Account,
+        Self::Appearance,
+        Self::Notifications,
+        Self::Voice,
+        Self::Privacy,
+        Self::System,
+        Self::About,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Account => "Account",
+            Self::Appearance => "Appearance",
+            Self::Notifications => "Notifications",
+            Self::Voice => "Voice & audio",
+            Self::Privacy => "Privacy",
+            Self::System => "System",
+            Self::About => "About",
+        }
+    }
+
+    pub fn visible(self, account: bool) -> bool {
+        match self {
+            Self::Account | Self::Notifications | Self::Privacy => account,
+            Self::Appearance | Self::Voice | Self::System | Self::About => true,
+        }
+    }
+}
+
 pub struct Settings {
     pub page: Page,
+    pub tab: Tab,
     /// True when this sub-page was opened from Settings and shows a Back button.
     pub has_back: bool,
+    /// Currently selected Voice studio comparison track: false = Natural, true = Enhanced.
+    pub sample_mode: bool,
+    /// Live Multi-strata waveform engine shared with chat voice messages.
+    pub strata: RefCell<caper_client::voice_note::StrataMeter>,
     items: Vec<Item>,
     separators: Vec<f32>,
     /// Boxes behind parts of the body (body-local) and their borders.
@@ -596,8 +655,9 @@ pub struct Settings {
     /// web's `:focus-visible`, the ring waits until Tab moves it.
     pub pointer_focus: bool,
     pub focus: Option<SPart>,
-    /// Client DIPs: the card and its scrolling body.
+    /// Client DIPs: the card, left nav rail (on Settings), and its scrolling body.
     card: Rect,
+    nav: Rect,
     body: Rect,
     /// The card's top as first laid out for this page and window size.
     top: Option<(Page, f32, f32, f32)>,
@@ -618,7 +678,12 @@ impl Settings {
     pub fn new(launch: bool, startup_error: Option<String>) -> Self {
         Self {
             page: Page::Settings,
+            tab: Tab::Account,
             has_back: false,
+            sample_mode: false,
+            strata: RefCell::new(caper_client::voice_note::StrataMeter::new(
+                caper_client::voice_note::StrataTheme::Prismatic,
+            )),
             items: Vec::new(),
             separators: Vec::new(),
             frames: Vec::new(),
@@ -630,6 +695,7 @@ impl Settings {
             pointer_focus: true,
             focus: Some(SPart::Close),
             card: (0.0, 0.0, 0.0, 0.0),
+            nav: (0.0, 0.0, 0.0, 0.0),
             body: (0.0, 0.0, 0.0, 0.0),
             top: None,
             launch,
@@ -679,15 +745,23 @@ impl Settings {
             SPart::Open(_) | SPart::MarkRead(_) => inbox.is_some_and(|i| !i.stale),
             SPart::LoadMore => inbox.is_some_and(|i| !i.loading),
             SPart::RetryInbox => inbox.is_some_and(|i| i.retry),
-            SPart::Input(_) | SPart::Output(_) => audio.is_some_and(|a| a.mic == Mic::Idle),
+            SPart::Input(_) | SPart::Output(_) => {
+                audio.is_some_and(|a| !matches!(a.mic, Mic::Preparing | Mic::Recording))
+            }
             SPart::RefreshDevices => audio.is_some_and(|a| !a.refreshing),
             SPart::Enhancement => audio.is_some_and(|a| a.mic != Mic::Recording),
             SPart::MicTest => {
                 audio.is_some_and(|a| !matches!(a.mic, Mic::Preparing | Mic::Processing))
             }
-            SPart::Sample(e) => {
-                audio.is_some_and(|a| a.mic == Mic::Ready || a.mic == Mic::Playing(e))
-            }
+            SPart::SamplePlay => audio.is_some_and(|a| {
+                a.recorded.is_some()
+                    && !matches!(a.mic, Mic::Preparing | Mic::Recording | Mic::Processing)
+            }),
+            SPart::Sample(e) => audio.is_some_and(|a| {
+                a.recorded.is_some()
+                    && !matches!(a.mic, Mic::Preparing | Mic::Recording)
+                    && (!e || a.mic != Mic::Processing)
+            }),
             SPart::ClickerUpgrade(k) => self.clicker.as_ref().is_some_and(|c| {
                 c.game
                     .visible_upgrades()
@@ -729,12 +803,26 @@ impl Settings {
         }
     }
 
-    /// The parts shown, in reading order, Back (when shown) and Close first.
+    /// Visible sidebar tabs on `Page::Settings`.
+    fn visible_tabs(&self) -> Vec<(usize, Tab)> {
+        if self.page != Page::Settings {
+            return Vec::new();
+        }
+        Tab::ALL
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|(_, t)| t.visible(self.snap.account))
+            .collect()
+    }
+
+    /// The parts shown, in reading order, Back (when shown), Close, sidebar tabs, then body items.
     pub fn parts(&self) -> Vec<SPart> {
         self.has_back
             .then_some(SPart::Back)
             .into_iter()
             .chain(std::iter::once(SPart::Close))
+            .chain(self.visible_tabs().into_iter().map(|(k, _)| SPart::Tab(k)))
             .chain(self.items.iter().map(|i| i.part))
             .collect()
     }
@@ -744,6 +832,9 @@ impl Settings {
         match part {
             SPart::Back => "Back to settings".into(),
             SPart::DndToggle => "Do Not Disturb".into(),
+            SPart::Tab(k) => Tab::ALL
+                .get(k)
+                .map_or_else(String::new, |t| t.label().into()),
             SPart::Close if self.page == Page::AudioTest => "Close audio test".into(),
             SPart::Close if self.page == Page::Inbox => "Close notifications".into(),
             SPart::Close if self.page == Page::WhatsNew => "Close What’s new".into(),
@@ -783,6 +874,19 @@ impl Settings {
             let (cx, cy, cw, _) = self.card;
             return Some((cx + cw - PAD - 28.0 + 6.0, cy + 18.0, 28.0, 28.0));
         }
+        if let SPart::Tab(k) = part {
+            if self.page != Page::Settings || self.nav.2 <= 0.0 {
+                return None;
+            }
+            let pos = self.visible_tabs().iter().position(|(idx, _)| *idx == k)?;
+            let (nx, ny, nw, _) = self.nav;
+            return Some((
+                nx + 10.0,
+                ny + 10.0 + pos as f32 * (NAV_ITEM_H + 4.0),
+                nw - 20.0,
+                NAV_ITEM_H,
+            ));
+        }
         let item = self.items.iter().find(|i| i.part == part)?;
         Some(self.client(item.rect))
     }
@@ -805,6 +909,12 @@ impl Settings {
             .is_some_and(|r| contains(r, x, y))
         {
             return Some(SPart::Close);
+        }
+        for (k, _) in self.visible_tabs() {
+            let part = SPart::Tab(k);
+            if self.part_rect(part).is_some_and(|r| contains(r, x, y)) {
+                return Some(part);
+            }
         }
         if !contains(self.body, x, y) {
             return None;
@@ -869,8 +979,21 @@ impl Settings {
 
     /// Lays the card out for a `w` × `h` window.
     pub fn relayout(&mut self, g: &Gfx, snap: Snapshot, w: f32, h: f32) -> Result<()> {
-        let card_w = CARD_W.min(w - 48.0).max(280.0);
-        let inner = card_w - 2.0 * PAD;
+        if self.page == Page::Settings && !self.tab.visible(snap.account) {
+            self.tab = Tab::Appearance;
+        }
+        let target_w = if self.page == Page::Settings {
+            SETTINGS_CARD_W
+        } else {
+            CARD_W
+        };
+        let card_w = target_w.min(w - 48.0).max(280.0);
+        let nav_w = if self.page == Page::Settings && card_w >= 540.0 {
+            NAV_W
+        } else {
+            0.0
+        };
+        let inner = (card_w - nav_w - 2.0 * PAD).max(200.0);
         let mut b = Builder {
             g,
             inner,
@@ -883,10 +1006,17 @@ impl Settings {
         if let (Page::Inbox, Some(inbox)) = (self.page, &snap.inbox) {
             b.inbox(inbox)?;
         } else if self.page == Page::Settings {
-            b.settings(&snap, self.clicker_taps, self.clicker_unlocked)?;
+            b.settings(
+                &snap,
+                self.tab,
+                self.sample_mode,
+                self.clicker_taps,
+                self.clicker_unlocked,
+                &self.notice,
+            )?;
         } else if self.page == Page::AudioTest {
             if let Some(a) = &snap.audio {
-                b.audio(a)?;
+                b.audio(a, self.sample_mode)?;
             }
             if let Some(json) = &snap.diagnostics {
                 b.separator();
@@ -914,11 +1044,16 @@ impl Settings {
             }
         }
         let content_h = b.y;
-        let card_h = (HEAD_H + content_h + PAD).min(h - 48.0).max(HEAD_H + 40.0);
+        let min_settings_h = if self.page == Page::Settings {
+            520.0_f32.min(h - 48.0)
+        } else {
+            HEAD_H + 40.0
+        };
+        let card_h = (HEAD_H + content_h + PAD)
+            .max(min_settings_h)
+            .min(h - 48.0)
+            .max(HEAD_H + 40.0);
         let cx = ((w - card_w) / 2.0).round();
-        // Centred when it opens or the window or page changes; after that
-        // the top stays put while the content fits below it and only the
-        // bottom edge follows, so a line coming or going never moves the card.
         let cy = match self.top {
             Some((page, tw, th, top))
                 if page == self.page && tw == w && th == h && card_h <= h - top - 24.0 =>
@@ -929,7 +1064,13 @@ impl Settings {
         };
         self.top = Some((self.page, w, h, cy));
         self.card = (cx, cy, card_w, card_h);
-        self.body = (cx, cy + HEAD_H, card_w, card_h - HEAD_H - PAD);
+        self.nav = (cx, cy + HEAD_H, nav_w, card_h - HEAD_H);
+        self.body = (
+            cx + nav_w,
+            cy + HEAD_H,
+            card_w - nav_w,
+            card_h - HEAD_H - PAD,
+        );
         self.items = b.items;
         self.separators = b.separators;
         self.frames = b.frames;
@@ -941,456 +1082,454 @@ impl Settings {
 }
 
 impl Builder<'_> {
-    /// Settings' sections, in every client's order.
+    /// Settings' active category pane.
     fn settings(
         &mut self,
         snap: &Snapshot,
+        tab: Tab,
+        sample_mode: bool,
         clicker_taps: u8,
         clicker_unlocked: bool,
+        notice: &str,
     ) -> Result<()> {
         const CARD_PAD: f32 = 14.0;
         let b = self;
         let inner = b.inner;
         let card_inner = (inner - 2.0 * CARD_PAD).max(160.0);
-        if snap.account {
-            b.text("Profile", Style::Section)?;
-            b.y += 8.0;
-            if let Some((name, username, color, initials, avatar)) = &snap.me {
-                b.profile(name, username, *color, initials, avatar)?;
-            }
-            b.y += 16.0;
-            b.text("Typing status", Style::Section)?;
-            b.y += 8.0;
-            let typing_top = b.y;
-            b.y += CARD_PAD;
-            let edit_w = b.width("Edit typing status", Style::Label)? + 24.0;
-            let text_w = (card_inner - edit_w - 12.0).max(120.0);
-            let preview_line = match &snap.typing {
-                Some(shown) => {
-                    let mut line = shown.emojis.concat();
-                    if !line.is_empty() {
-                        line.push(' ');
-                    }
-                    line.push_str(&shown.label);
-                    (line, Style::Label)
-                }
-                None if snap.typing_error.is_none() => ("Loading\u{2026}".into(), Style::Detail),
-                None => (String::new(), Style::Detail),
-            };
-            let note =
-                "Add emoji and swap \u{201c}is typing\u{2026}\u{201d} for a word of your own.";
-            let ph = if preview_line.0.is_empty() {
-                0.0
-            } else {
-                b.measure(&preview_line.0, preview_line.1, text_w)?
-            };
-            let nh = b.measure(note, Style::Detail, text_w)?;
-            let left_h = (ph + if ph > 0.0 { 4.0 } else { 0.0 } + nh).max(BUTTON_H);
-            if ph > 0.0 {
-                b.items.push(Item {
-                    part: SPart::Text(b.texts),
-                    rect: (CARD_PAD, b.y, text_w, ph),
-                    text: preview_line.0,
-                    style: preview_line.1,
-                    face: None,
-                });
-                b.texts += 1;
-            }
-            b.items.push(Item {
-                part: SPart::Text(b.texts),
-                rect: (
-                    CARD_PAD,
-                    b.y + ph + if ph > 0.0 { 4.0 } else { 0.0 },
-                    text_w,
-                    nh,
-                ),
-                text: note.into(),
-                style: Style::Detail,
-                face: None,
-            });
-            b.texts += 1;
-            b.push(
-                SPart::TypingStatus,
-                (
-                    inner - CARD_PAD - edit_w,
-                    b.y + (left_h - BUTTON_H) / 2.0,
-                    edit_w,
-                    BUTTON_H,
-                ),
-                "Edit typing status",
-            );
-            b.y += left_h;
-            if let Some(e) = &snap.typing_error {
+        match tab {
+            Tab::Account if snap.account => {
+                b.text("Profile", Style::Section)?;
                 b.y += 8.0;
-                let eh = b.measure(e, Style::Error, card_inner)?;
-                b.items.push(Item {
-                    part: SPart::Text(b.texts),
-                    rect: (CARD_PAD, b.y, card_inner, eh),
-                    text: e.clone(),
-                    style: Style::Error,
-                    face: None,
-                });
-                b.texts += 1;
-                b.y += eh;
-            }
-            b.y += CARD_PAD;
-            b.frames.push((
-                (0.0, typing_top, inner, b.y - typing_top),
-                crate::theme::border(),
-            ));
-            b.separator();
-        }
-        b.text("Appearance", Style::Section)?;
-        b.y += 4.0;
-        b.text("Choose how Caper looks on this device.", Style::Detail)?;
-        b.y += 10.0;
-        let card_gap = 10.0;
-        let card_w = (inner - card_gap) / 2.0;
-        let card_h = 98.0;
-        for (i, (part, label)) in [
-            (SPart::ThemeObsidian, "Night (Dark)"),
-            (SPart::ThemePaper, "Day (Light)"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let x = i as f32 * (card_w + card_gap);
-            b.items.push(Item {
-                part,
-                rect: (x, b.y, card_w, card_h),
-                text: label.into(),
-                style: Style::Label,
-                face: None,
-            });
-        }
-        b.y += card_h + 18.0;
-        b.text("Date format", Style::Label)?;
-        b.y += 4.0;
-        let today = chrono::Local::now().date_naive();
-        for (k, format) in DateFormat::ALL.into_iter().enumerate() {
-            if !format.listed(snap.date_format) {
-                continue;
-            }
-            b.row(
-                SPart::DateFormat(k),
-                &format!("{} \u{b7} {}", format.label(), format.example(today)),
-            );
-            if format == DateFormat::Auto {
-                b.text(
-                    &format!(
-                        "Using {} \u{2014} follows Windows Region settings.",
-                        format.order().label()
-                    ),
-                    Style::Detail,
-                )?;
-            }
-        }
-        b.y += 18.0;
-        b.text("Time format", Style::Label)?;
-        b.y += 4.0;
-        for (k, format) in TimeFormat::ALL.into_iter().enumerate() {
-            if !format.listed(snap.time_format) {
-                continue;
-            }
-            b.row(
-                SPart::TimeFormat(k),
-                &format!("{} \u{b7} {}", format.label(), format.example()),
-            );
-            if format == TimeFormat::Auto {
-                b.text(
-                    &format!(
-                        "Using {} \u{2014} follows Windows Region settings.",
-                        format.clock().label()
-                    ),
-                    Style::Detail,
-                )?;
-            }
-        }
-        if snap.account {
-            b.separator();
-            b.text("Notifications", Style::Section)?;
-            b.y += 8.0;
-            // Do Not Disturb card: toggle switch on top (ON = "Until I turn it off",
-            // OFF = off) and a fixed-height bottom row that shows only timed pause
-            // presets while off, or what being on means while on.
-            let dnd_top = b.y;
-            b.y += CARD_PAD;
-            let dnd_note = match (&snap.pause, snap.level) {
-                (Some(until), _) => format!("On \u{b7} {until}"),
-                (None, Some(_)) => {
-                    "Pause notifications across all your devices. Unread counts still update."
-                        .into()
+                if let Some((name, username, color, initials, avatar)) = &snap.me {
+                    b.profile(name, username, *color, initials, avatar)?;
                 }
-                (None, None) => "Loading\u{2026}".into(),
-            };
-            let title_h = b.measure("Do Not Disturb", Style::Label, card_inner - 56.0)?;
-            let note_h = b.measure(
-                "Pause notifications across all your devices. Unread counts still update.",
-                Style::Detail,
-                card_inner - 56.0,
-            )?;
-            let toggle_h = (title_h + 2.0 + note_h).max(ROW_H);
-            b.items.push(Item {
-                part: SPart::DndToggle,
-                rect: (CARD_PAD, b.y, card_inner, toggle_h),
-                text: dnd_note,
-                style: Style::Label,
-                face: None,
-            });
-            b.y += toggle_h + 12.0;
-            if snap.pause.is_some() {
-                let info = "Notifications are paused across your devices.";
-                let info_h = b.measure(info, Style::Detail, card_inner)?;
+                b.y += 18.0;
+                b.text("Typing status", Style::Section)?;
+                b.y += 8.0;
+                let typing_top = b.y;
+                b.y += CARD_PAD;
+                let edit_w = b.width("Edit typing status", Style::Label)? + 24.0;
+                let text_w = (card_inner - edit_w - 12.0).max(120.0);
+                let preview_line = match &snap.typing {
+                    Some(shown) => {
+                        let mut line = shown.emojis.concat();
+                        if !line.is_empty() {
+                            line.push(' ');
+                        }
+                        line.push_str(&shown.label);
+                        (line, Style::Label)
+                    }
+                    None if snap.typing_error.is_none() => {
+                        ("Loading\u{2026}".into(), Style::Detail)
+                    }
+                    None => (String::new(), Style::Detail),
+                };
+                let note =
+                    "Add emoji and swap \u{201c}is typing\u{2026}\u{201d} for a word of your own.";
+                let ph = if preview_line.0.is_empty() {
+                    0.0
+                } else {
+                    b.measure(&preview_line.0, preview_line.1, text_w)?
+                };
+                let nh = b.measure(note, Style::Detail, text_w)?;
+                let left_h = (ph + if ph > 0.0 { 4.0 } else { 0.0 } + nh).max(BUTTON_H);
+                if ph > 0.0 {
+                    b.items.push(Item {
+                        part: SPart::Text(b.texts),
+                        rect: (CARD_PAD, b.y, text_w, ph),
+                        text: preview_line.0,
+                        style: preview_line.1,
+                        face: None,
+                    });
+                    b.texts += 1;
+                }
                 b.items.push(Item {
                     part: SPart::Text(b.texts),
                     rect: (
                         CARD_PAD,
-                        b.y + (BUTTON_H - info_h).max(0.0) / 2.0,
-                        card_inner,
-                        info_h,
+                        b.y + ph + if ph > 0.0 { 4.0 } else { 0.0 },
+                        text_w,
+                        nh,
                     ),
-                    text: info.into(),
+                    text: note.into(),
                     style: Style::Detail,
                     face: None,
                 });
                 b.texts += 1;
-                b.y += BUTTON_H.max(info_h);
-            } else {
-                let mut x = CARD_PAD;
-                let right = inner - CARD_PAD;
-                for (k, (label, preset)) in PAUSE_PRESETS.iter().enumerate() {
-                    if matches!(preset, PausePreset::Forever) {
+                b.push(
+                    SPart::TypingStatus,
+                    (
+                        inner - CARD_PAD - edit_w,
+                        b.y + (left_h - BUTTON_H) / 2.0,
+                        edit_w,
+                        BUTTON_H,
+                    ),
+                    "Edit typing status",
+                );
+                b.y += left_h;
+                if let Some(e) = &snap.typing_error {
+                    b.y += 8.0;
+                    let eh = b.measure(e, Style::Error, card_inner)?;
+                    b.items.push(Item {
+                        part: SPart::Text(b.texts),
+                        rect: (CARD_PAD, b.y, card_inner, eh),
+                        text: e.clone(),
+                        style: Style::Error,
+                        face: None,
+                    });
+                    b.texts += 1;
+                    b.y += eh;
+                }
+                b.y += CARD_PAD;
+                b.frames.push((
+                    (0.0, typing_top, inner, b.y - typing_top),
+                    crate::theme::border(),
+                ));
+                b.separator();
+                b.button(SPart::Logout, "Log out")?;
+            }
+            Tab::Appearance | Tab::Account => {
+                b.text("Appearance", Style::Section)?;
+                b.y += 4.0;
+                b.text("Choose how Caper looks on this device.", Style::Detail)?;
+                b.y += 12.0;
+                let card_gap = 12.0;
+                let card_w = (inner - card_gap) / 2.0;
+                let card_h = 98.0;
+                for (i, (part, label)) in
+                    [(SPart::ThemeObsidian, "Dark"), (SPart::ThemePaper, "Light")]
+                        .into_iter()
+                        .enumerate()
+                {
+                    let x = i as f32 * (card_w + card_gap);
+                    b.items.push(Item {
+                        part,
+                        rect: (x, b.y, card_w, card_h),
+                        text: label.into(),
+                        style: Style::Label,
+                        face: None,
+                    });
+                }
+                b.y += card_h + 20.0;
+                b.text("Date format", Style::Label)?;
+                b.y += 4.0;
+                let today = chrono::Local::now().date_naive();
+                for (k, format) in DateFormat::ALL.into_iter().enumerate() {
+                    if !format.listed(snap.date_format) {
                         continue;
                     }
-                    let w = b.width(label, Style::Label)? + 20.0;
-                    if x > CARD_PAD && x + w > right {
-                        x = CARD_PAD;
-                        b.y += BUTTON_H + 8.0;
+                    b.row(
+                        SPart::DateFormat(k),
+                        &format!("{} \u{b7} {}", format.label(), format.example(today)),
+                    );
+                    if format == DateFormat::Auto {
+                        b.text(
+                            &format!(
+                                "Using {} \u{2014} follows Windows Region settings.",
+                                format.order().label()
+                            ),
+                            Style::Detail,
+                        )?;
                     }
-                    b.push(SPart::Pause(k), (x, b.y, w, BUTTON_H), label);
-                    x += w + 6.0;
                 }
-                b.y += BUTTON_H;
+                b.y += 18.0;
+                b.text("Time format", Style::Label)?;
+                b.y += 4.0;
+                for (k, format) in TimeFormat::ALL.into_iter().enumerate() {
+                    if !format.listed(snap.time_format) {
+                        continue;
+                    }
+                    b.row(
+                        SPart::TimeFormat(k),
+                        &format!("{} \u{b7} {}", format.label(), format.example()),
+                    );
+                    if format == TimeFormat::Auto {
+                        b.text(
+                            &format!(
+                                "Using {} \u{2014} follows Windows Region settings.",
+                                format.clock().label()
+                            ),
+                            Style::Detail,
+                        )?;
+                    }
+                }
             }
-            if let Some(e) = &snap.pause_error {
-                b.y += 8.0;
-                let eh = b.measure(e, Style::Error, card_inner)?;
+            Tab::Notifications if snap.account => {
+                b.text("Notifications", Style::Section)?;
+                b.y += 10.0;
+                let dnd_top = b.y;
+                b.y += CARD_PAD;
+                let dnd_note = match (&snap.pause, snap.level) {
+                    (Some(until), _) => format!("On \u{b7} {until}"),
+                    (None, Some(_)) => {
+                        "Pause notifications across all your devices. Unread counts still update."
+                            .into()
+                    }
+                    (None, None) => "Loading\u{2026}".into(),
+                };
+                let title_h = b.measure("Do Not Disturb", Style::Label, card_inner - 56.0)?;
+                let note_h = b.measure(
+                    "Pause notifications across all your devices. Unread counts still update.",
+                    Style::Detail,
+                    card_inner - 56.0,
+                )?;
+                let toggle_h = (title_h + 2.0 + note_h).max(ROW_H);
                 b.items.push(Item {
-                    part: SPart::Text(b.texts),
-                    rect: (CARD_PAD, b.y, card_inner, eh),
-                    text: e.clone(),
+                    part: SPart::DndToggle,
+                    rect: (CARD_PAD, b.y, card_inner, toggle_h),
+                    text: dnd_note,
+                    style: Style::Label,
+                    face: None,
+                });
+                b.y += toggle_h + 12.0;
+                if snap.pause.is_some() {
+                    let info = "Notifications are paused across your devices.";
+                    let info_h = b.measure(info, Style::Detail, card_inner)?;
+                    b.items.push(Item {
+                        part: SPart::Text(b.texts),
+                        rect: (
+                            CARD_PAD,
+                            b.y + (BUTTON_H - info_h).max(0.0) / 2.0,
+                            card_inner,
+                            info_h,
+                        ),
+                        text: info.into(),
+                        style: Style::Detail,
+                        face: None,
+                    });
+                    b.texts += 1;
+                    b.y += BUTTON_H.max(info_h);
+                } else {
+                    let mut x = CARD_PAD;
+                    let right = inner - CARD_PAD;
+                    for (k, (label, preset)) in PAUSE_PRESETS.iter().enumerate() {
+                        if matches!(preset, PausePreset::Forever) {
+                            continue;
+                        }
+                        let w = b.width(label, Style::Label)? + 20.0;
+                        if x > CARD_PAD && x + w > right {
+                            x = CARD_PAD;
+                            b.y += BUTTON_H + 8.0;
+                        }
+                        b.push(SPart::Pause(k), (x, b.y, w, BUTTON_H), label);
+                        x += w + 6.0;
+                    }
+                    b.y += BUTTON_H;
+                }
+                if let Some(e) = &snap.pause_error {
+                    b.y += 8.0;
+                    let eh = b.measure(e, Style::Error, card_inner)?;
+                    b.items.push(Item {
+                        part: SPart::Text(b.texts),
+                        rect: (CARD_PAD, b.y, card_inner, eh),
+                        text: e.clone(),
+                        style: Style::Error,
+                        face: None,
+                    });
+                    b.texts += 1;
+                    b.y += eh;
+                }
+                b.y += CARD_PAD;
+                b.frames
+                    .push(((0.0, dnd_top, inner, b.y - dnd_top), crate::theme::border()));
+                b.y += 18.0;
+                b.text("Notify me about", Style::Label)?;
+                if snap.pause.is_some() {
+                    b.text(DND_PAUSED, Style::Detail)?;
+                }
+                b.y += 4.0;
+                for (k, level) in LEVELS.iter().enumerate() {
+                    b.row(SPart::Level(k), account_level_label(*level));
+                }
+                b.y += 12.0;
+                b.switch_row(SPart::VoiceStarted)?;
+                if snap.pause.is_some() {
+                    b.y += 2.0;
+                    b.text(DND_PAUSED, Style::Detail)?;
+                }
+                if snap.level.is_none()
+                    && let Some(e) = &snap.notify_load_error
+                {
+                    b.y += 6.0;
+                    b.text(e, Style::Error)?;
+                    b.button(SPart::RetryNotifications, "Try again")?;
+                }
+                if let Some(e) = &snap.notify_error {
+                    b.y += 6.0;
+                    b.text(e, Style::Error)?;
+                }
+            }
+            Tab::Voice => {
+                if let Some(a) = &snap.audio {
+                    b.audio(a, sample_mode)?;
+                }
+                b.separator();
+                b.text("Voice messages", Style::Section)?;
+                b.y += 8.0;
+                b.switch_row(SPart::VoiceSend)?;
+                if snap.connection {
+                    b.y += 12.0;
+                    b.button(SPart::Connection, "Connection details")?;
+                }
+                if let Some(json) = &snap.diagnostics {
+                    b.separator();
+                    b.text("Audio diagnostics", Style::Section)?;
+                    b.y += 4.0;
+                    b.text(
+                        "Local diagnostics only. No audio, device identifiers, or credentials. Nothing is uploaded.",
+                        Style::Detail,
+                    )?;
+                    b.y += 8.0;
+                    b.button(SPart::CopyReport, "Copy diagnostics")?;
+                    if !notice.is_empty() {
+                        b.text(notice, Style::Detail)?;
+                    }
+                    b.text(json, Style::Code)?;
+                }
+            }
+            Tab::Privacy if snap.account => {
+                b.text("Privacy & blocked accounts", Style::Section)?;
+                b.y += 8.0;
+                b.text("Who can message you", Style::Label)?;
+                b.y += 4.0;
+                for (k, (_, label, detail)) in DM_PRIVACY.iter().enumerate() {
+                    b.row(SPart::Privacy(k), label);
+                    if let Some(detail) = detail {
+                        b.text(detail, Style::Detail)?;
+                    }
+                }
+                if let Some(e) = &snap.privacy_error {
+                    b.y += 6.0;
+                    b.text(e, Style::Error)?;
+                    if snap.privacy.is_none() {
+                        b.button(SPart::RetryPrivacy, "Try again")?;
+                    }
+                }
+                b.y += 18.0;
+                b.text("Blocked accounts", Style::Label)?;
+                b.y += 6.0;
+                match &snap.blocks {
+                    None if snap.blocks_error.is_none() => {
+                        b.text("Loading\u{2026}", Style::Detail)?
+                    }
+                    None => {}
+                    Some(list) if list.is_empty() => {
+                        if snap.blocks_error.is_none() {
+                            b.text("You haven\u{2019}t blocked anyone.", Style::Detail)?;
+                        }
+                    }
+                    Some(list) => {
+                        for (k, (name, username, color, initials, avatar)) in
+                            list.iter().enumerate()
+                        {
+                            b.person(k, name, username, *color, initials, avatar)?;
+                        }
+                    }
+                }
+                if let Some(e) = &snap.blocks_error {
+                    b.text(e, Style::Error)?;
+                    b.button(SPart::RetryBlocks, "Try again")?;
+                }
+                if let Some(e) = &snap.block_error {
+                    b.text(e, Style::Error)?;
+                }
+                b.y += 14.0;
+                let dh = b.measure("Delete account", Style::Label, inner)?;
+                let dw = b.width("Delete account", Style::Label)?;
+                b.items.push(Item {
+                    part: SPart::Delete,
+                    rect: (0.0, b.y, dw, dh),
+                    text: "Delete account".into(),
                     style: Style::Error,
                     face: None,
                 });
-                b.texts += 1;
-                b.y += eh;
+                b.y += dh;
             }
-            b.y += CARD_PAD;
-            b.frames
-                .push(((0.0, dnd_top, inner, b.y - dnd_top), crate::theme::border()));
-            b.y += 18.0;
-            b.text("Notify me about", Style::Label)?;
-            // Do Not Disturb overrides these while on; they still save for when it ends.
-            if snap.pause.is_some() {
-                b.text(DND_PAUSED, Style::Detail)?;
+            Tab::System => {
+                b.text("System", Style::Section)?;
+                b.y += 8.0;
+                b.switch_row(SPart::Launch)?;
+                if let Some(e) = &snap.startup_error {
+                    b.y += 6.0;
+                    b.text(e, Style::Error)?;
+                    b.y += 4.0;
+                    b.button(SPart::DismissStartup, "Dismiss")?;
+                }
+                b.y += 12.0;
+                b.switch_row(SPart::KeepRunning)?;
             }
-            b.y += 4.0;
-            for (k, level) in LEVELS.iter().enumerate() {
-                b.row(SPart::Level(k), account_level_label(*level));
-            }
-            b.y += 12.0;
-            b.switch_row(SPart::VoiceStarted)?;
-            if snap.pause.is_some() {
-                b.y += 2.0;
-                b.text(DND_PAUSED, Style::Detail)?;
-            }
-            if snap.level.is_none()
-                && let Some(e) = &snap.notify_load_error
-            {
+            Tab::About | Tab::Notifications | Tab::Privacy => {
+                let about_y = b.y;
+                b.text("About", Style::Section)?;
+                let secret_size = 22.0;
+                b.items.push(Item {
+                    part: SPart::ClickerSecret,
+                    rect: (
+                        (b.inner - secret_size).max(0.0),
+                        about_y - 3.0,
+                        secret_size,
+                        secret_size,
+                    ),
+                    text: if clicker_unlocked {
+                        "Open Caper Clicker".into()
+                    } else {
+                        "Suspicious caper".into()
+                    },
+                    style: Style::Label,
+                    face: None,
+                });
+                if clicker_taps > 0 && !clicker_unlocked {
+                    b.text(
+                        if clicker_taps == 1 {
+                            "psst…"
+                        } else {
+                            "one more…"
+                        },
+                        Style::Detail,
+                    )?;
+                }
                 b.y += 6.0;
-                b.text(e, Style::Error)?;
-                b.button(SPart::RetryNotifications, "Try again")?;
-            }
-            if let Some(e) = &snap.notify_error {
-                b.y += 6.0;
-                b.text(e, Style::Error)?;
-            }
-        }
-        b.separator();
-        b.text("Voice & audio", Style::Section)?;
-        b.y += 8.0;
-        b.switch_row(SPart::VoiceSend)?;
-        if snap.volumes.is_some() {
-            b.y += 12.0;
-            b.slider(SPart::InputVolume, "Input volume");
-            b.y += 4.0;
-            b.slider(SPart::OutputVolume, "Output volume");
-        }
-        b.y += 12.0;
-        b.text(
-            "Choose your microphone and speaker, adjust volumes, and test your audio.",
-            Style::Detail,
-        )?;
-        b.y += 10.0;
-        let mut ax = 0.0;
-        let audio_w = b.width("Audio test", Style::Label)? + 24.0;
-        b.push(SPart::AudioTest, (ax, b.y, audio_w, BUTTON_H), "Audio test");
-        ax += audio_w + 8.0;
-        if snap.connection {
-            let conn_w = b.width("Connection details", Style::Label)? + 24.0;
-            b.push(
-                SPart::Connection,
-                (ax, b.y, conn_w, BUTTON_H),
-                "Connection details",
-            );
-        }
-        b.y += BUTTON_H;
-        b.separator();
-        b.text("Startup", Style::Section)?;
-        b.y += 8.0;
-        b.switch_row(SPart::Launch)?;
-        if let Some(e) = &snap.startup_error {
-            b.y += 6.0;
-            b.text(e, Style::Error)?;
-            b.y += 4.0;
-            b.button(SPart::DismissStartup, "Dismiss")?;
-        }
-        b.y += 12.0;
-        b.switch_row(SPart::KeepRunning)?;
-        if snap.account {
-            b.separator();
-            b.text("Privacy & blocked accounts", Style::Section)?;
-            b.y += 8.0;
-            b.text("Who can message you", Style::Label)?;
-            b.y += 4.0;
-            for (k, (_, label, detail)) in DM_PRIVACY.iter().enumerate() {
-                b.row(SPart::Privacy(k), label);
-                if let Some(detail) = detail {
-                    b.text(detail, Style::Detail)?;
-                }
-            }
-            if let Some(e) = &snap.privacy_error {
-                b.y += 6.0;
-                b.text(e, Style::Error)?;
-                if snap.privacy.is_none() {
-                    b.button(SPart::RetryPrivacy, "Try again")?;
-                }
-            }
-            b.y += 18.0;
-            b.text("Blocked accounts", Style::Label)?;
-            b.y += 6.0;
-            match &snap.blocks {
-                None if snap.blocks_error.is_none() => b.text("Loading\u{2026}", Style::Detail)?,
-                // Only a successful load can say the list is empty.
-                None => {}
-                Some(list) if list.is_empty() => {
-                    if snap.blocks_error.is_none() {
-                        b.text("You haven\u{2019}t blocked anyone.", Style::Detail)?;
-                    }
-                }
-                Some(list) => {
-                    for (k, (name, username, color, initials, avatar)) in list.iter().enumerate() {
-                        b.person(k, name, username, *color, initials, avatar)?;
-                    }
-                }
-            }
-            if let Some(e) = &snap.blocks_error {
-                b.text(e, Style::Error)?;
-                b.button(SPart::RetryBlocks, "Try again")?;
-            }
-            if let Some(e) = &snap.block_error {
-                b.text(e, Style::Error)?;
-            }
-            b.y += 14.0;
-            let dh = b.measure("Delete account", Style::Label, inner)?;
-            let dw = b.width("Delete account", Style::Label)?;
-            b.items.push(Item {
-                part: SPart::Delete,
-                rect: (0.0, b.y, dw, dh),
-                text: "Delete account".into(),
-                style: Style::Error,
-                face: None,
-            });
-            b.y += dh;
-        }
-        b.separator();
-        let about_y = b.y;
-        b.text("About", Style::Section)?;
-        let secret_size = 22.0;
-        b.items.push(Item {
-            part: SPart::ClickerSecret,
-            rect: (
-                (b.inner - secret_size).max(0.0),
-                about_y - 3.0,
-                secret_size,
-                secret_size,
-            ),
-            text: if clicker_unlocked {
-                "Open Caper Clicker".into()
-            } else {
-                "Suspicious caper".into()
-            },
-            style: Style::Label,
-            face: None,
-        });
-        if clicker_taps > 0 && !clicker_unlocked {
-            b.text(
-                if clicker_taps == 1 {
-                    "psst…"
+                let installed = caper_client::updates::InstalledVersion::current();
+                if installed.copy_text.is_none() {
+                    b.text(&installed.label, Style::Label)?;
                 } else {
-                    "one more…"
-                },
-                Style::Detail,
-            )?;
-        }
-        b.y += 6.0;
-        let installed = caper_client::updates::InstalledVersion::current();
-        if installed.copy_text.is_none() {
-            b.text(&installed.label, Style::Label)?;
-        } else {
-            // Body text like GTK's and Anybase's, not a second button over
-            // Check for updates; "Copied" takes its place.
-            let label = if snap.version_copied {
-                caper_client::updates::VERSION_COPIED
-            } else {
-                installed.label.as_str()
-            };
-            let h = b.measure(label, Style::Label, b.inner)?;
-            let w = b.width(label, Style::Label)?;
-            b.items.push(Item {
-                part: SPart::CopyVersion,
-                rect: (0.0, b.y + 4.0, w, h),
-                text: label.into(),
-                style: Style::Label,
-                face: None,
-            });
-            b.y += h + 12.0;
-        }
-        // Check for updates and What's new side by side.
-        let mut x = 0.0;
-        for (part, label) in [
-            (SPart::CheckUpdates, "Check for updates"),
-            (SPart::WhatsNew, "What’s new"),
-        ] {
-            let w = b.width(label, Style::Label)? + 24.0;
-            b.items.push(Item {
-                part,
-                rect: (x, b.y, w, BUTTON_H),
-                text: label.into(),
-                style: Style::Label,
-                face: None,
-            });
-            x += w + 8.0;
-        }
-        b.y += BUTTON_H + 8.0;
-        // A check's result or error; nothing while idle, so no blank row.
-        let (message, error) = snap.updates.message();
-        if !message.is_empty() {
-            b.text(&message, Style::Status(error))?;
-        }
-        if snap.account {
-            b.separator();
-            b.button(SPart::Logout, "Log out")?;
+                    let label = if snap.version_copied {
+                        caper_client::updates::VERSION_COPIED
+                    } else {
+                        installed.label.as_str()
+                    };
+                    let h = b.measure(label, Style::Label, b.inner)?;
+                    let w = b.width(label, Style::Label)?;
+                    b.items.push(Item {
+                        part: SPart::CopyVersion,
+                        rect: (0.0, b.y + 4.0, w, h),
+                        text: label.into(),
+                        style: Style::Label,
+                        face: None,
+                    });
+                    b.y += h + 12.0;
+                }
+                let mut x = 0.0;
+                for (part, label) in [
+                    (SPart::CheckUpdates, "Check for updates"),
+                    (SPart::WhatsNew, "What’s new"),
+                ] {
+                    let w = b.width(label, Style::Label)? + 24.0;
+                    b.items.push(Item {
+                        part,
+                        rect: (x, b.y, w, BUTTON_H),
+                        text: label.into(),
+                        style: Style::Label,
+                        face: None,
+                    });
+                    x += w + 8.0;
+                }
+                b.y += BUTTON_H + 8.0;
+                let (message, error) = snap.updates.message();
+                if !message.is_empty() {
+                    b.text(&message, Style::Status(error))?;
+                }
+            }
         }
         Ok(())
     }
@@ -1645,6 +1784,68 @@ impl Settings {
                     },
                     1.0,
                 );
+            }
+            // Header bottom hairline and Settings left navigation sidebar.
+            if self.page == Page::Settings {
+                dc.FillRectangle(
+                    &rect(cx, cy + HEAD_H - 1.0, cx + cw, cy + HEAD_H),
+                    &g.brushes.border,
+                );
+                if self.nav.2 > 0.0 {
+                    let (nx, ny, nw, nh) = self.nav;
+                    dc.FillRectangle(
+                        &rect(nx, ny, nx + nw, ny + nh),
+                        &g.solid(crate::theme::surface_sidebar())?,
+                    );
+                    dc.FillRectangle(
+                        &rect(nx + nw - 1.0, ny, nx + nw, ny + nh),
+                        &g.brushes.border,
+                    );
+                    for (k, tab) in self.visible_tabs() {
+                        let part = SPart::Tab(k);
+                        if let Some((tx, ty, tw, th)) = self.part_rect(part) {
+                            let active = self.tab == tab;
+                            let hovered = self.hover == Some(part);
+                            let focused = self.focus == Some(part) && !self.pointer_focus;
+                            let tr = rect(tx, ty, tx + tw, ty + th);
+                            if active {
+                                fill_round(dc, tr, RADIUS_ITEM, &g.brushes.selected);
+                                fill_round(
+                                    dc,
+                                    rect(tx + 2.0, ty + 7.0, tx + 5.0, ty + th - 7.0),
+                                    1.5,
+                                    &g.brushes.terracotta_bright,
+                                );
+                            } else if hovered {
+                                fill_round(dc, tr, RADIUS_ITEM, &g.brushes.hover);
+                            }
+                            if focused {
+                                stroke_round(
+                                    dc,
+                                    rect(tx - 2.0, ty - 2.0, tx + tw + 2.0, ty + th + 2.0),
+                                    RADIUS_ITEM + 2.0,
+                                    &g.brushes.terracotta,
+                                );
+                            }
+                            let label = g.layout(
+                                &gfx::wide(tab.label()),
+                                if active {
+                                    &g.formats.direct_unread
+                                } else {
+                                    &g.formats.dialog_note
+                                },
+                                (tw - 22.0).max(1.0),
+                            )?;
+                            let m = gfx::metrics(&label);
+                            let brush = if active || hovered {
+                                &g.brushes.text
+                            } else {
+                                &g.brushes.muted
+                            };
+                            text::draw(dc, &label, tx + 14.0, ty + (th - m.height) / 2.0, brush);
+                        }
+                    }
+                }
             }
             let (bx, by, bw, bh) = self.body;
             dc.PushAxisAlignedClip(&rect(bx, by, bx + bw, by + bh), D2D1_ANTIALIAS_MODE_ALIASED);
@@ -1993,7 +2194,15 @@ impl Settings {
                     1
                 };
                 let (label, tone) = match part {
-                    SPart::Sample(e) => (self.sample_label(e), Tone::Secondary),
+                    SPart::Sample(e) => (
+                        item.text.as_str(),
+                        if self.sample_mode == e {
+                            Tone::Primary
+                        } else {
+                            Tone::Secondary
+                        },
+                    ),
+                    SPart::SamplePlay => (item.text.as_str(), Tone::Primary),
                     SPart::MicTest | SPart::ClickerGolden => (item.text.as_str(), Tone::Primary),
                     _ => (item.text.as_str(), Tone::Secondary),
                 };
@@ -2028,7 +2237,6 @@ fn draw_theme_card(
         muted: u32,
         action: u32,
         name: &'static str,
-        mode: &'static str,
     }
     let palette = if is_paper {
         Palette {
@@ -2039,8 +2247,7 @@ fn draw_theme_card(
             primary: 0x111217,
             muted: 0x656876,
             action: 0x111217,
-            name: "Day",
-            mode: "Light",
+            name: "Light",
         }
     } else {
         Palette {
@@ -2051,8 +2258,7 @@ fn draw_theme_card(
             primary: 0xF4F4F6,
             muted: 0x8F919C,
             action: 0xF4F4F6,
-            name: "Night",
-            mode: "Dark",
+            name: "Dark",
         }
     };
 
@@ -2179,15 +2385,6 @@ fn draw_theme_card(
     let meta_y = sy + sh + 9.0;
     let title_l = g.layout(&gfx::wide(palette.name), &g.formats.direct_unread, sw)?;
     text::draw(dc, &title_l, sx + 2.0, meta_y, &g.brushes.text);
-    let mode_l = g.layout(&gfx::wide(palette.mode), &g.formats.direct_note, sw)?;
-    let mode_w = gfx::metrics(&mode_l).widthIncludingTrailingWhitespace;
-    text::draw(
-        dc,
-        &mode_l,
-        sx + sw - mode_w - 2.0,
-        meta_y + 1.0,
-        &g.brushes.muted,
-    );
     Ok(())
 }
 
@@ -2521,18 +2718,15 @@ impl App {
         }
     }
 
-    /// Opens the Audio test sub-page inside Settings, refreshing devices.
+    /// Switches Settings to the Voice & audio tab, refreshing devices.
     fn open_audio_test(&mut self) {
-        self.save_settings_return(SPart::AudioTest);
         if let Some(s) = &mut self.settings {
-            s.page = Page::AudioTest;
-            s.has_back = true;
+            s.page = Page::Settings;
+            s.tab = Tab::Voice;
             s.scroll = 0.0;
-            s.top = None;
             s.hover = None;
             s.pressed = None;
             s.notice.clear();
-            s.focus = Some(SPart::Back);
         }
         if let Some(live) = &mut self.live {
             live.voice.refresh_devices();
@@ -2753,7 +2947,9 @@ impl App {
                 let p = &live.voice.preferences;
                 snap.volumes = Some((p.input_percent, p.master_percent));
             }
-            if s.is_some_and(|s| s.page == Page::AudioTest) {
+            if s.is_some_and(|s| {
+                s.page == Page::AudioTest || (s.page == Page::Settings && s.tab == Tab::Voice)
+            }) {
                 snap.audio = Some(audio::snapshot(&live.voice));
                 snap.diagnostics = support::audio_diagnostics(live);
             }
@@ -2776,14 +2972,14 @@ impl App {
                 self.events |= EV_FOCUS;
             }
         }
-        if let Some(s) = self.settings.as_ref().filter(|s| s.page == Page::AudioTest) {
-            self.arm_audio_timer(
-                s.snap
+        let audio_active = self.settings.as_ref().is_some_and(|s| {
+            (s.page == Page::AudioTest || (s.page == Page::Settings && s.tab == Tab::Voice))
+                && s.snap
                     .audio
                     .as_ref()
-                    .is_some_and(|a| a.mic == Mic::Recording),
-            );
-        }
+                    .is_some_and(|a| a.mic == Mic::Recording || matches!(a.mic, Mic::Playing(_)))
+        });
+        self.arm_audio_timer(audio_active);
         self.dirty.settings = true;
         self.events |= EV_SCREEN;
         self.need = true;
@@ -2798,6 +2994,28 @@ impl App {
         match part {
             SPart::Back => return self.close_settings_refocus(),
             SPart::AudioTest => return self.open_audio_test(),
+            SPart::Tab(k) => {
+                if let Some(&next) = Tab::ALL.get(k) {
+                    let prev = s.tab;
+                    if prev != next {
+                        s.tab = next;
+                        s.scroll = 0.0;
+                        s.hover = None;
+                        s.pressed = None;
+                        s.notice.clear();
+                        if prev == Tab::Voice {
+                            self.audio_closed();
+                        } else if next == Tab::Voice
+                            && let Some(live) = &mut self.live
+                        {
+                            live.voice.refresh_devices();
+                        }
+                        self.settings_changed();
+                        self.events |= EV_SCREEN | EV_FOCUS;
+                    }
+                }
+                return;
+            }
             SPart::Connection => {
                 // Closing the details comes back here.
                 self.save_settings_return(part);
@@ -2922,6 +3140,7 @@ impl App {
             | SPart::RefreshDevices
             | SPart::SpeakerTest
             | SPart::MicTest
+            | SPart::SamplePlay
             | SPart::Sample(_) => return self.audio_activate(part),
             // Sliders move by dragging or RangeValue.
             p if p.is_slider() => return,
@@ -3259,6 +3478,17 @@ impl App {
                     unsafe { SetCapture(self.hwnd) };
                     self.dirty.settings = true;
                     self.need = true;
+                    return done;
+                }
+                // Clicking the unified waveform seeks recorded playback.
+                if part.is_none()
+                    && s.snap.audio.as_ref().is_some_and(|a| a.recorded.is_some())
+                    && let Some((mx, my, mw, mh)) = s.part_rect(SPart::Meter)
+                    && contains((mx, my, mw, mh), x, y)
+                    && mw > 0.0
+                {
+                    let frac = ((x - mx) / mw).clamp(0.0, 0.99);
+                    self.audio_seek(frac);
                     return done;
                 }
                 if part.is_none() && !s.on_card(x, y) {

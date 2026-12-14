@@ -5663,7 +5663,7 @@ private struct MessageRow: View {
             .background(CaperTheme.terracotta.opacity(0.12 * jumpStrength))
             .overlay(alignment: .leading) {
                 if showsAccentBar(mentionsMe: mentionsMe) || jumpStrength > 0 {
-                    Rectangle().fill(CaperTheme.terracotta).frame(width: 3)
+                    Rectangle().fill((!threadOpen && jumpStrength == 0 && message.pin != nil) ? CaperTheme.pinGold : CaperTheme.terracotta).frame(width: 3)
                         .opacity(showsAccentBar(mentionsMe: mentionsMe) ? 1 : jumpStrength).accessibilityHidden(true)
                 }
             }
@@ -5726,13 +5726,13 @@ private struct MessageRow: View {
             && message.replyTo?.author.id == currentUserID
     }
     /// Web's inset 3px terracotta bar on selected rows and mentions of you.
-    private func showsAccentBar(mentionsMe: Bool) -> Bool { threadOpen || (message.pin == nil && (mentionsMe || repliesToMe)) }
+    private func showsAccentBar(mentionsMe: Bool) -> Bool { threadOpen || message.pin != nil || mentionsMe || repliesToMe }
     private func rowBackground(mentionsMe: Bool) -> Color {
         // Pins paints the whole card, including its navigation footer.
         if inPins { return .clear }
         if threadOpen { return CaperTheme.terracotta.opacity(0.12) }
-        if let pin = message.pin {
-            return pin.author.id == currentUserID ? CaperTheme.terracotta.opacity(0.12) : CaperTheme.pinGold.opacity(0.06)
+        if message.pin != nil {
+            return CaperTheme.pinGold.opacity(0.11)
         }
         if repliesToMe { return CaperTheme.terracotta.opacity(0.12) }
         if mentionsMe { return CaperTheme.terracotta.opacity(0.08) }
@@ -7435,7 +7435,7 @@ struct PinnedMessagesView: View {
                                         .accessibilityIdentifier("go-to-message-\(message.id)")
                                 }.padding(.horizontal, 18).padding(.bottom, 12)
                             }.frame(maxWidth: .infinity, alignment: .leading)
-                                .background(message.pin?.author.id == viewerID ? CaperTheme.terracotta.opacity(0.12) : CaperTheme.pinGold.opacity(0.06), in: RoundedRectangle(cornerRadius: CaperTheme.Radius.card))
+                                .background(CaperTheme.pinGold.opacity(0.11), in: RoundedRectangle(cornerRadius: CaperTheme.Radius.card))
                                 .accessibilityElement(children: .contain)
                                 .accessibilityIdentifier("pinned-message-\(message.id)")
                         }
@@ -10773,12 +10773,14 @@ private struct AudioPreferencesView: View {
     @State private var controlsHeight: CGFloat = 500
     @State private var choosingDevice = false
     @State private var speakerTest = SpeakerTest()
-    @State private var meter = Array(repeating: Float(0), count: 40)
     @State private var micTest = IOSMicrophoneTest()
+    @State private var strata = VoiceStrataMeter(theme: .prismatic)
+    @State private var strataTick = 0
+    @State private var playbackEnhanced = false
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack {
-                Text("Audio test").font(CaperTheme.font(20, weight: .bold))
+                Text("Voice & audio").font(CaperTheme.font(20, weight: .bold))
                     .accessibilityIdentifier("audio-preferences-sheet")
                 Spacer()
                 // The dialogs' shared close button: 44pt on iPhone, with a pressed state on macOS.
@@ -10805,13 +10807,18 @@ private struct AudioPreferencesView: View {
                 if phase != .idle && phase != .failed { micTest.close() }
             }
             .onChange(of: voice.outputGain) { _, gain in speakerTest.setGain(gain) }
+            .onChange(of: micTest.playing) { _, playing in
+                if let playing { playbackEnhanced = playing }
+            }
             .onDisappear { micTest.close(); speakerTest.stop() }
-            .task(id: micTest.recording) {
-                // Web's input meter: 40 segments, a new level every 80 ms.
-                guard micTest.recording else { meter = Array(repeating: 0, count: 40); return }
-                while !Task.isCancelled && micTest.recording {
-                    meter = Array(meter.dropFirst()) + [min(1, sqrt(micTest.level) * 2.5)]
-                    do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
+            .task(id: micTest.recording || micTest.playing != nil) {
+                if micTest.recording { strata.reset(theme: .prismatic) }
+                while !Task.isCancelled && (micTest.recording || micTest.playing != nil) {
+                    if micTest.recording {
+                        strata.sample(VoiceWaveform.level(rms: micTest.level))
+                    }
+                    strataTick &+= 1
+                    do { try await Task.sleep(for: .milliseconds(33)) } catch { return }
                 }
             }
     }
@@ -10865,7 +10872,7 @@ private struct AudioPreferencesView: View {
                     }
                 }
             }
-            Text("Record a short clip to compare natural and enhanced audio.").font(CaperTheme.font(12)).foregroundStyle(CaperTheme.muted)
+            Text("Record a short clip to compare natural and enhanced audio on the same waveform.").font(CaperTheme.font(12)).foregroundStyle(CaperTheme.muted)
             VStack(alignment: .leading, spacing: 6) {
                 HStack { Text("Voice enhancement"); Spacer(); Text("\(voice.voiceProcessingStrength)%") }.font(CaperTheme.font(12)).monospacedDigit()
                 CaperSlider(value: liveStrength, in: 0...100, step: 1, defaultValue: 25)
@@ -10874,51 +10881,96 @@ private struct AudioPreferencesView: View {
                     .disabled(micTest.recording)
                 HStack { Text("Natural"); Spacer(); Text("Enhanced") }.font(CaperTheme.font(10)).foregroundStyle(CaperTheme.muted)
             }
-            HStack(spacing: 14) {
-                Button(micTest.recording ? "Stop recording" : "Test microphone") {
-                    if micTest.recording { micTest.stopRecording() }
-                    else { Task { await micTest.start(voice: voice) } }
-                }
-                // Web's mic-test-button: the card's one primary (eggshell) action.
-                .buttonStyle(CaperPrimaryButton()).frame(width: 160)
-                .accessibilityIdentifier("local-mic-test")
-                .disabled(recordedPreview || (voice.phase != .idle && voice.phase != .failed && voice.phase != .connected && !micTest.recording))
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Input level").font(CaperTheme.font(10)).foregroundStyle(CaperTheme.muted)
-                    HStack(alignment: .center, spacing: 2) {
-                        ForEach(meter.indices, id: \.self) { index in
-                            Capsule().fill(micTest.recording ? CaperTheme.green : CaperTheme.border)
-                                .frame(width: 3, height: 3 + CGFloat((meter[index] * 8).rounded()) * 4)
+            GeometryReader { geo in
+                Canvas { context, size in
+                    let _ = strataTick
+                    let inset = CGRect(origin: .zero, size: size).insetBy(dx: 8, dy: 4)
+                    context.withCGContext { cg in
+                        if micTest.recording {
+                            let phase = CaperAccessibility.reduceMotion ? 0 : Date().timeIntervalSinceReferenceDate * 2.4
+                            strata.draw(in: cg, rect: inset, scrollFraction: 0, phaseShift: phase)
+                        } else if !activeWaveform.isEmpty {
+                            VoiceStrataMeter.drawPreviewWave(in: cg, rect: inset, waveform: activeWaveform, progress: micTest.playbackProgress)
+                        } else {
+                            cg.setStrokeColor(UIColor(CaperTheme.border).cgColor)
+                            cg.setLineWidth(1.5)
+                            cg.move(to: CGPoint(x: inset.minX, y: inset.midY))
+                            cg.addLine(to: CGPoint(x: inset.maxX, y: inset.midY))
+                            cg.strokePath()
                         }
-                    }.frame(height: 36)
-                        .accessibilityElement().accessibilityLabel(micTest.recording ? "Received microphone level" : "Microphone level inactive")
+                    }
+                }
+                .contentShape(Rectangle())
+                .onTapGesture { location in
+                    guard !recordedPreview, micTest.hasRecording, !micTest.recording, geo.size.width > 1 else { return }
+                    let frac = min(0.99, max(0.0, Double(location.x / geo.size.width)))
+                    micTest.play(enhanced: playbackEnhanced, from: frac)
                 }
             }
+            .frame(height: 56)
+            .background(CaperTheme.composer, in: RoundedRectangle(cornerRadius: CaperTheme.Radius.control))
+            .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.control).stroke(CaperTheme.border))
+            .accessibilityElement()
+            .accessibilityLabel(micTest.recording ? "Received microphone level" : micTest.hasRecording ? "Recorded audio waveform" : "Microphone level inactive")
+
+            Button(micTest.recording ? "Stop recording" : micTest.hasRecording ? "Record again" : "Test microphone") {
+                if micTest.recording { micTest.stopRecording() }
+                else { Task { await micTest.start(voice: voice) } }
+            }
+            .buttonStyle(CaperPrimaryButton()).frame(maxWidth: .infinity)
+            .accessibilityIdentifier("local-mic-test")
+            .disabled(recordedPreview || (voice.phase != .idle && voice.phase != .failed && voice.phase != .connected && !micTest.recording))
+
             if recordedPreview { Text("TEST FIXTURE — completed local recording layout only; no microphone or playback.")
                 .font(CaperTheme.font(11, weight: .bold)).foregroundStyle(CaperTheme.terracottaBright) }
             if let error = micTest.error { Text(error).font(CaperTheme.font(11)).foregroundStyle(CaperTheme.error) }
-            if micTest.hasRecording || recordedPreview {
-                HStack(alignment: .top, spacing: 12) {
-                    sampleCard(title: "Natural", enhanced: false)
-                    sampleCard(title: "Enhanced", enhanced: true)
-                }.accessibilityElement(children: .contain).accessibilityLabel("Recorded samples")
-                Button("Stop playback") { micTest.stopPlayback() }.disabled(recordedPreview || micTest.playing == nil)
-            }
-        }.padding(14).overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.card).stroke(CaperTheme.border))
-    }
-
-    private func sampleCard(title: String, enhanced: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(CaperTheme.font(12, weight: .bold))
-            Button(micTest.playing == enhanced ? "Playing…" : "Play \(title.lowercased())") { micTest.play(enhanced: enhanced) }
-                .disabled(recordedPreview)
-                .accessibilityLabel("Play \(title.lowercased())")
             if micTest.silent {
                 Text("No audio detected. Check your microphone and try again.").font(CaperTheme.font(11)).foregroundStyle(CaperTheme.error)
                     .fixedSize(horizontal: false, vertical: true)
             }
-        }.frame(maxWidth: .infinity, alignment: .leading).padding(10)
-            .background(enhanced ? CaperTheme.raised : .clear).clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.item))
+            if (micTest.hasRecording || recordedPreview) && !micTest.recording {
+                HStack(spacing: 10) {
+                    Button(micTest.playing != nil ? "Stop" : "Play") {
+                        if micTest.playing != nil { micTest.stopPlayback() }
+                        else { micTest.play(enhanced: playbackEnhanced, from: 0) }
+                    }
+                    .disabled(recordedPreview)
+                    .accessibilityLabel(micTest.playing != nil ? "Stop playback" : "Play")
+                    Spacer()
+                    Picker("Version", selection: Binding(
+                        get: { playbackEnhanced },
+                        set: { next in
+                            playbackEnhanced = next
+                            if micTest.playing != nil {
+                                let p = micTest.playbackProgress
+                                micTest.play(enhanced: next, from: p >= 0.98 ? 0 : p)
+                            }
+                        }
+                    )) {
+                        Text("Natural").tag(false)
+                        Text("Enhanced").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 170)
+                    .disabled(recordedPreview)
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Recorded samples")
+            }
+        }.padding(14).overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.card).stroke(CaperTheme.border))
+    }
+
+    private var activeWaveform: [UInt8] {
+        let wave = playbackEnhanced ? micTest.enhancedWaveform : micTest.naturalWaveform
+        if !wave.isEmpty { return wave }
+        if recordedPreview {
+            return (0..<64).map { idx in
+                let t = Double(idx) / 63.0
+                let v = 0.25 + 0.55 * abs(sin(t * .pi * 3.2 + (playbackEnhanced ? 0.8 : 0.0)))
+                return UInt8(min(255, max(12, Int(v * 220))))
+            }
+        }
+        return []
     }
 
     private var outputGain: Binding<Double> {

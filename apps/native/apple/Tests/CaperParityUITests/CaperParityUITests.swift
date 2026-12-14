@@ -2572,9 +2572,9 @@ final class CaperParityUITests: XCTestCase {
         assertStaticText("Test your microphone", in: app)
         assertStaticText("TEST FIXTURE — completed local recording layout only; no microphone or playback.", in: app)
         XCTAssertTrue(app.buttons["local-mic-test"].exists)
-        for title in ["Play natural", "Play enhanced", "Stop playback"] {
-            let button = app.buttons[title]
-            XCTAssertTrue(button.exists, "Missing \(title) in the completed recording layout")
+        for identifier in ["mic-playback-toggle", "Play natural", "Play enhanced"] {
+            let button = app.buttons[identifier]
+            XCTAssertTrue(button.exists, "Missing \(identifier) in the completed recording layout")
             XCTAssertFalse(button.isEnabled, "A visual fixture must not play synthetic audio")
         }
         XCTAssertTrue(app.sliders["Voice processing"].exists)
@@ -3424,11 +3424,9 @@ final class CaperParityUITests: XCTestCase {
             }
             assertStaticText(label, in: app)
             if fixture == "audio-recorded" {
-                for title in ["Play natural", "Play enhanced", "Stop playback"] {
-                    let button = app.buttons[title]
-                    XCTAssertTrue(button.exists)
-                    XCTAssertFalse(button.isEnabled, "Fixture must not play synthetic audio")
-                }
+                let playButton = app.buttons["mic-playback-toggle"]
+                XCTAssertTrue(playButton.exists)
+                XCTAssertFalse(playButton.isEnabled, "Fixture must not play synthetic audio")
                 XCTAssertTrue(app.sliders["Voice processing"].exists)
             } else {
                 assertStaticText("Counters reset on reconnect.", in: app)

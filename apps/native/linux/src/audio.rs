@@ -1,11 +1,13 @@
-//! The desktop's Audio test: microphone and speaker pickers with their
-//! volumes, a speaker test, and a microphone test that compares the natural
-//! and enhanced recording. Choices save to `audio-preferences-v1`. A child of
-//! `app`.
+//! Voice & audio panel embedded directly in Settings: Microphone and Speaker
+//! pickers with volumes and inline speaker test, plus the unified Microphone
+//! check studio with one Multi-strata Signal Drift waveform (shared with chat
+//! voice messages) and an inline Natural / Enhanced A/B toggle. Choices save to
+//! `audio-preferences-v1`. A child of `app`.
 
 use super::{App, clear};
 use crate::ui::label;
 use caper_client::voice::{MicrophoneState, VoiceOperation};
+use caper_client::voice_note::{self, StrataMeter, StrataSeed, StrataTheme};
 use gtk::{glib, prelude::*};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -13,8 +15,8 @@ use std::time::{Duration, Instant};
 
 /// The desktop's key for device choices and volumes.
 pub(super) const PREFERENCES: &str = "audio-preferences-v1";
-/// The input meter and recording timer redraw this often.
-const METER: Duration = Duration::from_millis(80);
+/// ~30 fps redraw while recording (live strata) or playing (playhead).
+const WAVE_TICK: Duration = Duration::from_millis(33);
 
 pub(super) struct AudioDialog {
     window: gtk::Window,
@@ -30,13 +32,20 @@ pub(super) struct AudioDialog {
     strength: gtk::Scale,
     strength_value: gtk::Label,
     microphone_button: gtk::Button,
-    meter: gtk::LevelBar,
+    wave: gtk::DrawingArea,
+    wave_hint: gtk::Label,
     microphone_error: gtk::Label,
-    samples: gtk::Box,
-    shown_samples: RefCell<String>,
-    /// Set while the dialog itself moves a control, so its handler skips.
+    transport_bar: gtk::Box,
+    play_button: gtk::Button,
+    duration_label: gtk::Label,
+    natural_button: gtk::Button,
+    enhanced_button: gtk::Button,
+    silent_error: gtk::Label,
+    sample_mode: Rc<Cell<bool>>,
+    strata: Rc<RefCell<StrataMeter>>,
+    /// Set while the panel itself moves a control, so its handler skips.
     syncing: Rc<Cell<bool>>,
-    /// 80 ms meter timer, armed only while a mic or speaker test is active.
+    /// Animation timer, armed only while recording, playing, or testing speakers.
     meter_timer: RefCell<Option<glib::SourceId>>,
 }
 
@@ -76,8 +85,7 @@ impl App {
             .collect()
     }
 
-    /// Your Input volume or Output volume, 0–200%, on the saved preferences
-    /// the account bar's menus set: in Settings and your own call audio.
+    /// Your Input volume or Output volume, 0–200%, on the saved preferences.
     pub(super) fn own_volume(self: &Rc<Self>, input: bool) -> gtk::Scale {
         let title = if input {
             "Input volume"
@@ -123,31 +131,28 @@ impl App {
         scale
     }
 
+    /// Opens Settings directly on the Voice & audio category.
     pub(super) fn open_audio(self: &Rc<Self>) {
-        if let Some(dialog) = self.audio.borrow().as_ref() {
-            dialog.window.present();
-            return;
-        }
-        self.voice.borrow_mut().refresh_devices();
-        let window = gtk::Window::builder()
-            .transient_for(&self.dialog_parent())
-            .modal(true)
-            .title("Audio test")
-            .default_width(560)
-            .default_height(780)
-            .build();
-        window.add_css_class("caper");
-        window.add_css_class("dialog");
-        let root = gtk::Box::new(gtk::Orientation::Vertical, 10);
-        root.add_css_class("dialog-body");
-        root.append(&label("Audio test", &["dialog-title"]));
-        root.append(&label(
-            "Only you can hear audio tests.",
-            &["muted", "small"],
-        ));
-        let syncing = Rc::new(Cell::new(false));
+        self.open_settings_tab("voice");
+    }
 
-        let columns = gtk::Box::new(gtk::Orientation::Horizontal, 24);
+    /// Builds the unified Voice & audio panel for embedding in Settings.
+    pub(super) fn build_audio_panel(self: &Rc<Self>, window: &gtk::Window) -> gtk::Box {
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 14);
+        let syncing = Rc::new(Cell::new(false));
+        let sample_mode = Rc::new(Cell::new(false));
+        let strata = Rc::new(RefCell::new(StrataMeter::new(StrataTheme::Prismatic)));
+
+        let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let devices_title = label("Devices", &["settings-section"]);
+        devices_title.set_hexpand(true);
+        devices_title.set_xalign(0.0);
+        header.append(&devices_title);
+        let refresh = gtk::Button::with_label("Refresh devices");
+        header.append(&refresh);
+        root.append(&header);
+
+        let columns = gtk::Box::new(gtk::Orientation::Horizontal, 14);
         columns.set_homogeneous(true);
         let mut pickers = Vec::new();
         let mut gains = Vec::new();
@@ -157,35 +162,42 @@ impl App {
             &["error", "small"],
         );
         speaker_error.set_wrap(true);
+        speaker_error.set_xalign(0.0);
         for input in [true, false] {
-            let column = gtk::Box::new(gtk::Orientation::Vertical, 8);
+            let card = gtk::Box::new(gtk::Orientation::Vertical, 8);
+            card.add_css_class("audio-panel");
             let kind = if input { "Microphone" } else { "Speaker" };
-            column.append(&label(kind, &["muted", "small", "strong"]));
+            let heading = label(kind, &["small", "strong"]);
+            heading.set_xalign(0.0);
+            card.append(&heading);
             let list = crate::app::named::<gtk::DropDown>("GtkDropDown", kind);
             list.set_model(Some(&gtk::StringList::new(&[])));
-            column.append(&list);
+            card.append(&list);
             let hint = label("", &["muted", "small"]);
             hint.set_wrap(true);
-            column.append(&hint);
+            hint.set_xalign(0.0);
+            card.append(&hint);
             let gain_title = if input {
-                "Microphone volume"
+                "Input volume"
             } else {
-                "Speaker volume"
+                "Output volume"
             };
-            column.append(&label(gain_title, &["small", "strong"]));
+            let gain_label = label(gain_title, &["muted", "small", "strong"]);
+            gain_label.set_xalign(0.0);
+            card.append(&gain_label);
             let gain = slider(0.0, 200.0);
             gain.set_value(f64::from(if input {
                 self.voice.borrow().preferences.input_percent
             } else {
                 self.voice.borrow().preferences.master_percent
             }));
-            column.append(&gain);
+            card.append(&gain);
             if !input {
                 speaker_test.set_halign(gtk::Align::Start);
-                column.append(&speaker_test);
-                column.append(&speaker_error);
+                card.append(&speaker_test);
+                card.append(&speaker_error);
             }
-            columns.append(&column);
+            columns.append(&card);
             let weak = Rc::downgrade(self);
             let guard = syncing.clone();
             list.connect_selected_notify(move |list| {
@@ -215,10 +227,14 @@ impl App {
                 app.render_audio();
             });
             let weak = Rc::downgrade(self);
+            let guard = syncing.clone();
             gain.connect_value_changed(move |scale| {
                 let Some(app) = weak.upgrade() else {
                     return;
                 };
+                if guard.get() {
+                    return;
+                }
                 let percent = scale.value().round() as u16;
                 {
                     let mut voice = app.voice.borrow_mut();
@@ -243,85 +259,198 @@ impl App {
         root.append(&columns);
         let device_error = label("", &["error", "small"]);
         device_error.set_wrap(true);
+        device_error.set_xalign(0.0);
         root.append(&device_error);
-        let refresh = gtk::Button::with_label("Refresh devices");
-        refresh.set_halign(gtk::Align::Start);
-        root.append(&refresh);
-        root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
 
-        let heading = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let title = label("Test your microphone", &["settings-section"]);
-        title.set_hexpand(true);
-        heading.append(&title);
+        // Unified Microphone check studio card.
+        let studio = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        studio.add_css_class("audio-panel");
+        studio.add_css_class("audio-studio");
+
+        let studio_head = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        let studio_copy = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        studio_copy.set_hexpand(true);
+        let title = label("Microphone check", &["strong"]);
+        title.set_xalign(0.0);
+        studio_copy.append(&title);
+        let subtitle = label(
+            "Only you can hear this. Compare Natural and Enhanced audio.",
+            &["muted", "small"],
+        );
+        subtitle.set_wrap(true);
+        subtitle.set_xalign(0.0);
+        studio_copy.append(&subtitle);
+        studio_head.append(&studio_copy);
+
         let elapsed = label("", &["strong"]);
-        heading.append(&elapsed);
-        root.append(&heading);
-        root.append(&label(
-            "Record a short clip to compare natural and enhanced audio.",
-            &["muted"],
-        ));
-        let enhancement = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        enhancement.add_css_class("audio-panel");
+        elapsed.set_valign(gtk::Align::Center);
+        studio_head.append(&elapsed);
+
+        let microphone_button = gtk::Button::with_label("Record test");
+        microphone_button.add_css_class("primary");
+        microphone_button.set_valign(gtk::Align::Center);
+        studio_head.append(&microphone_button);
+        studio.append(&studio_head);
+
+        // One unified Multi-strata waveform stage (live + scrubbable playback).
+        let wave_overlay = gtk::Overlay::new();
+        wave_overlay.add_css_class("audio-wave-stage");
+        let wave = gtk::DrawingArea::new();
+        wave.set_content_height(84);
+        wave.set_hexpand(true);
+        wave_overlay.set_child(Some(&wave));
+        let wave_hint = label(
+            "Press Record test and speak a few words",
+            &["muted", "small"],
+        );
+        wave_hint.set_halign(gtk::Align::Center);
+        wave_hint.set_valign(gtk::Align::Center);
+        wave_hint.set_can_target(false);
+        wave_overlay.add_overlay(&wave_hint);
+        studio.append(&wave_overlay);
+
+        {
+            let weak = Rc::downgrade(self);
+            let mode_ref = sample_mode.clone();
+            let strata_ref = strata.clone();
+            wave.set_draw_func(move |_, cr, width, height| {
+                let Some(app) = weak.upgrade() else {
+                    return;
+                };
+                let voice = app.voice.borrow();
+                match &voice.microphone {
+                    MicrophoneState::Recording(_) => {
+                        let reduced =
+                            gtk::Settings::default().is_some_and(|s| !s.is_gtk_enable_animations());
+                        let mut meter = strata_ref.borrow_mut();
+                        let (frac, t) = meter.step(Instant::now(), reduced);
+                        crate::recording::draw_strata_cairo(cr, width, height, &meter, frac, t);
+                    }
+                    MicrophoneState::Ready(_)
+                    | MicrophoneState::Playing { .. }
+                    | MicrophoneState::Processing(_) => {
+                        let enhanced = mode_ref.get();
+                        let peaks = if enhanced && !voice.enhanced_waveform.is_empty() {
+                            &voice.enhanced_waveform
+                        } else if !voice.natural_waveform.is_empty() {
+                            &voice.natural_waveform
+                        } else {
+                            &voice.enhanced_waveform
+                        };
+                        let seed = StrataSeed::from_waveform(peaks);
+                        let progress =
+                            if matches!(voice.microphone, MicrophoneState::Playing { .. }) {
+                                voice.mic_playback_progress()
+                            } else {
+                                0.0
+                            };
+                        crate::recording::draw_preview_cairo(
+                            cr, width, height, peaks, progress, &seed,
+                        );
+                    }
+                    MicrophoneState::Idle | MicrophoneState::Preparing => {
+                        let mid = f64::from(height) / 2.0;
+                        cr.set_source_rgba(0.55, 0.62, 0.68, 0.25);
+                        cr.set_line_width(1.5);
+                        cr.move_to(12.0, mid);
+                        cr.line_to(f64::from(width) - 12.0, mid);
+                        let _ = cr.stroke();
+                    }
+                }
+            });
+        }
+        {
+            let click = gtk::GestureClick::new();
+            let weak = Rc::downgrade(self);
+            let mode_ref = sample_mode.clone();
+            let wave_ref = wave.downgrade();
+            click.connect_pressed(move |_, _, x, _| {
+                let Some(app) = weak.upgrade() else {
+                    return;
+                };
+                let Some(area) = wave_ref.upgrade() else {
+                    return;
+                };
+                let w = f64::from(area.width());
+                if w <= 0.0 {
+                    return;
+                }
+                let frac = (x / w).clamp(0.0, 0.99) as f32;
+                {
+                    let mut voice = app.voice.borrow_mut();
+                    if matches!(
+                        voice.microphone,
+                        MicrophoneState::Ready(_) | MicrophoneState::Playing { .. }
+                    ) {
+                        voice.play_mic_sample_from(mode_ref.get(), frac);
+                    }
+                }
+                app.render_audio();
+            });
+            wave.add_controller(click);
+        }
+
+        // Inline playback transport + segmented Natural | Enhanced switch.
+        let transport_bar = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        transport_bar.set_visible(false);
+        let play_button = gtk::Button::with_label("Play");
+        play_button.add_css_class("primary");
+        transport_bar.append(&play_button);
+        let duration_label = label("", &["muted", "small"]);
+        duration_label.set_hexpand(true);
+        duration_label.set_xalign(0.0);
+        transport_bar.append(&duration_label);
+
+        let mode_box = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+        mode_box.add_css_class("audio-mode-switch");
+        let natural_button = gtk::Button::with_label("Natural");
+        let enhanced_button = gtk::Button::with_label("Enhanced");
+        mode_box.append(&natural_button);
+        mode_box.append(&enhanced_button);
+        transport_bar.append(&mode_box);
+        studio.append(&transport_bar);
+
+        let silent_error = label(
+            "No audio detected. Check your microphone and try again.",
+            &["error", "small"],
+        );
+        silent_error.set_wrap(true);
+        silent_error.set_xalign(0.0);
+        silent_error.set_visible(false);
+        studio.append(&silent_error);
+
+        let microphone_error = label("", &["error", "small"]);
+        microphone_error.set_wrap(true);
+        microphone_error.set_xalign(0.0);
+        studio.append(&microphone_error);
+
+        // Integrated Voice enhancement slider inside the studio card.
+        studio.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         let top = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let name = label("Voice enhancement", &["small", "strong"]);
         name.set_hexpand(true);
+        name.set_xalign(0.0);
         top.append(&name);
         let strength_value = label("", &["small", "strong", "accent"]);
         top.append(&strength_value);
-        enhancement.append(&top);
+        studio.append(&top);
         let strength = slider(0.0, 100.0);
         strength.set_draw_value(false);
         strength.set_value(f64::from(
             self.voice.borrow().preferences.processing_strength,
         ));
-        enhancement.append(&strength);
+        studio.append(&strength);
         let ends = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        let natural = label("Natural", &["muted", "small"]);
-        natural.set_hexpand(true);
-        ends.append(&natural);
+        let natural_end = label("Natural", &["muted", "small"]);
+        natural_end.set_hexpand(true);
+        natural_end.set_xalign(0.0);
+        ends.append(&natural_end);
         ends.append(&label("Enhanced", &["muted", "small"]));
-        enhancement.append(&ends);
-        root.append(&enhancement);
-        let test = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        let microphone_button = gtk::Button::with_label("Test microphone");
-        microphone_button.add_css_class("primary");
-        microphone_button.set_size_request(160, 44);
-        test.append(&microphone_button);
-        let level = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        level.set_hexpand(true);
-        level.set_valign(gtk::Align::Center);
-        level.append(&label("Input level", &["muted", "small", "strong"]));
-        let meter = gtk::LevelBar::for_interval(0.0, 1.0);
-        meter.set_mode(gtk::LevelBarMode::Continuous);
-        meter.add_css_class("input-meter");
-        level.append(&meter);
-        test.append(&level);
-        root.append(&test);
-        let microphone_error = label("", &["error", "small"]);
-        microphone_error.set_wrap(true);
-        root.append(&microphone_error);
-        let samples = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-        samples.set_homogeneous(true);
-        root.append(&samples);
-        // Debug accounts read the running test's audio diagnostics over it.
-        let debug = self
-            .state
-            .borrow()
-            .account
-            .as_ref()
-            .is_some_and(|account| account.debug_enabled);
-        if debug {
-            let diagnostics = gtk::Button::with_label("Audio diagnostics");
-            diagnostics.set_halign(gtk::Align::Start);
-            let weak = Rc::downgrade(self);
-            diagnostics.connect_clicked(move |_| {
-                if let Some(app) = weak.upgrade() {
-                    app.open_report(false);
-                }
-            });
-            root.append(&diagnostics);
-        }
+        studio.append(&ends);
 
+        root.append(&studio);
+
+        // Wire handlers.
         let weak = Rc::downgrade(self);
         let guard = syncing.clone();
         strength.connect_value_changed(move |scale| {
@@ -341,6 +470,8 @@ impl App {
             app.render_audio();
         });
         let weak = Rc::downgrade(self);
+        let mode_ref = sample_mode.clone();
+        let strata_ref = strata.clone();
         microphone_button.connect_clicked(move |_| {
             if let Some(app) = weak.upgrade() {
                 {
@@ -348,12 +479,40 @@ impl App {
                     if matches!(voice.microphone, MicrophoneState::Recording(_)) {
                         voice.finish_mic_recording();
                     } else {
+                        *strata_ref.borrow_mut() = StrataMeter::new(StrataTheme::Prismatic);
+                        mode_ref.set(false);
                         voice.start_mic_test();
                     }
                 }
                 app.render_audio();
             }
         });
+        let weak = Rc::downgrade(self);
+        let mode_ref = sample_mode.clone();
+        play_button.connect_clicked(move |_| {
+            if let Some(app) = weak.upgrade() {
+                {
+                    let mut voice = app.voice.borrow_mut();
+                    if matches!(voice.microphone, MicrophoneState::Playing { .. }) {
+                        voice.stop_mic_playback();
+                    } else {
+                        voice.play_mic_sample_from(mode_ref.get(), 0.0);
+                    }
+                }
+                app.render_audio();
+            }
+        });
+        for (btn, enhanced) in [(&natural_button, false), (&enhanced_button, true)] {
+            let weak = Rc::downgrade(self);
+            let mode_ref = sample_mode.clone();
+            btn.connect_clicked(move |_| {
+                if let Some(app) = weak.upgrade() {
+                    mode_ref.set(enhanced);
+                    app.voice.borrow_mut().play_mic_sample_from(enhanced, 0.0);
+                    app.render_audio();
+                }
+            });
+        }
         let weak = Rc::downgrade(self);
         speaker_test.connect_clicked(move |_| {
             if let Some(app) = weak.upgrade() {
@@ -375,67 +534,46 @@ impl App {
                 app.render_audio();
             }
         });
-        let weak = Rc::downgrade(self);
-        window.connect_close_request(move |_| {
-            if let Some(app) = weak.upgrade() {
-                app.close_audio();
-                // Settings' volumes show what the test set.
-                app.render_settings();
-            }
-            glib::Propagation::Stop
-        });
-        let keys = gtk::EventControllerKey::new();
-        let weak = window.downgrade();
-        keys.connect_key_pressed(move |_, key, _, _| {
-            if key == gtk::gdk::Key::Escape
-                && let Some(window) = weak.upgrade()
-            {
-                window.close();
-                return glib::Propagation::Stop;
-            }
-            glib::Propagation::Proceed
-        });
-        window.add_controller(keys);
+
         let mut pickers = pickers.into_iter();
         let mut gains = gains.into_iter();
-        let (Some(input), Some(output), Some(microphone_gain), Some(speaker_gain)) =
+        if let (Some(input), Some(output), Some(microphone_gain), Some(speaker_gain)) =
             (pickers.next(), pickers.next(), gains.next(), gains.next())
-        else {
-            return;
-        };
-        window.set_child(Some(
-            &gtk::ScrolledWindow::builder()
-                .hscrollbar_policy(gtk::PolicyType::Never)
-                .child(&root)
-                .build(),
-        ));
-        *self.audio.borrow_mut() = Some(AudioDialog {
-            window: window.clone(),
-            pickers: [input, output],
-            speaker_gain,
-            microphone_gain,
-            speaker_test,
-            speaker_error,
-            device_error,
-            refresh,
-            title,
-            elapsed,
-            strength,
-            strength_value,
-            microphone_button,
-            meter,
-            microphone_error,
-            samples,
-            shown_samples: RefCell::default(),
-            syncing,
-            meter_timer: RefCell::default(),
-        });
-        self.render_audio();
-        window.present();
+        {
+            *self.audio.borrow_mut() = Some(AudioDialog {
+                window: window.clone(),
+                pickers: [input, output],
+                speaker_gain,
+                microphone_gain,
+                speaker_test,
+                speaker_error,
+                device_error,
+                refresh,
+                title,
+                elapsed,
+                strength,
+                strength_value,
+                microphone_button,
+                wave,
+                wave_hint,
+                microphone_error,
+                transport_bar,
+                play_button,
+                duration_label,
+                natural_button,
+                enhanced_button,
+                silent_error,
+                sample_mode,
+                strata,
+                syncing,
+                meter_timer: RefCell::default(),
+            });
+            self.render_audio();
+        }
+        root
     }
 
-    /// Arms the 80 ms meter timer while a mic or speaker test is running;
-    /// when both are idle the timer stops itself.
+    /// Arms the ~30 fps animation timer while a mic or speaker test is active.
     fn ensure_audio_meter(self: &Rc<Self>, dialog: &AudioDialog) {
         let active = {
             let voice = self.voice.borrow();
@@ -446,7 +584,7 @@ impl App {
         }
         let weak = Rc::downgrade(self);
         let own = dialog.window.downgrade();
-        let id = glib::timeout_add_local(METER, move || {
+        let id = glib::timeout_add_local(WAVE_TICK, move || {
             let Some(app) = weak.upgrade() else {
                 return glib::ControlFlow::Break;
             };
@@ -475,12 +613,11 @@ impl App {
         *dialog.meter_timer.borrow_mut() = Some(id);
     }
 
-    /// Closing ends any test, as on the desktop.
-    pub(super) fn close_audio(&self) {
-        let Some(dialog) = self.audio.borrow_mut().take() else {
-            return;
-        };
-        if let Some(id) = dialog.meter_timer.borrow_mut().take() {
+    /// Stops any active mic or speaker test without tearing down the panel.
+    pub(super) fn stop_audio_tests(&self) {
+        if let Some(dialog) = self.audio.borrow().as_ref()
+            && let Some(id) = dialog.meter_timer.borrow_mut().take()
+        {
             id.remove();
         }
         {
@@ -494,7 +631,12 @@ impl App {
         }
         self.save_voice();
         self.prefs.flush();
-        dialog.window.destroy();
+    }
+
+    /// Closing Settings tears down the embedded audio panel and ends any test.
+    pub(super) fn close_audio(&self) {
+        self.stop_audio_tests();
+        let _ = self.audio.borrow_mut().take();
     }
 
     pub(super) fn render_audio(self: &Rc<Self>) {
@@ -505,7 +647,17 @@ impl App {
         let choices = [self.device_choices(true), self.device_choices(false)];
         let mut voice = self.voice.borrow_mut();
         voice.sample_input_meter(Instant::now());
-        let idle = matches!(voice.microphone, MicrophoneState::Idle);
+        if matches!(voice.microphone, MicrophoneState::Recording(_)) {
+            let loudness = voice_note::perceptual(voice.mic_raw_level());
+            dialog.strata.borrow_mut().sample(loudness);
+        }
+        if let MicrophoneState::Playing { enhanced, .. } = voice.microphone {
+            dialog.sample_mode.set(enhanced);
+        }
+        let capturing = matches!(
+            voice.microphone,
+            MicrophoneState::Preparing | MicrophoneState::Recording(_)
+        );
         dialog.syncing.set(true);
         for picker in &dialog.pickers {
             let (preferred, devices) = if picker.input {
@@ -536,12 +688,10 @@ impl App {
             if picker.list.selected() != selected as u32 {
                 picker.list.set_selected(selected as u32);
             }
-            picker.list.set_sensitive(idle);
+            picker.list.set_sensitive(!capturing);
             picker
                 .list
-                .set_tooltip_text((!idle).then_some("End the microphone test to change devices."));
-            // Only in place of an empty list: a refresh over listed devices
-            // keeps the dialog still rather than pushing it down and back.
+                .set_tooltip_text(capturing.then_some("Stop recording to change devices."));
             picker.hint.set_label(if !devices.is_empty() {
                 ""
             } else if voice.refreshing_devices {
@@ -566,6 +716,11 @@ impl App {
             .set_label(&format!("{}%", preferences.processing_strength));
         dialog.syncing.set(false);
         dialog.refresh.set_sensitive(!voice.refreshing_devices);
+        dialog.refresh.set_label(if voice.refreshing_devices {
+            "Refreshing…"
+        } else {
+            "Refresh devices"
+        });
         let device_error = voice.device_error.clone().unwrap_or_default();
         dialog.device_error.set_label(&device_error);
         dialog.device_error.set_visible(!device_error.is_empty());
@@ -584,111 +739,81 @@ impl App {
         dialog.title.set_label(if recording.is_some() {
             "Recording…"
         } else {
-            "Test your microphone"
+            "Microphone check"
         });
-        dialog
-            .elapsed
-            .set_label(&recording.map_or_else(String::new, |started| {
-                format!("{:.1}s", started.elapsed().as_secs_f32().min(30.0))
-            }));
+        let elapsed_str = recording.map_or_else(String::new, |started| {
+            format!("{:.1}s", started.elapsed().as_secs_f32().min(30.0))
+        });
+        dialog.elapsed.set_label(&elapsed_str);
+        dialog.elapsed.set_visible(!elapsed_str.is_empty());
         dialog.strength.set_sensitive(recording.is_none());
+
+        let has_clip = matches!(
+            state,
+            MicrophoneState::Ready(_)
+                | MicrophoneState::Playing { .. }
+                | MicrophoneState::Processing(_)
+        );
         let (text, busy) = match state {
             MicrophoneState::Recording(_) => ("Stop recording", false),
             MicrophoneState::Preparing | MicrophoneState::Processing(_) => ("Preparing…", true),
-            _ => ("Test microphone", false),
+            _ if has_clip => ("Record again", false),
+            _ => ("Record test", false),
         };
         dialog.microphone_button.set_label(text);
         dialog.microphone_button.set_sensitive(!busy);
-        let level = voice.input_meter.iter().copied().fold(0.0_f32, f32::max);
-        dialog.meter.set_value(if recording.is_some() {
-            f64::from(level.clamp(0.0, 1.0))
-        } else {
-            0.0
-        });
+
+        let hint = match state {
+            MicrophoneState::Preparing => "Connecting to microphone…",
+            MicrophoneState::Idle => "Press Record test and speak a few words",
+            _ => "",
+        };
+        dialog.wave_hint.set_label(hint);
+        dialog.wave_hint.set_visible(!hint.is_empty());
+
         let microphone_error = voice.microphone_error.clone().unwrap_or_default();
         dialog.microphone_error.set_label(&microphone_error);
         dialog
             .microphone_error
             .set_visible(!microphone_error.is_empty());
-        drop(voice);
-        self.ensure_audio_meter(dialog);
 
         let (recorded, playing, processing) = match state {
-            MicrophoneState::Ready(recorded) => (Some(recorded), None, false),
-            MicrophoneState::Playing { recorded, enhanced } => {
-                (Some(recorded), Some(enhanced), false)
-            }
-            MicrophoneState::Processing(recorded) => (Some(recorded), None, true),
-            _ => (None, None, false),
+            MicrophoneState::Ready(recorded) => (Some(recorded), false, false),
+            MicrophoneState::Playing { recorded, .. } => (Some(recorded), true, false),
+            MicrophoneState::Processing(recorded) => (Some(recorded), false, true),
+            _ => (None, false, false),
         };
-        let key = format!("{recorded:?}|{playing:?}|{processing}");
-        if *dialog.shown_samples.borrow() == key {
-            return;
-        }
-        *dialog.shown_samples.borrow_mut() = key;
-        clear(&dialog.samples);
-        let Some(recorded) = recorded else {
-            dialog.samples.set_visible(false);
-            return;
-        };
-        dialog.samples.set_visible(true);
-        for enhanced in [false, true] {
-            let card = gtk::Box::new(gtk::Orientation::Vertical, 8);
-            card.add_css_class("audio-panel");
-            if enhanced && !processing {
-                card.add_css_class("latest");
+        dialog.transport_bar.set_visible(recorded.is_some());
+        if let Some(recorded) = recorded {
+            dialog
+                .play_button
+                .set_label(if playing { "Stop" } else { "Play" });
+            dialog.play_button.set_sensitive(!processing);
+            dialog
+                .duration_label
+                .set_label(&format!("{:.1}s", recorded.seconds));
+            let mode = dialog.sample_mode.get();
+            if !mode {
+                dialog.natural_button.add_css_class("selected");
+                dialog.enhanced_button.remove_css_class("selected");
+            } else {
+                dialog.natural_button.remove_css_class("selected");
+                dialog.enhanced_button.add_css_class("selected");
             }
-            let name = if enhanced { "Enhanced" } else { "Natural" };
-            card.append(&label(name, &["small", "strong"]));
-            if enhanced && processing {
-                card.append(&label("Preparing…", &["muted", "small"]));
-                dialog.samples.append(&card);
-                continue;
-            }
-            let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            let this = playing == Some(enhanced);
-            let play: gtk::Button = crate::app::named(
-                "GtkButton",
-                &format!("{} {name} audio sample", if this { "Stop" } else { "Play" }),
-            );
-            crate::app::show_text(&play, if this { "Stop" } else { "Play" });
-            play.set_sensitive(!processing && (playing.is_none() || this));
-            let weak = Rc::downgrade(self);
-            play.connect_clicked(move |_| {
-                let Some(app) = weak.upgrade() else {
-                    return;
-                };
-                {
-                    let mut voice = app.voice.borrow_mut();
-                    if this {
-                        voice.stop_mic_playback();
-                    } else {
-                        voice.play_mic_sample(enhanced);
-                    }
-                }
-                let weak = Rc::downgrade(&app);
-                glib::idle_add_local_once(move || {
-                    if let Some(app) = weak.upgrade() {
-                        app.render_audio();
-                    }
-                });
+            dialog.enhanced_button.set_label(if processing {
+                "Enhancing…"
+            } else {
+                "Enhanced"
             });
-            line.append(&play);
-            line.append(&label(
-                &format!("{:.1}s", recorded.seconds),
-                &["muted", "small"],
-            ));
-            card.append(&line);
-            if recorded.silent {
-                let silent = label(
-                    "No audio detected. Check your microphone and try again.",
-                    &["error", "small"],
-                );
-                silent.set_wrap(true);
-                card.append(&silent);
-            }
-            dialog.samples.append(&card);
+            dialog.enhanced_button.set_sensitive(!processing);
+            dialog.silent_error.set_visible(recorded.silent);
+        } else {
+            dialog.silent_error.set_visible(false);
         }
+
+        dialog.wave.queue_draw();
+        drop(voice);
+        self.ensure_audio_meter(dialog);
     }
 }
 
@@ -698,203 +823,21 @@ pub(super) struct ReportDialog {
     pub(super) window: gtk::Window,
     connection: bool,
     body: gtk::Box,
-    status: gtk::Label,
-    shown: RefCell<String>,
+    timer: RefCell<Option<glib::SourceId>>,
+    copy: gtk::Button,
+    copied: gtk::Label,
+    report: RefCell<String>,
 }
 
 impl App {
-    /// The account bar's Input Options or Output Options: the device in
-    /// use, the others, Refresh devices and the volumes.
-    pub(super) fn device_menu(self: &Rc<Self>, input: bool, anchor: &gtk::Button) {
-        self.voice.borrow_mut().refresh_devices();
-        let popover = gtk::Popover::new();
-        popover.add_css_class("menu");
-        let body = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        body.set_size_request(240, -1);
-        body.set_margin_start(6);
-        body.set_margin_end(6);
-        body.set_margin_top(6);
-        body.set_margin_bottom(6);
-        popover.set_child(Some(&body));
-        self.fill_device_menu(input, &body, &popover);
-        // Devices arrive from their lookup while the menu is open.
-        let (weak, menu, list) = (Rc::downgrade(self), popover.clone(), body.clone());
-        let shown = Rc::new(RefCell::new(self.device_key(input)));
-        glib::timeout_add_local(Duration::from_millis(250), move || {
-            let Some(app) = weak.upgrade() else {
-                return glib::ControlFlow::Break;
-            };
-            if !menu.is_visible() {
-                return glib::ControlFlow::Break;
-            }
-            app.receive_reports();
-            let key = app.device_key(input);
-            if *shown.borrow() != key {
-                *shown.borrow_mut() = key;
-                clear(&list);
-                app.fill_device_menu(input, &list, &menu);
-            }
-            glib::ControlFlow::Continue
-        });
-        let prefs_flush = self.prefs.clone();
-        popover.connect_closed(move |_| prefs_flush.flush());
-        super::popup(&popover, anchor.upcast_ref());
-    }
-
-    fn device_key(&self, input: bool) -> String {
-        let voice = self.voice.borrow();
-        format!(
-            "{:?}|{:?}|{:?}|{}|{:?}|{:?}|{}",
-            if input { &voice.inputs } else { &voice.outputs },
-            if input {
-                &voice.preferences.input
-            } else {
-                &voice.preferences.output
-            },
-            if input {
-                &voice.default_input
-            } else {
-                &voice.default_output
-            },
-            voice.refreshing_devices,
-            voice.device_error,
-            voice.microphone,
-            voice.speaker_testing,
-        )
-    }
-
-    fn fill_device_menu(self: &Rc<Self>, input: bool, body: &gtk::Box, popover: &gtk::Popover) {
-        let voice = self.voice.borrow();
-        if !matches!(voice.microphone, MicrophoneState::Idle) {
-            body.append(&label(
-                "End the microphone test to change devices.",
-                &["small"],
-            ));
+    pub(super) fn open_report(self: &Rc<Self>, connection: bool) {
+        if let Some(dialog) = self.report.borrow().as_ref()
+            && dialog.connection == connection
+        {
+            dialog.window.present();
             return;
         }
-        body.append(&label(
-            if input { "Microphone" } else { "Audio output" },
-            &["muted", "small", "strong"],
-        ));
-        let devices = if input {
-            voice.inputs.clone()
-        } else {
-            voice.outputs.clone()
-        };
-        let refreshing = voice.refreshing_devices;
-        let error = voice.device_error.clone();
-        let preferences = voice.preferences.clone();
-        drop(voice);
-        let mut group: Option<gtk::CheckButton> = None;
-        let chosen = self.voice.borrow().chosen_device_row(input);
-        for (row, (id, name)) in self.device_choices(input).into_iter().enumerate() {
-            let choice = crate::app::named::<gtk::CheckButton>("GtkCheckButton", &name);
-            choice.set_label(Some(&name));
-            if let Some(child) = choice.last_child().and_downcast::<gtk::Label>() {
-                child.set_ellipsize(gtk::pango::EllipsizeMode::End);
-                child.set_max_width_chars(30);
-            }
-            choice.set_tooltip_text(Some(&name));
-            match &group {
-                Some(first) => choice.set_group(Some(first)),
-                None => group = Some(choice.clone()),
-            }
-            choice.set_active(chosen == Some(row));
-            let (weak, menu) = (Rc::downgrade(self), popover.clone());
-            choice.connect_toggled(move |choice| {
-                if !choice.is_active() {
-                    return;
-                }
-                let Some(app) = weak.upgrade() else {
-                    return;
-                };
-                app.voice.borrow_mut().command(match (input, id.clone()) {
-                    (true, None) => VoiceOperation::DefaultInput,
-                    (false, None) => VoiceOperation::DefaultOutput,
-                    (true, Some(id)) => VoiceOperation::Input(id),
-                    (false, Some(id)) => VoiceOperation::Output(id),
-                });
-                app.save_voice();
-                menu.popdown();
-            });
-            body.append(&choice);
-        }
-        if refreshing && devices.is_empty() {
-            body.append(&label("Finding devices…", &["muted", "small"]));
-        } else if devices.is_empty() {
-            let none = label(
-                "No devices found. Check system audio settings.",
-                &["muted", "small"],
-            );
-            none.set_wrap(true);
-            body.append(&none);
-        }
-        if let Some(error) = error {
-            let text = label(&error, &["error", "small"]);
-            text.set_wrap(true);
-            body.append(&text);
-        }
-        let refresh = gtk::Button::with_label("Refresh devices");
-        refresh.set_sensitive(!refreshing);
-        refresh.set_halign(gtk::Align::Start);
-        let weak = Rc::downgrade(self);
-        refresh.connect_clicked(move |_| {
-            if let Some(app) = weak.upgrade() {
-                app.voice.borrow_mut().refresh_devices();
-            }
-        });
-        body.append(&refresh);
-        body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        let sliders: &[(&str, u16, f64)] = if input {
-            &[
-                ("Input volume", preferences.input_percent, 200.0),
-                (
-                    "Voice processing",
-                    u16::from(preferences.processing_strength),
-                    100.0,
-                ),
-            ]
-        } else {
-            &[("Output volume", preferences.master_percent, 200.0)]
-        };
-        for (index, (title, value, max)) in sliders.iter().copied().enumerate() {
-            body.append(&label(title, &["small", "strong"]));
-            let scale = slider(0.0, max);
-            scale.set_value(f64::from(value));
-            let weak = Rc::downgrade(self);
-            scale.connect_value_changed(move |scale| {
-                let Some(app) = weak.upgrade() else {
-                    return;
-                };
-                let value = scale.value().round() as u16;
-                {
-                    let mut voice = app.voice.borrow_mut();
-                    let preferences = voice.preferences.clone();
-                    match (input, index) {
-                        (false, _) => voice.set_master_gain(value),
-                        (true, 0) => {
-                            voice.set_input_processing(value, preferences.processing_strength)
-                        }
-                        (true, _) => {
-                            voice.set_input_processing(preferences.input_percent, value as u8)
-                        }
-                    }
-                }
-                app.save_voice_soon();
-            });
-            body.append(&scale);
-        }
-    }
-
-    /// Connection details (during a call) or Audio diagnostics (debug
-    /// accounts), as on the desktop.
-    pub(super) fn open_report(self: &Rc<Self>, connection: bool) {
-        if let Some(dialog) = self.report.borrow_mut().take() {
-            if dialog.connection {
-                self.voice.borrow().set_watching_diagnostics(false);
-            }
-            dialog.window.destroy();
-        }
+        self.close_report();
         if connection {
             self.voice.borrow().set_watching_diagnostics(true);
         }
@@ -907,80 +850,66 @@ impl App {
             .transient_for(&self.dialog_parent())
             .modal(true)
             .title(title)
-            .default_width(460)
-            .default_height(if connection { 520 } else { 600 })
+            .default_width(500)
+            .default_height(460)
             .build();
         window.add_css_class("caper");
         window.add_css_class("dialog");
-        let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 10);
         root.add_css_class("dialog-body");
         root.append(&label(title, &["dialog-title"]));
-        if !connection {
-            let intro = label(
-                "Local diagnostics only. No audio, device identifiers, or credentials. Nothing is uploaded.",
-                &["muted", "small"],
-            );
-            intro.set_wrap(true);
-            root.append(&intro);
-        }
-        let body = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        root.append(&body);
-        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-        let copy_label = if connection {
-            "Copy connection details"
+        let note = label(
+            "Local diagnostics only. No audio, device identifiers, or credentials. Nothing is uploaded.",
+            &["muted", "small"],
+        );
+        note.set_wrap(true);
+        root.append(&note);
+        let body = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        let scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vexpand(true)
+            .child(&body)
+            .build();
+        root.append(&scroll);
+        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let copy = gtk::Button::with_label(if connection {
+            "Copy details"
         } else {
             "Copy diagnostics"
-        };
-        let copy: gtk::Button = crate::app::named("GtkButton", copy_label);
-        let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        line.append(
-            &self
-                .images
-                .icon_image(crate::images::Icon::Copy, "#f3f4f5", 16),
-        );
-        line.append(&label(copy_label, &[]));
-        copy.set_child(Some(&line));
+        });
+        let copied = label("", &["muted", "small"]);
         actions.append(&copy);
-        let status = label("", &["muted", "small"]);
-        actions.append(&status);
+        actions.append(&copied);
         root.append(&actions);
+        window.set_child(Some(&root));
+
         let weak = Rc::downgrade(self);
         copy.connect_clicked(move |_| {
             let Some(app) = weak.upgrade() else {
                 return;
             };
-            let copied = app.report_json(connection);
-            let report = app.report.borrow();
-            let Some(dialog) = report.as_ref() else {
-                return;
-            };
-            match copied {
-                Some(json) => {
-                    dialog.window.clipboard().set_text(&json);
-                    dialog.status.set_label(if connection {
-                        "Copied connection details"
-                    } else {
-                        "Copied diagnostics"
-                    });
+            if let Some(dialog) = app.report.borrow().as_ref() {
+                let text = dialog.report.borrow().clone();
+                if !text.is_empty()
+                    && let Some(display) = gtk::gdk::Display::default()
+                {
+                    display.clipboard().set_text(&text);
+                    dialog.copied.set_label("Copied.");
                 }
-                None => dialog.status.set_label("Copy failed; try again."),
             }
         });
         let weak = Rc::downgrade(self);
         window.connect_close_request(move |_| {
             if let Some(app) = weak.upgrade() {
-                if connection {
-                    app.voice.borrow().set_watching_diagnostics(false);
-                }
-                app.report.borrow_mut().take();
+                app.close_report();
             }
-            glib::Propagation::Proceed
+            glib::Propagation::Stop
         });
         let keys = gtk::EventControllerKey::new();
-        let handle = window.downgrade();
+        let weak = window.downgrade();
         keys.connect_key_pressed(move |_, key, _, _| {
             if key == gtk::gdk::Key::Escape
-                && let Some(window) = handle.upgrade()
+                && let Some(window) = weak.upgrade()
             {
                 window.close();
                 return glib::Propagation::Stop;
@@ -988,24 +917,10 @@ impl App {
             glib::Propagation::Proceed
         });
         window.add_controller(keys);
-        window.set_child(Some(
-            &gtk::ScrolledWindow::builder()
-                .hscrollbar_policy(gtk::PolicyType::Never)
-                .child(&root)
-                .build(),
-        ));
-        *self.report.borrow_mut() = Some(ReportDialog {
-            window: window.clone(),
-            connection,
-            body,
-            status,
-            shown: RefCell::default(),
-        });
-        self.render_report();
-        window.present();
+
         let weak = Rc::downgrade(self);
         let own = window.downgrade();
-        glib::timeout_add_local(Duration::from_secs(1), move || {
+        let timer = glib::timeout_add_local(Duration::from_secs(1), move || {
             let Some(app) = weak.upgrade() else {
                 return glib::ControlFlow::Break;
             };
@@ -1017,93 +932,84 @@ impl App {
             {
                 return glib::ControlFlow::Break;
             }
-            app.receive_reports();
             app.render_report();
             glib::ControlFlow::Continue
         });
+        *self.report.borrow_mut() = Some(ReportDialog {
+            window: window.clone(),
+            connection,
+            body,
+            timer: RefCell::new(Some(timer)),
+            copy,
+            copied,
+            report: RefCell::default(),
+        });
+        self.render_report();
+        window.present();
     }
 
-    fn report_json(&self, connection: bool) -> Option<String> {
-        let voice = self.voice.borrow();
-        if connection {
-            let (stats, _) = voice.diagnostics.as_ref()?;
-            let report =
-                caper_client::voice::ConnectionReport::new(voice.join_times.as_ref(), stats);
-            serde_json::to_string_pretty(&report).ok()
-        } else {
-            serde_json::to_string_pretty(&serde_json::json!({
-                "platform": std::env::consts::OS,
-                "processing": voice.audio_processing_report(),
-            }))
-            .ok()
+    pub(super) fn close_report(&self) {
+        let Some(dialog) = self.report.borrow_mut().take() else {
+            return;
+        };
+        if let Some(id) = dialog.timer.borrow_mut().take() {
+            id.remove();
         }
+        if dialog.connection {
+            self.voice.borrow().set_watching_diagnostics(false);
+        }
+        dialog.window.destroy();
     }
 
-    fn render_report(&self) {
+    pub(super) fn render_report(&self) {
         let report = self.report.borrow();
         let Some(dialog) = report.as_ref() else {
             return;
         };
-        let (rows, note) = if dialog.connection {
-            let voice = self.voice.borrow();
-            match &voice.diagnostics {
-                Some((stats, _)) => (
-                    caper_client::voice::ConnectionReport::new(voice.join_times.as_ref(), stats)
-                        .rows()
-                        .into_iter()
-                        .map(|(label, value)| (label.to_owned(), value))
-                        .collect(),
-                    None,
-                ),
-                None => (
-                    Vec::new(),
-                    Some(
-                        if matches!(voice.state.phase, caper_client::state::Phase::Idle) {
-                            "Join voice to see connection details."
-                        } else {
-                            "Waiting for connection statistics…"
-                        },
-                    ),
-                ),
+        clear(&dialog.body);
+        let voice = self.voice.borrow();
+        if dialog.connection {
+            if let Some(report) = voice.connection_report() {
+                *dialog.report.borrow_mut() = report;
+                dialog.copy.set_sensitive(true);
+            } else {
+                dialog.report.borrow_mut().clear();
+                dialog.copy.set_sensitive(false);
             }
-        } else {
-            let missing = self.voice.borrow().audio_processing_report().is_none();
-            (
-                Vec::new(),
-                missing
-                    .then_some("No microphone capture started. Open Mic Test or join voice first."),
-            )
-        };
-        let text = (!dialog.connection)
-            .then(|| self.report_json(false))
-            .flatten()
-            .unwrap_or_default();
-        let key = format!("{rows:?}|{note:?}|{text}");
-        if *dialog.shown.borrow() == key {
+            let rows = voice.connection_summary();
+            if rows.is_empty() {
+                dialog
+                    .body
+                    .append(&label("Join voice to see connection details.", &["muted"]));
+                return;
+            }
+            for (name, value) in rows {
+                let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+                let name = label(name, &["muted", "small"]);
+                name.set_hexpand(true);
+                name.set_xalign(0.0);
+                row.append(&name);
+                let value = label(&value, &["small", "strong"]);
+                value.set_selectable(true);
+                row.append(&value);
+                dialog.body.append(&row);
+            }
             return;
         }
-        *dialog.shown.borrow_mut() = key;
-        clear(&dialog.body);
-        if let Some(note) = note {
-            let note = label(note, &["muted"]);
-            note.set_wrap(true);
-            dialog.body.append(&note);
-        }
-        if !rows.is_empty() {
-            let grid = gtk::Grid::new();
-            grid.set_column_spacing(28);
-            grid.set_row_spacing(12);
-            for (row, (name, value)) in rows.iter().enumerate() {
-                grid.attach(&label(name, &["muted"]), 0, row as i32, 1, 1);
-                grid.attach(&label(value, &[]), 1, row as i32, 1, 1);
-            }
-            dialog.body.append(&grid);
-        }
-        if !text.is_empty() {
-            let json = label(&text, &["monospace", "small"]);
-            json.set_selectable(true);
-            json.set_wrap(true);
-            dialog.body.append(&json);
+        let text = voice.audio_diagnostics();
+        dialog.copy.set_sensitive(text.is_some());
+        if let Some(text) = text {
+            *dialog.report.borrow_mut() = text.clone();
+            let view = label(&text, &["small", "mono"]);
+            view.set_selectable(true);
+            view.set_wrap(true);
+            dialog.body.append(&view);
+        } else {
+            dialog.report.borrow_mut().clear();
+            dialog.body.append(&label(
+                "Join voice or record a microphone check to see audio diagnostics.",
+                &["muted"],
+            ));
         }
     }
 }

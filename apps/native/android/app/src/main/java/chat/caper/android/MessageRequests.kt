@@ -373,7 +373,7 @@ import kotlinx.coroutines.launch
             .border(borderWidth, borderColor, cardShape)
             .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
             .semantics(mergeDescendants = true) {
-                contentDescription = "${preset.name} (${if (preset.isLight) "Light" else "Dark"})"
+                contentDescription = preset.name
                 this.selected = selected
             }
             .padding(11.dp),
@@ -420,11 +420,10 @@ import kotlinx.coroutines.launch
         }
         Row(
             Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.Start,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(preset.name, color = activeTheme.text, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-            Text(if (preset.isLight) "Light" else "Dark", color = activeTheme.textMuted, fontSize = 11.5.sp)
         }
     }
 }

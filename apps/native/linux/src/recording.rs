@@ -1089,7 +1089,7 @@ fn rgb_f64(hex: u32) -> (f64, f64, f64) {
 /// Draws the 4-layer Multi-strata Signal Drift waveform using Cairo with a
 /// horizontal linear gradient across the session's randomized palette and a
 /// wide smooth left fade.
-fn draw_strata_cairo(
+pub(crate) fn draw_strata_cairo(
     cr: &cairo::Context,
     width: i32,
     height: i32,

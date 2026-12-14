@@ -3856,10 +3856,11 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                         revealedRuns = if (row.run.revealed) revealedRuns - row.run.key else revealedRuns + row.run.key
                     }
                 } else Column(Modifier.arrival(arrivals, message.clientMessageId).then(run {
-                    // Selections and your pins are terracotta; other people's pins are faded gold.
+                    // Selections use accent; pinned messages get a warm golden wash and left bar.
                     val threadRoot = !inThread && threadRootId == message.id
-                    val base = if (threadRoot) Terracotta.copy(alpha = 0.12f) else if (message.pin != null) {
-                        if (message.pin.author.id == ownId) Terracotta.copy(alpha = 0.12f) else PinGoldWash
+                    val isPinned = message.pin != null
+                    val base = if (threadRoot) Terracotta.copy(alpha = 0.12f) else if (isPinned) {
+                        PinGoldWash
                     } else Terracotta.copy(alpha = 0f)
                     val glow = jumpGlow.takeIf { it.id == message.id }
                     // A jump's 12% tint and 3dp edge (web's .chat-message-jump-target) crossfade back to the row's own look.
@@ -3867,8 +3868,13 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                         val strength = glow?.strength ?: 0f
                         drawRect(lerp(base, Terracotta.copy(alpha = 0.12f), strength))
                         val edge = 3.dp.toPx()
-                        val bar = if (threadRoot) 1f else strength
-                        if (bar > 0f) drawRect(Terracotta.copy(alpha = bar), topLeft = Offset(if (layoutDirection == LayoutDirection.Rtl) size.width - edge else 0f, 0f), size = Size(edge, size.height))
+                        val leftX = if (layoutDirection == LayoutDirection.Rtl) size.width - edge else 0f
+                        if (threadRoot || strength > 0f) {
+                            val bar = if (threadRoot) 1f else strength
+                            drawRect(Terracotta.copy(alpha = bar), topLeft = Offset(leftX, 0f), size = Size(edge, size.height))
+                        } else if (isPinned) {
+                            drawRect(PinGold, topLeft = Offset(leftX, 0f), size = Size(edge, size.height))
+                        }
                     }
                 })) {
                     ReactionMessageRow(
@@ -4687,7 +4693,11 @@ internal fun pageBoundary(before: List<String>, now: List<String>): String? =
                     viewModel.goToMessage(message, onLoaded = close)
                 }
             }
-            Column(Modifier.clip(MaterialTheme.shapes.small).background(if (message.pin?.author?.id == (state.account?.id ?: state.chatAuthorId)) Terracotta.copy(alpha = 0.12f) else PinGoldWash)) {
+            Column(Modifier.clip(MaterialTheme.shapes.small).background(PinGoldWash).drawBehind {
+                val edge = 3.dp.toPx()
+                val leftX = if (layoutDirection == LayoutDirection.Rtl) size.width - edge else 0f
+                drawRect(PinGold, topLeft = Offset(leftX, 0f), size = Size(edge, size.height))
+            }) {
                 ReactionMessageRow(message, rowState, viewModel::setReaction, viewModel::retryReaction, viewModel::dismissReactionError,
                     openReactors = { target, emoji -> reactorsTarget = target.id to emoji }, openActions = { actionTarget = it },
                     openPicker = { pickerTarget = it },

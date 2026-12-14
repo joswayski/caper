@@ -34,8 +34,6 @@ const EMPTY_H: f32 = 80.0;
 const EMPTY_HEAD: &str = "No pinned messages.";
 const EMPTY_NOTE: &str = "Messages you pin will appear here.";
 const GO_LABEL: &str = "Go to message";
-/// egui's tints: your pins in terracotta, others' in a faint yellow.
-const OTHERS: (u32, f32) = (0xE4C76A, 15.0 / 255.0);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Part {
@@ -347,10 +345,9 @@ impl Pins {
             text::draw(dc, &note, bx + (bw - nm.width) / 2.0, ny, &g.brushes.muted);
             return Ok(());
         }
-        let mine = unsafe {
-            dc.CreateSolidColorBrush(&gfx::color(crate::theme::terracotta(), 31.0 / 255.0), None)?
-        };
-        let others = unsafe { dc.CreateSolidColorBrush(&gfx::color(OTHERS.0, OTHERS.1), None)? };
+        let (wash_rgb, wash_alpha) = crate::theme::pin_wash();
+        let wash = unsafe { dc.CreateSolidColorBrush(&gfx::color(wash_rgb, wash_alpha), None)? };
+        let gold = g.solid(crate::theme::pin_gold())?;
         for k in 0..self.c.messages.len() {
             if !self.shown(Part::Card(k)) {
                 continue;
@@ -359,15 +356,11 @@ impl Pins {
                 continue;
             };
             let r = rect(x, y, x + w, y + h);
-            let tint = if self.about.get(k).is_some_and(|a| a.0) {
-                &mine
-            } else {
-                &others
-            };
-            fill_round(dc, r, RADIUS_CARD, tint);
+            fill_round(dc, r, RADIUS_CARD, &wash);
             if self.hover == Some(Part::Card(k)) {
                 fill_round(dc, r, RADIUS_CARD, &g.brushes.hover);
             }
+            fill_round(dc, rect(x, y + 6.0, x + 3.0, y + h - 6.0), 1.5, &gold);
             unsafe {
                 let mut before = Matrix3x2::default();
                 dc.GetTransform(&mut before);

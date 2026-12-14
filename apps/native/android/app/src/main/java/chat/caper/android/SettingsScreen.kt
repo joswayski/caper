@@ -107,39 +107,54 @@ internal enum class SettingsPage(val title: String) {
 ) {
     val account = state.account
     if (account != null) {
-        SettingLabel("Profile")
-        val name = account.displayName?.takeIf { it.isNotBlank() } ?: account.username.orEmpty()
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Avatar(name, 56.dp, avatarId = account.avatarId, avatarAsset = account.avatarAsset, avatarUrl = account.avatarUrl)
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text(name, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                account.username?.takeIf { it.isNotBlank() }?.let { Text("@$it", color = TextMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        Surface(color = SurfaceRaised, shape = CardShape, border = BorderStroke(1.dp, Border)) {
+            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                SettingLabel("Account")
+                val name = account.displayName?.takeIf { it.isNotBlank() } ?: account.username.orEmpty()
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Avatar(name, 52.dp, avatarId = account.avatarId, avatarAsset = account.avatarAsset, avatarUrl = account.avatarUrl)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(name, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        account.username?.takeIf { it.isNotBlank() }?.let { Text("@$it", color = TextMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    }
+                    OutlinedButton(editProfile, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border)) {
+                        Text("Edit profile", color = Text)
+                    }
+                }
+                HorizontalDivider(color = Border)
+                TypingStatusSettings(name, viewModel)
             }
         }
-        OutlinedButton(editProfile, Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border)) {
-            Text("Edit profile", color = Text)
+    }
+
+    Surface(color = SurfaceRaised, shape = CardShape, border = BorderStroke(1.dp, Border)) {
+        Column(Modifier.fillMaxWidth()) {
+            SettingsRow("Appearance", CaperThemeStore.active.name) { showPage(SettingsPage.Appearance) }
+            if (account != null) {
+                HorizontalDivider(color = Border)
+                val settings = state.notificationSettings
+                val dnd = rememberDndLabel(settings?.pausedUntil)
+                val level = settings?.let { loaded -> accountLevelOptions.firstOrNull { it.first == loaded.level }?.second }
+                SettingsRow("Notifications", dnd?.let { "Do Not Disturb · $it" } ?: level) { showPage(SettingsPage.Notifications) }
+            }
+            HorizontalDivider(color = Border)
+            SettingsRow("Voice & audio", "Devices, volumes, and mic check") { showPage(SettingsPage.Audio) }
+            if (account != null) {
+                HorizontalDivider(color = Border)
+                SettingsRow("Privacy & blocked accounts", null) { showPage(SettingsPage.Privacy) }
+            }
+            HorizontalDivider(color = Border)
+            SettingsRow("About", if (isReleaseRevision(BuildConfig.SOURCE_REVISION)) "Version ${BuildConfig.VERSION_NAME}" else "Development build") {
+                showPage(SettingsPage.About)
+            }
         }
-        HorizontalDivider(color = Border)
-        TypingStatusSettings(name, viewModel)
-        HorizontalDivider(color = Border)
     }
-    SettingsRow("Appearance", CaperThemeStore.active.name) { showPage(SettingsPage.Appearance) }
-    if (account != null) {
-        val settings = state.notificationSettings
-        val dnd = rememberDndLabel(settings?.pausedUntil)
-        val level = settings?.let { loaded -> accountLevelOptions.firstOrNull { it.first == loaded.level }?.second }
-        SettingsRow("Notifications", dnd?.let { "Do Not Disturb · $it" } ?: level) { showPage(SettingsPage.Notifications) }
-    }
-    SettingsRow("Voice & audio", null) { showPage(SettingsPage.Audio) }
-    if (account != null) SettingsRow("Privacy & blocked accounts", null) { showPage(SettingsPage.Privacy) }
-    SettingsRow("About", if (isReleaseRevision(BuildConfig.SOURCE_REVISION)) "Version ${BuildConfig.VERSION_NAME}" else "Development build") {
-        showPage(SettingsPage.About)
-    }
-    HorizontalDivider(color = Border)
+
+    Spacer(Modifier.height(4.dp))
     if (account != null) OutlinedButton({ if (!state.loggingOut) { close(); viewModel.logout() } }, Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border)) {
-        Text(if (state.loggingOut) "Logging out…" else "Log out", color = Text)
+        Text(if (state.loggingOut) "Logging out…" else "Log out", color = ErrorText)
     } else OutlinedButton({ close(); viewModel.showLogin() }, Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border)) {
         Text("Sign in", color = Text)
     }
@@ -228,7 +243,7 @@ internal enum class SettingsPage(val title: String) {
 
 @Composable private fun SettingsRow(title: String, detail: String?, open: () -> Unit) = Row(
     Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(MaterialTheme.shapes.small).clickable(role = Role.Button, onClick = open)
-        .padding(horizontal = 10.dp, vertical = 8.dp),
+        .padding(horizontal = 14.dp, vertical = 10.dp),
     verticalAlignment = Alignment.CenterVertically,
 ) {
     Column(Modifier.weight(1f)) {

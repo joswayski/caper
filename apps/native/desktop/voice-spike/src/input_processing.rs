@@ -72,6 +72,13 @@ impl ProcessedVoice {
         self.diagnostics
     }
 
+    /// DPDFNet's STFT overlap-add introduces one 10 ms hop of latency whose
+    /// first hop is muted (`primed`). Offline callers flush one trailing zero
+    /// hop and drop that leading silence hop so the end of a clip is never lost.
+    pub fn has_frame_delay(&self) -> bool {
+        matches!(self.denoiser, Denoiser::Dpdfnet(_))
+    }
+
     /// One hop is 10 ms. The native capture queue drops oldest at eight hops;
     /// switch to RNNoise before six hops of sustained wall-clock debt accumulate.
     /// Unlike inference-only timing this includes spawn scheduling delays.

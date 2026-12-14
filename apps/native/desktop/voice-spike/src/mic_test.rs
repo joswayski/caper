@@ -39,6 +39,8 @@ pub struct MicTestControl {
     playback_generation: Arc<AtomicU64>,
     /// RMS of the latest recorded frame, as f32 bits.
     input_level: Arc<AtomicU32>,
+    /// Playback progress (0.0..=1.0) of the active sample, as f32 bits.
+    playback_progress: Arc<AtomicU32>,
     /// A voice message ended early because its input went away.
     input_lost: Arc<AtomicBool>,
     /// Where a voice message's processed frames also go as they are
@@ -49,8 +51,8 @@ pub struct MicTestControl {
 }
 
 struct TestDevices {
-    input: PeerConnectionFactory,
-    output: PeerConnectionFactory,
+    input: Option<PeerConnectionFactory>,
+    output: Option<PeerConnectionFactory>,
     sender: Option<PeerConnection>,
     receiver: Option<PeerConnection>,
     capture_track: Option<MediaStreamTrack>,
@@ -64,20 +66,33 @@ struct TestDevices {
     fresh_on_reopen: bool,
 }
 
+impl TestDevices {
+    fn ensure_factories(&mut self) -> (&PeerConnectionFactory, &PeerConnectionFactory) {
+        if self.input.is_none() {
+            let input = PeerConnectionFactory::default();
+            input.set_adm_recording_enabled(false);
+            input.set_adm_playout_enabled(false);
+            self.input = Some(input);
+        }
+        if self.output.is_none() {
+            let output = PeerConnectionFactory::default();
+            output.set_adm_recording_enabled(false);
+            output.set_adm_playout_enabled(false);
+            self.output = Some(output);
+        }
+        (self.input.as_ref().unwrap(), self.output.as_ref().unwrap())
+    }
+}
+
 impl MicTestControl {
     /// Create the stop handle synchronously, before the worker begins setup.
-    /// Constructing it does not acquire an ADM or start capture.
+    /// Constructing it does not acquire an ADM, touch WebRTC's worker thread,
+    /// or start capture, so UI threads never block here.
     pub fn new() -> Self {
-        let input = PeerConnectionFactory::default();
-        input.set_adm_recording_enabled(false);
-        input.set_adm_playout_enabled(false);
-        let output = PeerConnectionFactory::default();
-        output.set_adm_recording_enabled(false);
-        output.set_adm_playout_enabled(false);
         Self {
             devices: Arc::new(Mutex::new(TestDevices {
-                input,
-                output,
+                input: None,
+                output: None,
                 sender: None,
                 receiver: None,
                 capture_track: None,
@@ -95,6 +110,7 @@ impl MicTestControl {
             finish_recording: Arc::new(AtomicBool::new(false)),
             playback_generation: Arc::new(AtomicU64::new(0)),
             input_level: Arc::new(AtomicU32::new(0)),
+            playback_progress: Arc::new(AtomicU32::new(0)),
             input_lost: Arc::new(AtomicBool::new(false)),
             voice_frames: Arc::new(Mutex::new(None)),
             gate_notify: Arc::new(tokio::sync::Notify::new()),
@@ -124,6 +140,16 @@ impl MicTestControl {
         f32::from_bits(self.input_level.load(Ordering::Acquire))
     }
 
+    /// Playback progress (0–1) of the currently playing sample, else 0.
+    pub fn playback_progress(&self) -> f32 {
+        f32::from_bits(self.playback_progress.load(Ordering::Acquire))
+    }
+
+    fn set_playback_progress(&self, progress: f32) {
+        self.playback_progress
+            .store(progress.clamp(0.0, 1.0).to_bits(), Ordering::Release);
+    }
+
     fn set_input_level(&self, pcm: &[i16]) {
         let level = if pcm.is_empty() {
             0.0
@@ -150,15 +176,57 @@ impl MicTestControl {
     /// Stop output synchronously without discarding the recording or peers.
     /// A later explicit `play` starts a new generation of the same sample.
     pub fn stop_playback(&self) {
+        self.playback_generation.fetch_add(1, Ordering::AcqRel);
+        self.set_playback_progress(0.0);
         if let Ok(devices) = self.devices.lock() {
-            self.playback_generation.fetch_add(1, Ordering::AcqRel);
             if let Some(source) = &devices.playback {
                 source.clear_buffer();
             }
-            if !devices.released {
-                devices.output.set_adm_playout_enabled(false);
+            if !devices.released
+                && let Some(output) = &devices.output
+            {
+                output.set_adm_playout_enabled(false);
             }
         }
+    }
+
+    /// Non-blocking UI-thread variant of [`stop_playback`]: invalidates the
+    /// active playback immediately via atomics and performs ADM/buffer cleanup
+    /// off the UI thread so WebRTC's worker thread can never freeze the window.
+    pub fn stop_playback_nonblocking(&self) {
+        self.playback_generation.fetch_add(1, Ordering::AcqRel);
+        self.set_playback_progress(0.0);
+        let control = self.clone();
+        let _ = std::thread::Builder::new()
+            .name("caper-mic-stop-playback".into())
+            .spawn(move || {
+                if let Ok(devices) = control.devices.lock() {
+                    if let Some(source) = &devices.playback {
+                        source.clear_buffer();
+                    }
+                    if !devices.released
+                        && let Some(output) = &devices.output
+                    {
+                        output.set_adm_playout_enabled(false);
+                    }
+                }
+            });
+    }
+
+    /// Non-blocking UI-thread variant of [`cancel`]: immediately flips atomic
+    /// stop flags and performs peer/ADM teardown on a background thread so
+    /// closing Settings or switching devices never freezes the UI thread.
+    pub fn cancel_nonblocking(&self) {
+        self.stopped.store(true, Ordering::Release);
+        self.live_enabled.store(false, Ordering::Release);
+        self.finish_recording.store(true, Ordering::Release);
+        self.playback_generation.fetch_add(1, Ordering::AcqRel);
+        self.set_playback_progress(0.0);
+        self.gate_notify.notify_waiters();
+        let control = self.clone();
+        let _ = std::thread::Builder::new()
+            .name("caper-mic-cancel".into())
+            .spawn(move || control.cancel());
     }
 
     /// The caller may invoke this from the UI thread during any await.
@@ -166,6 +234,7 @@ impl MicTestControl {
         self.stopped.store(true, Ordering::Release);
         self.live_enabled.store(false, Ordering::Release);
         self.finish_recording.store(true, Ordering::Release);
+        self.set_playback_progress(0.0);
         self.gate_notify.notify_waiters();
         if let Ok(mut devices) = self.devices.lock() {
             devices.capture_epoch = devices.capture_epoch.wrapping_add(1);
@@ -178,9 +247,13 @@ impl MicTestControl {
             if let Some(track) = &devices.capture_track {
                 track.set_enabled(false);
             }
-            devices.input.stop_recording();
-            devices.input.set_adm_recording_enabled(false);
-            devices.output.set_adm_playout_enabled(false);
+            if let Some(input) = &devices.input {
+                input.stop_recording();
+                input.set_adm_recording_enabled(false);
+            }
+            if let Some(output) = &devices.output {
+                output.set_adm_playout_enabled(false);
+            }
             if let Some(source) = &devices.playback {
                 source.clear_buffer();
             }
@@ -190,11 +263,15 @@ impl MicTestControl {
             if let Some(peer) = devices.receiver.take() {
                 peer.close();
             }
-            if devices.input_acquired {
-                devices.input.release_platform_adm();
+            if devices.input_acquired
+                && let Some(input) = &devices.input
+            {
+                input.release_platform_adm();
             }
-            if devices.output_acquired {
-                devices.output.release_platform_adm();
+            if devices.output_acquired
+                && let Some(output) = &devices.output
+            {
+                output.release_platform_adm();
             }
             devices.released = true;
         }
@@ -247,8 +324,10 @@ impl MicTestControl {
             if let Some(track) = &devices.capture_track {
                 track.set_enabled(false);
             }
-            devices.input.stop_recording();
-            devices.input.set_adm_recording_enabled(false);
+            if let Some(input) = &devices.input {
+                input.stop_recording();
+                input.set_adm_recording_enabled(false);
+            }
             return Ok(());
         }
         if self.live_enabled.load(Ordering::Acquire) {
@@ -272,11 +351,12 @@ impl MicTestControl {
                 .capture_track
                 .as_ref()
                 .ok_or("local capture is not ready")?;
-            devices.input.set_adm_recording_enabled(true);
-            if !devices.input.init_recording() {
+            let input = devices.input.as_ref().ok_or("local capture is not ready")?;
+            input.set_adm_recording_enabled(true);
+            if !input.init_recording() {
                 return Err(CAPTURE_INITIALIZATION_ERROR.into());
             }
-            if !devices.input.start_recording() {
+            if !input.start_recording() {
                 return Err(CAPTURE_START_ERROR.into());
             }
             track.set_enabled(true);
@@ -291,8 +371,10 @@ impl MicTestControl {
             if let Some(track) = &devices.capture_track {
                 track.set_enabled(false);
             }
-            devices.input.stop_recording();
-            devices.input.set_adm_recording_enabled(false);
+            if let Some(input) = &devices.input {
+                input.stop_recording();
+                input.set_adm_recording_enabled(false);
+            }
             self.gate_notify.notify_waiters();
         }
         result
@@ -338,30 +420,36 @@ impl MicTestControl {
         if let Some(track) = devices.capture_track.take() {
             track.set_enabled(false);
         }
-        devices.input.stop_recording();
-        devices.input.set_adm_recording_enabled(false);
+        if let Some(input) = &devices.input {
+            input.stop_recording();
+            input.set_adm_recording_enabled(false);
+        }
         if let Some(sender) = devices.sender.take() {
             sender.close();
         }
         if let Some(receiver) = devices.receiver.take() {
             receiver.close();
         }
-        if devices.input_acquired {
-            devices.input.release_platform_adm();
+        if devices.input_acquired
+            && let Some(input) = &devices.input
+        {
+            input.release_platform_adm();
             devices.input_acquired = false;
         }
         let input = PeerConnectionFactory::default();
         input.set_adm_recording_enabled(false);
         input.set_adm_playout_enabled(false);
-        devices.input = input;
-        if devices.output_acquired {
-            devices.output.release_platform_adm();
+        devices.input = Some(input);
+        if devices.output_acquired
+            && let Some(output) = &devices.output
+        {
+            output.release_platform_adm();
             devices.output_acquired = false;
         }
         let output = PeerConnectionFactory::default();
         output.set_adm_recording_enabled(false);
         output.set_adm_playout_enabled(false);
-        devices.output = output;
+        devices.output = Some(output);
         Ok(())
     }
 
@@ -443,9 +531,10 @@ impl MicTestControl {
         if let Some(track) = &devices.capture_track {
             track.set_enabled(false);
         }
-        devices.input.stop_recording();
-        devices.input.set_adm_recording_enabled(false);
-        if !select(&devices.input) {
+        let (input, _) = devices.ensure_factories();
+        input.stop_recording();
+        input.set_adm_recording_enabled(false);
+        if !select(input) {
             return Err(error.into());
         }
         if was_live {
@@ -513,20 +602,32 @@ fn process_sample(
     strength: u8,
 ) -> Result<(Vec<i16>, Vec<i16>), String> {
     let mut processor = ProcessedVoice::new();
+    let delay = processor.has_frame_delay();
     let mut clean = Vec::with_capacity(raw.len());
     let mut enhanced = Vec::with_capacity(raw.len());
+    let settings = InputProcessing {
+        gain_percent,
+        strength,
+    };
+    let mut skipped_prime = false;
     for chunk in raw.chunks(FRAME) {
         let mut frame = [0; FRAME];
         frame[..chunk.len()].copy_from_slice(chunk);
-        let (natural, shaped) = processor.process(
-            &frame,
-            InputProcessing {
-                gain_percent,
-                strength,
-            },
-        )?;
+        let (natural, shaped) = processor.process(&frame, settings)?;
+        if delay && !skipped_prime {
+            skipped_prime = true;
+            continue;
+        }
         clean.extend_from_slice(&natural[..chunk.len()]);
         enhanced.extend_from_slice(&shaped[..chunk.len()]);
+    }
+    if delay && skipped_prime {
+        let tail_len = raw.len().saturating_sub(clean.len()).min(FRAME);
+        if tail_len > 0 {
+            let (natural, shaped) = processor.process(&[0; FRAME], settings)?;
+            clean.extend_from_slice(&natural[..tail_len]);
+            enhanced.extend_from_slice(&shaped[..tail_len]);
+        }
     }
     Ok((clean, enhanced))
 }
@@ -566,10 +667,13 @@ impl MicTest {
         let Some(guid) = self.input_guid.as_deref() else {
             return false;
         };
-        self.control
-            .devices
-            .lock()
-            .is_ok_and(|devices| !devices.released && !input_listed(&devices.input, guid))
+        self.control.devices.lock().is_ok_and(|devices| {
+            !devices.released
+                && devices
+                    .input
+                    .as_ref()
+                    .is_some_and(|input| !input_listed(input, guid))
+        })
     }
 
     pub(crate) async fn next_live_frame(&mut self) -> Option<AudioFrame<'static>> {
@@ -644,11 +748,13 @@ impl MicTest {
                 .lock()
                 .map_err(|_| "microphone test unavailable")?;
             control.ensure_active()?;
-            if !devices.input.acquire_platform_adm() {
+            let (input, output) = devices.ensure_factories();
+            let (input, output) = (input.clone(), output.clone());
+            if !input.acquire_platform_adm() {
                 return Err("microphone is unavailable".into());
             }
             devices.input_acquired = true;
-            (devices.input.clone(), devices.output.clone())
+            (input, output)
         };
         Self::connect(input, output, control, input_guid, output_guid).await
     }
@@ -1015,6 +1121,8 @@ impl MicTest {
             self.control.ensure_active()?;
             let playback_track = devices
                 .input
+                .as_ref()
+                .ok_or("microphone test unavailable")?
                 .create_audio_track("caper-local-sample", self.playback.clone());
             if let Err(error) = self.sender.set_track(Some(playback_track.into())) {
                 drop(devices);
@@ -1069,6 +1177,11 @@ impl MicTest {
         Ok(self.sample.as_ref().unwrap())
     }
 
+    /// Switch the speaker used for subsequent sample playback without re-recording.
+    pub fn set_output_guid(&mut self, output_guid: Option<String>) {
+        self.output_guid = output_guid;
+    }
+
     /// Convenience for direct callers; UI commands must prepare at click time
     /// and pass that token to `play_prepared` instead.
     pub async fn play(&self, enhanced: bool, volume_percent: u16) -> Result<(), String> {
@@ -1084,6 +1197,18 @@ impl MicTest {
         volume_percent: u16,
         token: PlaybackToken,
     ) -> Result<(), String> {
+        self.play_prepared_from(enhanced, volume_percent, token, 0.0)
+            .await
+    }
+
+    /// Plays the selected sample starting at `start_fraction` (`0.0..=1.0`).
+    pub async fn play_prepared_from(
+        &self,
+        enhanced: bool,
+        volume_percent: u16,
+        token: PlaybackToken,
+        start_fraction: f32,
+    ) -> Result<(), String> {
         if volume_percent > 200 {
             return Err("output gain must be 0–200 percent".into());
         }
@@ -1098,21 +1223,26 @@ impl MicTest {
             if self.control.playback_generation.load(Ordering::Acquire) != token.0 {
                 return Ok(());
             }
+            let output = devices
+                .output
+                .as_ref()
+                .ok_or("microphone test unavailable")?
+                .clone();
             if !devices.output_acquired {
-                if !devices.output.acquire_platform_adm() {
+                if !output.acquire_platform_adm() {
                     return Err("speaker is unavailable".into());
                 }
                 devices.output_acquired = true;
             }
             let routed = match self.output_guid.as_deref() {
-                Some(guid) => select_device(&devices.output, guid, false),
-                None => devices.output.select_default_playout_device(),
+                Some(guid) => select_device(&output, guid, false),
+                None => output.select_default_playout_device(),
             };
             if !routed {
                 return Err("selected speaker is unavailable".into());
             }
             self.playback.clear_buffer();
-            devices.output.set_adm_playout_enabled(true);
+            output.set_adm_playout_enabled(true);
         }
         let generation = token.0;
         let pcm = if enhanced {
@@ -1120,9 +1250,16 @@ impl MicTest {
         } else {
             &sample.natural
         };
+        let total_frames = pcm.len().div_ceil(FRAME).max(1);
+        let start_frame = ((start_fraction.clamp(0.0, 0.99) * total_frames as f32).floor()
+            as usize)
+            .min(total_frames.saturating_sub(1));
+        let start_sample = (start_frame * FRAME).min(pcm.len());
+        self.control
+            .set_playback_progress(start_frame as f32 / total_frames as f32);
         let result = async {
             let mut tick = tokio::time::interval(Duration::from_millis(10));
-            for chunk in pcm.chunks(FRAME) {
+            for (idx, chunk) in pcm[start_sample..].chunks(FRAME).enumerate() {
                 if !self.control.playback_current(generation)? {
                     return Ok(());
                 }
@@ -1150,16 +1287,44 @@ impl MicTest {
                     .capture_frame(&frame)
                     .await
                     .map_err(|error| error.to_string())?;
+                let progress = (start_frame + idx + 1) as f32 / total_frames as f32;
+                self.control.set_playback_progress(progress);
             }
-            tokio::time::sleep(Duration::from_millis(200)).await;
+            // Feed 500 ms of trailing silence frames so Opus, NetEq jitter buffer,
+            // and the platform playout buffer finish draining the spoken tail
+            // cleanly instead of cutting off the end of the clip.
+            let silence = vec![0i16; FRAME];
+            for _ in 0..50 {
+                if !self.control.playback_current(generation)? {
+                    return Ok(());
+                }
+                tick.tick().await;
+                if !self.control.playback_current(generation)? {
+                    return Ok(());
+                }
+                let frame = AudioFrame {
+                    data: silence.as_slice().into(),
+                    sample_rate: RATE,
+                    num_channels: 1,
+                    samples_per_channel: FRAME as u32,
+                };
+                self.playback
+                    .capture_frame(&frame)
+                    .await
+                    .map_err(|error| error.to_string())?;
+            }
             self.control.playback_current(generation).map(|_| ())
         }
         .await;
+        if self.control.playback_generation.load(Ordering::Acquire) == generation {
+            self.control.set_playback_progress(0.0);
+        }
         if let Ok(devices) = self.control.devices.lock()
             && !devices.released
             && self.control.playback_generation.load(Ordering::Acquire) == generation
+            && let Some(output) = &devices.output
         {
-            devices.output.set_adm_playout_enabled(false);
+            output.set_adm_playout_enabled(false);
         }
         if result.is_err() {
             self.control.cancel();
@@ -1609,7 +1774,7 @@ mod tests {
         let control = MicTestControl::new();
         let mut test = MicTest::start(control.clone(), None, None).await.unwrap();
         control.require_fresh_on_reopen().unwrap();
-        let old_factory = control.devices.lock().unwrap().input.clone();
+        let old_factory = control.devices.lock().unwrap().input.clone().unwrap();
         let old_source = NativeAudioSource::new(AudioSourceOptions::default(), RATE, 1, 0);
         let old_track =
             old_factory.create_audio_track("private-old-generation", old_source.clone());
@@ -1668,7 +1833,7 @@ mod tests {
                 "old decoder PCM reached the replacement receiver"
             );
         }
-        let fresh_factory = control.devices.lock().unwrap().input.clone();
+        let fresh_factory = control.devices.lock().unwrap().input.clone().unwrap();
         let fresh_source = NativeAudioSource::new(AudioSourceOptions::default(), RATE, 1, 0);
         let fresh_track =
             fresh_factory.create_audio_track("private-new-generation", fresh_source.clone());
@@ -1900,7 +2065,8 @@ mod tests {
                 .lock()
                 .unwrap()
                 .input
-                .adm_recording_enabled()
+                .as_ref()
+                .is_some_and(|i| i.adm_recording_enabled())
         );
         let stop = control.clone();
         tokio::spawn(async move {
@@ -1922,7 +2088,8 @@ mod tests {
                 .lock()
                 .unwrap()
                 .input
-                .adm_recording_enabled()
+                .as_ref()
+                .is_some_and(|i| i.adm_recording_enabled())
         );
         let sink_inputs = || {
             std::process::Command::new("pactl")
@@ -1947,6 +2114,8 @@ mod tests {
                 .lock()
                 .unwrap()
                 .output
+                .as_ref()
+                .unwrap()
                 .select_default_playout_device()
         });
         played.unwrap();
@@ -2036,7 +2205,12 @@ mod tests {
             assert_eq!(control.requested_epoch(), None);
             assert_eq!(control.live_epoch(), None);
             let devices = control.devices.lock().unwrap();
-            assert!(!devices.input.adm_recording_enabled());
+            assert!(
+                !devices
+                    .input
+                    .as_ref()
+                    .is_some_and(|i| i.adm_recording_enabled())
+            );
             assert!(!devices.previously_live);
         }
     }
@@ -2135,14 +2309,13 @@ mod tests {
     fn cancelled_setup_cannot_publish_created_peers() {
         let control = MicTestControl::new();
         let (sender, receiver) = {
-            let devices = control.devices.lock().unwrap();
+            let mut devices = control.devices.lock().unwrap();
+            let (input, output) = devices.ensure_factories();
             (
-                devices
-                    .input
+                input
                     .create_peer_connection(RtcConfiguration::default())
                     .unwrap(),
-                devices
-                    .output
+                output
                     .create_peer_connection(RtcConfiguration::default())
                     .unwrap(),
             )

@@ -660,12 +660,27 @@ impl Pane {
                 let t = crate::motion::recede_t(line, (y + off) as f64);
                 let bounds = rect(0.0, y + off, w, y + off + h);
                 crate::motion::recede(dc, bounds, t, || {
+                    let pinned = self.c.messages[i].pinned_by.is_some();
+                    if pinned {
+                        let (rgb, alpha) = crate::theme::pin_wash();
+                        let wash =
+                            unsafe { dc.CreateSolidColorBrush(&gfx::color(rgb, alpha), None)? };
+                        unsafe {
+                            dc.FillRectangle(&rect(0.0, y + off + top, w, y + off + h), &wash);
+                        }
+                    }
                     if active_row == Some(i) {
                         unsafe {
                             dc.FillRectangle(
                                 &rect(0.0, y + off + top, w, y + off + h),
                                 &g.brushes.hover,
                             );
+                        }
+                    }
+                    if pinned {
+                        let gold = g.solid(crate::theme::pin_gold())?;
+                        unsafe {
+                            dc.FillRectangle(&rect(0.0, y + off + top, 3.0, y + off + h), &gold);
                         }
                     }
                     list::draw_row(

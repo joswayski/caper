@@ -1,7 +1,7 @@
 {
   "schema": "caper.theme.v1",
   "id": "obsidian",
-  "name": "Night",
+  "name": "Dark",
   "appearance": "dark",
   "surfaces": {
     "frame": "#090a0c",
@@ -49,7 +49,7 @@
   "status": {
     "voice": "#4cc970",
     "pin": "#e2c36b",
-    "pinWash": "rgb(226 195 107 / 7%)",
+    "pinWash": "rgb(226 195 107 / 11%)",
     "idle": "#d8a64f",
     "errorText": "#ff9685",
     "danger": "#cf4254",

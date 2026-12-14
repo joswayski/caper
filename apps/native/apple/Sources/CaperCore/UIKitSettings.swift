@@ -8,15 +8,31 @@ import UIKit
 /// and Privacy push onto its navigation stack, where Back returns here; the
 /// profile editor and audio dialogs open over it and close back to it.
 @MainActor final class UIKitSettings: UIKitMessageDialog {
+    private enum Category: Int, CaseIterable {
+        case account, appearance, notifications, voice, privacy, about
+
+        var title: String {
+            switch self {
+            case .account: return "Account"
+            case .appearance: return "Appearance"
+            case .notifications: return NotificationLabels.notifications
+            case .voice: return "Voice & audio"
+            case .privacy: return "Privacy"
+            case .about: return "About"
+            }
+        }
+    }
+
     private let model: AppModel
+    private var activeCategory: Category?
+    private let menuStack = UIStackView()
+    private var backButton: UIButton!
+    private var categoryStacks: [Category: UIStackView] = [:]
     private let avatar = UIKitAvatar(side: 48)
     private let name = UIKitMessageDialog.label("", size: 15, bold: true)
     private let username = UIKitMessageDialog.label("", size: 12)
     private let pauseStatus = UIKitMessageDialog.label("", size: 12)
     private let sendOnStop = UISwitch()
-    /// Your call's input and output volume: they apply now in a call and to the next one.
-    private let inputGain = UISlider(), outputGain = UISlider()
-    private let inputGainLabel = UIKitMessageDialog.label(""), outputGainLabel = UIKitMessageDialog.label("")
     private var audioTest: UIButton!
     private var connection: UIButton!
     private var diagnostics: UIButton!
@@ -51,7 +67,53 @@ import UIKit
 
     override func viewDidLoad() {
         super.viewDidLoad(); view.accessibilityIdentifier = "settings"
-        body.spacing = 12
+        body.spacing = 14
+
+        // Vertical Settings menu (drills into each category, with Back returning here)
+        backButton = Self.button("Settings", icon: "chevron.left") { [weak self] in
+            self?.showCategory(nil)
+        }
+        backButton.contentHorizontalAlignment = .leading
+        backButton.accessibilityIdentifier = "settings-back-to-menu"
+        backButton.isHidden = true
+        body.addArrangedSubview(backButton)
+
+        menuStack.axis = .vertical
+        menuStack.spacing = 6
+        for cat in Category.allCases {
+            var config = UIButton.Configuration.filled()
+            config.title = cat.title
+            config.image = UIImage(systemName: "chevron.right")
+            config.imagePlacement = .trailing
+            config.imagePadding = 8
+            config.baseBackgroundColor = UIColor(CaperTheme.raised)
+            config.baseForegroundColor = UIColor(CaperTheme.text)
+            config.cornerStyle = .medium
+            config.contentInsets = NSDirectionalEdgeInsets(top: 13, leading: 14, bottom: 13, trailing: 14)
+            let btn = UIButton(configuration: config, primaryAction: UIAction { [weak self] _ in
+                self?.showCategory(cat)
+            })
+            btn.contentHorizontalAlignment = .fill
+            btn.heightAnchor.constraint(greaterThanOrEqualToConstant: 48).isActive = true
+            btn.accessibilityIdentifier = "settings-tab-\(cat.title.lowercased().replacingOccurrences(of: " ", with: "-"))"
+            menuStack.addArrangedSubview(btn)
+        }
+        body.addArrangedSubview(menuStack)
+
+        func makeCategoryStack(_ category: Category) -> UIStackView {
+            let stack = UIStackView()
+            stack.axis = .vertical
+            stack.spacing = 18
+            categoryStacks[category] = stack
+            body.addArrangedSubview(stack)
+            return stack
+        }
+        let accountStack = makeCategoryStack(.account)
+        let appearanceStack = makeCategoryStack(.appearance)
+        let notificationsStack = makeCategoryStack(.notifications)
+        let voiceStack = makeCategoryStack(.voice)
+        let privacyStack = makeCategoryStack(.privacy)
+        let aboutStackOuter = makeCategoryStack(.about)
 
         // Profile
         username.textColor = UIColor(CaperTheme.muted)
@@ -60,7 +122,7 @@ import UIKit
         identity.accessibilityIdentifier = "settings-profile"
         let edit = Self.button("Edit profile") { [weak self] in self?.open(.profile) }
         edit.accessibilityIdentifier = "settings-edit-profile"
-        section("Profile", [identity, edit])
+        addSection("Profile", [identity, edit], to: accountStack)
 
         // Typing status: up to three emoji and the word that replaces "typing"
         // when others see you type, under a live preview of the row.
@@ -103,8 +165,20 @@ import UIKit
         typingRetry = Self.button("Try again") { [weak self] in
             guard let self else { return }; Task { [model = self.model] in await model.loadTypingStatus() }
         }
-        section("Typing status", [typingHint, typingPreview, emojiHeading, chipRow, verbHeading, typingVerb, typingActions,
-                                  typingError, typingRetry])
+        addSection("Typing status", [typingHint, typingPreview, emojiHeading, chipRow, verbHeading, typingVerb, typingActions,
+                                     typingError, typingRetry], to: accountStack)
+
+        // Log out at the bottom of the vertical menu: Settings closes first, so it never stays over sign-in.
+        let logOut = Self.button("Log out") { [weak self] in self?.logOut() }
+        logOut.configurationUpdateHandler = { button in
+            var config = button.configuration
+            config?.baseBackgroundColor = UIColor(CaperTheme.surface)
+            config?.baseForegroundColor = UIColor(CaperTheme.error)
+            button.configuration = config
+        }
+        logOut.accessibilityIdentifier = "log-out"
+        menuStack.setCustomSpacing(16, after: menuStack.arrangedSubviews.last!)
+        menuStack.addArrangedSubview(logOut)
 
         // Appearance: web's and macOS's two presets. Switching rebuilds the
         // window's views in the new theme.
@@ -120,10 +194,9 @@ import UIKit
         let themes = UIStackView(arrangedSubviews: cards); themes.distribution = .fillEqually; themes.spacing = 10
         let note = Self.label("Choose how Caper looks on this device.")
         note.textColor = UIColor(CaperTheme.muted)
-        section("Appearance", [note, themes])
+        addSection("Theme", [note, themes], to: appearanceStack)
 
-        // Date format: this device's date order, each choice showing today in
-        // it. Open timelines redraw in the new one; render marks the choice.
+        // Date format
         dateChoices = CaperDateFormat.allCases.map { format in
             let choice = UIKitSettingsChoice(title: format.title, detail: format.settingsDetail()) {
                 CaperDateFormatStore.shared.select(format)
@@ -131,9 +204,9 @@ import UIKit
             choice.accessibilityIdentifier = "date-format-\(format.rawValue)"
             return choice
         }
-        section("Date format", dateChoices)
+        addSection("Date format", dateChoices, to: appearanceStack)
 
-        // Time format: this device's clock, each choice showing 1:45 PM today.
+        // Time format
         timeChoices = CaperTimeFormat.allCases.map { format in
             let choice = UIKitSettingsChoice(title: format.title, detail: format.settingsDetail()) {
                 CaperDateFormatStore.shared.selectTime(format)
@@ -143,7 +216,7 @@ import UIKit
         }
         let timeNote = Self.label(CaperTimeFormat.settingsNote)
         timeNote.textColor = UIColor(CaperTheme.muted)
-        section("Time format", [timeNote] + timeChoices)
+        addSection("Time format", [timeNote] + timeChoices, to: appearanceStack)
 
         // Notifications
         pauseStatus.textColor = UIColor(CaperTheme.muted); pauseStatus.accessibilityIdentifier = "settings-do-not-disturb-status"
@@ -152,32 +225,27 @@ import UIKit
             self.push(UIKitNotificationsDialog(model: self.model, close: { [weak self] in self?.popToSettings() }))
         }
         notifications.accessibilityIdentifier = "open-notifications"
-        section(NotificationLabels.notifications, [pauseStatus, notifications])
+        addSection(NotificationLabels.notifications, [pauseStatus, notifications], to: notificationsStack)
 
-        // Voice & audio
+        // Voice & audio (routes, volumes, speaker test, and unified mic studio live in Audio test without duplicate sliders)
         sendOnStop.accessibilityLabel = VoiceMessage.sendOnStopTitle; sendOnStop.accessibilityIdentifier = "voice-messages-send-on-stop"
         sendOnStop.onTintColor = UIColor(CaperTheme.terracottaBright)
         sendOnStop.addAction(UIAction { [weak self] _ in
             guard let value = self?.sendOnStop.isOn else { return }; VoiceMessageSettings.shared.sendOnStop = value
         }, for: .valueChanged)
         let sendLabel = Self.label(VoiceMessage.sendOnStopTitle, size: 14)
-        // The title wraps; the switch keeps its full size inside the page.
         sendLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         sendOnStop.setContentHuggingPriority(.required, for: .horizontal)
         sendOnStop.setContentCompressionResistancePriority(.required, for: .horizontal)
         let sendRow = UIStackView(arrangedSubviews: [sendLabel, sendOnStop]); sendRow.spacing = 10; sendRow.alignment = .center
         sendRow.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         let sendDetail = Self.label(VoiceMessage.sendOnStopDetail); sendDetail.textColor = UIColor(CaperTheme.muted)
-        for (slider, label, identifier) in [(inputGain, "Input volume", "settings-input-volume"), (outputGain, "Output volume", "settings-output-volume")] {
-            slider.minimumValue = 0; slider.maximumValue = 200; slider.tintColor = UIColor(CaperTheme.terracottaBright)
-            slider.accessibilityLabel = label; slider.accessibilityIdentifier = identifier
-            slider.addTarget(self, action: #selector(gainChanged(_:)), for: .valueChanged)
-            slider.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-        }
-        audioTest = Self.button("Audio test") { [weak self] in self?.open(.audio) }
+        audioTest = Self.button("Audio & microphone settings", primary: true) { [weak self] in self?.open(.audio) }
+        audioTest.accessibilityLabel = "Audio test"
         connection = Self.button("Connection details") { [weak self] in self?.open(.connection) }
         diagnostics = Self.button("Audio diagnostics") { [weak self] in self?.open(.diagnostics) }
-        section("Voice & audio", [sendRow, sendDetail, inputGainLabel, inputGain, outputGainLabel, outputGain, audioTest, connection, diagnostics])
+        addSection("Audio & microphone", [audioTest, connection, diagnostics], to: voiceStack)
+        addSection("Voice messages", [sendRow, sendDetail], to: voiceStack)
 
         // Privacy & blocked accounts
         let privacy = Self.button("Privacy and blocked accounts") { [weak self] in
@@ -185,7 +253,7 @@ import UIKit
             self.push(UIKitPrivacyDialog(model: self.model, close: { [weak self] in self?.popToSettings() }))
         }
         privacy.accessibilityIdentifier = "open-privacy"
-        section("Privacy & blocked accounts", [privacy])
+        addSection("Privacy & blocked accounts", [privacy], to: privacyStack)
 
         // About (with a tiny hidden Caper Clicker Easter egg tucked in the heading)
         let whatsNew = Self.button("What’s new") { [weak self] in self?.model.whatsNew.open() }
@@ -205,23 +273,21 @@ import UIKit
         aboutHeader.axis = .horizontal; aboutHeader.spacing = 6; aboutHeader.alignment = .center
         let aboutStack = UIStackView(arrangedSubviews: [aboutHeader, version, whatsNew])
         aboutStack.axis = .vertical; aboutStack.spacing = 8
-        body.addArrangedSubview(aboutStack)
-        body.setCustomSpacing(22, after: aboutStack)
+        aboutStackOuter.addArrangedSubview(aboutStack)
 
-        // Log out: Settings closes first, so it never stays over sign-in.
-        let logOut = Self.button("Log out") { [weak self] in self?.logOut() }
-        logOut.configurationUpdateHandler = { button in
-            var config = button.configuration
-            config?.baseBackgroundColor = UIColor(CaperTheme.surface)
-            config?.baseForegroundColor = UIColor(CaperTheme.error)
-            button.configuration = config
-        }
-        logOut.accessibilityIdentifier = "log-out"
-        body.addArrangedSubview(logOut)
-
+        showCategory(nil)
         observe()
         Task { [model] in await model.loadNotificationSettings() }
         Task { [model] in await model.loadTypingStatus() }
+    }
+
+    private func showCategory(_ next: Category?) {
+        activeCategory = next
+        menuStack.isHidden = next != nil
+        backButton.isHidden = next == nil
+        for cat in Category.allCases {
+            categoryStacks[cat]?.isHidden = cat != next
+        }
     }
 
     override func render() {
@@ -245,20 +311,10 @@ import UIKit
             choice.isSelected = format == timeFormat
             choice.isHidden = !format.isListed(selected: timeFormat)
         }
-        let voice = model.voice
-        inputGain.value = Float(voice.inputGain); outputGain.value = Float(voice.outputGain)
-        inputGain.accessibilityValue = "\(voice.inputGain)%"; outputGain.accessibilityValue = "\(voice.outputGain)%"
-        inputGainLabel.text = "Input volume · \(voice.inputGain)%"; outputGainLabel.text = "Output volume · \(voice.outputGain)%"
         audioTest.isEnabled = model.voice.phase != .leaving
         connection.isHidden = model.voice.phase != .connected
-        // In a call; the Audio test has its own, while it captures.
         diagnostics.isHidden = account?.debugEnabled != true || model.voice.phase != .connected
         renderTypingStatus()
-    }
-
-    @objc private func gainChanged(_ slider: UISlider) {
-        let value = Int(slider.value.rounded())
-        if slider === inputGain { model.voice.setInputGain(value) } else { model.voice.setOutputGain(value) }
     }
 
     // MARK: Typing status
@@ -348,12 +404,11 @@ import UIKit
         typingRetry.isEnabled = !saving
     }
 
-    private func section(_ title: String, _ rows: [UIView]) {
+    private func addSection(_ title: String, _ rows: [UIView], to container: UIStackView) {
         let heading = Self.label(title, size: 12, bold: true)
         heading.textColor = UIColor(CaperTheme.muted); heading.accessibilityTraits = .header
         let stack = UIStackView(arrangedSubviews: [heading] + rows); stack.axis = .vertical; stack.spacing = 8
-        body.addArrangedSubview(stack)
-        body.setCustomSpacing(22, after: stack)
+        container.addArrangedSubview(stack)
     }
 
     private func push(_ page: UIKitMessageDialog) {

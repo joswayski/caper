@@ -45,7 +45,7 @@ import UIKit
         isOpaque = false; contentMode = .redraw
         heightAnchor.constraint(equalToConstant: 102).isActive = true
         isAccessibilityElement = true
-        accessibilityLabel = "\(preset.name) (\(preset.isLight ? "Light" : "Dark"))"
+        accessibilityLabel = preset.name
         accessibilityTraits = .button
         accessibilityIdentifier = "appearance-\(preset.id)"
         addAction(UIAction { _ in action() }, for: .touchUpInside)
@@ -107,14 +107,10 @@ import UIKit
         bar(CGRect(x: conversation.minX + 6, y: conversation.minY + 14.5, width: lines * 0.48, height: 4.5), preset.text.muted, 0.68)
         bar(CGRect(x: conversation.maxX - 32, y: conversation.maxY - 14.5, width: 26, height: 8.5), preset.action.primary, 1)
 
-        // Name on the leading edge, Dark or Light on the trailing one.
         let font = { (name: String, size: CGFloat) -> UIFont in UIFont(name: name, size: size) ?? .systemFont(ofSize: size) }
         let title = NSAttributedString(string: preset.name, attributes: [.font: font("Figtree-Bold", 14), .foregroundColor: UIColor(CaperTheme.text)])
-        let tag = NSAttributedString(string: preset.isLight ? "Light" : "Dark",
-                                     attributes: [.font: font("Figtree-Medium", 12), .foregroundColor: UIColor(CaperTheme.muted)])
         let metaY = swatch.maxY + 9
         title.draw(at: CGPoint(x: card.minX + 12, y: metaY))
-        tag.draw(at: CGPoint(x: card.maxX - 12 - tag.size().width, y: metaY + 1.5))
     }
 }
 

@@ -1,7 +1,7 @@
 {
   "schema": "caper.theme.v1",
   "id": "paper",
-  "name": "Day",
+  "name": "Light",
   "appearance": "light",
   "surfaces": {
     "frame": "#eceef2",
@@ -49,7 +49,7 @@
   "status": {
     "voice": "#238742",
     "pin": "#b58918",
-    "pinWash": "rgb(181 137 24 / 10%)",
+    "pinWash": "rgb(181 137 24 / 13%)",
     "idle": "#b47819",
     "errorText": "#c23244",
     "danger": "#c83c4e",

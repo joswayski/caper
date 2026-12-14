@@ -17,6 +17,11 @@ final class MacMicrophoneTest {
     private(set) var silent = false
     /// The sample being played back: false natural, true enhanced.
     private(set) var playing: Bool?
+    private(set) var naturalWaveform: [UInt8] = []
+    private(set) var enhancedWaveform: [UInt8] = []
+    private(set) var duration: TimeInterval = 0
+    private var playbackStartedAt: Date?
+    private var playbackStartFraction: Double = 0
     private var advanceToEnhanced = false
 
     private var voice: VoiceClient?
@@ -45,7 +50,7 @@ final class MacMicrophoneTest {
         stopPlayback()
         timer?.cancel()
         clearFiles()
-        hasRecording = false; error = nil
+        hasRecording = false; naturalWaveform = []; enhancedWaveform = []; duration = 0; error = nil
         let permitted: Bool
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
         case .authorized: permitted = true
@@ -113,6 +118,9 @@ final class MacMicrophoneTest {
         do {
             try Self.write(samples.natural, rate: samples.sampleRate, to: fileURL)
             try Self.write(samples.enhanced, rate: samples.sampleRate, to: enhancedURL)
+            naturalWaveform = MicrophoneSignal.waveform(samples.natural)
+            enhancedWaveform = MicrophoneSignal.waveform(samples.enhanced)
+            duration = samples.sampleRate > 0 ? Double(samples.natural.count / 2) / samples.sampleRate : 0
             silent = !MicrophoneSignal.audible(samples.natural)
             hasRecording = true
             playComparison()
@@ -136,7 +144,13 @@ final class MacMicrophoneTest {
         return Double(file.length) / file.processingFormat.sampleRate
     }
 
-    func play(enhanced: Bool) {
+    var playbackProgress: Double {
+        guard playing != nil, let started = playbackStartedAt, duration > 0 else { return 0 }
+        let elapsed = Date().timeIntervalSince(started)
+        return min(1.0, max(0.0, playbackStartFraction + elapsed / duration))
+    }
+
+    func play(enhanced: Bool, from fraction: Double = 0) {
         guard hasRecording, !recording else { return }
         stopPlayback()
         error = nil
@@ -161,8 +175,9 @@ final class MacMicrophoneTest {
                                        kAudioUnitScope_Global, 0, &route, UInt32(MemoryLayout.size(ofValue: route))) == noErr else {
                 throw CocoaError(.fileReadUnknown)
             }
+            let clamped = min(0.99, max(0.0, fraction))
             let playback = playbackGeneration
-            player.scheduleFile(file, at: nil, completionCallbackType: .dataPlayedBack) { [weak self, weak player] _ in
+            let onComplete: @Sendable (AVAudioPlayerNodeCompletionCallbackType) -> Void = { [weak self, weak player] _ in
                 Task { @MainActor in
                     guard let self, let player, self.playbackGeneration == playback, self.player === player else { return }
                     // Web plays the natural sample, then the enhanced one.
@@ -170,8 +185,17 @@ final class MacMicrophoneTest {
                     else { self.stopPlayback() }
                 }
             }
+            if clamped > 0.002 && file.length > 1 {
+                let startFrame = AVAudioFramePosition(Double(file.length) * clamped)
+                let remaining = AVAudioFrameCount(max(1, file.length - startFrame))
+                player.scheduleSegment(file, startingFrame: startFrame, frameCount: remaining, at: nil, completionCallbackType: .dataPlayedBack, completionHandler: onComplete)
+            } else {
+                player.scheduleFile(file, at: nil, completionCallbackType: .dataPlayedBack, completionHandler: onComplete)
+            }
             try engine.start()
             self.engine = engine; self.player = player
+            playbackStartFraction = clamped
+            playbackStartedAt = Date()
             player.play()
             playing = enhanced
         } catch {
@@ -193,7 +217,7 @@ final class MacMicrophoneTest {
     }
 
     func stopPlayback() {
-        playing = nil; advanceToEnhanced = false
+        playing = nil; advanceToEnhanced = false; playbackStartedAt = nil; playbackStartFraction = 0
         playbackGeneration += 1
         player?.stop(); engine?.stop()
         player = nil; engine = nil
@@ -209,6 +233,9 @@ final class MacMicrophoneTest {
         voice = nil
         voiceAttempt = nil
         hasRecording = false
+        naturalWaveform = []
+        enhancedWaveform = []
+        duration = 0
         clearFiles()
     }
 

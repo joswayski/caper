@@ -990,7 +990,7 @@ enum PendingAction { case retry, edit, dismiss }
             self.openAuthor?(pin.author, anchor)
         }
         button.isHidden = true; button.alignment = .left; button.contentInset(6)
-        button.font = NativeStyle.font(10); button.contentTintColor = NativeStyle.muted
+        button.font = NativeStyle.font(10); button.contentTintColor = NativeStyle.pinGold
         button.layer?.backgroundColor = NSColor.clear.cgColor
         button.image = NSImage(systemSymbolName: "pin.fill", accessibilityDescription: nil)
         button.imagePosition = .imageLeading
@@ -1504,10 +1504,11 @@ enum PendingAction { case retry, edit, dismiss }
         blockedBar.isHidden = !revealedBlocked
         let pin = message.isDeleted ? nil : message.pin
         mentionTint.isHidden = !mentionsViewer && pin == nil
-        mentionTint.backgroundColor = pin.map { ($0.author.id == viewerID
-            ? NativeStyle.accent.withAlphaComponent(0.12) : NativeStyle.pinGold.withAlphaComponent(0.06)).cgColor }
-            ?? NativeStyle.accent.withAlphaComponent(0.08).cgColor
-        mentionBar.isHidden = !mentionsViewer || message.pin != nil
+        mentionTint.backgroundColor = (pin != nil
+            ? NativeStyle.pinGold.withAlphaComponent(0.11)
+            : NativeStyle.accent.withAlphaComponent(0.08)).cgColor
+        mentionBar.isHidden = !mentionsViewer && pin == nil
+        mentionBar.backgroundColor = (pin != nil ? NativeStyle.pinGold : NativeStyle.accent).cgColor
         CATransaction.commit()
         author.stringValue = message.author.name
         author.setAccessibilityElement(message.author.isGuest)

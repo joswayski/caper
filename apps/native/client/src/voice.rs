@@ -217,7 +217,9 @@ pub enum MicrophoneState {
 
 enum MicCommand {
     Play(bool, u16, PlaybackToken),
+    PlayFrom(bool, u16, PlaybackToken, f32),
     Prepare(u16, u8),
+    SetOutput(Option<String>),
 }
 
 /// A voice chime (`shared/sounds`): yours as you join or leave, distinct
@@ -421,6 +423,9 @@ pub struct Voice {
     pub microphone: MicrophoneState,
     pub microphone_error: Option<String>,
     pub input_meter: VecDeque<f32>,
+    pub natural_waveform: Vec<u8>,
+    pub enhanced_waveform: Vec<u8>,
+    pending_mic_play: Option<(bool, f32)>,
     pub speaker_testing: bool,
     pub speaker_failed: bool,
     pub active_space: Option<String>,
@@ -509,6 +514,7 @@ enum Report {
     /// The call's inputs and the system default's name, when either changed.
     Inputs(u64, Vec<Input>, Option<String>),
     Microphone(u64, Result<MicrophoneState, String>),
+    MicWaveforms(u64, Vec<u8>, Vec<u8>),
     MicPlayed(u64, Recorded),
     MicPrepared(u64, Recorded),
     SpeakerFailed(u64),
@@ -579,6 +585,9 @@ impl Voice {
             microphone: MicrophoneState::Idle,
             microphone_error: None,
             input_meter: VecDeque::from(vec![0.0; INPUT_METER_BARS]),
+            natural_waveform: Vec::new(),
+            enhanced_waveform: Vec::new(),
+            pending_mic_play: None,
             speaker_testing: false,
             speaker_failed: false,
             microphone_lost: false,
@@ -1387,8 +1396,17 @@ impl Voice {
                     seconds: sample.natural.len() as f32 / sample.sample_rate as f32,
                     silent: !mic_test::audible(&sample.enhanced),
                 };
-                let mut current =
-                    recorded(runtime.block_on(test.record_with_processing(gain, strength))?);
+                let waveforms = |sample: &mic_test::MicSample| {
+                    let bars = crate::voice_note::WAVEFORM_BARS;
+                    (
+                        crate::voice_note::waveform(&sample.natural, bars),
+                        crate::voice_note::waveform(&sample.enhanced, bars),
+                    )
+                };
+                let first = runtime.block_on(test.record_with_processing(gain, strength))?;
+                let mut current = recorded(first);
+                let (nat, enh) = waveforms(first);
+                done(Report::MicWaveforms(generation, nat, enh));
                 send(Ok(MicrophoneState::Ready(current)));
                 while let Ok(command) = receiver.recv() {
                     match command {
@@ -1396,9 +1414,21 @@ impl Voice {
                             runtime.block_on(test.play_prepared(enhanced, volume, token))?;
                             done(Report::MicPlayed(generation, current));
                         }
+                        MicCommand::PlayFrom(enhanced, volume, token, fraction) => {
+                            runtime.block_on(
+                                test.play_prepared_from(enhanced, volume, token, fraction),
+                            )?;
+                            done(Report::MicPlayed(generation, current));
+                        }
                         MicCommand::Prepare(gain, strength) => {
-                            current = recorded(runtime.block_on(test.reprocess(gain, strength))?);
+                            let sample = runtime.block_on(test.reprocess(gain, strength))?;
+                            current = recorded(sample);
+                            let (nat, enh) = waveforms(sample);
+                            done(Report::MicWaveforms(generation, nat, enh));
                             done(Report::MicPrepared(generation, current));
+                        }
+                        MicCommand::SetOutput(guid) => {
+                            test.set_output_guid(guid);
                         }
                     }
                 }
@@ -1419,6 +1449,18 @@ impl Voice {
         }
     }
 
+    pub fn mic_playback_progress(&self) -> f32 {
+        self.microphone_control
+            .as_ref()
+            .map_or(0.0, MicTestControl::playback_progress)
+    }
+
+    pub fn mic_raw_level(&self) -> f32 {
+        self.microphone_control
+            .as_ref()
+            .map_or(0.0, MicTestControl::input_level)
+    }
+
     pub fn play_mic_sample(&mut self, enhanced: bool) {
         if let MicrophoneState::Ready(recorded) = self.microphone
             && let Some(sender) = &self.microphone_commands
@@ -1432,13 +1474,45 @@ impl Voice {
                 .is_ok()
         {
             self.playback_stopped = false;
+            self.pending_mic_play = None;
             self.microphone = MicrophoneState::Playing { recorded, enhanced };
+        }
+    }
+
+    /// Plays or seeks the recorded sample from `start_fraction` (`0.0..=1.0`).
+    /// If another clip is currently playing, stops it first and starts the
+    /// requested playback as soon as the worker finishes stopping.
+    pub fn play_mic_sample_from(&mut self, enhanced: bool, start_fraction: f32) {
+        let fraction = start_fraction.clamp(0.0, 0.99);
+        match self.microphone {
+            MicrophoneState::Ready(recorded) => {
+                if let Some(sender) = &self.microphone_commands
+                    && let Some(control) = &self.microphone_control
+                    && sender
+                        .send(MicCommand::PlayFrom(
+                            enhanced,
+                            self.preferences.master_percent,
+                            control.prepare_playback(),
+                            fraction,
+                        ))
+                        .is_ok()
+                {
+                    self.playback_stopped = false;
+                    self.pending_mic_play = None;
+                    self.microphone = MicrophoneState::Playing { recorded, enhanced };
+                }
+            }
+            MicrophoneState::Playing { .. } => {
+                self.pending_mic_play = Some((enhanced, fraction));
+                self.stop_mic_playback();
+            }
+            _ => {}
         }
     }
 
     pub fn stop_mic_playback(&mut self) {
         if let Some(control) = &self.microphone_control {
-            control.stop_playback();
+            control.stop_playback_nonblocking();
         }
         self.playback_stopped = true;
         // Remain Playing until the worker acknowledges completion. Otherwise
@@ -1450,11 +1524,16 @@ impl Voice {
     /// sample after that.
     fn played(&mut self, recorded: Recorded) {
         let stopped = std::mem::take(&mut self.playback_stopped);
+        let pending = self.pending_mic_play.take();
         // A pending comparison stays Processing; its sample is replaced.
         let MicrophoneState::Playing { enhanced, .. } = self.microphone else {
             return;
         };
         self.microphone = MicrophoneState::Ready(recorded);
+        if let Some((next_enhanced, start_fraction)) = pending {
+            self.play_mic_sample_from(next_enhanced, start_fraction);
+            return;
+        }
         if !enhanced && !stopped && !self.natural_ended {
             self.natural_ended = true;
             self.play_mic_sample(true);
@@ -1580,9 +1659,12 @@ impl Voice {
         self.prepare_at = None;
         self.natural_ended = false;
         self.playback_stopped = false;
+        self.pending_mic_play = None;
         self.prepares_pending = 0;
+        self.natural_waveform.clear();
+        self.enhanced_waveform.clear();
         if let Some(control) = self.microphone_control.take() {
-            control.cancel();
+            control.cancel_nonblocking();
             if let Some(call) = &self.control
                 && let Err(error) = call.finish_mic_test()
             {
@@ -1974,12 +2056,25 @@ impl Voice {
         }
         if input {
             self.preferences.input = guid;
+            // Switching microphones invalidates any previous mic-test sample so
+            // the user can immediately record on the newly chosen device.
+            if matches!(
+                self.microphone,
+                MicrophoneState::Ready(_)
+                    | MicrophoneState::Playing { .. }
+                    | MicrophoneState::Processing(_)
+            ) {
+                self.stop_mic_test();
+            }
             // Still muted, but the next unmute is an ordinary one.
             self.clear_lost_microphone();
             // "System default" now means whichever device is the default now.
             self.track_default_input();
         } else {
-            self.preferences.output = guid;
+            self.preferences.output = guid.clone();
+            if let Some(sender) = &self.microphone_commands {
+                let _ = sender.send(MicCommand::SetOutput(guid));
+            }
             // Web keeps a running speaker test playing on the new output.
             if self.speaker_testing {
                 self.start_speaker_test();
@@ -2180,6 +2275,10 @@ impl Voice {
                         self.microphone_error = Some(error);
                     }
                 },
+                Report::MicWaveforms(g, natural, enhanced) if g == self.microphone_generation => {
+                    self.natural_waveform = natural;
+                    self.enhanced_waveform = enhanced;
+                }
                 Report::MicPlayed(g, recorded) if g == self.microphone_generation => {
                     self.played(recorded);
                 }
@@ -2417,7 +2516,9 @@ pub fn windows_default_names() -> (Option<String>, Option<String>) {
     if lookups.send(reply).is_err() {
         return (None, None);
     }
-    answer.recv().unwrap_or((None, None))
+    answer
+        .recv_timeout(Duration::from_secs(3))
+        .unwrap_or((None, None))
 }
 
 fn report(sender: &Sender<Report>, repaint: &Repaint, event: Report) {

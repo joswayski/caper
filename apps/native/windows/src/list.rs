@@ -2334,22 +2334,12 @@ fn draw_content(
             }
         }
         if let Some(l) = &row.pin {
-            // egui's muted pin icon, drawn: a head and its needle.
+            // Golden pin icon next to the "Pinned by …" label.
             let (px, py) = (BODY_X, top + row.pin_y + 2.0);
-            fill_round(
-                dc,
-                rect(px + 3.0, py, px + 9.0, py + 6.0),
-                2.0,
-                &g.brushes.muted,
-            );
-            dc.FillRectangle(
-                &rect(px + 1.0, py + 6.0, px + 11.0, py + 7.5),
-                &g.brushes.muted,
-            );
-            dc.FillRectangle(
-                &rect(px + 5.4, py + 7.5, px + 6.6, py + 12.0),
-                &g.brushes.muted,
-            );
+            let gold = g.solid(crate::theme::pin_gold())?;
+            fill_round(dc, rect(px + 3.0, py, px + 9.0, py + 6.0), 2.0, &gold);
+            dc.FillRectangle(&rect(px + 1.0, py + 6.0, px + 11.0, py + 7.5), &gold);
+            dc.FillRectangle(&rect(px + 5.4, py + 7.5, px + 6.6, py + 12.0), &gold);
             crate::text::draw(dc, l, px + 16.0, py - 1.0, &g.brushes.muted);
         }
         let hy = top + row.header_y;

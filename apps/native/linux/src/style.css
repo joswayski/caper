@@ -28,6 +28,7 @@
 @define-color caper_green #638e46;
 @define-color caper_resize_highlight #2e3430;
 @define-color caper_voice_green #4cc970;
+@define-color caper_pin_gold #e2c36b;
 @define-color caper_error_text #ff9685;
 @define-color caper_danger #cf4254;
 @define-color caper_danger_hover #e45265;
@@ -758,14 +759,11 @@ listview.messages > row:focus-within .message.call > overlay > .body {
   background-color: alpha(@caper_terracotta, 0.08);
 }
 
-/* Pins, as web: your pins terracotta, other people's a faded gold, with no
-   edge. Pins' own list washes its cards instead. */
-.message.pin-wash > overlay > .body {
-  background-color: alpha(#e4c76a, 0.06);
-}
-
+/* Pinned messages get a warm golden wash and a 3px gold left accent stripe. */
+.message.pin-wash > overlay > .body,
 .message.pin-wash-own > overlay > .body {
-  background-color: alpha(@caper_terracotta, 0.12);
+  background-color: alpha(@caper_pin_gold, 0.11);
+  box-shadow: inset 3px 0 0 @caper_pin_gold;
 }
 
 .message.replied > overlay > .body {
@@ -911,7 +909,7 @@ label.body {
 }
 
 .pinned {
-  color: #e4c76a;
+  color: @caper_pin_gold;
   font-size: 11px;
 }
 
@@ -3333,6 +3331,57 @@ popover.menu modelbutton label.menu-indent {
 
 .audio-panel.latest {
   border-color: #53633f;
+}
+
+.settings-sidebar {
+  background: @caper_sidebar;
+  padding: 12px 8px;
+}
+
+.settings-sidebar-title {
+  padding: 6px 10px 12px;
+}
+
+.settings-sidebar list {
+  background: transparent;
+}
+
+.settings-sidebar row {
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-bottom: 2px;
+}
+
+.settings-sidebar row:selected {
+  background: @caper_raised;
+  color: @caper_text;
+}
+
+.audio-wave-stage {
+  background: @caper_surface;
+  border: 1px solid @caper_border;
+  border-radius: 10px;
+}
+
+.audio-mode-switch {
+  background: @caper_surface;
+  border: 1px solid @caper_border;
+  border-radius: 999px;
+  padding: 3px;
+}
+
+.audio-mode-switch button {
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: @caper_muted;
+  padding: 4px 12px;
+  min-height: 28px;
+}
+
+.audio-mode-switch button.selected {
+  background: @caper_raised;
+  color: @caper_text;
 }
 
 .accent {

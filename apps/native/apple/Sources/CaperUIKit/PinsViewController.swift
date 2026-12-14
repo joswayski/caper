@@ -231,7 +231,7 @@ private final class PinCardCell: UICollectionViewCell {
     func configure(_ state: MessageRowState, mine: Bool, jumping: Bool, go action: @escaping () -> Void) {
         row.configure(state)
         self.action = action
-        contentView.backgroundColor = mine ? UIKitStyle.terracotta.withAlphaComponent(0.12) : UIKitStyle.pinGold.withAlphaComponent(0.06)
+        contentView.backgroundColor = UIKitStyle.pinGold.withAlphaComponent(0.11)
         go.accessibilityIdentifier = "go-to-message-\(state.messageID)"
         accessibilityIdentifier = "pinned-message-\(state.messageID)"
         setJumping(jumping)
