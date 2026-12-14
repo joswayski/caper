@@ -2022,7 +2022,7 @@ final class APIClientTests: XCTestCase {
         chat.draft = "keep this"
         historyStatus = 503
         chat.receive(["type": "resync_required"], generation: 1, channelID: channel)
-        await waitUntil { !chat.loading && chat.error?.contains("temporarily unavailable") == true }
+        await waitUntil { !chat.loading && chat.error == "Temporarily unavailable." }
         XCTAssertEqual(chat.messages.map(\.seq), ["1", "2", "3"])
         XCTAssertEqual(chat.draft, "keep this")
 
