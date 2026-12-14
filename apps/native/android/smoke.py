@@ -670,7 +670,9 @@ def main() -> None:
     tap(description="Back to Settings")
     tap(description="Close Settings")
 
-    tap(description="Edit profile for Fixture Owner")
+    # The account bar's profile button opens a status menu that ends with Edit profile.
+    tap(description="Status and profile for Fixture Owner")
+    tap(text="Edit profile…")
     enter_first_field("ab")
     invalid = hierarchy()
     # Compose exposes the label separately; disabled belongs to its action node.
@@ -711,7 +713,7 @@ def main() -> None:
         "Members",
         "Exact username",
         "Pending invitations",
-        "Delete channel",
+        "Permissions",
     ):
         assert find(overview, contains=required) is not None, f"Channel overview is missing {required!r}"
     assert find(overview, text="Invite") is not None
@@ -726,6 +728,8 @@ def main() -> None:
     ), "No unnamed switch beside the row"
     for removed in ("Private channel access", "Existing username", "Grant"):
         assert find(overview, contains=removed) is None, f"Unexpected member-management copy: {removed}"
+    # Delete channel closes the page, below the channel permissions.
+    reveal("Delete channel", anchor="Private channel")
     tap(description="Close Channel settings")
 
     viewport(390, 844)
