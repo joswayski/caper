@@ -1118,8 +1118,11 @@ struct NavScene<'a> {
     row_in_view: f32,
     sp_off: f32,
     sp_off_frac: f32,
+    sp_off_bot: bool,
     row_off: f32,
     row_off_frac: f32,
+    row_off_bot: bool,
+    goo_soft: f32,
     dir: f32,
     row_below_foot: f32,
     space_body: DeformedBody,
@@ -1282,8 +1285,8 @@ impl<'a> NavScene<'a> {
         let turn = (v_dist * 0.45).min(mix(14.0, 5.5, far_tight));
         let y_mid_s = y_s + dir * turn;
         let y_mid_c = y_c - dir * turn;
-        let y_s_clamp = y_s.clamp(rail_top - 24.0, f.stage_height + 24.0);
-        let y_c_clamp = y_c.clamp(f.header_height - 16.0, f.stage_height + 24.0);
+        let y_s_clamp = y_s.clamp(rail_top + 4.0, f.stage_height - 4.0);
+        let y_c_clamp = y_c.clamp(f.header_height + 4.0, f.stage_height - 4.0);
 
         let off_top = (rail_top - y_s).max(0.0);
         let off_bot = (y_s
@@ -1294,19 +1297,19 @@ impl<'a> NavScene<'a> {
             })
         .max(0.0);
         let sp_off = off_top.max(off_bot);
-        let sp_off_frac = smoothstep(0.0, 140.0, sp_off);
-        let row_off = (f.header_height - y_c)
-            .max(0.0)
-            .max((y_c - f.stage_height).max(0.0));
-        let row_off_frac = smoothstep(0.0, 140.0, row_off);
+        let sp_off_frac = smoothstep(0.0, 48.0, sp_off);
+        let row_off_top = (f.header_height - y_c).max(0.0);
+        let row_off_bot = (y_c - f.stage_height).max(0.0);
+        let row_off = row_off_top.max(row_off_bot);
+        let row_off_frac = smoothstep(0.0, 48.0, row_off);
 
         let y_sp_edge = if off_bot > off_top {
-            f.stage_height + 24.0
+            f.stage_height - 4.0
         } else {
-            rail_top - 24.0
+            rail_top + 4.0
         };
         let y_vein_a = if sp_in_view > 0.01 {
-            mix(y_mid_s, y_sp_edge, smoothstep(0.0, 48.0, sp_off))
+            mix(y_mid_s, y_sp_edge, sp_off_frac)
         } else {
             y_s_clamp
         };
@@ -1349,8 +1352,11 @@ impl<'a> NavScene<'a> {
             row_in_view,
             sp_off,
             sp_off_frac,
+            sp_off_bot: off_bot > off_top,
             row_off,
             row_off_frac,
+            row_off_bot: row_off_bot > row_off_top,
+            goo_soft,
             dir,
             row_below_foot,
             space_body,
@@ -1412,8 +1418,18 @@ impl<'a> NavScene<'a> {
         }
         if self.has_bridge() {
             let pad = self.conduit_thick + NAV_MARGIN;
-            let v_top = self.y_s_clamp.min(self.y_c_clamp) - pad;
-            let v_bot = self.y_s_clamp.max(self.y_c_clamp) + pad;
+            let v_top = self
+                .y_s_clamp
+                .min(self.y_c_clamp)
+                .min(self.y_vein_a)
+                .min(self.y_vein_b)
+                - pad;
+            let v_bot = self
+                .y_s_clamp
+                .max(self.y_c_clamp)
+                .max(self.y_vein_a)
+                .max(self.y_vein_b)
+                + pad;
             if py >= v_top && py <= v_bot {
                 let bx0 = self.x_left.min(self.seam_x) - pad;
                 let bx1 = self.x_right.max(self.seam_x) + pad;
@@ -1463,12 +1479,12 @@ impl<'a> NavScene<'a> {
         };
         let sp_width_taper = mix(
             1.0,
-            1.0 - 0.68 * smoothstep(0.15, 1.0, line.sp_along),
+            1.0 - 0.82 * smoothstep(0.08, 0.95, line.sp_along),
             self.sp_off_frac,
         );
         let row_width_taper = mix(
             1.0,
-            1.0 - 0.68 * smoothstep(0.15, 1.0, line.row_along),
+            1.0 - 0.82 * smoothstep(0.08, 0.95, line.row_along),
             self.row_off_frac,
         );
         line.conduit_thick = self.conduit_thick * sp_width_taper * row_width_taper;
@@ -1578,47 +1594,64 @@ impl<'a> NavScene<'a> {
         let n = l.fbm(px * 0.042 + t * 0.14);
 
         let mut bridge_mask = 1.0f32;
+        let mut vein_core = 0.0f32;
         if has_bridge_here && (self.sp_off_frac > 0.001 || self.row_off_frac > 0.001) {
             let sp_fade = if self.sp_off_frac > 0.001 {
-                let far_factor = smoothstep(20.0, 480.0, self.sp_off);
-                let fade_start = mix(0.68, 0.22, far_factor);
-                let fade_end = mix(1.08, 0.96, far_factor);
+                let far_factor = smoothstep(20.0, 460.0, self.sp_off);
+                let fade_start = mix(0.58, 0.16, far_factor);
+                let fade_end = mix(1.06, 0.94, far_factor);
                 let tip_fade = 1.0
                     - smoothstep(
                         fade_start,
                         fade_end,
                         l.sp_along + (0.5 - n) * 0.12 * smoothstep(0.1, 0.7, l.sp_along),
                     );
-                let far_dim = mix(1.0, 0.85, far_factor);
-                mix(1.0, tip_fade * far_dim, self.sp_off_frac)
+                let edge_fade = if self.sp_off_bot {
+                    1.0 - smoothstep(f.stage_height - 20.0, f.stage_height - 4.0, py)
+                } else {
+                    smoothstep(self.rail_top + 4.0, self.rail_top + 20.0, py)
+                };
+                let far_dim = mix(1.0, 0.82, far_factor);
+                mix(1.0, tip_fade * edge_fade * far_dim, self.sp_off_frac)
             } else {
                 1.0
             };
             let row_fade = if self.row_off_frac > 0.001 {
-                let far_factor = smoothstep(20.0, 480.0, self.row_off);
-                let fade_start = mix(0.68, 0.22, far_factor);
-                let fade_end = mix(1.08, 0.96, far_factor);
+                let far_factor = smoothstep(20.0, 460.0, self.row_off);
+                let fade_start = mix(0.58, 0.16, far_factor);
+                let fade_end = mix(1.06, 0.94, far_factor);
                 let tip_fade = 1.0
                     - smoothstep(
                         fade_start,
                         fade_end,
                         l.row_along + (0.5 - n) * 0.12 * smoothstep(0.1, 0.7, l.row_along),
                     );
-                let far_dim = mix(1.0, 0.85, far_factor);
-                mix(1.0, tip_fade * far_dim, self.row_off_frac)
+                let edge_fade = if self.row_off_bot {
+                    1.0 - smoothstep(f.stage_height - 20.0, f.stage_height - 4.0, py)
+                } else {
+                    smoothstep(f.header_height + 4.0, f.header_height + 20.0, py)
+                };
+                let far_dim = mix(1.0, 0.82, far_factor);
+                mix(1.0, tip_fade * edge_fade * far_dim, self.row_off_frac)
             } else {
                 1.0
             };
             let taper = sp_fade * row_fade;
-            if taper < 0.999 {
-                let on_vein = 1.0 - smoothstep(3.0, 24.0, (px - self.seam_x).abs());
-                if on_vein > 0.0 {
-                    let near_row = 1.0 - smoothstep(4.0, 18.0, d_row);
-                    let near_space = 1.0 - smoothstep(4.0, 18.0, d_space);
-                    let vein_only = on_vein
-                        * (1.0 - (near_row * self.row_in_view).max(near_space * self.sp_in_view));
+            let on_vein = 1.0 - smoothstep(3.0, 24.0, (px - self.seam_x).abs());
+            if on_vein > 0.0 {
+                let near_row = 1.0 - smoothstep(4.0, 18.0, d_row);
+                let near_space = 1.0 - smoothstep(4.0, 18.0, d_space);
+                let outside_bodies =
+                    1.0 - (near_row * self.row_in_view).max(near_space * self.sp_in_view);
+                if taper < 0.999 {
+                    let vein_only = on_vein * outside_bodies;
                     bridge_mask = mix(1.0, taper, vein_only);
                 }
+                let on_core = 1.0 - smoothstep(1.5, 8.0, (px - self.seam_x).abs());
+                vein_core = on_core
+                    * outside_bodies
+                    * (1.0 - self.goo_soft)
+                    * self.sp_off_frac.max(self.row_off_frac);
             }
         }
         let (qx, qy) = (px - self.center_x, py - self.center_y);
@@ -1676,7 +1709,8 @@ impl<'a> NavScene<'a> {
         let (rim, haze) = if d < -8.5 {
             (0.0, 0.0)
         } else {
-            let rim = (-soft(d, self.pixel) / mix(1.2, 1.35, self.is_light)).exp()
+            let d_rim = mix(d, d.max(0.0), vein_core * 0.88);
+            let rim = (-soft(d_rim, self.pixel) / mix(1.2, 1.35, self.is_light)).exp()
                 * mix(0.94, 1.0, self.is_light)
                 * self.breathe
                 * mix(1.0, shadow, 0.5);
@@ -1785,8 +1819,18 @@ pub fn nav_band(frame: &NavFrame, x_start: f32, x_end: f32) -> Option<(f32, f32)
     if scene.has_bridge() {
         let pad = scene.conduit_thick + NAV_MARGIN;
         include(
-            scene.y_s_clamp.min(scene.y_c_clamp) - pad,
-            scene.y_s_clamp.max(scene.y_c_clamp) + pad,
+            scene
+                .y_s_clamp
+                .min(scene.y_c_clamp)
+                .min(scene.y_vein_a)
+                .min(scene.y_vein_b)
+                - pad,
+            scene
+                .y_s_clamp
+                .max(scene.y_c_clamp)
+                .max(scene.y_vein_a)
+                .max(scene.y_vein_b)
+                + pad,
             scene.x_left.min(scene.seam_x) - pad,
             scene.x_right.max(scene.seam_x) + pad,
         );
@@ -2296,14 +2340,23 @@ mod tests {
         under_footer.rail_bottom = 470.0;
         assert_eq!(shade_nav(&under_footer, 30.0, 500.0, 0.5)[3], 0.0);
         assert_eq!(shade_nav(&under_footer, 78.0, 500.0, 0.5)[3], 0.0);
-        assert!(shade_nav(&under_footer, 59.5, 480.0, 0.5)[3] > 0.3);
+        let a_near_row = shade_nav(&under_footer, 59.5, 220.0, 0.5)[3];
+        let a_footer = shade_nav(&under_footer, 59.5, 480.0, 0.5)[3];
+        let a_taper = shade_nav(&under_footer, 59.5, 560.0, 0.5)[3];
+        let a_edge = shade_nav(&under_footer, 59.5, 598.0, 0.5)[3];
+        assert!(a_footer > 0.3, "footer seam alpha: {a_footer}");
+        assert!(
+            a_near_row > a_footer && a_footer > a_taper && a_taper > 0.1 && a_edge < 0.05,
+            "expected gradual fade to zero before stage edge: {a_near_row} {a_footer} {a_taper} {a_edge}"
+        );
         // Active channel near the top stays fully lit.
         assert!(shade_nav(&under_footer, 170.0, 140.0, 0.5)[3] > 0.85);
-        // Rail band extends into the footer zone to paint the left half of the seam conduit.
-        if let Some((_, b_bot)) = nav_band(&under_footer, 0.0, 60.0) {
+        // Rail and sidebar bands reach all the way to the stage bottom (no mid-beam cutoff).
+        for (x0, x1) in [(0.0, 60.0), (60.0, 290.0)] {
+            let (_, b_bot) = nav_band(&under_footer, x0, x1).expect("expected band");
             assert!(
-                b_bot > 470.0 && b_bot <= 600.0,
-                "unexpected rail band: {b_bot}"
+                (590.0..=600.0).contains(&b_bot),
+                "unexpected band for {x0}..{x1}: {b_bot}"
             );
         }
 

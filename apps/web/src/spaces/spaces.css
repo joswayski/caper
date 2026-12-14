@@ -407,7 +407,7 @@
 }
 .sidebar-sections-resize::before {
   position: absolute;
-  inset: 5px 0 auto;
+  inset: 5px 16px auto;
   height: 1px;
   background: var(--border);
   content: "";

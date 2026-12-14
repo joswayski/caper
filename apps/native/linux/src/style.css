@@ -567,7 +567,7 @@ paned.caper-split.horizontal > separator {
 paned.caper-split.vertical > separator {
   min-width: 1px;
   min-height: 1px;
-  margin: -4px 0;
+  margin: -4px 16px;
   padding: 4px 0;
   border: none;
   background-color: transparent;

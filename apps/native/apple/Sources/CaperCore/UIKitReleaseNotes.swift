@@ -14,7 +14,8 @@ import Observation
     private var wasReady = false
     private var wasActive = false
     private var lastRefresh: Date?
-    private var sheet: UIKitReleaseNotes?
+    private var frame: UIKitWorkspaceFrame?
+    private var presented: UIKitReleaseNotes?
     private var closing = false
     init(model: AppModel) { self.model = model; super.init(nibName: nil, bundle: nil) }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -33,7 +34,8 @@ import Observation
             center.removeObserver(self, name: UIApplication.willResignActiveNotification, object: nil)
             refreshGeneration += 1
             timer?.invalidate(); timer = nil; refresh?.cancel(); refresh = nil
-            speaking.stop(); sheet?.dismiss(animated: false); sheet = nil
+            // Taken away with the root, not read: it opens again next time.
+            speaking.stop(); let shown = frame; frame = nil; presented = nil; shown?.close()
         }
     }
     isolated deinit {
@@ -121,114 +123,193 @@ import Observation
     private func sync() {
         let display = model.whatsNew.presentation
         guard !closing else { return }
-        if display == nil { if sheet != nil { close() }; return }
+        if display == nil { if frame != nil { close() }; return }
         // While Settings is open, What's new opens over it (from its About section).
+        // Otherwise present from the real full-screen parent controller, never from this zero-framed helper.
         let settings = model.whatsNew.settingsOpen ? parent?.presentedViewController : nil
-        let host: UIViewController = settings ?? self
-        guard sheet == nil, view.window != nil, host.presentedViewController == nil,
+        let host: UIViewController = settings ?? parent ?? self
+        guard frame == nil, host.view.window != nil, host.presentedViewController == nil,
               settings != nil || parent?.presentedViewController == nil, let display else { return }
-        let sheet = UIKitReleaseNotes(notes: model.whatsNew, display: display) { [weak self] in self?.close() }
-        self.sheet = sheet
-        UIKitHosting.sheet(sheet, background: CaperTheme.surface)
-        // As tall as the notes (a tap above a short sheet closes it), and
-        // draggable to full height when they run longer.
-        let fit = UISheetPresentationController.Detent.custom(identifier: UIKitReleaseNotes.fit) { [weak sheet, weak self] context in
-            let maximum = context.maximumDetentValue
-            return MainActor.assumeIsolated {
-                guard let sheet else { return nil }
-                let width = sheet.view.bounds.width > 0 ? sheet.view.bounds.width : self?.view.window?.bounds.width ?? 390
-                return min(sheet.cachedFittingHeight(width: width), maximum)
-            }
-        }
-        sheet.sheetPresentationController?.detents = [fit, .large()]
-        host.present(sheet, animated: !CaperAccessibility.reduceMotion)
+        let notesView = UIKitReleaseNotes(notes: model.whatsNew, display: display) { [weak self] in self?.close() }
+        let modal = UIKitWorkspaceFrame(content: notesView, width: 520) { [weak self] in self?.finishDismiss() }
+        frame = modal
+        presented = notesView
+        host.present(modal, animated: false)
     }
     private func close() {
-        guard !closing, let sheet else { return }
-        closing = true; self.sheet = nil; model.whatsNew.dismiss(sheet.display); sheet.stop()
-        let complete: () -> Void = { [weak self] in self?.closing = false; self?.sync() }
-        // A swipe or a tap outside already took it away. Dismissing again
-        // would close Settings under it, or be dropped mid-transition without
-        // its completion, leaving `closing` set so it never opened again.
-        if sheet.view.window != nil, !sheet.isBeingDismissed, let presenter = sheet.presentingViewController {
-            presenter.dismiss(animated: false, completion: complete)
-        } else { complete() }
+        guard !closing, let modal = frame else { return }
+        closing = true
+        modal.close()
+    }
+    private func finishDismiss() {
+        let shown = presented
+        frame = nil
+        presented = nil
+        closing = false
+        if let shown { model.whatsNew.dismiss(shown.display) }
+        sync()
     }
 }
 
-@MainActor private final class UIKitReleaseNotes: UIKitMessageDialog {
-    static let fit = UISheetPresentationController.Detent.Identifier("whats-new-fit")
+@MainActor private final class UIKitReleaseNotes: UIViewController, UIKitFittedContent {
     private let notes: WhatsNewModel
     private(set) var display: WhatsNewDisplay
+    private let close: () -> Void
+    private var active = true
     /// Kept across renders so its "Copied" feedback and focus survive.
     private let version = UIKitVersionControl()
+    private let headerView = UIView()
+    private let scroll = UIScrollView()
+    private let body = UIStackView()
+    private let footerView = UIView()
     /// Pinned under the notes, so a long list never hides it.
     private var done: UIButton!
-    /// The fit detent's last measurement. Measuring lays out every note, and
-    /// the sheet resolves its detents many times while it moves.
-    private var fitted: (width: CGFloat, height: CGFloat)?
-    private var horizontalInsets: (CGFloat, CGFloat)?
+    private struct RenderSignature: Equatable {
+        let sequences: [Int64]?
+        let loading: Bool
+        let error: String?
+        let automatic: Bool
+    }
+    private var lastSignature: RenderSignature?
+
     init(notes: WhatsNewModel, display: WhatsNewDisplay, close: @escaping () -> Void) {
-        self.notes = notes; self.display = display; super.init(title: "What’s new", closeLabel: "Close What’s new", close: close)
+        self.notes = notes; self.display = display; self.close = close
+        super.init(nibName: nil, bundle: nil)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    /// Done, a swipe down or a tap outside closes it.
-    override var showsCloseButton: Bool { false }
+
     override func viewDidLoad() {
-        super.viewDidLoad(); view.accessibilityIdentifier = "whats-new"
-        // A normal-width button on the trailing edge, as on Android and web,
-        // rather than a full-width bar that outweighs a short note.
-        done = Self.button(display.automatic ? "Got it" : "Done", primary: true, action: close)
-        done.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 20, bottom: 8, trailing: 20)
-        done.translatesAutoresizingMaskIntoConstraints = false
-        let footer = UIView(), rule = UIView()
-        rule.backgroundColor = UIColor(CaperTheme.border); rule.translatesAutoresizingMaskIntoConstraints = false
-        footer.addSubview(rule); footer.addSubview(done)
-        NSLayoutConstraint.activate([
-            rule.topAnchor.constraint(equalTo: footer.topAnchor), rule.heightAnchor.constraint(equalToConstant: 1),
-            rule.leadingAnchor.constraint(equalTo: footer.leadingAnchor), rule.trailingAnchor.constraint(equalTo: footer.trailingAnchor),
-            done.topAnchor.constraint(equalTo: rule.bottomAnchor, constant: 12),
-            done.bottomAnchor.constraint(equalTo: footer.bottomAnchor, constant: -12),
-            done.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: -16),
-        ])
-        setFooter(footer)
-        observe()
-    }
-    /// The fit detent measures inside the safe area, which the sheet learns
-    /// once it is on screen. Only the side insets change what fits: the top
-    /// one changes on every frame of a drag.
-    override func viewSafeAreaInsetsDidChange() {
-        super.viewSafeAreaInsetsDidChange()
-        let insets = (view.safeAreaInsets.left, view.safeAreaInsets.right)
-        guard horizontalInsets.map({ $0 != insets }) ?? true else { return }
-        horizontalInsets = insets; fitted = nil
-        if view.window != nil, let sheet = sheetPresentationController { sheet.animateChanges { sheet.invalidateDetents() } }
-    }
-    func cachedFittingHeight(width: CGFloat) -> CGFloat {
-        if let fitted, fitted.width == width { return fitted.height }
-        let height = fittingHeight(width: width)
-        fitted = (width, height)
-        return height
-    }
-    override func render() {
-        fitted = nil
-        if display.releases == nil, let next = notes.presentation, next.id == display.id { display = next }
-        body.arrangedSubviews.forEach { body.removeArrangedSubview($0); $0.removeFromSuperview() }
+        super.viewDidLoad()
+        view.backgroundColor = UIColor(CaperTheme.surface)
+        overrideUserInterfaceStyle = CaperTheme.interfaceStyle
+        view.accessibilityIdentifier = "whats-new"
+
+        // Fixed header (matching web, Android, macOS, and Linux):
+        // face, "What's new" heading, and installed version stay anchored above the scroll area.
         let face = UIImageView(image: UIImage(named: "caper-face", in: caperResourceBundle, compatibleWith: nil))
         face.contentMode = .scaleAspectFit; face.isAccessibilityElement = false
-        // The face sits on the leading edge, as on the other clients, not
-        // centred across the sheet; the version follows right under it.
-        let faceRow = UIView(); face.translatesAutoresizingMaskIntoConstraints = false; faceRow.addSubview(face)
+        face.translatesAutoresizingMaskIntoConstraints = false
+        let faceRow = UIView(); faceRow.addSubview(face)
         NSLayoutConstraint.activate([
             face.widthAnchor.constraint(equalToConstant: 36), face.heightAnchor.constraint(equalToConstant: 36),
             face.leadingAnchor.constraint(equalTo: faceRow.leadingAnchor), face.topAnchor.constraint(equalTo: faceRow.topAnchor),
             face.bottomAnchor.constraint(equalTo: faceRow.bottomAnchor),
         ])
-        body.addArrangedSubview(faceRow); body.setCustomSpacing(6, after: faceRow)
-        body.addArrangedSubview(version); body.setCustomSpacing(20, after: version)
+        let titleLabel = UIKitMessageDialog.label("What’s new", size: 20, bold: true)
+        titleLabel.accessibilityTraits.insert(.header)
+        let headerStack = UIStackView(arrangedSubviews: [faceRow, titleLabel, version])
+        headerStack.axis = .vertical; headerStack.alignment = .fill; headerStack.spacing = 2
+        headerStack.setCustomSpacing(10, after: faceRow)
+        headerStack.translatesAutoresizingMaskIntoConstraints = false
+        headerView.backgroundColor = UIColor(CaperTheme.surface)
+        headerView.addSubview(headerStack)
+
+        let headerRule = UIView()
+        headerRule.backgroundColor = UIColor(CaperTheme.border)
+
+        scroll.alwaysBounceVertical = false
+        scroll.showsHorizontalScrollIndicator = false
+        scroll.keyboardDismissMode = .interactive
+        body.axis = .vertical; body.alignment = .fill; body.spacing = 14
+        body.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(body)
+
+        let footerRule = UIView()
+        footerRule.backgroundColor = UIColor(CaperTheme.border)
+
+        // A normal-width primary button on the trailing edge, as on web, Android, and macOS.
+        done = UIKitMessageDialog.button(display.automatic ? "Got it" : "Done", primary: true, action: close)
+        done.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 20, bottom: 8, trailing: 20)
+        done.accessibilityIdentifier = "whats-new-done"
+        done.translatesAutoresizingMaskIntoConstraints = false
+        footerView.backgroundColor = UIColor(CaperTheme.surface)
+        footerView.addSubview(done)
+
+        for child in [headerView, headerRule, scroll, footerRule, footerView] {
+            child.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(child)
+        }
+        NSLayoutConstraint.activate([
+            headerView.topAnchor.constraint(equalTo: view.topAnchor),
+            headerView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            headerView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            headerStack.topAnchor.constraint(equalTo: headerView.topAnchor, constant: 20),
+            headerStack.leadingAnchor.constraint(equalTo: headerView.leadingAnchor, constant: 20),
+            headerStack.trailingAnchor.constraint(equalTo: headerView.trailingAnchor, constant: -20),
+            headerStack.bottomAnchor.constraint(equalTo: headerView.bottomAnchor, constant: -16),
+
+            headerRule.topAnchor.constraint(equalTo: headerView.bottomAnchor),
+            headerRule.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            headerRule.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            headerRule.heightAnchor.constraint(equalToConstant: 1),
+
+            scroll.topAnchor.constraint(equalTo: headerRule.bottomAnchor),
+            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            scroll.bottomAnchor.constraint(equalTo: footerRule.topAnchor),
+
+            body.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 20),
+            body.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -20),
+            body.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 20),
+            body.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -20),
+            body.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -40),
+
+            footerRule.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            footerRule.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            footerRule.heightAnchor.constraint(equalToConstant: 1),
+            footerRule.bottomAnchor.constraint(equalTo: footerView.topAnchor),
+
+            footerView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            footerView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            footerView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            done.topAnchor.constraint(equalTo: footerView.topAnchor, constant: 14),
+            done.bottomAnchor.constraint(equalTo: footerView.bottomAnchor, constant: -14),
+            done.trailingAnchor.constraint(equalTo: footerView.trailingAnchor, constant: -20),
+        ])
+        observe()
+    }
+
+    func stop() { active = false }
+
+    func fittingHeight(width: CGFloat) -> CGFloat {
+        loadViewIfNeeded()
+        let cardWidth = max(1, width)
+        let innerWidth = max(1, cardWidth - 40)
+        func fit(_ target: UIView, width: CGFloat) -> CGFloat {
+            target.systemLayoutSizeFitting(
+                CGSize(width: width, height: UIView.layoutFittingCompressedSize.height),
+                withHorizontalFittingPriority: .required,
+                verticalFittingPriority: .fittingSizeLevel
+            ).height
+        }
+        return ceil(fit(headerView, width: cardWidth) + 1 + 20 + fit(body, width: innerWidth) + 20 + 1 + fit(footerView, width: cardWidth))
+    }
+
+    private func observe() {
+        guard active else { return }
+        withObservationTracking {
+            render()
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in self?.observe() }
+        }
+    }
+
+    private func render() {
+        if display.releases == nil, let next = notes.presentation, next.id == display.id { display = next }
+        let signature = RenderSignature(
+            sequences: display.releases?.map(\.sequence),
+            loading: notes.loading,
+            error: notes.error,
+            automatic: display.automatic
+        )
+        if lastSignature == signature { return }
+        lastSignature = signature
+
+        body.arrangedSubviews.forEach { body.removeArrangedSubview($0); $0.removeFromSuperview() }
         if let releases = display.releases {
             if releases.isEmpty {
-                let empty = Self.label("No release highlights for this version yet.")
+                let empty = UIKitMessageDialog.label("No release highlights for this version yet.", size: 14)
+                empty.textColor = UIColor(CaperTheme.muted)
                 body.addArrangedSubview(empty)
                 if let url = ReleaseChanges.url(from: nil, to: InstalledVersion.current.revision) {
                     body.setCustomSpacing(8, after: empty)
@@ -252,13 +333,16 @@ import Observation
                 }
                 if !release.highlights.isEmpty { body.addArrangedSubview(Self.selectable(release.highlights)) }
             }
-        } else if notes.loading { body.addArrangedSubview(Self.label("Loading release highlights…")) }
-        else if let error = notes.error {
-            body.addArrangedSubview(Self.label(error, error: true))
-            body.addArrangedSubview(Self.button("Retry") { [notes] in Task { await notes.refresh() } })
+        } else if notes.loading {
+            let loading = UIKitMessageDialog.label("Loading release highlights…", size: 14)
+            loading.textColor = UIColor(CaperTheme.muted)
+            body.addArrangedSubview(loading)
+        } else if let error = notes.error {
+            body.addArrangedSubview(UIKitMessageDialog.label(error, size: 14, error: true))
+            body.addArrangedSubview(UIKitMessageDialog.button("Retry") { [notes] in Task { await notes.refresh() } })
         }
         done.configuration?.title = display.automatic ? "Got it" : "Done"
-        if view.window != nil, let sheet = sheetPresentationController { sheet.animateChanges { sheet.invalidateDetents() } }
+        (parent as? UIKitWorkspaceFrame)?.view.setNeedsLayout()
     }
     /// A release's notes can be selected and copied, like text on web: one
     /// text view, so a selection runs from one highlight into the next.

@@ -252,7 +252,6 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
             glow.topAnchor.constraint(equalTo: railScroll.topAnchor),
             glow.leadingAnchor.constraint(equalTo: railScroll.leadingAnchor),
             glow.trailingAnchor.constraint(equalTo: railScroll.trailingAnchor),
-            glow.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             railFade.leadingAnchor.constraint(equalTo: railScroll.leadingAnchor),
             railFade.trailingAnchor.constraint(equalTo: railScroll.trailingAnchor, constant: -10),
             railFade.bottomAnchor.constraint(equalTo: railScroll.bottomAnchor),
@@ -386,6 +385,7 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
             card.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
             card.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -8),
             railFooter.bottomAnchor.constraint(equalTo: card.bottomAnchor),
+            glow.bottomAnchor.constraint(equalTo: card.bottomAnchor),
         ]
         [sidebarColumn, railRule, sidebarRule].forEach {
             $0.translatesAutoresizingMaskIntoConstraints = false
@@ -401,6 +401,7 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
             card.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             card.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             railFooter.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+            glow.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             sidebarColumn.topAnchor.constraint(equalTo: view.topAnchor),
             sidebarColumn.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             sidebarColumn.leadingAnchor.constraint(equalTo: card.leadingAnchor),
@@ -1717,7 +1718,7 @@ final class SectionDivider: UIView {
         line.translatesAutoresizingMaskIntoConstraints = false
         addSubview(line)
         NSLayoutConstraint.activate([
-            line.leadingAnchor.constraint(equalTo: leadingAnchor), line.trailingAnchor.constraint(equalTo: trailingAnchor),
+            line.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16), line.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
             line.centerYAnchor.constraint(equalTo: centerYAnchor), line.heightAnchor.constraint(equalToConstant: 1),
         ])
         isAccessibilityElement = true

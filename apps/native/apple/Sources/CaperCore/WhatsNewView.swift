@@ -211,8 +211,7 @@ private struct ReleaseLinkFeedback: ViewModifier {
                     }
                 }
                 Spacer()
-                Button("Close", action: close).accessibilityLabel("Close What’s new")
-            }.padding(22)
+            }.padding(EdgeInsets(top: 20, leading: 20, bottom: 16, trailing: 20))
             Divider().overlay(CaperTheme.border)
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
@@ -221,7 +220,8 @@ private struct ReleaseLinkFeedback: ViewModifier {
                             Text("No release highlights for this version yet.").foregroundStyle(CaperTheme.muted)
                         }
                         // Like captures: one list under the installed version; only older releases name theirs.
-                        ForEach(releases, id: \.sequence) { release in
+                        ForEach(Array(releases.enumerated()), id: \.element.sequence) { index, release in
+                            if index > 0 { Divider().overlay(CaperTheme.border) }
                             VStack(alignment: .leading, spacing: 12) {
                                 if release.revision != notes.revision,
                                    let url = URL(string: "https://github.com/joswayski/caper/commit/\(release.revision)") {
@@ -236,7 +236,6 @@ private struct ReleaseLinkFeedback: ViewModifier {
                                     }
                                 }
                             }
-                            Divider().overlay(CaperTheme.border)
                         }
                     } else if notes.loading {
                         ProgressView().accessibilityLabel("Loading release highlights")
@@ -245,12 +244,13 @@ private struct ReleaseLinkFeedback: ViewModifier {
                         Text(error).foregroundStyle(CaperTheme.error)
                         Button("Retry") { Task { await notes.refresh() } }
                     }
-                }.frame(maxWidth: .infinity, alignment: .leading).padding(22)
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(20)
             }
+            Divider().overlay(CaperTheme.border)
             HStack {
                 Spacer()
                 Button(display.automatic ? "Got it" : "Done", action: close).buttonStyle(CaperPrimaryButton())
-            }.padding(22)
+            }.padding(EdgeInsets(top: 14, leading: 20, bottom: 14, trailing: 20))
         }
         .font(CaperTheme.font(14)).foregroundStyle(CaperTheme.text)
         .background(CaperTheme.surface).preferredColorScheme(CaperTheme.colorScheme).tint(CaperTheme.terracottaBright)

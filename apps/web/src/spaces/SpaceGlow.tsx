@@ -428,10 +428,13 @@ void main() {
   bool hasBridgeHere = false;
   float spOff = 0.0;
   float spOffFrac = 0.0;
+  bool spOffBot = false;
   float rowOff = 0.0;
   float rowOffFrac = 0.0;
+  bool rowOffBot = false;
   float spAlong = 0.0;
   float rowAlong = 0.0;
+  float gooSoftVal = 0.0;
   float footFade = hasFooter ? (1. - ss(railBot - 8.0, railBot, p.y)) : 1.0;
   vec2 spHalf = mix(vec2(6., 6.), vec2(uHalf + 2.5), spPres);
   float xLeftRaw = uSpacePos.x + spHalf.x - 4.;
@@ -461,29 +464,32 @@ void main() {
 
       if (bridgeVis > 0.005 && (spInView > 0.005 || rowInView > 0.005)) {
         hasBridgeHere = true;
-        float ySClamp = clamp(yS, uRailTop - 24., uStageH + 24.);
-        float yCClamp = clamp(yC, uHeaderH - 16., uStageH + 24.);
+        gooSoftVal = gooSoft;
+        float ySClamp = clamp(yS, uRailTop + 4., uStageH - 4.);
+        float yCClamp = clamp(yC, uHeaderH + 4., uStageH - 4.);
         float turn = min(vDist * 0.45, mix(14.0, 5.5, farTight));
         float yMidS = yS + dir * turn;
         float yMidC = yC - dir * turn;
 
         // When either end scrolls off-screen, keep the conduit reaching all the way toward that
         // screen edge (including along the seam past the rail footer) while narrowing and
-        // dissolving through the fbm noise proportionally to off-screen distance.
+        // dissolving smoothly before the stage edge proportionally to off-screen distance.
         float offTop = max(0., uRailTop - yS);
         float botAnchor = hasFooter ? railBot : uStageH;
         float offBot = max(0., yS - botAnchor);
         spOff = max(offTop, offBot);
-        spOffFrac = ss(0., 140., spOff);
+        spOffFrac = ss(0., 48., spOff);
+        spOffBot = offBot > offTop;
 
-        float rowOffTop = max(0., uHeaderH - yC);
-        float rowOffBot = max(0., yC - uStageH);
-        rowOff = max(rowOffTop, rowOffBot);
-        rowOffFrac = ss(0., 140., rowOff);
+        float rOffTop = max(0., uHeaderH - yC);
+        float rOffBot = max(0., yC - uStageH);
+        rowOff = max(rOffTop, rOffBot);
+        rowOffFrac = ss(0., 48., rowOff);
+        rowOffBot = rOffBot > rOffTop;
 
-        float ySpEdge = offBot > offTop ? (uStageH + 24.) : (uRailTop - 24.);
+        float ySpEdge = offBot > offTop ? (uStageH - 4.) : (uRailTop + 4.);
         float yVeinA = spInView > 0.01
-          ? mix(yMidS, ySpEdge, ss(0., 48., spOff))
+          ? mix(yMidS, ySpEdge, spOffFrac)
           : ySClamp;
         float yVeinB = rowInView > 0.01 ? yMidC : yCClamp;
 
@@ -496,8 +502,8 @@ void main() {
           rowAlong = clamp((p.y - yMidS) * dir / span, 0.0, 1.0);
         }
 
-        float spWidthTaper = mix(1.0, 1.0 - 0.68 * ss(0.15, 1.0, spAlong), spOffFrac);
-        float rowWidthTaper = mix(1.0, 1.0 - 0.68 * ss(0.15, 1.0, rowAlong), rowOffFrac);
+        float spWidthTaper = mix(1.0, 1.0 - 0.82 * ss(0.08, 0.95, spAlong), spOffFrac);
+        float rowWidthTaper = mix(1.0, 1.0 - 0.82 * ss(0.08, 0.95, rowAlong), rowOffFrac);
         float conduitThick = mix(VEIN_THICK, 10.0, gooSoft) * bridgeVis * mix(0.82, 1.0, bothVis) * spWidthTaper * rowWidthTaper;
 
         float dPath = 1e5;
@@ -528,32 +534,44 @@ void main() {
   float n = fbm(vec2(p.x * .042 + uTime * .14, p.y * .042 - uTime * .1));
 
   float bridgeMask = 1.0;
+  float veinCore = 0.0;
   if (hasBridgeHere && (spOffFrac > 0.001 || rowOffFrac > 0.001)) {
     float spFade = 1.0;
     if (spOffFrac > 0.001) {
-      float farFactor = ss(20.0, 480.0, spOff);
-      float fadeStart = mix(0.68, 0.22, farFactor);
-      float fadeEnd = mix(1.08, 0.96, farFactor);
+      float farFactor = ss(20.0, 460.0, spOff);
+      float fadeStart = mix(0.58, 0.16, farFactor);
+      float fadeEnd = mix(1.06, 0.94, farFactor);
       float tipFade = 1.0 - ss(fadeStart, fadeEnd, spAlong + (0.5 - n) * 0.12 * ss(0.1, 0.7, spAlong));
-      float farDim = mix(1.0, 0.85, farFactor);
-      spFade = mix(1.0, tipFade * farDim, spOffFrac);
+      float edgeFade = spOffBot
+        ? (1.0 - ss(uStageH - 20.0, uStageH - 4.0, p.y))
+        : ss(uRailTop + 4.0, uRailTop + 20.0, p.y);
+      float farDim = mix(1.0, 0.82, farFactor);
+      spFade = mix(1.0, tipFade * edgeFade * farDim, spOffFrac);
     }
     float rowFade = 1.0;
     if (rowOffFrac > 0.001) {
-      float farFactor = ss(20.0, 480.0, rowOff);
-      float fadeStart = mix(0.68, 0.22, farFactor);
-      float fadeEnd = mix(1.08, 0.96, farFactor);
+      float farFactor = ss(20.0, 460.0, rowOff);
+      float fadeStart = mix(0.58, 0.16, farFactor);
+      float fadeEnd = mix(1.06, 0.94, farFactor);
       float tipFade = 1.0 - ss(fadeStart, fadeEnd, rowAlong + (0.5 - n) * 0.12 * ss(0.1, 0.7, rowAlong));
-      float farDim = mix(1.0, 0.85, farFactor);
-      rowFade = mix(1.0, tipFade * farDim, rowOffFrac);
+      float edgeFade = rowOffBot
+        ? (1.0 - ss(uStageH - 20.0, uStageH - 4.0, p.y))
+        : ss(uHeaderH + 4.0, uHeaderH + 20.0, p.y);
+      float farDim = mix(1.0, 0.82, farFactor);
+      rowFade = mix(1.0, tipFade * edgeFade * farDim, rowOffFrac);
     }
     float taper = spFade * rowFade;
-    if (taper < 0.999) {
-      float onVein = 1. - ss(3., 24., abs(p.x - seamX));
+    float onVein = 1. - ss(3., 24., abs(p.x - seamX));
+    if (onVein > 0.0) {
       float nearRow = 1. - ss(4., 18., dRow);
       float nearSpace = 1. - ss(4., 18., dSpace);
-      float veinOnly = onVein * (1. - max(nearRow * rowInView, nearSpace * spInView));
-      bridgeMask = mix(1.0, taper, veinOnly);
+      float outsideBodies = 1. - max(nearRow * rowInView, nearSpace * spInView);
+      if (taper < 0.999) {
+        float veinOnly = onVein * outsideBodies;
+        bridgeMask = mix(1.0, taper, veinOnly);
+      }
+      float onCore = 1. - ss(1.5, 8.0, abs(p.x - seamX));
+      veinCore = onCore * outsideBodies * (1.0 - gooSoftVal) * max(spOffFrac, rowOffFrac);
     }
   }
 
@@ -590,7 +608,8 @@ void main() {
   float leftGlow = exp(-max(p.x - (uRowPos.x - uRowHalf.x), 0.) / 100.);
   float wash = fill * mix(.122 + .045 * n + .10 * leftGlow, .215 + .11 * n, inRail) * breathe * mix(1.0, 0.85, isLight) * shadow;
 
-  float rim = exp(-soft(d) / mix(1.2, 1.35, isLight)) * mix(.94, 1.0, isLight) * breathe * mix(1., shadow, .5);
+  float dRim = mix(d, max(d, 0.), veinCore * 0.88);
+  float rim = exp(-soft(dRim) / mix(1.2, 1.35, isLight)) * mix(.94, 1.0, isLight) * breathe * mix(1., shadow, .5);
   float nSoft = ss(0.18, 0.82, n);
   float hazeReach = mix(15.5, 22.0, nSoft);
   float hazeWindow = 1.0 - ss(hazeReach * 0.22, hazeReach, d);
@@ -1105,6 +1124,12 @@ const SpaceGlow = memo(function SpaceGlow({
       if (rowPres.value > 0.005) {
         minY = Math.min(minY, Math.min(rowY.y, rowY.upper) - rowHH.value - NAV_MARGIN - 12);
         maxY = Math.max(maxY, Math.max(rowY.y, rowY.lower) + rowHH.value + NAV_MARGIN + 12);
+      }
+      if (spacePres.value > 0.005 && rowPres.value > 0.005) {
+        const botAnchor = railBottom > 0 && railBottom < stageH - 1 ? railBottom : stageH;
+        if (spaceY.y > botAnchor) maxY = stageH;
+        else if (spaceY.y < railTop) minY = Math.min(minY, railTop);
+        if (rowY.y > stageH) maxY = stageH;
       }
       const clampedMin = Math.max(0, Math.floor(minY / 64) * 64);
       const clampedMax = Math.min(stageH, Math.ceil(maxY / 64) * 64);

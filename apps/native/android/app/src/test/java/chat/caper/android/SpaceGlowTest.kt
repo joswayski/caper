@@ -224,17 +224,24 @@ class SpaceGlowTest {
         assertEquals(0f, SpaceGlow.shadeNav(underFooter, 78f, 500f, 0.5f)[3], 1e-4f)
         assertTrue(SpaceGlow.shadeNav(underFooter, 59.5f, 480f, 0.5f)[3] > 0.3f)
         assertTrue(SpaceGlow.shadeNav(underFooter, 180f, 140f, 0.5f)[3] > 0.85f)
-        // Off-screen space keeps reaching proportionally down toward the bottom edge while fading smoothly.
+        // Off-screen space reaches proportionally down toward the bottom edge and fades cleanly to zero before it.
         val nearRow = SpaceGlow.shadeNav(underFooter, 59.5f, 220f, 0.5f)[3]
-        val nearBottom = SpaceGlow.shadeNav(underFooter, 59.5f, 580f, 0.5f)[3]
+        val nearFooter = SpaceGlow.shadeNav(underFooter, 59.5f, 480f, 0.5f)[3]
+        val lowerTaper = SpaceGlow.shadeNav(underFooter, 59.5f, 560f, 0.5f)[3]
+        val atEdge = SpaceGlow.shadeNav(underFooter, 59.5f, 598f, 0.5f)[3]
         assertTrue("expected conduit near row > 0.5, got $nearRow", nearRow > 0.5f)
-        assertTrue("expected conduit near bottom > 0.15, got $nearBottom", nearBottom > 0.15f)
-        assertTrue("expected gradual fade ($nearRow > $nearBottom)", nearRow > nearBottom)
+        assertTrue("expected conduit near footer > 0.3, got $nearFooter", nearFooter > 0.3f)
+        assertTrue("expected lower taper > 0.1, got $lowerTaper", lowerTaper > 0.1f)
+        assertTrue("expected clean dissolve before edge (< 0.05), got $atEdge", atEdge < 0.05f)
+        assertTrue("expected gradual fade ($nearRow > $nearFooter > $lowerTaper > $atEdge)", nearRow > nearFooter && nearFooter > lowerTaper && lowerTaper > atEdge)
         // Outer haze drops to zero before NAV_MARGIN and at the outer edge (no hard box cutoff).
         assertTrue(SpaceGlow.shadeNav(underFooter, 180f, 140f + 22f + 24f, 0.5f)[3] < 1e-4f)
         assertTrue(SpaceGlow.shadeNav(underFooter, underFooter.totalWidth - 0.1f, 140f, 0.5f)[3] < 1e-3f)
-        SpaceGlow.navBand(underFooter, 0f, 60f)?.let { (_, bot) ->
-            assertTrue("expected rail band to extend into footer seam ($bot)", bot > 470f && bot <= 600f)
+        for ((x0, x1) in listOf(0f to 60f, 60f to 290f)) {
+            val band = SpaceGlow.navBand(underFooter, x0, x1)
+            assertNotNull("expected band for $x0..$x1", band)
+            val bot = band!!.second
+            assertTrue("expected band to reach stage bottom ($bot)", bot >= 590f && bot <= 600f)
         }
 
         val dmBesideFooter = SpaceGlow.NavFrame(

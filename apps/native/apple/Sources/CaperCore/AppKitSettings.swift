@@ -1134,22 +1134,26 @@ import SwiftUI
         done.keyEquivalent = "\r"
         done.setAccessibilityIdentifier("whats-new-done")
         let divider = AppKitKit.divider()
-        for view in [header, divider, scroll, done] as [NSView] { root.addSubview(view) }
+        let footerDivider = AppKitKit.divider()
+        for view in [header, divider, scroll, footerDivider, done] as [NSView] { root.addSubview(view) }
         NSLayoutConstraint.activate([
             header.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 22),
             header.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -22),
             header.topAnchor.constraint(equalTo: root.topAnchor, constant: 22),
             divider.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             divider.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            divider.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 22),
+            divider.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 18),
             scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             scroll.topAnchor.constraint(equalTo: divider.bottomAnchor),
             scrollHeight,
-            done.topAnchor.constraint(equalTo: scroll.bottomAnchor, constant: 22),
+            footerDivider.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            footerDivider.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            footerDivider.topAnchor.constraint(equalTo: scroll.bottomAnchor),
+            done.topAnchor.constraint(equalTo: footerDivider.bottomAnchor, constant: 14),
             done.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -22),
             done.widthAnchor.constraint(greaterThanOrEqualToConstant: 120),
-            done.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -22),
+            done.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14),
         ])
         return root
     }
@@ -1170,7 +1174,8 @@ import SwiftUI
                 }
             }
             // Like captures: one list under the installed version; only older releases name theirs.
-            for release in releases {
+            for (index, release) in releases.enumerated() {
+                if index > 0 { add(AppKitKit.divider()) }
                 var rows: [NSView] = []
                 if release.revision != notes.revision,
                    let url = URL(string: "https://github.com/joswayski/caper/commit/\(release.revision)") {
@@ -1183,7 +1188,6 @@ import SwiftUI
                 let release = AppKitKit.stack(rows, spacing: 12)
                 AppKitKit.fillWidth(notes, of: release)
                 add(release)
-                add(AppKitKit.divider())
             }
         } else if notes.loading {
             let spinner = NSProgressIndicator()

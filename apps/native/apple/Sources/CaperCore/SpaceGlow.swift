@@ -1000,17 +1000,29 @@ public enum SpaceGlow {
         let bridgeVis = smoothstep(0.15, 0.62, pairVis)
         if bridgeVis > 0.005 && (spInView > 0.005 || rowInView > 0.005) {
             let vDist = abs(f.spaceY - f.rowY)
+            let dir: Float = f.rowY >= f.spaceY ? 1 : -1
             let goo = 1 - smoothstep(10, 105, vDist)
             let gooSoft = goo * goo * (3 - 2 * goo)
+            let farTight = smoothstep(95, 230, vDist)
+            let turn = min(vDist * 0.45, mix(14, 5.5, farTight))
+            let yMidS = f.spaceY + dir * turn, yMidC = f.rowY - dir * turn
             let conduitThick = mix(veinThick, 10, gooSoft) * bridgeVis
             let pad = conduitThick + navMargin
-            let ysC = clamp(f.spaceY, railTop - 24, f.stageHeight + 24)
-            let ycC = clamp(f.rowY, f.headerHeight - 16, f.stageHeight + 24)
+            let ysC = clamp(f.spaceY, railTop + 4, f.stageHeight - 4)
+            let ycC = clamp(f.rowY, f.headerHeight + 4, f.stageHeight - 4)
+            let offTop = max(railTop - f.spaceY, 0)
+            let offBot = max(f.spaceY - (hasFooter ? railBottom : f.stageHeight), 0)
+            let spOffFrac = smoothstep(0, 48, max(offTop, offBot))
+            let ySpEdge: Float = offBot > offTop ? f.stageHeight - 4 : railTop + 4
+            let yVeinA = spInView > 0.01 ? mix(yMidS, ySpEdge, spOffFrac) : ysC
+            let yVeinB = rowInView > 0.01 ? yMidC : ycC
             let spHW = mix(6, f.tileHalf + 2.5, spPres)
             let rHW = mix(8, f.rowHalfW, rowPres)
             let xLeft = f.spaceX + spHW - 4, xRight = f.rowX - rHW + 5
             let seamX = clamp(f.railWidth - 0.5, min(xLeft, xRight), max(xLeft, xRight))
-            include(min(ysC, ycC) - pad, max(ysC, ycC) + pad, min(xLeft, seamX) - pad, max(xRight, seamX) + pad)
+            let vTop = min(min(ysC, ycC), min(yVeinA, yVeinB)) - pad
+            let vBot = max(max(ysC, ycC), max(yVeinA, yVeinB)) + pad
+            include(vTop, vBot, min(xLeft, seamX) - pad, max(xRight, seamX) + pad)
         }
         let minY: Float = xStart < f.railWidth ? min(railTop, 0) : 0
         let maxY: Float = f.stageHeight
@@ -1055,9 +1067,9 @@ public enum SpaceGlow {
         var dSpace: Float = 1e5
         var d = dRow
         var hasBridgeHere = false
-        var spOff: Float = 0, spOffFrac: Float = 0
-        var rowOff: Float = 0, rowOffFrac: Float = 0
-        var spAlong: Float = 0, rowAlong: Float = 0
+        var spOff: Float = 0, spOffFrac: Float = 0, spOffBot = false
+        var rowOff: Float = 0, rowOffFrac: Float = 0, rowOffBot = false
+        var spAlong: Float = 0, rowAlong: Float = 0, gooSoftVal: Float = 0
         var seamXForFoot = f.railWidth - 0.5
 
         let footFade: Float = hasFooter ? (1 - smoothstep(railBottom - 8, railBottom, py)) : 1
@@ -1080,21 +1092,26 @@ public enum SpaceGlow {
                     let dir: Float = yc >= ys ? 1 : -1
                     let goo = 1 - smoothstep(10, 105, vDist)
                     let gooSoft = goo * goo * (3 - 2 * goo)
+                    gooSoftVal = gooSoft
                     let farTight = smoothstep(95, 230, vDist)
                     let turn = min(vDist * 0.45, mix(14, 5.5, farTight))
                     let yMidS = ys + dir * turn, yMidC = yc - dir * turn
-                    let ysClamp = clamp(ys, railTop - 24, f.stageHeight + 24)
-                    let ycClamp = clamp(yc, f.headerHeight - 16, f.stageHeight + 24)
+                    let ysClamp = clamp(ys, railTop + 4, f.stageHeight - 4)
+                    let ycClamp = clamp(yc, f.headerHeight + 4, f.stageHeight - 4)
 
                     let offTop = max(railTop - ys, 0)
                     let offBot = max(ys - (hasFooter ? railBottom : f.stageHeight), 0)
                     spOff = max(offTop, offBot)
-                    spOffFrac = smoothstep(0, 140, spOff)
-                    rowOff = max(max(f.headerHeight - yc, 0), max(yc - f.stageHeight, 0))
-                    rowOffFrac = smoothstep(0, 140, rowOff)
+                    spOffFrac = smoothstep(0, 48, spOff)
+                    spOffBot = offBot > offTop
+                    let rOffTop = max(f.headerHeight - yc, 0)
+                    let rOffBot = max(yc - f.stageHeight, 0)
+                    rowOff = max(rOffTop, rOffBot)
+                    rowOffFrac = smoothstep(0, 48, rowOff)
+                    rowOffBot = rOffBot > rOffTop
 
-                    let ySpEdge: Float = offBot > offTop ? f.stageHeight + 24 : railTop - 24
-                    let yVeinA = spInView > 0.01 ? mix(yMidS, ySpEdge, smoothstep(0, 48, spOff)) : ysClamp
+                    let ySpEdge: Float = offBot > offTop ? f.stageHeight - 4 : railTop + 4
+                    let yVeinA = spInView > 0.01 ? mix(yMidS, ySpEdge, spOffFrac) : ysClamp
                     let yVeinB = rowInView > 0.01 ? yMidC : ycClamp
                     if spOffFrac > 0.001 && rowInView > 0.01 {
                         let span = max(abs(yVeinA - yMidC), 1)
@@ -1104,8 +1121,8 @@ public enum SpaceGlow {
                         let span = max(abs(yVeinB - yMidS), 1)
                         rowAlong = clamp((py - yMidS) * dir / span, 0, 1)
                     }
-                    let spWidthTaper = mix(1, 1 - 0.68 * smoothstep(0.15, 1.0, spAlong), spOffFrac)
-                    let rowWidthTaper = mix(1, 1 - 0.68 * smoothstep(0.15, 1.0, rowAlong), rowOffFrac)
+                    let spWidthTaper = mix(1, 1 - 0.82 * smoothstep(0.08, 0.95, spAlong), spOffFrac)
+                    let rowWidthTaper = mix(1, 1 - 0.82 * smoothstep(0.08, 0.95, rowAlong), rowOffFrac)
                     let drawVein = vDist > turn * 1.98 || spInView <= 0.01 || rowInView <= 0.01
                     let conduitThick = mix(veinThick, 10, gooSoft) * bridgeVis * mix(0.82, 1, spInView * rowInView) * spWidthTaper * rowWidthTaper
                     let kJoin = mix(mix(7.5, 4.2, farTight), 13.5, goo) * pairVis + 0.01
@@ -1132,38 +1149,48 @@ public enum SpaceGlow {
         let n = fbm(px * 0.042 + t * 0.14, py * 0.042 - t * 0.1)
 
         var bridgeMask: Float = 1
+        var veinCore: Float = 0
         if hasBridgeHere && (spOffFrac > 0.001 || rowOffFrac > 0.001) {
             let spFade: Float
             if spOffFrac > 0.001 {
-                let farFactor = smoothstep(20, 480, spOff)
-                let fadeStart = mix(0.68, 0.22, farFactor)
-                let fadeEnd = mix(1.08, 0.96, farFactor)
+                let farFactor = smoothstep(20, 460, spOff)
+                let fadeStart = mix(0.58, 0.16, farFactor)
+                let fadeEnd = mix(1.06, 0.94, farFactor)
                 let tipFade = 1 - smoothstep(fadeStart, fadeEnd, spAlong + (0.5 - n) * 0.12 * smoothstep(0.1, 0.7, spAlong))
-                let farDim = mix(1, 0.85, farFactor)
-                spFade = mix(1, tipFade * farDim, spOffFrac)
+                let edgeFade = spOffBot
+                    ? (1 - smoothstep(f.stageHeight - 20, f.stageHeight - 4, py))
+                    : smoothstep(railTop + 4, railTop + 20, py)
+                let farDim = mix(1, 0.82, farFactor)
+                spFade = mix(1, tipFade * edgeFade * farDim, spOffFrac)
             } else {
                 spFade = 1
             }
             let rowFade: Float
             if rowOffFrac > 0.001 {
-                let farFactor = smoothstep(20, 480, rowOff)
-                let fadeStart = mix(0.68, 0.22, farFactor)
-                let fadeEnd = mix(1.08, 0.96, farFactor)
+                let farFactor = smoothstep(20, 460, rowOff)
+                let fadeStart = mix(0.58, 0.16, farFactor)
+                let fadeEnd = mix(1.06, 0.94, farFactor)
                 let tipFade = 1 - smoothstep(fadeStart, fadeEnd, rowAlong + (0.5 - n) * 0.12 * smoothstep(0.1, 0.7, rowAlong))
-                let farDim = mix(1, 0.85, farFactor)
-                rowFade = mix(1, tipFade * farDim, rowOffFrac)
+                let edgeFade = rowOffBot
+                    ? (1 - smoothstep(f.stageHeight - 20, f.stageHeight - 4, py))
+                    : smoothstep(f.headerHeight + 4, f.headerHeight + 20, py)
+                let farDim = mix(1, 0.82, farFactor)
+                rowFade = mix(1, tipFade * edgeFade * farDim, rowOffFrac)
             } else {
                 rowFade = 1
             }
             let taper = spFade * rowFade
-            if taper < 0.999 {
-                let onVein = 1 - smoothstep(3, 24, abs(px - seamXForFoot))
-                if onVein > 0 {
-                    let nearRow = 1 - smoothstep(4, 18, dRow)
-                    let nearSpace = 1 - smoothstep(4, 18, dSpace)
-                    let veinOnly = onVein * (1 - max(nearRow * rowInView, nearSpace * spInView))
+            let onVein = 1 - smoothstep(3, 24, abs(px - seamXForFoot))
+            if onVein > 0 {
+                let nearRow = 1 - smoothstep(4, 18, dRow)
+                let nearSpace = 1 - smoothstep(4, 18, dSpace)
+                let outsideBodies = 1 - max(nearRow * rowInView, nearSpace * spInView)
+                if taper < 0.999 {
+                    let veinOnly = onVein * outsideBodies
                     bridgeMask = mix(1, taper, veinOnly)
                 }
+                let onCore = 1 - smoothstep(1.5, 8, abs(px - seamXForFoot))
+                veinCore = onCore * outsideBodies * (1 - gooSoftVal) * max(spOffFrac, rowOffFrac)
             }
         }
         let pairVis = spPres * rowPres
@@ -1205,7 +1232,8 @@ public enum SpaceGlow {
         let leftGlow = exp(-max(px - (f.rowX - f.rowHalfW), 0) / 100)
         let wash = fill * mix(0.122 + 0.045 * n + 0.10 * leftGlow, 0.215 + 0.11 * n, inRail)
             * breathe * mix(1, 0.85, isLight) * shadow
-        let rim = d < -8.5 ? 0 : exp(-soft(d, pixel) / mix(1.2, 1.35, isLight)) * mix(0.94, 1.0, isLight) * breathe * mix(1, shadow, 0.5)
+        let dRim = mix(d, max(d, 0), veinCore * 0.88)
+        let rim = d < -8.5 ? 0 : exp(-soft(dRim, pixel) / mix(1.2, 1.35, isLight)) * mix(0.94, 1.0, isLight) * breathe * mix(1, shadow, 0.5)
         let haze: Float
         if d >= 0 {
             let nSoft = smoothstep(0.18, 0.82, n)
@@ -1449,8 +1477,10 @@ public enum SpaceGlow {
         float d = d_row;
         bool has_bridge_here = false;
         float sp_off = 0.0f, sp_off_frac = 0.0f;
+        bool sp_off_bot = false;
         float row_off = 0.0f, row_off_frac = 0.0f;
-        float sp_along = 0.0f, row_along = 0.0f;
+        bool row_off_bot = false;
+        float sp_along = 0.0f, row_along = 0.0f, goo_soft_val = 0.0f;
         float seam_x_foot = rail_w - 0.5f;
 
         float foot_fade = has_footer > 0.5f ? (1.0f - nav_smooth_step(rail_bot - 8.0f, rail_bot, py)) : 1.0f;
@@ -1473,22 +1503,27 @@ public enum SpaceGlow {
                     float dir = row_y >= sp_y ? 1.0f : -1.0f;
                     float goo = 1.0f - nav_smooth_step(10.0f, 105.0f, v_dist);
                     float goo_soft = goo * goo * (3.0f - 2.0f * goo);
+                    goo_soft_val = goo_soft;
                     float far_tight = nav_smooth_step(95.0f, 230.0f, v_dist);
                     float turn = min(v_dist * 0.45f, mix(14.0f, 5.5f, far_tight));
                     float y_mid_s = sp_y + dir * turn;
                     float y_mid_c = row_y - dir * turn;
-                    float ys_clamp = clamp(sp_y, rail_top - 24.0f, stage_h + 24.0f);
-                    float yc_clamp = clamp(row_y, header_h - 16.0f, stage_h + 24.0f);
+                    float ys_clamp = clamp(sp_y, rail_top + 4.0f, stage_h - 4.0f);
+                    float yc_clamp = clamp(row_y, header_h + 4.0f, stage_h - 4.0f);
 
                     float off_top = max(rail_top - sp_y, 0.0f);
                     float off_bot = max(sp_y - mix(stage_h, rail_bot, has_footer), 0.0f);
                     sp_off = max(off_top, off_bot);
-                    sp_off_frac = nav_smooth_step(0.0f, 140.0f, sp_off);
-                    row_off = max(max(header_h - row_y, 0.0f), max(row_y - stage_h, 0.0f));
-                    row_off_frac = nav_smooth_step(0.0f, 140.0f, row_off);
+                    sp_off_frac = nav_smooth_step(0.0f, 48.0f, sp_off);
+                    sp_off_bot = off_bot > off_top;
+                    float r_off_top = max(header_h - row_y, 0.0f);
+                    float r_off_bot = max(row_y - stage_h, 0.0f);
+                    row_off = max(r_off_top, r_off_bot);
+                    row_off_frac = nav_smooth_step(0.0f, 48.0f, row_off);
+                    row_off_bot = r_off_bot > r_off_top;
 
-                    float y_sp_edge = off_bot > off_top ? (stage_h + 24.0f) : (rail_top - 24.0f);
-                    float y_vein_a = sp_in_view > 0.01f ? mix(y_mid_s, y_sp_edge, nav_smooth_step(0.0f, 48.0f, sp_off)) : ys_clamp;
+                    float y_sp_edge = off_bot > off_top ? (stage_h - 4.0f) : (rail_top + 4.0f);
+                    float y_vein_a = sp_in_view > 0.01f ? mix(y_mid_s, y_sp_edge, sp_off_frac) : ys_clamp;
                     float y_vein_b = row_in_view > 0.01f ? y_mid_c : yc_clamp;
                     if (sp_off_frac > 0.001f && row_in_view > 0.01f) {
                         float span = max(fabs(y_vein_a - y_mid_c), 1.0f);
@@ -1498,8 +1533,8 @@ public enum SpaceGlow {
                         float span = max(fabs(y_vein_b - y_mid_s), 1.0f);
                         row_along = clamp((py - y_mid_s) * dir / span, 0.0f, 1.0f);
                     }
-                    float sp_width_taper = mix(1.0f, 1.0f - 0.68f * nav_smooth_step(0.15f, 1.0f, sp_along), sp_off_frac);
-                    float row_width_taper = mix(1.0f, 1.0f - 0.68f * nav_smooth_step(0.15f, 1.0f, row_along), row_off_frac);
+                    float sp_width_taper = mix(1.0f, 1.0f - 0.82f * nav_smooth_step(0.08f, 0.95f, sp_along), sp_off_frac);
+                    float row_width_taper = mix(1.0f, 1.0f - 0.82f * nav_smooth_step(0.08f, 0.95f, row_along), row_off_frac);
                     bool draw_vein = v_dist > turn * 1.98f || sp_in_view <= 0.01f || row_in_view <= 0.01f;
                     float conduit_thick = mix(NAV_VEIN_THICK, 10.0f, goo_soft) * bridge_vis * mix(0.82f, 1.0f, sp_in_view * row_in_view) * sp_width_taper * row_width_taper;
                     float k_join = mix(mix(7.5f, 4.2f, far_tight), 13.5f, goo) * pair_vis + 0.01f;
@@ -1528,34 +1563,44 @@ public enum SpaceGlow {
         float n = nav_fbm(px * 0.042f + t * 0.14f, py * 0.042f - t * 0.1f);
 
         float bridge_mask = 1.0f;
+        float vein_core = 0.0f;
         if (has_bridge_here && (sp_off_frac > 0.001f || row_off_frac > 0.001f)) {
             float sp_fade = 1.0f;
             if (sp_off_frac > 0.001f) {
-                float far_factor = nav_smooth_step(20.0f, 480.0f, sp_off);
-                float fade_start = mix(0.68f, 0.22f, far_factor);
-                float fade_end = mix(1.08f, 0.96f, far_factor);
+                float far_factor = nav_smooth_step(20.0f, 460.0f, sp_off);
+                float fade_start = mix(0.58f, 0.16f, far_factor);
+                float fade_end = mix(1.06f, 0.94f, far_factor);
                 float tip_fade = 1.0f - nav_smooth_step(fade_start, fade_end, sp_along + (0.5f - n) * 0.12f * nav_smooth_step(0.1f, 0.7f, sp_along));
-                float far_dim = mix(1.0f, 0.85f, far_factor);
-                sp_fade = mix(1.0f, tip_fade * far_dim, sp_off_frac);
+                float edge_fade = sp_off_bot
+                    ? (1.0f - nav_smooth_step(stage_h - 20.0f, stage_h - 4.0f, py))
+                    : nav_smooth_step(rail_top + 4.0f, rail_top + 20.0f, py);
+                float far_dim = mix(1.0f, 0.82f, far_factor);
+                sp_fade = mix(1.0f, tip_fade * edge_fade * far_dim, sp_off_frac);
             }
             float row_fade = 1.0f;
             if (row_off_frac > 0.001f) {
-                float far_factor = nav_smooth_step(20.0f, 480.0f, row_off);
-                float fade_start = mix(0.68f, 0.22f, far_factor);
-                float fade_end = mix(1.08f, 0.96f, far_factor);
+                float far_factor = nav_smooth_step(20.0f, 460.0f, row_off);
+                float fade_start = mix(0.58f, 0.16f, far_factor);
+                float fade_end = mix(1.06f, 0.94f, far_factor);
                 float tip_fade = 1.0f - nav_smooth_step(fade_start, fade_end, row_along + (0.5f - n) * 0.12f * nav_smooth_step(0.1f, 0.7f, row_along));
-                float far_dim = mix(1.0f, 0.85f, far_factor);
-                row_fade = mix(1.0f, tip_fade * far_dim, row_off_frac);
+                float edge_fade = row_off_bot
+                    ? (1.0f - nav_smooth_step(stage_h - 20.0f, stage_h - 4.0f, py))
+                    : nav_smooth_step(header_h + 4.0f, header_h + 20.0f, py);
+                float far_dim = mix(1.0f, 0.82f, far_factor);
+                row_fade = mix(1.0f, tip_fade * edge_fade * far_dim, row_off_frac);
             }
             float taper = sp_fade * row_fade;
-            if (taper < 0.999f) {
-                float on_vein = 1.0f - nav_smooth_step(3.0f, 24.0f, fabs(px - seam_x_foot));
-                if (on_vein > 0.0f) {
-                    float near_row = 1.0f - nav_smooth_step(4.0f, 18.0f, d_row);
-                    float near_space = 1.0f - nav_smooth_step(4.0f, 18.0f, d_space);
-                    float vein_only = on_vein * (1.0f - max(near_row * row_in_view, near_space * sp_in_view));
+            float on_vein = 1.0f - nav_smooth_step(3.0f, 24.0f, fabs(px - seam_x_foot));
+            if (on_vein > 0.0f) {
+                float near_row = 1.0f - nav_smooth_step(4.0f, 18.0f, d_row);
+                float near_space = 1.0f - nav_smooth_step(4.0f, 18.0f, d_space);
+                float outside_bodies = 1.0f - max(near_row * row_in_view, near_space * sp_in_view);
+                if (taper < 0.999f) {
+                    float vein_only = on_vein * outside_bodies;
                     bridge_mask = mix(1.0f, taper, vein_only);
                 }
+                float on_core = 1.0f - nav_smooth_step(1.5f, 8.0f, fabs(px - seam_x_foot));
+                vein_core = on_core * outside_bodies * (1.0f - goo_soft_val) * max(sp_off_frac, row_off_frac);
             }
         }
         float pair_vis = sp_pres * row_pres;
@@ -1591,7 +1636,8 @@ public enum SpaceGlow {
         float left_glow = exp(-max(px - (row_x - row_hw_in), 0.0f) / 100.0f);
         float wash = fill * mix(0.122f + 0.045f * n + 0.10f * left_glow, 0.215f + 0.11f * n, in_rail)
             * breathe * mix(1.0f, 0.85f, is_light) * shadow;
-        float rim = d < -8.5f ? 0.0f : exp(-nav_soft(d, pixel) / mix(1.2f, 1.35f, is_light)) * mix(0.94f, 1.0f, is_light) * breathe * mix(1.0f, shadow, 0.5f);
+        float d_rim = mix(d, max(d, 0.0f), vein_core * 0.88f);
+        float rim = d < -8.5f ? 0.0f : exp(-nav_soft(d_rim, pixel) / mix(1.2f, 1.35f, is_light)) * mix(0.94f, 1.0f, is_light) * breathe * mix(1.0f, shadow, 0.5f);
         float haze = 0.0f;
         if (d >= 0.0f) {
             float n_soft = nav_smooth_step(0.18f, 0.82f, n);

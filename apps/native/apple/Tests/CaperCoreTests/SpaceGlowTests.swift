@@ -254,18 +254,28 @@ final class SpaceGlowTests: XCTestCase {
         XCTAssertEqual(SpaceGlow.shadeNav(underFooter, 78, 500, 0.5)[3], 0)
         XCTAssertGreaterThan(SpaceGlow.shadeNav(underFooter, 59.5, 480, 0.5)[3], 0.3)
         XCTAssertGreaterThan(SpaceGlow.shadeNav(underFooter, 168, 140, 0.5)[3], 0.85)
-        // Off-screen space keeps reaching proportionally down toward the bottom edge while fading smoothly.
+        // Off-screen space reaches proportionally down toward the bottom edge and fades cleanly to zero before it.
         let nearRow = SpaceGlow.shadeNav(underFooter, 59.5, 220, 0.5)[3]
-        let nearBottom = SpaceGlow.shadeNav(underFooter, 59.5, 580, 0.5)[3]
+        let nearFooter = SpaceGlow.shadeNav(underFooter, 59.5, 480, 0.5)[3]
+        let lowerTaper = SpaceGlow.shadeNav(underFooter, 59.5, 560, 0.5)[3]
+        let atEdge = SpaceGlow.shadeNav(underFooter, 59.5, 598, 0.5)[3]
         XCTAssertGreaterThan(nearRow, 0.5)
-        XCTAssertGreaterThan(nearBottom, 0.15)
-        XCTAssertGreaterThan(nearRow, nearBottom)
+        XCTAssertGreaterThan(nearFooter, 0.3)
+        XCTAssertGreaterThan(lowerTaper, 0.1)
+        XCTAssertLessThan(atEdge, 0.05)
+        XCTAssertGreaterThan(nearRow, nearFooter)
+        XCTAssertGreaterThan(nearFooter, lowerTaper)
+        XCTAssertGreaterThan(lowerTaper, atEdge)
         // Outer haze drops to zero before NAV_MARGIN and at the outer edge (no hard box cutoff).
         XCTAssertLessThan(SpaceGlow.shadeNav(underFooter, 168, 140 + 16 + 24, 0.5)[3], 1e-4)
         XCTAssertLessThan(SpaceGlow.shadeNav(underFooter, underFooter.totalWidth - 0.1, 140, 0.5)[3], 1e-3)
-        if let (_, bot) = SpaceGlow.navBand(underFooter, xStart: 0, xEnd: 60) {
-            XCTAssertGreaterThan(bot, 470)
-            XCTAssertLessThanOrEqual(bot, 600)
+        for (x0, x1) in [(Float(0), Float(60)), (Float(60), Float(280))] {
+            let band = SpaceGlow.navBand(underFooter, xStart: x0, xEnd: x1)
+            XCTAssertNotNil(band)
+            if let (_, bot) = band {
+                XCTAssertGreaterThanOrEqual(bot, 590)
+                XCTAssertLessThanOrEqual(bot, 600)
+            }
         }
 
         let dmBesideFooter = SpaceGlow.NavFrame(

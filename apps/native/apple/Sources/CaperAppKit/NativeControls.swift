@@ -666,7 +666,8 @@ final class NativeButton: NSButton, HoverSyncing {
     override func cursorUpdate(with event: NSEvent) { NSCursor.resizeUpDown.set() }
     override func draw(_ dirtyRect: NSRect) {
         (dragging || keyboardFocus ? NativeStyle.resizeHighlight : NativeStyle.border).setFill()
-        NSRect(x: 0, y: floor(bounds.midY), width: bounds.width, height: 1).fill()
+        let inset: CGFloat = 16
+        NSRect(x: inset, y: floor(bounds.midY), width: max(0, bounds.width - inset * 2), height: 1).fill()
     }
     func update(available: CGFloat, share: Double) {
         self.available = max(0, available)
