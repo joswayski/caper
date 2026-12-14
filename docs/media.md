@@ -6208,8 +6208,7 @@ returns the caller's own country (`{"country": "CA"}`, or `null`; never cached),
 so the stats page's Caper adds its squishes to that row and re-ranks the list
 as they happen (a country missing from a full top ten stays out, since its
 real total is unknown). `caper_squish_moods` still counts
-triggered moods and `caperFlings` dizzy flings, but the page shows neither. `customReactions` counts the reactions using a
-[custom emoji](#custom-emoji) and `customEmojis` the emoji spaces currently
+triggered moods and `caperFlings` dizzy flings, but the page shows neither. `customEmojis` counts the [custom emoji](#custom-emoji) spaces currently
 have; custom emoji never appear in `topReactions`, since their names and images
 belong to their spaces. The `/api/stats` response carries
 counts, country codes and `updatedAt` only, never names or per-space figures.

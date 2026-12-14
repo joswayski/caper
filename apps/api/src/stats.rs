@@ -39,8 +39,6 @@ struct Totals {
     channels: i64,
     messages: i64,
     reactions: i64,
-    /// Reactions with a space's custom emoji, a subset of reactions.
-    custom_reactions: i64,
     /// Custom emoji spaces have added (not removed).
     custom_emojis: i64,
     /// Recorded voice messages, a subset of messages.
@@ -462,8 +460,7 @@ async fn query(pool: &PgPool) -> Result<Totals, sqlx::Error> {
              WHERE r.deleted_at IS NULL
              GROUP BY r.emoji
          ), reaction_totals AS (
-             SELECT coalesce(sum(cnt), 0)::int8 AS reactions,
-                    coalesce(sum(cnt) FILTER (WHERE emoji LIKE 'custom:%'), 0)::int8 AS custom_reactions
+             SELECT coalesce(sum(cnt), 0)::int8 AS reactions
              FROM reaction_counts
          ), stays AS MATERIALIZED (
              -- A stay that starts after every earlier stay in its channel
@@ -498,7 +495,6 @@ async fn query(pool: &PgPool) -> Result<Totals, sqlx::Error> {
               WHERE c.deleted_at IS NULL AND s.deleted_at IS NULL AND NOT s.demo) AS channels,
              (SELECT count(*) FROM live) AS messages,
              reaction_totals.reactions,
-             reaction_totals.custom_reactions,
              (SELECT count(*) FROM public.space_emojis e JOIN public.spaces s ON s.id=e.space_id
               WHERE e.deleted_at IS NULL AND s.deleted_at IS NULL AND NOT s.demo) AS custom_emojis,
              files.voice_messages, files.attachments,

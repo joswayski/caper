@@ -4220,7 +4220,6 @@ async fn stats_count_live_records_of_all_time(pool: sqlx::PgPool) {
             "channels": 1,
             "messages": 3,
             "reactions": 27,
-            "customReactions": 6,
             "customEmojis": 1,
             "voiceMessages": 1,
             "attachments": 2,

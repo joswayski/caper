@@ -33,7 +33,6 @@ export type Stats = {
   /** Countries with the most Caper squishes, most first (two-letter codes); absent from older APIs. */
   caperCountries?: { country: string; squishes: number }[];
   /** Reactions with a space's custom emoji (part of `reactions`), and the custom emoji spaces have; absent from older APIs. */
-  customReactions?: number;
   customEmojis?: number;
   /** The most used standard emoji, most first; at most five. */
   topReactions: { emoji: string; count: number }[];
@@ -203,7 +202,6 @@ export default function StatsPage({ initial }: Readonly<{ initial: Stats | null 
               <Parts
                 parts={[
                   [stats.reactions, plural(stats.reactions, "reaction")],
-                  [stats.customReactions ?? 0, plural(stats.customReactions ?? 0, "custom emoji reaction")],
                   [stats.voiceMessages, plural(stats.voiceMessages, "voice message")],
                   [stats.attachments, plural(stats.attachments, "attachment")],
                 ]}
