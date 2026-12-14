@@ -114,7 +114,8 @@ class MentionCardUiTest {
         compose.onNodeWithContentDescription("Emojis, GIFs and stickers").performClick()
         compose.onNodeWithText("Search emoji").assertIsDisplayed()
         compose.runOnIdle { assertTrue(picking) }
-        compose.onNodeWithText("Search emoji").performTextInput("grinning-face")
+        // The "Search emoji" text is the placeholder; the field carries the same name as its description.
+        compose.onNode(hasSetTextAction() and hasContentDescription("Search emoji")).performTextInput("grinning-face")
         compose.onNodeWithContentDescription("grinning-face").performClick()
         compose.onNodeWithText("Keep this draft😀").assertIsDisplayed()
         compose.runOnIdle { assertEquals(false, picking); assertEquals(0, sends); visible.value = false }

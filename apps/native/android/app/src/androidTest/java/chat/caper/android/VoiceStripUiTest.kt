@@ -110,17 +110,17 @@ class VoiceStripUiTest {
         compose.onNodeWithContentDescription("In voice in #design, 2 people").assertExists()
         compose.onNodeWithContentDescription("speaking", substring = true, ignoreCase = true).assertDoesNotExist()
         compose.onNodeWithText("Maya", substring = true).assertDoesNotExist()
-        // Mute is its own 44dp control: it toggles without opening Browse.
-        // 42dp like the call drawer's controls; Compose still extends the touch target to 48dp.
+        // Mute is its own control: it toggles without opening Browse. 42dp like the call drawer's
+        // controls; Compose still extends the touch target to 48dp.
         compose.onNodeWithContentDescription("Mute microphone").assertIsEnabled().assertWidthIsAtLeast(42.dp).assertHeightIsAtLeast(42.dp).performClick()
         compose.runOnIdle { assertEquals(1, toggled); assertEquals(0, opened) }
         compose.onNodeWithContentDescription("Unmute microphone").assertIsEnabled()
         // Anything else opens Browse, where the call card is.
         compose.onNodeWithContentDescription("In voice in #design", substring = true).performClick()
         compose.runOnIdle { assertEquals(1, toggled); assertEquals(1, opened) }
-        // The strip has no Leave or Deafen: those live on the call card and the account bar.
-        compose.onNodeWithContentDescription("Disconnect").assertDoesNotExist()
-        compose.onNodeWithContentDescription("Deafen audio").assertDoesNotExist()
+        // Like the call drawer, the strip also carries Deafen and End call as their own controls.
+        compose.onNodeWithContentDescription("Deafen audio").assertIsEnabled()
+        compose.onNodeWithContentDescription("Disconnect").assertIsEnabled()
 
         // Like the account bar's, Mute waits while the Audio test holds the microphone.
         compose.runOnIdle { voice.value = voice.value.copy(monitoring = true) }
