@@ -1219,7 +1219,9 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                 if (mutable.value.restoring) {
                     withTimeoutOrNull(2_500L) { startupPrereqs?.join() }
                     preloadLandingMedia(history.messages)
-                    if (request != generation || accountRequest != accountGeneration || navigation != conversationOpeningRevision) return@launch
+                    // Already committed: only a newer conversation or account replaces it. Re-choosing the
+                    // space or conversation behind the loading screen must not leave it empty.
+                    if (committed != generation || accountRequest != accountGeneration) return@launch
                 }
                 mutable.value = mutable.value.copy(messages = mergeTimelinePins(history.messages), hasMoreMessages = history.hasMore, busy = false, messagesLoading = false, restoring = false)
                 openGateway(channel.id, history.cursor, committed, channel.joined)
@@ -1274,7 +1276,9 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                 if (mutable.value.restoring) {
                     withTimeoutOrNull(2_500L) { startupPrereqs?.join() }
                     preloadLandingMedia(history.messages)
-                    if (request != generation || accountRequest != accountGeneration || navigation != conversationOpeningRevision) return@launch
+                    // Already committed: only a newer conversation or account replaces it. Re-choosing the
+                    // space or conversation behind the loading screen must not leave it empty.
+                    if (committed != generation || accountRequest != accountGeneration) return@launch
                 }
                 mutable.value = mutable.value.copy(messages = mergeTimelinePins(history.messages), hasMoreMessages = history.hasMore, busy = false, messagesLoading = false, restoring = false)
                 openGateway(conversation.id, history.cursor, committed)
