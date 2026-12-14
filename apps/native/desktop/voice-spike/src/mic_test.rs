@@ -2553,11 +2553,14 @@ mod tests {
                 ((t * 440.0 * std::f32::consts::TAU).sin() * 14_000.0) as i16
             })
             .collect();
-        let (natural_a, enhanced_a) = process_sample(&raw, 100, 65).unwrap();
-        let enhanced_fast = contour_for_gain(&natural_a, 100, 65);
+        let (clean, enhanced_a) = process_sample(&raw, 100, 65).unwrap();
+        let enhanced_fast = contour_for_gain(&clean, 100, 65);
         assert_eq!(enhanced_a, enhanced_fast);
-        let enhanced_other = contour_for_gain(&natural_a, 100, 95);
-        assert_ne!(enhanced_a, enhanced_other);
+        // Changing enhancement strength must alter non-silent input on the contour fast path
+        // (independent of whether DPDFNet-8 suppresses a pure sine tone to silence).
+        let contour_low = contour_for_gain(&raw, 100, 20);
+        let contour_high = contour_for_gain(&raw, 100, 95);
+        assert_ne!(contour_low, contour_high);
 
         // Reusing one processor via `reset()` must yield identical output.
         let mut proc = ProcessedVoice::rnnoise();
