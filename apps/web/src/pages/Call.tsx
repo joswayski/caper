@@ -3475,9 +3475,9 @@ export default function Call({
                       </div>
                     </div>
 
-                    <LazyBoundary resetKey={`${state.noiseSuppression}:${deviceId}`}>
+                    <LazyBoundary resetKey={deviceId}>
                       <MicPlayback
-                        key={`${state.noiseSuppression}:${deviceId}`}
+                        key={deviceId}
                         stream={state.monitorStream}
                         preparing={actionPending}
                         onRequestMonitor={

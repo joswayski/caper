@@ -130,6 +130,11 @@ impl Dpdfnet {
         Ok(())
     }
 
+    pub fn reset(&mut self) -> Result<(), String> {
+        self.stream = DpdfnetStream::new(initial_state()?);
+        Ok(())
+    }
+
     pub fn process(&mut self, hop: &[f32; HOP]) -> Result<[f32; HOP], String> {
         self.stream
             .process_into(hop, |spec, state, spec_out, state_out| {

@@ -35,9 +35,9 @@ pub(super) struct AudioDialog {
     wave: gtk::DrawingArea,
     wave_hint: gtk::Label,
     microphone_error: gtk::Label,
-    transport_bar: gtk::Box,
+    controls_hint: gtk::Label,
     play_button: gtk::Button,
-    duration_label: gtk::Label,
+    mode_box: gtk::Box,
     natural_button: gtk::Button,
     enhanced_button: gtk::Button,
     silent_error: gtk::Label,
@@ -277,14 +277,9 @@ impl App {
         studio_copy.append(&subtitle);
         studio_head.append(&studio_copy);
 
-        let elapsed = label("", &["strong"]);
+        let elapsed = label("", &["muted", "small"]);
         elapsed.set_valign(gtk::Align::Center);
         studio_head.append(&elapsed);
-
-        let microphone_button = gtk::Button::with_label("Record test");
-        microphone_button.add_css_class("primary");
-        microphone_button.set_valign(gtk::Align::Center);
-        studio_head.append(&microphone_button);
         studio.append(&studio_head);
 
         // One unified Multi-strata waveform stage (live + scrubbable playback).
@@ -294,10 +289,7 @@ impl App {
         wave.set_content_height(84);
         wave.set_hexpand(true);
         wave_overlay.set_child(Some(&wave));
-        let wave_hint = label(
-            "Press Record test and speak a few words",
-            &["muted", "small"],
-        );
+        let wave_hint = label("Press Mic test and speak a few words", &["muted", "small"]);
         wave_hint.set_halign(gtk::Align::Center);
         wave_hint.set_valign(gtk::Align::Center);
         wave_hint.set_can_target(false);
@@ -343,7 +335,9 @@ impl App {
                             cr, width, height, peaks, progress, &seed,
                         );
                     }
-                    MicrophoneState::Idle | MicrophoneState::Preparing => {
+                    MicrophoneState::Idle
+                    | MicrophoneState::Preparing
+                    | MicrophoneState::Finishing => {
                         let mid = f64::from(height) / 2.0;
                         cr.set_source_rgba(0.55, 0.62, 0.68, 0.25);
                         cr.set_line_width(1.5);
@@ -355,55 +349,81 @@ impl App {
             });
         }
         {
-            let click = gtk::GestureClick::new();
-            let weak = Rc::downgrade(self);
-            let mode_ref = sample_mode.clone();
-            let wave_ref = wave.downgrade();
-            click.connect_pressed(move |_, _, x, _| {
-                let Some(app) = weak.upgrade() else {
-                    return;
-                };
-                let Some(area) = wave_ref.upgrade() else {
-                    return;
-                };
-                let w = f64::from(area.width());
-                if w <= 0.0 {
-                    return;
-                }
-                let frac = (x / w).clamp(0.0, 0.99) as f32;
-                {
-                    let mut voice = app.voice.borrow_mut();
-                    if matches!(
-                        voice.microphone,
-                        MicrophoneState::Ready(_) | MicrophoneState::Playing { .. }
-                    ) {
-                        voice.play_mic_sample_from(mode_ref.get(), frac);
+            let seek_at = {
+                let weak = Rc::downgrade(self);
+                let mode_ref = sample_mode.clone();
+                let wave_ref = wave.downgrade();
+                Rc::new(move |x: f64| {
+                    let Some(app) = weak.upgrade() else {
+                        return;
+                    };
+                    let Some(area) = wave_ref.upgrade() else {
+                        return;
+                    };
+                    let w = f64::from(area.width());
+                    if w <= 0.0 {
+                        return;
                     }
-                }
-                app.render_audio();
+                    let frac = (x / w).clamp(0.0, 0.99) as f32;
+                    {
+                        let mut voice = app.voice.borrow_mut();
+                        if matches!(
+                            voice.microphone,
+                            MicrophoneState::Ready(_)
+                                | MicrophoneState::Playing { .. }
+                                | MicrophoneState::Processing(_)
+                        ) {
+                            voice.play_mic_sample_from(mode_ref.get(), frac);
+                        }
+                    }
+                    app.render_audio();
+                })
+            };
+            let drag = gtk::GestureDrag::new();
+            let origin = Rc::new(Cell::new(0.0f64));
+            let origin_begin = origin.clone();
+            let seek_begin = seek_at.clone();
+            drag.connect_drag_begin(move |_, x, _| {
+                origin_begin.set(x);
+                seek_begin(x);
             });
-            wave.add_controller(click);
+            let origin_update = origin.clone();
+            drag.connect_drag_update(move |_, dx, _| {
+                seek_at(origin_update.get() + dx);
+            });
+            wave.add_controller(drag);
         }
 
-        // Inline playback transport + segmented Natural | Enhanced switch.
-        let transport_bar = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-        transport_bar.set_visible(false);
+        // Fixed-height controls bar: always visible so switching between idle,
+        // recording, and playback causes zero layout shift.
+        let controls_bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let play_button = gtk::Button::with_label("Play");
         play_button.add_css_class("primary");
-        transport_bar.append(&play_button);
-        let duration_label = label("", &["muted", "small"]);
-        duration_label.set_hexpand(true);
-        duration_label.set_xalign(0.0);
-        transport_bar.append(&duration_label);
+        play_button.set_visible(false);
+        controls_bar.append(&play_button);
+
+        let microphone_button = gtk::Button::with_label("Mic test");
+        microphone_button.add_css_class("primary");
+        microphone_button.set_valign(gtk::Align::Center);
+        controls_bar.append(&microphone_button);
+
+        let controls_spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        controls_spacer.set_hexpand(true);
+        controls_bar.append(&controls_spacer);
+
+        let controls_hint = label("Only you can hear this", &["muted", "small"]);
+        controls_hint.set_valign(gtk::Align::Center);
+        controls_bar.append(&controls_hint);
 
         let mode_box = gtk::Box::new(gtk::Orientation::Horizontal, 2);
         mode_box.add_css_class("audio-mode-switch");
+        mode_box.set_visible(false);
         let natural_button = gtk::Button::with_label("Natural");
         let enhanced_button = gtk::Button::with_label("Enhanced");
         mode_box.append(&natural_button);
         mode_box.append(&enhanced_button);
-        transport_bar.append(&mode_box);
-        studio.append(&transport_bar);
+        controls_bar.append(&mode_box);
+        studio.append(&controls_bar);
 
         let silent_error = label(
             "No audio detected. Check your microphone and try again.",
@@ -503,7 +523,16 @@ impl App {
             btn.connect_clicked(move |_| {
                 if let Some(app) = weak.upgrade() {
                     mode_ref.set(enhanced);
-                    app.voice.borrow_mut().play_mic_sample_from(enhanced, 0.0);
+                    {
+                        let mut voice = app.voice.borrow_mut();
+                        let start = if matches!(voice.microphone, MicrophoneState::Playing { .. }) {
+                            let cur = voice.mic_playback_progress();
+                            if cur >= 0.98 { 0.0 } else { cur }
+                        } else {
+                            0.0
+                        };
+                        voice.play_mic_sample_from(enhanced, start);
+                    }
                     app.render_audio();
                 }
             });
@@ -552,9 +581,9 @@ impl App {
                 wave,
                 wave_hint,
                 microphone_error,
-                transport_bar,
+                controls_hint,
                 play_button,
-                duration_label,
+                mode_box,
                 natural_button,
                 enhanced_button,
                 silent_error,
@@ -568,11 +597,14 @@ impl App {
         root
     }
 
-    /// Arms the ~30 fps animation timer while a mic or speaker test is active.
+    /// Arms the ~30 fps animation timer only while recording or playing back.
     fn ensure_audio_meter(self: &Rc<Self>, dialog: &AudioDialog) {
         let active = {
             let voice = self.voice.borrow();
-            !matches!(voice.microphone, MicrophoneState::Idle) || voice.speaker_testing
+            matches!(
+                voice.microphone,
+                MicrophoneState::Recording(_) | MicrophoneState::Playing { .. }
+            )
         };
         if !active || dialog.meter_timer.borrow().is_some() {
             return;
@@ -595,7 +627,10 @@ impl App {
             app.render_audio();
             let still_active = {
                 let voice = app.voice.borrow();
-                !matches!(voice.microphone, MicrophoneState::Idle) || voice.speaker_testing
+                matches!(
+                    voice.microphone,
+                    MicrophoneState::Recording(_) | MicrophoneState::Playing { .. }
+                )
             };
             if !still_active {
                 if let Some(open) = app.audio.borrow().as_ref() {
@@ -651,15 +686,24 @@ impl App {
         }
         let capturing = matches!(
             voice.microphone,
-            MicrophoneState::Preparing | MicrophoneState::Recording(_)
+            MicrophoneState::Preparing | MicrophoneState::Recording(_) | MicrophoneState::Finishing
         );
         dialog.syncing.set(true);
         for picker in &dialog.pickers {
-            let (preferred, devices) = if picker.input {
-                (&voice.preferences.input, &voice.inputs)
+            let (preferred, devices, default_name) = if picker.input {
+                (
+                    &voice.preferences.input,
+                    &voice.inputs,
+                    &voice.default_input,
+                )
             } else {
-                (&voice.preferences.output, &voice.outputs)
+                (
+                    &voice.preferences.output,
+                    &voice.outputs,
+                    &voice.default_output,
+                )
             };
+            let has_devices = !devices.is_empty() || default_name.is_some();
             let (mut ids, mut names): (Vec<_>, Vec<_>) =
                 choices[usize::from(!picker.input)].iter().cloned().unzip();
             let selected = match voice.chosen_device_row(picker.input) {
@@ -687,13 +731,15 @@ impl App {
             picker
                 .list
                 .set_tooltip_text(capturing.then_some("Stop recording to change devices."));
-            picker.hint.set_label(if !devices.is_empty() {
-                ""
-            } else if voice.refreshing_devices {
-                "Finding devices…"
-            } else {
-                "No devices found. Check system audio settings."
-            });
+            picker
+                .hint
+                .set_label(if has_devices || voice.device_error.is_some() {
+                    ""
+                } else if voice.refreshing_devices {
+                    "Finding devices…"
+                } else {
+                    "No devices found. Check system audio settings."
+                });
             picker.hint.set_visible(!picker.hint.label().is_empty());
         }
         let preferences = &voice.preferences;
@@ -727,44 +773,77 @@ impl App {
         dialog.speaker_error.set_visible(voice.speaker_failed);
 
         let state = voice.microphone.clone();
+        let progress = voice.mic_playback_progress();
+        let format_clock = |secs: f32| {
+            let whole = secs.max(0.0).round() as u32;
+            format!("{}:{:02}", whole / 60, whole % 60)
+        };
         let recording = match state {
             MicrophoneState::Recording(started) => Some(started),
             _ => None,
         };
-        dialog.title.set_label(if recording.is_some() {
-            "Recording…"
-        } else {
-            "Microphone check"
-        });
-        let elapsed_str = recording.map_or_else(String::new, |started| {
-            format!("{:.1}s", started.elapsed().as_secs_f32().min(30.0))
-        });
+        dialog.title.set_label("Microphone check");
+        let (recorded, playing) = match state {
+            MicrophoneState::Ready(recorded) | MicrophoneState::Processing(recorded) => {
+                (Some(recorded), false)
+            }
+            MicrophoneState::Playing { recorded, .. } => (Some(recorded), true),
+            _ => (None, false),
+        };
+        let elapsed_str = match &state {
+            MicrophoneState::Recording(started) => {
+                format!("{:.1}s", started.elapsed().as_secs_f32().min(30.0))
+            }
+            MicrophoneState::Finishing => "Finishing…".into(),
+            MicrophoneState::Playing { recorded, .. } => format!(
+                "{} / {}",
+                format_clock(recorded.seconds * progress),
+                format_clock(recorded.seconds)
+            ),
+            MicrophoneState::Ready(recorded) | MicrophoneState::Processing(recorded) => {
+                format_clock(recorded.seconds)
+            }
+            _ => String::new(),
+        };
         dialog.elapsed.set_label(&elapsed_str);
         dialog.elapsed.set_visible(!elapsed_str.is_empty());
-        dialog.strength.set_sensitive(recording.is_none());
-
-        let has_clip = matches!(
+        dialog.strength.set_sensitive(!matches!(
             state,
-            MicrophoneState::Ready(_)
-                | MicrophoneState::Playing { .. }
-                | MicrophoneState::Processing(_)
-        );
+            MicrophoneState::Recording(_) | MicrophoneState::Finishing
+        ));
+
+        let has_clip = recorded.is_some();
         let (text, busy) = match state {
             MicrophoneState::Recording(_) => ("Stop recording", false),
-            MicrophoneState::Preparing | MicrophoneState::Processing(_) => ("Preparing…", true),
+            MicrophoneState::Preparing => ("Connecting…", true),
+            MicrophoneState::Finishing => ("Finishing…", true),
             _ if has_clip => ("Record again", false),
-            _ => ("Record test", false),
+            _ => ("Mic test", false),
         };
         dialog.microphone_button.set_label(text);
         dialog.microphone_button.set_sensitive(!busy);
+        if has_clip {
+            dialog.microphone_button.remove_css_class("primary");
+            dialog.microphone_button.remove_css_class("danger");
+        } else if recording.is_some() {
+            dialog.microphone_button.remove_css_class("primary");
+            dialog.microphone_button.add_css_class("danger");
+        } else {
+            dialog.microphone_button.remove_css_class("danger");
+            dialog.microphone_button.add_css_class("primary");
+        }
 
         let hint = match state {
             MicrophoneState::Preparing => "Connecting to microphone…",
-            MicrophoneState::Idle => "Press Record test and speak a few words",
+            MicrophoneState::Finishing => "Finishing recording…",
+            MicrophoneState::Idle => "Press Mic test and speak a few words",
             _ => "",
         };
         dialog.wave_hint.set_label(hint);
         dialog.wave_hint.set_visible(!hint.is_empty());
+        dialog
+            .wave
+            .set_cursor_from_name(has_clip.then_some("pointer"));
 
         let microphone_error = voice.microphone_error.clone().unwrap_or_default();
         dialog.microphone_error.set_label(&microphone_error);
@@ -772,21 +851,21 @@ impl App {
             .microphone_error
             .set_visible(!microphone_error.is_empty());
 
-        let (recorded, playing, processing) = match state {
-            MicrophoneState::Ready(recorded) => (Some(recorded), false, false),
-            MicrophoneState::Playing { recorded, .. } => (Some(recorded), true, false),
-            MicrophoneState::Processing(recorded) => (Some(recorded), false, true),
-            _ => (None, false, false),
-        };
-        dialog.transport_bar.set_visible(recorded.is_some());
+        dialog.play_button.set_visible(has_clip);
+        dialog.mode_box.set_visible(has_clip);
+        dialog.controls_hint.set_visible(!has_clip);
+        if !has_clip {
+            dialog.controls_hint.set_label(if recording.is_some() {
+                "Up to 30s"
+            } else {
+                "Only you can hear this"
+            });
+        }
         if let Some(recorded) = recorded {
             dialog
                 .play_button
                 .set_label(if playing { "Stop" } else { "Play" });
-            dialog.play_button.set_sensitive(!processing);
-            dialog
-                .duration_label
-                .set_label(&format!("{:.1}s", recorded.seconds));
+            dialog.play_button.set_sensitive(true);
             let mode = dialog.sample_mode.get();
             if !mode {
                 dialog.natural_button.add_css_class("selected");
@@ -795,12 +874,8 @@ impl App {
                 dialog.natural_button.remove_css_class("selected");
                 dialog.enhanced_button.add_css_class("selected");
             }
-            dialog.enhanced_button.set_label(if processing {
-                "Enhancing…"
-            } else {
-                "Enhanced"
-            });
-            dialog.enhanced_button.set_sensitive(!processing);
+            dialog.enhanced_button.set_label("Enhanced");
+            dialog.enhanced_button.set_sensitive(true);
             dialog.silent_error.set_visible(recorded.silent);
         } else {
             dialog.silent_error.set_visible(false);
@@ -1019,7 +1094,7 @@ impl App {
         let voice = self.voice.borrow();
         if matches!(
             voice.microphone,
-            MicrophoneState::Preparing | MicrophoneState::Recording(_)
+            MicrophoneState::Preparing | MicrophoneState::Recording(_) | MicrophoneState::Finishing
         ) {
             body.append(&label("Stop recording to change devices.", &["small"]));
             return;
@@ -1028,10 +1103,10 @@ impl App {
             if input { "Microphone" } else { "Audio output" },
             &["muted", "small", "strong"],
         ));
-        let devices = if input {
-            voice.inputs.clone()
+        let has_devices = if input {
+            !voice.inputs.is_empty() || voice.default_input.is_some()
         } else {
-            voice.outputs.clone()
+            !voice.outputs.is_empty() || voice.default_output.is_some()
         };
         let refreshing = voice.refreshing_devices;
         let error = voice.device_error.clone();
@@ -1071,15 +1146,17 @@ impl App {
             });
             body.append(&choice);
         }
-        if refreshing && devices.is_empty() {
-            body.append(&label("Finding devices…", &["muted", "small"]));
-        } else if devices.is_empty() {
-            let none = label(
-                "No devices found. Check system audio settings.",
-                &["muted", "small"],
-            );
-            none.set_wrap(true);
-            body.append(&none);
+        if !has_devices && error.is_none() {
+            if refreshing {
+                body.append(&label("Finding devices…", &["muted", "small"]));
+            } else {
+                let none = label(
+                    "No devices found. Check system audio settings.",
+                    &["muted", "small"],
+                );
+                none.set_wrap(true);
+                body.append(&none);
+            }
         }
         if let Some(error) = error {
             let text = label(&error, &["error", "small"]);

@@ -1027,7 +1027,43 @@
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
+  min-height: 36px;
   gap: 12px;
+}
+.mic-clock-readout {
+  flex: none;
+  color: var(--text-muted);
+  font-size: 0.78rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.mic-again-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface-raised);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background-color var(--motion-hover) var(--ease-hover),
+    border-color var(--motion-hover) var(--ease-hover);
+}
+.mic-again-button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+@media (hover: hover) {
+  .mic-again-button:hover:not(:disabled) {
+    background: var(--surface-hover);
+  }
 }
 .mic-studio-hint {
   color: var(--text-muted);

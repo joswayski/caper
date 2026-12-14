@@ -72,6 +72,47 @@ impl ProcessedVoice {
         self.diagnostics
     }
 
+    /// Resets recurrent denoiser and contour state so an already-loaded ONNX
+    /// session can be reused on a new clip or gain without reloading the model.
+    pub fn reset(&mut self) {
+        self.contour = VoiceProcessor::default();
+        self.lag_debt_us = 0;
+        match &mut self.denoiser {
+            Denoiser::Dpdfnet(model) => {
+                if model.reset().is_err() {
+                    self.denoiser = Denoiser::Rnnoise(nnnoiseless::DenoiseState::new());
+                    self.diagnostics.engine = "RNNoise fallback";
+                    self.diagnostics.fallback_count += 1;
+                }
+            }
+            Denoiser::Rnnoise(model) => {
+                *model = nnnoiseless::DenoiseState::new();
+            }
+        }
+    }
+
+    /// Runs only gain + denoise for one 10 ms hop, returning the natural PCM.
+    /// Used by streaming mic-test capture so the contour can be applied or
+    /// re-applied in <1 ms without re-running neural denoising.
+    pub fn denoise_hop_pcm(
+        &mut self,
+        input: &[i16],
+        gain_percent: u16,
+    ) -> Result<Vec<i16>, String> {
+        let settings = InputProcessing {
+            gain_percent,
+            strength: 0,
+        };
+        let denoised = self.denoise_hop(input, settings)?;
+        if gain_percent == 0 {
+            return Ok(vec![0; HOP]);
+        }
+        Ok(denoised
+            .iter()
+            .map(|sample| sample.clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16)
+            .collect())
+    }
+
     /// DPDFNet's STFT overlap-add introduces one 10 ms hop of latency whose
     /// first hop is muted (`primed`). Offline callers flush one trailing zero
     /// hop and drop that leading silence hop so the end of a clip is never lost.
@@ -268,6 +309,19 @@ impl ContourCoeffs {
             comp_exp,
         }
     }
+}
+
+/// Applies only the fast voice contour (EQ + soft-knee compressor) to
+/// already-denoised `natural` PCM. Runs in <1 ms on a 10 s clip so adjusting
+/// the Voice enhancement slider never re-runs neural denoising.
+pub fn apply_voice_contour(natural: &[i16], strength: u8) -> Vec<i16> {
+    VoiceProcessor::default().process(
+        natural,
+        InputProcessing {
+            gain_percent: 100,
+            strength: strength.min(100),
+        },
+    )
 }
 
 #[derive(Default)]

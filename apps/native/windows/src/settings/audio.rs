@@ -23,8 +23,11 @@ const SLIDER_H: f32 = 50.0;
 /// The track's centre below a slider's top, under its label and value.
 const TRACK_Y: f32 = 34.0;
 const CARD_PAD: f32 = 14.0;
+const COL_GAP: f32 = 12.0;
 const WAVE_H: f32 = 82.0;
-const MIC_BUTTON_H: f32 = 34.0;
+pub(super) const WAVE_PAD_X: f32 = 12.0;
+const CONTROLS_H: f32 = 34.0;
+const CLOCK_W: f32 = 108.0;
 
 /// The microphone test's step.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -33,6 +36,8 @@ pub enum Mic {
     Idle,
     Preparing,
     Recording,
+    /// User pressed Stop recording; capture is closing and finalising.
+    Finishing,
     /// A changed volume or enhancement prepares a new comparison.
     Processing,
     Ready,
@@ -59,16 +64,46 @@ pub struct AudioSnap {
     pub speaker_testing: bool,
     pub speaker_failed: bool,
     pub mic: Mic,
-    /// The recording's time so far, as "3.2s".
+    /// The recording's time so far, as "3.2s" (updated in-place without relayout).
     pub elapsed: Option<String>,
-    /// The recorded sample's length and whether nothing was heard.
-    pub recorded: Option<(String, bool)>,
+    /// The recorded sample's length (seconds) and whether nothing was heard.
+    pub recorded: Option<(f32, bool)>,
     pub mic_error: Option<String>,
     /// Recorded Multi-strata waveform peaks (0–255) for Natural and Enhanced.
     pub natural_waveform: Vec<u8>,
     pub enhanced_waveform: Vec<u8>,
     /// Current playback progress (0.0–1.0) while playing a recorded sample.
     pub playback_progress: f32,
+}
+
+impl AudioSnap {
+    /// True when two snapshots produce the exact same Settings layout geometry
+    /// (ignoring volatile 30 fps clock text and playback progress).
+    pub fn same_layout(&self, other: &Self) -> bool {
+        self.inputs == other.inputs
+            && self.outputs == other.outputs
+            && self.has_inputs == other.has_inputs
+            && self.has_outputs == other.has_outputs
+            && self.input == other.input
+            && self.output == other.output
+            && self.refreshing == other.refreshing
+            && self.device_error == other.device_error
+            && self.input_percent == other.input_percent
+            && self.master_percent == other.master_percent
+            && self.strength == other.strength
+            && self.speaker_testing == other.speaker_testing
+            && self.speaker_failed == other.speaker_failed
+            && self.mic == other.mic
+            && self.recorded == other.recorded
+            && self.mic_error == other.mic_error
+            && self.natural_waveform == other.natural_waveform
+            && self.enhanced_waveform == other.enhanced_waveform
+    }
+}
+
+fn format_clock(seconds: f32) -> String {
+    let whole = seconds.max(0.0).round() as u32;
+    format!("{}:{:02}", whole / 60, whole % 60)
 }
 
 /// A device row's label: the system default's row is named for its device,
@@ -96,6 +131,7 @@ pub fn snapshot(v: &Voice) -> AudioSnap {
             None,
             Some(format!("{:.1}s", started.elapsed().as_secs_f32().min(30.0))),
         ),
+        MicrophoneState::Finishing => (Mic::Finishing, None, None),
         MicrophoneState::Processing(r) => (Mic::Processing, Some(*r), None),
         MicrophoneState::Ready(r) => (Mic::Ready, Some(*r), None),
         MicrophoneState::Playing { recorded, enhanced } => {
@@ -106,8 +142,8 @@ pub fn snapshot(v: &Voice) -> AudioSnap {
     AudioSnap {
         inputs: choices(true),
         outputs: choices(false),
-        has_inputs: !v.inputs.is_empty(),
-        has_outputs: !v.outputs.is_empty(),
+        has_inputs: !v.inputs.is_empty() || v.default_input.is_some(),
+        has_outputs: !v.outputs.is_empty() || v.default_output.is_some(),
         input: v.chosen_device_row(true),
         output: v.chosen_device_row(false),
         refreshing: v.refreshing_devices,
@@ -119,7 +155,7 @@ pub fn snapshot(v: &Voice) -> AudioSnap {
         speaker_failed: v.speaker_failed,
         mic,
         elapsed,
-        recorded: recorded.map(|r| (format!("{:.1}s", r.seconds), r.silent)),
+        recorded: recorded.map(|r| (r.seconds, r.silent)),
         mic_error: v.microphone_error.clone(),
         natural_waveform: v.natural_waveform.clone(),
         enhanced_waveform: v.enhanced_waveform.clone(),
@@ -193,9 +229,9 @@ fn track(x: f32, w: f32) -> (f32, f32) {
 }
 
 impl Builder<'_> {
-    /// Unified Voice & audio pane: Devices (Microphone & Speaker cards with
-    /// volumes and inline speaker test) + Microphone check studio with one
-    /// Multi-strata waveform and Natural / Enhanced toggle.
+    /// Unified Voice & audio pane: Devices (side-by-side Microphone & Speaker
+    /// cards with volumes and inline speaker test) + zero-shift Microphone check
+    /// studio with one Multi-strata waveform and Natural / Enhanced toggle.
     pub(super) fn audio(&mut self, s: &AudioSnap, sample_mode: bool) -> Result<()> {
         let header_y = self.y;
         let refresh_label = if s.refreshing {
@@ -222,21 +258,39 @@ impl Builder<'_> {
         );
         self.y = header_y + super::BUTTON_H + 12.0;
 
-        self.device_card(s, true)?;
-        self.y += 12.0;
-        self.device_card(s, false)?;
+        if self.inner >= 440.0 {
+            let row_top = self.y;
+            let col_w = ((self.inner - COL_GAP) / 2.0).floor();
+            let left_frame = self.frames.len();
+            self.device_card_at(s, true, 0.0, col_w)?;
+            let left_bottom = self.y;
+            self.y = row_top;
+            let right_frame = self.frames.len();
+            self.device_card_at(s, false, col_w + COL_GAP, col_w)?;
+            let right_bottom = self.y;
+            let bottom = left_bottom.max(right_bottom);
+            let h = bottom - row_top;
+            self.frames[left_frame].0.3 = h;
+            self.frames[right_frame].0.3 = h;
+            self.y = bottom;
+        } else {
+            let w = self.inner;
+            self.device_card_at(s, true, 0.0, w)?;
+            self.y += 12.0;
+            self.device_card_at(s, false, 0.0, w)?;
+        }
         if let Some(e) = &s.device_error {
             self.y += 8.0;
             self.text(e, Style::Error)?;
         }
-        self.y += 18.0;
+        self.y += 16.0;
         self.microphone_studio(s, sample_mode)
     }
 
-    fn device_card(&mut self, s: &AudioSnap, input: bool) -> Result<()> {
+    fn device_card_at(&mut self, s: &AudioSnap, input: bool, x: f32, w: f32) -> Result<()> {
         let top = self.y;
-        let card_x = CARD_PAD;
-        let card_w = (self.inner - 2.0 * CARD_PAD).max(160.0);
+        let card_x = x + CARD_PAD;
+        let card_w = (w - 2.0 * CARD_PAD).max(140.0);
         self.y += CARD_PAD;
         let (kind, choices, has_devices, chosen) = if input {
             ("Microphone", &s.inputs, s.has_inputs, s.input)
@@ -268,7 +322,7 @@ impl Builder<'_> {
             self.place(msg, Style::Detail, (card_x, self.y, card_w, h));
             self.y += h + 4.0;
         }
-        if !has_devices {
+        if !has_devices && s.device_error.is_none() {
             let hint = if s.refreshing {
                 "Finding devices\u{2026}"
             } else {
@@ -293,7 +347,7 @@ impl Builder<'_> {
             } else {
                 "Test speakers"
             };
-            let bw = self.width(test, Style::Label)? + 24.0;
+            let bw = (self.width(test, Style::Label)? + 24.0).min(card_w);
             self.push(
                 SPart::SpeakerTest,
                 (card_x, self.y, bw, super::BUTTON_H),
@@ -311,7 +365,7 @@ impl Builder<'_> {
         }
         self.y += CARD_PAD;
         self.frames
-            .push(((0.0, top, self.inner, self.y - top), crate::theme::border()));
+            .push(((x, top, w, self.y - top), crate::theme::border()));
         Ok(())
     }
 
@@ -338,32 +392,19 @@ impl Builder<'_> {
         self.texts += 1;
     }
 
-    fn microphone_studio(&mut self, s: &AudioSnap, sample_mode: bool) -> Result<()> {
+    fn microphone_studio(&mut self, s: &AudioSnap, _sample_mode: bool) -> Result<()> {
         let card_top = self.y;
         let cx = CARD_PAD;
         let cw = (self.inner - 2.0 * CARD_PAD).max(160.0);
         self.y += CARD_PAD;
 
         let recording = s.mic == Mic::Recording;
-        let heading = if recording {
-            "Recording\u{2026}"
-        } else {
-            "Microphone check"
-        };
+        let heading = "Microphone check";
         let subtitle = "Only you can hear this. Compare Natural and Enhanced audio.";
 
-        let action_label = match s.mic {
-            Mic::Recording => "Stop recording",
-            Mic::Preparing | Mic::Processing => "Preparing\u{2026}",
-            _ if s.recorded.is_some() => "Record again",
-            _ => "Record test",
-        };
-        let action_w = if recording {
-            self.width(s.elapsed.as_deref().unwrap_or("0.0s"), Style::Title)? + 8.0
-        } else {
-            self.width(action_label, Style::Label)? + 28.0
-        };
-        let title_w = (cw - action_w - 12.0).max(120.0);
+        // Fixed title width reserves room for the live status/clock drawn directly
+        // in `draw_meter` so 30 fps clock ticks never wrap text or trigger relayout.
+        let title_w = (cw - CLOCK_W - 12.0).max(120.0);
         let hh = self.measure(heading, Style::Title, title_w)?;
         let sh = self.measure(subtitle, Style::Detail, title_w)?;
         self.place(heading, Style::Title, (cx, self.y, title_w, hh));
@@ -372,22 +413,7 @@ impl Builder<'_> {
             Style::Detail,
             (cx, self.y + hh + 3.0, title_w, sh),
         );
-        if recording {
-            if let Some(t) = &s.elapsed {
-                let tw = self.width(t, Style::Title)?;
-                let th = self.measure(t, Style::Title, 1e6)?;
-                self.place(t, Style::Title, (cx + cw - tw, self.y, tw, th));
-            }
-        } else {
-            self.items.push(Item {
-                part: SPart::MicTest,
-                rect: (cx + cw - action_w, self.y, action_w, MIC_BUTTON_H),
-                text: action_label.into(),
-                style: Style::Label,
-                face: None,
-            });
-        }
-        self.y += (hh + 3.0 + sh).max(MIC_BUTTON_H) + 14.0;
+        self.y += hh + 3.0 + sh + 12.0;
 
         // Unified Multi-strata waveform stage (live while recording, scrubbable once recorded).
         let meter_label = if recording {
@@ -406,75 +432,90 @@ impl Builder<'_> {
         });
         self.y += WAVE_H + 12.0;
 
-        // Controls row: Stop button when recording, or Play + duration + Natural|Enhanced switch when recorded.
-        if recording {
-            let stop_w = self.width("Stop recording", Style::Label)? + 28.0;
-            self.items.push(Item {
-                part: SPart::MicTest,
-                rect: (cx, self.y, stop_w, MIC_BUTTON_H),
-                text: "Stop recording".into(),
-                style: Style::Label,
-                face: None,
-            });
-            self.y += MIC_BUTTON_H + 12.0;
-        } else if let Some((seconds, silent)) = &s.recorded {
+        // Fixed-height controls bar: ALWAYS present across idle, recording, and
+        // recorded states so pressing Mic test / Stop recording causes zero layout shift.
+        if let Some((_, silent)) = s.recorded {
             let playing = matches!(s.mic, Mic::Playing(_));
             let play_label = if playing { "Stop" } else { "Play" };
             let play_w = 72.0;
             self.items.push(Item {
                 part: SPart::SamplePlay,
-                rect: (cx, self.y, play_w, super::BUTTON_H),
+                rect: (cx, self.y, play_w, CONTROLS_H),
                 text: play_label.into(),
                 style: Style::Label,
                 face: None,
             });
-            let (sw, sh) = (
-                self.width(seconds, Style::Detail)?,
-                self.measure(seconds, Style::Detail, 1e6)?,
-            );
-            self.place(
-                seconds,
-                Style::Detail,
-                (
-                    cx + play_w + 10.0,
-                    self.y + (super::BUTTON_H - sh) / 2.0,
-                    sw,
-                    sh,
-                ),
-            );
+            let again_label = "Record again";
+            let again_w = self.width(again_label, Style::Label)? + 22.0;
+            self.items.push(Item {
+                part: SPart::MicTest,
+                rect: (cx + play_w + 8.0, self.y, again_w, CONTROLS_H),
+                text: again_label.into(),
+                style: Style::Label,
+                face: None,
+            });
 
             // Segmented Natural | Enhanced toggle on the right.
-            let enh_text = if s.mic == Mic::Processing {
-                "Enhancing\u{2026}"
-            } else {
-                "Enhanced"
-            };
-            let nat_w = self.width("Natural", Style::Label)? + 24.0;
-            let enh_w = self.width(enh_text, Style::Label)? + 24.0;
-            let seg_x = (cx + cw - nat_w - enh_w - 6.0).max(cx + play_w + sw + 20.0);
+            let nat_w = self.width("Natural", Style::Label)? + 22.0;
+            let enh_w = self.width("Enhanced", Style::Label)? + 22.0;
+            let seg_x = (cx + cw - nat_w - enh_w - 4.0).max(cx + play_w + again_w + 16.0);
             self.items.push(Item {
                 part: SPart::Sample(false),
-                rect: (seg_x, self.y, nat_w, super::BUTTON_H),
+                rect: (seg_x, self.y, nat_w, CONTROLS_H),
                 text: "Natural".into(),
                 style: Style::Label,
                 face: None,
             });
             self.items.push(Item {
                 part: SPart::Sample(true),
-                rect: (seg_x + nat_w + 6.0, self.y, enh_w, super::BUTTON_H),
-                text: enh_text.into(),
+                rect: (seg_x + nat_w + 4.0, self.y, enh_w, CONTROLS_H),
+                text: "Enhanced".into(),
                 style: Style::Label,
                 face: None,
             });
-            self.y += super::BUTTON_H + 10.0;
+            self.y += CONTROLS_H + 10.0;
 
-            if *silent {
+            if silent {
                 let warn = "No audio detected. Check your microphone and try again.";
                 let wh = self.measure(warn, Style::Error, cw)?;
                 self.place(warn, Style::Error, (cx, self.y, cw, wh));
                 self.y += wh + 8.0;
             }
-            let _ = sample_mode;
+        } else {
+            let action_label = match s.mic {
+                Mic::Recording => "Stop recording",
+                Mic::Preparing => "Connecting\u{2026}",
+                Mic::Finishing => "Finishing\u{2026}",
+                _ => "Mic test",
+            };
+            let action_w = self.width(action_label, Style::Label)? + 28.0;
+            self.items.push(Item {
+                part: SPart::MicTest,
+                rect: (cx, self.y, action_w, CONTROLS_H),
+                text: action_label.into(),
+                style: Style::Label,
+                face: None,
+            });
+            let hint = if recording {
+                "Up to 30s"
+            } else {
+                "Press Mic test and speak a few words"
+            };
+            let hw = self.width(hint, Style::Detail)?;
+            let hh_hint = self.measure(hint, Style::Detail, (cw - action_w - 12.0).max(60.0))?;
+            if action_w + 12.0 + hw <= cw {
+                self.place(
+                    hint,
+                    Style::Detail,
+                    (
+                        cx + cw - hw,
+                        self.y + (CONTROLS_H - hh_hint) / 2.0,
+                        hw,
+                        hh_hint,
+                    ),
+                );
+            }
+            self.y += CONTROLS_H + 10.0;
         }
 
         if let Some(e) = &s.mic_error {
@@ -617,9 +658,27 @@ impl Settings {
         Ok(())
     }
 
+    /// True when the waveform canvas can be clicked or dragged to seek.
+    pub(super) fn can_scrub_meter(&self) -> bool {
+        self.snap.audio.as_ref().is_some_and(|a| {
+            a.recorded.is_some()
+                && !matches!(a.mic, Mic::Preparing | Mic::Recording | Mic::Finishing)
+        })
+    }
+
+    /// Maps a client X coordinate to a 0.0–0.99 playback fraction inside the
+    /// drawn Multi-strata waveform bounds (accounting for horizontal padding).
+    pub(super) fn meter_scrub_at(&self, x: f32) -> Option<f32> {
+        let (mx, _, mw, _) = self.part_rect(SPart::Meter)?;
+        let inner_w = (mw - 2.0 * WAVE_PAD_X).max(1.0);
+        Some(((x - (mx + WAVE_PAD_X)) / inner_w).clamp(0.0, 0.99))
+    }
+
     /// Unified Multi-strata Signal Drift waveform well: live flowing strata
     /// while recording, static scrubbable recorded contour with playhead once
-    /// recorded, and a calm resting axis when idle.
+    /// recorded, and a calm resting axis when idle. Also renders the right-
+    /// aligned live status/clock readout above the well so 30 fps updates never
+    /// need a relayout.
     pub(super) fn draw_meter(
         &self,
         g: &Gfx,
@@ -629,6 +688,45 @@ impl Settings {
         let Some(a) = &self.snap.audio else {
             return Ok(());
         };
+        // Live right-aligned clock / playback position readout in the reserved
+        // header corner directly above the waveform well.
+        let readout = match a.mic {
+            Mic::Recording => a.elapsed.clone(),
+            Mic::Finishing => Some("Finishing\u{2026}".into()),
+            Mic::Playing(_) => a.recorded.map(|(total, _)| {
+                format!(
+                    "{} / {}",
+                    format_clock(total * a.playback_progress),
+                    format_clock(total)
+                )
+            }),
+            Mic::Ready | Mic::Processing => a.recorded.map(|(total, _)| format_clock(total)),
+            _ => None,
+        };
+        if let Some(clock) = readout {
+            let l = g.layout(&gfx::wide(&clock), &g.formats.direct_note, CLOCK_W)?;
+            let m = gfx::metrics(&l);
+            let cx = x + w - m.widthIncludingTrailingWhitespace;
+            let cy = y - m.height - 14.0;
+            let brush = if a.mic == Mic::Recording {
+                &g.brushes.terracotta_bright
+            } else {
+                &g.brushes.muted
+            };
+            if a.mic == Mic::Recording {
+                let dot = D2D1_ELLIPSE {
+                    point: windows_numerics::Vector2 {
+                        X: cx - 8.0,
+                        Y: cy + m.height / 2.0,
+                    },
+                    radiusX: 3.5,
+                    radiusY: 3.5,
+                };
+                unsafe { dc.FillEllipse(&dot, &g.brushes.terracotta) };
+            }
+            text::draw(dc, &l, cx, cy, brush);
+        }
+
         let well = rect(x, y, x + w, y + h);
         fill_round(
             dc,
@@ -646,7 +744,7 @@ impl Settings {
                 crate::theme::border()
             })?,
         );
-        let pad_x = 12.0;
+        let pad_x = WAVE_PAD_X;
         let pad_y = 10.0;
         let wave_rect = rect(x + pad_x, y + pad_y, x + w - pad_x, y + h - pad_y);
 
@@ -682,10 +780,10 @@ impl Settings {
                     &axis,
                 );
             }
-            let hint = if a.mic == Mic::Preparing {
-                "Connecting to microphone\u{2026}"
-            } else {
-                "Press Record test and speak a few words"
+            let hint = match a.mic {
+                Mic::Preparing => "Connecting to microphone\u{2026}",
+                Mic::Finishing => "Finishing recording\u{2026}",
+                _ => "Press Mic test and speak a few words",
             };
             let l = g.layout(&gfx::wide(hint), &g.formats.direct_note, w - 24.0)?;
             let m = gfx::metrics(&l);
@@ -748,7 +846,9 @@ impl App {
         self.audio_changed();
     }
 
-    /// Voice changed: the open page follows when what it shows did.
+    /// Voice changed: updates volatile animation fields (clock/playhead) in
+    /// place without relayout, and only runs `settings_changed` when the layout
+    /// snapshot structurally changed.
     pub fn audio_changed(&mut self) {
         let on_voice = self.settings.as_ref().is_some_and(|s| {
             s.page == Page::AudioTest || (s.page == Page::Settings && s.tab == Tab::Voice)
@@ -767,8 +867,27 @@ impl App {
             .audio
             .as_ref()
             .is_some_and(|a| a.mic == Mic::Recording || matches!(a.mic, Mic::Playing(_)));
-        if active_wave || self.settings.as_ref().is_some_and(|s| s.snap != snap) {
+        let same_layout = self.settings.as_ref().is_some_and(|s| {
+            s.snap.diagnostics == snap.diagnostics
+                && s.snap.connection == snap.connection
+                && s.snap.volumes == snap.volumes
+                && match (&s.snap.audio, &snap.audio) {
+                    (Some(old), Some(new)) => old.same_layout(new),
+                    (None, None) => true,
+                    _ => false,
+                }
+        });
+        if !same_layout {
             self.settings_changed();
+        } else if active_wave {
+            if let Some(s) = &mut self.settings
+                && let (Some(dst), Some(src)) = (&mut s.snap.audio, &snap.audio)
+            {
+                dst.elapsed = src.elapsed.clone();
+                dst.playback_progress = src.playback_progress;
+            }
+            self.dirty.settings = true;
+            self.need = true;
         }
     }
 
@@ -842,7 +961,13 @@ impl App {
                 if let Some(s) = &mut self.settings {
                     s.sample_mode = enhanced;
                 }
-                v.play_mic_sample_from(enhanced, 0.0);
+                let start = if matches!(v.microphone, MicrophoneState::Playing { .. }) {
+                    let cur = v.mic_playback_progress();
+                    if cur >= 0.98 { 0.0 } else { cur }
+                } else {
+                    0.0
+                };
+                v.play_mic_sample_from(enhanced, start);
             }
             _ => {}
         }
@@ -855,10 +980,23 @@ impl App {
         let Some(live) = &mut self.live else { return };
         if matches!(
             live.voice.microphone,
-            MicrophoneState::Ready(_) | MicrophoneState::Playing { .. }
+            MicrophoneState::Ready(_)
+                | MicrophoneState::Playing { .. }
+                | MicrophoneState::Processing(_)
         ) {
+            let was_playing = matches!(live.voice.microphone, MicrophoneState::Playing { .. });
             live.voice.play_mic_sample_from(mode, fraction);
-            self.settings_changed();
+            if was_playing {
+                if let Some(s) = &mut self.settings
+                    && let Some(a) = &mut s.snap.audio
+                {
+                    a.playback_progress = fraction;
+                }
+                self.dirty.settings = true;
+                self.need = true;
+            } else {
+                self.settings_changed();
+            }
         }
     }
 

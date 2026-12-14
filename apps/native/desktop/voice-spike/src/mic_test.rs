@@ -1,6 +1,8 @@
 //! Explicit, local-only microphone comparison. No HTTP, SFU or persistent PCM.
 
-use super::input_processing::{InputProcessing, ProcessedVoice, VoiceProcessor};
+use super::input_processing::{
+    InputProcessing, ProcessedVoice, VoiceProcessor, apply_voice_contour,
+};
 use super::{input_listed, select_device};
 use libwebrtc::audio_frame::AudioFrame;
 use libwebrtc::audio_source::{AudioSourceOptions, native::NativeAudioSource};
@@ -48,6 +50,10 @@ pub struct MicTestControl {
     voice_frames: Arc<Mutex<Option<std::sync::mpsc::Sender<Vec<i16>>>>>,
     /// Wakes `live_task` when the live capture gate changes or cancels.
     gate_notify: Arc<tokio::sync::Notify>,
+    /// Wakes the recording loop immediately when `finish_recording` or `cancel` is called.
+    finish_notify: Arc<tokio::sync::Notify>,
+    /// Wakes the playback loop immediately when playback stops or is superseded.
+    playback_notify: Arc<tokio::sync::Notify>,
 }
 
 struct TestDevices {
@@ -114,6 +120,8 @@ impl MicTestControl {
             input_lost: Arc::new(AtomicBool::new(false)),
             voice_frames: Arc::new(Mutex::new(None)),
             gate_notify: Arc::new(tokio::sync::Notify::new()),
+            finish_notify: Arc::new(tokio::sync::Notify::new()),
+            playback_notify: Arc::new(tokio::sync::Notify::new()),
         }
     }
 
@@ -165,12 +173,15 @@ impl MicTestControl {
 
     pub fn finish_recording(&self) {
         self.finish_recording.store(true, Ordering::Release);
+        self.finish_notify.notify_waiters();
     }
 
     /// Call synchronously at the explicit Play action, before enqueueing the
     /// worker command. Stop invalidates even a play that has not been polled.
     pub fn prepare_playback(&self) -> PlaybackToken {
-        PlaybackToken(self.playback_generation.fetch_add(1, Ordering::AcqRel) + 1)
+        let token = PlaybackToken(self.playback_generation.fetch_add(1, Ordering::AcqRel) + 1);
+        self.playback_notify.notify_waiters();
+        token
     }
 
     /// Stop output synchronously without discarding the recording or peers.
@@ -178,6 +189,7 @@ impl MicTestControl {
     pub fn stop_playback(&self) {
         self.playback_generation.fetch_add(1, Ordering::AcqRel);
         self.set_playback_progress(0.0);
+        self.playback_notify.notify_waiters();
         if let Ok(devices) = self.devices.lock() {
             if let Some(source) = &devices.playback {
                 source.clear_buffer();
@@ -194,13 +206,18 @@ impl MicTestControl {
     /// active playback immediately via atomics and performs ADM/buffer cleanup
     /// off the UI thread so WebRTC's worker thread can never freeze the window.
     pub fn stop_playback_nonblocking(&self) {
-        self.playback_generation.fetch_add(1, Ordering::AcqRel);
+        let stop_gen = self.playback_generation.fetch_add(1, Ordering::AcqRel) + 1;
         self.set_playback_progress(0.0);
+        self.playback_notify.notify_waiters();
         let control = self.clone();
         let _ = std::thread::Builder::new()
             .name("caper-mic-stop-playback".into())
             .spawn(move || {
                 if let Ok(devices) = control.devices.lock() {
+                    // If a newer playback already started, do not clear its buffer or mute output.
+                    if control.playback_generation.load(Ordering::Acquire) != stop_gen {
+                        return;
+                    }
                     if let Some(source) = &devices.playback {
                         source.clear_buffer();
                     }
@@ -223,6 +240,8 @@ impl MicTestControl {
         self.playback_generation.fetch_add(1, Ordering::AcqRel);
         self.set_playback_progress(0.0);
         self.gate_notify.notify_waiters();
+        self.finish_notify.notify_waiters();
+        self.playback_notify.notify_waiters();
         let control = self.clone();
         let _ = std::thread::Builder::new()
             .name("caper-mic-cancel".into())
@@ -236,6 +255,8 @@ impl MicTestControl {
         self.finish_recording.store(true, Ordering::Release);
         self.set_playback_progress(0.0);
         self.gate_notify.notify_waiters();
+        self.finish_notify.notify_waiters();
+        self.playback_notify.notify_waiters();
         if let Ok(mut devices) = self.devices.lock() {
             devices.capture_epoch = devices.capture_epoch.wrapping_add(1);
             devices.bound_epoch = None;
@@ -588,7 +609,54 @@ pub struct MicTest {
     /// Kept in memory only while this test lives, so a changed gain or
     /// strength can prepare a new comparison without recording again.
     raw: Vec<i16>,
+    /// Gain percent used to produce `sample.natural`, so strength-only changes
+    /// can skip neural denoising and re-apply only the fast voice contour.
+    natural_gain_percent: Option<u16>,
+    /// Reusable denoiser session kept alive across gain changes so ONNX is
+    /// never reloaded from memory while tweaking sliders.
+    processor: Option<ProcessedVoice>,
     cancel_on_drop: bool,
+}
+
+enum StreamChunk {
+    Samples(Vec<i16>),
+    Reset,
+}
+
+fn denoise_with_processor(
+    processor: &mut ProcessedVoice,
+    raw: &[i16],
+    gain_percent: u16,
+) -> Result<Vec<i16>, String> {
+    let delay = processor.has_frame_delay();
+    let mut clean = Vec::with_capacity(raw.len());
+    let mut skipped_prime = false;
+    for chunk in raw.chunks(FRAME) {
+        let mut frame = [0; FRAME];
+        frame[..chunk.len()].copy_from_slice(chunk);
+        let natural = processor.denoise_hop_pcm(&frame, gain_percent)?;
+        if delay && !skipped_prime {
+            skipped_prime = true;
+            continue;
+        }
+        clean.extend_from_slice(&natural[..chunk.len()]);
+    }
+    if delay && skipped_prime {
+        let tail_len = raw.len().saturating_sub(clean.len()).min(FRAME);
+        if tail_len > 0 {
+            let natural = processor.denoise_hop_pcm(&[0; FRAME], gain_percent)?;
+            clean.extend_from_slice(&natural[..tail_len]);
+        }
+    }
+    Ok(clean)
+}
+
+fn contour_for_gain(natural: &[i16], gain_percent: u16, strength: u8) -> Vec<i16> {
+    if gain_percent == 0 {
+        vec![0; natural.len()]
+    } else {
+        apply_voice_contour(natural, strength)
+    }
 }
 
 /// Mirrors web's silence check: no processed sample above 0.001 full scale.
@@ -596,40 +664,25 @@ pub fn audible(pcm: &[i16]) -> bool {
     pcm.iter().any(|value| value.unsigned_abs() > 32)
 }
 
+fn process_sample_with(
+    processor: &mut ProcessedVoice,
+    raw: &[i16],
+    gain_percent: u16,
+    strength: u8,
+) -> Result<(Vec<i16>, Vec<i16>), String> {
+    let clean = denoise_with_processor(processor, raw, gain_percent)?;
+    let enhanced = contour_for_gain(&clean, gain_percent, strength);
+    Ok((clean, enhanced))
+}
+
+#[cfg(test)]
 fn process_sample(
     raw: &[i16],
     gain_percent: u16,
     strength: u8,
 ) -> Result<(Vec<i16>, Vec<i16>), String> {
     let mut processor = ProcessedVoice::new();
-    let delay = processor.has_frame_delay();
-    let mut clean = Vec::with_capacity(raw.len());
-    let mut enhanced = Vec::with_capacity(raw.len());
-    let settings = InputProcessing {
-        gain_percent,
-        strength,
-    };
-    let mut skipped_prime = false;
-    for chunk in raw.chunks(FRAME) {
-        let mut frame = [0; FRAME];
-        frame[..chunk.len()].copy_from_slice(chunk);
-        let (natural, shaped) = processor.process(&frame, settings)?;
-        if delay && !skipped_prime {
-            skipped_prime = true;
-            continue;
-        }
-        clean.extend_from_slice(&natural[..chunk.len()]);
-        enhanced.extend_from_slice(&shaped[..chunk.len()]);
-    }
-    if delay && skipped_prime {
-        let tail_len = raw.len().saturating_sub(clean.len()).min(FRAME);
-        if tail_len > 0 {
-            let (natural, shaped) = processor.process(&[0; FRAME], settings)?;
-            clean.extend_from_slice(&natural[..tail_len]);
-            enhanced.extend_from_slice(&shaped[..tail_len]);
-        }
-    }
-    Ok((clean, enhanced))
+    process_sample_with(&mut processor, raw, gain_percent, strength)
 }
 
 /// One captured voice-message frame through the call's chain: what a call
@@ -896,6 +949,8 @@ impl MicTest {
             output_guid: output_guid.map(str::to_owned),
             sample: None,
             raw: Vec::new(),
+            natural_gain_percent: None,
+            processor: None,
             cancel_on_drop: true,
         })
     }
@@ -987,6 +1042,7 @@ impl MicTest {
                 return Err("microphone stopped delivering audio".into());
             }
             let frame = tokio::select! {
+                _ = self.control.finish_notify.notified() => continue,
                 frame = self.stream.next_frame() => frame,
                 _ = tokio::time::sleep(Duration::from_millis(20)) => continue,
             };
@@ -1067,6 +1123,90 @@ impl MicTest {
             return Err("recording already completed".into());
         }
         self.control.set_live_recording(true)?;
+        // Stream-denoise hops in parallel while recording so clicking Stop
+        // produces the comparison in ~10 ms instead of running full ONNX
+        // inference offline after recording ends.
+        let (stream_tx, stream_rx) = std::sync::mpsc::channel::<StreamChunk>();
+        let reused_processor = self.processor.take();
+        let denoiser_task = tokio::task::spawn_blocking(move || {
+            let mut processor = match reused_processor {
+                Some(mut existing) => {
+                    existing.reset();
+                    existing
+                }
+                None => ProcessedVoice::new(),
+            };
+            let mut delay = processor.has_frame_delay();
+            let mut skipped_prime = false;
+            let mut pending = Vec::<i16>::with_capacity(FRAME * 2);
+            let mut clean = Vec::<i16>::new();
+            let mut total_len = 0usize;
+            let mut result: Result<(), String> = Ok(());
+            while let Ok(msg) = stream_rx.recv() {
+                match msg {
+                    StreamChunk::Reset => {
+                        processor.reset();
+                        delay = processor.has_frame_delay();
+                        skipped_prime = false;
+                        pending.clear();
+                        clean.clear();
+                        total_len = 0;
+                        result = Ok(());
+                    }
+                    StreamChunk::Samples(samples) => {
+                        if result.is_err() {
+                            continue;
+                        }
+                        total_len += samples.len();
+                        pending.extend_from_slice(&samples);
+                        while pending.len() >= FRAME {
+                            let hop: [i16; FRAME] = pending[..FRAME].try_into().unwrap();
+                            pending.drain(..FRAME);
+                            match processor.denoise_hop_pcm(&hop, gain_percent) {
+                                Ok(natural) => {
+                                    if delay && !skipped_prime {
+                                        skipped_prime = true;
+                                        continue;
+                                    }
+                                    clean.extend_from_slice(&natural);
+                                }
+                                Err(err) => {
+                                    result = Err(err);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if result.is_ok() {
+                if !pending.is_empty() {
+                    let mut frame = [0i16; FRAME];
+                    frame[..pending.len()].copy_from_slice(&pending);
+                    match processor.denoise_hop_pcm(&frame, gain_percent) {
+                        Ok(natural) => {
+                            if delay && !skipped_prime {
+                                skipped_prime = true;
+                            } else {
+                                clean.extend_from_slice(&natural[..pending.len()]);
+                            }
+                        }
+                        Err(err) => result = Err(err),
+                    }
+                }
+                if result.is_ok() && delay && skipped_prime {
+                    let tail_len = total_len.saturating_sub(clean.len()).min(FRAME);
+                    if tail_len > 0 {
+                        match processor.denoise_hop_pcm(&[0; FRAME], gain_percent) {
+                            Ok(natural) => clean.extend_from_slice(&natural[..tail_len]),
+                            Err(err) => result = Err(err),
+                        }
+                    }
+                }
+            }
+            (processor, result.map(|()| clean))
+        });
+
         let started = Instant::now();
         let mut last_frame = started;
         let mut natural = Vec::new();
@@ -1080,18 +1220,22 @@ impl MicTest {
             if recorded_epoch != epoch {
                 self.reset_live_stream();
                 natural.clear();
+                let _ = stream_tx.send(StreamChunk::Reset);
                 recorded_epoch = epoch;
                 last_frame = Instant::now();
             }
             if epoch.is_none() {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-                continue;
+                tokio::select! {
+                    _ = self.control.finish_notify.notified() => continue,
+                    _ = tokio::time::sleep(Duration::from_millis(20)) => continue,
+                }
             }
             if last_frame.elapsed() >= Duration::from_secs(2) {
                 self.control.cancel();
                 return Err("microphone stopped delivering audio".into());
             }
             let frame = tokio::select! {
+                _ = self.control.finish_notify.notified() => continue,
                 frame = self.stream.next_frame() => frame,
                 _ = tokio::time::sleep(Duration::from_millis(20)) => continue,
             };
@@ -1100,8 +1244,10 @@ impl MicTest {
                     if self.control.live_epoch() != epoch {
                         continue;
                     }
-                    natural.extend_from_slice(frame.data.as_ref());
-                    self.control.set_input_level(frame.data.as_ref());
+                    let slice = frame.data.as_ref();
+                    natural.extend_from_slice(slice);
+                    let _ = stream_tx.send(StreamChunk::Samples(slice.to_vec()));
+                    self.control.set_input_level(slice);
                     last_frame = Instant::now();
                 }
                 None => {
@@ -1110,6 +1256,7 @@ impl MicTest {
                 }
             }
         }
+        drop(stream_tx);
         self.control.set_input_level(&[]);
         self.control.set_live_recording(false)?;
         {
@@ -1135,7 +1282,24 @@ impl MicTest {
             return Err("no microphone audio was recorded".into());
         }
         self.raw = natural;
-        self.prepare(gain_percent, strength).await
+        let (processor, denoised) = denoiser_task
+            .await
+            .map_err(|_| "microphone processor stopped")?;
+        self.processor = Some(processor);
+        let clean = denoised?;
+        let enhanced = contour_for_gain(&clean, gain_percent, strength);
+        self.control.ensure_active()?;
+        self.natural_gain_percent = Some(gain_percent);
+        #[cfg(test)]
+        let raw_fixture = self.raw.clone();
+        self.sample = Some(MicSample {
+            natural: clean,
+            enhanced,
+            sample_rate: RATE,
+            #[cfg(test)]
+            raw_fixture,
+        });
+        Ok(self.sample.as_ref().unwrap())
     }
 
     /// Prepare the natural and enhanced comparison again from the same
@@ -1151,22 +1315,41 @@ impl MicTest {
         if self.raw.is_empty() {
             return Err("record a sample first".into());
         }
+        // Fast path: input gain did not change, so the denoised `natural` PCM is
+        // already valid; only re-run the <1 ms voice contour.
+        if self.natural_gain_percent == Some(gain_percent)
+            && let Some(sample) = self.sample.as_mut()
+        {
+            self.control.ensure_active()?;
+            sample.enhanced = contour_for_gain(&sample.natural, gain_percent, strength);
+            return Ok(self.sample.as_ref().unwrap());
+        }
         self.prepare(gain_percent, strength).await
     }
 
     async fn prepare(&mut self, gain_percent: u16, strength: u8) -> Result<&MicSample, String> {
         let raw = std::mem::take(&mut self.raw);
-        let (raw, processed) = tokio::task::spawn_blocking(move || {
-            let processed = process_sample(&raw, gain_percent, strength);
-            (raw, processed)
+        let existing_processor = self.processor.take();
+        let (raw, processor, processed) = tokio::task::spawn_blocking(move || {
+            let mut processor = match existing_processor {
+                Some(mut existing) => {
+                    existing.reset();
+                    existing
+                }
+                None => ProcessedVoice::new(),
+            };
+            let processed = process_sample_with(&mut processor, &raw, gain_percent, strength);
+            (raw, processor, processed)
         })
         .await
         .map_err(|_| "microphone processor stopped")?;
         #[cfg(test)]
         let raw_fixture = raw.clone();
         self.raw = raw;
+        self.processor = Some(processor);
         let (natural, enhanced) = processed?;
         self.control.ensure_active()?;
+        self.natural_gain_percent = Some(gain_percent);
         self.sample = Some(MicSample {
             natural,
             enhanced,
@@ -1263,7 +1446,10 @@ impl MicTest {
                 if !self.control.playback_current(generation)? {
                     return Ok(());
                 }
-                tick.tick().await;
+                tokio::select! {
+                    _ = tick.tick() => {},
+                    _ = self.control.playback_notify.notified() => {},
+                }
                 if !self.control.playback_current(generation)? {
                     return Ok(());
                 }
@@ -1298,7 +1484,10 @@ impl MicTest {
                 if !self.control.playback_current(generation)? {
                     return Ok(());
                 }
-                tick.tick().await;
+                tokio::select! {
+                    _ = tick.tick() => {},
+                    _ = self.control.playback_notify.notified() => {},
+                }
                 if !self.control.playback_current(generation)? {
                     return Ok(());
                 }
@@ -2354,5 +2543,28 @@ mod tests {
                 .is_err()
         );
         assert!(control.devices.lock().unwrap().released);
+    }
+
+    #[test]
+    fn contour_fast_path_matches_full_processing_and_reset_is_deterministic() {
+        let raw: Vec<i16> = (0..(FRAME * 5 + 137))
+            .map(|i| {
+                let t = i as f32 / RATE as f32;
+                ((t * 440.0 * std::f32::consts::TAU).sin() * 14_000.0) as i16
+            })
+            .collect();
+        let (natural_a, enhanced_a) = process_sample(&raw, 100, 65).unwrap();
+        let enhanced_fast = contour_for_gain(&natural_a, 100, 65);
+        assert_eq!(enhanced_a, enhanced_fast);
+        let enhanced_other = contour_for_gain(&natural_a, 100, 95);
+        assert_ne!(enhanced_a, enhanced_other);
+
+        // Reusing one processor via `reset()` must yield identical output.
+        let mut proc = ProcessedVoice::rnnoise();
+        let (nat1, enh1) = process_sample_with(&mut proc, &raw, 120, 40).unwrap();
+        proc.reset();
+        let (nat2, enh2) = process_sample_with(&mut proc, &raw, 120, 40).unwrap();
+        assert_eq!(nat1, nat2);
+        assert_eq!(enh1, enh2);
     }
 }

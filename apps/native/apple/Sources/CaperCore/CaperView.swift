@@ -10863,13 +10863,20 @@ private struct AudioPreferencesView: View {
     private var microphoneTestCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text(micTest.recording ? "Recording…" : "Test your microphone").font(CaperTheme.font(14, weight: .bold))
+                Text("Test your microphone").font(CaperTheme.font(14, weight: .bold))
                 Spacer()
                 if let started = micTest.startedAt {
                     TimelineView(.periodic(from: started, by: 0.1)) { timeline in
                         Text(String(format: "%.1fs", min(30, timeline.date.timeIntervalSince(started))))
                             .font(CaperTheme.font(11, weight: .bold)).monospacedDigit().foregroundStyle(CaperTheme.terracottaBright)
                     }
+                } else if micTest.hasRecording && micTest.duration > 0 {
+                    let total = NativeAudioTest.formatClock(micTest.duration)
+                    let label = micTest.playing != nil
+                        ? "\(NativeAudioTest.formatClock(micTest.playbackProgress * micTest.duration)) / \(total)"
+                        : total
+                    Text(label)
+                        .font(CaperTheme.font(11, weight: .semibold)).monospacedDigit().foregroundStyle(CaperTheme.muted)
                 }
             }
             Text("Record a short clip to compare natural and enhanced audio on the same waveform.").font(CaperTheme.font(12)).foregroundStyle(CaperTheme.muted)
@@ -10901,11 +10908,15 @@ private struct AudioPreferencesView: View {
                     }
                 }
                 .contentShape(Rectangle())
-                .onTapGesture { location in
-                    guard !recordedPreview, micTest.hasRecording, !micTest.recording, geo.size.width > 1 else { return }
-                    let frac = min(0.99, max(0.0, Double(location.x / geo.size.width)))
-                    micTest.play(enhanced: playbackEnhanced, from: frac)
-                }
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onEnded { value in
+                            guard !recordedPreview, micTest.hasRecording, !micTest.recording else { return }
+                            let usable = max(1.0, geo.size.width - 16.0)
+                            let frac = min(0.99, max(0.0, Double((value.location.x - 8.0) / usable)))
+                            micTest.play(enhanced: playbackEnhanced, from: frac)
+                        }
+                )
             }
             .frame(height: 56)
             .background(CaperTheme.composer, in: RoundedRectangle(cornerRadius: CaperTheme.Radius.control))

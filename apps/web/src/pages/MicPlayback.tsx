@@ -4,9 +4,11 @@ import Slider from "../components/Slider";
 import { createStrataSeedFromWaveform, drawPreviewWaveform, StrataWave } from "../chat/strata";
 import { DEFAULT_VOICE_PROCESSING_STRENGTH } from "../media/voice-processing";
 import {
-  createVoiceComparison,
+  decodeRecordedAudio,
   MAX_RECORDING_SECONDS,
   recordReceivedAudio,
+  renderVoiceComparison,
+  type DecodedRecording,
   type ReceivedRecording,
 } from "../media/recording";
 
@@ -51,6 +53,10 @@ function HiddenAudioPlayer({
   const ref = useRef<HTMLAudioElement>(null);
   const contextRef = useRef<SinkAudioContext | null>(null);
   const gainRef = useRef<GainNode | null>(null);
+  const pendingSeekRef = useRef<number | null>(null);
+  const loadedUrlRef = useRef<string | null>(null);
+  const onTimeUpdateRef = useRef(onTimeUpdate);
+  onTimeUpdateRef.current = onTimeUpdate;
 
   useEffect(() => {
     const element = ref.current;
@@ -82,13 +88,36 @@ function HiddenAudioPlayer({
     else if (ref.current) ref.current.volume = Math.min(volume / 100, 1);
   }, [volume, url]);
 
+  const applySeek = (element: HTMLAudioElement, fraction: number) => {
+    if (loadedUrlRef.current === url && Number.isFinite(element.duration) && element.duration > 0) {
+      element.currentTime = Math.max(0, Math.min(element.duration - 0.01, fraction * element.duration));
+      pendingSeekRef.current = null;
+      return true;
+    }
+    return false;
+  };
+
   useEffect(() => {
     const element = ref.current;
     if (!element || !seekTo) return;
-    if (Number.isFinite(element.duration) && element.duration > 0) {
-      element.currentTime = Math.max(0, Math.min(element.duration - 0.01, seekTo.fraction * element.duration));
+    if (!applySeek(element, seekTo.fraction)) {
+      pendingSeekRef.current = seekTo.fraction;
     }
-  }, [seekTo]);
+  }, [seekTo, url]);
+
+  useEffect(() => {
+    if (!playing || !onTimeUpdateRef.current) return;
+    let frame = 0;
+    const tick = () => {
+      const el = ref.current;
+      if (el && !el.paused && Number.isFinite(el.duration) && el.duration > 0) {
+        onTimeUpdateRef.current?.(el.currentTime, el.duration);
+      }
+      frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+  }, [playing, url]);
 
   useEffect(() => {
     const element = ref.current;
@@ -131,6 +160,12 @@ function HiddenAudioPlayer({
       hidden
       loop={loop}
       src={url}
+      onLoadedMetadata={(event) => {
+        loadedUrlRef.current = url;
+        if (pendingSeekRef.current !== null) {
+          applySeek(event.currentTarget, pendingSeekRef.current);
+        }
+      }}
       onEnded={onEnded}
       onError={onDeviceError}
       onTimeUpdate={(event) => {
@@ -380,10 +415,11 @@ export default function MicPlayback({
   const sessionRef = useRef<ReceivedRecording | undefined>(undefined);
   const generation = useRef(0);
   const pendingStartRef = useRef(false);
+  const wasPreparingRef = useRef(false);
   const [recording, setRecording] = useState(false);
-  const [processing, setProcessing] = useState(false);
+  const [finishing, setFinishing] = useState(false);
   const [elapsed, setElapsed] = useState(0);
-  const [recordedBlob, setRecordedBlob] = useState<Blob>();
+  const [decodedRecording, setDecodedRecording] = useState<DecodedRecording>();
   const [clips, setClips] = useState<{ natural?: Clip; enhanced?: Clip }>({});
   const [mode, setMode] = useState<SampleMode>("natural");
   const [playing, setPlaying] = useState(false);
@@ -402,8 +438,8 @@ export default function MicPlayback({
     });
     urlsRef.current = {};
     setRecording(false);
-    setProcessing(false);
-    setRecordedBlob(undefined);
+    setFinishing(false);
+    setDecodedRecording(undefined);
     setClips({});
     setPlaying(false);
     setProgress(0);
@@ -420,7 +456,8 @@ export default function MicPlayback({
       if (url) URL.revokeObjectURL(url);
     });
     urlsRef.current = {};
-    setRecordedBlob(undefined);
+    setFinishing(false);
+    setDecodedRecording(undefined);
     setClips({});
     setMode("natural");
     setPlaying(false);
@@ -441,13 +478,24 @@ export default function MicPlayback({
           setRecording(false);
           const url = URL.createObjectURL(blob);
           urlsRef.current.natural = url;
-          setClips({ natural: { url, silent: false, peaks: [], duration: elapsed } });
-          setRecordedBlob(blob);
+          const decoded = await decodeRecordedAudio(blob);
+          if (generation.current !== current) return;
+          setFinishing(false);
+          setClips({
+            natural: {
+              url,
+              silent: !decoded.hasSignal,
+              peaks: decoded.naturalPeaks,
+              duration: decoded.duration,
+            },
+          });
+          setDecodedRecording(decoded);
         })
         .catch((reason) => {
           if (generation.current !== current) return;
           sessionRef.current = undefined;
           setRecording(false);
+          setFinishing(false);
           setError(reason instanceof Error ? reason.message : "Audio recording failed.");
         });
     } catch (reason) {
@@ -455,9 +503,15 @@ export default function MicPlayback({
     }
   };
 
+  const handleStopRecording = () => {
+    if (!recording || finishing) return;
+    setFinishing(true);
+    sessionRef.current?.finish();
+  };
+
   const handleRecordClick = () => {
     if (recording) {
-      sessionRef.current?.finish();
+      handleStopRecording();
       return;
     }
     if (!stream) {
@@ -473,8 +527,11 @@ export default function MicPlayback({
     if (stream && pendingStartRef.current) {
       pendingStartRef.current = false;
       beginRecordingWithStream(stream);
+    } else if (wasPreparingRef.current && !preparing && !stream && pendingStartRef.current) {
+      pendingStartRef.current = false;
     }
-  }, [stream]);
+    wasPreparingRef.current = Boolean(preparing);
+  }, [stream, preparing]);
 
   useEffect(() => {
     return () => discardAll();
@@ -485,56 +542,56 @@ export default function MicPlayback({
   }, [output]);
 
   useEffect(() => {
-    if (!recordedBlob) return;
+    if (!decodedRecording) return;
     const current = ++generation.current;
-    const previous = urlsRef.current.enhanced;
-    if (previous) URL.revokeObjectURL(previous);
-    delete urlsRef.current.enhanced;
-    setProcessing(true);
+    const firstReady = !urlsRef.current.enhanced;
     setError(undefined);
-    const timer = window.setTimeout(() => {
-      void createVoiceComparison(recordedBlob, processingStrength)
-        .then(({ processed, hasSignal, naturalPeaks, processedPeaks, duration }) => {
-          if (generation.current !== current) return;
-          const url = URL.createObjectURL(processed);
-          urlsRef.current.enhanced = url;
-          const firstReady = !previous;
-          setClips((existing) => ({
-            natural: existing.natural
-              ? { ...existing.natural, silent: !hasSignal, peaks: naturalPeaks, duration }
-              : undefined,
-            enhanced: { url, silent: !hasSignal, peaks: processedPeaks, duration },
-          }));
-          setProcessing(false);
-          if (firstReady) {
-            setMode("natural");
-            setProgress(0);
-            setPlaying(true);
-          } else {
-            // Re-processed after adjusting Voice enhancement: preview Enhanced.
-            setMode("enhanced");
-            setProgress(0);
-            setPlaying(true);
-          }
-        })
-        .catch((reason) => {
-          if (generation.current !== current) return;
-          setProcessing(false);
-          setError(reason instanceof Error ? reason.message : "Couldn’t prepare voice comparison.");
-        });
-    }, 120);
+    const timer = window.setTimeout(
+      () => {
+        void renderVoiceComparison(decodedRecording, processingStrength)
+          .then(({ processed, hasSignal, naturalPeaks, processedPeaks, duration }) => {
+            if (generation.current !== current) return;
+            const previous = urlsRef.current.enhanced;
+            const url = URL.createObjectURL(processed);
+            urlsRef.current.enhanced = url;
+            setClips((existing) => ({
+              natural: existing.natural
+                ? { ...existing.natural, silent: !hasSignal, peaks: naturalPeaks, duration }
+                : undefined,
+              enhanced: { url, silent: !hasSignal, peaks: processedPeaks, duration },
+            }));
+            if (previous) URL.revokeObjectURL(previous);
+            if (firstReady) {
+              setMode("natural");
+              setProgress(0);
+              setPlaying(true);
+            } else {
+              // Re-processed from cached AudioBuffer after adjusting Voice enhancement.
+              setMode("enhanced");
+              setProgress(0);
+              setSeekTo({ fraction: 0, seq: Date.now() });
+              setPlaying(true);
+            }
+          })
+          .catch((reason) => {
+            if (generation.current !== current) return;
+            setError(reason instanceof Error ? reason.message : "Couldn’t prepare voice comparison.");
+          });
+      },
+      firstReady ? 0 : 60,
+    );
     return () => window.clearTimeout(timer);
-  }, [processingStrength, recordedBlob]);
+  }, [processingStrength, decodedRecording]);
 
   useEffect(() => {
-    if (!recording) return;
+    if (!recording || finishing) return;
     const started = performance.now();
     const timer = window.setInterval(
       () => setElapsed(Math.min(MAX_RECORDING_SECONDS, (performance.now() - started) / 1_000)),
       100,
     );
     return () => window.clearInterval(timer);
-  }, [recording]);
+  }, [recording, finishing]);
 
   const activeClip = mode === "enhanced" ? (clips.enhanced ?? clips.natural) : (clips.natural ?? clips.enhanced);
   const hasClip = Boolean(clips.natural || clips.enhanced);
@@ -544,9 +601,10 @@ export default function MicPlayback({
     if (next === "enhanced" && !clips.enhanced) return;
     if (next === "natural" && !clips.natural) return;
     setAutoChainPending(false);
+    const resumeAt = playing && progress < 0.98 ? progress : 0;
     setMode(next);
-    setProgress(0);
-    setSeekTo({ fraction: 0, seq: Date.now() });
+    setProgress(resumeAt);
+    setSeekTo({ fraction: resumeAt, seq: Date.now() });
     setPlaying(true);
   };
 
@@ -554,45 +612,32 @@ export default function MicPlayback({
     <section className="mic-test-card" aria-labelledby="mic-test-heading">
       <div className="mic-test-heading">
         <div>
-          <h4 id="mic-test-heading">{recording ? "Recording…" : "Microphone check"}</h4>
-          <p className="mic-test-copy">Only you can hear this. Record a quick clip to compare Natural and Enhanced.</p>
+          <h4 id="mic-test-heading">Microphone check</h4>
+          <p className="mic-test-copy">Only you can hear this. Compare Natural and Enhanced audio.</p>
         </div>
-        {recording ? (
+        {recording && !finishing ? (
           <p className="recording-clock" role="status">
             <i aria-hidden="true" />
             {elapsed.toFixed(1)}s
           </p>
-        ) : (
-          <button
-            type="button"
-            className="mic-test-button"
-            disabled={preparing || processing}
-            onClick={handleRecordClick}
-          >
-            {preparing ? (
-              "Preparing…"
-            ) : hasClip ? (
-              <>
-                <RotateCcw size={14} aria-hidden="true" />
-                <span>Record again</span>
-              </>
-            ) : (
-              <>
-                <Mic size={14} aria-hidden="true" />
-                <span>Record test</span>
-              </>
-            )}
-          </button>
-        )}
+        ) : finishing ? (
+          <span className="mic-clock-readout" role="status">
+            Finishing…
+          </span>
+        ) : hasClip ? (
+          <span className="mic-clock-readout">
+            {playing ? `${formatSeconds(progress * duration)} / ${formatSeconds(duration)}` : formatSeconds(duration)}
+          </span>
+        ) : null}
       </div>
 
-      <div className={`mic-studio-stage${recording ? " is-recording" : ""}${hasClip ? " has-clip" : ""}`}>
+      <div className={`mic-studio-stage${recording && !finishing ? " is-recording" : ""}${hasClip ? " has-clip" : ""}`}>
         <UnifiedStrataCanvas
-          recording={recording}
+          recording={recording && !finishing}
           stream={stream}
           peaks={hasClip ? activeClip?.peaks : undefined}
           progress={playing ? progress : progress > 0 && progress < 1 ? progress : 0}
-          canScrub={!recording && Boolean(activeClip)}
+          canScrub={!recording && !finishing && Boolean(activeClip)}
           onScrub={(fraction) => {
             setProgress(fraction);
             setSeekTo({ fraction, seq: Date.now() });
@@ -601,69 +646,99 @@ export default function MicPlayback({
         />
         {!recording && !hasClip && (
           <span className="mic-studio-placeholder">
-            {preparing ? "Connecting to microphone…" : "Press Record test and speak a few words"}
+            {preparing
+              ? "Connecting to microphone…"
+              : finishing
+                ? "Finishing recording…"
+                : "Press Mic test and speak a few words"}
           </span>
         )}
       </div>
 
-      {recording ? (
-        <div className="mic-studio-bar">
-          <button type="button" className="mic-test-button is-recording" onClick={() => sessionRef.current?.finish()}>
-            <Square size={13} aria-hidden="true" />
-            <span>Stop recording</span>
-          </button>
-          <span className="mic-studio-hint">Up to {MAX_RECORDING_SECONDS}s</span>
-        </div>
-      ) : hasClip ? (
-        <div className="mic-studio-bar" aria-label="Recorded samples">
-          <div className="mic-playback-transport">
-            <button
-              type="button"
-              className="mic-play-toggle"
-              aria-label={playing ? `Stop ${mode} sample` : `Play ${mode} sample`}
-              disabled={!activeClip || (mode === "enhanced" && processing)}
-              onClick={() => {
-                setAutoChainPending(false);
-                if (playing) {
-                  setPlaying(false);
-                } else {
-                  if (progress >= 0.99) {
-                    setProgress(0);
-                    setSeekTo({ fraction: 0, seq: Date.now() });
+      <div className="mic-studio-bar" aria-label={hasClip ? "Recorded samples" : undefined}>
+        {hasClip && !recording ? (
+          <>
+            <div className="mic-playback-transport">
+              <button
+                type="button"
+                className="mic-play-toggle"
+                aria-label={playing ? `Stop ${mode} sample` : `Play ${mode} sample`}
+                disabled={!activeClip}
+                onClick={() => {
+                  setAutoChainPending(false);
+                  if (playing) {
+                    setPlaying(false);
+                  } else {
+                    if (progress >= 0.99) {
+                      setProgress(0);
+                      setSeekTo({ fraction: 0, seq: Date.now() });
+                    }
+                    setPlaying(true);
                   }
-                  setPlaying(true);
-                }
-              }}
-            >
-              {playing ? <Square size={13} aria-hidden="true" /> : <Play size={14} aria-hidden="true" />}
-            </button>
-            <span className="mic-duration">
-              {playing ? formatSeconds(progress * duration) : formatSeconds(duration)}
-            </span>
-          </div>
+                }}
+              >
+                {playing ? <Square size={13} aria-hidden="true" /> : <Play size={14} aria-hidden="true" />}
+              </button>
+              <button
+                type="button"
+                className="mic-again-button"
+                disabled={preparing || finishing}
+                onClick={handleRecordClick}
+              >
+                <RotateCcw size={13} aria-hidden="true" />
+                <span>Record again</span>
+              </button>
+            </div>
 
-          <div className="mic-mode-switch" role="group" aria-label="Playback version">
+            <div className="mic-mode-switch" role="group" aria-label="Playback version">
+              <button
+                type="button"
+                className={mode === "natural" ? "is-selected" : undefined}
+                aria-pressed={mode === "natural"}
+                disabled={!clips.natural}
+                onClick={() => switchMode("natural")}
+              >
+                Natural
+              </button>
+              <button
+                type="button"
+                className={mode === "enhanced" ? "is-selected" : undefined}
+                aria-pressed={mode === "enhanced"}
+                disabled={!clips.enhanced}
+                onClick={() => switchMode("enhanced")}
+              >
+                Enhanced
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
             <button
               type="button"
-              className={mode === "natural" ? "is-selected" : undefined}
-              aria-pressed={mode === "natural"}
-              disabled={!clips.natural}
-              onClick={() => switchMode("natural")}
+              className={`mic-test-button${recording && !finishing ? " is-recording" : ""}`}
+              disabled={preparing || finishing}
+              onClick={handleRecordClick}
             >
-              Natural
+              {preparing ? (
+                <span>Connecting…</span>
+              ) : finishing ? (
+                <span>Finishing…</span>
+              ) : recording ? (
+                <>
+                  <Square size={13} aria-hidden="true" />
+                  <span>Stop recording</span>
+                </>
+              ) : (
+                <>
+                  <Mic size={14} aria-hidden="true" />
+                  <span>Mic test</span>
+                </>
+              )}
             </button>
-            <button
-              type="button"
-              className={mode === "enhanced" ? "is-selected" : undefined}
-              aria-pressed={mode === "enhanced"}
-              disabled={!clips.enhanced || processing}
-              onClick={() => switchMode("enhanced")}
-            >
-              {processing ? "Enhancing…" : "Enhanced"}
-            </button>
-          </div>
-        </div>
-      ) : null}
+            <span className="mic-studio-hint">Up to {MAX_RECORDING_SECONDS}s</span>
+          </>
+        )}
+      </div>
 
       {activeClip && (
         <HiddenAudioPlayer

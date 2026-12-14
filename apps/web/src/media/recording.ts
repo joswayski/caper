@@ -71,24 +71,41 @@ function extractWaveformPeaks(buffer: AudioBuffer, bars = 64): number[] {
   return Array.from(raw, (v) => Math.max(0, Math.min(1, v * scale)));
 }
 
-export async function createVoiceComparison(blob: Blob, strength: number) {
+export interface DecodedRecording {
+  buffer: AudioBuffer;
+  hasSignal: boolean;
+  naturalPeaks: number[];
+  duration: number;
+}
+
+export async function decodeRecordedAudio(blob: Blob): Promise<DecodedRecording> {
   const decoder = new AudioContext();
-  let decoded: AudioBuffer;
+  let buffer: AudioBuffer;
   try {
-    decoded = await decoder.decodeAudioData(await blob.arrayBuffer());
+    buffer = await decoder.decodeAudioData(await blob.arrayBuffer());
   } finally {
     void decoder.close();
   }
   let hasSignal = false;
-  for (let channel = 0; channel < decoded.numberOfChannels; channel++) {
-    hasSignal ||= decoded.getChannelData(channel).some((sample) => Math.abs(sample) > 0.001);
+  for (let channel = 0; channel < buffer.numberOfChannels; channel++) {
+    hasSignal ||= buffer.getChannelData(channel).some((sample) => Math.abs(sample) > 0.001);
   }
+  return {
+    buffer,
+    hasSignal,
+    naturalPeaks: extractWaveformPeaks(buffer),
+    duration: buffer.duration,
+  };
+}
+
+export async function renderVoiceComparison(decoded: DecodedRecording, strength: number) {
+  const { buffer, hasSignal, naturalPeaks, duration } = decoded;
   // Two DynamicsCompressorNodes introduce lookahead latency (~12ms) and filter
   // release tails; append 120ms of headroom so the ending is never cut off.
-  const tailFrames = strength > 0 ? Math.round(decoded.sampleRate * 0.12) : 0;
-  const context = new OfflineAudioContext(decoded.numberOfChannels, decoded.length + tailFrames, decoded.sampleRate);
+  const tailFrames = strength > 0 ? Math.round(buffer.sampleRate * 0.12) : 0;
+  const context = new OfflineAudioContext(buffer.numberOfChannels, buffer.length + tailFrames, buffer.sampleRate);
   const source = context.createBufferSource();
-  source.buffer = decoded;
+  source.buffer = buffer;
   if (strength <= 0) {
     source.connect(context.destination);
   } else {
@@ -99,10 +116,15 @@ export async function createVoiceComparison(blob: Blob, strength: number) {
   return {
     processed: encodeWave(rendered),
     hasSignal,
-    naturalPeaks: extractWaveformPeaks(decoded),
+    naturalPeaks,
     processedPeaks: extractWaveformPeaks(rendered),
-    duration: decoded.duration,
+    duration,
   };
+}
+
+export async function createVoiceComparison(blob: Blob, strength: number) {
+  const decoded = await decodeRecordedAudio(blob);
+  return renderVoiceComparison(decoded, strength);
 }
 
 /** Records the timestamped, received WebRTC audio in memory without owning its tracks. */

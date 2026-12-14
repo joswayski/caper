@@ -191,8 +191,8 @@ impl Preferences {
 /// Web's input meter: 40 bars, a new level every 80 ms while recording.
 pub const INPUT_METER_BARS: usize = 40;
 const INPUT_METER_INTERVAL: Duration = Duration::from_millis(80);
-/// Web waits this long after the last slider change before re-preparing.
-const PREPARE_DELAY: Duration = Duration::from_millis(120);
+/// Short debounce after the last slider change before re-preparing.
+const PREPARE_DELAY: Duration = Duration::from_millis(50);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Recorded {
@@ -206,6 +206,8 @@ pub enum MicrophoneState {
     Idle,
     Preparing,
     Recording(Instant),
+    /// User pressed Stop recording; capture is closing and finalising the clip.
+    Finishing,
     /// A changed volume or enhancement is preparing a new comparison.
     Processing(Recorded),
     Ready(Recorded),
@@ -218,7 +220,7 @@ pub enum MicrophoneState {
 enum MicCommand {
     Play(bool, u16, PlaybackToken),
     PlayFrom(bool, u16, PlaybackToken, f32),
-    Prepare(u16, u8),
+    Prepare(u64, u16, u8),
     SetOutput(Option<String>),
 }
 
@@ -468,7 +470,7 @@ pub struct Voice {
     prepare_at: Option<Instant>,
     natural_ended: bool,
     playback_stopped: bool,
-    prepares_pending: u32,
+    prepare_seq: u64,
     speaker_generation: u64,
     speaker_control: Option<SpeakerTestControl>,
     device_request: u64,
@@ -516,7 +518,7 @@ enum Report {
     Microphone(u64, Result<MicrophoneState, String>),
     MicWaveforms(u64, Vec<u8>, Vec<u8>),
     MicPlayed(u64, Recorded),
-    MicPrepared(u64, Recorded),
+    MicPrepared(u64, u64, Recorded),
     SpeakerFailed(u64),
     ShareSettings(u64, Option<ShareSettings>),
     /// Your share is live (`Ok(Some(has_audio))`), or picker dismissed (`Ok(None)`).
@@ -605,7 +607,7 @@ impl Voice {
             prepare_at: None,
             natural_ended: false,
             playback_stopped: false,
-            prepares_pending: 0,
+            prepare_seq: 0,
             speaker_generation: 0,
             speaker_control: None,
             device_request: 0,
@@ -1408,7 +1410,15 @@ impl Voice {
                 let (nat, enh) = waveforms(first);
                 done(Report::MicWaveforms(generation, nat, enh));
                 send(Ok(MicrophoneState::Ready(current)));
-                while let Ok(command) = receiver.recv() {
+                let mut queued: Option<MicCommand> = None;
+                loop {
+                    let command = match queued.take() {
+                        Some(cmd) => cmd,
+                        None => match receiver.recv() {
+                            Ok(cmd) => cmd,
+                            Err(_) => break,
+                        },
+                    };
                     match command {
                         MicCommand::Play(enhanced, volume, token) => {
                             runtime.block_on(test.play_prepared(enhanced, volume, token))?;
@@ -1420,12 +1430,27 @@ impl Voice {
                             )?;
                             done(Report::MicPlayed(generation, current));
                         }
-                        MicCommand::Prepare(gain, strength) => {
+                        MicCommand::Prepare(mut seq, mut gain, mut strength) => {
+                            // Coalesce any newer Prepare commands already queued so
+                            // rapid slider drags never pile up stale work.
+                            while let Ok(next) = receiver.try_recv() {
+                                match next {
+                                    MicCommand::Prepare(s, g, st) => {
+                                        seq = s;
+                                        gain = g;
+                                        strength = st;
+                                    }
+                                    other => {
+                                        queued = Some(other);
+                                        break;
+                                    }
+                                }
+                            }
                             let sample = runtime.block_on(test.reprocess(gain, strength))?;
                             current = recorded(sample);
                             let (nat, enh) = waveforms(sample);
                             done(Report::MicWaveforms(generation, nat, enh));
-                            done(Report::MicPrepared(generation, current));
+                            done(Report::MicPrepared(generation, seq, current));
                         }
                         MicCommand::SetOutput(guid) => {
                             test.set_output_guid(guid);
@@ -1443,7 +1468,10 @@ impl Voice {
         });
     }
 
-    pub fn finish_mic_recording(&self) {
+    pub fn finish_mic_recording(&mut self) {
+        if matches!(self.microphone, MicrophoneState::Recording(_)) {
+            self.microphone = MicrophoneState::Finishing;
+        }
         if let Some(control) = &self.microphone_control {
             control.finish_recording();
         }
@@ -1540,9 +1568,8 @@ impl Voice {
         }
     }
 
-    fn prepared(&mut self, recorded: Recorded) {
-        self.prepares_pending = self.prepares_pending.saturating_sub(1);
-        if self.prepares_pending > 0 || self.prepare_at.is_some() {
+    fn prepared(&mut self, seq: u64, recorded: Recorded) {
+        if seq != self.prepare_seq || self.prepare_at.is_some() {
             return;
         }
         self.microphone = MicrophoneState::Ready(recorded);
@@ -1602,15 +1629,17 @@ impl Voice {
             | MicrophoneState::Playing { recorded, .. } => recorded,
             _ => return,
         };
+        self.prepare_seq = self.prepare_seq.wrapping_add(1);
+        let seq = self.prepare_seq;
         if let Some(sender) = &self.microphone_commands
             && sender
                 .send(MicCommand::Prepare(
+                    seq,
                     self.preferences.input_percent,
                     self.preferences.processing_strength,
                 ))
                 .is_ok()
         {
-            self.prepares_pending += 1;
             self.microphone = MicrophoneState::Processing(recorded);
         }
     }
@@ -1660,7 +1689,7 @@ impl Voice {
         self.natural_ended = false;
         self.playback_stopped = false;
         self.pending_mic_play = None;
-        self.prepares_pending = 0;
+        self.prepare_seq = self.prepare_seq.wrapping_add(1);
         self.natural_waveform.clear();
         self.enhanced_waveform.clear();
         if let Some(control) = self.microphone_control.take() {
@@ -2262,8 +2291,10 @@ impl Voice {
                 }
                 Report::Microphone(g, state) if g == self.microphone_generation => match state {
                     Ok(state) => {
-                        let recorded = matches!(self.microphone, MicrophoneState::Recording(_))
-                            && matches!(state, MicrophoneState::Ready(_));
+                        let recorded = matches!(
+                            self.microphone,
+                            MicrophoneState::Recording(_) | MicrophoneState::Finishing
+                        ) && matches!(state, MicrophoneState::Ready(_));
                         self.microphone = state;
                         if recorded {
                             self.natural_ended = false;
@@ -2282,8 +2313,8 @@ impl Voice {
                 Report::MicPlayed(g, recorded) if g == self.microphone_generation => {
                     self.played(recorded);
                 }
-                Report::MicPrepared(g, recorded) if g == self.microphone_generation => {
-                    self.prepared(recorded);
+                Report::MicPrepared(g, seq, recorded) if g == self.microphone_generation => {
+                    self.prepared(seq, recorded);
                 }
                 Report::ShareSettings(g, settings) if g == self.state.generation => {
                     self.share_settings = settings;
@@ -3236,10 +3267,9 @@ mod tests {
         assert!(receiver.try_recv().is_err(), "debounced like web");
         std::thread::sleep(PREPARE_DELAY);
         voice.receive();
-        assert!(matches!(
-            receiver.try_recv(),
-            Ok(MicCommand::Prepare(100, 60))
-        ));
+        let Ok(MicCommand::Prepare(seq, 100, 60)) = receiver.try_recv() else {
+            panic!("expected Prepare(seq, 100, 60)");
+        };
         assert!(receiver.try_recv().is_err());
         assert_eq!(voice.microphone, MicrophoneState::Processing(SAMPLE));
         // The interrupted enhanced playback reports after Prepare was queued.
@@ -3249,7 +3279,7 @@ mod tests {
             seconds: 2.7,
             silent: true,
         };
-        deliver(&mut voice, Report::MicPrepared(g, silent));
+        deliver(&mut voice, Report::MicPrepared(g, seq, silent));
         assert!(
             matches!(receiver.try_recv(), Ok(MicCommand::Play(true, _, _))),
             "after natural has ended, a new enhanced sample plays"
@@ -3262,6 +3292,63 @@ mod tests {
                 enhanced: true
             }
         );
+    }
+
+    #[test]
+    fn finish_mic_recording_transitions_immediately_and_still_autoplays_when_ready() {
+        let (mut voice, receiver) = recording_voice();
+        let g = voice.microphone_generation;
+        voice.finish_mic_recording();
+        assert_eq!(voice.microphone, MicrophoneState::Finishing);
+        deliver(
+            &mut voice,
+            Report::Microphone(g, Ok(MicrophoneState::Ready(SAMPLE))),
+        );
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(MicCommand::Play(false, 100, _))
+        ));
+        assert_eq!(
+            voice.microphone,
+            MicrophoneState::Playing {
+                recorded: SAMPLE,
+                enhanced: false
+            }
+        );
+    }
+
+    #[test]
+    fn stale_prepare_seq_is_ignored_until_latest_completes() {
+        let (mut voice, receiver) = recording_voice();
+        let g = voice.microphone_generation;
+        deliver(
+            &mut voice,
+            Report::Microphone(g, Ok(MicrophoneState::Ready(SAMPLE))),
+        );
+        receiver.try_recv().unwrap();
+        deliver(&mut voice, Report::MicPlayed(g, SAMPLE));
+        receiver.try_recv().unwrap();
+        voice.set_input_processing(100, 40);
+        std::thread::sleep(PREPARE_DELAY);
+        voice.receive();
+        let Ok(MicCommand::Prepare(seq1, 100, 40)) = receiver.try_recv() else {
+            panic!("first prepare");
+        };
+        voice.set_input_processing(100, 80);
+        std::thread::sleep(PREPARE_DELAY);
+        voice.receive();
+        let Ok(MicCommand::Prepare(seq2, 100, 80)) = receiver.try_recv() else {
+            panic!("second prepare");
+        };
+        assert_ne!(seq1, seq2);
+        // Stale completion must not exit Processing prematurely.
+        deliver(&mut voice, Report::MicPrepared(g, seq1, SAMPLE));
+        assert_eq!(voice.microphone, MicrophoneState::Processing(SAMPLE));
+        deliver(&mut voice, Report::MicPrepared(g, seq2, SAMPLE));
+        assert!(matches!(
+            voice.microphone,
+            MicrophoneState::Playing { enhanced: true, .. }
+        ));
     }
 
     #[test]

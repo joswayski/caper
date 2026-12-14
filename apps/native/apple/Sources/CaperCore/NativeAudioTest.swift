@@ -27,6 +27,11 @@ import QuartzCore
         !recordedPreview && !preparing && (microphone.recording || [.idle, .failed, .connected].contains(voice.phase))
     }
 
+    static func formatClock(_ seconds: Double) -> String {
+        let whole = max(0, Int(seconds.rounded()))
+        return String(format: "%d:%02d", whole / 60, whole % 60)
+    }
+
     var activeWaveform: [UInt8] {
         let waves = playbackEnhanced ? microphone.enhancedWaveform : microphone.naturalWaveform
         if !waves.isEmpty { return waves }
@@ -140,6 +145,7 @@ import AppKit
         if recording && !wasRecording {
             meter.reset(theme: .prismatic)
         }
+        let cursorChanged = (self.canSeek != canSeek) || (self.recording != recording)
         wasRecording = recording
         self.recording = recording
         self.waveform = waveform
@@ -149,16 +155,37 @@ import AppKit
             meter.sample(VoiceWaveform.level(rms: rawLevel))
             lastSampleAt = Date()
         }
+        if cursorChanged {
+            window?.invalidateCursorRects(for: self)
+        }
         layer?.backgroundColor = AppKitKit.composer.cgColor
         layer?.borderColor = AppKitKit.border.cgColor
         setAccessibilityLabel(recording ? "Received microphone level" : canSeek ? "Recorded audio waveform" : "Microphone level inactive")
         needsDisplay = true
     }
 
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        if canSeek && !recording {
+            addCursorRect(bounds, cursor: .pointingHand)
+        }
+    }
+
+    private func seekFraction(for event: NSEvent) -> Double {
+        let pt = convert(event.locationInWindow, from: nil)
+        let inset = bounds.insetBy(dx: 8, dy: 4)
+        let width = max(1, inset.width)
+        return max(0, min(0.99, Double((pt.x - inset.minX) / width)))
+    }
+
     override func mouseDown(with event: NSEvent) {
         guard canSeek, !recording, bounds.width > 1 else { super.mouseDown(with: event); return }
-        let pt = convert(event.locationInWindow, from: nil)
-        onSeek?(max(0, min(1, Double(pt.x / bounds.width))))
+        onSeek?(seekFraction(for: event))
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard canSeek, !recording, bounds.width > 1 else { super.mouseDragged(with: event); return }
+        onSeek?(seekFraction(for: event))
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -418,8 +445,13 @@ import AppKit
         if let started = mic.startedAt {
             elapsed.stringValue = String(format: "Recording… %.1fs", min(30, Date().timeIntervalSince(started)))
         } else if mic.hasRecording && mic.duration > 0 {
-            let mode = state.playbackEnhanced ? "Enhanced" : "Natural"
-            elapsed.stringValue = String(format: "%@ · %.1fs", mode, mic.duration)
+            let total = NativeAudioTest.formatClock(mic.duration)
+            if mic.playing != nil {
+                let current = NativeAudioTest.formatClock(mic.playbackProgress * mic.duration)
+                elapsed.stringValue = "\(current) / \(total)"
+            } else {
+                elapsed.stringValue = total
+            }
         } else {
             elapsed.stringValue = ""
         }
@@ -518,14 +550,27 @@ import MediaPlayer
         isAccessibilityElement = true
         heightAnchor.constraint(equalToConstant: 56).isActive = true
         addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(handleTap(_:))))
+        addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:))))
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    private func seekFraction(at x: CGFloat) -> Double {
+        let inset = bounds.insetBy(dx: 8, dy: 4)
+        let width = max(1, inset.width)
+        return max(0, min(0.99, Double((x - inset.minX) / width)))
+    }
+
     @objc private func handleTap(_ tap: UITapGestureRecognizer) {
         guard canSeek, !recording, bounds.width > 1 else { return }
-        let x = tap.location(in: self).x
-        onSeek?(max(0, min(1, Double(x / bounds.width))))
+        onSeek?(seekFraction(at: tap.location(in: self).x))
+    }
+
+    @objc private func handlePan(_ pan: UIPanGestureRecognizer) {
+        guard canSeek, !recording, bounds.width > 1 else { return }
+        if pan.state == .began || pan.state == .changed || pan.state == .ended {
+            onSeek?(seekFraction(at: pan.location(in: self).x))
+        }
     }
 
     func tick(recording: Bool, rawLevel: Float, waveform: [UInt8], progress: Double, canSeek: Bool) {
@@ -636,17 +681,21 @@ import MediaPlayer
         let fixture = Self.label("TEST FIXTURE — completed local recording layout only; no microphone or playback.")
         fixture.isHidden = !state.recordedPreview
 
+        let micHeader = UIStackView(arrangedSubviews: [Self.label("Test your microphone", size: 14, bold: true), UIView(), elapsed])
+        micHeader.axis = .horizontal
+        micHeader.alignment = .center
+        micHeader.spacing = 8
+
         [
             Self.label("Only you can hear audio tests."),
             inputRoute,
             Self.label("Microphone follows the system audio route."),
             inputLabel, inputGain,
             output, outputLabel, outputGain, speaker!,
-            Self.label("Test your microphone", size: 14, bold: true),
+            micHeader,
             Self.label("Record a short clip to compare natural and enhanced audio on the same waveform."),
             strengthLabel, strength,
             waveView,
-            elapsed,
             record!,
             playbackRow,
             fixture,
@@ -745,8 +794,13 @@ import MediaPlayer
         if let started = mic.startedAt {
             elapsed.text = String(format: "Recording… %.1fs", min(30, Date().timeIntervalSince(started)))
         } else if mic.hasRecording && mic.duration > 0 {
-            let mode = state.playbackEnhanced ? "Enhanced" : "Natural"
-            elapsed.text = String(format: "%@ · %.1fs", mode, mic.duration)
+            let total = NativeAudioTest.formatClock(mic.duration)
+            if mic.playing != nil {
+                let current = NativeAudioTest.formatClock(mic.playbackProgress * mic.duration)
+                elapsed.text = "\(current) / \(total)"
+            } else {
+                elapsed.text = total
+            }
         } else {
             elapsed.text = nil
         }

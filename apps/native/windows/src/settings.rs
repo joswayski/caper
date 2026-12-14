@@ -757,22 +757,19 @@ impl Settings {
             SPart::Open(_) | SPart::MarkRead(_) => inbox.is_some_and(|i| !i.stale),
             SPart::LoadMore => inbox.is_some_and(|i| !i.loading),
             SPart::RetryInbox => inbox.is_some_and(|i| i.retry),
-            SPart::Input(_) | SPart::Output(_) => {
-                audio.is_some_and(|a| !matches!(a.mic, Mic::Preparing | Mic::Recording))
-            }
-            SPart::RefreshDevices => audio.is_some_and(|a| !a.refreshing),
-            SPart::Enhancement => audio.is_some_and(|a| a.mic != Mic::Recording),
-            SPart::MicTest => {
-                audio.is_some_and(|a| !matches!(a.mic, Mic::Preparing | Mic::Processing))
-            }
-            SPart::SamplePlay => audio.is_some_and(|a| {
-                a.recorded.is_some()
-                    && !matches!(a.mic, Mic::Preparing | Mic::Recording | Mic::Processing)
+            SPart::Input(_) | SPart::Output(_) => audio.is_some_and(|a| {
+                !matches!(a.mic, Mic::Preparing | Mic::Recording | Mic::Finishing)
             }),
-            SPart::Sample(e) => audio.is_some_and(|a| {
+            SPart::RefreshDevices => audio.is_some_and(|a| !a.refreshing),
+            SPart::Enhancement => {
+                audio.is_some_and(|a| !matches!(a.mic, Mic::Recording | Mic::Finishing))
+            }
+            SPart::MicTest => {
+                audio.is_some_and(|a| !matches!(a.mic, Mic::Preparing | Mic::Finishing))
+            }
+            SPart::SamplePlay | SPart::Sample(_) => audio.is_some_and(|a| {
                 a.recorded.is_some()
-                    && !matches!(a.mic, Mic::Preparing | Mic::Recording)
-                    && (!e || a.mic != Mic::Processing)
+                    && !matches!(a.mic, Mic::Preparing | Mic::Recording | Mic::Finishing)
             }),
             SPart::ClickerUpgrade(k) => self.clicker.as_ref().is_some_and(|c| {
                 c.game
@@ -2291,6 +2288,34 @@ impl Settings {
                     crate::squishy::draw(g, dc, r, &c.squishy)?;
                 }
             }
+            SPart::Sample(e) => {
+                let selected = self.sample_mode == e;
+                let pill = rect(x, y, x + w, y + h);
+                let radius = (h / 2.0).min(17.0);
+                if selected {
+                    fill_round(dc, pill, radius, &g.brushes.selected);
+                    stroke_round(dc, pill, radius, &g.brushes.terracotta);
+                } else if hover && enabled {
+                    fill_round(dc, pill, radius, &g.brushes.hover);
+                    stroke_round(dc, pill, radius, &g.brushes.border);
+                } else {
+                    stroke_round(dc, pill, radius, &g.brushes.border);
+                }
+                let l = g.layout(&gfx::wide(&item.text), &g.formats.dialog_note, 1e6)?;
+                let m = gfx::metrics(&l);
+                let brush = if selected || (hover && enabled) {
+                    &g.brushes.text
+                } else {
+                    &g.brushes.muted
+                };
+                text::draw(
+                    dc,
+                    &l,
+                    x + (w - m.widthIncludingTrailingWhitespace) / 2.0,
+                    y + (h - m.height) / 2.0,
+                    brush,
+                );
+            }
             part if part.is_button() => {
                 let state = if !enabled {
                     0
@@ -2302,16 +2327,20 @@ impl Settings {
                     1
                 };
                 let (label, tone) = match part {
-                    SPart::Sample(e) => (
-                        item.text.as_str(),
-                        if self.sample_mode == e {
-                            Tone::Primary
-                        } else {
-                            Tone::Secondary
-                        },
-                    ),
-                    SPart::SamplePlay => (item.text.as_str(), Tone::Primary),
-                    SPart::MicTest | SPart::ClickerGolden => (item.text.as_str(), Tone::Primary),
+                    SPart::SamplePlay | SPart::ClickerGolden => (item.text.as_str(), Tone::Primary),
+                    SPart::MicTest => {
+                        let tone = match self
+                            .snap
+                            .audio
+                            .as_ref()
+                            .map(|a| (a.mic, a.recorded.is_some()))
+                        {
+                            Some((Mic::Recording, _)) => Tone::Danger,
+                            Some((_, true)) => Tone::Secondary,
+                            _ => Tone::Primary,
+                        };
+                        (item.text.as_str(), tone)
+                    }
                     _ => (item.text.as_str(), Tone::Secondary),
                 };
                 if let Some(icon) = part.icon() {
@@ -3539,6 +3568,12 @@ impl App {
                     }
                     return done;
                 }
+                if s.pressed == Some(SPart::Meter) {
+                    if let Some(frac) = s.meter_scrub_at(x) {
+                        self.audio_seek(frac);
+                    }
+                    return done;
+                }
                 if s.page == Page::Clicker
                     && let Some(bounds) = s.part_rect(SPart::ClickerMascot)
                     && let Some(c) = &mut s.clicker
@@ -3588,14 +3623,15 @@ impl App {
                     self.need = true;
                     return done;
                 }
-                // Clicking the unified waveform seeks recorded playback.
+                // Clicking or dragging the unified waveform seeks recorded playback.
                 if part.is_none()
-                    && s.snap.audio.as_ref().is_some_and(|a| a.recorded.is_some())
+                    && s.can_scrub_meter()
                     && let Some((mx, my, mw, mh)) = s.part_rect(SPart::Meter)
                     && contains((mx, my, mw, mh), x, y)
-                    && mw > 0.0
+                    && let Some(frac) = s.meter_scrub_at(x)
                 {
-                    let frac = ((x - mx) / mw).clamp(0.0, 0.99);
+                    s.pressed = Some(SPart::Meter);
+                    unsafe { SetCapture(self.hwnd) };
                     self.audio_seek(frac);
                     return done;
                 }
@@ -3618,6 +3654,12 @@ impl App {
                     }
                     return done;
                 }
+                if pressed == Some(SPart::Meter) {
+                    unsafe {
+                        let _ = ReleaseCapture();
+                    }
+                    return done;
+                }
                 if pressed == Some(SPart::ClickerMascot) {
                     unsafe {
                         let _ = ReleaseCapture();
@@ -3634,6 +3676,10 @@ impl App {
                 if let Some(p) = pressed.filter(|p| s.hit(x, y) == Some(*p)) {
                     self.settings_activate(p);
                 }
+                done
+            }
+            WM_CAPTURECHANGED | WM_CANCELMODE if s.pressed == Some(SPart::Meter) => {
+                s.pressed = None;
                 done
             }
             WM_CAPTURECHANGED | WM_CANCELMODE if s.pressed == Some(SPart::ClickerMascot) => {
@@ -3662,7 +3708,11 @@ impl App {
             }
             WM_LBUTTONDBLCLK => done,
             WM_SETCURSOR => {
-                let hand = self.pointer.and_then(|(x, y)| s.hit(x, y)).is_some();
+                let hand = self.pointer.is_some_and(|(x, y)| {
+                    s.hit(x, y).is_some()
+                        || (s.can_scrub_meter()
+                            && s.part_rect(SPart::Meter).is_some_and(|r| contains(r, x, y)))
+                });
                 unsafe {
                     SetCursor(LoadCursorW(None, if hand { IDC_HAND } else { IDC_ARROW }).ok());
                 }

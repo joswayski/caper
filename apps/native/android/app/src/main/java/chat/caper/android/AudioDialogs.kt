@@ -10,6 +10,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -367,6 +368,11 @@ internal fun audioRouteIcon(type: Int, input: Boolean = false): Int = when (type
 
 private const val MAX_RECORDING_SECONDS = 30
 
+private fun formatAudioClock(seconds: Float): String {
+    val whole = kotlin.math.max(0, kotlin.math.round(seconds).toInt())
+    return "%d:%02d".format(whole / 60, whole % 60)
+}
+
 @Composable private fun AudioTestElapsedBadge(elapsed: Float) {
     Box(Modifier.size(7.dp).clip(CircleShape).background(TerracottaBright))
     Spacer(Modifier.width(5.dp))
@@ -633,13 +639,19 @@ private const val MAX_RECORDING_SECONDS = 30
     Surface(color = SurfaceRaised, shape = CardShape, border = BorderStroke(1.dp, Border)) {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(if (testing) "Recording…" else "Test your microphone", Modifier.weight(1f), fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                Text("Test your microphone", Modifier.weight(1f), fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 if (testing) {
                     AudioTestElapsedBadge(elapsed)
                 } else {
                     recording?.takeIf { it.frames > 0 }?.let { clip ->
+                        val total = formatAudioClock(clip.durationSeconds)
+                        val label = if (playingEnhanced != null) {
+                            "${formatAudioClock(playbackProgress * clip.durationSeconds)} / $total"
+                        } else {
+                            total
+                        }
                         Text(
-                            "${if (playbackModeEnhanced) "Enhanced" else "Natural"} · %.1fs".format(clip.durationSeconds),
+                            label,
                             color = TextMuted,
                             fontSize = 11.sp,
                             style = TabularNumbers,
@@ -682,10 +694,33 @@ private const val MAX_RECORDING_SECONDS = 30
                     .border(1.dp, borderCol, MaterialTheme.shapes.small)
                     .pointerInput(canSeek, clip, playbackModeEnhanced) {
                         if (!canSeek || clip == null) return@pointerInput
+                        val padPx = 8.dp.toPx()
                         detectTapGestures { offset ->
-                            val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 0.99f)
+                            val usable = (size.width - padPx * 2f).coerceAtLeast(1f)
+                            val frac = ((offset.x - padPx) / usable).coerceIn(0f, 0.99f)
                             playClip(clip, playbackModeEnhanced, startFraction = frac)
                         }
+                    }
+                    .pointerInput(canSeek, clip, playbackModeEnhanced) {
+                        if (!canSeek || clip == null) return@pointerInput
+                        val padPx = 8.dp.toPx()
+                        var dragFrac = 0f
+                        detectHorizontalDragGestures(
+                            onDragStart = { offset ->
+                                val usable = (size.width - padPx * 2f).coerceAtLeast(1f)
+                                dragFrac = ((offset.x - padPx) / usable).coerceIn(0f, 0.99f)
+                                playbackProgress = dragFrac
+                            },
+                            onHorizontalDrag = { change, _ ->
+                                change.consume()
+                                val usable = (size.width - padPx * 2f).coerceAtLeast(1f)
+                                dragFrac = ((change.position.x - padPx) / usable).coerceIn(0f, 0.99f)
+                                playbackProgress = dragFrac
+                            },
+                            onDragEnd = {
+                                playClip(clip, playbackModeEnhanced, startFraction = dragFrac)
+                            },
+                        )
                     }
                     .semantics {
                         contentDescription = when {
