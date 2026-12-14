@@ -4168,18 +4168,8 @@ impl App {
             0.86,
         );
         fill_round(dc, card, RADIUS_CARD, &g.solid(fill)?);
-        let in_call = drawer_h > 0.0 && live.in_voice();
         if !light {
-            let shine = unsafe {
-                dc.CreateSolidColorBrush(
-                    &if in_call {
-                        gfx::color(crate::theme::voice_green(), 0.30)
-                    } else {
-                        gfx::color(0xFFFFFF, 0.06)
-                    },
-                    None,
-                )?
-            };
+            let shine = unsafe { dc.CreateSolidColorBrush(&gfx::color(0xFFFFFF, 0.06), None)? };
             unsafe {
                 dc.FillRectangle(
                     &rect(

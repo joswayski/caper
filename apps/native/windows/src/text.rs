@@ -108,6 +108,12 @@ impl IDWritePixelSnapping_Impl for Renderer_Impl {
             return Ok(());
         };
         let mut m = Matrix3x2::default();
+        // Snapping needs only where the pixel grid falls, so drop the whole
+        // pixels of the translation: they include the composition surface's
+        // atlas offset, which can change between draws of the same row, and
+        // their size changed which way a baseline on a half pixel rounded,
+        // so redrawn text (such as a row with an animated avatar) jumped a
+        // pixel. The tiny bias settles exact half pixels the same way.
         unsafe {
             ctx.dc.GetTransform(&mut m);
             *t = DWRITE_MATRIX {
@@ -115,8 +121,8 @@ impl IDWritePixelSnapping_Impl for Renderer_Impl {
                 m12: m.M12,
                 m21: m.M21,
                 m22: m.M22,
-                dx: m.M31,
-                dy: m.M32,
+                dx: m.M31.fract() + 1.0 / 1024.0,
+                dy: m.M32.fract() + 1.0 / 1024.0,
             };
         }
         Ok(())
