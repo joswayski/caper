@@ -594,7 +594,7 @@ jobs:
             python scripts/android-fixture-test.py
             mkdir -p apps/native/android/dist/ui
             find apps/native/android/app/build/outputs/connected_android_test_additional_output -type f \( -name 'voice-roster-connected-*.png' -o -name 'profile-*-test-fixture.png' -o -name 'reaction-*-test-fixture.png' -o -name 'attach-drawer-*-test-fixture.png' \) -exec cp {} apps/native/android/dist/ui/ \;
-            test -s apps/native/android/dist/ui/voice-roster-connected-closed.png && test -s apps/native/android/dist/ui/voice-roster-connected-open.png
+            test -s apps/native/android/dist/ui/voice-roster-connected-card.png
             python apps/native/android/smoke.py
       - uses: actions/upload-artifact@v4
         if: always()
