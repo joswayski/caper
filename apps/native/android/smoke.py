@@ -401,6 +401,8 @@ def main() -> None:
     if not APK.is_file():
         raise SystemExit(f"Missing fixture APK: {APK}. Run ./fixture-build.sh first.")
     urllib.request.urlopen("http://127.0.0.1:3001/health", timeout=5).close()
+    # Stop a Caper left running by an earlier run first, or it syncs its draft back after the reset.
+    adb("shell", "am", "force-stop", PACKAGE)
     fixture({"reset": True})
     adb("reverse", "tcp:3001", "tcp:3001")
     viewport(1440, 900)

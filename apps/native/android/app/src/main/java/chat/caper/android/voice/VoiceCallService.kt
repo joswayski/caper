@@ -872,7 +872,9 @@ class VoiceCallService : Service() {
             mutableSpeaking.value = emptySet()
             mutableDiagnostics.value = VoiceCallDiagnostics()
             mutableState.update {
-                VoiceState(
+                // A failed call has already ended: keep why, so its error shows until it is dismissed.
+                if (it.phase == VoiceState.Phase.FAILED) it
+                else VoiceState(
                     inputGain = it.inputGain,
                     processingStrength = it.processingStrength,
                     outputVolume = it.outputVolume,
