@@ -356,6 +356,7 @@ function initialState(formatted = 0) {
     failures: [],
     challenges: new Map(),
     account,
+    typingStatus: { emojis: [], verb: null },
     profileAccounts: new Map(
       accounts.filter((person) => person.id !== ids.owner).map((person) => [person.id, clone(person)]),
     ),
@@ -2852,6 +2853,17 @@ export async function startFixture({
       }
       if (path === "/api/auth/logout" && method === "POST")
         return json(response, 204, undefined, { "set-cookie": "caper_fixture=; Max-Age=0; Path=/" });
+      if (path === "/api/account/typing-status" && (method === "GET" || method === "PUT")) {
+        if (!user) return reject(response, 401, "Sign in required.");
+        if (method === "PUT") {
+          const emojis = Array.isArray(body.emojis) ? body.emojis : null;
+          const verb = typeof body.verb === "string" ? body.verb.trim() || null : null;
+          if (!emojis || emojis.length > 3 || (verb && [...verb].length > 24))
+            return reject(response, 400, "invalid typing status");
+          state.typingStatus = { emojis, verb };
+        }
+        return json(response, 200, state.typingStatus);
+      }
       if (path === "/api/account/profile" && method === "POST") {
         if (!user) return reject(response, 401, "Sign in required.");
         const username = typeof body.username === "string" ? body.username.trim().toLowerCase() : "";

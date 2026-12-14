@@ -595,18 +595,15 @@ def main() -> None:
     # Inspect prejoin audio controls without starting capture or playback.
     # The gear opens one Settings screen: its sections in order, then Log out.
     tap(description="User Settings")
+    # The Account card (Edit profile, Typing status) leads; the rows below it scroll into view.
     settings = capture("caper-android-settings", "Voice & audio")
-    for section in (
-        "Profile",
-        "Edit profile",
-        "Appearance",
-        "Notifications",
-        "Voice & audio",
-        "Privacy & blocked accounts",
-        "About",
-        "Log out",
-    ):
+    for section in ("Account", "Edit profile", "Typing status", "Appearance", "Notifications", "Voice & audio"):
         assert find(settings, text=section) is not None, f"Missing Settings section: {section}"
+    assert find(settings, text="Retry") is None, "Typing status loads without an error"
+    lower = reveal("Log out", anchor="Appearance")
+    for section in ("Privacy & blocked accounts", "About", "Log out"):
+        assert find(lower, text=section) is not None, f"Missing Settings section: {section}"
+    reveal("Notifications", anchor="Log out", up=True)
     tap(text="Notifications")
     notifications = capture("caper-android-settings-notifications", "Do Not Disturb")
     assert find(notifications, text="Off") is not None, "Do Not Disturb starts off"
