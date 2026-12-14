@@ -373,8 +373,7 @@ impl App {
             row.append(&edit);
             account_page.append(&row);
 
-            let typing = Some(self.typing_section(&account_page));
-            typing
+            Some(self.typing_section(&account_page))
         } else {
             None
         };
