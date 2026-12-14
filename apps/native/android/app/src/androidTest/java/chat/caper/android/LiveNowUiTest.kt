@@ -133,6 +133,26 @@ class LiveNowUiTest {
         compose.runOnIdle { assertEquals(1, opened); assertEquals(1, joined) }
     }
 
+    @Test fun aNarrowSubRowKeepsTheNamesAndDropsTheTimer() {
+        val action = VoiceJoinAction(switch = false, joining = false, enabled = true, unavailableLabel = null)
+        compose.setContent {
+            CaperTheme {
+                // Phones' Browse drawer leaves a sub-row about this wide.
+                Column(Modifier.width(200.dp)) {
+                    ChannelVoiceSubRow(
+                        channelName = "design", people = people("Maya", 4), isOwnCall = false,
+                        sessionStartedAt = System.currentTimeMillis() - 2_164_000, voice = null, account = null,
+                        joinAction = action, open = {}, join = {}, prepare = {},
+                    )
+                }
+            }
+        }
+        val names = compose.onNodeWithText("Maya 1, Maya 2 and 2 more", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        assertTrue(names.right - names.left > 0.dp)
+        compose.onNodeWithContentDescription("Call duration", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithContentDescription("Join voice in #design").assertIsEnabled()
+    }
+
     @Test fun channelVoiceSubRowShowsOwnCallLabelWithoutTimerOrJoinPill() {
         val voice = mutableStateOf(VoiceState(
             phase = VoiceState.Phase.CONNECTED, channelId = "design", spaceId = "space1", channelName = "design", selfId = "me1",

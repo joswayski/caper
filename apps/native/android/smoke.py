@@ -745,8 +745,8 @@ def main() -> None:
     assert center(back)[0] < center(channel)[0], "The back arrow must precede the channel name, as on the web"
     left, top, right, bottom = map(int, re.findall(r"\d+", channel.attrib["bounds"]))
     assert bottom - top >= 96, "The channel title must have a 48dp touch target"
-    send = find(narrow, description="Send")
-    assert send is not None and send.get("enabled") == "false", "Empty composer must not send"
+    # An empty composer has nothing to send: Send is gone, not just disabled, so the field widens.
+    assert find(narrow, description="Send") is None, "Empty composer must not send"
     # Phones fold Pins and Members into the title's menu; there is no separate More button.
     assert find(narrow, description="Pins") is None, "Phone header has no separate Pins button"
     assert find(narrow, description="Show member list") is None, "Phone header has no separate Members button"
@@ -942,10 +942,18 @@ def main() -> None:
     ready = capture("caper-android-send-ready", sent_text)
     send = find(ready, description="Send")
     assert send is not None and send.get("enabled") == "true", "Draft must enable the send button"
+    # The composer is one pill holding attach, the text, emoji and Send; Send is its own button at
+    # the trailing end, right of the typed text and the emoji button.
     composer = next(node for node in nodes(ready) if node.get("class") == "android.widget.EditText")
-    composer_right = list(map(int, re.findall(r"\d+", composer.attrib["bounds"])))[2]
-    send_left = list(map(int, re.findall(r"\d+", send.attrib["bounds"])))[0]
-    assert send_left > composer_right, "Send must be a separate button to the right of the composer"
+    text_area = next(
+        node for node in nodes(ready) if node.get("class") == "android.widget.ScrollView" and within(node, composer)
+    )
+    emoji = find(ready, description="Emojis, GIFs and stickers")
+    assert emoji is not None and within(send, composer), "Send sits inside the composer"
+    assert bounds(text_area)[2] <= bounds(emoji)[0] and bounds(emoji)[2] <= bounds(send)[0], (
+        "Send must be a separate button to the right of the text and emoji"
+    )
+    assert bounds(composer)[2] - bounds(send)[2] <= 8, "Send ends the composer"
     tap(description="Send")
     # Reaction controls make the seeded conversation taller than the narrow
     # viewport. Scroll the timeline instead of assuming every row fits on screen.

@@ -547,42 +547,46 @@ private val SubRowFaceSize = 20.dp
             SubRowFaces(ordered, isOwnCall = isOwnCall, voice = voice, account = account, ring = SurfaceSidebar,
                 openPerson = if (volumeControls) openList else null)
         }
-        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-            if (isOwnCall && ordered.size <= 1) {
-                val status = voice?.let(::callStatusLabel)
-                if (status != null) {
+        // Another room's timer gives way to the names when the row is too narrow for both (phones' Browse).
+        BoxWithConstraints(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+            val timerFits = maxWidth >= SubRowTimerMinRowWidth
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (isOwnCall && ordered.size <= 1) {
+                    val status = voice?.let(::callStatusLabel)
+                    if (status != null) {
+                        Text(
+                            status,
+                            color = when (status) {
+                                CallRing.CALLING.label -> VoiceSessionGreen
+                                CallRing.NO_ANSWER.label -> TextMuted
+                                else -> VoiceAmber
+                            },
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    } else {
+                        Text(label, color = VoiceSessionGreen, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                    }
+                } else {
                     Text(
-                        status,
-                        color = when (status) {
-                            CallRing.CALLING.label -> VoiceSessionGreen
-                            CallRing.NO_ANSWER.label -> TextMuted
-                            else -> VoiceAmber
+                        label,
+                        Modifier.weight(1f, fill = false),
+                        color = when {
+                            pending -> VoiceAmber
+                            isOwnCall -> VoiceSessionGreen
+                            else -> TextMuted
                         },
                         fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
+                        fontWeight = if (isOwnCall) FontWeight.Medium else FontWeight.Normal,
                         maxLines = 1,
+                        softWrap = false,
                         overflow = TextOverflow.Ellipsis,
                     )
-                } else {
-                    Text(label, color = VoiceSessionGreen, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-                }
-            } else {
-                Text(
-                    label,
-                    Modifier.weight(1f, fill = false),
-                    color = when {
-                        pending -> VoiceAmber
-                        isOwnCall -> VoiceSessionGreen
-                        else -> TextMuted
-                    },
-                    fontSize = 12.sp,
-                    fontWeight = if (isOwnCall) FontWeight.Medium else FontWeight.Normal,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (!isOwnCall && sessionStartedAt != null) {
-                    VoiceSessionTimer(sessionStartedAt, Modifier.padding(start = 6.dp), color = TextMuted)
+                    if (!isOwnCall && sessionStartedAt != null && timerFits) {
+                        VoiceSessionTimer(sessionStartedAt, Modifier.padding(start = 6.dp), color = TextMuted)
+                    }
                 }
             }
         }
@@ -594,6 +598,9 @@ private val SubRowFaceSize = 20.dp
         VoiceCallListSheet(voice, account, listOpenId) { listOpen = false }
     }
 }
+
+/** The narrowest names-and-timer area that keeps a few characters of names beside another room's timer. */
+private val SubRowTimerMinRowWidth = 96.dp
 
 /** [openPerson], when set, makes each face open that person's audio controls (yours for your own face). */
 @Composable private fun SubRowFaces(people: List<Participant>, isOwnCall: Boolean, voice: VoiceState?, account: Account?, ring: Color, openPerson: ((String) -> Unit)? = null) {
