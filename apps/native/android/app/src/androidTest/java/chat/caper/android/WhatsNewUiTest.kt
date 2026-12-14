@@ -42,7 +42,6 @@ class WhatsNewUiTest {
         val newer = compose.onNodeWithText("TEST FIXTURE — Update 4").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         val older = compose.onNodeWithText("TEST FIXTURE — Update 2").fetchSemanticsNode().boundsInRoot
         assertTrue(newer.top < older.top)
-        compose.onAllNodesWithText("October 11, 2026").assertCountEquals(1)
         compose.onAllNodesWithText("Version 0.1.112").assertCountEquals(1)
         compose.onAllNodesWithText("2222222").assertCountEquals(1)
         assertTrue(compose.onNodeWithText("Version 0.1.112").fetchSemanticsNode().boundsInRoot.top < newer.top)

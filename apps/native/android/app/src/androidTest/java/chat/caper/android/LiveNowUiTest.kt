@@ -88,7 +88,7 @@ class LiveNowUiTest {
             }
         }
         compose.onNodeWithText("support").assertExists()
-        compose.onNodeWithContentDescription("Voice session duration").assertExists()
+        compose.onNodeWithContentDescription("Call duration").assertExists()
         compose.onNodeWithText("Bea 1 and Bea 2", useUnmergedTree = true).performClick()
         compose.runOnIdle { assertEquals(listOf("report"), opened) }
         compose.onNodeWithContentDescription("Join voice in #support").assertIsEnabled().performClick()
@@ -118,7 +118,7 @@ class LiveNowUiTest {
             }
         }
         val names = compose.onNodeWithText("Maya 1, Maya 2 and 6 more", useUnmergedTree = true).getUnclippedBoundsInRoot()
-        val timer = compose.onNodeWithContentDescription("Voice session duration", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val timer = compose.onNodeWithContentDescription("Call duration", useUnmergedTree = true).getUnclippedBoundsInRoot()
         val join = compose.onNodeWithContentDescription("Join voice in #design").assertIsEnabled().getUnclippedBoundsInRoot()
         assertTrue(names.right <= timer.left && timer.right <= join.left)
 
@@ -135,7 +135,7 @@ class LiveNowUiTest {
 
     @Test fun channelVoiceSubRowShowsOwnCallLabelAndTimerWithoutJoinPill() {
         val voice = mutableStateOf(VoiceState(
-            phase = VoiceState.Phase.CONNECTED, channelId = "design", channelName = "design", selfId = "me1",
+            phase = VoiceState.Phase.CONNECTED, channelId = "design", spaceId = "space1", channelName = "design", selfId = "me1",
             participants = listOf(Participant("me1", "Jose", muted = false, deafened = false, tracks = emptyList())),
         ))
         var opened = 0
@@ -158,7 +158,7 @@ class LiveNowUiTest {
             }
         }
         compose.onNodeWithText("In voice", useUnmergedTree = true).assertExists()
-        compose.onNodeWithContentDescription("Voice session duration", useUnmergedTree = true).assertExists()
+        compose.onNodeWithContentDescription("Call duration", useUnmergedTree = true).assertExists()
         compose.onNodeWithText("Join").assertDoesNotExist()
         // Alone, a tap on the row opens your own audio controls instead of the chat.
         compose.onNodeWithText("In voice", useUnmergedTree = true).performClick()

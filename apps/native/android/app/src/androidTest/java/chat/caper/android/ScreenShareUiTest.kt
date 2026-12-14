@@ -55,7 +55,7 @@ class ScreenShareUiTest {
         tracks = listOf(MediaTrack("$id-mic", "microphone")) + if (sharing) listOf(MediaTrack("$id-screen", "screen")) else emptyList())
 
     private fun call(vararg people: Participant, share: OwnScreenShare? = null, watching: Set<String> = emptySet(), notice: String? = null) = VoiceState(
-        phase = VoiceState.Phase.CONNECTED, channelId = "design", channelName = "design", selfId = "self",
+        phase = VoiceState.Phase.CONNECTED, channelId = "design", spaceId = "space1", channelName = "design", selfId = "self",
         participants = people.toList(), screenShareSettings = settings, screenShare = share, watching = watching, screenShareNotice = notice,
     )
 

@@ -1,8 +1,10 @@
 package chat.caper.android
 
+import android.view.KeyEvent
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import chat.caper.android.ui.CaperTheme
 import org.junit.Rule
 import org.junit.Test
@@ -27,8 +29,10 @@ class ComposerMediaPickerUiTest {
         compose.onNodeWithText("GIFs and stickers are unavailable right now.").assertIsDisplayed()
         compose.onNodeWithText("Emojis").performClick()
         compose.onNodeWithText("Search emoji").assertIsDisplayed()
-        compose.onNodeWithText("Close").performClick()
-        compose.onNodeWithText("Search emoji").assertDoesNotExist()
+        // The sheet has no Close button; Back dismisses it. The sheet holds window
+        // focus, so the key goes to the instrumentation rather than Espresso.pressBack.
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Search emoji").fetchSemanticsNodes().isEmpty() }
     }
 
     @Test fun disabledComposerDoesNotOpenPicker() {

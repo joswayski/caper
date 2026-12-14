@@ -108,7 +108,8 @@ class MentionCardUiTest {
                 }
             }
         }
-        compose.onNodeWithContentDescription("Send to @Maya").assertIsNotEnabled()
+        // Send appears only once there is something to send.
+        compose.onNodeWithContentDescription("Send to @Maya").assertDoesNotExist()
         compose.onNodeWithText("Message @Maya").performTextInput("Keep this draft")
         compose.onNodeWithContentDescription("Emojis, GIFs and stickers").performClick()
         compose.onNodeWithText("Insert emoji").assertIsDisplayed()

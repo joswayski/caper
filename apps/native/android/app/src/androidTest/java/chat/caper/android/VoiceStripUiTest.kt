@@ -50,10 +50,10 @@ class VoiceStripUiTest {
         compose.onNodeWithText("Phone speaker").assertExists()
         compose.onNodeWithText("Headset").assertDoesNotExist()
         compose.onNodeWithText("Audio output").performClick()
-        compose.onNodeWithText("Communication device").assertExists()
+        compose.onNodeWithText("Audio device").assertExists()
         if (Build.VERSION.SDK_INT >= 31) compose.onNodeWithText("Headset").assertExists()
-        compose.onNodeWithContentDescription("Close Communication device").performClick()
-        compose.onNodeWithText("Communication device").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Close Audio device").performClick()
+        compose.onNodeWithText("Audio device").assertDoesNotExist()
     }
 
     @Test fun audioDeviceSummaryOpensBoundedSharedRoutePickerAndDismissesAfterChoice() {
@@ -67,30 +67,30 @@ class VoiceStripUiTest {
         } }
         compose.onNodeWithText("Device 2").assertDoesNotExist()
         compose.onNodeWithText("Microphone").performClick()
-        compose.onNodeWithText("Android chooses the microphone", substring = true).assertExists()
+        compose.onNodeWithText("Calls use one device", substring = true).assertExists()
         compose.onNode(hasText("Phone speaker") and hasAnyAncestor(isDialog())).assertIsSelected()
         compose.onNode(hasText(longName) and hasAnyAncestor(isDialog())).performScrollTo().performClick()
         compose.runOnIdle { assertEquals(40, chosen) }
-        compose.onNodeWithText("Communication device").assertDoesNotExist()
+        compose.onNodeWithText("Audio device").assertDoesNotExist()
         compose.onNodeWithText("Microphone").performClick()
         compose.onNode(hasText(longName) and hasAnyAncestor(isDialog())).performScrollTo().assertIsSelected()
-        compose.onNodeWithContentDescription("Close Communication device").performClick()
-        compose.onNodeWithText("Communication device").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Close Audio device").performClick()
+        compose.onNodeWithText("Audio device").assertDoesNotExist()
     }
 
     @Test fun unavailableAudioRoutesExplainSystemControlWithoutFakeChoices() {
         compose.setContent { CaperTheme { AudioDeviceSelector(false, VoiceState()) } }
         compose.onNodeWithText("System default").performClick()
-        val message = if (Build.VERSION.SDK_INT >= 31) "No communication devices available." else "Choose audio devices in system settings"
+        val message = if (Build.VERSION.SDK_INT >= 31) "No audio devices to choose from." else "Choose audio devices in system settings"
         compose.onNodeWithText(message, substring = true).assertExists()
-        compose.onNodeWithContentDescription("Close Communication device").performClick()
+        compose.onNodeWithContentDescription("Close Audio device").performClick()
         compose.onNodeWithText("System default").assertExists()
     }
 
     @Test fun callStripMutesInPlaceAndOtherwiseOpensBrowse() {
         // Maya is speaking: only her face's ring shows it.
         val voice = mutableStateOf(VoiceState(
-            phase = VoiceState.Phase.CONNECTED, channelId = "design", channelName = "design", selfId = "self",
+            phase = VoiceState.Phase.CONNECTED, channelId = "design", spaceId = "space1", channelName = "design", selfId = "self",
             participants = listOf(person("remote", "Maya"), person("self", "Fixture Owner")), speakingParticipants = setOf("remote"),
         ))
         var opened = 0
@@ -136,7 +136,7 @@ class VoiceStripUiTest {
         compose.setContent {
             CaperTheme {
                 // Speaking never reorders: Person 3 is speaking, you are still first.
-                val voice = VoiceState(phase = VoiceState.Phase.CONNECTED, channelId = "design", channelName = "design", selfId = "p2",
+                val voice = VoiceState(phase = VoiceState.Phase.CONNECTED, channelId = "design", spaceId = "space1", channelName = "design", selfId = "p2",
                     participants = people.value, speakingParticipants = setOf("p3"))
                 Row(Modifier.testTag("strip")) { VoiceStripFaces(voice, null) }
             }

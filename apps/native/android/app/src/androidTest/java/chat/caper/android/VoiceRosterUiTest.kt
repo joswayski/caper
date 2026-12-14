@@ -74,7 +74,7 @@ class VoiceRosterUiTest {
 
     @Test fun othersStripExcludesSelfAndOpensVolumeSheet() {
         val voice = mutableStateOf(VoiceState(
-            phase = VoiceState.Phase.CONNECTED, channelId = "design", channelName = "design", selfId = "self", muted = true,
+            phase = VoiceState.Phase.CONNECTED, channelId = "design", spaceId = "space1", channelName = "design", selfId = "self", muted = true,
             participants = listOf(
                 person("remote", "Remote Voice", muted = true, deafened = true),
                 person("self", "Fixture Owner"),
@@ -149,7 +149,7 @@ class VoiceRosterUiTest {
 
     @Test fun aloneInVoiceRendersSlimSingleRowDrawerWithNoParticipantStrip() {
         val voice = mutableStateOf(VoiceState(
-            phase = VoiceState.Phase.CONNECTED, channelId = "design", channelName = "design", selfId = "self",
+            phase = VoiceState.Phase.CONNECTED, channelId = "design", spaceId = "space1", channelName = "design", selfId = "self",
             participants = listOf(person("self", "Fixture Owner")),
         ))
         showDrawer(narrow = false) { voice.value }
@@ -161,7 +161,7 @@ class VoiceRosterUiTest {
 
     @Test fun nothingInTheDrawerComesOrGoesWithSpeaking() {
         val voice = mutableStateOf(VoiceState(
-            phase = VoiceState.Phase.CONNECTED, channelId = "design", channelName = "design", selfId = "self",
+            phase = VoiceState.Phase.CONNECTED, channelId = "design", spaceId = "space1", channelName = "design", selfId = "self",
             participants = listOf(person("self", "Fixture Owner"), person("remote", "Maya")),
         ))
         showDrawer(narrow = false) { voice.value }
@@ -175,7 +175,7 @@ class VoiceRosterUiTest {
     @Test fun joiningShowsConnectingAndCancelWithoutOthersStrip() {
         showDrawer(narrow = true) {
             VoiceState(
-                phase = VoiceState.Phase.CONNECTING, channelId = "design", channelName = "design", selfId = "self",
+                phase = VoiceState.Phase.CONNECTING, channelId = "design", spaceId = "space1", channelName = "design", selfId = "self",
                 participants = listOf(person("remote", "Remote Voice")),
             )
         }

@@ -119,7 +119,11 @@ class ReactionUiTest {
         compose.onNodeWithText("Message actions").assertIsDisplayed().assert(isHeading())
         // TalkBack announces the sheet by its pane title (web: aria-label).
         compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.PaneTitle, "Message actions")).assertExists()
-        compose.onNodeWithContentDescription("React with 👍").assertIsSelected().performClick()
+        // Tap once the sheet has settled: the sheet treats a press that moves under the finger as a swipe.
+        val quick = compose.onNodeWithContentDescription("React with 👍").assertIsSelected()
+        var settled: androidx.compose.ui.geometry.Rect? = null
+        compose.waitUntil(5_000) { quick.fetchSemanticsNode().boundsInRoot.let { (it == settled).also { _ -> settled = it } } }
+        quick.performClick()
         compose.runOnIdle { assertEquals(Triple(message.id, "👍", false), submitted) }
 
         // The row shortcut opens the same full picker without holding the message.
