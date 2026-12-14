@@ -2277,14 +2277,9 @@ internal fun headerSubtitle(members: Int?, inVoice: Int): String = listOfNotNull
             avatarUrl = state.account?.avatarUrl,
             voiceRing = speaking,
         )
-        // Your own Do Not Disturb shows as the moon below, from your settings at once.
-        PresenceDot((if (accountPresence) state.presence[state.account?.id] else local)?.let { if (it == "dnd") "online" else it },
-            live = !accountPresence || state.presenceLive, SurfaceRaised, Modifier.align(Alignment.BottomEnd))
-        // Do Not Disturb: a moon on the avatar's top corner (the account bar names it).
-        if (dnd) Box(Modifier.align(Alignment.TopEnd).offset(x = 3.dp, y = (-3).dp).size(14.dp).clip(CircleShape).background(SurfaceRaised).padding(1.5.dp)
-            .clip(CircleShape).background(Border).clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
-            Icon(painterResource(R.drawable.lucide_moon), null, Modifier.size(8.dp), tint = Text)
-        }
+        // Do Not Disturb replaces the presence dot with the moon at the bottom-right corner, matching every other client.
+        val ownStatus = if (dnd) "dnd" else (if (accountPresence) state.presence[state.account?.id] else local)?.let { if (it == "dnd") "online" else it }
+        PresenceDot(ownStatus, live = dnd || !accountPresence || state.presenceLive, SurfaceRaised, Modifier.align(Alignment.BottomEnd))
     }
 }
 

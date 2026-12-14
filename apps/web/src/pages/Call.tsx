@@ -3033,17 +3033,6 @@ export default function Call({
                       </Tooltip>
                     )}
                   >
-                    <div className="profile-menu-header">
-                      <span className="profile-menu-avatar">
-                        <Avatar person={account} name={identityName} />
-                      </span>
-                      <div className="profile-menu-identity">
-                        <strong>{identityName}</strong>
-                        <small data-dnd={doNotDisturb.on ? "" : undefined}>
-                          {doNotDisturb.on ? `Do Not Disturb · ${doNotDisturb.until}` : "Online"}
-                        </small>
-                      </div>
-                    </div>
                     <DoNotDisturbMenu onDone={() => setAudioMenu(undefined)} />
                     <div className="profile-menu-divider" />
                     <button

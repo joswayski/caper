@@ -342,4 +342,245 @@ import AppKit
         }(), shape: shape)
     }
 }
+/// Embedded Notifications pane for Settings → Notifications: Do Not Disturb card
+/// (switch + timed presets while off), Notify me about radios, and voice-call toggle.
+@MainActor final class AppKitNotificationsPane: NSView {
+    private let model: AppModel
+    private let observation = AppKitObservation()
+    private let body = AppKitKit.stack([], spacing: 14)
+    private var shape: String?
+
+    private lazy var levels: [NotificationLevel: AppKitKitChoiceRow] = Dictionary(uniqueKeysWithValues: NotificationLevel.allCases.map { level in
+        let row = AppKitKitChoiceRow(title: level.accountTitle) { [weak self] in
+            guard let self else { return }
+            Task { await self.model.setAccountNotificationLevel(level) }
+        }
+        row.setAccessibilityIdentifier("notify-level-\(level.rawValue)")
+        return (level, row)
+    })
+    private lazy var voiceStarted = AppKitKitSwitchRow(
+        title: "When a voice call starts in a space",
+        detail: "Get notified when someone starts a voice call in one of your spaces.",
+        identifier: "notify-voice-started"
+    ) { [weak self] enabled in
+        guard let self else { return }
+        Task { await self.model.setVoiceStartedNotifications(enabled) }
+    }
+    private lazy var dndToggle = AppKitKitSwitchRow(
+        title: DoNotDisturbLabels.title,
+        detail: "Pause notifications across all your devices. Unread counts still update.",
+        identifier: "do-not-disturb-toggle"
+    ) { [weak self] enabled in
+        guard let self else { return }
+        Task { await self.model.setDoNotDisturb(enabled ? .forever : nil) }
+    }
+    private lazy var pausePresets: [AppKitKitButton] = DoNotDisturbPreset.allCases
+        .filter { $0 != .forever }
+        .map { preset in
+            let button = AppKitKitButton(preset.title) { [weak self] in
+                guard let self else { return }
+                Task { await self.model.setDoNotDisturb(preset.until(from: Date())) }
+            }
+            button.setAccessibilityIdentifier("do-not-disturb-\(preset.key)")
+            return button
+        }
+
+    init(model: AppModel) {
+        self.model = model
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityIdentifier("notification-settings")
+        addSubview(body)
+        NSLayoutConstraint.activate([
+            body.leadingAnchor.constraint(equalTo: leadingAnchor),
+            body.trailingAnchor.constraint(equalTo: trailingAnchor),
+            body.topAnchor.constraint(equalTo: topAnchor),
+            body.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+        observation.start(reading: { [model] in
+            (model.notificationSettings, model.accountNotificationsSaving, model.notificationError, model.notificationsLoadError,
+             model.doNotDisturb)
+        }) { [weak self] _ in self?.render() }
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func render() {
+        let settings = model.notificationSettings
+        for level in NotificationLevel.allCases {
+            levels[level]?.isSelected = settings?.level == level
+            levels[level]?.isEnabled = settings != nil
+        }
+        voiceStarted.isOn = settings?.voiceStarted ?? true
+        voiceStarted.isEnabled = settings != nil
+        let pause = model.doNotDisturb
+        dndToggle.isOn = pause != nil
+        dndToggle.isEnabled = settings != nil
+        for button in pausePresets { button.isEnabled = settings != nil }
+        let pauseFailed = model.notificationError == DoNotDisturbLabels.saveFailed
+        let error = (pauseFailed ? nil : model.notificationError) ?? model.notificationsLoadError
+        let nextShape = [DoNotDisturbLabels.status(pause), String(pause == nil), String(pauseFailed), error ?? "",
+                         String(settings == nil)].joined(separator: "|")
+        guard nextShape != shape else { return }
+        shape = nextShape
+
+        var dndRows: [NSView] = [dndToggle]
+        if pause != nil {
+            let status = AppKitSettingsDialog.note("On · \(DoNotDisturbLabels.status(pause))", identifier: "do-not-disturb-status")
+            let info = AppKitSettingsDialog.note("Notifications are paused across your devices.")
+            dndRows += [status, info]
+        } else {
+            let presetRow = NSStackView(views: pausePresets)
+            presetRow.orientation = .horizontal
+            presetRow.spacing = 6
+            presetRow.alignment = .centerY
+            dndRows.append(presetRow)
+        }
+        if pauseFailed {
+            dndRows.append(AppKitSettingsDialog.note(DoNotDisturbLabels.saveFailed, error: true, identifier: "do-not-disturb-error"))
+        }
+        let dndInner = AppKitKit.stack(dndRows, spacing: 10)
+        for child in dndInner.arrangedSubviews where !(child is NSStackView) {
+            AppKitKit.fillWidth(child, of: dndInner)
+        }
+        let dndCard = AppKitSettingsCard(content: dndInner)
+
+        let pausedNotes: [NSView] = pause == nil ? [] : [AppKitSettingsDialog.note(DoNotDisturbLabels.pausedNote)]
+        var rows: [NSView] = [
+            AppKitKit.label(NotificationLabels.notifications, size: 12, weight: .bold, color: AppKitKit.muted),
+            dndCard,
+            AppKitSettingsDialog.group(
+                [AppKitSettingsDialog.heading(NotificationLabels.notifyMeAbout)] + pausedNotes
+                    + NotificationLevel.allCases.compactMap { levels[$0] },
+                label: NotificationLabels.notifyMeAbout
+            ),
+            voiceStarted,
+        ]
+        if pause != nil { rows.append(AppKitSettingsDialog.note(DoNotDisturbLabels.pausedNote)) }
+        if let error {
+            rows.append(AppKitSettingsDialog.note(error, error: true, identifier: "notification-settings-error"))
+        } else if settings == nil {
+            rows.append(AppKitSettingsDialog.note("Loading…"))
+        }
+        body.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        for row in rows {
+            body.addArrangedSubview(row)
+            AppKitKit.fillWidth(row, of: body)
+        }
+    }
+}
+
+/// Embedded Privacy pane for Settings → Privacy: Who can message you, Blocked accounts, Delete account.
+@MainActor final class AppKitPrivacyPane: NSView {
+    private let model: AppModel
+    private let observation = AppKitObservation()
+    private let body = AppKitKit.stack([], spacing: 14)
+    private var shape: String?
+    private var unblocking: Set<String> = []
+    private var unblockError: String?
+
+    private lazy var choices: [DirectMessagePrivacy: AppKitKitChoiceRow] = Dictionary(uniqueKeysWithValues: DirectMessagePrivacy.allCases.map { option in
+        let row = AppKitKitChoiceRow(title: option.title, detail: option.detail) { [weak self] in
+            guard let self else { return }
+            Task { await self.model.setDirectMessagePrivacy(option) }
+        }
+        row.setAccessibilityIdentifier("dm-privacy-\(option.rawValue)")
+        return (option, row)
+    })
+    private lazy var deleteLink: AppKitKitLink = {
+        let link = AppKitKitLink("Delete account", url: PrivacySettings.deleteAccountURL, color: AppKitKit.error, help: nil)
+        link.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        link.setAccessibilityIdentifier("delete-account-link")
+        return link
+    }()
+
+    init(model: AppModel) {
+        self.model = model
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityIdentifier("privacy-settings")
+        addSubview(body)
+        NSLayoutConstraint.activate([
+            body.leadingAnchor.constraint(equalTo: leadingAnchor),
+            body.trailingAnchor.constraint(equalTo: trailingAnchor),
+            body.topAnchor.constraint(equalTo: topAnchor),
+            body.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+        observation.start(reading: { [model] in
+            (model.directMessagePrivacy, model.privacyError, model.blockedAccounts, model.blocksLoaded, model.blocksError)
+        }) { [weak self] _ in self?.render() }
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func render() {
+        for option in DirectMessagePrivacy.allCases {
+            choices[option]?.isSelected = model.directMessagePrivacy == option
+            choices[option]?.isEnabled = model.directMessagePrivacy != nil
+        }
+        let nextShape = [
+            String(model.directMessagePrivacy == nil), model.privacyError ?? "", String(model.blocksLoaded),
+            model.blocksError ?? "", unblockError ?? "", unblocking.sorted().joined(separator: ","),
+            model.blockedAccounts.map { "\($0.id) \($0.displayName) \(String(describing: $0.avatarId))" }.joined(separator: ","),
+        ].joined(separator: "|")
+        guard nextShape != shape else { return }
+        shape = nextShape
+
+        var rows: [NSView] = [
+            AppKitKit.label("Privacy & blocked accounts", size: 12, weight: .bold, color: AppKitKit.muted),
+            AppKitSettingsDialog.heading("Who can message you"),
+            AppKitSettingsDialog.group(DirectMessagePrivacy.allCases.compactMap { choices[$0] }, label: "Who can message you"),
+        ]
+        if model.directMessagePrivacy == nil && model.privacyError == nil { rows.append(AppKitSettingsDialog.note("Loading…")) }
+        if let error = model.privacyError { rows.append(AppKitSettingsDialog.note(error, error: true, identifier: "dm-privacy-error")) }
+        rows += [AppKitKit.divider(), AppKitSettingsDialog.heading("Blocked accounts")]
+        if model.blockedAccounts.isEmpty {
+            rows.append(AppKitSettingsDialog.note(model.blocksLoaded ? "You haven’t blocked anyone." : model.blocksError ?? "Loading…",
+                                                  identifier: "blocked-accounts-empty"))
+        }
+        rows += model.blockedAccounts.map(row)
+        if let unblockError { rows.append(AppKitSettingsDialog.note(unblockError, error: true)) }
+        rows += [AppKitKit.divider(), deleteLink]
+        body.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        for r in rows {
+            body.addArrangedSubview(r)
+            AppKitKit.fillWidth(r, of: body)
+        }
+    }
+
+    private func row(_ account: BlockedAccount) -> NSView {
+        let avatar = AppKitAvatar()
+        avatar.update(name: account.displayName, avatarId: account.avatarId, picture: account.avatarPicture)
+        avatar.translatesAutoresizingMaskIntoConstraints = false
+        avatar.widthAnchor.constraint(equalToConstant: 30).isActive = true
+        avatar.heightAnchor.constraint(equalToConstant: 30).isActive = true
+        var names: [NSView] = [AppKitKit.label(account.displayName, size: 13, weight: .medium, wraps: false)]
+        if !account.username.isEmpty { names.append(AppKitKit.label("@\(account.username)", size: 11, color: AppKitKit.muted, wraps: false)) }
+        let pending = unblocking.contains(account.id)
+        let unblock = AppKitKitButton(pending ? "Unblocking…" : "Unblock") { [weak self] in self?.unblock(account.id) }
+        unblock.isEnabled = !pending
+        unblock.setAccessibilityLabel("Unblock \(account.displayName)")
+        unblock.setAccessibilityIdentifier("unblock-\(account.id)")
+        let spacer = NSView(); spacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        let row = NSStackView(views: [avatar, AppKitKit.stack(names, spacing: 1), spacer, unblock])
+        row.orientation = .horizontal; row.spacing = 10
+        row.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        row.setAccessibilityElement(true); row.setAccessibilityRole(.group)
+        row.setAccessibilityIdentifier("blocked-account-\(account.id)")
+        return row
+    }
+
+    private func unblock(_ id: String) {
+        unblocking.insert(id); unblockError = nil; render()
+        Task { [weak self, model] in
+            var failure: String?
+            do { try await model.unblock(accountID: id) } catch { failure = FriendlyError.message(for: error) }
+            guard let self else { return }
+            self.unblockError = failure
+            self.unblocking.remove(id); self.render()
+        }
+    }
+}
 #endif

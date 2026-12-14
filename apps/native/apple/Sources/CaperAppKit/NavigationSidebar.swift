@@ -145,7 +145,8 @@ import CaperCore
     private lazy var voiceDrawer = NativeVoiceDrawer(model: model, panels: voicePanels)
     private let accountAvatar = NativeAvatar()
     private let accountSpeakingRing = CALayer()
-    private let accountPresence = CALayer()
+    /// Own presence dot on the bottom-right corner of the account avatar, matching MemberRow.
+    private let accountPresence = NativePresenceDotView()
     private let accountName = NativeStyle.label("", size: 13)
     private lazy var account = NativeButton("") { [weak self] in self?.openProfileMenu() }
     private lazy var mute: NativeButton = NativeButton.icon("Mute microphone", symbol: "mic") { [weak self] in
@@ -192,7 +193,7 @@ import CaperCore
         sidebar.addSubview(glow.sidebarView)
         [space, close, channels, sectionsDivider, directs, feedbackList, updateButton, accountPanel,
          accountAvatar, accountName, accountStatus, account, mute, inputOptions, deafen, outputOptions, settings,
-         moonBadge].forEach { sidebar.addSubview($0) }
+         accountPresence, moonBadge].forEach { sidebar.addSubview($0) }
         for clip in [railScroll.contentView, channels.contentView, directs.contentView] {
             clip.postsBoundsChangedNotifications = true
             NotificationCenter.default.addObserver(self, selector: #selector(sidebarScrolled),
@@ -227,9 +228,12 @@ import CaperCore
         accountSpeakingRing.backgroundColor = NSColor.clear.cgColor
         accountSpeakingRing.isHidden = true
         sidebar.layer?.addSublayer(accountSpeakingRing)
-        sidebar.layer?.addSublayer(accountPresence)
-        accountPresence.cornerRadius = 5; accountPresence.borderWidth = 2
-        accountPresence.borderColor = NativeStyle.raised.cgColor
+        accountPresence.layer?.cornerRadius = 5
+        accountPresence.layer?.borderWidth = 2
+        accountPresence.layer?.borderColor = NativeStyle.raised.cgColor
+        accountPresence.layer?.zPosition = 2
+        accountPresence.setAccessibilityElement(false)
+        moonBadge.layer?.zPosition = 2
         accountName.setAccessibilityElement(false)
         accountName.usesSingleLineMode = true
         accountName.maximumNumberOfLines = 1
@@ -292,7 +296,7 @@ import CaperCore
         super.applyTheme()
         updateAccountPanelBorder()
         accountSpeakingRing.borderColor = NativeStyle.voiceSessionGreen.cgColor
-        accountPresence.borderColor = NativeStyle.raised.cgColor
+        accountPresence.layer?.borderColor = NativeStyle.raised.cgColor
         moonBadge.layer?.backgroundColor = NativeStyle.raised.cgColor
         render(); renderPresence(model.ownPresence); renderSpeaking(model.voice.isSelfSpeaking)
     }
@@ -313,9 +317,11 @@ import CaperCore
     }
 
     private func renderPresence(_ presence: PresenceStatus?) {
-        account.setAccessibilityValue(presence == nil || presence == .unknown ? "Status unavailable" : presence!.rawValue.capitalized)
-        accountPresence.backgroundColor = (presence == .online ? NativeStyle.green : presence == .idle
+        let resolved = presence ?? (model.account != nil ? .online : nil)
+        account.setAccessibilityValue(resolved == nil || resolved == .unknown ? "Status unavailable" : resolved!.rawValue.capitalized)
+        accountPresence.layer?.backgroundColor = (resolved == .online ? NativeStyle.green : resolved == .idle
             ? NSColor(srgbRed: 0.72, green: 0.60, blue: 0.35, alpha: 1) : NativeStyle.border).cgColor
+        accountPresence.layer?.borderColor = NativeStyle.raised.cgColor
     }
 
     override func viewDidMoveToWindow() {
@@ -398,7 +404,7 @@ import CaperCore
         accountSpeakingRing.cornerRadius = model.account?.avatarPicture != nil
             ? ProfilePicturePolicy.cornerRadius(side: accountSpeakingRing.bounds.width)
             : accountSpeakingRing.bounds.width / 2
-        accountPresence.frame = NSRect(x: accountAvatar.frame.maxX - 8, y: accountAvatar.frame.maxY - 8, width: 10, height: 10)
+        accountPresence.frame = NSRect(x: accountAvatar.frame.maxX - 9, y: accountAvatar.frame.maxY - 9, width: 10, height: 10)
         CATransaction.commit()
         moonBadge.frame = NSRect(x: accountAvatar.frame.maxX - 9, y: accountAvatar.frame.maxY - 9, width: 12, height: 12)
         let nameHeight = ceil(accountName.cell?.cellSize.height ?? 16)
@@ -863,7 +869,8 @@ import CaperCore
         // in the tooltip; re-read when a timed pause ends.
         if paused != (pause != nil) { paused = pause != nil; needsLayout = true }
         accountStatus.textColor = NativeStyle.muted
-        accountPresence.isHidden = paused
+        accountPresence.isHidden = paused || model.account == nil
+        renderPresence(model.ownPresence)
         moonBadge.isHidden = !paused
         moonBadge.contentTintColor = NativeStyle.muted
         moonBadge.layer?.backgroundColor = NativeStyle.raised.cgColor
@@ -1094,11 +1101,11 @@ import CaperCore
         } else { popup(items, at: self.space) }
     }
 
-    /// Profile & Status menu: live status (Online / Do Not Disturb · <until>),
-    /// Turn off Do Not Disturb when on, else a Pause notifications submenu of
-    /// the presets, then separator, Edit profile….
+    /// Profile & Status menu: clean Do Not Disturb section (Turn off when on,
+    /// else Pause notifications expanding inline to presets), separator, Edit profile….
+    /// Presence shows directly as the green dot on your avatar in the account bar.
     private func openProfileMenu() {
-        guard let current = model.account else { show?(.profile); return }
+        guard model.account != nil else { show?(.profile); return }
         let model = self.model
         model.refreshNotificationSettingsIfStale()
         let ready = model.notificationSettings != nil
@@ -1111,21 +1118,14 @@ import CaperCore
         if let pause = model.doNotDisturb {
             let heading = NSMenuItem(title: DoNotDisturbLabels.menuTitle(pause), action: nil, keyEquivalent: "")
             heading.caperRole = .note
-            heading.caperSymbol = "moon.fill"
             let off = NavigationMenuItem("Turn off Do Not Disturb", symbol: "bell", enabled: ready) { Task { await model.setDoNotDisturb(nil) } }
             off.setAccessibilityIdentifier("do-not-disturb-off")
             items = [heading, off]
         } else {
-            let presence = model.ownPresence.flatMap { $0 == .unknown ? nil : $0 } ?? .online
-            let name = current.displayName ?? current.username ?? "Account"
-            let heading = NSMenuItem(title: "\(name) · \(presence.rawValue.capitalized)", action: nil, keyEquivalent: "")
+            let heading = NSMenuItem(title: DoNotDisturbLabels.title, action: nil, keyEquivalent: "")
             heading.caperRole = .note
-            heading.caperSymbol = "circle.fill"
-            // The account bar's presence dot, not a disabled grey.
-            heading.caperSymbolTint = presence == .online ? NativeStyle.green : presence == .idle
-                ? NSColor(srgbRed: 0.72, green: 0.60, blue: 0.35, alpha: 1) : NativeStyle.border
             // Durations stay folded under one row, like a space's Mute space.
-            items = [heading, .separator(), NavigationMenus.submenu(DoNotDisturbLabels.pause, symbol: "moon", presets)]
+            items = [heading, NavigationMenus.submenu(DoNotDisturbLabels.pause, symbol: "moon", presets)]
         }
         let editProfile = NavigationMenuItem("Edit profile…", symbol: "person.crop.circle") { [weak self] in
             self?.show?(.profile)
@@ -2048,4 +2048,15 @@ private final class NativeFeedbackRow: NativeView {
             NativeStyle.blackout.cgColor,
         ]
     }
+}
+
+/// Non-interactive presence dot view so AppKit composites it reliably above the
+/// account avatar and button without blocking clicks.
+private final class NativePresenceDotView: NSView {
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }

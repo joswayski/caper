@@ -65,97 +65,99 @@ export default function TypingStatusSettings({ name }: { name: string }) {
   return (
     <section className="privacy-settings typing-status-settings" aria-labelledby={`${id}-title`}>
       <h3 id={`${id}-title`}>Typing status</h3>
-      <p className="typing-status-hint">Add up to {EMOJI_MAX} emoji or replace “typing” with your own word.</p>
-      <p className="typing-status-preview" aria-label="Preview">
-        {preview.emojis.length ? (
-          <span className="chat-typing-emojis" aria-hidden="true">
-            {preview.emojis.map((emoji, index) => (
-              <ReactionEmoji key={index} emoji={emoji} size={16} />
+      <div className="typing-status-card">
+        <p className="typing-status-hint">Add up to {EMOJI_MAX} emoji or replace “typing” with your own word.</p>
+        <p className="typing-status-preview" aria-label="Preview">
+          {preview.emojis.length ? (
+            <span className="chat-typing-emojis" aria-hidden="true">
+              {preview.emojis.map((emoji, index) => (
+                <ReactionEmoji key={index} emoji={emoji} size={16} />
+              ))}
+            </span>
+          ) : (
+            <span className="chat-typing-dots" aria-hidden="true">
+              <i />
+              <i />
+              <i />
+            </span>
+          )}
+          <span>{preview.label}</span>
+        </p>
+        <fieldset disabled={!saved || saving}>
+          <legend>Emoji (up to {EMOJI_MAX})</legend>
+          <div className="typing-status-emojis">
+            {emojis.map((emoji, index) => (
+              <button
+                key={index}
+                type="button"
+                className="typing-status-emoji"
+                aria-label={`Remove ${emoji}`}
+                title="Remove"
+                onClick={() => setEmojis(emojis.filter((_, at) => at !== index))}
+              >
+                <ReactionEmoji emoji={emoji} size={20} />
+                <X size={12} aria-hidden="true" />
+              </button>
             ))}
-          </span>
-        ) : (
-          <span className="chat-typing-dots" aria-hidden="true">
-            <i />
-            <i />
-            <i />
-          </span>
-        )}
-        <span>{preview.label}</span>
-      </p>
-      <fieldset disabled={!saved || saving}>
-        <legend>Emoji (up to {EMOJI_MAX})</legend>
-        <div className="typing-status-emojis">
-          {emojis.map((emoji, index) => (
+            {emojis.length < EMOJI_MAX && (
+              <span className="typing-status-add">
+                <EmojiButton
+                  label="Add a typing emoji"
+                  disabled={!saved || saving}
+                  onSelect={(emoji) => setEmojis((current) => [...current, emoji].slice(0, EMOJI_MAX))}
+                />
+              </span>
+            )}
+          </div>
+        </fieldset>
+        <div className="typing-status-verb">
+          <span id={`${id}-verb-label`}>Custom word</span>
+          <input
+            aria-labelledby={`${id}-verb-label`}
+            type="text"
+            value={verb}
+            maxLength={VERB_MAX}
+            placeholder="typing"
+            disabled={!saved || saving}
+            onChange={(event) => setVerb(event.target.value)}
+          />
+        </div>
+        <div className="typing-status-actions">
+          <button
+            type="button"
+            className="privacy-notification-enable"
+            disabled={!changed || saving}
+            onClick={() => save(draft)}
+          >
+            {saving ? "Saving…" : "Save"}
+          </button>
+          {saved && (saved.emojis.length > 0 || saved.verb) && (
             <button
-              key={index}
               type="button"
-              className="typing-status-emoji"
-              aria-label={`Remove ${emoji}`}
-              title="Remove"
-              onClick={() => setEmojis(emojis.filter((_, at) => at !== index))}
+              className="typing-status-reset"
+              disabled={saving}
+              onClick={() => save({ emojis: [], verb: null })}
             >
-              <ReactionEmoji emoji={emoji} size={20} />
-              <X size={12} aria-hidden="true" />
+              Reset
             </button>
-          ))}
-          {emojis.length < EMOJI_MAX && (
-            <span className="typing-status-add">
-              <EmojiButton
-                label="Add a typing emoji"
-                disabled={!saved || saving}
-                onSelect={(emoji) => setEmojis((current) => [...current, emoji].slice(0, EMOJI_MAX))}
-              />
+          )}
+          {notice && !changed && (
+            <span className="typing-status-notice" role="status">
+              {notice}
             </span>
           )}
         </div>
-      </fieldset>
-      <div className="typing-status-verb">
-        <span id={`${id}-verb-label`}>Custom word</span>
-        <input
-          aria-labelledby={`${id}-verb-label`}
-          type="text"
-          value={verb}
-          maxLength={VERB_MAX}
-          placeholder="typing"
-          disabled={!saved || saving}
-          onChange={(event) => setVerb(event.target.value)}
-        />
-      </div>
-      <div className="typing-status-actions">
-        <button
-          type="button"
-          className="privacy-notification-enable"
-          disabled={!changed || saving}
-          onClick={() => save(draft)}
-        >
-          {saving ? "Saving…" : "Save"}
-        </button>
-        {saved && (saved.emojis.length > 0 || saved.verb) && (
-          <button
-            type="button"
-            className="typing-status-reset"
-            disabled={saving}
-            onClick={() => save({ emojis: [], verb: null })}
-          >
-            Reset
-          </button>
-        )}
-        {notice && !changed && (
-          <span className="typing-status-notice" role="status">
-            {notice}
-          </span>
+        {error && (
+          <p className="privacy-error" role="alert">
+            {error}
+            {!saved && (
+              <button type="button" onClick={load}>
+                Try again
+              </button>
+            )}
+          </p>
         )}
       </div>
-      {error && (
-        <p className="privacy-error" role="alert">
-          {error}
-          {!saved && (
-            <button type="button" onClick={load}>
-              Try again
-            </button>
-          )}
-        </p>
-      )}
     </section>
   );
 }

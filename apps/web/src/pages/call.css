@@ -3248,27 +3248,33 @@ button.voice-strip-open {
   gap: 0;
 }
 .dnd-menu > strong {
-  padding: 8px 8px 4px;
+  padding: 6px 10px 4px;
+  color: var(--text-muted);
+  font-size: 0.74rem;
+  font-weight: 600;
 }
 .dnd-menu button {
-  min-height: 38px;
-  padding: 10px 8px;
+  min-height: 36px;
+  padding: 8px 10px;
 }
 @media (max-width: 760px), (pointer: coarse) {
   .dnd-menu button {
     min-height: 44px;
   }
 }
-.call-settings-panel .dnd-menu-pause {
+.call-settings-panel .dnd-menu-pause,
+.call-settings-panel .dnd-menu-off {
   display: flex;
   align-items: center;
   gap: 8px;
   padding-inline: 10px;
 }
-.dnd-menu-pause > span {
+.dnd-menu-pause > span,
+.dnd-menu-off > span {
   flex: 1;
 }
-.dnd-menu-pause > svg {
+.dnd-menu-pause > svg,
+.dnd-menu-off > svg {
   width: 15px;
   height: 15px;
   flex: none;

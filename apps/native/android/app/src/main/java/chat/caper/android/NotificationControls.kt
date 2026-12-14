@@ -424,15 +424,14 @@ internal const val DND_PAUSED_NOTE = "Paused while Do Not Disturb is on."
     NotificationSaveError(state.notificationErrors[PAUSE_KEY]) { viewModel.dismissNotificationError(PAUSE_KEY) }
 }
 
-/** Subtitle for the account profile dropdown header: "Online" or "Do Not Disturb · <end>". */
+/** Section heading for the account profile dropdown: "Do Not Disturb" or "Do Not Disturb · <end>". */
 internal fun profileMenuStatusText(dndLabel: String?): String =
-    if (dndLabel == null) "Online" else "Do Not Disturb · $dndLabel"
+    if (dndLabel == null) "Do Not Disturb" else "Do Not Disturb · $dndLabel"
 
 /**
  * Unified account profile & Do Not Disturb dropdown opened by clicking the profile button in
- * [AccountBar]: identity + status header ("Online" / "Do Not Disturb · <end>"), "Turn off" when on
- * or "Pause notifications" when off, a divider, and "Edit profile…". Pause notifications opens a
- * page of every [DndPreset], like a space's Mute space.
+ * [AccountBar]: compact "Do Not Disturb" heading, "Turn off" when on or "Pause notifications"
+ * when off, a divider, and "Edit profile…". Presence shows directly on the avatar in [AccountBar].
  */
 @Composable internal fun ProfileStatusMenu(
     expanded: Boolean,
@@ -441,12 +440,11 @@ internal fun profileMenuStatusText(dndLabel: String?): String =
     viewModel: CaperViewModel,
     onEditProfile: () -> Unit,
 ) {
-    val account = state.account ?: return
+    state.account ?: return
     val settings = state.notificationSettings
     val dndLabel = rememberDndLabel(settings?.pausedUntil)
     // Not while saving: a change then waits its turn, and dimming the group flashes it.
     val enabled = settings != null
-    val displayName = account.displayName ?: account.username ?: "You"
     var pausePage by remember(expanded) { mutableStateOf(false) }
     DropdownMenu(
         expanded = expanded,
@@ -469,24 +467,15 @@ internal fun profileMenuStatusText(dndLabel: String?): String =
             }
             return@DropdownMenu
         }
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp).semantics(mergeDescendants = true) { heading() },
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Avatar(displayName, 32.dp, avatarId = account.avatarId, avatarAsset = account.avatarAsset, avatarUrl = account.avatarUrl)
-            Column(Modifier.weight(1f)) {
-                Text(displayName, color = Text, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(
-                    profileMenuStatusText(dndLabel),
-                    color = if (dndLabel != null) TextMuted else VoiceSessionGreen,
-                    fontSize = 11.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-        HorizontalDivider(color = Border)
+        Text(
+            profileMenuStatusText(dndLabel),
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp).semantics { heading() },
+            color = TextMuted,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
         if (dndLabel != null) {
             DropdownMenuItem(
                 text = { Text("Turn off Do Not Disturb", fontSize = 13.sp) },

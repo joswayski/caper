@@ -254,8 +254,8 @@ class LiveNowTest {
         assertEquals("Mazu and Sam", channelVoiceSubRowLabel(listOf(mazu, sam), isOwnCall = false, selfId = "me"))
     }
 
-    @Test fun `profile status menu header shows Online or Do Not Disturb with end label`() {
-        assertEquals("Online", profileMenuStatusText(null))
+    @Test fun `profile status menu header shows Do Not Disturb with optional end label`() {
+        assertEquals("Do Not Disturb", profileMenuStatusText(null))
         assertEquals("Do Not Disturb · Until 3:45 PM", profileMenuStatusText("Until 3:45 PM"))
     }
 }

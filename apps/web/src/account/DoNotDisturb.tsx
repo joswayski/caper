@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ChevronRight, Moon } from "lucide-react";
+import { Bell, ChevronRight, Moon } from "lucide-react";
 import { useDateFormat, useTimeFormat } from "../chat/dates.ts";
 import type { MutedUntil } from "../spaces/client.ts";
 import {
@@ -131,12 +131,14 @@ export function DoNotDisturbMenu({ onDone }: { onDone: () => void }) {
       {on ? (
         <>
           <strong>{`Do Not Disturb · ${until}`}</strong>
-          <button type="button" disabled={saving} onClick={() => save(null)}>
-            Turn off Do Not Disturb
+          <button type="button" className="dnd-menu-off" disabled={saving} onClick={() => save(null)}>
+            <Bell aria-hidden="true" />
+            <span>Turn off Do Not Disturb</span>
           </button>
         </>
       ) : (
         <>
+          <strong>Do Not Disturb</strong>
           <button
             type="button"
             className="dnd-menu-pause"

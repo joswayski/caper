@@ -306,6 +306,27 @@ impl App {
         sidebar.set_stack(&stack);
         sidebar.set_vexpand(true);
         sidebar_col.append(&sidebar);
+        if signed_in {
+            let footer_rule = gtk::Separator::new(gtk::Orientation::Horizontal);
+            footer_rule.add_css_class("settings-rule");
+            sidebar_col.append(&footer_rule);
+            let log_out = gtk::Button::new();
+            log_out.add_css_class("flat");
+            log_out.add_css_class("menu-item");
+            let out_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            out_row.append(&self.images.icon_image(Icon::LogOut, "#b9bcbe", 15));
+            let out_label = label("Log out", &[]);
+            out_label.set_xalign(0.0);
+            out_row.append(&out_label);
+            log_out.set_child(Some(&out_row));
+            let weak = Rc::downgrade(self);
+            log_out.connect_clicked(move |_| {
+                if let Some(app) = weak.upgrade() {
+                    app.sign_out();
+                }
+            });
+            sidebar_col.append(&log_out);
+        }
         shell.append(&sidebar_col);
         shell.append(&gtk::Separator::new(gtk::Orientation::Vertical));
         shell.append(&stack);
@@ -353,28 +374,6 @@ impl App {
             account_page.append(&row);
 
             let typing = Some(self.typing_section(&account_page));
-
-            let rule = gtk::Separator::new(gtk::Orientation::Horizontal);
-            rule.add_css_class("settings-rule");
-            account_page.append(&rule);
-            let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            let log_out = gtk::Button::with_label("Log out");
-            let weak = Rc::downgrade(self);
-            log_out.connect_clicked(move |_| {
-                if let Some(app) = weak.upgrade() {
-                    app.sign_out();
-                }
-            });
-            actions.append(&log_out);
-            let quit = gtk::Button::with_label("Quit Caper");
-            let weak = Rc::downgrade(self);
-            quit.connect_clicked(move |_| {
-                if let Some(app) = weak.upgrade() {
-                    app.quit_app();
-                }
-            });
-            actions.append(&quit);
-            account_page.append(&actions);
             typing
         } else {
             None
@@ -510,8 +509,9 @@ impl App {
         if signed_in {
             let notif_page = make_page("notifications", "Notifications");
             section(&notif_page, "Notifications", true);
-            // Do Not Disturb: toggle switch (ON = forever, OFF = off), its
-            // status, and timed presets only while off.
+            // Do Not Disturb: bordered card matching Profile, Typing status, and Windows/Web.
+            let dnd_card = gtk::Box::new(gtk::Orientation::Vertical, 10);
+            dnd_card.add_css_class("audio-panel");
             let header = gtk::Box::new(gtk::Orientation::Horizontal, 12);
             let copy = gtk::Box::new(gtk::Orientation::Vertical, 2);
             copy.set_hexpand(true);
@@ -523,7 +523,7 @@ impl App {
             copy.append(&dnd_status);
             header.append(&copy);
             header.append(&dnd_switch);
-            notif_page.append(&header);
+            dnd_card.append(&header);
             for (title, preset) in PAUSE_PRESETS {
                 if matches!(preset, notifications::PausePreset::Forever) {
                     continue;
@@ -538,7 +538,7 @@ impl App {
                 dnd_preset_box.append(&button);
                 dnd_presets.push(button);
             }
-            notif_page.append(&dnd_preset_box);
+            dnd_card.append(&dnd_preset_box);
             let weak = Rc::downgrade(self);
             dnd_switch.connect_active_notify(move |switch| {
                 if let Some(app) = weak.upgrade() {
@@ -555,7 +555,8 @@ impl App {
                 }
             });
             dnd_error.set_wrap(true);
-            notif_page.append(&dnd_error);
+            dnd_card.append(&dnd_error);
+            notif_page.append(&dnd_card);
 
             notif_page.append(&label(
                 "Notify me about",
@@ -704,20 +705,18 @@ impl App {
         if let Some(row) = keep_running.parent() {
             row.set_margin_top(8);
         }
-        if !signed_in {
-            let rule = gtk::Separator::new(gtk::Orientation::Horizontal);
-            rule.add_css_class("settings-rule");
-            system_page.append(&rule);
-            let quit = gtk::Button::with_label("Quit Caper");
-            quit.set_halign(gtk::Align::Start);
-            let weak = Rc::downgrade(self);
-            quit.connect_clicked(move |_| {
-                if let Some(app) = weak.upgrade() {
-                    app.quit_app();
-                }
-            });
-            system_page.append(&quit);
-        }
+        let rule = gtk::Separator::new(gtk::Orientation::Horizontal);
+        rule.add_css_class("settings-rule");
+        system_page.append(&rule);
+        let quit = gtk::Button::with_label("Quit Caper");
+        quit.set_halign(gtk::Align::Start);
+        let weak = Rc::downgrade(self);
+        quit.connect_clicked(move |_| {
+            if let Some(app) = weak.upgrade() {
+                app.quit_app();
+            }
+        });
+        system_page.append(&quit);
 
         let about_page = make_page("about", "About");
         let updates = self.updates_section(&about_page);
@@ -952,68 +951,37 @@ impl App {
             .unwrap_or_else(|| self.ui.window.clone().upcast())
     }
 
-    /// The account bar's Profile & Status popover: your avatar, name and live
-    /// status ("Online" or "Do Not Disturb · …"), Do Not Disturb controls,
-    /// and "Edit profile…".
+    /// The account bar's Profile & Status popover: clean Do Not Disturb section
+    /// ("Do Not Disturb" / "Do Not Disturb · …", Pause notifications / Turn off),
+    /// separator, and "Edit profile…". Presence shows directly on your dock avatar.
     pub(super) fn dnd_menu(self: &Rc<Self>, anchor: &gtk::Button) {
-        let (paused, ready, error, identity) = {
+        let (paused, ready, error) = {
             let mut state = self.state.borrow_mut();
             if !state.settings.notifications.ready() {
                 self.load_notifications(&mut state);
             }
             let notifications = &state.settings.notifications;
-            let identity = state.account.as_ref().map(|account| {
-                let name = state.name();
-                let avatar = Avatar::new(
-                    &name,
-                    account.avatar_id,
-                    &account.avatar_asset,
-                    &account.avatar_url,
-                );
-                (name, avatar)
-            });
             (
                 pause_label(notifications),
                 notifications.ready(),
                 state.settings.pause_last && notifications.error(&Scope::Account).is_some(),
-                identity,
             )
         };
         let popover = gtk::Popover::new();
         popover.add_css_class("menu");
         let items = gtk::Box::new(gtk::Orientation::Vertical, 2);
         items.add_css_class("profile-menu");
-        if let Some((name, avatar_data)) = identity {
-            let header = gtk::Box::new(gtk::Orientation::Horizontal, 9);
-            header.add_css_class("profile-menu-header");
-            let avatar = AvatarView::new(32, false);
-            avatar.set(&self.images, &avatar_data);
-            avatar.root.set_valign(gtk::Align::Center);
-            header.append(&avatar.root);
-            let meta = gtk::Box::new(gtk::Orientation::Vertical, 1);
-            meta.set_hexpand(true);
-            meta.set_valign(gtk::Align::Center);
-            let display = label(&name, &["strong", "profile-menu-name"]);
-            display.set_xalign(0.0);
-            display.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            meta.append(&display);
-            let status_text = match &paused {
-                Some(until) => format!("Do Not Disturb · {until}"),
-                None => "Online".to_owned(),
-            };
-            let status_classes: &[&str] = if paused.is_some() {
-                &["small", "profile-menu-status", "dnd"]
-            } else {
-                &["small", "profile-menu-status"]
-            };
-            let status_line = label(&status_text, status_classes);
-            status_line.set_xalign(0.0);
-            status_line.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            meta.append(&status_line);
-            header.append(&meta);
-            items.append(&header);
-            items.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        }
+        let heading_text = match &paused {
+            Some(until) => format!("Do Not Disturb · {until}"),
+            None => "Do Not Disturb".to_owned(),
+        };
+        let heading = label(&heading_text, &["muted", "small"]);
+        heading.set_xalign(0.0);
+        heading.set_margin_start(10);
+        heading.set_margin_end(10);
+        heading.set_margin_top(6);
+        heading.set_margin_bottom(2);
+        items.append(&heading);
         let add = |items: &gtk::Box, text: &str, preset: Option<notifications::PausePreset>| {
             let button = gtk::Button::with_label(text);
             button.add_css_class("flat");
@@ -1097,15 +1065,17 @@ impl App {
         super::popup(&popover, anchor.upcast_ref());
     }
 
-    /// The Typing status section, under Profile.
+    /// The Typing status section, under Profile, inside a bordered card matching Profile and Do Not Disturb.
     fn typing_section(self: &Rc<Self>, root: &gtk::Box) -> TypingSection {
         section(root, "Typing status", false);
+        let card = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        card.add_css_class("audio-panel");
         let hint = label(
             "Add up to 3 emoji or replace “typing” with your own word.",
             &["muted", "small"],
         );
         hint.set_wrap(true);
-        root.append(&hint);
+        card.append(&hint);
         let preview_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         preview_row.add_css_class("typing-status-preview");
         let preview_emojis = gtk::Box::new(gtk::Orientation::Horizontal, 2);
@@ -1115,9 +1085,9 @@ impl App {
         preview.set_ellipsize(gtk::pango::EllipsizeMode::End);
         preview_row.append(&preview_emojis);
         preview_row.append(&preview);
-        root.append(&preview_row);
+        card.append(&preview_row);
 
-        root.append(&label(
+        card.append(&label(
             &format!("Emoji (up to {})", typing_status::EMOJI_MAX),
             &["settings-label"],
         ));
@@ -1162,9 +1132,9 @@ impl App {
         let chip_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         chip_row.append(&chips);
         chip_row.append(&add);
-        root.append(&chip_row);
+        card.append(&chip_row);
 
-        root.append(&label("Custom word", &["settings-label"]));
+        card.append(&label("Custom word", &["settings-label"]));
         let verb: gtk::Entry = named("GtkEntry", "Custom word");
         verb.set_placeholder_text(Some("typing"));
         verb.set_max_length(typing_status::VERB_MAX as i32);
@@ -1174,7 +1144,7 @@ impl App {
                 app.render_settings();
             }
         });
-        root.append(&verb);
+        card.append(&verb);
 
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let save = gtk::Button::with_label("Save");
@@ -1207,7 +1177,8 @@ impl App {
         actions.append(&save);
         actions.append(&reset);
         actions.append(&status);
-        root.append(&actions);
+        card.append(&actions);
+        root.append(&card);
         TypingSection {
             preview_emojis,
             preview,

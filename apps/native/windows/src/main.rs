@@ -1740,6 +1740,7 @@ impl App {
                     if self.status.as_ref().is_none_or(|(_, error)| !error) {
                         self.status = state.map(|s| (s, false));
                         self.dirty.header = true;
+                        self.dirty.sidebar = true;
                         self.need = true;
                     }
                 }

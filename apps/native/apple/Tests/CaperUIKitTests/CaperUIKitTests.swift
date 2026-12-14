@@ -1296,9 +1296,11 @@ final class CaperUIKitTests: XCTestCase {
         search.typeText("\n")
 
         app.buttons["account-settings"].tap()
+        app.buttons["settings-tab-voice-&-audio"].firstMatch.tap()
         XCTAssertTrue(app.switches["voice-messages-send-on-stop"].firstMatch.waitForExistence(timeout: 5), "Audio settings are in Settings")
-        app.buttons["open-privacy"].firstMatch.tap()
-        XCTAssertTrue(app.staticTexts["Privacy"].firstMatch.waitForExistence(timeout: 10))
+        app.buttons["settings-back-to-menu"].firstMatch.tap()
+        app.buttons["settings-tab-privacy"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Who can message you"].firstMatch.waitForExistence(timeout: 10))
         screenshot("uikit-privacy")
     }
 
@@ -1908,19 +1910,17 @@ final class CaperUIKitParityTests: XCTestCase {
             app.buttons["Close profile"].firstMatch.tap()
             sleep(1)
 
-            for (item, name, title) in [("open-notifications", "notification-settings", "Notifications"),
-                                        ("open-privacy", "privacy", "Privacy")] {
+            for (item, name, title) in [("settings-tab-notifications", "notification-settings", "Do Not Disturb"),
+                                        ("settings-tab-privacy", "privacy", "Who can message you")] {
                 app.buttons.matching(NSPredicate(format: "label == %@", "Account settings")).firstMatch.tap()
-                app.buttons[item].firstMatch.tap()
+                let tab = app.buttons[item].firstMatch
+                if tab.waitForExistence(timeout: 5) { tab.tap() }
+                else { app.buttons[item == "settings-tab-notifications" ? "open-notifications" : "open-privacy"].firstMatch.tap() }
                 XCTAssertTrue(app.staticTexts[title].firstMatch.waitForExistence(timeout: 10), "\(prefix) \(item)")
                 sleep(1)
                 capture("\(prefix)-\(name)")
-                // UIKit's Settings page: Back, then close Settings. SwiftUI: the
-                // dialog's X ("Close", "Close notifications"…), not Browse's.
-                let back = app.navigationBars.buttons["Settings"].firstMatch
                 let close = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Close' AND label != 'Close navigation'")).firstMatch
-                if back.exists { back.tap(); app.buttons["Close settings"].firstMatch.tap() }
-                else if close.exists { close.tap() } else { app.swipeDown(velocity: .fast) }
+                if close.exists { close.tap() } else { app.swipeDown(velocity: .fast) }
                 sleep(1)
             }
 

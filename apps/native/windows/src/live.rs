@@ -655,6 +655,8 @@ pub struct Live {
     member_watch: Option<(String, Vec<String>)>,
     member_query: String,
     online_first: HashMap<String, bool>,
+    /// True while the gateway connection is live, driving your own online dot in the account bar.
+    gateway_online: bool,
     /// Older history: whether the server has more, a request in flight,
     /// and why the last one failed.
     pub has_more: bool,
@@ -1105,6 +1107,7 @@ impl Live {
             member_watch: None,
             member_query: String::new(),
             online_first: HashMap::new(),
+            gateway_online: false,
             has_more: false,
             loading_older: false,
             older_error: None,
@@ -3963,6 +3966,16 @@ impl Live {
             (Some(pages), Some(d)) if pages.space == d.space.id => pages.known().cloned().collect(),
             _ => Vec::new(),
         }
+    }
+
+    /// Whether your own account is currently online (gateway live or in space presence).
+    pub fn own_online(&self) -> bool {
+        if self.gateway_online {
+            return true;
+        }
+        self.account_id
+            .as_deref()
+            .is_some_and(|me| self.online_first.contains_key(me))
     }
 
     /// Who is online: the first page's presence, and the members watched
@@ -8382,6 +8395,7 @@ impl Live {
                 detail,
                 ..
             }) if generation == current => {
+                self.gateway_online = online;
                 if !online {
                     self.typing.clear();
                     out.push(Update::Typing);

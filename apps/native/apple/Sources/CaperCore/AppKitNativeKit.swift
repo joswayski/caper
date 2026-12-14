@@ -322,7 +322,8 @@ private final class AppKitKitButtonCell: NSButtonCell {
         }
     }
     /// `text`: no fill, in the normal text colour, such as the copyable version.
-    enum Kind { case primary, secondary, plain, destructive, text }
+    /// `nav`: Settings sidebar category item (raised fill + chalk text + accent icon when selected).
+    enum Kind { case primary, secondary, plain, destructive, text, nav }
     private let handler: () -> Void
     private let kind: Kind
     private var hovered = false
@@ -336,6 +337,8 @@ private final class AppKitKitButtonCell: NSButtonCell {
     }
     var minimumHeight: CGFloat = 0 { didSet { invalidateIntrinsicContentSize() } }
     var fillsWidth = false
+    /// Primary buttons default to pill shape; set false for compact inline controls (e.g. Save).
+    var pill = true { didSet { if oldValue != pill { refresh() } } }
     var showsSelection = false { didSet { if oldValue != showsSelection { refresh() } } }
     /// Keys for a button that takes keyboard focus whatever the system's
     /// keyboard-navigation setting, such as a confirmation's Cancel.
@@ -401,7 +404,7 @@ private final class AppKitKitButtonCell: NSButtonCell {
 
     override var intrinsicContentSize: NSSize {
         let text = attributedTitle.size()
-        let bare = kind == .plain || kind == .text
+        let bare = kind == .plain || kind == .text || kind == .nav
         // A worded plain button ("Dismiss", "Show more") pads its title 6
         // points inside its hover wash, as web's text buttons; a glyph (✕, ●)
         // stays tight.
@@ -418,6 +421,7 @@ private final class AppKitKitButtonCell: NSButtonCell {
     func refresh() {
         let isLight = CaperThemeStore.shared.active.isLight
         var color: NSColor
+        var iconColor: NSColor?
         var fill: NSColor
         var stroke: NSColor = .clear
         switch kind {
@@ -426,7 +430,7 @@ private final class AppKitKitButtonCell: NSButtonCell {
             fill = !isEnabled ? AppKitKit.raised : pressed ? AppKitKit.actionPress : hovered ? AppKitKit.actionHover : AppKitKit.action
             if !isEnabled { stroke = AppKitKit.border }
         case .secondary, .destructive:
-            color = kind == .destructive ? AppKitKit.terracottaBright : AppKitKit.text
+            color = kind == .destructive ? AppKitKit.error : AppKitKit.text
             fill = pressed ? AppKitKit.composer : AppKitKit.raised
             stroke = AppKitKit.border
         case .plain:
@@ -435,19 +439,23 @@ private final class AppKitKitButtonCell: NSButtonCell {
         case .text:
             color = AppKitKit.text
             fill = hovered ? AppKitKit.hoverWash : .clear
+        case .nav:
+            color = showsSelection || hovered ? AppKitKit.text : AppKitKit.muted
+            iconColor = showsSelection ? AppKitKit.terracottaBright : color
+            fill = showsSelection ? AppKitKit.raised : hovered ? AppKitKit.hoverWash : .clear
         }
-        if showsSelection {
+        if showsSelection && kind != .nav {
             color = AppKitKit.terracottaBright
             fill = AppKitKit.terracotta.withAlphaComponent(0.14)
             stroke = AppKitKit.terracotta
         }
-        let size: CGFloat = kind == .primary ? 13 : 12
-        let weight: NSFont.Weight = kind == .primary ? .bold : .medium
+        let size: CGFloat = kind == .primary ? 13 : kind == .nav ? 13 : 12
+        let weight: NSFont.Weight = kind == .primary ? .bold : (kind == .nav && showsSelection) ? .semibold : .medium
         attributedTitle = NSAttributedString(string: title, attributes: [
             .font: AppKitKit.font(size, weight: weight), .foregroundColor: color,
         ])
         if image != nil {
-            contentTintColor = color
+            contentTintColor = iconColor ?? color
         }
         let resolvedFill: NSColor
         if (kind == .secondary || kind == .destructive) && hovered && isEnabled {
@@ -457,7 +465,9 @@ private final class AppKitKitButtonCell: NSButtonCell {
         }
         layer?.backgroundColor = resolvedFill.cgColor
         if kind == .primary {
-            layer?.cornerRadius = max(18, bounds.height / 2)
+            layer?.cornerRadius = pill ? max(18, bounds.height / 2) : CaperTheme.Radius.control
+        } else if kind == .nav {
+            layer?.cornerRadius = CaperTheme.Radius.item
         }
         if focused && isEnabled {
             layer?.borderColor = (kind == .primary ? AppKitKit.terracottaBright : AppKitKit.terracotta).cgColor
@@ -487,12 +497,12 @@ private final class AppKitKitButtonCell: NSButtonCell {
         } else {
             layer?.shadowOpacity = 0
         }
-        alphaValue = (kind == .secondary || kind == .plain) && !isEnabled ? 0.45 : 1
+        alphaValue = (kind == .secondary || kind == .plain || kind == .nav) && !isEnabled ? 0.45 : 1
     }
 
     override func layout() {
         super.layout()
-        if kind == .primary { layer?.cornerRadius = bounds.height / 2 }
+        if kind == .primary { layer?.cornerRadius = pill ? bounds.height / 2 : CaperTheme.Radius.control }
     }
 
     override func updateTrackingAreas() {
@@ -1430,5 +1440,42 @@ final class AppKitKitFlippedView: NSView {
     }
 
     override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
+}
+
+/// Bordered rounded card matching Windows/Web Settings cards (Profile, Typing status, Do Not Disturb).
+@MainActor final class AppKitSettingsCard: NSView {
+    private let radius: CGFloat
+    private let fill: () -> NSColor
+
+    init(content: NSView, insets: NSEdgeInsets = NSEdgeInsets(top: 14, left: 14, bottom: 14, right: 14),
+         radius: CGFloat = CaperTheme.Radius.card,
+         fill: @escaping () -> NSColor = { CaperThemeStore.sidebarColor }) {
+        self.radius = radius
+        self.fill = fill
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        layer?.cornerRadius = radius
+        layer?.borderWidth = 1
+        applyTheme()
+        content.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(content)
+        NSLayoutConstraint.activate([
+            content.leadingAnchor.constraint(equalTo: leadingAnchor, constant: insets.left),
+            content.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -insets.right),
+            content.topAnchor.constraint(equalTo: topAnchor, constant: insets.top),
+            content.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -insets.bottom),
+        ])
+        NotificationCenter.default.addObserver(self, selector: #selector(handleThemeChange),
+                                               name: CaperThemeStore.didChangeNotification, object: nil)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    @objc private func handleThemeChange() { applyTheme() }
+
+    private func applyTheme() {
+        layer?.backgroundColor = fill().cgColor
+        layer?.borderColor = AppKitKit.border.cgColor
+    }
 }
 #endif

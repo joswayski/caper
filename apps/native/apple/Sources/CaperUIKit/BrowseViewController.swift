@@ -133,11 +133,11 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         present(UIKitHosting.settings(model: model), animated: !UIKitStyle.reduceMotion)
     }
 
-    /// Profile & Status menu: live status (Online / Do Not Disturb · <until>),
-    /// Turn off Do Not Disturb when on, else a Pause notifications submenu of
-    /// the presets, then separator, Edit profile….
+    /// Profile & Status menu: clean Do Not Disturb section (Turn off when on,
+    /// else Pause notifications submenu of the presets), then separator, Edit profile….
+    /// Presence shows directly as the green dot on your avatar in the account bar.
     private func profileMenuItems() -> [UIMenuElement] {
-        guard live, let account = model.account else { return [] }
+        guard live, model.account != nil else { return [] }
         let model = self.model
         model.refreshNotificationSettingsIfStale()
         let ready = model.notificationSettings != nil
@@ -156,17 +156,8 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
             off.accessibilityIdentifier = "do-not-disturb-off"
             items.append(UIMenu(title: DoNotDisturbLabels.menuTitle(pause), options: .displayInline, children: [off]))
         } else {
-            let presence = model.ownPresence.flatMap { $0 == .unknown ? nil : $0 } ?? .online
-            let displayName = account.displayName ?? account.username ?? "Account"
-            // The account bar's presence dot, not a disabled grey.
-            let dot = UIImage(systemName: "circle.fill")?.withTintColor(
-                presence == .online ? UIKitStyle.green : presence == .idle
-                    ? UIColor(red: 0.72, green: 0.60, blue: 0.35, alpha: 1) : UIKitStyle.border,
-                renderingMode: .alwaysOriginal)
-            let statusItem = UIAction(title: "\(displayName) · \(presence.rawValue.capitalized)", image: dot, attributes: .disabled) { _ in }
-            items.append(UIMenu(options: .displayInline, children: [statusItem]))
             // Durations stay folded under one row, like a space's Mute space.
-            items.append(UIMenu(options: .displayInline, children: [
+            items.append(UIMenu(title: DoNotDisturbLabels.title, options: .displayInline, children: [
                 UIMenu(title: DoNotDisturbLabels.pause, image: UIImage(systemName: "moon"), children: presets),
             ]))
         }

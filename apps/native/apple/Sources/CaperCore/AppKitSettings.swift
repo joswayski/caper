@@ -364,11 +364,11 @@ import SwiftUI
 
 /// Sidebar-navigated Settings window: Account, Appearance, Notifications,
 /// Voice & audio (with embedded audio controls and unified microphone studio),
-/// Startup, Privacy, and About. Sub-pages (Notifications, Privacy, Edit profile)
-/// open inside this window and Escape returns here.
+/// Privacy, System, and About. Sub-pages (Edit profile, diagnostics) open
+/// inside this window and Escape returns here.
 @MainActor private final class AppKitSettingsController: NSViewController {
     private enum Category: Int, CaseIterable {
-        case account, appearance, notifications, voice, startup, privacy, about
+        case account, appearance, notifications, voice, privacy, system, about
 
         var title: String {
             switch self {
@@ -376,16 +376,28 @@ import SwiftUI
             case .appearance: return "Appearance"
             case .notifications: return NotificationLabels.notifications
             case .voice: return "Voice & audio"
-            case .startup: return "Startup"
             case .privacy: return "Privacy"
+            case .system: return "System"
             case .about: return "About"
+            }
+        }
+
+        var icon: String {
+            switch self {
+            case .account: return "person"
+            case .appearance: return "paintpalette"
+            case .notifications: return "bell"
+            case .voice: return "mic"
+            case .privacy: return "shield"
+            case .system: return "desktopcomputer"
+            case .about: return "info.circle"
             }
         }
 
         var requiresAccount: Bool {
             switch self {
             case .account, .notifications, .privacy: return true
-            case .appearance, .voice, .startup, .about: return false
+            case .appearance, .voice, .system, .about: return false
             }
         }
     }
@@ -405,6 +417,7 @@ import SwiftUI
     private var categoryPanes: [Category: NSView] = [:]
     private let sidebarView = NSView()
     private let sidebarDivider = NSView()
+    private let sidebarFooterRule = AppKitKit.divider()
     private let paneContainer = NSView()
 
     private lazy var header = AppKitDialogHeader(title: "Settings", closeLabel: "Close settings") { [weak self] in self?.onClose() }
@@ -443,13 +456,9 @@ import SwiftUI
     private let avatar = AppKitAvatar()
     private let profileName = AppKitKit.label("", size: 15, weight: .bold, wraps: false)
     private let profileUsername = AppKitKit.label("", size: 12, color: AppKitKit.muted, wraps: false)
-    private let pauseStatus = AppKitKit.label("", size: 12, color: AppKitKit.muted)
     private lazy var editProfile = AppKitKitButton("Edit profile") { [weak self] in self?.openProfile() }
     private lazy var typingStatus = AppKitTypingStatusSettings(model: model)
-    private lazy var notificationSettings = AppKitKitButton(NotificationLabels.notifications) { [weak self] in
-        guard let self else { return }
-        self.showPage(AppKitNotificationsDialog(model: self.model, close: { [weak self] in self?.closePage() }))
-    }
+    private lazy var notificationsPaneView = AppKitNotificationsPane(model: model)
     private lazy var audioStudio = AppKitAudioStudioView(voice: model.voice, debugEnabled: model.account?.debugEnabled == true)
     private lazy var connection = AppKitKitButton("Connection details") { [weak self] in
         guard let self else { return }
@@ -459,11 +468,8 @@ import SwiftUI
         guard let self, self.model.account?.debugEnabled == true else { return }
         self.showPage(AppKitAudioDiagnostics(voice: self.model.voice, kind: .processing, close: { [weak self] in self?.closePage() }))
     }
-    private lazy var privacy = AppKitKitButton("Privacy and blocked accounts") { [weak self] in
-        guard let self else { return }
-        self.showPage(AppKitPrivacyDialog(model: self.model, close: { [weak self] in self?.closePage() }))
-    }
-    private lazy var logOut = AppKitKitButton("Log out", kind: .destructive) { [weak self] in
+    private lazy var privacyPaneView = AppKitPrivacyPane(model: model)
+    private lazy var logOut = AppKitKitButton("Log out", kind: .destructive, icon: "rectangle.portrait.and.arrow.right") { [weak self] in
         guard let self else { return }
         let model = self.model
         self.onClose()
@@ -515,17 +521,23 @@ import SwiftUI
             let row = NSStackView(views: views); row.orientation = .horizontal; row.spacing = 8; return row
         }
 
-        // Account pane
+        // Account pane: bordered Profile card and bordered Typing status card.
         avatar.translatesAutoresizingMaskIntoConstraints = false
-        avatar.widthAnchor.constraint(equalToConstant: 40).isActive = true
-        avatar.heightAnchor.constraint(equalToConstant: 40).isActive = true
+        avatar.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        avatar.heightAnchor.constraint(equalToConstant: 44).isActive = true
         let names = AppKitKit.stack([profileName, profileUsername], spacing: 2)
-        let identity = row([avatar, names]); identity.spacing = 12; identity.alignment = .centerY
-        identity.setAccessibilityElement(true); identity.setAccessibilityRole(.group); identity.setAccessibilityIdentifier("settings-profile")
+        let profileSpacer = NSView()
+        profileSpacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        editProfile.setContentHuggingPriority(.required, for: .horizontal)
         editProfile.setAccessibilityIdentifier("settings-edit-profile")
-        let profile = section("Profile", [identity, editProfile])
-        let typing = section("Typing status", typingStatus.rows)
-        let accountPane = AppKitKit.stack([profile, AppKitKit.divider(), typing], spacing: 18)
+        let identity = row([avatar, names, profileSpacer, editProfile])
+        identity.spacing = 12
+        identity.alignment = .centerY
+        identity.setAccessibilityElement(true); identity.setAccessibilityRole(.group); identity.setAccessibilityIdentifier("settings-profile")
+        let profileCard = AppKitSettingsCard(content: identity)
+        let profile = section("Profile", [profileCard])
+        let typing = section("Typing status", [typingStatus.card])
+        let accountPane = AppKitKit.stack([profile, typing], spacing: 20)
 
         // Appearance pane
         let appearanceNote = AppKitKit.label("Choose how Caper looks on this device.", size: 12, color: AppKitKit.muted)
@@ -541,39 +553,32 @@ import SwiftUI
         timeRows.setAccessibilityElement(true); timeRows.setAccessibilityRole(.radioGroup); timeRows.setAccessibilityLabel("Time format")
         for r in timeChoices { AppKitKit.fillWidth(r, of: timeRows) }
         let appearancePane = AppKitKit.stack([
-            section("Theme", [appearanceNote, themeCards]),
+            section("Appearance", [appearanceNote, themeCards]),
             AppKitKit.divider(),
             section("Date format", [dateRows]),
             AppKitKit.divider(),
             section("Time format", [AppKitKit.label(CaperTimeFormat.settingsNote, size: 12, color: AppKitKit.muted), timeRows]),
         ], spacing: 18)
 
-        // Notifications pane
-        notificationSettings.setAccessibilityIdentifier("open-notifications")
-        pauseStatus.setAccessibilityIdentifier("settings-do-not-disturb-status")
-        let notificationsPane = AppKitKit.stack([
-            section(NotificationLabels.notifications, [pauseStatus, notificationSettings]),
-        ], spacing: 18)
+        // Notifications pane (embedded directly: Do Not Disturb card, Notify me about, voice call toggle)
+        let notificationsPane = AppKitKit.stack([notificationsPaneView], spacing: 18)
 
         // Voice & audio pane (unified devices, volumes, speaker test, and microphone studio)
         let callDiagnosticsRow = row([connection, diagnostics])
         let voicePane = AppKitKit.stack([
-            section("Devices & microphone test", [audioStudio]),
+            section("Voice & audio", [audioStudio]),
             AppKitKit.divider(),
             section("Voice messages", [sendOnStop]),
             callDiagnosticsRow,
         ], spacing: 18)
 
-        // Startup pane
-        let startupPane = AppKitKit.stack([
-            section("Startup & window", [launch, startupNotes, keepRunning]),
+        // System pane (launch at login + keep running when closed, matching Windows/Linux)
+        let systemPane = AppKitKit.stack([
+            section("System", [launch, startupNotes, keepRunning]),
         ], spacing: 18)
 
-        // Privacy pane
-        privacy.setAccessibilityIdentifier("open-privacy")
-        let privacyPane = AppKitKit.stack([
-            section("Privacy & blocked accounts", [privacy]),
-        ], spacing: 18)
+        // Privacy pane (embedded directly: Who can message you, Blocked accounts, Delete account)
+        let privacyPane = AppKitKit.stack([privacyPaneView], spacing: 18)
 
         // About pane
         let buttons = row([check, notes])
@@ -592,8 +597,8 @@ import SwiftUI
             .appearance: appearancePane,
             .notifications: notificationsPane,
             .voice: voicePane,
-            .startup: startupPane,
             .privacy: privacyPane,
+            .system: systemPane,
             .about: aboutPane,
         ]
 
@@ -622,13 +627,13 @@ import SwiftUI
         sidebarDivider.wantsLayer = true
         sidebarDivider.layer?.backgroundColor = AppKitKit.border.cgColor
 
-        let navStack = AppKitKit.stack([], spacing: 4)
+        let navStack = AppKitKit.stack([], spacing: 3)
         for cat in Category.allCases {
-            let btn = AppKitKitButton(cat.title, kind: .plain) { [weak self] in
+            let btn = AppKitKitButton(cat.title, kind: .nav, icon: cat.icon) { [weak self] in
                 self?.selectCategory(cat)
             }
             btn.alignment = .left
-            btn.minimumHeight = 34
+            btn.minimumHeight = 36
             btn.fillsWidth = true
             btn.setAccessibilityIdentifier("settings-tab-\(cat.title.lowercased().replacingOccurrences(of: " ", with: "-"))")
             navButtons[cat] = btn
@@ -636,17 +641,23 @@ import SwiftUI
             AppKitKit.fillWidth(btn, of: navStack)
         }
         logOut.setAccessibilityIdentifier("log-out")
+        logOut.alignment = .left
+        logOut.minimumHeight = 36
         logOut.fillsWidth = true
         sidebarView.addSubview(navStack)
+        sidebarView.addSubview(sidebarFooterRule)
         sidebarView.addSubview(logOut)
         NSLayoutConstraint.activate([
-            sidebarView.widthAnchor.constraint(equalToConstant: 188),
-            navStack.leadingAnchor.constraint(equalTo: sidebarView.leadingAnchor, constant: 12),
-            navStack.trailingAnchor.constraint(equalTo: sidebarView.trailingAnchor, constant: -12),
-            navStack.topAnchor.constraint(equalTo: sidebarView.topAnchor, constant: 16),
-            logOut.leadingAnchor.constraint(equalTo: sidebarView.leadingAnchor, constant: 12),
-            logOut.trailingAnchor.constraint(equalTo: sidebarView.trailingAnchor, constant: -12),
-            logOut.bottomAnchor.constraint(equalTo: sidebarView.bottomAnchor, constant: -16),
+            sidebarView.widthAnchor.constraint(equalToConstant: 196),
+            navStack.leadingAnchor.constraint(equalTo: sidebarView.leadingAnchor, constant: 10),
+            navStack.trailingAnchor.constraint(equalTo: sidebarView.trailingAnchor, constant: -10),
+            navStack.topAnchor.constraint(equalTo: sidebarView.topAnchor, constant: 12),
+            sidebarFooterRule.leadingAnchor.constraint(equalTo: sidebarView.leadingAnchor, constant: 10),
+            sidebarFooterRule.trailingAnchor.constraint(equalTo: sidebarView.trailingAnchor, constant: -10),
+            sidebarFooterRule.bottomAnchor.constraint(equalTo: logOut.topAnchor, constant: -10),
+            logOut.leadingAnchor.constraint(equalTo: sidebarView.leadingAnchor, constant: 10),
+            logOut.trailingAnchor.constraint(equalTo: sidebarView.trailingAnchor, constant: -10),
+            logOut.bottomAnchor.constraint(equalTo: sidebarView.bottomAnchor, constant: -12),
         ])
 
         let scroll = appKitKitScroll(paneContainer, insets: NSEdgeInsets(top: 20, left: 24, bottom: 24, right: 24))
@@ -706,6 +717,7 @@ import SwiftUI
             categoryPanes[cat]?.isHidden = cat != activeCategory
         }
         logOut.isHidden = !signedIn
+        sidebarFooterRule.isHidden = !signedIn
     }
 
     override func viewDidLoad() {
@@ -725,6 +737,10 @@ import SwiftUI
         if model.account != nil {
             Task { [model] in await model.loadNotificationSettings() }
             Task { [model] in await model.loadTypingStatus() }
+            Task { [model] in
+                await model.loadPrivacy()
+                await model.refreshBlocks()
+            }
         }
     }
 
@@ -864,7 +880,6 @@ import SwiftUI
             profileName.stringValue = account.displayName ?? account.username ?? ""
             profileUsername.stringValue = account.username.map { "@\($0)" } ?? ""
         }
-        pauseStatus.stringValue = "\(DoNotDisturbLabels.title): \(DoNotDisturbLabels.status(model.doNotDisturb))"
         connection.isHidden = model.voice.phase != .connected
         diagnostics.isHidden = account?.debugEnabled != true || model.voice.phase != .connected
 
@@ -910,7 +925,13 @@ import SwiftUI
         super.init()
         previewArt.orientation = .horizontal; previewArt.spacing = 2
         previewArt.setAccessibilityElement(false)
-        preview.addArrangedSubview(previewArt); preview.addArrangedSubview(previewLabel)
+        previewArt.setContentHuggingPriority(.required, for: .horizontal)
+        previewLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        let previewSpacer = NSView()
+        previewSpacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        preview.addArrangedSubview(previewArt)
+        preview.addArrangedSubview(previewLabel)
+        preview.addArrangedSubview(previewSpacer)
         preview.orientation = .horizontal; preview.spacing = 7; preview.alignment = .centerY
         preview.setAccessibilityElement(true); preview.setAccessibilityRole(.staticText)
         preview.setAccessibilityIdentifier("typing-status-preview")
@@ -919,19 +940,35 @@ import SwiftUI
         verb.placeholderString = "typing"; verb.delegate = self
         verb.setAccessibilityLabel("Custom word"); verb.setAccessibilityIdentifier("typing-status-verb")
         verb.widthAnchor.constraint(equalToConstant: 260).isActive = true
+        save.pill = false; save.minimumHeight = 34
         save.setAccessibilityIdentifier("typing-status-save"); reset.setAccessibilityIdentifier("typing-status-reset")
         failure.setAccessibilityIdentifier("typing-status-error")
     }
 
-    /// The section's rows under its heading.
-    var rows: [NSView] {
+    /// The Typing status editor wrapped in a bordered card matching Profile and Do Not Disturb.
+    var card: NSView {
         func line(_ views: [NSView]) -> NSStackView {
             let row = NSStackView(views: views); row.orientation = .horizontal; row.spacing = 8; row.alignment = .centerY; return row
         }
-        return [hint, preview,
-                AppKitKit.label("Emoji (up to \(TypingStatus.emojiMax))", size: 12, weight: .bold, color: AppKitKit.muted), chips,
-                AppKitKit.label("Custom word", size: 12, weight: .bold, color: AppKitKit.muted), verb,
-                line([save, reset, notice]), line([failure, retry])]
+        let previewBox = AppKitSettingsCard(
+            content: preview,
+            insets: NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12),
+            radius: CaperTheme.Radius.item,
+            fill: { AppKitKit.surface }
+        )
+        let content = AppKitKit.stack([
+            hint,
+            previewBox,
+            AppKitKit.label("Emoji (up to \(TypingStatus.emojiMax))", size: 12, weight: .bold, color: AppKitKit.muted),
+            chips,
+            AppKitKit.label("Custom word", size: 12, weight: .bold, color: AppKitKit.muted),
+            verb,
+            line([save, reset, notice]),
+            line([failure, retry]),
+        ], spacing: 10)
+        AppKitKit.fillWidth(hint, of: content)
+        AppKitKit.fillWidth(previewBox, of: content)
+        return AppKitSettingsCard(content: content)
     }
 
     func start() {

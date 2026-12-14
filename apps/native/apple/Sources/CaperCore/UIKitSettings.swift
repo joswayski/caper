@@ -2,11 +2,10 @@
 import SwiftUI
 import UIKit
 
-/// iPhone Settings, opened from the account gear: one full-screen page with
-/// every client's sections in order (Profile, Typing status, Appearance, Notifications,
-/// Voice & audio, Privacy & blocked accounts, About, Log out). Notifications
-/// and Privacy push onto its navigation stack, where Back returns here; the
-/// profile editor and audio dialogs open over it and close back to it.
+/// iPhone Settings, opened from the account gear: vertical drill-down menu into
+/// Account, Appearance, Notifications, Voice & audio, Privacy, and About, with
+/// Notifications and Privacy embedded directly in their sections (no extra nested
+/// button) and clean bordered cards matching desktop/web/Android.
 @MainActor final class UIKitSettings: UIKitMessageDialog {
     private enum Category: Int, CaseIterable {
         case account, appearance, notifications, voice, privacy, about
@@ -21,6 +20,17 @@ import UIKit
             case .about: return "About"
             }
         }
+
+        var icon: String {
+            switch self {
+            case .account: return "person"
+            case .appearance: return "paintpalette"
+            case .notifications: return "bell"
+            case .voice: return "mic"
+            case .privacy: return "shield"
+            case .about: return "info.circle"
+            }
+        }
     }
 
     private let model: AppModel
@@ -28,10 +38,9 @@ import UIKit
     private let menuStack = UIStackView()
     private var backButton: UIButton!
     private var categoryStacks: [Category: UIStackView] = [:]
-    private let avatar = UIKitAvatar(side: 48)
+    private let avatar = UIKitAvatar(side: 44)
     private let name = UIKitMessageDialog.label("", size: 15, bold: true)
     private let username = UIKitMessageDialog.label("", size: 12)
-    private let pauseStatus = UIKitMessageDialog.label("", size: 12)
     private let sendOnStop = UISwitch()
     private var audioTest: UIButton!
     private var connection: UIButton!
@@ -39,6 +48,25 @@ import UIKit
     private let version = UIKitVersionControl()
     private var dateChoices: [UIKitSettingsChoice] = []
     private var timeChoices: [UIKitSettingsChoice] = []
+    // Embedded Notifications controls
+    private var notifyLevels: [NotificationLevel: UIKitSettingsChoice] = [:]
+    private var mobilePolicies: [MobilePushPolicy: UIKitSettingsChoice] = [:]
+    private let notifyVoice = UISwitch(), notifyPush = UISwitch(), dndSwitch = UISwitch()
+    private let notifyPhone = UIStackView()
+    private let notifyStatus = UIKitMessageDialog.label("")
+    private let dndStatus = UIKitMessageDialog.label("")
+    private let dndError = UIKitMessageDialog.label("", error: true)
+    private var dndPresets: [UIButton] = []
+    private let dndPausedNotes = [UIKitMessageDialog.label(DoNotDisturbLabels.pausedNote), UIKitMessageDialog.label(DoNotDisturbLabels.pausedNote)]
+    // Embedded Privacy controls
+    private var privacyChoices: [DirectMessagePrivacy: UIKitSettingsChoice] = [:]
+    private let privacyLoading = UIKitMessageDialog.label("Loading…")
+    private let privacyError = UIKitMessageDialog.label("", error: true)
+    private let blockedAccountsStack = UIStackView()
+    private let unblockError = UIKitMessageDialog.label("", error: true)
+    private var unblocking: Set<String> = []
+    private var shownBlockedAccounts: [BlockedAccount] = []
+    private var shownUnblocking: Set<String> = []
     private var leaving = false
     private var clickerTaps = 0
     private let clickerHint = UIKitMessageDialog.label("", size: 11)
@@ -83,9 +111,9 @@ import UIKit
         for cat in Category.allCases {
             var config = UIButton.Configuration.filled()
             config.title = cat.title
-            config.image = UIImage(systemName: "chevron.right")
-            config.imagePlacement = .trailing
-            config.imagePadding = 8
+            config.image = UIImage(systemName: cat.icon, withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .medium))
+            config.imagePlacement = .leading
+            config.imagePadding = 10
             config.baseBackgroundColor = UIColor(CaperTheme.raised)
             config.baseForegroundColor = UIColor(CaperTheme.text)
             config.cornerStyle = .medium
@@ -93,7 +121,19 @@ import UIKit
             let btn = UIButton(configuration: config, primaryAction: UIAction { [weak self] _ in
                 self?.showCategory(cat)
             })
-            btn.contentHorizontalAlignment = .fill
+            btn.contentHorizontalAlignment = .leading
+            let chevron = UIImageView(image: UIImage(systemName: "chevron.right", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)))
+            chevron.tintColor = UIColor(CaperTheme.muted)
+            chevron.isUserInteractionEnabled = false
+            chevron.translatesAutoresizingMaskIntoConstraints = false
+            btn.addSubview(chevron)
+            NSLayoutConstraint.activate([
+                chevron.trailingAnchor.constraint(equalTo: btn.trailingAnchor, constant: -14),
+                chevron.centerYAnchor.constraint(equalTo: btn.centerYAnchor),
+            ])
+            btn.layer.borderWidth = 1
+            btn.layer.borderColor = UIColor(CaperTheme.border).cgColor
+            btn.layer.cornerRadius = CaperTheme.Radius.control
             btn.heightAnchor.constraint(greaterThanOrEqualToConstant: 48).isActive = true
             btn.accessibilityIdentifier = "settings-tab-\(cat.title.lowercased().replacingOccurrences(of: " ", with: "-"))"
             menuStack.addArrangedSubview(btn)
@@ -115,24 +155,28 @@ import UIKit
         let privacyStack = makeCategoryStack(.privacy)
         let aboutStackOuter = makeCategoryStack(.about)
 
-        // Profile
+        // Profile: bordered card with avatar, Name/@username, and Edit profile on the right.
         username.textColor = UIColor(CaperTheme.muted)
         let names = UIStackView(arrangedSubviews: [name, username]); names.axis = .vertical; names.spacing = 2
-        let identity = UIStackView(arrangedSubviews: [avatar, names]); identity.spacing = 12; identity.alignment = .center
-        identity.accessibilityIdentifier = "settings-profile"
         let edit = Self.button("Edit profile") { [weak self] in self?.open(.profile) }
         edit.accessibilityIdentifier = "settings-edit-profile"
-        addSection("Profile", [identity, edit], to: accountStack)
+        edit.setContentHuggingPriority(.required, for: .horizontal)
+        edit.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let identity = UIStackView(arrangedSubviews: [avatar, names, edit]); identity.spacing = 12; identity.alignment = .center
+        identity.accessibilityIdentifier = "settings-profile"
+        addSection("Profile", [Self.card(identity)], to: accountStack)
 
-        // Typing status: up to three emoji and the word that replaces "typing"
-        // when others see you type, under a live preview of the row.
+        // Typing status: bordered card with live preview pill and editor.
         let typingHint = Self.label("Add up to 3 emoji or replace “typing” with your own word.")
         typingHint.textColor = UIColor(CaperTheme.muted)
         typingPreviewArt.spacing = 2; typingPreviewArt.alignment = .center
+        typingPreviewArt.setContentHuggingPriority(.required, for: .horizontal)
         typingPreviewLabel.textColor = UIColor(CaperTheme.muted)
-        [typingPreviewArt, typingPreviewLabel].forEach(typingPreview.addArrangedSubview)
+        [typingPreviewArt, typingPreviewLabel, UIView()].forEach(typingPreview.addArrangedSubview)
         typingPreview.spacing = 7; typingPreview.alignment = .center
         typingPreview.isAccessibilityElement = true; typingPreview.accessibilityIdentifier = "typing-status-preview"
+        let typingPreviewBox = Self.card(typingPreview, insets: NSDirectionalEdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12),
+                                         radius: CaperTheme.Radius.item, background: UIColor(CaperTheme.surface))
         typingChips.spacing = 6; typingChips.alignment = .center
         typingAdd = Self.button("Add emoji", icon: "plus") { [weak self] in self?.chooseTypingEmoji() }
         typingAdd.accessibilityLabel = "Add a typing emoji"; typingAdd.accessibilityIdentifier = "typing-status-add"
@@ -165,8 +209,10 @@ import UIKit
         typingRetry = Self.button("Try again") { [weak self] in
             guard let self else { return }; Task { [model = self.model] in await model.loadTypingStatus() }
         }
-        addSection("Typing status", [typingHint, typingPreview, emojiHeading, chipRow, verbHeading, typingVerb, typingActions,
-                                     typingError, typingRetry], to: accountStack)
+        let typingInner = UIStackView(arrangedSubviews: [typingHint, typingPreviewBox, emojiHeading, chipRow, verbHeading, typingVerb,
+                                                         typingActions, typingError, typingRetry])
+        typingInner.axis = .vertical; typingInner.spacing = 10
+        addSection("Typing status", [Self.card(typingInner)], to: accountStack)
 
         // Log out at the bottom of the vertical menu: Settings closes first, so it never stays over sign-in.
         let logOut = Self.button("Log out") { [weak self] in self?.logOut() }
@@ -194,7 +240,7 @@ import UIKit
         let themes = UIStackView(arrangedSubviews: cards); themes.distribution = .fillEqually; themes.spacing = 10
         let note = Self.label("Choose how Caper looks on this device.")
         note.textColor = UIColor(CaperTheme.muted)
-        addSection("Theme", [note, themes], to: appearanceStack)
+        addSection("Appearance", [note, themes], to: appearanceStack)
 
         // Date format
         dateChoices = CaperDateFormat.allCases.map { format in
@@ -218,14 +264,41 @@ import UIKit
         timeNote.textColor = UIColor(CaperTheme.muted)
         addSection("Time format", [timeNote] + timeChoices, to: appearanceStack)
 
-        // Notifications
-        pauseStatus.textColor = UIColor(CaperTheme.muted); pauseStatus.accessibilityIdentifier = "settings-do-not-disturb-status"
-        let notifications = Self.button(NotificationLabels.notifications) { [weak self] in
-            guard let self else { return }
-            self.push(UIKitNotificationsDialog(model: self.model, close: { [weak self] in self?.popToSettings() }))
+        // Notifications (embedded directly: bordered Do Not Disturb card, Notify me about, voice call toggle, phone push)
+        let dndToggleRow = Self.toggleRow(dndSwitch, title: DoNotDisturbLabels.title, id: "do-not-disturb-toggle") { [model] on in
+            await model.setDoNotDisturb(on ? .forever : nil)
         }
-        notifications.accessibilityIdentifier = "open-notifications"
-        addSection(NotificationLabels.notifications, [pauseStatus, notifications], to: notificationsStack)
+        dndStatus.textColor = UIColor(CaperTheme.muted); dndStatus.accessibilityIdentifier = "do-not-disturb-status"
+        let presetStack = UIStackView(); presetStack.axis = .vertical; presetStack.spacing = 8
+        for preset in DoNotDisturbPreset.allCases where preset != .forever {
+            let button = Self.button(preset.title) { [model] in Task { await model.setDoNotDisturb(preset.until(from: Date())) } }
+            button.accessibilityIdentifier = "do-not-disturb-\(preset.key)"; dndPresets.append(button); presetStack.addArrangedSubview(button)
+        }
+        dndError.accessibilityIdentifier = "do-not-disturb-error"
+        let dndInner = UIStackView(arrangedSubviews: [dndToggleRow, dndStatus, presetStack, dndError])
+        dndInner.axis = .vertical; dndInner.spacing = 8
+        let dndCard = Self.card(dndInner)
+        var notifyRows: [UIView] = [dndCard, Self.label(NotificationLabels.notifyMeAbout, size: 13, bold: true), dndPausedNotes[0]]
+        for level in NotificationLevel.allCases {
+            let choice = UIKitSettingsChoice(title: level.accountTitle) { [model] in Task { await model.setAccountNotificationLevel(level) } }
+            choice.accessibilityIdentifier = "notify-level-\(level.rawValue)"; notifyLevels[level] = choice; notifyRows.append(choice)
+        }
+        notifyRows.append(Self.toggleRow(notifyVoice, title: "When a voice call starts in a space", id: "notify-voice-started") { [model] in
+            await model.setVoiceStartedNotifications($0)
+        })
+        notifyRows.append(dndPausedNotes[1])
+        notifyPhone.axis = .vertical; notifyPhone.spacing = 6
+        notifyPhone.addArrangedSubview(Self.label(NotificationLabels.sendToThisPhone, size: 13, bold: true))
+        for policy in MobilePushPolicy.allCases {
+            let choice = UIKitSettingsChoice(title: policy.title) { [model] in Task { await model.setMobilePushPolicy(policy) } }
+            choice.accessibilityIdentifier = "notify-mobile-\(policy.rawValue)"; mobilePolicies[policy] = choice; notifyPhone.addArrangedSubview(choice)
+        }
+        notifyPhone.addArrangedSubview(Self.toggleRow(notifyPush, title: "Notifications on this phone", id: "push-opt-in") { [model] in
+            await model.changePushEnabled($0)
+        })
+        notifyRows += [notifyPhone, notifyStatus]
+        notificationsStack.accessibilityIdentifier = "notification-settings"
+        addSection(NotificationLabels.notifications, notifyRows, to: notificationsStack)
 
         // Voice & audio (routes, volumes, speaker test, and unified mic studio live in Audio test without duplicate sliders)
         sendOnStop.accessibilityLabel = VoiceMessage.sendOnStopTitle; sendOnStop.accessibilityIdentifier = "voice-messages-send-on-stop"
@@ -244,16 +317,30 @@ import UIKit
         audioTest.accessibilityLabel = "Audio test"
         connection = Self.button("Connection details") { [weak self] in self?.open(.connection) }
         diagnostics = Self.button("Audio diagnostics") { [weak self] in self?.open(.diagnostics) }
-        addSection("Audio & microphone", [audioTest, connection, diagnostics], to: voiceStack)
+        addSection("Voice & audio", [audioTest, connection, diagnostics], to: voiceStack)
         addSection("Voice messages", [sendRow, sendDetail], to: voiceStack)
 
-        // Privacy & blocked accounts
-        let privacy = Self.button("Privacy and blocked accounts") { [weak self] in
-            guard let self else { return }
-            self.push(UIKitPrivacyDialog(model: self.model, close: { [weak self] in self?.popToSettings() }))
+        // Privacy & blocked accounts (embedded directly: Who can message you, Blocked accounts, Delete account)
+        var privacyRows: [UIView] = [Self.label("Who can message you", size: 13, bold: true)]
+        for option in DirectMessagePrivacy.allCases {
+            let choice = UIKitSettingsChoice(title: option.title, detail: option.detail) { [model] in
+                Task { await model.setDirectMessagePrivacy(option) }
+            }
+            choice.accessibilityIdentifier = "dm-privacy-\(option.rawValue)"; privacyChoices[option] = choice; privacyRows.append(choice)
         }
-        privacy.accessibilityIdentifier = "open-privacy"
-        addSection("Privacy & blocked accounts", [privacy], to: privacyStack)
+        privacyError.accessibilityIdentifier = "dm-privacy-error"
+        blockedAccountsStack.axis = .vertical; blockedAccountsStack.spacing = 8
+        let deleteAccount = Self.button("Delete account") { UIApplication.shared.open(PrivacySettings.deleteAccountURL) }
+        deleteAccount.configurationUpdateHandler = { button in
+            var config = button.configuration
+            config?.baseForegroundColor = UIColor(CaperTheme.error)
+            button.configuration = config
+        }
+        deleteAccount.accessibilityIdentifier = "delete-account-link"
+        privacyRows += [privacyLoading, privacyError, Self.label("Blocked accounts", size: 13, bold: true),
+                        blockedAccountsStack, unblockError, deleteAccount]
+        privacyStack.accessibilityIdentifier = "privacy-settings"
+        addSection("Privacy & blocked accounts", privacyRows, to: privacyStack)
 
         // About (with a tiny hidden Caper Clicker Easter egg tucked in the heading)
         let whatsNew = Self.button("What’s new") { [weak self] in self?.model.whatsNew.open() }
@@ -279,6 +366,10 @@ import UIKit
         observe()
         Task { [model] in await model.loadNotificationSettings() }
         Task { [model] in await model.loadTypingStatus() }
+        Task { [model] in
+            await model.loadPrivacy()
+            await model.refreshBlocks()
+        }
     }
 
     private func showCategory(_ next: Category?) {
@@ -298,8 +389,6 @@ import UIKit
         avatar.show(name: display, avatarID: account?.avatarId, picture: account?.avatarPicture)
         name.text = display
         username.text = account?.username.map { "@\($0)" }; username.isHidden = account?.username == nil
-        let pause = model.doNotDisturb
-        pauseStatus.text = "\(DoNotDisturbLabels.title): \(DoNotDisturbLabels.status(pause))"
         sendOnStop.isOn = VoiceMessageSettings.shared.sendOnStop
         let dateFormat = CaperDateFormatStore.shared.format
         for (format, choice) in zip(CaperDateFormat.allCases, dateChoices) {
@@ -314,7 +403,102 @@ import UIKit
         audioTest.isEnabled = model.voice.phase != .leaving
         connection.isHidden = model.voice.phase != .connected
         diagnostics.isHidden = account?.debugEnabled != true || model.voice.phase != .connected
+        renderNotifications()
+        renderPrivacy()
         renderTypingStatus()
+    }
+
+    private func renderNotifications() {
+        let settings = model.notificationSettings
+        for level in NotificationLevel.allCases {
+            notifyLevels[level]?.isSelected = settings?.level == level
+            notifyLevels[level]?.isEnabled = settings != nil
+        }
+        for policy in MobilePushPolicy.allCases {
+            mobilePolicies[policy]?.isSelected = settings?.mobile == policy
+            mobilePolicies[policy]?.isEnabled = settings != nil
+        }
+        notifyVoice.isOn = settings?.voiceStarted ?? true; notifyVoice.isEnabled = settings != nil
+        notifyPhone.isHidden = !model.pushAvailable; notifyPush.isOn = model.pushEnabled
+        let pause = model.doNotDisturb, pausing = settings == nil
+        dndSwitch.isOn = pause != nil; dndSwitch.isEnabled = !pausing
+        dndStatus.text = pause == nil
+            ? "Pause notifications across all your devices. Unread counts still update."
+            : "On · \(DoNotDisturbLabels.status(pause))"
+        dndPresets.forEach { $0.isEnabled = !pausing; $0.isHidden = pause != nil }
+        dndPausedNotes.forEach { $0.isHidden = pause == nil }
+        let pauseFailed = model.notificationError == DoNotDisturbLabels.saveFailed
+        dndError.text = pauseFailed ? model.notificationError : nil; dndError.isHidden = !pauseFailed
+        let error = (pauseFailed ? nil : model.notificationError) ?? model.notificationsLoadError
+        notifyStatus.text = error ?? (settings == nil ? "Loading…" : nil); notifyStatus.isHidden = notifyStatus.text == nil
+        notifyStatus.textColor = UIColor(error == nil ? CaperTheme.muted : CaperTheme.error)
+        notifyStatus.accessibilityIdentifier = error == nil ? nil : "notification-settings-error"
+    }
+
+    private func renderPrivacy() {
+        for option in DirectMessagePrivacy.allCases {
+            privacyChoices[option]?.isSelected = model.directMessagePrivacy == option
+            privacyChoices[option]?.isEnabled = model.directMessagePrivacy != nil
+        }
+        privacyLoading.isHidden = model.directMessagePrivacy != nil || model.privacyError != nil
+        privacyError.text = model.privacyError; privacyError.isHidden = model.privacyError == nil
+        unblockError.isHidden = unblockError.text?.isEmpty != false
+        if model.blockedAccounts.isEmpty {
+            blockedAccountsStack.arrangedSubviews.forEach { blockedAccountsStack.removeArrangedSubview($0); $0.removeFromSuperview() }
+            let empty = Self.label(model.blocksLoaded ? "You haven’t blocked anyone." : model.blocksError ?? "Loading…")
+            empty.textColor = UIColor(CaperTheme.muted)
+            empty.accessibilityIdentifier = "blocked-accounts-empty"; blockedAccountsStack.addArrangedSubview(empty)
+            shownBlockedAccounts = []; shownUnblocking = unblocking
+        } else if shownBlockedAccounts != model.blockedAccounts || shownUnblocking != unblocking {
+            shownBlockedAccounts = model.blockedAccounts; shownUnblocking = unblocking
+            blockedAccountsStack.arrangedSubviews.forEach { blockedAccountsStack.removeArrangedSubview($0); $0.removeFromSuperview() }
+            for account in model.blockedAccounts {
+                let pic = UIKitAvatar(side: 30); pic.show(name: account.displayName, avatarID: account.avatarId, picture: account.avatarPicture)
+                let handle = Self.label("@\(account.username)", size: 11); handle.textColor = UIColor(CaperTheme.muted)
+                let labels = UIStackView(arrangedSubviews: [Self.label(account.displayName, size: 13, bold: true), handle])
+                labels.axis = .vertical; labels.spacing = 1
+                let unblock = Self.button(unblocking.contains(account.id) ? "Unblocking…" : "Unblock") { [weak self] in self?.unblock(account.id) }
+                unblock.isEnabled = !unblocking.contains(account.id); unblock.accessibilityLabel = "Unblock \(account.displayName)"
+                unblock.accessibilityIdentifier = "unblock-\(account.id)"; unblock.setContentHuggingPriority(.required, for: .horizontal)
+                let row = UIStackView(arrangedSubviews: [pic, labels, unblock]); row.spacing = 10; row.alignment = .center
+                row.accessibilityIdentifier = "blocked-account-\(account.id)"; blockedAccountsStack.addArrangedSubview(row)
+            }
+        }
+    }
+
+    private func unblock(_ id: String) {
+        guard !unblocking.contains(id) else { return }; unblocking.insert(id); unblockError.text = nil; renderPrivacy()
+        Task { [weak self, model] in
+            do { try await model.unblock(accountID: id) } catch { self?.unblockError.text = FriendlyError.message(for: error) }
+            self?.unblocking.remove(id); self?.renderPrivacy()
+        }
+    }
+
+    private static func card(_ content: UIView,
+                             insets: NSDirectionalEdgeInsets = NSDirectionalEdgeInsets(top: 14, leading: 14, bottom: 14, trailing: 14),
+                             radius: CGFloat = CaperTheme.Radius.card,
+                             background: UIColor = UIColor(CaperTheme.raised)) -> UIView {
+        let box = UIView()
+        box.backgroundColor = background
+        box.layer.cornerRadius = radius
+        box.layer.borderWidth = 1
+        box.layer.borderColor = UIColor(CaperTheme.border).cgColor
+        content.translatesAutoresizingMaskIntoConstraints = false
+        box.addSubview(content)
+        NSLayoutConstraint.activate([
+            content.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: insets.leading),
+            content.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -insets.trailing),
+            content.topAnchor.constraint(equalTo: box.topAnchor, constant: insets.top),
+            content.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -insets.bottom),
+        ])
+        return box
+    }
+
+    private static func toggleRow(_ control: UISwitch, title: String, id: String, change: @escaping (Bool) async -> Void) -> UIView {
+        control.accessibilityLabel = title; control.accessibilityIdentifier = id; control.onTintColor = UIColor(CaperTheme.terracottaBright)
+        control.addAction(UIAction { [weak control] _ in guard let value = control?.isOn else { return }; Task { await change(value) } }, for: .valueChanged)
+        let row = UIStackView(arrangedSubviews: [Self.label(title, size: 14), control]); row.spacing = 10; row.alignment = .center
+        row.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true; return row
     }
 
     // MARK: Typing status
@@ -409,17 +593,6 @@ import UIKit
         heading.textColor = UIColor(CaperTheme.muted); heading.accessibilityTraits = .header
         let stack = UIStackView(arrangedSubviews: [heading] + rows); stack.axis = .vertical; stack.spacing = 8
         container.addArrangedSubview(stack)
-    }
-
-    private func push(_ page: UIKitMessageDialog) {
-        guard let navigation = navigationController, navigation.topViewController === self,
-              navigation.presentedViewController == nil else { return }
-        page.embedded = true
-        navigation.pushViewController(page, animated: !CaperAccessibility.reduceMotion)
-    }
-
-    private func popToSettings() {
-        navigationController?.popToViewController(self, animated: !CaperAccessibility.reduceMotion)
     }
 
     /// The existing workspace dialog, over Settings; closing it returns here.

@@ -631,6 +631,18 @@ impl Tab {
             Self::Appearance | Self::Voice | Self::System | Self::About => true,
         }
     }
+
+    pub fn icon(self) -> Icon {
+        match self {
+            Self::Account => Icon::User,
+            Self::Appearance => Icon::Palette,
+            Self::Notifications => Icon::Bell,
+            Self::Voice => Icon::Mic,
+            Self::Privacy => Icon::Shield,
+            Self::System => Icon::Monitor,
+            Self::About => Icon::Info,
+        }
+    }
 }
 
 pub struct Settings {
@@ -817,12 +829,17 @@ impl Settings {
     }
 
     /// The parts shown, in reading order, Back (when shown), Close, sidebar tabs, then body items.
+    fn sidebar_logout(&self) -> bool {
+        self.page == Page::Settings && self.nav.2 > 0.0 && self.snap.account
+    }
+
     pub fn parts(&self) -> Vec<SPart> {
         self.has_back
             .then_some(SPart::Back)
             .into_iter()
             .chain(std::iter::once(SPart::Close))
             .chain(self.visible_tabs().into_iter().map(|(k, _)| SPart::Tab(k)))
+            .chain(self.sidebar_logout().then_some(SPart::Logout))
             .chain(self.items.iter().map(|i| i.part))
             .collect()
     }
@@ -832,6 +849,7 @@ impl Settings {
         match part {
             SPart::Back => "Back to settings".into(),
             SPart::DndToggle => "Do Not Disturb".into(),
+            SPart::Logout => "Log out".into(),
             SPart::Tab(k) => Tab::ALL
                 .get(k)
                 .map_or_else(String::new, |t| t.label().into()),
@@ -887,6 +905,15 @@ impl Settings {
                 NAV_ITEM_H,
             ));
         }
+        if part == SPart::Logout && self.sidebar_logout() {
+            let (nx, ny, nw, nh) = self.nav;
+            return Some((
+                nx + 10.0,
+                ny + nh - NAV_ITEM_H - 12.0,
+                nw - 20.0,
+                NAV_ITEM_H,
+            ));
+        }
         let item = self.items.iter().find(|i| i.part == part)?;
         Some(self.client(item.rect))
     }
@@ -915,6 +942,13 @@ impl Settings {
             if self.part_rect(part).is_some_and(|r| contains(r, x, y)) {
                 return Some(part);
             }
+        }
+        if self.sidebar_logout()
+            && self
+                .part_rect(SPart::Logout)
+                .is_some_and(|r| contains(r, x, y))
+        {
+            return Some(SPart::Logout);
         }
         if !contains(self.body, x, y) {
             return None;
@@ -1009,6 +1043,7 @@ impl Settings {
             b.settings(
                 &snap,
                 self.tab,
+                nav_w > 0.0,
                 self.sample_mode,
                 self.clicker_taps,
                 self.clicker_unlocked,
@@ -1087,6 +1122,7 @@ impl Builder<'_> {
         &mut self,
         snap: &Snapshot,
         tab: Tab,
+        has_sidebar: bool,
         sample_mode: bool,
         clicker_taps: u8,
         clicker_unlocked: bool,
@@ -1185,8 +1221,10 @@ impl Builder<'_> {
                     (0.0, typing_top, inner, b.y - typing_top),
                     crate::theme::border(),
                 ));
-                b.separator();
-                b.button(SPart::Logout, "Log out")?;
+                if !has_sidebar {
+                    b.separator();
+                    b.button(SPart::Logout, "Log out")?;
+                }
             }
             Tab::Appearance | Tab::Account => {
                 b.text("Appearance", Style::Section)?;
@@ -1827,6 +1865,25 @@ impl Settings {
                                     &g.brushes.terracotta,
                                 );
                             }
+                            let icon_tint = if active {
+                                crate::theme::terracotta_bright()
+                            } else if hovered {
+                                crate::theme::text()
+                            } else {
+                                crate::theme::text_muted()
+                            };
+                            icons::draw(
+                                dc,
+                                tab.icon(),
+                                rect(
+                                    tx + 12.0,
+                                    ty + (th - 15.0) / 2.0,
+                                    tx + 27.0,
+                                    ty + (th + 15.0) / 2.0,
+                                ),
+                                icon_tint,
+                                1.0,
+                            );
                             let label = g.layout(
                                 &gfx::wide(tab.label()),
                                 if active {
@@ -1834,7 +1891,7 @@ impl Settings {
                                 } else {
                                     &g.formats.dialog_note
                                 },
-                                (tw - 22.0).max(1.0),
+                                (tw - 42.0).max(1.0),
                             )?;
                             let m = gfx::metrics(&label);
                             let brush = if active || hovered {
@@ -1842,8 +1899,59 @@ impl Settings {
                             } else {
                                 &g.brushes.muted
                             };
-                            text::draw(dc, &label, tx + 14.0, ty + (th - m.height) / 2.0, brush);
+                            text::draw(dc, &label, tx + 35.0, ty + (th - m.height) / 2.0, brush);
                         }
+                    }
+                    if let Some((lx, ly, lw, lh)) = self.part_rect(SPart::Logout)
+                        && self.sidebar_logout()
+                    {
+                        dc.FillRectangle(
+                            &rect(nx + 10.0, ly - 10.0, nx + nw - 10.0, ly - 9.0),
+                            &g.brushes.border,
+                        );
+                        let hovered = self.hover == Some(SPart::Logout);
+                        let focused = self.focus == Some(SPart::Logout) && !self.pointer_focus;
+                        let lr = rect(lx, ly, lx + lw, ly + lh);
+                        if hovered {
+                            fill_round(dc, lr, RADIUS_ITEM, &g.brushes.hover);
+                        }
+                        if focused {
+                            stroke_round(
+                                dc,
+                                rect(lx - 2.0, ly - 2.0, lx + lw + 2.0, ly + lh + 2.0),
+                                RADIUS_ITEM + 2.0,
+                                &g.brushes.terracotta,
+                            );
+                        }
+                        let tint = if hovered {
+                            crate::theme::error()
+                        } else {
+                            crate::theme::text_muted()
+                        };
+                        icons::draw(
+                            dc,
+                            Icon::LogOut,
+                            rect(
+                                lx + 12.0,
+                                ly + (lh - 15.0) / 2.0,
+                                lx + 27.0,
+                                ly + (lh + 15.0) / 2.0,
+                            ),
+                            tint,
+                            1.0,
+                        );
+                        let label = g.layout(
+                            &gfx::wide("Log out"),
+                            &g.formats.dialog_note,
+                            (lw - 42.0).max(1.0),
+                        )?;
+                        let m = gfx::metrics(&label);
+                        let brush = if hovered {
+                            &g.brushes.error
+                        } else {
+                            &g.brushes.muted
+                        };
+                        text::draw(dc, &label, lx + 35.0, ly + (lh - m.height) / 2.0, brush);
                     }
                 }
             }
@@ -4250,6 +4358,28 @@ impl App {
                 crate::theme::text(),
                 1.0,
             );
+        } else if live.account_id.is_some() {
+            // Own presence dot on the bottom-right corner of the avatar, matching the members list.
+            let dot_ring = D2D1_ELLIPSE {
+                point: windows_numerics::Vector2 {
+                    X: cx + 12.0,
+                    Y: cy + 12.0,
+                },
+                radiusX: 5.5,
+                radiusY: 5.5,
+            };
+            unsafe { dc.FillEllipse(&dot_ring, &g.solid(fill)?) };
+            let dot = D2D1_ELLIPSE {
+                radiusX: 3.5,
+                radiusY: 3.5,
+                ..dot_ring
+            };
+            let dot_brush = if live.own_online() {
+                &g.brushes.caper
+            } else {
+                &g.brushes.border
+            };
+            unsafe { dc.FillEllipse(&dot, dot_brush) };
         }
         let (mx, _, mw, _) = self.me_rect();
         let name_w = mx - dx + mw - 6.0 - (cx + 21.0);
@@ -4532,7 +4662,7 @@ impl App {
                             &g.brushes.text
                         };
                         let icon = match m.kind {
-                            MenuKind::DoNotDisturb if *k == MENU_EDIT_PROFILE => Some(Icon::Pencil),
+                            MenuKind::DoNotDisturb if *k == MENU_EDIT_PROFILE => Some(Icon::User),
                             MenuKind::DoNotDisturb if *k == MENU_TURN_OFF => Some(Icon::Bell),
                             MenuKind::DoNotDisturb if *k == MENU_PAUSE => Some(Icon::Moon),
                             // Presets line up with Pause notifications' label.
