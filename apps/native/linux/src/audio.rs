@@ -131,11 +131,6 @@ impl App {
         scale
     }
 
-    /// Opens Settings directly on the Voice & audio category.
-    pub(super) fn open_audio(self: &Rc<Self>) {
-        self.open_settings_tab("voice");
-    }
-
     /// Builds the unified Voice & audio panel for embedding in Settings.
     pub(super) fn build_audio_panel(self: &Rc<Self>, window: &gtk::Window) -> gtk::Box {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 14);
