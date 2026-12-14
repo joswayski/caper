@@ -133,7 +133,7 @@ class LiveNowUiTest {
         compose.runOnIdle { assertEquals(1, opened); assertEquals(1, joined) }
     }
 
-    @Test fun channelVoiceSubRowShowsOwnCallLabelAndTimerWithoutJoinPill() {
+    @Test fun channelVoiceSubRowShowsOwnCallLabelWithoutTimerOrJoinPill() {
         val voice = mutableStateOf(VoiceState(
             phase = VoiceState.Phase.CONNECTED, channelId = "design", spaceId = "space1", channelName = "design", selfId = "me1",
             participants = listOf(Participant("me1", "Jose", muted = false, deafened = false, tracks = emptyList())),
@@ -158,7 +158,8 @@ class LiveNowUiTest {
             }
         }
         compose.onNodeWithText("In voice", useUnmergedTree = true).assertExists()
-        compose.onNodeWithContentDescription("Call duration", useUnmergedTree = true).assertExists()
+        // The dock above already shows your call's timer.
+        compose.onNodeWithContentDescription("Call duration", useUnmergedTree = true).assertDoesNotExist()
         compose.onNodeWithText("Join").assertDoesNotExist()
         // Alone, a tap on the row opens your own audio controls instead of the chat.
         compose.onNodeWithText("In voice", useUnmergedTree = true).performClick()

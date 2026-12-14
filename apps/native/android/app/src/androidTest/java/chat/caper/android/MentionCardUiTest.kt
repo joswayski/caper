@@ -112,7 +112,7 @@ class MentionCardUiTest {
         compose.onNodeWithContentDescription("Send to @Maya").assertDoesNotExist()
         compose.onNodeWithText("Message @Maya").performTextInput("Keep this draft")
         compose.onNodeWithContentDescription("Emojis, GIFs and stickers").performClick()
-        compose.onNodeWithText("Insert emoji").assertIsDisplayed()
+        compose.onNodeWithText("Search emoji").assertIsDisplayed()
         compose.runOnIdle { assertTrue(picking) }
         compose.onNodeWithText("Search emoji").performTextInput("grinning-face")
         compose.onNodeWithContentDescription("grinning-face").performClick()

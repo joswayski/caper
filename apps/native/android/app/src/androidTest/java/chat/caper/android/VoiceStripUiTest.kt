@@ -111,7 +111,8 @@ class VoiceStripUiTest {
         compose.onNodeWithContentDescription("speaking", substring = true, ignoreCase = true).assertDoesNotExist()
         compose.onNodeWithText("Maya", substring = true).assertDoesNotExist()
         // Mute is its own 44dp control: it toggles without opening Browse.
-        compose.onNodeWithContentDescription("Mute microphone").assertIsEnabled().assertWidthIsAtLeast(44.dp).assertHeightIsAtLeast(44.dp).performClick()
+        // 42dp like the call drawer's controls; Compose still extends the touch target to 48dp.
+        compose.onNodeWithContentDescription("Mute microphone").assertIsEnabled().assertWidthIsAtLeast(42.dp).assertHeightIsAtLeast(42.dp).performClick()
         compose.runOnIdle { assertEquals(1, toggled); assertEquals(0, opened) }
         compose.onNodeWithContentDescription("Unmute microphone").assertIsEnabled()
         // Anything else opens Browse, where the call card is.

@@ -4582,10 +4582,14 @@ internal fun pageBoundary(before: List<String>, now: List<String>): String? =
                             },
                         ) { EmojiImage(emoji, null, Modifier.size(24.dp)) }
                     }
-                    LabelTooltip("Add reaction", Modifier.weight(1f)) {
-                        val interactions = remember { MutableInteractionSource() }
-                        IconButton(openPicker, enabled = canReact, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), interactionSource = interactions) {
-                            Icon(painterResource(R.drawable.lucide_smile_plus), "Add reaction", Modifier.size(18.dp).iconMotion(IconMotion.Emoji, interactions), tint = TextMuted)
+                    // The weight goes on a Box the Row measures directly: a tooltip can nest its modifier
+                    // inside its own wrapper, where the Row never sees the weight and this button fills the row.
+                    Box(Modifier.weight(1f)) {
+                        LabelTooltip("Add reaction", Modifier.fillMaxWidth()) {
+                            val interactions = remember { MutableInteractionSource() }
+                            IconButton(openPicker, enabled = canReact, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), interactionSource = interactions) {
+                                Icon(painterResource(R.drawable.lucide_smile_plus), "Add reaction", Modifier.size(18.dp).iconMotion(IconMotion.Emoji, interactions), tint = TextMuted)
+                            }
                         }
                     }
                 }
