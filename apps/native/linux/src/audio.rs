@@ -324,7 +324,7 @@ impl App {
                             gtk::Settings::default().is_some_and(|s| !s.is_gtk_enable_animations());
                         let mut meter = strata_ref.borrow_mut();
                         let (frac, t) = meter.step(Instant::now(), reduced);
-                        crate::recording::draw_strata_cairo(cr, width, height, &meter, frac, t);
+                        super::recording::draw_strata_cairo(cr, width, height, &meter, frac, t);
                     }
                     MicrophoneState::Ready(_)
                     | MicrophoneState::Playing { .. }
@@ -344,7 +344,7 @@ impl App {
                             } else {
                                 0.0
                             };
-                        crate::recording::draw_preview_cairo(
+                        super::recording::draw_preview_cairo(
                             cr, width, height, peaks, progress, &seed,
                         );
                     }
@@ -961,6 +961,188 @@ impl App {
         dialog.window.destroy();
     }
 
+    /// The account bar's Input Options or Output Options: the device in
+    /// use, the others, Refresh devices and the volumes.
+    pub(super) fn device_menu(self: &Rc<Self>, input: bool, anchor: &gtk::Button) {
+        self.voice.borrow_mut().refresh_devices();
+        let popover = gtk::Popover::new();
+        popover.add_css_class("menu");
+        let body = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        body.set_size_request(240, -1);
+        body.set_margin_start(6);
+        body.set_margin_end(6);
+        body.set_margin_top(6);
+        body.set_margin_bottom(6);
+        popover.set_child(Some(&body));
+        self.fill_device_menu(input, &body, &popover);
+        let (weak, menu, list) = (Rc::downgrade(self), popover.clone(), body.clone());
+        let shown = Rc::new(RefCell::new(self.device_key(input)));
+        glib::timeout_add_local(Duration::from_millis(250), move || {
+            let Some(app) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            if !menu.is_visible() {
+                return glib::ControlFlow::Break;
+            }
+            app.receive_reports();
+            let key = app.device_key(input);
+            if *shown.borrow() != key {
+                *shown.borrow_mut() = key;
+                clear(&list);
+                app.fill_device_menu(input, &list, &menu);
+            }
+            glib::ControlFlow::Continue
+        });
+        let prefs_flush = self.prefs.clone();
+        popover.connect_closed(move |_| prefs_flush.flush());
+        super::popup(&popover, anchor.upcast_ref());
+    }
+
+    fn device_key(&self, input: bool) -> String {
+        let voice = self.voice.borrow();
+        format!(
+            "{:?}|{:?}|{:?}|{}|{:?}|{:?}|{}",
+            if input { &voice.inputs } else { &voice.outputs },
+            if input {
+                &voice.preferences.input
+            } else {
+                &voice.preferences.output
+            },
+            if input {
+                &voice.default_input
+            } else {
+                &voice.default_output
+            },
+            voice.refreshing_devices,
+            voice.device_error,
+            voice.microphone,
+            voice.speaker_testing,
+        )
+    }
+
+    fn fill_device_menu(self: &Rc<Self>, input: bool, body: &gtk::Box, popover: &gtk::Popover) {
+        let voice = self.voice.borrow();
+        if matches!(
+            voice.microphone,
+            MicrophoneState::Preparing | MicrophoneState::Recording(_)
+        ) {
+            body.append(&label("Stop recording to change devices.", &["small"]));
+            return;
+        }
+        body.append(&label(
+            if input { "Microphone" } else { "Audio output" },
+            &["muted", "small", "strong"],
+        ));
+        let devices = if input {
+            voice.inputs.clone()
+        } else {
+            voice.outputs.clone()
+        };
+        let refreshing = voice.refreshing_devices;
+        let error = voice.device_error.clone();
+        let preferences = voice.preferences.clone();
+        drop(voice);
+        let mut group: Option<gtk::CheckButton> = None;
+        let chosen = self.voice.borrow().chosen_device_row(input);
+        for (row, (id, name)) in self.device_choices(input).into_iter().enumerate() {
+            let choice = crate::app::named::<gtk::CheckButton>("GtkCheckButton", &name);
+            choice.set_label(Some(&name));
+            if let Some(child) = choice.last_child().and_downcast::<gtk::Label>() {
+                child.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                child.set_max_width_chars(30);
+            }
+            choice.set_tooltip_text(Some(&name));
+            match &group {
+                Some(first) => choice.set_group(Some(first)),
+                None => group = Some(choice.clone()),
+            }
+            choice.set_active(chosen == Some(row));
+            let (weak, menu) = (Rc::downgrade(self), popover.clone());
+            choice.connect_toggled(move |choice| {
+                if !choice.is_active() {
+                    return;
+                }
+                let Some(app) = weak.upgrade() else {
+                    return;
+                };
+                app.voice.borrow_mut().command(match (input, id.clone()) {
+                    (true, None) => VoiceOperation::DefaultInput,
+                    (false, None) => VoiceOperation::DefaultOutput,
+                    (true, Some(id)) => VoiceOperation::Input(id),
+                    (false, Some(id)) => VoiceOperation::Output(id),
+                });
+                app.save_voice();
+                menu.popdown();
+            });
+            body.append(&choice);
+        }
+        if refreshing && devices.is_empty() {
+            body.append(&label("Finding devices…", &["muted", "small"]));
+        } else if devices.is_empty() {
+            let none = label(
+                "No devices found. Check system audio settings.",
+                &["muted", "small"],
+            );
+            none.set_wrap(true);
+            body.append(&none);
+        }
+        if let Some(error) = error {
+            let text = label(&error, &["error", "small"]);
+            text.set_wrap(true);
+            body.append(&text);
+        }
+        let refresh = gtk::Button::with_label("Refresh devices");
+        refresh.set_sensitive(!refreshing);
+        refresh.set_halign(gtk::Align::Start);
+        let weak = Rc::downgrade(self);
+        refresh.connect_clicked(move |_| {
+            if let Some(app) = weak.upgrade() {
+                app.voice.borrow_mut().refresh_devices();
+            }
+        });
+        body.append(&refresh);
+        body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        let sliders: &[(&str, u16, f64)] = if input {
+            &[
+                ("Input volume", preferences.input_percent, 200.0),
+                (
+                    "Voice processing",
+                    u16::from(preferences.processing_strength),
+                    100.0,
+                ),
+            ]
+        } else {
+            &[("Output volume", preferences.master_percent, 200.0)]
+        };
+        for (index, (title, value, max)) in sliders.iter().copied().enumerate() {
+            body.append(&label(title, &["small", "strong"]));
+            let scale = slider(0.0, max);
+            scale.set_value(f64::from(value));
+            let weak = Rc::downgrade(self);
+            scale.connect_value_changed(move |scale| {
+                let Some(app) = weak.upgrade() else {
+                    return;
+                };
+                let value = scale.value().round() as u16;
+                {
+                    let mut voice = app.voice.borrow_mut();
+                    let preferences = voice.preferences.clone();
+                    match (input, index) {
+                        (false, _) => voice.set_master_gain(value),
+                        (true, 0) => {
+                            voice.set_input_processing(value, preferences.processing_strength)
+                        }
+                        (true, _) => {
+                            voice.set_input_processing(preferences.input_percent, value as u8)
+                        }
+                    }
+                }
+                app.save_voice_soon();
+            });
+            body.append(&scale);
+        }
+    }
+
     pub(super) fn render_report(&self) {
         let report = self.report.borrow();
         let Some(dialog) = report.as_ref() else {
@@ -969,45 +1151,58 @@ impl App {
         clear(&dialog.body);
         let voice = self.voice.borrow();
         if dialog.connection {
-            if let Some(report) = voice.connection_report() {
-                *dialog.report.borrow_mut() = report;
-                dialog.copy.set_sensitive(true);
-            } else {
-                dialog.report.borrow_mut().clear();
-                dialog.copy.set_sensitive(false);
-            }
-            let rows = voice.connection_summary();
-            if rows.is_empty() {
-                dialog
-                    .body
-                    .append(&label("Join voice to see connection details.", &["muted"]));
-                return;
-            }
-            for (name, value) in rows {
-                let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-                let name = label(name, &["muted", "small"]);
-                name.set_hexpand(true);
-                name.set_xalign(0.0);
-                row.append(&name);
-                let value = label(&value, &["small", "strong"]);
-                value.set_selectable(true);
-                row.append(&value);
-                dialog.body.append(&row);
+            match &voice.diagnostics {
+                Some((stats, _)) => {
+                    let conn = caper_client::voice::ConnectionReport::new(
+                        voice.join_times.as_ref(),
+                        stats,
+                    );
+                    let json = serde_json::to_string_pretty(&conn).unwrap_or_default();
+                    dialog.copy.set_sensitive(!json.is_empty());
+                    *dialog.report.borrow_mut() = json;
+                    for (name, value) in conn.rows() {
+                        let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+                        let name = label(name, &["muted", "small"]);
+                        name.set_hexpand(true);
+                        name.set_xalign(0.0);
+                        row.append(&name);
+                        let value = label(&value, &["small", "strong"]);
+                        value.set_selectable(true);
+                        row.append(&value);
+                        dialog.body.append(&row);
+                    }
+                }
+                None => {
+                    dialog.report.borrow_mut().clear();
+                    dialog.copy.set_sensitive(false);
+                    let msg = if matches!(voice.state.phase, caper_client::state::Phase::Idle) {
+                        "Join voice to see connection details."
+                    } else {
+                        "Waiting for connection statistics…"
+                    };
+                    dialog.body.append(&label(msg, &["muted"]));
+                }
             }
             return;
         }
-        let text = voice.audio_diagnostics();
-        dialog.copy.set_sensitive(text.is_some());
-        if let Some(text) = text {
+        let proc = voice.audio_processing_report();
+        if let Some(proc) = proc {
+            let text = serde_json::to_string_pretty(&serde_json::json!({
+                "platform": std::env::consts::OS,
+                "processing": proc,
+            }))
+            .unwrap_or_default();
+            dialog.copy.set_sensitive(!text.is_empty());
             *dialog.report.borrow_mut() = text.clone();
-            let view = label(&text, &["small", "mono"]);
+            let view = label(&text, &["small", "monospace"]);
             view.set_selectable(true);
             view.set_wrap(true);
             dialog.body.append(&view);
         } else {
+            dialog.copy.set_sensitive(false);
             dialog.report.borrow_mut().clear();
             dialog.body.append(&label(
-                "Join voice or record a microphone check to see audio diagnostics.",
+                "No microphone capture started. Record a microphone check or join voice first.",
                 &["muted"],
             ));
         }
