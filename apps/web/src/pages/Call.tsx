@@ -74,7 +74,6 @@ import { playVoiceSound, startVoiceRing, voiceSoundFor, type VoiceSoundState } f
 import type { CallViewState, Participant } from "../media/types";
 import { DEFAULT_VOICE_PROCESSING_STRENGTH } from "../media/voice-processing";
 const MicPlayback = lazy(() => import("./MicPlayback"));
-const SpeakerTest = lazy(() => import("./MicPlayback").then((module) => ({ default: module.SpeakerTest })));
 const AudioDiagnostics = lazy(() => import("./AudioDiagnostics"));
 import AudioDevicePicker from "./AudioDevicePicker";
 import VoiceActivity from "./VoiceActivity";
@@ -3472,9 +3471,6 @@ export default function Call({
                             onChange={setOutputVolume}
                           />
                         </div>
-                        <LazyBoundary>
-                          <SpeakerTest output={output} volume={outputVolume} />
-                        </LazyBoundary>
                       </div>
                     </div>
 

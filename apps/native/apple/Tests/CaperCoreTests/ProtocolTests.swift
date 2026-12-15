@@ -383,6 +383,8 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(MacMicrophoneTest.playbackDecibels(for: 0), -96)
         XCTAssertEqual(MacMicrophoneTest.playerVolume(for: 0), 0, "The EQ floor alone is not exact silence")
         XCTAssertEqual(MacMicrophoneTest.playerVolume(for: 200), 1)
+        XCTAssertEqual(MacMicrophoneTest.playbackDecibels(for: 20), -27.9588, accuracy: 0.001)
+        XCTAssertEqual(MacMicrophoneTest.playbackDecibels(for: 50), -12.0412, accuracy: 0.001)
         XCTAssertEqual(MacMicrophoneTest.playbackDecibels(for: 100), 0)
         XCTAssertEqual(MacMicrophoneTest.playbackDecibels(for: 200), 6.0206, accuracy: 0.001)
     }

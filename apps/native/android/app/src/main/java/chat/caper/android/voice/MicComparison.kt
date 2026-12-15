@@ -9,6 +9,7 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.log10
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -23,6 +24,7 @@ internal class MicComparison(private val limit: Int = 30 * 48000) {
     private val playbackEpoch = AtomicLong()
     private val activeTrack = AtomicReference<AudioTrack?>()
     private val playbackLock = Any()
+    @Volatile private var playbackStartFrame = 0
     var frames = 0
         private set
     /** RMS of the latest natural buffer, 0–1; drives the Audio test's input meter. */
@@ -31,6 +33,14 @@ internal class MicComparison(private val limit: Int = 30 * 48000) {
     /** Normalized playback progress (0–1) for the unified waveform scrubber. */
     @Volatile var playbackProgress = 0f
         private set
+
+    /** Live hardware-synced playback progress queried directly from AudioTrack's playback head. */
+    fun livePlaybackProgress(): Float {
+        if (frames <= 0) return 0f
+        val track = activeTrack.get() ?: return playbackProgress
+        val head = runCatching { track.playbackHeadPosition }.getOrDefault(0).coerceAtLeast(0)
+        return ((playbackStartFrame + head).toFloat() / frames).coerceIn(0f, 1f)
+    }
 
     val durationSeconds: Float
         get() = frames / 48000f
@@ -97,10 +107,10 @@ internal class MicComparison(private val limit: Int = 30 * 48000) {
         (if (enhancedVersion) enhanced else natural).copyOf(frames)
 
     fun playbackSamples(enhancedVersion: Boolean, outputGain: Int): ShortArray {
-        val gain = outputGain.coerceIn(0, 200)
+        val gain = outputVolumeScalar(outputGain)
         val source = if (enhancedVersion) enhanced else natural
         return ShortArray(frames) { index ->
-            (source[index].toInt() * gain / 100).coerceIn(-32768, 32767).toShort()
+            (source[index].toInt() * gain).roundToInt().coerceIn(-32768, 32767).toShort()
         }
     }
 
@@ -108,17 +118,19 @@ internal class MicComparison(private val limit: Int = 30 * 48000) {
         synchronized(playbackLock) {
             playbackEpoch.incrementAndGet()
             playbackProgress = 0f
+            playbackStartFrame = 0
             activeTrack.getAndSet(null)?.let { track ->
                 runCatching { track.pause(); track.flush() }
             }
         }
     }
 
-    suspend fun play(enhancedVersion: Boolean, outputGain: Int, startFraction: Float = 0f) = withContext(Dispatchers.IO) {
+    suspend fun play(enhancedVersion: Boolean, outputGain: () -> Int, startFraction: Float = 0f) = withContext(Dispatchers.IO) {
         if (frames == 0) return@withContext
         currentCoroutineContext().ensureActive()
         val epoch = playbackEpoch.incrementAndGet()
         val startFrame = ((frames - 1).coerceAtLeast(0) * startFraction.coerceIn(0f, 0.99f)).toInt()
+        playbackStartFrame = startFrame
         playbackProgress = startFrame.toFloat() / frames.coerceAtLeast(1)
         val size = AudioTrack.getMinBufferSize(48000, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
         require(size > 0)
@@ -138,7 +150,6 @@ internal class MicComparison(private val limit: Int = 30 * 48000) {
                 }
             }
             if (playbackEpoch.get() != epoch) return@withContext
-            val gain = outputGain.coerceIn(0, 200)
             val source = if (enhancedVersion) enhanced else natural
             val chunk = ShortArray(2400)
             var offset = startFrame
@@ -146,8 +157,9 @@ internal class MicComparison(private val limit: Int = 30 * 48000) {
             while (offset < frames && playbackEpoch.get() == epoch) {
                 currentCoroutineContext().ensureActive()
                 val count = (frames - offset).coerceAtMost(chunk.size)
+                val gain = outputVolumeScalar(outputGain())
                 for (i in 0 until count) {
-                    chunk[i] = (source[offset + i].toInt() * gain / 100).coerceIn(-32768, 32767).toShort()
+                    chunk[i] = (source[offset + i].toInt() * gain).roundToInt().coerceIn(-32768, 32767).toShort()
                 }
                 var writtenTotal = 0
                 while (writtenTotal < count && playbackEpoch.get() == epoch) {

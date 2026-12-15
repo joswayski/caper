@@ -269,7 +269,8 @@ public struct VoiceStrataMeter: Sendable {
         rect: CGRect,
         waveform: [UInt8]?,
         progress: Double,
-        seed: VoiceStrataSeed? = nil
+        seed: VoiceStrataSeed? = nil,
+        showPlayhead: Bool = false
     ) {
         guard rect.width > 4, rect.height > 4 else { return }
         let activeSeed = seed ?? VoiceStrataSeed.fromWaveform(waveform)
@@ -381,7 +382,7 @@ public struct VoiceStrataMeter: Sendable {
             }
         }
 
-        if clamped <= 0.002 {
+        if !showPlayhead && clamped <= 0.002 {
             context.saveGState()
             context.clip(to: rect)
             paintStrata(intensity: 0.92)
@@ -395,18 +396,21 @@ public struct VoiceStrataMeter: Sendable {
         paintStrata(intensity: 0.42)
         context.restoreGState()
 
-        context.saveGState()
-        context.clip(to: CGRect(x: rect.minX, y: rect.minY, width: splitX - rect.minX, height: rect.height))
-        paintStrata(intensity: 1.0)
-        context.restoreGState()
-
-        if clamped < 0.998 {
+        if splitX > rect.minX {
             context.saveGState()
-            context.setStrokeColor(CGColor(srgbRed: 0.957, green: 0.957, blue: 0.965, alpha: 0.88))
+            context.clip(to: CGRect(x: rect.minX, y: rect.minY, width: splitX - rect.minX, height: rect.height))
+            paintStrata(intensity: 1.0)
+            context.restoreGState()
+        }
+
+        if showPlayhead || clamped < 0.998 {
+            let lineX = min(rect.maxX - 1.5, max(rect.minX + 1.5, splitX))
+            context.saveGState()
+            context.setStrokeColor(CGColor(srgbRed: 0.957, green: 0.957, blue: 0.965, alpha: 0.92))
             context.setLineWidth(1.5)
             context.setLineCap(.round)
-            context.move(to: CGPoint(x: splitX, y: rect.minY + 3))
-            context.addLine(to: CGPoint(x: splitX, y: rect.maxY - 3))
+            context.move(to: CGPoint(x: lineX, y: rect.minY + 3))
+            context.addLine(to: CGPoint(x: lineX, y: rect.maxY - 3))
             context.strokePath()
             context.restoreGState()
         }

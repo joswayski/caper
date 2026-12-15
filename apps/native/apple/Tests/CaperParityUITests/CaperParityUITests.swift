@@ -2569,7 +2569,7 @@ final class CaperParityUITests: XCTestCase {
         app.descendants(matching: .any)["account-settings-menu"].tap()
         app.descendants(matching: .any)["Audio test"].tap()
         assertStaticText("Only you can hear audio tests.", in: app)
-        assertStaticText("Test your microphone", in: app)
+        assertStaticText("Sound check", in: app)
         assertStaticText("TEST FIXTURE — completed local recording layout only; no microphone or playback.", in: app)
         XCTAssertTrue(app.buttons["local-mic-test"].exists)
         for identifier in ["mic-playback-toggle", "Play natural", "Play enhanced"] {

@@ -235,6 +235,7 @@ internal fun DrawScope.drawPreviewStrataWave(
     seed: VoiceStrataSeed,
     levels: FloatArray?,
     progress: Float,
+    showPlayhead: Boolean = false,
 ) {
     val w = size.width
     val h = size.height
@@ -332,20 +333,23 @@ internal fun DrawScope.drawPreviewStrataWave(
         }
     }
 
-    if (clamped <= 0.002f) {
+    if (!showPlayhead && clamped <= 0.002f) {
         clipRect(0f, 0f, w, h) { paintStrata(0.92f) }
         return
     }
 
     val splitX = clamped * w
     clipRect(splitX, 0f, w, h) { paintStrata(0.42f) }
-    clipRect(0f, 0f, splitX, h) { paintStrata(1.0f) }
+    if (splitX > 0f) {
+        clipRect(0f, 0f, splitX, h) { paintStrata(1.0f) }
+    }
 
-    if (clamped < 0.998f) {
+    if (showPlayhead || clamped < 0.998f) {
+        val lineX = splitX.coerceIn(1.5f * density, w - 1.5f * density)
         drawLine(
-            color = Color(0xFFF4F4F6).copy(alpha = 0.88f),
-            start = Offset(splitX, 3f * density),
-            end = Offset(splitX, h - 3f * density),
+            color = Color(0xFFF4F4F6).copy(alpha = 0.92f),
+            start = Offset(lineX, 3f * density),
+            end = Offset(lineX, h - 3f * density),
             strokeWidth = 1.5f * density,
             cap = StrokeCap.Round,
         )

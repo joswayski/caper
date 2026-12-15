@@ -235,7 +235,7 @@ impl App {
                 if let Ok(preview) = app.voice_preview.try_borrow()
                     && let Some(preview) = preview.as_ref()
                 {
-                    let (_, pos) = app.images.voice.staged_state(&preview.prepared);
+                    let (playing, pos) = app.images.voice.staged_state(&preview.prepared);
                     let dur = preview.prepared.duration_ms.unwrap_or(0);
                     let progress = if dur > 0 {
                         (pos.unwrap_or(0) as f32 / dur as f32).clamp(0.0, 1.0)
@@ -249,7 +249,7 @@ impl App {
                         .and_then(|v| v.waveform.as_deref())
                         .and_then(voice_note::decode_base64)
                         .unwrap_or_default();
-                    draw_preview_cairo(cr, width, height, &peaks, progress, &preview.seed);
+                    draw_preview_cairo(cr, width, height, &peaks, progress, &preview.seed, playing);
                 }
             });
             let row = &composer.dictation;
@@ -1173,6 +1173,7 @@ pub(crate) fn draw_preview_cairo(
     peaks: &[u8],
     progress: f32,
     seed: &StrataSeed,
+    show_playhead: bool,
 ) {
     let (w, h) = (f64::from(width), f64::from(height));
     if w <= 4.0 || h <= 4.0 {
@@ -1248,25 +1249,27 @@ pub(crate) fn draw_preview_cairo(
         }
     };
 
-    if clamped <= 0.002 {
+    if clamped <= 0.002 && !show_playhead {
         paint_strata(0.92);
         return;
     }
 
-    let split_x = clamped * w;
+    let split_x = (clamped * w).clamp(1.0, (w - 1.0).max(1.0));
     let _ = cr.save();
-    cr.rectangle(split_x, 0.0, w - split_x, h);
+    cr.rectangle(split_x, 0.0, (w - split_x).max(0.0), h);
     cr.clip();
     paint_strata(0.42);
     let _ = cr.restore();
 
-    let _ = cr.save();
-    cr.rectangle(0.0, 0.0, split_x, h);
-    cr.clip();
-    paint_strata(1.0);
-    let _ = cr.restore();
+    if split_x > 0.0 {
+        let _ = cr.save();
+        cr.rectangle(0.0, 0.0, split_x, h);
+        cr.clip();
+        paint_strata(1.0);
+        let _ = cr.restore();
+    }
 
-    if clamped < 0.998 {
+    if show_playhead || clamped < 0.998 {
         let (r, g, b) = rgb_f64(0xF4F4F6);
         cr.set_source_rgba(r, g, b, 0.88);
         cr.set_line_width(1.5);

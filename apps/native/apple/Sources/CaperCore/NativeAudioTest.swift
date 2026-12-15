@@ -16,6 +16,8 @@ import QuartzCore
     var routeError: String?
     /// Which version is selected for unified waveform preview & playback.
     var playbackEnhanced = false
+    /// Non-nil while the user drags across the waveform; freezes playback until release.
+    var scrubFraction: Double?
     let recordedPreview = CaperRuntime.isAudioPreview("audio-recorded")
 
     init(voice: VoiceClient) {
@@ -27,12 +29,26 @@ import QuartzCore
         !recordedPreview && !preparing && (microphone.recording || [.idle, .failed, .connected].contains(voice.phase))
     }
 
+    var hasPlayableClip: Bool {
+        (microphone.hasRecording && !microphone.silent) || recordedPreview
+    }
+
+    var displayProgress: Double {
+        if let scrub = scrubFraction { return scrub }
+        return microphone.playing != nil ? microphone.playbackProgress : 0
+    }
+
+    var showPlayhead: Bool {
+        scrubFraction != nil || microphone.playing != nil
+    }
+
     static func formatClock(_ seconds: Double) -> String {
         let whole = max(0, Int(seconds.rounded()))
         return String(format: "%d:%02d", whole / 60, whole % 60)
     }
 
     var activeWaveform: [UInt8] {
+        if microphone.silent { return [] }
         let waves = playbackEnhanced ? microphone.enhancedWaveform : microphone.naturalWaveform
         if !waves.isEmpty { return waves }
         if recordedPreview {
@@ -54,12 +70,15 @@ import QuartzCore
             playbackEnhanced = playing
         }
         speaker.setGain(voice.outputGain)
+        microphone.setOutputGain(voice.outputGain)
     }
 
     func record() {
         guard canRecord else { return }
+        scrubFraction = nil
         if microphone.recording { microphone.stopRecording(); return }
-        preparing = true
+        let showPreparing = !microphone.canRestartImmediately
+        if showPreparing { preparing = true }
         starting = Task { [weak self, microphone, voice] in
             await microphone.start(voice: voice)
             guard !Task.isCancelled else { microphone.close(); return }
@@ -69,7 +88,8 @@ import QuartzCore
     }
 
     func togglePlay() {
-        guard !recordedPreview, microphone.hasRecording, !microphone.recording else { return }
+        guard !recordedPreview, microphone.hasRecording, !microphone.silent, !microphone.recording else { return }
+        scrubFraction = nil
         if microphone.playing != nil {
             microphone.stopPlayback()
         } else {
@@ -79,15 +99,36 @@ import QuartzCore
 
     func selectPlaybackMode(enhanced: Bool) {
         playbackEnhanced = enhanced
-        guard !recordedPreview, microphone.hasRecording, !microphone.recording else { return }
+        guard !recordedPreview, microphone.hasRecording, !microphone.silent, !microphone.recording else { return }
         if microphone.playing != nil {
             let progress = microphone.playbackProgress
             microphone.play(enhanced: enhanced, from: progress >= 0.98 ? 0 : progress)
         }
     }
 
+    func beginScrub(at fraction: Double) {
+        guard !recordedPreview, microphone.hasRecording, !microphone.silent, !microphone.recording else { return }
+        let clamped = min(0.99, max(0.0, fraction))
+        if microphone.playing != nil {
+            microphone.stopPlayback()
+        }
+        scrubFraction = clamped
+    }
+
+    func updateScrub(to fraction: Double) {
+        guard scrubFraction != nil else { return }
+        scrubFraction = min(0.99, max(0.0, fraction))
+    }
+
+    func commitScrub(at fraction: Double) {
+        guard scrubFraction != nil else { return }
+        let clamped = min(0.99, max(0.0, fraction))
+        scrubFraction = nil
+        seek(to: clamped)
+    }
+
     func seek(to fraction: Double) {
-        guard !recordedPreview, microphone.hasRecording, !microphone.recording else { return }
+        guard !recordedPreview, microphone.hasRecording, !microphone.silent, !microphone.recording else { return }
         let clamped = min(0.99, max(0.0, fraction))
         microphone.play(enhanced: playbackEnhanced, from: clamped)
     }
@@ -96,6 +137,7 @@ import QuartzCore
         starting?.cancel()
         starting = nil
         preparing = false
+        scrubFraction = nil
         microphone.close()
         speaker.stop()
     }
@@ -104,6 +146,7 @@ import QuartzCore
     func select(_ id: String, input: Bool) {
         if input {
             if !microphone.recording && !preparing { microphone.stopPlayback() }
+            microphone.invalidatePreparation()
             routeError = voice.selectInput(id) ? nil : "Could not switch microphone. The previous route is still selected."
         } else {
             speaker.stop()
@@ -125,8 +168,12 @@ import AppKit
     var recording = false
     var waveform: [UInt8] = []
     var progress: Double = 0
+    var showPlayhead = false
     var canSeek = false
-    var onSeek: ((Double) -> Void)?
+    var onScrubStart: ((Double) -> Void)?
+    var onScrubMove: ((Double) -> Void)?
+    var onScrubEnd: ((Double) -> Void)?
+    private var dragging = false
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -141,7 +188,7 @@ import AppKit
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func tick(recording: Bool, rawLevel: Float, waveform: [UInt8], progress: Double, canSeek: Bool) {
+    func tick(recording: Bool, rawLevel: Float, waveform: [UInt8], progress: Double, showPlayhead: Bool, canSeek: Bool) {
         if recording && !wasRecording {
             meter.reset(theme: .prismatic)
         }
@@ -150,6 +197,7 @@ import AppKit
         self.recording = recording
         self.waveform = waveform
         self.progress = progress
+        self.showPlayhead = showPlayhead
         self.canSeek = canSeek
         if recording {
             meter.sample(VoiceWaveform.level(rms: rawLevel))
@@ -180,12 +228,19 @@ import AppKit
 
     override func mouseDown(with event: NSEvent) {
         guard canSeek, !recording, bounds.width > 1 else { super.mouseDown(with: event); return }
-        onSeek?(seekFraction(for: event))
+        dragging = true
+        onScrubStart?(seekFraction(for: event))
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard canSeek, !recording, bounds.width > 1 else { super.mouseDragged(with: event); return }
-        onSeek?(seekFraction(for: event))
+        guard dragging, canSeek, !recording, bounds.width > 1 else { super.mouseDragged(with: event); return }
+        onScrubMove?(seekFraction(for: event))
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard dragging else { super.mouseUp(with: event); return }
+        dragging = false
+        onScrubEnd?(seekFraction(for: event))
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -197,7 +252,7 @@ import AppKit
             let phase = CaperAccessibility.reduceMotion ? 0 : Date().timeIntervalSinceReferenceDate * 2.4
             meter.draw(in: cg, rect: inset, scrollFraction: scroll, phaseShift: phase)
         } else if !waveform.isEmpty {
-            VoiceStrataMeter.drawPreviewWave(in: cg, rect: inset, waveform: waveform, progress: progress)
+            VoiceStrataMeter.drawPreviewWave(in: cg, rect: inset, waveform: waveform, progress: progress, showPlayhead: showPlayhead)
         } else {
             cg.saveGState()
             cg.setStrokeColor(AppKitKit.border.cgColor)
@@ -268,9 +323,9 @@ import AppKit
             self?.state.voice.setVoiceProcessingStrength(Int(next.rounded()))
         }
 
-        speaker = AppKitKitButton("Test speakers") { [state] in state.speaker.toggle(voice: voice) }
+        speaker = AppKitKitButton("Test speakers", icon: "speaker.wave.2.fill") { [state] in state.speaker.toggle(voice: voice) }
         speaker.setAccessibilityIdentifier("speaker-test")
-        record = AppKitKitButton("Test microphone", kind: .primary) { [state] in state.record() }
+        record = AppKitKitButton("Mic test", kind: .primary, icon: "mic.fill") { [state] in state.record() }
         record.setAccessibilityIdentifier("local-mic-test")
 
         playToggle = AppKitKitButton("Play", icon: "play.fill") { [state] in state.togglePlay() }
@@ -290,19 +345,34 @@ import AppKit
         playbackRow.setAccessibilityRole(.group)
         playbackRow.setAccessibilityLabel("Recorded samples")
 
-        waveView.onSeek = { [state] fraction in state.seek(to: fraction) }
+        waveView.onScrubStart = { [weak self] fraction in
+            self?.state.beginScrub(at: fraction)
+            self?.tick()
+        }
+        waveView.onScrubMove = { [weak self] fraction in
+            self?.state.updateScrub(to: fraction)
+            self?.tick()
+        }
+        waveView.onScrubEnd = { [weak self] fraction in
+            self?.state.commitScrub(at: fraction)
+            self?.tick()
+        }
 
         let mic = AppKitSettingsDialog.group([input, inputLabel, inputGain], label: "Microphone", spacing: 10)
-        let out = AppKitSettingsDialog.group([output, outputLabel, outputGain, speaker], label: "Speaker", spacing: 10)
+        let out = AppKitSettingsDialog.group([output, outputLabel, outputGain], label: "Speaker", spacing: 10)
         let columns = NSStackView(views: [mic, out])
         columns.orientation = .horizontal
         columns.alignment = .top
         columns.spacing = 16
         columns.distribution = .fillEqually
 
-        let headerRow = NSStackView(views: [AppKitSettingsDialog.heading("Test your microphone"), NSView(), elapsed])
-        headerRow.orientation = .horizontal
-        headerRow.alignment = .centerY
+        let soundCheckHeader = NSStackView(views: [AppKitSettingsDialog.heading("Sound check"), NSView(), speaker])
+        soundCheckHeader.orientation = .horizontal
+        soundCheckHeader.alignment = .centerY
+
+        let micSubHeader = NSStackView(views: [AppKitKit.label("Microphone check", size: 12, color: AppKitKit.muted), NSView(), elapsed])
+        micSubHeader.orientation = .horizontal
+        micSubHeader.alignment = .centerY
 
         let fixture = AppKitSettingsDialog.note("TEST FIXTURE — completed local recording layout only; no microphone or playback.")
         fixture.isHidden = !state.recordedPreview
@@ -311,13 +381,15 @@ import AppKit
             columns,
             refreshBtn,
             AppKitKit.divider(),
-            headerRow,
-            AppKitSettingsDialog.note("Record a short clip to compare natural and enhanced audio on the same waveform."),
-            strengthLabel,
-            strength,
+            soundCheckHeader,
+            AppKitSettingsDialog.note("Only you can hear this. Test your speakers or compare Natural and Enhanced mic audio."),
+            micSubHeader,
             waveView,
             record,
             playbackRow,
+            strengthLabel,
+            AppKitSettingsDialog.note("Cuts low rumble, evens out volume, and boosts vocal clarity."),
+            strength,
             fixture,
             status,
         ]
@@ -413,16 +485,22 @@ import AppKit
         outputLabel.stringValue = "Speaker volume · \(voice.outputGain)%"
         strengthLabel.stringValue = "Voice enhancement · \(voice.voiceProcessingStrength)%"
         strength.isEnabled = !mic.recording
-        speaker.title = state.speaker.playing ? "Stop speaker test" : "Test speakers"
+        speaker.title = state.speaker.playing ? "Stop test" : "Test speakers"
+        speaker.setIcon(state.speaker.playing ? "stop.fill" : "speaker.wave.2.fill")
         speaker.setAccessibilityValue(state.speaker.playing ? "Playing" : "")
-        record.title = mic.recording ? "Stop recording" : state.preparing ? "Preparing…" : mic.hasRecording ? "Record again" : "Test microphone"
+        let recordTitle = mic.recording ? "Stop recording" : state.preparing ? "Connecting…" : mic.hasRecording ? "Record again" : "Mic test"
+        let recordIcon: String? = mic.recording ? "stop.fill" : state.preparing ? nil : mic.hasRecording ? "arrow.counterclockwise" : "mic.fill"
+        record.title = recordTitle
+        record.setIcon(recordIcon)
         record.isEnabled = state.canRecord
 
-        let hasClip = mic.hasRecording || state.recordedPreview
-        playbackRow.isHidden = !hasClip || mic.recording
+        let hasPlayable = state.hasPlayableClip
+        playbackRow.isHidden = !hasPlayable || mic.recording
         playToggle.isEnabled = !state.recordedPreview
-        playToggle.title = mic.playing != nil ? "Stop" : "Play"
-        playToggle.setAccessibilityLabel(mic.playing != nil ? "Stop playback" : "Play")
+        let isPlaying = mic.playing != nil
+        playToggle.title = isPlaying ? "Stop" : "Play"
+        playToggle.setIcon(isPlaying ? "stop.fill" : "play.fill")
+        playToggle.setAccessibilityLabel(isPlaying ? "Stop playback" : "Play")
         naturalMode.isEnabled = !state.recordedPreview
         enhancedMode.isEnabled = !state.recordedPreview
         naturalMode.showsSelection = !state.playbackEnhanced
@@ -442,12 +520,13 @@ import AppKit
 
     private func tick() {
         let mic = state.microphone
+        let hasPlayable = mic.hasRecording && !mic.silent
         if let started = mic.startedAt {
             elapsed.stringValue = String(format: "Recording… %.1fs", min(30, Date().timeIntervalSince(started)))
-        } else if mic.hasRecording && mic.duration > 0 {
+        } else if hasPlayable && mic.duration > 0 {
             let total = NativeAudioTest.formatClock(mic.duration)
-            if mic.playing != nil {
-                let current = NativeAudioTest.formatClock(mic.playbackProgress * mic.duration)
+            if state.showPlayhead {
+                let current = NativeAudioTest.formatClock(state.displayProgress * mic.duration)
                 elapsed.stringValue = "\(current) / \(total)"
             } else {
                 elapsed.stringValue = total
@@ -460,8 +539,9 @@ import AppKit
             recording: mic.recording,
             rawLevel: mic.level,
             waveform: state.activeWaveform,
-            progress: mic.playbackProgress,
-            canSeek: !state.recordedPreview && mic.hasRecording
+            progress: state.displayProgress,
+            showPlayhead: state.showPlayhead,
+            canSeek: !state.recordedPreview && hasPlayable
         )
         if showDiagnostics {
             diagnostics.stringValue = "Local diagnostics only. Nothing is uploaded.\n\(state.voice.noiseSuppressionStatus)\n\(NativeAudioReport.processing(state.voice))"
@@ -539,8 +619,11 @@ import MediaPlayer
     var recording = false
     var waveform: [UInt8] = []
     var progress: Double = 0
+    var showPlayhead = false
     var canSeek = false
-    var onSeek: ((Double) -> Void)?
+    var onScrubStart: ((Double) -> Void)?
+    var onScrubMove: ((Double) -> Void)?
+    var onScrubEnd: ((Double) -> Void)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -563,17 +646,23 @@ import MediaPlayer
 
     @objc private func handleTap(_ tap: UITapGestureRecognizer) {
         guard canSeek, !recording, bounds.width > 1 else { return }
-        onSeek?(seekFraction(at: tap.location(in: self).x))
+        let frac = seekFraction(at: tap.location(in: self).x)
+        onScrubStart?(frac)
+        onScrubEnd?(frac)
     }
 
     @objc private func handlePan(_ pan: UIPanGestureRecognizer) {
         guard canSeek, !recording, bounds.width > 1 else { return }
-        if pan.state == .began || pan.state == .changed || pan.state == .ended {
-            onSeek?(seekFraction(at: pan.location(in: self).x))
+        let frac = seekFraction(at: pan.location(in: self).x)
+        switch pan.state {
+        case .began: onScrubStart?(frac)
+        case .changed: onScrubMove?(frac)
+        case .ended, .cancelled: onScrubEnd?(frac)
+        default: break
         }
     }
 
-    func tick(recording: Bool, rawLevel: Float, waveform: [UInt8], progress: Double, canSeek: Bool) {
+    func tick(recording: Bool, rawLevel: Float, waveform: [UInt8], progress: Double, showPlayhead: Bool, canSeek: Bool) {
         if recording && !wasRecording {
             meter.reset(theme: .prismatic)
         }
@@ -581,6 +670,7 @@ import MediaPlayer
         self.recording = recording
         self.waveform = waveform
         self.progress = progress
+        self.showPlayhead = showPlayhead
         self.canSeek = canSeek
         if recording {
             meter.sample(VoiceWaveform.level(rms: rawLevel))
@@ -600,7 +690,7 @@ import MediaPlayer
             let phase = CaperAccessibility.reduceMotion ? 0 : Date().timeIntervalSinceReferenceDate * 2.4
             meter.draw(in: cg, rect: inset, scrollFraction: scroll, phaseShift: phase)
         } else if !waveform.isEmpty {
-            VoiceStrataMeter.drawPreviewWave(in: cg, rect: inset, waveform: waveform, progress: progress)
+            VoiceStrataMeter.drawPreviewWave(in: cg, rect: inset, waveform: waveform, progress: progress, showPlayhead: showPlayhead)
         } else {
             cg.saveGState()
             cg.setStrokeColor(UIColor(CaperTheme.border).cgColor)
@@ -660,9 +750,9 @@ import MediaPlayer
         let output = UIStackView(arrangedSubviews: [outputRoute, route])
         output.spacing = 8
 
-        record = Self.button("Test microphone", primary: true) { [state] in state.record() }
+        record = Self.button("Mic test", primary: true, icon: "mic.fill") { [state] in state.record() }
         record.accessibilityIdentifier = "local-mic-test"
-        speaker = Self.button("Test speakers") { [state] in state.speaker.toggle(voice: state.voice) }
+        speaker = Self.button("Test speakers", icon: "speaker.wave.2.fill") { [state] in state.speaker.toggle(voice: state.voice) }
         speaker.accessibilityIdentifier = "speaker-test"
         playToggle = Self.button("Play", icon: "play.fill") { [state] in state.togglePlay() }
         playToggle.accessibilityIdentifier = "mic-playback-toggle"
@@ -676,12 +766,28 @@ import MediaPlayer
         playbackRow.addArrangedSubview(modeControl)
         playbackRow.accessibilityLabel = "Recorded samples"
 
-        waveView.onSeek = { [state] fraction in state.seek(to: fraction) }
+        waveView.onScrubStart = { [weak self] fraction in
+            self?.state.beginScrub(at: fraction)
+            self?.tick()
+        }
+        waveView.onScrubMove = { [weak self] fraction in
+            self?.state.updateScrub(to: fraction)
+            self?.tick()
+        }
+        waveView.onScrubEnd = { [weak self] fraction in
+            self?.state.commitScrub(at: fraction)
+            self?.tick()
+        }
 
         let fixture = Self.label("TEST FIXTURE — completed local recording layout only; no microphone or playback.")
         fixture.isHidden = !state.recordedPreview
 
-        let micHeader = UIStackView(arrangedSubviews: [Self.label("Test your microphone", size: 14, bold: true), UIView(), elapsed])
+        let soundCheckHeader = UIStackView(arrangedSubviews: [Self.label("Sound check", size: 15, bold: true), UIView(), speaker!])
+        soundCheckHeader.axis = .horizontal
+        soundCheckHeader.alignment = .center
+        soundCheckHeader.spacing = 8
+
+        let micHeader = UIStackView(arrangedSubviews: [Self.label("Microphone check", size: 13, bold: true), UIView(), elapsed])
         micHeader.axis = .horizontal
         micHeader.alignment = .center
         micHeader.spacing = 8
@@ -691,13 +797,16 @@ import MediaPlayer
             inputRoute,
             Self.label("Microphone follows the system audio route."),
             inputLabel, inputGain,
-            output, outputLabel, outputGain, speaker!,
+            output, outputLabel, outputGain,
+            soundCheckHeader,
+            Self.label("Only you can hear this. Test your speakers or compare Natural and Enhanced mic audio."),
             micHeader,
-            Self.label("Record a short clip to compare natural and enhanced audio on the same waveform."),
-            strengthLabel, strength,
             waveView,
             record!,
             playbackRow,
+            strengthLabel,
+            Self.label("Cuts low rumble, evens out volume, and boosts vocal clarity."),
+            strength,
             fixture,
             status,
         ].forEach(body.addArrangedSubview)
@@ -763,16 +872,22 @@ import MediaPlayer
         outputLabel.text = "Speaker volume · \(voice.outputGain)%"
         strengthLabel.text = "Voice enhancement · \(voice.voiceProcessingStrength)%"
         strength.isEnabled = !mic.recording
-        speaker.configuration?.title = state.speaker.playing ? "Stop speaker test" : "Test speakers"
+        let symbolConfig = UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)
+        speaker.configuration?.title = state.speaker.playing ? "Stop test" : "Test speakers"
+        speaker.configuration?.image = UIImage(systemName: state.speaker.playing ? "stop.fill" : "speaker.wave.2.fill", withConfiguration: symbolConfig)
         speaker.accessibilityValue = state.speaker.playing ? "Playing" : ""
-        record.configuration?.title = mic.recording ? "Stop recording" : state.preparing ? "Preparing…" : mic.hasRecording ? "Record again" : "Test microphone"
+        record.configuration?.title = mic.recording ? "Stop recording" : state.preparing ? "Connecting…" : mic.hasRecording ? "Record again" : "Mic test"
+        let recordSymbol: String? = mic.recording ? "stop.fill" : state.preparing ? nil : mic.hasRecording ? "arrow.counterclockwise" : "mic.fill"
+        record.configuration?.image = recordSymbol.flatMap { UIImage(systemName: $0, withConfiguration: symbolConfig) }
         record.isEnabled = state.canRecord
 
-        let hasClip = mic.hasRecording || state.recordedPreview
-        playbackRow.isHidden = !hasClip || mic.recording
+        let hasPlayable = state.hasPlayableClip
+        playbackRow.isHidden = !hasPlayable || mic.recording
         playToggle.isEnabled = !state.recordedPreview
-        playToggle.configuration?.title = mic.playing != nil ? "Stop" : "Play"
-        playToggle.accessibilityLabel = mic.playing != nil ? "Stop playback" : "Play"
+        let isPlaying = mic.playing != nil
+        playToggle.configuration?.title = isPlaying ? "Stop" : "Play"
+        playToggle.configuration?.image = UIImage(systemName: isPlaying ? "stop.fill" : "play.fill", withConfiguration: symbolConfig)
+        playToggle.accessibilityLabel = isPlaying ? "Stop playback" : "Play"
         modeControl.isEnabled = !state.recordedPreview
         modeControl.selectedSegmentIndex = state.playbackEnhanced ? 1 : 0
 
@@ -791,12 +906,13 @@ import MediaPlayer
 
     private func tick() {
         let mic = state.microphone
+        let hasPlayable = mic.hasRecording && !mic.silent
         if let started = mic.startedAt {
             elapsed.text = String(format: "Recording… %.1fs", min(30, Date().timeIntervalSince(started)))
-        } else if mic.hasRecording && mic.duration > 0 {
+        } else if hasPlayable && mic.duration > 0 {
             let total = NativeAudioTest.formatClock(mic.duration)
-            if mic.playing != nil {
-                let current = NativeAudioTest.formatClock(mic.playbackProgress * mic.duration)
+            if state.showPlayhead {
+                let current = NativeAudioTest.formatClock(state.displayProgress * mic.duration)
                 elapsed.text = "\(current) / \(total)"
             } else {
                 elapsed.text = total
@@ -809,8 +925,9 @@ import MediaPlayer
             recording: mic.recording,
             rawLevel: mic.level,
             waveform: state.activeWaveform,
-            progress: mic.playbackProgress,
-            canSeek: !state.recordedPreview && mic.hasRecording
+            progress: state.displayProgress,
+            showPlayhead: state.showPlayhead,
+            canSeek: !state.recordedPreview && hasPlayable
         )
         if showDiagnostics {
             diagnostics.text = "Local diagnostics only. Nothing is uploaded.\n\(state.voice.noiseSuppressionStatus)\n\(NativeAudioReport.processing(state.voice))"

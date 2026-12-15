@@ -33,8 +33,12 @@ final class MacMicrophoneTest {
     private var playbackGeneration = 0
     private var engine: AVAudioEngine?
     private var player: AVAudioPlayerNode?
+    private var volumeNode: AVAudioUnitEQ?
     private var playbackOutputID: UInt32 = 0
     private var playbackGain = 100
+    /// True once microphone permission and denoise init have already succeeded in this session,
+    /// so "Record again" starts immediately without flashing a preparing state.
+    private(set) var canRestartImmediately = false
 
     init(device: CaperMacAudioDevice = CaperMacAudioDevice(),
          fileURL: URL = FileManager.default.temporaryDirectory.appendingPathComponent("caper-mic-test-\(UUID().uuidString).caf")) {
@@ -50,7 +54,7 @@ final class MacMicrophoneTest {
         stopPlayback()
         timer?.cancel()
         clearFiles()
-        hasRecording = false; naturalWaveform = []; enhancedWaveform = []; duration = 0; error = nil
+        hasRecording = false; silent = false; naturalWaveform = []; enhancedWaveform = []; duration = 0; error = nil
         let permitted: Bool
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
         case .authorized: permitted = true
@@ -58,23 +62,32 @@ final class MacMicrophoneTest {
         default: permitted = false
         }
         guard attempt == generation else { return }
-        guard permitted else { error = "Microphone access is required for a local test."; return }
-        let ready: Bool
-        if let voice { ready = await voice.prepareMicrophoneDenoise() }
-        else {
-            let device = self.device
-            ready = await Task.detached(priority: .userInitiated) { device.prepareDenoise() }.value
+        guard permitted else {
+            canRestartImmediately = false
+            error = "Microphone access is required for a local test."
+            return
         }
-        guard attempt == generation else { return }
-        guard ready else { error = "Couldn’t start noise suppression, so nothing was recorded. Try again."; return }
+        if !canRestartImmediately {
+            let ready: Bool
+            if let voice { ready = await voice.prepareMicrophoneDenoise() }
+            else {
+                let device = self.device
+                ready = await Task.detached(priority: .userInitiated) { device.prepareDenoise() }.value
+            }
+            guard attempt == generation else { return }
+            guard ready else { error = "Couldn’t start noise suppression, so nothing was recorded. Try again."; return }
+            canRestartImmediately = true
+        }
         if let voice {
             guard let attempt = voice.beginMicrophoneComparison() else {
+                canRestartImmediately = false
                 error = "Could not start recording from the selected microphone."
                 return
             }
             voiceAttempt = attempt
         } else {
             guard device.beginComparison() else {
+                canRestartImmediately = false
                 error = "Could not start recording from the selected microphone."
                 return
             }
@@ -123,7 +136,9 @@ final class MacMicrophoneTest {
             duration = samples.sampleRate > 0 ? Double(samples.natural.count / 2) / samples.sampleRate : 0
             silent = !MicrophoneSignal.audible(samples.natural)
             hasRecording = true
-            playComparison()
+            if !silent {
+                playComparison()
+            }
         } catch {
             clearFiles()
             self.error = "Could not save the local comparison."
@@ -145,13 +160,30 @@ final class MacMicrophoneTest {
     }
 
     var playbackProgress: Double {
-        guard playing != nil, let started = playbackStartedAt, duration > 0 else { return 0 }
+        guard playing != nil, duration > 0 else { return 0 }
+        if let player, let engine,
+           let nodeTime = player.lastRenderTime,
+           let playerTime = player.playerTime(forNodeTime: nodeTime),
+           playerTime.sampleRate > 0 {
+            let rendered = Double(playerTime.sampleTime) / playerTime.sampleRate
+            let heard = max(0.0, rendered - engine.outputNode.presentationLatency)
+            return min(1.0, max(0.0, playbackStartFraction + heard / duration))
+        }
+        guard let started = playbackStartedAt else { return playbackStartFraction }
         let elapsed = Date().timeIntervalSince(started)
         return min(1.0, max(0.0, playbackStartFraction + elapsed / duration))
     }
 
+    func setOutputGain(_ value: Int) {
+        playbackGain = min(200, max(0, value))
+        let vol = Self.playerVolume(for: playbackGain)
+        player?.volume = vol
+        engine?.mainMixerNode.outputVolume = vol
+        volumeNode?.globalGain = Self.playbackDecibels(for: playbackGain)
+    }
+
     func play(enhanced: Bool, from fraction: Double = 0) {
-        guard hasRecording, !recording else { return }
+        guard hasRecording, !silent, !recording else { return }
         stopPlayback()
         error = nil
         do {
@@ -193,7 +225,7 @@ final class MacMicrophoneTest {
                 player.scheduleFile(file, at: nil, completionCallbackType: .dataPlayedBack, completionHandler: onComplete)
             }
             try engine.start()
-            self.engine = engine; self.player = player
+            self.engine = engine; self.player = player; self.volumeNode = volume
             playbackStartFraction = clamped
             playbackStartedAt = Date()
             player.play()
@@ -205,13 +237,13 @@ final class MacMicrophoneTest {
     }
 
     static func playbackDecibels(for gain: Int) -> Float {
-        gain == 0 ? -96 : Float(20 * log10(Double(max(0, min(200, gain))) / 100))
+        AudioVolume.outputDecibels(for: gain)
     }
 
     static func playerVolume(for gain: Int) -> Float { gain == 0 ? 0 : 1 }
 
     func playComparison() {
-        guard hasRecording, !recording else { return }
+        guard hasRecording, !silent, !recording else { return }
         play(enhanced: false)
         advanceToEnhanced = playing == false
     }
@@ -220,13 +252,17 @@ final class MacMicrophoneTest {
         playing = nil; advanceToEnhanced = false; playbackStartedAt = nil; playbackStartFraction = 0
         playbackGeneration += 1
         player?.stop(); engine?.stop()
-        player = nil; engine = nil
+        player = nil; engine = nil; volumeNode = nil
+    }
+
+    func invalidatePreparation() {
+        canRestartImmediately = false
     }
 
     func close() {
         generation += 1
         timer?.cancel(); timer = nil
-        recording = false; startedAt = nil; silent = false; advanceToEnhanced = false
+        recording = false; startedAt = nil; silent = false; advanceToEnhanced = false; canRestartImmediately = false
         stopPlayback()
         if let voice, let voiceAttempt { voice.endMicrophoneComparison(generation: voiceAttempt) }
         else { _ = device.endComparison() }

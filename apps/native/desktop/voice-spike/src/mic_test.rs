@@ -43,6 +43,8 @@ pub struct MicTestControl {
     input_level: Arc<AtomicU32>,
     /// Playback progress (0.0..=1.0) of the active sample, as f32 bits.
     playback_progress: Arc<AtomicU32>,
+    /// Live output volume percent (0–200) applied during sample playback.
+    playback_volume: Arc<AtomicU16>,
     /// A voice message ended early because its input went away.
     input_lost: Arc<AtomicBool>,
     /// Where a voice message's processed frames also go as they are
@@ -117,6 +119,7 @@ impl MicTestControl {
             playback_generation: Arc::new(AtomicU64::new(0)),
             input_level: Arc::new(AtomicU32::new(0)),
             playback_progress: Arc::new(AtomicU32::new(0)),
+            playback_volume: Arc::new(AtomicU16::new(100)),
             input_lost: Arc::new(AtomicBool::new(false)),
             voice_frames: Arc::new(Mutex::new(None)),
             gate_notify: Arc::new(tokio::sync::Notify::new()),
@@ -153,6 +156,16 @@ impl MicTestControl {
         f32::from_bits(self.playback_progress.load(Ordering::Acquire))
     }
 
+    /// Updates live output volume (0–200%) for active sample playback.
+    pub fn set_playback_volume(&self, percent: u16) {
+        self.playback_volume
+            .store(percent.min(200), Ordering::Release);
+    }
+
+    pub fn playback_volume(&self) -> u16 {
+        self.playback_volume.load(Ordering::Acquire)
+    }
+
     fn set_playback_progress(&self, progress: f32) {
         self.playback_progress
             .store(progress.clamp(0.0, 1.0).to_bits(), Ordering::Release);
@@ -169,6 +182,11 @@ impl MicTestControl {
                 .sqrt()
         };
         self.input_level.store(level.to_bits(), Ordering::Release);
+    }
+
+    /// Clears the finish flag before reusing an open session for a fresh take.
+    pub fn reset_finish_recording(&self) {
+        self.finish_recording.store(false, Ordering::Release);
     }
 
     pub fn finish_recording(&self) {
@@ -206,8 +224,18 @@ impl MicTestControl {
     /// active playback immediately via atomics and performs ADM/buffer cleanup
     /// off the UI thread so WebRTC's worker thread can never freeze the window.
     pub fn stop_playback_nonblocking(&self) {
+        self.stop_playback_with_progress(0.0);
+    }
+
+    /// Non-blocking stop that preserves the playhead at `target_progress` so
+    /// seeking or switching Natural/Enhanced never flashes the playhead to 0.
+    pub fn stop_playback_for_seek(&self, target_progress: f32) {
+        self.stop_playback_with_progress(target_progress);
+    }
+
+    fn stop_playback_with_progress(&self, progress: f32) {
         let stop_gen = self.playback_generation.fetch_add(1, Ordering::AcqRel) + 1;
-        self.set_playback_progress(0.0);
+        self.set_playback_progress(progress);
         self.playback_notify.notify_waiters();
         let control = self.clone();
         let _ = std::thread::Builder::new()
@@ -656,6 +684,21 @@ fn contour_for_gain(natural: &[i16], gain_percent: u16, strength: u8) -> Vec<i16
         vec![0; natural.len()]
     } else {
         apply_voice_contour(natural, strength)
+    }
+}
+
+/// Maps a 0–200% output volume slider to a perceptual linear gain multiplier.
+/// 0–100% uses a quadratic taper so 50% sounds roughly half as loud (-12 dB)
+/// and 20% is genuinely quiet (-28 dB); 100–200% boosts smoothly up to +6 dB.
+pub fn perceptual_output_gain(percent: u16) -> f32 {
+    let clamped = percent.min(200);
+    if clamped == 0 {
+        0.0
+    } else if clamped <= 100 {
+        let t = f32::from(clamped) / 100.0;
+        t * t
+    } else {
+        f32::from(clamped) / 100.0
     }
 }
 
@@ -1302,6 +1345,34 @@ impl MicTest {
         Ok(self.sample.as_ref().unwrap())
     }
 
+    /// Starts a fresh recording on the already-connected loopback session without
+    /// tearing down WebRTC peers or reloading the denoiser, eliminating the
+    /// "Connecting…" flash when clicking Record again.
+    pub async fn record_again(
+        &mut self,
+        gain_percent: u16,
+        strength: u8,
+    ) -> Result<&MicSample, String> {
+        self.control.stop_playback();
+        {
+            let devices = self
+                .control
+                .devices
+                .lock()
+                .map_err(|_| "microphone test unavailable")?;
+            self.control.ensure_active()?;
+            if let Err(error) = self.sender.set_track(Some(self.microphone.clone())) {
+                drop(devices);
+                self.control.cancel();
+                return Err(error.to_string());
+            }
+        }
+        self.sample = None;
+        self.raw.clear();
+        self.natural_gain_percent = None;
+        self.record_with_processing(gain_percent, strength).await
+    }
+
     /// Prepare the natural and enhanced comparison again from the same
     /// recording, for a changed input gain or enhancement strength.
     pub async fn reprocess(
@@ -1395,6 +1466,7 @@ impl MicTest {
         if volume_percent > 200 {
             return Err("output gain must be 0–200 percent".into());
         }
+        self.control.set_playback_volume(volume_percent);
         let sample = self.sample.as_ref().ok_or("record a sample first")?;
         {
             let mut devices = self
@@ -1440,9 +1512,15 @@ impl MicTest {
         let start_sample = (start_frame * FRAME).min(pcm.len());
         self.control
             .set_playback_progress(start_frame as f32 / total_frames as f32);
+        // Approximate WebRTC Opus + NetEq jitter buffer + platform ADM playout
+        // pipeline delay (160 ms = 16 × 10 ms frames) so the playhead tracks what
+        // is actually leaving the speaker rather than the encoder send side.
+        const PLAYOUT_LATENCY_FRAMES: usize = 16;
+        let clip_frames = total_frames.saturating_sub(start_frame);
         let result = async {
             let mut tick = tokio::time::interval(Duration::from_millis(10));
-            for (idx, chunk) in pcm[start_sample..].chunks(FRAME).enumerate() {
+            let mut step = 0usize;
+            for chunk in pcm[start_sample..].chunks(FRAME) {
                 if !self.control.playback_current(generation)? {
                     return Ok(());
                 }
@@ -1453,11 +1531,11 @@ impl MicTest {
                 if !self.control.playback_current(generation)? {
                     return Ok(());
                 }
+                let gain = perceptual_output_gain(self.control.playback_volume());
                 let data: Vec<_> = chunk
                     .iter()
                     .map(|value| {
-                        (f32::from(*value) * f32::from(volume_percent) / 100.0)
-                            .clamp(f32::from(i16::MIN), f32::from(i16::MAX))
+                        (f32::from(*value) * gain).clamp(f32::from(i16::MIN), f32::from(i16::MAX))
                             as i16
                     })
                     .chain(std::iter::repeat(0))
@@ -1473,7 +1551,9 @@ impl MicTest {
                     .capture_frame(&frame)
                     .await
                     .map_err(|error| error.to_string())?;
-                let progress = (start_frame + idx + 1) as f32 / total_frames as f32;
+                step += 1;
+                let heard_frames = step.saturating_sub(PLAYOUT_LATENCY_FRAMES).min(clip_frames);
+                let progress = (start_frame + heard_frames) as f32 / total_frames as f32;
                 self.control.set_playback_progress(progress);
             }
             // Feed 500 ms of trailing silence frames so Opus, NetEq jitter buffer,
@@ -1501,6 +1581,10 @@ impl MicTest {
                     .capture_frame(&frame)
                     .await
                     .map_err(|error| error.to_string())?;
+                step += 1;
+                let heard_frames = step.saturating_sub(PLAYOUT_LATENCY_FRAMES).min(clip_frames);
+                let progress = (start_frame + heard_frames) as f32 / total_frames as f32;
+                self.control.set_playback_progress(progress);
             }
             self.control.playback_current(generation).map(|_| ())
         }
@@ -1710,7 +1794,7 @@ async fn speaker_stream(
             source.clear_buffer();
             return Ok(());
         }
-        let volume = f32::from(control.volume_percent.load(Ordering::Acquire)) / 100.0;
+        let volume = perceptual_output_gain(control.volume_percent.load(Ordering::Acquire));
         let data: Vec<_> = chunk
             .iter()
             .map(|value| {
@@ -2569,5 +2653,16 @@ mod tests {
         let (nat2, enh2) = process_sample_with(&mut proc, &raw, 120, 40).unwrap();
         assert_eq!(nat1, nat2);
         assert_eq!(enh1, enh2);
+    }
+
+    #[test]
+    fn output_volume_curve_is_gradual_below_unity_and_linear_above() {
+        assert_eq!(perceptual_output_gain(0), 0.0);
+        assert!((perceptual_output_gain(20) - 0.04).abs() < 1e-6);
+        assert!((perceptual_output_gain(50) - 0.25).abs() < 1e-6);
+        assert!((perceptual_output_gain(100) - 1.0).abs() < 1e-6);
+        assert!((perceptual_output_gain(150) - 1.5).abs() < 1e-6);
+        assert!((perceptual_output_gain(200) - 2.0).abs() < 1e-6);
+        assert!((perceptual_output_gain(350) - 2.0).abs() < 1e-6);
     }
 }

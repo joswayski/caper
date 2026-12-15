@@ -943,7 +943,10 @@
   margin-top: 0;
 }
 .speaker-test {
-  margin-top: 2px;
+  flex: 0 0 auto;
+  display: grid;
+  justify-items: end;
+  gap: 6px;
 }
 .speaker-test .voice-button {
   display: inline-flex;
@@ -952,6 +955,7 @@
   min-height: 36px;
   padding: 0 12px;
   font-size: 0.78rem;
+  white-space: nowrap;
 }
 .speaker-test .voice-button.is-active {
   border-color: var(--terracotta);
@@ -961,6 +965,14 @@
   .audio-test-devices {
     grid-template-columns: 1fr;
     gap: 12px;
+  }
+  .mic-test-heading {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
+  }
+  .speaker-test {
+    justify-items: start;
   }
 }
 .mic-test-card {
@@ -982,7 +994,20 @@
   flex: 1;
   min-width: 0;
 }
-.mic-test-heading > .mic-test-clock-slot {
+.mic-check-subheader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.mic-check-label {
+  color: var(--text);
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+.mic-test-clock-slot {
   flex: 0 0 auto;
   display: flex;
   justify-content: flex-end;
@@ -1018,6 +1043,7 @@
   display: block;
   width: 100%;
   height: 100%;
+  touch-action: none;
 }
 .mic-strata-canvas.is-scrubbable {
   cursor: pointer;
@@ -1032,6 +1058,9 @@
   font-size: 0.75rem;
   text-align: center;
   pointer-events: none;
+}
+.mic-studio-placeholder.is-error {
+  color: var(--error);
 }
 .mic-studio-bar {
   display: flex;
@@ -1173,6 +1202,12 @@
   font-size: 0.8rem;
   font-weight: 700;
 }
+.voice-processing-copy {
+  margin: -2px 0 2px;
+  color: var(--text-muted);
+  font-size: 0.74rem;
+  line-height: 1.4;
+}
 .voice-processing-control output {
   color: var(--terracotta-bright);
   font-variant-numeric: tabular-nums;
@@ -1211,6 +1246,7 @@
   align-items: center;
   justify-content: center;
   gap: 7px;
+  min-width: 138px;
   min-height: 38px;
   padding: 0 15px;
   border: 1px solid var(--action);

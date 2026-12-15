@@ -13,7 +13,24 @@ function preferredAudioType() {
   return types.find((type) => MediaRecorder.isTypeSupported(type));
 }
 
-function encodeWave(buffer: AudioBuffer) {
+/** Maps a 0–200% output volume slider to a perceptual linear gain multiplier.
+ *  0–100% uses a quadratic taper so 50% sounds roughly half as loud (-12 dB)
+ *  and 20% is genuinely quiet (-28 dB); 100–200% boosts smoothly up to +6 dB. */
+export function perceptualOutputGain(percent: number): number {
+  const clamped = Math.max(0, Math.min(200, percent));
+  if (clamped <= 0) return 0;
+  if (clamped <= 100) {
+    const t = clamped / 100;
+    return t * t;
+  }
+  return clamped / 100;
+}
+
+/** Reference attenuation (-6 dB) for the speaker test chime so 100% matches
+ *  normal call speech loudness instead of peaking near 0 dBFS. */
+export const SPEAKER_TEST_REFERENCE_GAIN = 0.5;
+
+export function encodeWave(buffer: AudioBuffer) {
   const channels = buffer.numberOfChannels;
   const bytesPerSample = 2;
   const dataSize = buffer.length * channels * bytesPerSample;
@@ -67,12 +84,13 @@ function extractWaveformPeaks(buffer: AudioBuffer, bars = 64): number[] {
     raw[i] = perceptual;
     if (perceptual > maxDb) maxDb = perceptual;
   }
-  const scale = maxDb > 0.01 ? 1 / maxDb : 0;
+  const scale = maxDb > 0.02 ? 1 / maxDb : 0;
   return Array.from(raw, (v) => Math.max(0, Math.min(1, v * scale)));
 }
 
 export interface DecodedRecording {
   buffer: AudioBuffer;
+  naturalWave: Blob;
   hasSignal: boolean;
   naturalPeaks: number[];
   duration: number;
@@ -92,18 +110,20 @@ export async function decodeRecordedAudio(blob: Blob): Promise<DecodedRecording>
   }
   return {
     buffer,
+    // Encode as PCM WAV so HTMLAudioElement always has an exact finite duration
+    // (MediaRecorder WebM blobs report Infinity) and frame-accurate scrubbing.
+    naturalWave: encodeWave(buffer),
     hasSignal,
-    naturalPeaks: extractWaveformPeaks(buffer),
+    naturalPeaks: hasSignal ? extractWaveformPeaks(buffer) : [],
     duration: buffer.duration,
   };
 }
 
 export async function renderVoiceComparison(decoded: DecodedRecording, strength: number) {
-  const { buffer, hasSignal, naturalPeaks, duration } = decoded;
-  // Two DynamicsCompressorNodes introduce lookahead latency (~12ms) and filter
-  // release tails; append 120ms of headroom so the ending is never cut off.
-  const tailFrames = strength > 0 ? Math.round(buffer.sampleRate * 0.12) : 0;
-  const context = new OfflineAudioContext(buffer.numberOfChannels, buffer.length + tailFrames, buffer.sampleRate);
+  const { buffer, hasSignal, naturalPeaks } = decoded;
+  // Render at the exact same length as the natural buffer so Natural and
+  // Enhanced stay sample-aligned when scrubbing or switching mid-playback.
+  const context = new OfflineAudioContext(buffer.numberOfChannels, buffer.length, buffer.sampleRate);
   const source = context.createBufferSource();
   source.buffer = buffer;
   if (strength <= 0) {
@@ -117,8 +137,8 @@ export async function renderVoiceComparison(decoded: DecodedRecording, strength:
     processed: encodeWave(rendered),
     hasSignal,
     naturalPeaks,
-    processedPeaks: extractWaveformPeaks(rendered),
-    duration,
+    processedPeaks: hasSignal ? extractWaveformPeaks(rendered) : [],
+    duration: rendered.duration,
   };
 }
 

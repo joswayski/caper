@@ -4,6 +4,10 @@ use std::io::Cursor;
 
 const WAV: &[u8] = include_bytes!("../../../web/public/audio/speaker-test.wav");
 
+/// Reference attenuation (-6 dB) so the speaker test chime matches comfortable
+/// call speech loudness at 100% instead of peaking near 0 dBFS.
+const SPEAKER_TEST_REFERENCE_GAIN: f32 = 0.5;
+
 /// Web's speaker test sound as 48 kHz mono PCM for the WebRTC output path.
 pub fn speaker_test_pcm() -> Option<Vec<i16>> {
     let decoder = Decoder::try_from(Cursor::new(WAV)).ok()?;
@@ -13,7 +17,10 @@ pub fn speaker_test_pcm() -> Option<Vec<i16>> {
             .as_chunks::<2>()
             .0
             .iter()
-            .map(|pair| ((pair[0] + pair[1]) / 2.0 * 32_767.0).clamp(-32_768.0, 32_767.0) as i16)
+            .map(|pair| {
+                ((pair[0] + pair[1]) / 2.0 * SPEAKER_TEST_REFERENCE_GAIN * 32_767.0)
+                    .clamp(-32_768.0, 32_767.0) as i16
+            })
             .collect(),
     )
 }

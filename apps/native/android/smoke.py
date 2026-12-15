@@ -626,7 +626,7 @@ def main() -> None:
         "Speaker volume",
         "Voice enhancement",
         "Test speakers",
-        "Test your microphone",
+        "Sound check",
     ):
         assert find(audio, text=label) is not None, f"Missing audio test copy: {label}"
     for removed in (
