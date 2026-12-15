@@ -3,6 +3,7 @@
 
 mod animate;
 mod app;
+pub(crate) use app::settings;
 mod autoscroll;
 mod clicker;
 mod composing;

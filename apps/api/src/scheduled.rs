@@ -424,10 +424,15 @@ async fn create(
     .await
     .map_err(database_error)?;
     if let Some((id, owner, existing_channel, existing_text, existing_send_at)) = existing {
+        // Postgres TIMESTAMPTZ has microsecond resolution, whereas callers may
+        // send nanosecond timestamps that round/truncate on insert.
+        let same_send_at = (existing_send_at - input.send_at)
+            .num_microseconds()
+            .is_some_and(|delta| delta.abs() <= 1);
         if owner != user
             || existing_channel != channel
             || existing_text != input.text
-            || existing_send_at != input.send_at
+            || !same_send_at
         {
             return Err(ApiError::new(
                 StatusCode::CONFLICT,

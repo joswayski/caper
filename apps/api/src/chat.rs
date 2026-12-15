@@ -1610,26 +1610,11 @@ pub(crate) async fn send_as(
             .map_err(database_error)?;
     }
     let advances_direct_read = space_id.is_none() && (thread_root.is_none() || broadcast);
-    if let Some(user) = user_id {
-        if let Some((root_id, _)) = &thread_root {
-            // Replying in a thread advances the author's own thread read cursor.
-            sqlx::query(
-                "INSERT INTO public.thread_reads (thread_root_id, user_id, seq) VALUES ($1, $2, $3)
-                 ON CONFLICT (thread_root_id, user_id) DO UPDATE SET seq = GREATEST(thread_reads.seq, EXCLUDED.seq)",
-            )
-            .bind(*root_id)
-            .bind(user)
-            .bind(seq)
-            .execute(&mut *tx)
-            .await
-            .map_err(database_error)?;
-        }
-        if advances_direct_read {
-            // Only for its members: a feedback-team visitor keeps no read marker.
-            // Non-broadcast DM thread replies must not advance the main DM's read cursor.
-            sqlx::query("INSERT INTO public.direct_reads (channel_id,user_id,seq) SELECT $1,$2,$3 WHERE EXISTS(SELECT 1 FROM public.direct_conversations d WHERE d.channel_id=$1 AND $2 IN (d.low_user_id,d.high_user_id)) OR public.direct_group_member($1,$2) ON CONFLICT (channel_id,user_id) DO UPDATE SET seq=GREATEST(direct_reads.seq,EXCLUDED.seq)")
-                    .bind(channel_id).bind(user).bind(seq).execute(&mut *tx).await.map_err(database_error)?;
-        }
+    if let (Some(user), true) = (user_id, advances_direct_read) {
+        // Only for its members: a feedback-team visitor keeps no read marker.
+        // Non-broadcast DM thread replies must not advance the main DM's read cursor.
+        sqlx::query("INSERT INTO public.direct_reads (channel_id,user_id,seq) SELECT $1,$2,$3 WHERE EXISTS(SELECT 1 FROM public.direct_conversations d WHERE d.channel_id=$1 AND $2 IN (d.low_user_id,d.high_user_id)) OR public.direct_group_member($1,$2) ON CONFLICT (channel_id,user_id) DO UPDATE SET seq=GREATEST(direct_reads.seq,EXCLUDED.seq)")
+                .bind(channel_id).bind(user).bind(seq).execute(&mut *tx).await.map_err(database_error)?;
     }
     sqlx::query("INSERT INTO public.channel_events (channel_id, seq, payload) VALUES ($1,$2,$3)")
         .bind(channel_id).bind(seq).bind(json!({"type":"message.created","schemaVersion":1,"channelId":channel,"seq":seq.to_string(),"message":payload})).execute(&mut *tx).await.map_err(database_error)?;
@@ -2163,11 +2148,17 @@ async fn publish_pending(chat: &Chat) -> Result<bool, ()> {
             project_tx.commit().await.map_err(|_| ())?;
         }
     }
-    // Claim the exact unpublished rows, enrich them, and mark `published_at`
-    // in a short transaction that commits BEFORE the Valkey network round trip
-    // so DB connections and row locks are never held across broker I/O.
-    // Gateways also batch-poll `channels.last_seq` every 2s as an authoritative
-    // catchup backstop if the broker publish fails or drops.
+    // Acquire a live broker connection BEFORE claiming rows with `FOR UPDATE`,
+    // so a Valkey outage never opens a DB transaction or holds row locks, while
+    // leaving `published_at IS NULL` for at-least-once retry once Valkey returns.
+    let (conn_gen, mut connection) =
+        match tokio::time::timeout(BROKER_TIMEOUT, chat.broker_connection()).await {
+            Ok(Ok(pair)) => pair,
+            _ => {
+                chat.discard_broker_connection(None).await;
+                return Err(());
+            }
+        };
     let (preview_channels, preview_seqs): (Vec<i64>, Vec<i64>) =
         preview.iter().map(|row| (row.0, row.1)).unzip();
     let mut tx = chat.pool.begin().await.map_err(|_| ())?;
@@ -2223,6 +2214,12 @@ async fn publish_pending(chat: &Chat) -> Result<bool, ()> {
             .arg(event.to_string())
             .ignore();
     }
+    let published =
+        tokio::time::timeout(BROKER_TIMEOUT, publishes.query_async::<()>(&mut connection)).await;
+    if !matches!(published, Ok(Ok(()))) {
+        chat.discard_broker_connection(Some(conn_gen)).await;
+        return Err(());
+    }
     sqlx::query("UPDATE public.channel_events e SET published_at = now() FROM unnest($1::bigint[], $2::bigint[]) AS p(channel_id, seq) WHERE e.channel_id = p.channel_id AND e.seq = p.seq")
         .bind(&channels)
         .bind(&seqs)
@@ -2230,21 +2227,6 @@ async fn publish_pending(chat: &Chat) -> Result<bool, ()> {
         .await
         .map_err(|_| ())?;
     tx.commit().await.map_err(|_| ())?;
-    let mut generation = None;
-    let published = tokio::time::timeout(BROKER_TIMEOUT, async {
-        let (conn_gen, mut connection) = chat.broker_connection().await?;
-        generation = Some(conn_gen);
-        publishes.query_async::<()>(&mut connection).await
-    })
-    .await;
-    if !matches!(published, Ok(Ok(()))) {
-        chat.discard_broker_connection(generation).await;
-        tracing::warn!(
-            event_name = "chat_broker_publish_degraded",
-            count,
-            "outbox batch committed; broker publish failed (gateways will replay via head poll)"
-        );
-    }
     crate::embeds::spawn(chat, jobs);
     tracing::info!(
         event_name = "chat_published",

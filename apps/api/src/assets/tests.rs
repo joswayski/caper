@@ -1770,21 +1770,28 @@ async fn exercise_media_privacy(
         let completed = if mime == "video/mp4" {
             assert_eq!(first.unwrap_err().status, StatusCode::CONFLICT);
             // The HTTP response must not cancel the worker. Let it publish
-            // without another complete request restarting the work.
+            // without another complete request restarting the work; wait for
+            // the DB commit that follows the object upload too.
             tokio::time::timeout(Duration::from_secs(5), async {
-                while !store.lock().unwrap().contains_key(&original_key(id)) {
+                loop {
+                    if store.lock().unwrap().contains_key(&original_key(id)) {
+                        match complete(
+                            State(state.clone()),
+                            Extension(owner.clone()),
+                            Path(id.to_owned()),
+                            Query(CompletionOptions::default()),
+                        )
+                        .await
+                        {
+                            Err(err) if err.status == StatusCode::CONFLICT => {}
+                            other => return other,
+                        }
+                    }
                     tokio::time::sleep(Duration::from_millis(50)).await;
                 }
             })
             .await
-            .expect("background cleaning must survive its HTTP response");
-            complete(
-                State(state.clone()),
-                Extension(owner.clone()),
-                Path(id.to_owned()),
-                Query(CompletionOptions::default()),
-            )
-            .await
+            .expect("background cleaning must survive its HTTP response")
         } else {
             first
         };

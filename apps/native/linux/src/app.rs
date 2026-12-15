@@ -95,7 +95,7 @@ mod scheduling;
 #[path = "screens.rs"]
 mod screens;
 #[path = "settings.rs"]
-mod settings;
+pub(crate) mod settings;
 #[path = "switcher.rs"]
 mod switcher;
 #[path = "updates.rs"]
@@ -4772,7 +4772,11 @@ impl App {
                 return;
             }
             let reply_quote = if thread {
-                state.thread.as_mut().and_then(|thread| thread.reply.take())
+                state
+                    .thread
+                    .as_mut()
+                    .and_then(|thread| thread.reply.take())
+                    .map(|quote| *quote)
             } else {
                 match &state.compose {
                     Some(Compose::Reply { quote, .. }) => Some((**quote).clone()),
@@ -4862,6 +4866,7 @@ impl App {
             };
             let retried = {
                 let mut state = app.state.borrow_mut();
+                let token = state.token.clone();
                 if state.generation != generation || state.status != "Live" {
                     false
                 } else if let Some(chat_token) =
@@ -4874,11 +4879,8 @@ impl App {
                     pending.unconfirmed = false;
                     pending.retry_scheduled = false;
                     pending.retry_attempts += 1;
-                    app.worker.send(pending.outgoing.command(
-                        state.generation,
-                        state.token.clone(),
-                        chat_token,
-                    ));
+                    app.worker
+                        .send(pending.outgoing.command(generation, token, chat_token));
                     state.send_error = None;
                     true
                 } else {
@@ -6506,7 +6508,7 @@ impl App {
                                     if let Some(thread) = state.thread.as_mut().filter(|thread| {
                                         thread.root == root && thread.reply.is_none()
                                     }) {
-                                        thread.reply = Some(quote);
+                                        thread.reply = Some(Box::new(quote));
                                     }
                                 } else if state.compose.is_none() {
                                     state.compose = Some(Compose::Reply {
