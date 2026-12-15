@@ -269,15 +269,24 @@ final class SpaceGlowTests: XCTestCase {
         XCTAssertGreaterThan(SpaceGlow.shadeNav(underFooter, 168, 140, 0.5)[3], 0.85)
         // Off-screen space draws a tapered comet tail reaching smoothly into railBottom and hitting zero at the edge.
         let nearRow = SpaceGlow.shadeNav(underFooter, 59.5, 175, 0.5)[3]
-        let midTail = SpaceGlow.shadeNav(underFooter, 59.5, 310, 0.5)[3]
-        let lowerTail = SpaceGlow.shadeNav(underFooter, 59.5, 420, 0.5)[3]
+        let midTail = SpaceGlow.shadeNav(underFooter, 59.5, 360, 0.5)[3]
+        let lowerTail = SpaceGlow.shadeNav(underFooter, 59.5, 425, 0.5)[3]
         let atFooter = SpaceGlow.shadeNav(underFooter, 59.5, 469, 0.5)[3]
-        XCTAssertGreaterThan(nearRow, 0.4)
-        XCTAssertGreaterThan(nearRow, midTail)
+        XCTAssertGreaterThan(nearRow, 0.85)
+        XCTAssertGreaterThanOrEqual(nearRow, midTail)
         XCTAssertGreaterThan(midTail, lowerTail)
-        XCTAssertGreaterThan(lowerTail, 0.05)
+        XCTAssertGreaterThan(lowerTail, 0.2)
         XCTAssertGreaterThan(lowerTail, atFooter)
         XCTAssertLessThan(atFooter, 0.01)
+        // Above headerHeight, an off-screen-above seam filament keeps its right halo symmetric with its left.
+        var offAbove = underFooter
+        offAbove.spaceY = -180; offAbove.spaceUpper = -180; offAbove.spaceLower = -180
+        offAbove.rowY = 260; offAbove.rowUpper = 260; offAbove.rowLower = 260
+        let leftSeam = SpaceGlow.shadeNav(offAbove, 53, 35, 0.5)[3]
+        let rightSeam = SpaceGlow.shadeNav(offAbove, 66, 35, 0.5)[3]
+        XCTAssertGreaterThan(leftSeam, 0.01)
+        XCTAssertGreaterThan(rightSeam, leftSeam * 0.8)
+        XCTAssertLessThan(SpaceGlow.shadeNav(offAbove, 140, 35, 0.5)[3], 0.01)
         // Outer haze drops to zero before NAV_MARGIN and at the outer edge (no hard box cutoff).
         XCTAssertLessThan(SpaceGlow.shadeNav(underFooter, 168, 140 + 16 + 24, 0.5)[3], 1e-4)
         XCTAssertLessThan(SpaceGlow.shadeNav(underFooter, underFooter.totalWidth - 0.1, 140, 0.5)[3], 1e-3)

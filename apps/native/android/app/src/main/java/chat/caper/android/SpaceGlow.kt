@@ -761,9 +761,10 @@ internal object SpaceGlow {
         if (bridgeVis > 0.005f && (spBodyVis > 0.005f || rowBodyVis > 0.005f)) {
             val vDist = abs(ys - yc)
             val dir = if (yc >= ys) 1f else -1f
-            val goo = 1f - smoothstep(10f, 105f, vDist)
-            val gooSoft = goo * goo * (3f - 2f * goo)
-            val farTight = smoothstep(95f, 230f, vDist)
+            val gooU = ((vDist - 4f) / 200f).coerceIn(0f, 1f)
+            val goo = 1f - gooU
+            val gooSoft = goo * goo
+            val farTight = smoothstep(60f, 230f, vDist)
             val baseTurn = min(vDist * 0.45f, mix(14f, 5.5f, farTight))
             val turn = mix(baseTurn, min(max(vDist * 0.45f, 10f), 15f), activeOffFrac)
             val yMidS = ys + dir * turn
@@ -806,7 +807,7 @@ internal object SpaceGlow {
             if (drawSpaceBend) { by0 = min(by0, min(yElbowS, yElbowMidS)); by1 = max(by1, max(yElbowS, yElbowMidS)) }
             if (drawRowBend) { by0 = min(by0, min(yElbowC, yElbowMidC)); by1 = max(by1, max(yElbowC, yElbowMidC)) }
             if (by0 <= by1) {
-                val pad = mix(VEIN_THICK, 10f, gooSoft) * bridgeVis * spRoom * rowRoom + NAV_MARGIN
+                val pad = mix(VEIN_THICK, 9.2f, gooSoft) * bridgeVis * spRoom * rowRoom + NAV_MARGIN
                 include(by0 - pad, by1 + pad, min(xLeft, seamX) - pad, max(xRight, seamX) + pad)
             }
         }
@@ -819,10 +820,6 @@ internal object SpaceGlow {
 
     /** Reference CPU shade for the unified navigation glow (matches `space_glow.rs::shade_nav`). */
     fun shadeNav(f: NavFrame, px: Float, py: Float, pixel: Float = 0.5f): FloatArray {
-        val inSidebar = smoothstep(f.railWidth + 2.5f, f.railWidth + 7f, px)
-        val sidebarMask = mix(1f, smoothstep(f.headerHeight - 1f, f.headerHeight + 4f, py), inSidebar)
-        if (sidebarMask < 0.002f) return FloatArray(4)
-
         val railTop = f.railTop
         val railBottom = if (f.railBottom > 0f) min(f.railBottom, f.stageHeight) else f.stageHeight
         val hasFooter = railBottom < f.stageHeight - 1f
@@ -891,10 +888,11 @@ internal object SpaceGlow {
                     hasBridgeHere = true
                     val vDist = abs(ys - yc)
                     val dir = if (yc >= ys) 1f else -1f
-                    val goo = 1f - smoothstep(10f, 105f, vDist)
-                    val gooSoft = goo * goo * (3f - 2f * goo)
+                    val gooU = ((vDist - 4f) / 200f).coerceIn(0f, 1f)
+                    val goo = 1f - gooU
+                    val gooSoft = goo * goo
                     gooSoftVal = gooSoft
-                    val farTight = smoothstep(95f, 230f, vDist)
+                    val farTight = smoothstep(60f, 230f, vDist)
                     val baseTurn = min(vDist * 0.45f, mix(14f, 5.5f, farTight))
                     val turn = mix(baseTurn, min(max(vDist * 0.45f, 10f), 15f), activeOffFrac)
                     val yMidS = ys + dir * turn
@@ -924,9 +922,9 @@ internal object SpaceGlow {
                     }
                     alongMax = max(spAlong * spOffFrac, rowAlong * rowOffFrac)
 
-                    val spW = mix(1f, 0.85f * max(0f, 1f - smoothstep(0.28f, 1f, spAlong)).pow(1.05f), spOffFrac)
-                    val rowW = mix(1f, 0.85f * max(0f, 1f - smoothstep(0.28f, 1f, rowAlong)).pow(1.05f), rowOffFrac)
-                    val conduitThick = mix(VEIN_THICK, 10f, gooSoft) * bridgeVis * spW * rowW * spRoom * rowRoom
+                    val spW = mix(1f, 0.92f * max(0f, 1f - smoothstep(0.50f, 1f, spAlong)).pow(0.85f), spOffFrac)
+                    val rowW = mix(1f, 0.92f * max(0f, 1f - smoothstep(0.50f, 1f, rowAlong)).pow(0.85f), rowOffFrac)
+                    val conduitThick = mix(VEIN_THICK, 9.2f, gooSoft) * bridgeVis * spW * rowW * spRoom * rowRoom
 
                     val elbowTuck = smoothstep(0.05f, 0.65f, spOffFrac)
                     val xLeft = mix(xLeftRaw, seamX, elbowTuck)
@@ -948,27 +946,27 @@ internal object SpaceGlow {
                         dPath = min(dPath, sdSeg(px, py, seamX, yVeinA, seamX, yVeinB))
                     }
                     val dBridge = dPath - conduitThick
-                    val kJoin = mix(mix(7.5f, 4.2f, farTight), 13.5f, goo) * pairVis * spRoom * rowRoom + 0.01f
+                    val kJoin = mix(mix(7.5f, 4.2f, farTight), 12.5f, gooSoft) * pairVis * spRoom * rowRoom + 0.01f
                     val dWithSpace = if (spBodyVis > 0.005f) smin(dSpace, dBridge, kJoin) else dBridge
                     d = smin(dRow, dWithSpace, kJoin)
 
                     val spFade = if (spOffFrac > 0.001f) {
-                        val tCurve = 1f - smoothstep(0.38f, 1f, spAlong)
+                        val tCurve = 1f - smoothstep(0.62f, 1f, spAlong)
                         val edgeFeather = if (spOffBot) {
-                            1f - smoothstep(railBottom - 34f, railBottom - 1f, py)
+                            1f - smoothstep(railBottom - 18f, railBottom - 1f, py)
                         } else {
-                            smoothstep(railTop + 1f, railTop + 34f, py)
+                            smoothstep(railTop + 1f, railTop + 18f, py)
                         }
-                        mix(1f, max(0f, tCurve).pow(1.20f), spOffFrac) * edgeFeather * spRoom
+                        mix(1f, max(0f, tCurve).pow(0.82f), spOffFrac) * edgeFeather * spRoom
                     } else 1f
                     val rowFade = if (rowOffFrac > 0.001f) {
-                        val tCurve = 1f - smoothstep(0.38f, 1f, rowAlong)
+                        val tCurve = 1f - smoothstep(0.62f, 1f, rowAlong)
                         val edgeFeather = if (rowOffBot) {
-                            1f - smoothstep(f.stageHeight - 34f, f.stageHeight - 1f, py)
+                            1f - smoothstep(f.stageHeight - 18f, f.stageHeight - 1f, py)
                         } else {
-                            smoothstep(f.headerHeight + 1f, f.headerHeight + 34f, py)
+                            smoothstep(f.headerHeight + 1f, f.headerHeight + 18f, py)
                         }
-                        mix(1f, max(0f, tCurve).pow(1.20f), rowOffFrac) * edgeFeather * rowRoom
+                        mix(1f, max(0f, tCurve).pow(0.82f), rowOffFrac) * edgeFeather * rowRoom
                     } else 1f
                     tailFade = spFade * rowFade
                 } else {
@@ -1070,6 +1068,12 @@ internal object SpaceGlow {
                 onSeam * rowBelowFoot * aboveRowFoot * onSidebar * pairVis
             } else 0f
             mix(railViewMask, 1f, max(keepRow, keepDownConduit))
+        } else 1f
+        val sidebarMask = if (py < f.headerHeight + 4f) {
+            val dSeam = min(dSpace, dPath)
+            val rowDominates = 1f - smoothstep(dSeam - 6f, dSeam + 6f, dRow)
+            val inSidebar = smoothstep(f.railWidth + 2.5f, f.railWidth + 7f, px)
+            mix(1f, smoothstep(f.headerHeight - 1f, f.headerHeight + 4f, py), inSidebar * rowDominates)
         } else 1f
         val mask = sidebarMask * bridgeMask * railMask
         if (mask < 0.002f) return FloatArray(4)
@@ -1671,10 +1675,6 @@ half4 main(float2 fragCoord) {
     float px = leftOffset + fragCoord.x / density;
     float py = topOffset + fragCoord.y / density;
 
-    float inSidebar = smoothstepClamped(railWidth + 2.5, railWidth + 7.0, px);
-    float sidebarMask = mix(1.0, smoothstepClamped(headerHeight - 1.0, headerHeight + 4.0, py), inSidebar);
-    if (sidebarMask < 0.002) return half4(0.0);
-
     float railBot = railBottom > 0.0 ? min(railBottom, stageHeight) : stageHeight;
     bool hasFooter = railBot < stageHeight - 1.0;
     float spPres = clamp(spacePresence, 0.0, 1.0);
@@ -1742,10 +1742,11 @@ half4 main(float2 fragCoord) {
                 hasBridgeHere = true;
                 float vDist = abs(spaceY - rowY);
                 float dir = rowY >= spaceY ? 1.0 : -1.0;
-                float goo = 1.0 - smoothstepClamped(10.0, 105.0, vDist);
-                float gooSoft = goo * goo * (3.0 - 2.0 * goo);
+                float gooU = clamp((vDist - 4.0) / 200.0, 0.0, 1.0);
+                float goo = 1.0 - gooU;
+                float gooSoft = goo * goo;
                 gooSoftVal = gooSoft;
-                float farTight = smoothstepClamped(95.0, 230.0, vDist);
+                float farTight = smoothstepClamped(60.0, 230.0, vDist);
                 float baseTurn = min(vDist * 0.45, mix(14.0, 5.5, farTight));
                 float turn = mix(baseTurn, min(max(vDist * 0.45, 10.0), 15.0), activeOffFrac);
                 float yMidS = spaceY + dir * turn;
@@ -1779,9 +1780,9 @@ half4 main(float2 fragCoord) {
                 }
                 alongMax = max(spAlong * spOffFrac, rowAlong * rowOffFrac);
 
-                float spW = mix(1.0, 0.85 * pow(max(0.0, 1.0 - smoothstepClamped(0.28, 1.0, spAlong)), 1.05), spOffFrac);
-                float rowW = mix(1.0, 0.85 * pow(max(0.0, 1.0 - smoothstepClamped(0.28, 1.0, rowAlong)), 1.05), rowOffFrac);
-                float conduitThick = mix(NAV_VEIN_THICK, 10.0, gooSoft) * bridgeVis * spW * rowW * spRoom * rowRoom;
+                float spW = mix(1.0, 0.92 * pow(max(0.0, 1.0 - smoothstepClamped(0.50, 1.0, spAlong)), 0.85), spOffFrac);
+                float rowW = mix(1.0, 0.92 * pow(max(0.0, 1.0 - smoothstepClamped(0.50, 1.0, rowAlong)), 0.85), rowOffFrac);
+                float conduitThick = mix(NAV_VEIN_THICK, 9.2, gooSoft) * bridgeVis * spW * rowW * spRoom * rowRoom;
 
                 float elbowTuck = smoothstepClamped(0.05, 0.65, spOffFrac);
                 float xLeft = mix(xLeftRaw, seamX, elbowTuck);
@@ -1804,25 +1805,25 @@ half4 main(float2 fragCoord) {
                     dPath = min(dPath, sdSeg(p, float2(seamX, yVeinA), float2(seamX, yVeinB)));
                 }
                 float dBridge = dPath - conduitThick;
-                float kJoin = mix(mix(7.5, 4.2, farTight), 13.5, goo) * pairVis * spRoom * rowRoom + 0.01;
+                float kJoin = mix(mix(7.5, 4.2, farTight), 12.5, gooSoft) * pairVis * spRoom * rowRoom + 0.01;
                 float dWithSpace = spBodyVis > 0.005 ? smin(dSpace, dBridge, kJoin) : dBridge;
                 d = smin(dRow, dWithSpace, kJoin);
 
                 float spFade = 1.0;
                 if (spOffFrac > 0.001) {
-                    float tCurve = 1.0 - smoothstepClamped(0.38, 1.0, spAlong);
+                    float tCurve = 1.0 - smoothstepClamped(0.62, 1.0, spAlong);
                     float edgeFeather = spOffBot
-                        ? (1.0 - smoothstepClamped(railBot - 34.0, railBot - 1.0, py))
-                        : smoothstepClamped(railTop + 1.0, railTop + 34.0, py);
-                    spFade = mix(1.0, pow(max(0.0, tCurve), 1.20), spOffFrac) * edgeFeather * spRoom;
+                        ? (1.0 - smoothstepClamped(railBot - 18.0, railBot - 1.0, py))
+                        : smoothstepClamped(railTop + 1.0, railTop + 18.0, py);
+                    spFade = mix(1.0, pow(max(0.0, tCurve), 0.82), spOffFrac) * edgeFeather * spRoom;
                 }
                 float rowFade = 1.0;
                 if (rowOffFrac > 0.001) {
-                    float tCurve = 1.0 - smoothstepClamped(0.38, 1.0, rowAlong);
+                    float tCurve = 1.0 - smoothstepClamped(0.62, 1.0, rowAlong);
                     float edgeFeather = rowOffBot
-                        ? (1.0 - smoothstepClamped(stageHeight - 34.0, stageHeight - 1.0, py))
-                        : smoothstepClamped(headerHeight + 1.0, headerHeight + 34.0, py);
-                    rowFade = mix(1.0, pow(max(0.0, tCurve), 1.20), rowOffFrac) * edgeFeather * rowRoom;
+                        ? (1.0 - smoothstepClamped(stageHeight - 18.0, stageHeight - 1.0, py))
+                        : smoothstepClamped(headerHeight + 1.0, headerHeight + 18.0, py);
+                    rowFade = mix(1.0, pow(max(0.0, tCurve), 0.82), rowOffFrac) * edgeFeather * rowRoom;
                 }
                 tailFade = spFade * rowFade;
             } else {
@@ -1926,6 +1927,13 @@ half4 main(float2 fragCoord) {
             ? onSeam * rowBelowFoot * aboveRowFoot * onSidebar * pairVis
             : 0.0;
         railMask = mix(railViewMask, 1.0, max(keepRow, keepDownConduit));
+    }
+    float sidebarMask = 1.0;
+    if (py < headerHeight + 4.0) {
+        float dSeam = min(dSpace, dPath);
+        float rowDominates = 1.0 - smoothstepClamped(dSeam - 6.0, dSeam + 6.0, dRow);
+        float inSidebar = smoothstepClamped(railWidth + 2.5, railWidth + 7.0, px);
+        sidebarMask = mix(1.0, smoothstepClamped(headerHeight - 1.0, headerHeight + 4.0, py), inSidebar * rowDominates);
     }
     float mask = sidebarMask * bridgeMask * railMask;
     if (mask < 0.002) return half4(0.0);

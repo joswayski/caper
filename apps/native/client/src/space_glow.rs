@@ -1278,13 +1278,12 @@ impl<'a> NavScene<'a> {
         let v_dist = (y_s - y_c).abs();
         let dir = if y_c >= y_s { 1.0 } else { -1.0 };
 
-        // Gradual gooeyness ramp over the first 1-3 channels (10..105pt), then smoothly
-        // tightens the corner bends further down (95..230pt) into a crisper, straighter fiber.
-        // When either end scrolls off-screen, relax the corner turn so the comet filament
-        // sweeps organically out of the visible pill or tile.
-        let goo = 1.0 - smoothstep(10.0, 105.0, v_dist);
-        let goo_soft = goo * goo * (3.0 - 2.0 * goo);
-        let far_tight = smoothstep(95.0, 230.0, v_dist);
+        // Progressive thickness taper from aligned liquid merge down to a crisp seam fiber
+        // over ~200pt so adjacent levels thin gradually instead of jumping between levels 2 and 3.
+        let goo_u = ((v_dist - 4.0) / 200.0).clamp(0.0, 1.0);
+        let goo = 1.0 - goo_u;
+        let goo_soft = goo * goo;
+        let far_tight = smoothstep(60.0, 230.0, v_dist);
         let bridge_vis = smoothstep(0.15, 0.62, pair_vis);
 
         let base_turn = (v_dist * 0.45).min(mix(14.0, 5.5, far_tight));
@@ -1386,9 +1385,9 @@ impl<'a> NavScene<'a> {
             && row_room > 0.01
             && (y_vein_a - y_vein_b).abs() > 0.5;
 
-        let conduit_thick = mix(VEIN_THICK, 10.0, goo_soft) * bridge_vis * sp_room * row_room;
+        let conduit_thick = mix(VEIN_THICK, 9.2, goo_soft) * bridge_vis * sp_room * row_room;
         let k_join =
-            mix(mix(7.5, 4.2, far_tight), 13.5, goo) * pair_vis * sp_room * row_room + 0.01;
+            mix(mix(7.5, 4.2, far_tight), 12.5, goo_soft) * pair_vis * sp_room * row_room + 0.01;
 
         let blend_center = pair_vis * 0.5;
         let center_x = mix(f.row_x, (f.space_x + f.row_x) * 0.5, blend_center);
@@ -1565,39 +1564,39 @@ impl<'a> NavScene<'a> {
 
         let sp_w = mix(
             1.0,
-            0.85 * (1.0 - smoothstep(0.28, 1.0, line.sp_along))
+            0.92 * (1.0 - smoothstep(0.50, 1.0, line.sp_along))
                 .max(0.0)
-                .powf(1.05),
+                .powf(0.85),
             self.sp_off_frac,
         );
         let row_w = mix(
             1.0,
-            0.85 * (1.0 - smoothstep(0.28, 1.0, line.row_along))
+            0.92 * (1.0 - smoothstep(0.50, 1.0, line.row_along))
                 .max(0.0)
-                .powf(1.05),
+                .powf(0.85),
             self.row_off_frac,
         );
         line.conduit_thick = self.conduit_thick * sp_w * row_w;
 
         let sp_fade = if self.sp_off_frac > 0.001 {
-            let t_curve = 1.0 - smoothstep(0.38, 1.0, line.sp_along);
+            let t_curve = 1.0 - smoothstep(0.62, 1.0, line.sp_along);
             let edge_feather = if self.sp_off_bot {
-                1.0 - smoothstep(self.rail_bottom - 34.0, self.rail_bottom - 1.0, py)
+                1.0 - smoothstep(self.rail_bottom - 18.0, self.rail_bottom - 1.0, py)
             } else {
-                smoothstep(self.rail_top + 1.0, self.rail_top + 34.0, py)
+                smoothstep(self.rail_top + 1.0, self.rail_top + 18.0, py)
             };
-            mix(1.0, t_curve.max(0.0).powf(1.20), self.sp_off_frac) * edge_feather * self.sp_room
+            mix(1.0, t_curve.max(0.0).powf(0.82), self.sp_off_frac) * edge_feather * self.sp_room
         } else {
             1.0
         };
         let row_fade = if self.row_off_frac > 0.001 {
-            let t_curve = 1.0 - smoothstep(0.38, 1.0, line.row_along);
+            let t_curve = 1.0 - smoothstep(0.62, 1.0, line.row_along);
             let edge_feather = if self.row_off_bot {
-                1.0 - smoothstep(self.f.stage_height - 34.0, self.f.stage_height - 1.0, py)
+                1.0 - smoothstep(self.f.stage_height - 18.0, self.f.stage_height - 1.0, py)
             } else {
-                smoothstep(self.f.header_height + 1.0, self.f.header_height + 34.0, py)
+                smoothstep(self.f.header_height + 1.0, self.f.header_height + 18.0, py)
             };
-            mix(1.0, t_curve.max(0.0).powf(1.20), self.row_off_frac) * edge_feather * self.row_room
+            mix(1.0, t_curve.max(0.0).powf(0.82), self.row_off_frac) * edge_feather * self.row_room
         } else {
             1.0
         };
@@ -1660,11 +1659,6 @@ impl<'a> NavScene<'a> {
     fn shade_px(&self, l: &NavLine, px: f32) -> [f32; 4] {
         let f = self.f;
         let py = l.py;
-        let in_sidebar = smoothstep(f.rail_width + 2.5, f.rail_width + 7.0, px);
-        let sidebar_mask = mix(1.0, l.sidebar_mask_y, in_sidebar);
-        if sidebar_mask < 0.002 {
-            return [0.0; 4];
-        }
 
         let d_row = if self.row_pres > 0.005 {
             self.row_body.sdf(px, py, l.row_off) + self.row_vanish_total
@@ -1868,6 +1862,14 @@ impl<'a> NavScene<'a> {
                 0.0
             };
             mix(l.rail_view_mask, 1.0, keep_row.max(keep_down_conduit))
+        } else {
+            1.0
+        };
+        let sidebar_mask = if py < f.header_height + 4.0 {
+            let d_seam = d_space.min(d_path);
+            let row_dominates = 1.0 - smoothstep(d_seam - 6.0, d_seam + 6.0, d_row);
+            let in_sidebar = smoothstep(f.rail_width + 2.5, f.rail_width + 7.0, px);
+            mix(1.0, l.sidebar_mask_y, in_sidebar * row_dominates)
         } else {
             1.0
         };
@@ -2409,20 +2411,30 @@ mod tests {
             a_in > a_just_off && a_just_off > a_far && a_far > 0.05,
             "{a_in} {a_just_off} {a_far}"
         );
-        // Far off-screen: the comet tail reaches toward the top rail edge, tapering monotonically
-        // from the channel elbow and dissolving cleanly to zero at the edge.
+        // Far off-screen: the comet tail stays luminous further toward the top rail edge,
+        // tapers monotonically across the final stretch, and dissolves cleanly to zero at the edge.
         let near_row = sample(-200.0, 230.0);
-        let mid_tail = sample(-200.0, 130.0);
-        let near_tip = sample(-200.0, 40.0);
+        let upper_mid = sample(-200.0, 80.0);
+        let near_tip = sample(-200.0, 35.0);
         let at_edge = sample(-200.0, 2.0);
         assert!(
-            near_row > 0.45
-                && near_row > mid_tail
-                && mid_tail > near_tip
-                && near_tip > 0.05
+            near_row > 0.85
+                && near_row >= upper_mid
+                && upper_mid > near_tip
+                && near_tip > 0.2
                 && at_edge < 0.01,
-            "{near_row} {mid_tail} {near_tip} {at_edge}"
+            "{near_row} {upper_mid} {near_tip} {at_edge}"
         );
+        // Header seam continuity: above header_height, the right side of the seam halo continues
+        // symmetrically beside the space title while the header interior stays clear.
+        let off_above = nav_frame(-200.0, 260.0, 1.0, 1.0);
+        let left_seam = shade_nav(&off_above, 53.0, 35.0, 0.5)[3];
+        let right_seam = shade_nav(&off_above, 66.0, 35.0, 0.5)[3];
+        assert!(
+            left_seam > 0.01 && right_seam > left_seam * 0.8,
+            "expected symmetric seam halo past header: left={left_seam} right={right_seam}"
+        );
+        assert!(shade_nav(&off_above, 140.0, 35.0, 0.5)[3] < 0.01);
         // Outer haze hits zero inside NAV_MARGIN (no rectangular box cliff) and at outer edges.
         let f = nav_frame(27.0, 140.0, 1.0, 1.0);
         assert!(shade_nav(&f, 170.0, 140.0 + 16.0 + 24.0, 0.5)[3] < 1e-4);
@@ -2451,14 +2463,14 @@ mod tests {
         assert_eq!(shade_nav(&under_footer, 59.5, 520.0, 0.5)[3], 0.0);
         assert_eq!(shade_nav(&under_footer, 78.0, 500.0, 0.5)[3], 0.0);
         let a_near_row = shade_nav(&under_footer, 59.5, 175.0, 0.5)[3];
-        let a_mid = shade_nav(&under_footer, 59.5, 310.0, 0.5)[3];
-        let a_lower = shade_nav(&under_footer, 59.5, 420.0, 0.5)[3];
+        let a_mid = shade_nav(&under_footer, 59.5, 360.0, 0.5)[3];
+        let a_lower = shade_nav(&under_footer, 59.5, 425.0, 0.5)[3];
         let a_at_footer = shade_nav(&under_footer, 59.5, 469.0, 0.5)[3];
         assert!(
-            a_near_row > 0.4
-                && a_near_row > a_mid
+            a_near_row > 0.85
+                && a_near_row >= a_mid
                 && a_mid > a_lower
-                && a_lower > 0.05
+                && a_lower > 0.2
                 && a_lower > a_at_footer
                 && a_at_footer < 0.01,
             "expected monotonic taper reaching rail_bottom and fading cleanly to zero: {a_near_row} {a_mid} {a_lower} {a_at_footer}"

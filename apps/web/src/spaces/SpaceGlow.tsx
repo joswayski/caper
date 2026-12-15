@@ -393,9 +393,7 @@ float deformedBox(vec2 p, vec2 pos, vec2 halfSz, float upper, float lower, float
 
 void main() {
   vec2 p = vec2(gl_FragCoord.x, uBuffer - gl_FragCoord.y) / uScale + vec2(uLeft, uTop);
-  float inSidebar = ss(uRailW + 2.5, uRailW + 7.0, p.x);
-  float sidebarMask = mix(1.0, ss(uHeaderH - 1.0, uHeaderH + 4.0, p.y), inSidebar);
-  if (sidebarMask < 0.002) { gl_FragColor = vec4(0.); return; }
+  float sidebarMask = 1.0;
 
   float railBot = uRailBot > 0.0 ? min(uRailBot, uStageH) : uStageH;
   bool hasFooter = railBot < uStageH - 1.0;
@@ -466,11 +464,12 @@ void main() {
       float vDist = abs(yS - yC);
       float dir = yC >= yS ? 1.0 : -1.0;
 
-      // Gradual taper over channels 1-3 (10..105px), then crisp straightening further down (95..230px).
-      // When either end scrolls off-screen, relax the corner turn so the comet filament sweeps cleanly.
-      float goo = 1.0 - ss(10., 105., vDist);
-      float gooSoft = goo * goo * (3. - 2. * goo);
-      float farTight = ss(95., 230., vDist);
+      // Progressive thickness taper from aligned liquid merge down to a crisp seam fiber
+      // over ~200px so adjacent levels thin gradually instead of jumping between levels 2 and 3.
+      float gooU = clamp((vDist - 4.0) / 200.0, 0.0, 1.0);
+      float goo = 1.0 - gooU;
+      float gooSoft = goo * goo;
+      float farTight = ss(60., 230., vDist);
       float bridgeVis = ss(0.15, 0.62, pairVis);
 
       if (bridgeVis > 0.005 && (spBodyVis > 0.005 || rowBodyVis > 0.005)) {
@@ -508,9 +507,9 @@ void main() {
         }
         alongMax = max(spAlong * spOffFrac, rowAlong * rowOffFrac);
 
-        float spW = mix(1.0, 0.85 * pow(max(0.0, 1.0 - ss(0.28, 1.0, spAlong)), 1.05), spOffFrac);
-        float rowW = mix(1.0, 0.85 * pow(max(0.0, 1.0 - ss(0.28, 1.0, rowAlong)), 1.05), rowOffFrac);
-        float conduitThick = mix(VEIN_THICK, 10.0, gooSoft) * bridgeVis * spW * rowW * spRoom * rowRoom;
+        float spW = mix(1.0, 0.92 * pow(max(0.0, 1.0 - ss(0.50, 1.0, spAlong)), 0.85), spOffFrac);
+        float rowW = mix(1.0, 0.92 * pow(max(0.0, 1.0 - ss(0.50, 1.0, rowAlong)), 0.85), rowOffFrac);
+        float conduitThick = mix(VEIN_THICK, 9.2, gooSoft) * bridgeVis * spW * rowW * spRoom * rowRoom;
 
         float elbowTuck = ss(0.05, 0.65, spOffFrac);
         float xLeft = mix(xLeftRaw, seamX, elbowTuck);
@@ -532,25 +531,25 @@ void main() {
           dPath = min(dPath, sdSeg(p, vec2(seamX, yVeinA), vec2(seamX, yVeinB)));
         }
         float dBridge = dPath - conduitThick;
-        float kJoin = mix(mix(7.5, 4.2, farTight), 13.5, goo) * pairVis * spRoom * rowRoom + 0.01;
+        float kJoin = mix(mix(7.5, 4.2, farTight), 12.5, gooSoft) * pairVis * spRoom * rowRoom + 0.01;
         float dWithSpace = spBodyVis > 0.005 ? smin(dSpace, dBridge, kJoin) : dBridge;
         d = smin(dRow, dWithSpace, kJoin);
 
         float spFade = 1.0;
         if (spOffFrac > 0.001) {
-          float tCurve = 1.0 - ss(0.38, 1.0, spAlong);
+          float tCurve = 1.0 - ss(0.62, 1.0, spAlong);
           float edgeFeather = spOffBot
-            ? (1.0 - ss(railBot - 34.0, railBot - 1.0, p.y))
-            : ss(uRailTop + 1.0, uRailTop + 34.0, p.y);
-          spFade = mix(1.0, pow(max(0.0, tCurve), 1.20), spOffFrac) * edgeFeather * spRoom;
+            ? (1.0 - ss(railBot - 18.0, railBot - 1.0, p.y))
+            : ss(uRailTop + 1.0, uRailTop + 18.0, p.y);
+          spFade = mix(1.0, pow(max(0.0, tCurve), 0.82), spOffFrac) * edgeFeather * spRoom;
         }
         float rowFade = 1.0;
         if (rowOffFrac > 0.001) {
-          float tCurve = 1.0 - ss(0.38, 1.0, rowAlong);
+          float tCurve = 1.0 - ss(0.62, 1.0, rowAlong);
           float edgeFeather = rowOffBot
-            ? (1.0 - ss(uStageH - 34.0, uStageH - 1.0, p.y))
-            : ss(uHeaderH + 1.0, uHeaderH + 34.0, p.y);
-          rowFade = mix(1.0, pow(max(0.0, tCurve), 1.20), rowOffFrac) * edgeFeather * rowRoom;
+            ? (1.0 - ss(uStageH - 18.0, uStageH - 1.0, p.y))
+            : ss(uHeaderH + 1.0, uHeaderH + 18.0, p.y);
+          rowFade = mix(1.0, pow(max(0.0, tCurve), 0.82), rowOffFrac) * edgeFeather * rowRoom;
         }
         tailFade = spFade * rowFade;
       } else {
@@ -649,6 +648,12 @@ void main() {
       ? onSeam * rowBelowFoot * aboveRowFoot * onSidebar * spPres * rowPres
       : 0.0;
     railMask = mix(railViewMask, 1.0, max(keepRow, keepDownConduit));
+  }
+  if (p.y < uHeaderH + 4.0) {
+    float dSeam = min(dSpace, dPath);
+    float rowDominates = 1.0 - ss(dSeam - 6.0, dSeam + 6.0, dRow);
+    float inSidebar = ss(uRailW + 2.5, uRailW + 7.0, p.x);
+    sidebarMask = mix(1.0, ss(uHeaderH - 1.0, uHeaderH + 4.0, p.y), inSidebar * rowDominates);
   }
   float mask = sidebarMask * bridgeMask * railMask;
   if (mask < 0.002) { gl_FragColor = vec4(0.); return; }
