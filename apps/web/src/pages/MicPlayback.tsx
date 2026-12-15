@@ -615,20 +615,22 @@ export default function MicPlayback({
           <h4 id="mic-test-heading">Microphone check</h4>
           <p className="mic-test-copy">Only you can hear this. Compare Natural and Enhanced audio.</p>
         </div>
-        {recording && !finishing ? (
-          <p className="recording-clock" role="status">
-            <i aria-hidden="true" />
-            {elapsed.toFixed(1)}s
-          </p>
-        ) : finishing ? (
-          <span className="mic-clock-readout" role="status">
-            Finishing…
-          </span>
-        ) : hasClip ? (
-          <span className="mic-clock-readout">
-            {playing ? `${formatSeconds(progress * duration)} / ${formatSeconds(duration)}` : formatSeconds(duration)}
-          </span>
-        ) : null}
+        <div className="mic-test-clock-slot">
+          {recording && !finishing ? (
+            <p className="recording-clock" role="status">
+              <i aria-hidden="true" />
+              {elapsed.toFixed(1)}s
+            </p>
+          ) : finishing ? (
+            <span className="mic-clock-readout" role="status">
+              Finishing…
+            </span>
+          ) : hasClip ? (
+            <span className="mic-clock-readout">
+              {playing ? `${formatSeconds(progress * duration)} / ${formatSeconds(duration)}` : formatSeconds(duration)}
+            </span>
+          ) : null}
+        </div>
       </div>
 
       <div className={`mic-studio-stage${recording && !finishing ? " is-recording" : ""}${hasClip ? " has-clip" : ""}`}>

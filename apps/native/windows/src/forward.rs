@@ -576,7 +576,14 @@ impl Dialog {
         // card grows to the window (16 DIP margins) so a picture leaves room
         // for the destinations.
         let footer = if picker { 124.0 } else { 16.0 };
-        let bh = y.max(48.0).min((h - 92.0 - footer).max(40.0));
+        let max_bh = (h - 92.0 - footer).max(40.0);
+        // The destination picker keeps a fixed body height so loading and
+        // filtering destinations never jump the dialog or search field.
+        let bh = if picker {
+            520.0_f32.min(max_bh)
+        } else {
+            y.max(48.0).min(max_bh)
+        };
         let ch = bh + 60.0 + footer;
         let (cx, cy) = ((w - cw) / 2.0, (h - ch) / 2.0);
         self.card = (cx, cy, cw, ch);

@@ -144,6 +144,7 @@ impl App {
         devices_title.set_xalign(0.0);
         header.append(&devices_title);
         let refresh = gtk::Button::with_label("Refresh devices");
+        refresh.set_width_request(132);
         header.append(&refresh);
         root.append(&header);
 
@@ -279,6 +280,8 @@ impl App {
 
         let elapsed = label("", &["muted", "small"]);
         elapsed.set_valign(gtk::Align::Center);
+        elapsed.set_xalign(1.0);
+        elapsed.set_width_request(84);
         studio_head.append(&elapsed);
         studio.append(&studio_head);
 
@@ -806,7 +809,6 @@ impl App {
             _ => String::new(),
         };
         dialog.elapsed.set_label(&elapsed_str);
-        dialog.elapsed.set_visible(!elapsed_str.is_empty());
         dialog.strength.set_sensitive(!matches!(
             state,
             MicrophoneState::Recording(_) | MicrophoneState::Finishing

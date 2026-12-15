@@ -224,7 +224,9 @@ impl Dialog {
                 }
             }
         }
-        let bh = y.min(390.0).min((h - 100.0).max(40.0));
+        // Fixed body height so switching emoji tabs or loading people never
+        // resizes or shifts the dialog and tab strip vertically.
+        let bh = 320.0_f32.min((h - 100.0).max(40.0));
         let ch = bh + 76.0;
         let (cx, cy) = ((w - cw) / 2.0, (h - ch) / 2.0);
         self.card = (cx, cy, cw, ch);

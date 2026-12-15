@@ -752,7 +752,7 @@ impl Dialog {
         let card_h = y + 2.0 * PAD;
         let (cx, cy) = (
             ((w - cw) / 2.0).round(),
-            ((h - card_h) / 2.0).max(16.0).round(),
+            crate::overlay::stable_top(&mut self.top, w, h, card_h, 16.0),
         );
         self.card = (cx, cy, cw, card_h);
         self.body = self.card;

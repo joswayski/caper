@@ -105,6 +105,7 @@ impl App {
             .modal(true)
             .title("Reactions")
             .default_width(320)
+            .default_height(360)
             .resizable(false)
             .build();
         window.add_css_class("caper");
@@ -136,7 +137,8 @@ impl App {
         root.append(
             &gtk::ScrolledWindow::builder()
                 .hscrollbar_policy(gtk::PolicyType::Never)
-                .propagate_natural_height(true)
+                .vexpand(true)
+                .min_content_height(220)
                 .max_content_height(280)
                 .child(&list)
                 .build(),

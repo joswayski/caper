@@ -239,7 +239,10 @@ impl Builder<'_> {
         } else {
             "Refresh devices"
         };
-        let refresh_w = self.width(refresh_label, Style::Label)? + 24.0;
+        let refresh_w = self
+            .width("Refresh devices", Style::Label)?
+            .max(self.width("Refreshing\u{2026}", Style::Label)?)
+            + 24.0;
         let heading_h = self.measure("Devices", Style::Section, self.inner - refresh_w - 8.0)?;
         self.place(
             "Devices",
@@ -347,7 +350,11 @@ impl Builder<'_> {
             } else {
                 "Test speakers"
             };
-            let bw = (self.width(test, Style::Label)? + 24.0).min(card_w);
+            let bw = (self
+                .width("Test speakers", Style::Label)?
+                .max(self.width("Stop speaker test", Style::Label)?)
+                + 24.0)
+                .min(card_w);
             self.push(
                 SPart::SpeakerTest,
                 (card_x, self.y, bw, super::BUTTON_H),
@@ -488,7 +495,16 @@ impl Builder<'_> {
                 Mic::Finishing => "Finishing\u{2026}",
                 _ => "Mic test",
             };
-            let action_w = self.width(action_label, Style::Label)? + 28.0;
+            let mut action_w = 0.0_f32;
+            for label in [
+                "Mic test",
+                "Stop recording",
+                "Connecting\u{2026}",
+                "Finishing\u{2026}",
+            ] {
+                action_w = action_w.max(self.width(label, Style::Label)?);
+            }
+            let action_w = action_w + 28.0;
             self.items.push(Item {
                 part: SPart::MicTest,
                 rect: (cx, self.y, action_w, CONTROLS_H),

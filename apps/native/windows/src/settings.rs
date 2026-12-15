@@ -45,6 +45,24 @@ pub mod support;
 
 const CARD_W: f32 = 560.0;
 const SETTINGS_CARD_W: f32 = 760.0;
+/// Fixed height for the tabbed Settings dialog so switching between categories
+/// never resizes or shifts the card vertically.
+const SETTINGS_CARD_H: f32 = 660.0;
+/// Fixed height for async-loading and filter-tabbed pages (Notifications inbox,
+/// What's new, Feedback, Audio test, Caper Clicker).
+const FIXED_PAGE_H: f32 = 600.0;
+
+fn card_height(page: Page, content_h: f32, h: f32) -> f32 {
+    let min_h = HEAD_H + 40.0;
+    let max_h = (h - 48.0).max(min_h);
+    match page {
+        Page::Settings => SETTINGS_CARD_H.min(max_h),
+        Page::Inbox | Page::WhatsNew | Page::Feedback | Page::AudioTest | Page::Clicker => {
+            FIXED_PAGE_H.min(max_h)
+        }
+        Page::Connection => (HEAD_H + content_h + PAD).clamp(min_h, max_h),
+    }
+}
 const NAV_W: f32 = 188.0;
 const NAV_ITEM_H: f32 = 34.0;
 const PAD: f32 = 24.0;
@@ -1076,15 +1094,7 @@ impl Settings {
             }
         }
         let content_h = b.y;
-        let min_settings_h = if self.page == Page::Settings {
-            520.0_f32.min(h - 48.0)
-        } else {
-            HEAD_H + 40.0
-        };
-        let card_h = (HEAD_H + content_h + PAD)
-            .max(min_settings_h)
-            .min(h - 48.0)
-            .max(HEAD_H + 40.0);
+        let card_h = card_height(self.page, content_h, h);
         let cx = ((w - card_w) / 2.0).round();
         let cy = match self.top {
             Some((page, tw, th, top))
@@ -4840,5 +4850,31 @@ mod tests {
         assert!(!slides.moving());
         assert_eq!(at(200, false, false), 0.0, "animations off: no slide");
         assert!(!slides.moving());
+    }
+
+    #[test]
+    fn settings_and_tabbed_pages_keep_a_stable_height_across_content_changes() {
+        // Switching from a short tab (Account) to a tall tab (Voice & audio)
+        // must never resize the Settings card.
+        let short = card_height(Page::Settings, 240.0, 960.0);
+        let tall = card_height(Page::Settings, 720.0, 960.0);
+        assert_eq!(short, SETTINGS_CARD_H);
+        assert_eq!(short, tall);
+
+        // Smaller windows clamp cleanly without differing across tabs.
+        let clamped_short = card_height(Page::Settings, 240.0, 560.0);
+        let clamped_tall = card_height(Page::Settings, 720.0, 560.0);
+        assert_eq!(clamped_short, 560.0 - 48.0);
+        assert_eq!(clamped_short, clamped_tall);
+
+        // Notifications inbox keeps a fixed height while loading and filtering.
+        assert_eq!(
+            card_height(Page::Inbox, 120.0, 960.0),
+            card_height(Page::Inbox, 900.0, 960.0)
+        );
+        assert_eq!(card_height(Page::Inbox, 120.0, 960.0), FIXED_PAGE_H);
+
+        // Short read-only Connection details still fits its content.
+        assert!(card_height(Page::Connection, 180.0, 960.0) < FIXED_PAGE_H);
     }
 }

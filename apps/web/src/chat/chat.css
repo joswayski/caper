@@ -5687,6 +5687,7 @@ a.chat-draft-preview {
   display: flex;
   flex-direction: column;
   width: min(360px, calc(100vw - 24px));
+  height: min(320px, calc(100dvh - 24px));
   max-height: min(440px, calc(100dvh - 24px));
   border: 1px solid var(--border);
   border-radius: var(--radius-popover);
@@ -5696,6 +5697,7 @@ a.chat-draft-preview {
 }
 .chat-reactors-drawer {
   width: min(480px, 100%);
+  height: min(380px, calc(100dvh - 16px));
   max-height: min(520px, calc(100dvh - 16px));
   padding-bottom: env(safe-area-inset-bottom);
   border-bottom: 0;
@@ -6380,8 +6382,9 @@ a.chat-draft-preview {
   flex-direction: column;
   flex-shrink: 0;
   gap: 4px;
-  max-height: 220px;
+  height: 220px;
   overflow-y: auto;
+  scrollbar-gutter: stable;
 }
 .chat-forward-destinations label {
   display: flex;

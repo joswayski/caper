@@ -564,8 +564,11 @@ impl Dialog {
             parts.push((Part::Error, (0.0, y, inner, eh)));
             y += eh + 8.0;
         }
-        let ch = (y + 132.0).min(h - 32.0).max(160.0);
-        let (cx, cy) = ((w - cw) / 2.0, (h - ch) / 2.0);
+        let ch = (y + 132.0).max(520.0).min(h - 32.0).max(160.0);
+        let (cx, cy) = (
+            ((w - cw) / 2.0).round(),
+            crate::overlay::stable_top(&mut self.top, w, h, ch, 16.0),
+        );
         self.card = (cx, cy, cw, ch);
         self.body = (cx + 20.0, cy + 60.0, inner, ch - 124.0);
         self.scroll = self.scroll.clamp(0.0, (y - self.body.3).max(0.0));

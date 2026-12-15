@@ -245,7 +245,9 @@ impl Picker {
         let (_, th) = self.tile_size();
         let rows = count.div_ceil(cols).max(1);
         self.content_h = PAD * 2.0 + rows as f32 * th + (rows.saturating_sub(1)) as f32 * GAP;
-        let body_h = self.content_h.clamp(190.0, body_max);
+        // Keep a fixed height across Screens and Windows tabs so switching tabs
+        // never shifts the dialog or tab strip vertically.
+        let body_h = body_max;
         let ch = HEAD_H + TABS_H + 1.0 + body_h + 1.0 + FOOT_H;
         let (cx, cy) = (((w - cw) / 2.0).round(), ((h - ch) / 2.0).round());
         self.card = (cx, cy, cw, ch);

@@ -723,6 +723,30 @@ pub struct Dialog {
     pub button: Option<Part>,
     pub(crate) parts: Vec<(Part, Rect)>,
     pub(crate) card: Rect,
+    /// The card's top as first laid out for this window size, so async errors,
+    /// save bars, and expanding sections grow downward without shifting controls
+    /// above them.
+    pub(crate) top: Option<(f32, f32, f32)>,
+}
+
+/// Places a content-sized dialog vertically without shifting its top edge when
+/// height changes at the same window size (only nudging upward if the taller
+/// card would otherwise cross the bottom margin).
+pub(crate) fn stable_top(
+    slot: &mut Option<(f32, f32, f32)>,
+    w: f32,
+    h: f32,
+    card_h: f32,
+    margin: f32,
+) -> f32 {
+    let cy = match *slot {
+        Some((tw, th, top)) if tw == w && th == h => {
+            top.min((h - card_h - margin).max(margin)).round()
+        }
+        _ => ((h - card_h) / 2.0).max(margin).round(),
+    };
+    *slot = Some((w, h, cy));
+    cy
 }
 
 impl Dialog {
@@ -827,6 +851,7 @@ impl Dialog {
             .then_some(Part::Cancel),
             parts: Vec::new(),
             card: (0.0, 0.0, 0.0, 0.0),
+            top: None,
         }
     }
 
@@ -1664,7 +1689,7 @@ impl Dialog {
         let card_h = y + 2.0 * CARD_PAD;
         let (cx, cy) = (
             ((w - card_w) / 2.0).round(),
-            ((h - card_h) / 2.0).max(24.0).round(),
+            stable_top(&mut self.top, w, h, card_h, 24.0),
         );
         self.card = (cx, cy, card_w, card_h);
         for (_, r) in &mut parts {
@@ -4014,5 +4039,20 @@ mod tests {
         assert_eq!(d.chosen.len(), MAX_PILLS - 1);
         assert_eq!(d.chosen[0].username, "user1");
         assert!(!d.start_full());
+    }
+
+    #[test]
+    fn stable_top_keeps_top_edge_steady_when_dialog_height_changes() {
+        let mut slot = None;
+        let initial = stable_top(&mut slot, 1280.0, 900.0, 300.0, 24.0);
+        assert_eq!(initial, 300.0);
+        // Inline error grows card downward: top stays put.
+        assert_eq!(stable_top(&mut slot, 1280.0, 900.0, 360.0, 24.0), 300.0);
+        // Clearing error shrinks card: top still stays put.
+        assert_eq!(stable_top(&mut slot, 1280.0, 900.0, 300.0, 24.0), 300.0);
+        // Overflowing bottom margin nudges up only enough to preserve margin.
+        assert_eq!(stable_top(&mut slot, 1280.0, 900.0, 700.0, 24.0), 176.0);
+        // Resizing the window re-centers cleanly.
+        assert_eq!(stable_top(&mut slot, 1280.0, 800.0, 300.0, 24.0), 250.0);
     }
 }
