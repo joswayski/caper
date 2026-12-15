@@ -155,7 +155,7 @@ import ReactionEmoji from "./ReactionEmoji.tsx";
 import { unblock, useBlockedIds } from "../spaces/blocks.ts";
 import { takeChannelUnread, type Space, type UnreadSpace } from "../spaces/client.ts";
 import { klipyConfig, shareKlipy, type ChatGif } from "./klipy.ts";
-import { useComposerOverlap } from "./useComposerOverlap.ts";
+import { useComposerOverlap, useTimelineViewportResize } from "./useComposerOverlap.ts";
 import "./chat.css";
 
 // Virtuoso's prepend index is local bookkeeping, never the bigint server cursor.
@@ -1153,39 +1153,7 @@ function Chat({
     const atBottom = scroller && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 80;
     if (resize() && atBottom && allowFollow.current) scroller.scrollTop = scroller.scrollHeight;
   }, []);
-  // A window resize, or a panel taking room from the list, keeps the newest
-  // message in view when the reader was already there. The browser clamps
-  // scrollTop while the viewport shrinks, so use the position from before it.
-  useEffect(() => {
-    if (!scroller) return;
-    const gap = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
-    let width = scroller.clientWidth;
-    let height = scroller.clientHeight;
-    let atBottom = gap() <= 80;
-    let frame = 0;
-    const scrolled = () => {
-      if (scroller.clientWidth === width && scroller.clientHeight === height) atBottom = gap() <= 80;
-    };
-    const observer = new ResizeObserver(() => {
-      if (scroller.clientWidth === width && scroller.clientHeight === height) return;
-      width = scroller.clientWidth;
-      height = scroller.clientHeight;
-      if (!atBottom || !allowFollow.current) return;
-      scroller.scrollTop = scroller.scrollHeight;
-      // Rewrapped rows are re-measured after this callback.
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => {
-        if (atBottom) scroller.scrollTop = scroller.scrollHeight;
-      });
-    });
-    scroller.addEventListener("scroll", scrolled, { passive: true });
-    observer.observe(scroller);
-    return () => {
-      cancelAnimationFrame(frame);
-      observer.disconnect();
-      scroller.removeEventListener("scroll", scrolled);
-    };
-  }, [scroller]);
+  useTimelineViewportResize(scroller, allowFollow);
   const setTyping = useCallback((active: boolean) => {
     clientRef.current?.setTyping(active);
   }, []);

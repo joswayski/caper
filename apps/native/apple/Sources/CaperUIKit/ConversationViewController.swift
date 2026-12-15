@@ -121,6 +121,7 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
     private static let firstWindow = 16
     private var live = false
     private var followingTail = true
+    private var viewportAdjuster = TimelineViewportAdjuster()
     private var arriving: Set<String> = []
     private var tailScrollAnimator: UIViewPropertyAnimator?
     private var contentSizeObservation: NSKeyValueObservation?
@@ -1241,10 +1242,10 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
     }
 
     /// The notices, typing row and composer float over the timeline's end on
-    /// the backdrop. The timeline reserves what they cover (and the keyboard
-    /// under them) at its end, so its newest message keeps its distance from
-    /// the input; a reader at the newest message keeps it in view as the
-    /// composer grows, while one up in the history stays where they are.
+    /// the backdrop. The timeline reserves what they cover at its end, so its
+    /// newest message keeps its distance from the input; when the keyboard or
+    /// composer changes the visible height, messages push clear of it instead
+    /// of being covered and slide back down when it shrinks.
     private func layoutComposerOverlap() {
         let top = notices.view.frame.minY
         // Solid from the input's midline, or from the notices' when they show.
@@ -1257,16 +1258,32 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
         // The newest message rests on `top` (its bottom 8 points above, the
         // section's inset), which `MessageRecede` measures from.
         let covered = max(0, collection.frame.maxY - top)
-        guard abs(collection.contentInset.bottom - covered) > 0.5 else { return }
-        // Against the old reserve: where the reader was before the composer moved.
-        let atEnd = tailOffset - collection.contentOffset.y <= 80
-        collection.contentInset.bottom = covered
-        collection.verticalScrollIndicatorInsets.bottom = covered
-        if atEnd, live, !model.chat.hasNewer { followingTail = true }
-        pinTailIfFollowing()
-        // A shrinking composer leaves no room past the newest message.
-        if !collection.isTracking, collection.contentOffset.y > tailOffset { collection.contentOffset.y = tailOffset }
-        refreshJump()
+        let insetChanged = abs(collection.contentInset.bottom - covered) > 0.5
+        let adjustment = viewportAdjuster.adjust(
+            width: collection.bounds.width,
+            boundsHeight: collection.bounds.height,
+            topInset: collection.adjustedContentInset.top,
+            bottomInset: covered,
+            contentHeight: collection.contentSize.height,
+            currentOffset: collection.contentOffset.y,
+            followingTail: followingTail,
+            canFollowTail: live && !model.chat.hasNewer,
+            interacting: collection.isTracking || collection.isDecelerating || tailScrollAnimator != nil
+        )
+        if insetChanged {
+            collection.contentInset.bottom = covered
+            collection.verticalScrollIndicatorInsets.bottom = covered
+        }
+        if let follow = adjustment.followTail { followingTail = follow }
+        if let target = adjustment.targetOffset, abs(collection.contentOffset.y - target) > 0.5 {
+            collection.contentOffset.y = target
+        } else if insetChanged, !collection.isTracking, collection.contentOffset.y > tailOffset {
+            // A shrinking composer leaves no room past the newest message.
+            collection.contentOffset.y = tailOffset
+        }
+        if insetChanged || adjustment.targetOffset != nil || adjustment.followTail != nil {
+            refreshJump()
+        }
     }
 
     // MARK: Status column
@@ -1325,6 +1342,7 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         let bottom = scrollView.contentSize.height + scrollView.adjustedContentInset.bottom - scrollView.bounds.height
+        viewportAdjuster.recordOffset(scrollView.contentOffset.y, boundsHeight: scrollView.bounds.height, bottomInset: scrollView.contentInset.bottom)
         defer { refreshJump() }
         // Rows recede under the composer as they pass, tracking every scroll.
         collection.recedeRows()

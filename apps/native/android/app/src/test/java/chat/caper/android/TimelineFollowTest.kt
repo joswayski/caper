@@ -154,4 +154,12 @@ class TimelineFollowTest {
         assertNull(sent.next(FollowFrame(listOf("a", "t", "p"), historical = true, loadingNewer = true, jump = 1)))
         assertEquals(latest, sent.next(FollowFrame(listOf("x", "p"))))
     }
+
+    @Test fun `viewport height delta tracks keyboard shrink and grow only at steady width`() {
+        assertEquals(0, viewportHeightDelta(previousWidth = 0, previousVisible = 0, width = 1080, visible = 1800))
+        assertEquals(600, viewportHeightDelta(previousWidth = 1080, previousVisible = 1800, width = 1080, visible = 1200))
+        assertEquals(-600, viewportHeightDelta(previousWidth = 1080, previousVisible = 1200, width = 1080, visible = 1800))
+        assertEquals(0, viewportHeightDelta(previousWidth = 1080, previousVisible = 1800, width = 2400, visible = 800))
+        assertEquals(0, viewportHeightDelta(previousWidth = 1080, previousVisible = 1800, width = 1080, visible = 0))
+    }
 }

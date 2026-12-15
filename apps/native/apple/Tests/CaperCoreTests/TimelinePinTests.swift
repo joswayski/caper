@@ -204,4 +204,103 @@ final class TimelinePinTests: XCTestCase {
         layout.replace(ids: ["a", "b"], width: 200)
         XCTAssertNil(layout.offset(for: anchor), "A removed row cannot anchor a different message")
     }
+
+    func testViewportAdjusterPushesMessagesUpWhenKeyboardOpensAtEndEvenWhenNotFollowing() {
+        var adjuster = TimelineViewportAdjuster()
+        // Initial settled layout at bottom of a 2000pt timeline (bounds 709, composer inset 60 -> tail 1351).
+        XCTAssertEqual(
+            adjuster.adjust(width: 390, boundsHeight: 709, topInset: 0, bottomInset: 60,
+                            contentHeight: 2000, currentOffset: 1351, followingTail: false,
+                            canFollowTail: true, interacting: false),
+            TimelineViewportAdjustment()
+        )
+        // Keyboard opens (bounds shrinks by 302pt, bottomInset unchanged at 60).
+        // Even with followingTail == false (e.g. after interactive swipe-down or a jump),
+        // the reader was at the end and messages push up to the new tail (1653).
+        XCTAssertEqual(
+            adjuster.adjust(width: 390, boundsHeight: 407, topInset: 0, bottomInset: 60,
+                            contentHeight: 2000, currentOffset: 1351, followingTail: false,
+                            canFollowTail: true, interacting: false),
+            TimelineViewportAdjustment(targetOffset: 1653, followTail: true)
+        )
+        // Keyboard closes back to 709 -> returns to 1351.
+        XCTAssertEqual(
+            adjuster.adjust(width: 390, boundsHeight: 709, topInset: 0, bottomInset: 60,
+                            contentHeight: 2000, currentOffset: 1653, followingTail: true,
+                            canFollowTail: true, interacting: false),
+            TimelineViewportAdjustment(targetOffset: 1351, followTail: true)
+        )
+    }
+
+    func testViewportAdjusterPushesScrolledHistoryClearOfKeyboardAndRestoresWithoutDoubleSubtract() {
+        var adjuster = TimelineViewportAdjuster()
+        // Initial settled layout scrolled up 500pt from bottom (tail 1351, offset 851).
+        _ = adjuster.adjust(width: 390, boundsHeight: 709, topInset: 0, bottomInset: 60,
+                            contentHeight: 2000, currentOffset: 851, followingTail: false,
+                            canFollowTail: true, interacting: false)
+        // Keyboard opens (+302pt): pushes up to 1153 so messages above composer stay visible.
+        XCTAssertEqual(
+            adjuster.adjust(width: 390, boundsHeight: 407, topInset: 0, bottomInset: 60,
+                            contentHeight: 2000, currentOffset: 851, followingTail: false,
+                            canFollowTail: true, interacting: false),
+            TimelineViewportAdjustment(targetOffset: 1153, followTail: nil)
+        )
+        // Reader scrolls down while keyboard is up, still >80pt from new tail (1653).
+        adjuster.recordOffset(1550, boundsHeight: 407, bottomInset: 60)
+        // Keyboard closes: UIKit pre-clamps offset to new tail (1351) and fires scrollViewDidScroll
+        // with the new boundsHeight (709) before viewDidLayoutSubviews runs.
+        adjuster.recordOffset(1351, boundsHeight: 709, bottomInset: 60)
+        // Adjuster uses the pre-clamp 1550, landing at 1550 - 302 = 1248 instead of 1351 - 302 = 1049.
+        XCTAssertEqual(
+            adjuster.adjust(width: 390, boundsHeight: 709, topInset: 0, bottomInset: 60,
+                            contentHeight: 2000, currentOffset: 1351, followingTail: false,
+                            canFollowTail: true, interacting: false),
+            TimelineViewportAdjustment(targetOffset: 1248, followTail: nil)
+        )
+    }
+
+    func testViewportAdjusterHandlesShortConversationsComposerGrowthAndSkipsDragOrRotation() {
+        var adjuster = TimelineViewportAdjuster()
+        // Short conversation (500pt) fits above closed composer (709 - 60 = 649), overflows with keyboard (407 - 60 = 347).
+        _ = adjuster.adjust(width: 390, boundsHeight: 709, topInset: 0, bottomInset: 60,
+                            contentHeight: 500, currentOffset: 0, followingTail: false,
+                            canFollowTail: false, interacting: false)
+        XCTAssertEqual(
+            adjuster.adjust(width: 390, boundsHeight: 407, topInset: 0, bottomInset: 60,
+                            contentHeight: 500, currentOffset: 0, followingTail: false,
+                            canFollowTail: false, interacting: false),
+            TimelineViewportAdjustment(targetOffset: 153, followTail: nil)
+        )
+        // Composer/drawer grows (+60pt inset) at same bounds height -> shifts up by 60pt to 213.
+        XCTAssertEqual(
+            adjuster.adjust(width: 390, boundsHeight: 407, topInset: 0, bottomInset: 120,
+                            contentHeight: 500, currentOffset: 153, followingTail: false,
+                            canFollowTail: false, interacting: false),
+            TimelineViewportAdjustment(targetOffset: 213, followTail: nil)
+        )
+        // Rotation (width changes) or active drag does not apply a vertical delta.
+        XCTAssertEqual(
+            adjuster.adjust(width: 844, boundsHeight: 320, topInset: 0, bottomInset: 60,
+                            contentHeight: 500, currentOffset: 213, followingTail: false,
+                            canFollowTail: true, interacting: false),
+            TimelineViewportAdjustment()
+        )
+        XCTAssertEqual(
+            adjuster.adjust(width: 844, boundsHeight: 200, topInset: 0, bottomInset: 60,
+                            contentHeight: 500, currentOffset: 213, followingTail: false,
+                            canFollowTail: true, interacting: true),
+            TimelineViewportAdjustment()
+        )
+        // Very short conversation (68pt) stays at 0 even when keyboard opens.
+        var tiny = TimelineViewportAdjuster()
+        _ = tiny.adjust(width: 390, boundsHeight: 709, topInset: 0, bottomInset: 60,
+                        contentHeight: 68, currentOffset: 0, followingTail: true,
+                        canFollowTail: true, interacting: false)
+        XCTAssertEqual(
+            tiny.adjust(width: 390, boundsHeight: 407, topInset: 0, bottomInset: 60,
+                        contentHeight: 68, currentOffset: 0, followingTail: true,
+                        canFollowTail: true, interacting: false),
+            TimelineViewportAdjustment(targetOffset: nil, followTail: true)
+        )
+    }
 }

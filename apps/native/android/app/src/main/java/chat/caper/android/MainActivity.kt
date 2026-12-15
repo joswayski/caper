@@ -4227,13 +4227,17 @@ internal fun followScroll(follow: TimelineFollow, ready: Boolean, now: FollowFra
         if (still || jumped || !ready || now.historical || now.loadingOlder || now.loadingNewer) displacement.clear()
     }
     LaunchedEffect(list, follow, displacement) {
+        var width = 0
         var height = 0
         var near = true
         var sizes = emptyMap<Any, Int>()
         snapshotFlow { list.layoutInfo }.collect { info ->
             // What the composer floating over the list's end (its reserved after-padding) leaves visible.
             val visible = info.viewportSize.height - info.afterContentPadding
-            val shrank = visible < height
+            val currentWidth = info.viewportSize.width
+            val delta = viewportHeightDelta(width, height, currentWidth, visible)
+            val shrank = delta > 0
+            width = currentWidth
             height = visible
             // A shown row measured taller (embeds arriving, a card loading after opening) pushes the end down.
             val grew = info.visibleItemsInfo.any { item -> sizes[item.key]?.let { item.size > it } == true }
@@ -4242,11 +4246,19 @@ internal fun followScroll(follow: TimelineFollow, ready: Boolean, now: FollowFra
             if (live && near && (shrank || grew && !list.isScrollInProgress && !info.nearBottom(0))) {
                 displacement.clear()
                 list.requestScrollToItem(info.totalItemsCount - 1, PAST_END)
+            } else if (delta != 0 && !(live && near) && follow.settled && info.totalItemsCount > 0 && !list.isScrollInProgress) {
+                displacement.clear()
+                list.dispatchRawDelta(delta.toFloat())
+            } else {
+                near = info.nearBottom(threshold)
             }
-            else near = info.nearBottom(threshold)
         }
     }
 }
+
+/** Vertical viewport height change at a steady width (>0 when shrinking for keyboard/composer, <0 when growing). */
+internal fun viewportHeightDelta(previousWidth: Int, previousVisible: Int, width: Int, visible: Int): Int =
+    if (previousWidth > 0 && previousVisible > 0 && width == previousWidth && visible > 0) previousVisible - visible else 0
 
 /** A past-the-end offset bottom-aligns the last row, even one taller than the viewport. */
 internal const val PAST_END = Int.MAX_VALUE / 2

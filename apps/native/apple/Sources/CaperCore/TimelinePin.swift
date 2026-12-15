@@ -74,3 +74,87 @@ final class TimelinePinBox {
              (pin.contentHeight > last.contentHeight && (pin.atBottom || updatedAtBottom)))
     }
 }
+
+/// The scroll adjustment a UIKit timeline applies when its visible viewport
+/// height changes (the keyboard opening or closing, the composer or attach
+/// drawer resizing, notices appearing or leaving).
+public struct TimelineViewportAdjustment: Equatable, Sendable {
+    public var targetOffset: CGFloat?
+    public var followTail: Bool?
+
+    public init(targetOffset: CGFloat? = nil, followTail: Bool? = nil) {
+        self.targetOffset = targetOffset
+        self.followTail = followTail
+    }
+}
+
+/// Tracks a UIKit timeline's settled viewport geometry and scroll offset so
+/// vertical viewport changes push visible messages clear of the keyboard and
+/// composer instead of covering them, and slide them back down on dismiss.
+public struct TimelineViewportAdjuster: Sendable {
+    private var lastWidth: CGFloat?
+    private var lastBoundsHeight: CGFloat?
+    private var lastBottomInset: CGFloat = 0
+    private var lastOffset: CGFloat = 0
+
+    public init() {}
+
+    /// Records the scroll offset while the viewport height and bottom inset
+    /// match the last settled layout. Ignores intermediate UIKit pre-clamps
+    /// that fire during a bounds growth before `viewDidLayoutSubviews`.
+    public mutating func recordOffset(_ offset: CGFloat, boundsHeight: CGFloat, bottomInset: CGFloat) {
+        guard let lastBoundsHeight, abs(boundsHeight - lastBoundsHeight) <= 0.5,
+              abs(bottomInset - lastBottomInset) <= 0.5 else { return }
+        lastOffset = offset
+    }
+
+    public mutating func adjust(width: CGFloat, boundsHeight: CGFloat, topInset: CGFloat, bottomInset: CGFloat,
+                                contentHeight: CGFloat, currentOffset: CGFloat, followingTail: Bool,
+                                canFollowTail: Bool, interacting: Bool) -> TimelineViewportAdjustment {
+        guard width > 0, boundsHeight > 0 else { return TimelineViewportAdjustment() }
+        let newTail = max(-topInset, contentHeight + bottomInset - boundsHeight)
+        let newVisible = boundsHeight - bottomInset
+
+        // First layout pass, a width change (rotation, split view, member rail),
+        // or active dragging/decelerating/animation: settle geometry without
+        // fighting the gesture or shifting vertically across a text rewrap.
+        guard let prevWidth = lastWidth, let prevBoundsHeight = lastBoundsHeight,
+              abs(width - prevWidth) <= 0.5, !interacting else {
+            lastWidth = width
+            lastBoundsHeight = boundsHeight
+            lastBottomInset = bottomInset
+            lastOffset = currentOffset
+            return TimelineViewportAdjustment()
+        }
+
+        let prevVisible = prevBoundsHeight - lastBottomInset
+        let delta = prevVisible - newVisible
+        let oldTail = max(-topInset, contentHeight + lastBottomInset - prevBoundsHeight)
+        let oldOffset = lastOffset
+
+        lastWidth = width
+        lastBoundsHeight = boundsHeight
+        lastBottomInset = bottomInset
+
+        guard abs(delta) > 0.5 else {
+            lastOffset = currentOffset
+            return TimelineViewportAdjustment()
+        }
+
+        let wasAtEnd = followingTail || (oldTail - oldOffset <= 80)
+        if wasAtEnd && canFollowTail {
+            lastOffset = newTail
+            return TimelineViewportAdjustment(
+                targetOffset: abs(currentOffset - newTail) > 0.5 ? newTail : nil,
+                followTail: true
+            )
+        }
+
+        let target = min(newTail, max(-topInset, oldOffset + delta))
+        lastOffset = target
+        return TimelineViewportAdjustment(
+            targetOffset: abs(currentOffset - target) > 0.5 ? target : nil,
+            followTail: nil
+        )
+    }
+}
