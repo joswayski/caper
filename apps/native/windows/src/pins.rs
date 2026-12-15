@@ -22,6 +22,8 @@ use windows_numerics::Matrix3x2;
 /// The next GIF frame of a pinned message.
 pub const TIMER_PINS: usize = 21;
 const CARD_W: f32 = 560.0;
+/// Fixed dialog height (clamped to the window) so loading or unpinning never shifts the modal.
+const CARD_H: f32 = 540.0;
 /// The title row above the separator and the scrolling list.
 const HEAD_H: f32 = 61.0;
 const PAD: f32 = 16.0;
@@ -103,8 +105,8 @@ impl Pins {
         };
         let label = g.layout(&gfx::wide(GO_LABEL), &g.formats.quote_meta, 1e6)?;
         self.go_w = gfx::metrics(&label).widthIncludingTrailingWhitespace + 14.0 + 6.0 + 20.0;
-        let list_h = self.content_h.min((h - 128.0).max(60.0));
-        let ch = HEAD_H + 1.0 + list_h;
+        let ch = CARD_H.min((h - 64.0).max(HEAD_H + 1.0 + 60.0));
+        let list_h = (ch - HEAD_H - 1.0).max(60.0);
         let (cx, cy) = (((w - cw) / 2.0).round(), ((h - ch) / 2.0).round());
         self.card = (cx, cy, cw, ch);
         self.body = (cx, cy + HEAD_H + 1.0, cw, list_h);

@@ -32,6 +32,8 @@ const SEND: f32 = 36.0;
 const CHECK_H: f32 = 44.0;
 const CHECK: f32 = 16.0;
 const BOX_MIN: f32 = 48.0;
+/// Gap between the newest thread reply and the composer stack (matching the 16 DIP bottom margin).
+const COMPOSER_GAP: f32 = 16.0;
 const COUNT_H: f32 = 16.0;
 const EMPTY_H: f32 = 40.0;
 const OLDER: &str = "Load older replies";
@@ -529,7 +531,14 @@ impl Pane {
         // The composer's backdrop over the history's end, inside the leading
         // separator: fading in around the composer's top edge, solid from its
         // field's midline.
-        crate::draw_backdrop(dc, 1.0, HEADER_H + vh, w - 1.0, h - HEADER_H - vh);
+        crate::draw_backdrop(
+            dc,
+            1.0,
+            HEADER_H + vh,
+            w - 1.0,
+            h - HEADER_H - vh,
+            COMPOSER_GAP,
+        );
         result?;
         let reply_rect = self.reply_rect(h);
         if let (Some(r), Some((x, y, w, _))) = (&mut self.reply, reply_rect) {
@@ -1077,19 +1086,19 @@ impl App {
 
     /// The history's height in the pane that its composer (with the reply
     /// and "Also send to" rows) leaves visible. The history runs on under
-    /// the composer to the pane's bottom; its end stops `FADE_H` above the
-    /// composer's top edge, where its backdrop starts fading in.
+    /// the composer to the pane's bottom; its end stops `COMPOSER_GAP` above
+    /// the composer's top edge, matching the 16 DIP bottom margin.
     pub fn thread_vh(&self) -> f32 {
         let box_h = self.thread.as_ref().map_or(BOX_MIN, |t| t.box_h);
         let reply_h = self.thread.as_ref().map_or(0.0, Pane::reply_h);
-        (self.h - 16.0 - box_h - 8.0 - CHECK_H - reply_h - FADE_H - HEADER_H).max(0.0)
+        (self.h - 16.0 - box_h - 8.0 - CHECK_H - reply_h - COMPOSER_GAP - HEADER_H).max(0.0)
     }
 
     /// The height under the heading where the pointer reaches the
     /// history: through the backdrop's fade, down to the composer's top
     /// edge.
     pub fn thread_hit_h(&self) -> f32 {
-        self.thread_vh() + FADE_H
+        self.thread_vh() + COMPOSER_GAP
     }
 
     /// Wheel and middle-click scrolling share the same bounds/live-end state.
@@ -2870,8 +2879,7 @@ impl App {
                     )?;
                 }
                 let r = rect(0.5, 0.5, bw - 0.5, bh - 0.5);
-                // Concentric with the box's fill, 4 DIPs inside.
-                let radius = composer::box_radius(bh) + 4.0;
+                let radius = composer::box_radius(bh);
                 if t.composer.focused {
                     stroke_round(dc, r, radius, &g.brushes.terracotta);
                 } else {

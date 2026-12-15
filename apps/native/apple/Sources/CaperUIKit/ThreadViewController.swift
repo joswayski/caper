@@ -579,10 +579,8 @@ final class ThreadViewController: UIViewController, UICollectionViewDelegate {
         let solid = top + ComposerBackdrop.sink
         backdrop.frame = CGRect(x: collection.frame.minX, y: solid - ComposerBackdrop.fade, width: collection.frame.width,
                                 height: max(0, view.bounds.maxY - solid + ComposerBackdrop.fade))
-        // Past the backdrop's fade too, as web: the newest reply stays clear of
-        // it. `MessageRecede` measures from that rest, `fade` points above the
-        // composer stack (the reply's bottom sits the section's 8 points higher).
-        let covered = max(0, collection.frame.maxY - top + ComposerBackdrop.fade)
+        // Leave 8 points above the composer stack (plus the section's 8pt bottom inset = 16pt total).
+        let covered = max(0, collection.frame.maxY - top + 8)
         let insetChanged = abs(collection.contentInset.bottom - covered) > 0.5
         let adjustment = viewportAdjuster.adjust(
             width: collection.bounds.width,

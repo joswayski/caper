@@ -1328,9 +1328,8 @@ impl Composer {
         unsafe {
             // The box floats on the conversation's backdrop: its fill alone,
             // with no border, shell or rim, and focus changes no edge.
-            // It keeps the 4 px inset the shell took, so its parts stay put.
             dc.Clear(Some(&gfx::color(0, 0.0)));
-            let inner_r = rect(4.0, 4.0, w - 4.0, h - 4.0);
+            let inner_r = rect(0.0, 0.0, w, h);
             fill_round(dc, inner_r, box_radius(h), &g.brushes.composer);
             let (left, top) = self.inset;
             dc.PushAxisAlignedClip(
@@ -1352,11 +1351,10 @@ impl Composer {
     }
 }
 
-/// The corner of a composer box `h` tall, inside its 4 DIP inset: the
-/// composer step, at most a pill.
+/// The corner of a composer box `h` tall: the composer step, at most a pill.
 pub fn box_radius(h: f32) -> f32 {
     crate::theme::RADIUS_COMPOSER
-        .min((h - 8.0) * 0.5)
+        .min(h * 0.5)
         .max(crate::theme::RADIUS)
 }
 

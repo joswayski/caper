@@ -1284,26 +1284,21 @@ popover.emoji-picker .mine {
 }
 
 .composer-fade {
-  min-height: 32px;
+  min-height: 16px;
   background-image: linear-gradient(
     to bottom,
-    alpha(@caper_surface_conversation, 0) 22px,
-    alpha(@caper_surface_conversation, 0.3) 31px,
-    alpha(@caper_surface_conversation, 0.34) 32px
+    alpha(@caper_surface_conversation, 0) 6px,
+    alpha(@caper_surface_conversation, 0.3) 15px,
+    alpha(@caper_surface_conversation, 0.34) 16px
   );
 }
 
-/* While someone types (`ui::float_composer`), the typing row along the
-   band's foot sits on solid conversation colour, easing in over the 12px
-   above it, so messages scrolled up under it pass behind the label instead
-   of through it, as web's `.chat-typing::before`. It stops short of the
-   newest message, which the list keeps 16px above the row. */
+/* While someone types (`ui::float_composer`), the typing row sits on solid
+   conversation colour, easing in over its top 4px so messages scrolled up
+   under it pass behind the label instead of through it without touching the
+   newest message above the row, matching web's `.chat-typing::before`. */
 .composer-fade.typing-shown {
-  background-image: linear-gradient(
-    to top,
-    @caper_surface_conversation 16px,
-    alpha(@caper_surface_conversation, 0) 28px
-  );
+  background-image: linear-gradient(to bottom, alpha(@caper_surface_conversation, 0), @caper_surface_conversation 4px);
 }
 
 .join-bar {
@@ -1507,7 +1502,7 @@ button.send:not(:disabled):hover {
   background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.035) 0%, transparent 28%);
   border: 1px solid rgba(255, 255, 255, 0.075);
   border-radius: 20px;
-  margin: 2px 20px 18px;
+  margin: 2px 20px 16px;
   padding: 5px 8px 5px 8px;
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.12),

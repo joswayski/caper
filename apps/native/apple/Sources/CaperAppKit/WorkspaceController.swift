@@ -836,9 +836,9 @@ import CaperCore
         let base = height - (broadcast.isHidden ? 0 : 28)
         let stackedActions = center < 250
         // Web's field: 16 above the panel's bottom, 42 tall for one line, the
-        // tools inside its bottom edge. A very narrow split wraps them into two
-        // rows under the editor instead.
-        let fieldBottom = base - (counter.isHidden ? 16 : 28)
+        // tools inside its bottom edge. Keep the bottom inset fixed even when
+        // the character counter appears so typing past 3,000 chars never shifts the input.
+        let fieldBottom = base - 16
         let toolSide: CGFloat = 32, toolGap: CGFloat = 6, toolStep = toolSide + toolGap
         let fieldX: CGFloat = 20, fieldWidth = max(0, center - 40), fieldRight = fieldX + fieldWidth
         let toolRows: CGFloat = stackedActions ? 74 : 0
@@ -944,12 +944,11 @@ import CaperCore
         backdrop.frame = NSRect(x: 0, y: solidTop - ComposerBackdrop.fade, width: center, height: max(0, height - solidTop + ComposerBackdrop.fade))
         statusFrame = NSRect(x: 20, y: statusY, width: max(0, center - (retry.isHidden ? 40 : 116) - (previewJoin ? joinWidth + 12 : 0)), height: statusHeight)
         placeStatus()
-        // The status row's own band, the timeline's width, ending at the row's
-        // bottom: 2 points short of the field (or whatever stacks on it).
-        typingBackdrop.frame = NSRect(x: 0, y: statusY - ComposerBackdrop.typingFade, width: center,
-                                      height: statusHeight + ComposerBackdrop.typingFade)
+        // The status row's own band, the timeline's width, easing in over its
+        // top `typingFade` points so it never overlaps the newest message above.
+        typingBackdrop.frame = NSRect(x: 0, y: statusY, width: center, height: statusHeight)
         directBar.frame = NSRect(x: 20, y: status.frame.maxY, width: center - 40, height: max(0, height - status.frame.maxY - 8))
-        counter.frame = NSRect(x: 20, y: base - 24, width: center - 40, height: 16)
+        counter.frame = NSRect(x: 20, y: fieldBottom, width: center - 40, height: 16)
         // A checkbox toggles only on its box and title, so its frame (and the
         // accessibility frame pointer clients aim at) must not run past them.
         broadcast.frame = NSRect(x: 20, y: height - 26, width: min(center - 40, broadcast.fittingSize.width), height: 22)

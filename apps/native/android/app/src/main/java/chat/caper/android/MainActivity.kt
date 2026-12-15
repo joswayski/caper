@@ -3841,8 +3841,8 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
         }
     }
     CompositionLocalProvider(LocalMediaViewerHost provides viewerHost) { Box(modifier.fillMaxWidth()) { LazyColumn(Modifier.fillMaxSize().displacementViewport(displacement), state = listState, reverseLayout = false,
-        // The composer floats over the list's end: reserve its height, keeping the newest row 16dp above it.
-        contentPadding = PaddingValues(top = 8.dp, bottom = if (overlap > 0.dp) overlap + 16.dp else 8.dp),
+        // The composer (including its reserved typing row) floats over the list's end: reserve its height directly so top and bottom margins match.
+        contentPadding = PaddingValues(top = 8.dp, bottom = if (overlap > 0.dp) overlap + 2.dp else 8.dp),
         // As web: a short conversation rests on the composer rather than the header.
         verticalArrangement = Arrangement.Bottom) {
         if (!inThread) item(contentType = "history") {
@@ -5828,11 +5828,11 @@ internal fun openExternalLink(uriHandler: UriHandler, href: String) {
         val strength = ground.value
         if (strength == 0f) return@drawBehind
         val side = bleed.toPx()
-        val fade = 12.dp.toPx()
+        val fade = 4.dp.toPx()
         val width = size.width + 2 * side
-        drawRect(Brush.verticalGradient(listOf(SurfaceConversation.copy(alpha = 0f), SurfaceConversation), startY = -fade, endY = 0f),
-            topLeft = Offset(-side, -fade), size = Size(width, fade), alpha = strength)
-        drawRect(SurfaceConversation, topLeft = Offset(-side, 0f), size = Size(width, size.height), alpha = strength)
+        drawRect(Brush.verticalGradient(listOf(SurfaceConversation.copy(alpha = 0f), SurfaceConversation), startY = 0f, endY = fade),
+            topLeft = Offset(-side, 0f), size = Size(width, fade), alpha = strength)
+        drawRect(SurfaceConversation, topLeft = Offset(-side, fade), size = Size(width, (size.height - fade).coerceAtLeast(0f)), alpha = strength)
     }.graphicsLayer { this.alpha = alpha }.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
         if (shown.label.isNotEmpty()) TypingIndicatorContent(shown)

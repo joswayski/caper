@@ -18,10 +18,10 @@ public enum ComposerBackdrop {
     /// Web's stops: points down from the band's top, and the conversation color's opacity.
     public static let stops: [(offset: CGFloat, opacity: CGFloat)] = [(0, 0), (9, 0.3), (17, 0.62), (24, 0.86), (32, 1)]
     /// While someone types, the typing row sits on solid conversation color
-    /// that eases in linearly over this many points above it (web's
-    /// `.chat-typing::before`), so messages scrolled up under it pass behind
-    /// its label instead of through it.
-    public static let typingFade: CGFloat = 12
+    /// that eases in linearly over its top `typingFade` points (web's
+    /// `.chat-typing::before`), so scrolled messages pass behind its label
+    /// without overlapping the newest message above the row.
+    public static let typingFade: CGFloat = 4
 }
 
 /// The draft's heading name, excerpt and reference; nil when there is no reply target.

@@ -473,7 +473,7 @@ fn float_composer(
         };
         let width = stage.width();
         let solid = height(&backdrop, width);
-        // The fade's 32px, scaled with the interface's zoom.
+        // The fade/typing band's 16px, scaled with the interface's zoom.
         let band = fade_widget.measure(gtk::Orientation::Vertical, width).1;
         if child == &fade_widget {
             // Measured as the backdrop is laid out, so it never lags it.

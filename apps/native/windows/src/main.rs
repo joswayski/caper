@@ -1922,11 +1922,10 @@ impl App {
 
     /// Height of the history the typing row and composer leave visible.
     /// The history runs on under them to the window's bottom (`cover_h`),
-    /// and its end stops here: 16 px above the typing row, where the
-    /// composer's backdrop starts fading in, so the newest message sits
-    /// clear of the fade, `FADE_H` above the composer (and its reply).
+    /// and its end stops right above the reserved typing row (18 DIPs above
+    /// the composer, matching the 16 DIP bottom margin).
     pub fn vh(&self) -> f32 {
-        (self.typing_rect().1 - (FADE_H - 16.0) - self.history_y()).max(0.0)
+        (self.typing_rect().1 - self.history_y()).max(0.0)
     }
 
     /// The end of the history the typing row and composer float over,
@@ -2221,12 +2220,12 @@ impl App {
         )
     }
 
-    /// The band above the composer (and its reply and note) where the
-    /// history's 16 px gap is: who is typing shows there, as in egui.
+    /// The 16 DIP typing row sitting 2 DIPs above the composer (and its reply
+    /// and note): 18 DIPs total above the composer, matching web and macOS.
     pub fn typing_rect(&self) -> (f32, f32, f32, f32) {
         let (bx, by, bw, _) = self.box_rect();
         let above = self.reply_h() + self.note_h() + self.voice_error_h();
-        (bx, by - 16.0 - above, bw, 16.0)
+        (bx, by - 18.0 - above, bw, 16.0)
     }
 
     /// What the typing band says, such as "Maya is typing…", while
@@ -5456,13 +5455,12 @@ impl App {
         self.backdrop_p.ensure(&self.g, px(lw), px(cover))?;
         self.backdrop_p.draw(s, |dc| {
             unsafe { dc.Clear(Some(&gfx::color(0x000000, 0.0))) };
-            draw_backdrop(dc, 0.0, 0.0, lw, cover);
+            draw_backdrop(dc, 0.0, 0.0, lw, cover, 18.0);
             Ok(())
         })?;
         self.backdrop_p.offset(0.0, (vh * s).round())?;
         // Placed and drawn with the typing row (`draw_dirty_panels`).
-        self.typing_back_p
-            .ensure(&self.g, px(lw), px(TYPING_FADE + th))?;
+        self.typing_back_p.ensure(&self.g, px(lw), px(th))?;
         self.typing_back_shown = None;
         let body = Rows::body_width(lw);
         if (body - self.rows.width).abs() > 0.01 {
@@ -7065,7 +7063,7 @@ impl App {
             if self.typing_back_shown != Some(shown) {
                 if shown {
                     let (_, ty, _, th) = self.typing_rect();
-                    let y = ty - TYPING_FADE - self.history_y();
+                    let y = ty - self.history_y();
                     self.typing_back_p.offset(0.0, (y * s).round())?;
                     let lw = self.list_w();
                     self.typing_back_p.draw(s, |dc| {
@@ -7442,10 +7440,11 @@ fn caret_timeout() -> Option<std::time::Duration> {
 }
 
 /// The composer's backdrop over the end of a message history, `w` wide and
-/// `h` tall from `y`, which is `FADE_H` above the composer's top edge: clear
-/// down to `COMPOSER_SINK` into it, then the conversation colour easing in
-/// over `FADE_H` (web's mask stops), solid below, about the field's midline.
-pub fn draw_backdrop(dc: &ID2D1DeviceContext, x: f32, y: f32, w: f32, h: f32) {
+/// `h` tall from `y`, where `top_gap` is the distance from `y` to the
+/// composer's top edge: clear above the band, then the conversation colour
+/// easing in over `FADE_H` (web's mask stops) to turn solid `COMPOSER_SINK`
+/// into the composer (about the field's midline).
+pub fn draw_backdrop(dc: &ID2D1DeviceContext, x: f32, y: f32, w: f32, h: f32, top_gap: f32) {
     use windows::Win32::Graphics::Direct2D::Common::D2D1_GRADIENT_STOP;
     let c = theme::surface_conversation();
     let stops = [
@@ -7459,6 +7458,7 @@ pub fn draw_backdrop(dc: &ID2D1DeviceContext, x: f32, y: f32, w: f32, h: f32) {
         position: at / FADE_H,
         color: gfx::color(c, alpha),
     });
+    let fade_start = y + top_gap + COMPOSER_SINK - FADE_H;
     unsafe {
         let Ok(collection) = ID2D1RenderTarget::CreateGradientStopCollection(
             dc,
@@ -7473,11 +7473,11 @@ pub fn draw_backdrop(dc: &ID2D1DeviceContext, x: f32, y: f32, w: f32, h: f32) {
             &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
                 startPoint: windows_numerics::Vector2 {
                     X: 0.0,
-                    Y: y + COMPOSER_SINK,
+                    Y: fade_start,
                 },
                 endPoint: windows_numerics::Vector2 {
                     X: 0.0,
-                    Y: y + COMPOSER_SINK + FADE_H,
+                    Y: fade_start + FADE_H,
                 },
             },
             None,
@@ -7729,10 +7729,10 @@ pub(crate) fn open_link(href: &str) {
     }
 }
 
-/// The typing row's backdrop, `w` wide (the history's width): clear easing
-/// to the conversation colour over `TYPING_FADE`, then solid for the row's
-/// `h`, as web's `.chat-typing::before`, so messages scrolled up under the
-/// row pass behind its label. It lies below the composer and its reply.
+/// The typing row's backdrop, `w` wide and `h` tall: clear easing to the
+/// conversation colour over its top `TYPING_FADE`, then solid behind the
+/// label (web's `.chat-typing::before`), so scrolled messages pass behind it
+/// without overlapping the newest message above the row.
 fn draw_typing_back(dc: &ID2D1DeviceContext, w: f32, h: f32) {
     use windows::Win32::Graphics::Direct2D::Common::D2D1_GRADIENT_STOP;
     let c = theme::surface_conversation();
@@ -7764,7 +7764,7 @@ fn draw_typing_back(dc: &ID2D1DeviceContext, w: f32, h: f32) {
         ) else {
             return;
         };
-        dc.FillRectangle(&rect(0.0, 0.0, w, TYPING_FADE + h), &brush);
+        dc.FillRectangle(&rect(0.0, 0.0, w, h), &brush);
     }
 }
 

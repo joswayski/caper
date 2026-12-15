@@ -2243,11 +2243,7 @@ impl App {
             return;
         };
         let (_, _, bw, _) = self.box_rect();
-        match ReplyBar::new(
-            &self.g,
-            core::MessageReply::from_message(&m),
-            (bw - 8.0).max(80.0),
-        ) {
+        match ReplyBar::new(&self.g, core::MessageReply::from_message(&m), bw.max(80.0)) {
             Ok(bar) => self.reply = Some(bar),
             Err(e) => eprintln!("reply layout failed: {e:?}"),
         }
@@ -2274,16 +2270,11 @@ impl App {
         self.reply.as_ref().map_or(0.0, |r| r.height + REPLY_GAP)
     }
 
-    /// The reply panel's rectangle (client DIPs), flush with the composer pill's 4px inset.
+    /// The reply panel's rectangle (client DIPs), flush with the composer pill.
     pub fn reply_rect(&self) -> Option<Rect> {
         let r = self.reply.as_ref()?;
         let (bx, by, bw, _) = self.box_rect();
-        Some((
-            bx + 4.0,
-            by + 4.0 - REPLY_GAP - r.height,
-            (bw - 8.0).max(80.0),
-            r.height,
-        ))
+        Some((bx, by - REPLY_GAP - r.height, bw.max(80.0), r.height))
     }
 
     pub fn reply_cancel_rect(&self) -> Option<Rect> {
@@ -2354,7 +2345,7 @@ impl App {
     pub fn relayout_reply(&mut self) {
         let (_, _, bw, _) = self.box_rect();
         if let Some(r) = self.reply.take() {
-            match ReplyBar::new(&self.g, r.target, (bw - 8.0).max(80.0)) {
+            match ReplyBar::new(&self.g, r.target, bw.max(80.0)) {
                 Ok(bar) => self.reply = Some(bar),
                 Err(e) => eprintln!("reply layout failed: {e:?}"),
             }

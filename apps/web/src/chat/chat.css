@@ -532,11 +532,11 @@
   min-height: 100%;
   display: flex;
   flex-direction: column;
-  padding-bottom: calc(8px + var(--composer-overlap));
+  padding-bottom: var(--composer-overlap);
   background: var(--surface-conversation);
 }
 .chat-list-tail {
-  height: calc(8px + var(--composer-overlap));
+  height: var(--composer-overlap);
 }
 /* A short history sits at the bottom with its header directly above the first
    message, the same as the native clients, rather than leaving the header
@@ -2385,7 +2385,10 @@ button.chat-reply-source {
   }
 }
 .chat-pins {
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   padding: 16px;
   background: var(--surface-conversation);
 }
@@ -2394,6 +2397,7 @@ button.chat-reply-source {
 }
 .chat-pins-dialog {
   width: min(580px, 100%);
+  height: min(560px, calc(100dvh - 32px));
 }
 .chat-pinned-message {
   position: relative;
@@ -3179,17 +3183,16 @@ button.chat-mention-card-avatar {
   line-height: 16px;
 }
 /* While someone types, the row sits on solid conversation colour, easing in
-   over the 8px above it, so messages scrolled up under it pass behind the
-   label instead of through it. It stops short of the newest message, which
-   the lists keep 8px above the row. */
+   over its top 4px so messages scrolled up under it pass behind the label
+   instead of through it without touching the newest message above the row. */
 .chat-typing::before {
   content: "";
   position: absolute;
   z-index: -1;
-  inset: -8px 0 0;
+  inset: 0;
   background: var(--surface-conversation);
-  -webkit-mask-image: linear-gradient(transparent, #000 8px);
-  mask-image: linear-gradient(transparent, #000 8px);
+  -webkit-mask-image: linear-gradient(transparent, #000 4px);
+  mask-image: linear-gradient(transparent, #000 4px);
   pointer-events: none;
   opacity: 0;
 }
@@ -5705,7 +5708,18 @@ a.chat-draft-preview {
     animation: none;
   }
 }
-.chat-composer form small {
+/* Sit inside the composer's bottom inset so crossing 3,000 chars never shifts the input. */
+.chat-composer form small.chat-counter {
+  position: absolute;
+  right: 22px;
+  bottom: 0;
+  color: var(--text-muted);
+  font-size: 0.64rem;
+  line-height: 14px;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+.chat-composer form small:not(.chat-counter) {
   grid-column: 1 / -1;
   color: var(--text-muted);
   font-size: 0.64rem;
@@ -6101,7 +6115,7 @@ a.chat-draft-preview {
 .chat-thread-messages {
   overflow-y: auto;
   min-height: 0;
-  padding-block: 8px calc(32px + var(--composer-overlap));
+  padding-block: 8px calc(4px + var(--composer-overlap));
 }
 .chat-thread-parent {
   padding-bottom: 8px;
@@ -6565,6 +6579,9 @@ a.chat-draft-preview {
     max-height: calc(100dvh - 16px);
     padding-bottom: env(safe-area-inset-bottom);
   }
+  .chat-pins-dialog {
+    height: min(76dvh, calc(100dvh - 16px));
+  }
   /* A 44px close target; the X glyph stays near the 16px inset. */
   .chat-forward-dialog > .chat-reaction-picker-heading {
     flex-basis: 52px;
@@ -6590,11 +6607,13 @@ a.chat-draft-preview {
   }
 }
 .chat-edit-dialog {
+  --dialog-top: max(16px, 10vh);
   width: min(560px, calc(100vw - 28px));
-  max-height: calc(100dvh - 28px);
-  margin: auto;
+  max-height: calc(100dvh - var(--dialog-top) - 16px);
+  margin: var(--dialog-top) auto auto;
   padding: 24px;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   border: 1px solid var(--border);
   border-radius: var(--radius-dialog);
   background: var(--surface);

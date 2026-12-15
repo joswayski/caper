@@ -183,7 +183,7 @@ form[data-nudge] {
     :is(.chat-scroller, .chat-thread-messages) .chat-message:not(.chat-message-arrive, .chat-message-jump-target) {
       transform-origin: 50% 100%;
       animation: caper-recede linear backwards;
-      animation-timeline: view(block auto var(--composer-overlap));
+      animation-timeline: view(block auto calc(var(--composer-height, 58px) - 16px));
       animation-range: entry 0% entry 40px;
     }
   }

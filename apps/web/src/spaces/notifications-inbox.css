@@ -36,7 +36,7 @@
   background: transparent;
   color: var(--text-muted);
   font-size: 0.8rem;
-  font-weight: 550;
+  font-weight: 600;
   white-space: nowrap;
   transition:
     background-color var(--motion-hover) var(--ease-hover),
@@ -44,7 +44,6 @@
 }
 .inbox-filters button[aria-pressed="true"] {
   color: var(--text);
-  font-weight: 650;
   background: var(--active-row-bg);
   box-shadow: var(--active-row-shadow);
 }
