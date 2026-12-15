@@ -37,6 +37,53 @@ final class SquishyCaperTests: XCTestCase {
         XCTAssertEqual(engine.mood, .idle)
     }
 
+    func testDizzyRecoveryBlendsSmoothlyAndDeceleratesSpin() {
+        let engine = SquishyCaperEngine(reducedMotion: false)
+        engine.press(nx: 0.2, ny: 0.1)
+        engine.move(nx: 1.4, ny: -0.7)
+        for _ in 0..<10 {
+            engine.step(rawDt: 0.016)
+        }
+        XCTAssertTrue(engine.release())
+        XCTAssertEqual(engine.mood, .dizzy)
+        XCTAssertEqual(engine.dizzyRecovery, 0, accuracy: 0.0001)
+
+        var lastSpin = engine.dizzySpin
+        var earlySpinRate: CGFloat = 0
+        var lateSpinRate: CGFloat = 0
+        var lastRecovery: CGFloat = 0
+        var sawMidRecovery = false
+
+        for _ in 0..<180 {
+            engine.step(rawDt: 0.016)
+            if engine.mood != .dizzy { break }
+            let dSpin = engine.dizzySpin - lastSpin
+            XCTAssertGreaterThanOrEqual(dSpin, 0)
+            lastSpin = engine.dizzySpin
+
+            let recovery = engine.dizzyRecovery
+            XCTAssertGreaterThanOrEqual(recovery, lastRecovery)
+            lastRecovery = recovery
+
+            if recovery == 0 && earlySpinRate == 0 {
+                earlySpinRate = dSpin
+            }
+            if recovery > 0.2 && recovery < 0.8 {
+                sawMidRecovery = true
+                XCTAssertGreaterThan(engine.cheekAlpha(), 0.2)
+                XCTAssertLessThan(engine.cheekAlpha(), 0.62)
+            }
+            if recovery > 0.7 {
+                lateSpinRate = dSpin
+            }
+        }
+
+        XCTAssertTrue(sawMidRecovery)
+        XCTAssertGreaterThan(lastRecovery, 0.85)
+        XCTAssertLessThan(lateSpinRate, earlySpinRate * 0.6)
+        XCTAssertEqual(engine.mood, .idle)
+    }
+
     /// Seconds of 60 Hz frames until the caper rests, or nil by `limit`.
     private func secondsUntilRest(_ engine: SquishyCaperEngine, limit: CGFloat) -> CGFloat? {
         let start = engine.elapsed

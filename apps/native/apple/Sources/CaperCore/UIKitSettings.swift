@@ -68,8 +68,15 @@ import UIKit
     private var shownBlockedAccounts: [BlockedAccount] = []
     private var shownUnblocking: Set<String> = []
     private var leaving = false
-    private var clickerTaps = 0
-    private let clickerHint = UIKitMessageDialog.label("", size: 11)
+    private lazy var aboutCaper: UIKitSquishyCaperView = {
+        let view = UIKitSquishyCaperView()
+        view.translatesAutoresizingMaskIntoConstraints = false
+        view.isActive = false
+        view.onReportSquishes = { [weak model] squishes, flings in
+            model?.reportSquishes(squishes: squishes, flings: flings)
+        }
+        return view
+    }()
     // Typing status: the draft beside the saved one.
     private let typingPreviewArt = UIStackView()
     private let typingPreviewLabel = UIKitMessageDialog.label("", size: 12)
@@ -342,23 +349,22 @@ import UIKit
         privacyStack.accessibilityIdentifier = "privacy-settings"
         addSection("Privacy & blocked accounts", privacyRows, to: privacyStack)
 
-        // About (with a tiny hidden Caper Clicker Easter egg tucked in the heading)
+        // About
         let whatsNew = Self.button("What’s new") { [weak self] in self?.model.whatsNew.open() }
         whatsNew.accessibilityIdentifier = "open-whats-new"
         let aboutHeading = Self.label("About", size: 12, bold: true)
         aboutHeading.textColor = UIColor(CaperTheme.muted); aboutHeading.accessibilityTraits = .header
-        clickerHint.textColor = UIColor(CaperTheme.terracottaBright)
-        clickerHint.isHidden = true
-        let secret = UIButton(type: .system)
-        secret.setTitle("●", for: .normal)
-        secret.titleLabel?.font = .systemFont(ofSize: 10, weight: .bold)
-        secret.tintColor = UIColor(CaperTheme.green).withAlphaComponent(CaperClickerEngine.isEasterEggUnlocked ? 0.72 : 0.34)
-        secret.accessibilityLabel = CaperClickerEngine.isEasterEggUnlocked ? "Open Caper Clicker" : "Suspicious caper"
-        secret.accessibilityIdentifier = "settings-caper-clicker-easter-egg"
-        secret.addAction(UIAction { [weak self] _ in self?.tapClickerSecret(secret) }, for: .touchUpInside)
-        let aboutHeader = UIStackView(arrangedSubviews: [aboutHeading, clickerHint, UIView(), secret])
-        aboutHeader.axis = .horizontal; aboutHeader.spacing = 6; aboutHeader.alignment = .center
-        let aboutStack = UIStackView(arrangedSubviews: [aboutHeader, version, whatsNew])
+        let aboutCaperWrap = UIView()
+        aboutCaperWrap.translatesAutoresizingMaskIntoConstraints = false
+        aboutCaperWrap.addSubview(aboutCaper)
+        NSLayoutConstraint.activate([
+            aboutCaper.centerXAnchor.constraint(equalTo: aboutCaperWrap.centerXAnchor),
+            aboutCaper.topAnchor.constraint(equalTo: aboutCaperWrap.topAnchor, constant: 24),
+            aboutCaper.bottomAnchor.constraint(equalTo: aboutCaperWrap.bottomAnchor, constant: -12),
+            aboutCaper.widthAnchor.constraint(equalToConstant: 120),
+            aboutCaper.heightAnchor.constraint(equalToConstant: 120),
+        ])
+        let aboutStack = UIStackView(arrangedSubviews: [aboutHeading, version, whatsNew, aboutCaperWrap])
         aboutStack.axis = .vertical; aboutStack.spacing = 8
         aboutStackOuter.addArrangedSubview(aboutStack)
 
@@ -379,6 +385,17 @@ import UIKit
         for cat in Category.allCases {
             categoryStacks[cat]?.isHidden = cat != next
         }
+        aboutCaper.isActive = next == .about && view.window != nil
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        aboutCaper.isActive = activeCategory == .about
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        aboutCaper.isActive = false
     }
 
     override func render() {
@@ -599,35 +616,6 @@ import UIKit
     private func open(_ item: WorkspaceSheet) {
         guard let navigation = navigationController, navigation.presentedViewController == nil else { return }
         navigation.present(UIKitHosting.workspaceDialog(model: model, item), animated: false)
-    }
-
-    private func tapClickerSecret(_ button: UIButton) {
-        if CaperClickerEngine.isEasterEggUnlocked {
-            openClicker()
-            return
-        }
-        clickerTaps += 1
-        if clickerTaps >= 3 {
-            clickerTaps = 0
-            clickerHint.text = nil
-            clickerHint.isHidden = true
-            CaperClickerEngine.isEasterEggUnlocked = true
-            button.tintColor = UIColor(CaperTheme.green).withAlphaComponent(0.72)
-            button.accessibilityLabel = "Open Caper Clicker"
-            openClicker()
-        } else {
-            clickerHint.text = clickerTaps == 1 ? "psst…" : "one more…"
-            clickerHint.isHidden = false
-        }
-    }
-
-    private func openClicker() {
-        guard let navigation = navigationController, navigation.presentedViewController == nil else { return }
-        let host = UIHostingController(rootView: CaperClickerView(model: model) { [weak navigation] in
-            navigation?.dismiss(animated: !CaperAccessibility.reduceMotion)
-        })
-        host.modalPresentationStyle = .pageSheet
-        navigation.present(host, animated: !CaperAccessibility.reduceMotion)
     }
 
     private func logOut() {

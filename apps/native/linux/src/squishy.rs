@@ -491,6 +491,7 @@ fn draw_caper(cr: &cairo::Context, width: f64, height: f64, state: &SquishyCaper
         let _ = cr.stroke();
     }
 
+    let dizzy_recover = f64::from(state.dizzy_recovery());
     draw_eye(
         cr,
         left_eye,
@@ -499,6 +500,8 @@ fn draw_caper(cr: &cairo::Context, width: f64, height: f64, state: &SquishyCaper
         scale,
         eye_scale_y,
         f64::from(state.elapsed),
+        f64::from(state.dizzy_spin),
+        dizzy_recover,
         tilt,
     );
     draw_eye(
@@ -509,9 +512,11 @@ fn draw_caper(cr: &cairo::Context, width: f64, height: f64, state: &SquishyCaper
         scale,
         eye_scale_y,
         f64::from(state.elapsed),
+        f64::from(state.dizzy_spin),
+        dizzy_recover,
         tilt,
     );
-    draw_mouth(cr, mouth, state.mood, scale, tilt);
+    draw_mouth(cr, mouth, state.mood, scale, tilt, dizzy_recover);
 
     // 5. Floating particles
     for p in &state.particles {
@@ -572,6 +577,15 @@ fn draw_caper(cr: &cairo::Context, width: f64, height: f64, state: &SquishyCaper
     }
 }
 
+fn smoothstep_unit(t: f64) -> f64 {
+    let c = t.clamp(0.0, 1.0);
+    c * c * (3.0 - 2.0 * c)
+}
+
+fn lerp_f64(a: f64, b: f64, t: f64) -> f64 {
+    a + (b - a) * t
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_eye(
     cr: &cairo::Context,
@@ -581,6 +595,8 @@ fn draw_eye(
     scale: f64,
     eye_scale_y: f64,
     elapsed: f64,
+    dizzy_spin: f64,
+    dizzy_recover: f64,
     tilt: f64,
 ) {
     let _ = cr.save();
@@ -621,20 +637,38 @@ fn draw_eye(
             let _ = cr.fill();
         }
         Mood::Dizzy => {
-            cr.rotate(elapsed * 5.6 * if is_left { 1.0 } else { -1.0 });
-            cr.set_line_width(2.2 * scale);
-            let steps = 20;
-            for i in 0..=steps {
-                let t = f64::from(i) / f64::from(steps);
-                let a = t * PI * 3.8;
-                let r = t * 5.0 * scale;
-                if i == 0 {
-                    cr.move_to(a.cos() * r, a.sin() * r);
-                } else {
-                    cr.line_to(a.cos() * r, a.sin() * r);
+            let spiral_alpha = 1.0 - smoothstep_unit(dizzy_recover / 0.82);
+            let spiral_scale = 1.0 - 0.35 * dizzy_recover;
+            if spiral_alpha > 0.01 {
+                let _ = cr.save();
+                cr.rotate(dizzy_spin * if is_left { 1.0 } else { -1.0 });
+                cr.scale(spiral_scale, spiral_scale);
+                cr.set_source_rgba(22.0 / 255.0, 33.0 / 255.0, 17.0 / 255.0, spiral_alpha);
+                cr.set_line_width(2.2 * scale);
+                let steps = 20;
+                for i in 0..=steps {
+                    let t = f64::from(i) / f64::from(steps);
+                    let a = t * PI * 3.8;
+                    let r = t * 5.0 * scale;
+                    if i == 0 {
+                        cr.move_to(a.cos() * r, a.sin() * r);
+                    } else {
+                        cr.line_to(a.cos() * r, a.sin() * r);
+                    }
                 }
+                let _ = cr.stroke();
+                let _ = cr.restore();
             }
-            let _ = cr.stroke();
+            let normal_alpha = smoothstep_unit((dizzy_recover - 0.22) / 0.78);
+            if normal_alpha > 0.01 {
+                let _ = cr.save();
+                cr.rotate(tilt);
+                cr.set_source_rgba(22.0 / 255.0, 33.0 / 255.0, 17.0 / 255.0, normal_alpha);
+                cr.scale(4.4 * scale, 4.4 * (0.45 + 0.55 * normal_alpha) * scale);
+                cr.arc(0.0, 0.0, 1.0, 0.0, 2.0 * PI);
+                let _ = cr.fill();
+                let _ = cr.restore();
+            }
         }
         Mood::Yay => {
             cr.rotate(tilt);
@@ -839,7 +873,14 @@ fn draw_eye(
     let _ = cr.restore();
 }
 
-fn draw_mouth(cr: &cairo::Context, pt: (f64, f64), mood: Mood, scale: f64, tilt: f64) {
+fn draw_mouth(
+    cr: &cairo::Context,
+    pt: (f64, f64),
+    mood: Mood,
+    scale: f64,
+    tilt: f64,
+    dizzy_recover: f64,
+) {
     let _ = cr.save();
     cr.translate(pt.0, pt.1);
     cr.rotate(tilt);
@@ -901,23 +942,26 @@ fn draw_mouth(cr: &cairo::Context, pt: (f64, f64), mood: Mood, scale: f64, tilt:
             let _ = cr.stroke();
         }
         Mood::Dizzy => {
-            cr.set_line_width(2.3 * scale);
-            cr.move_to(-7.5 * scale, 1.0 * scale);
-            cr.curve_to(
-                -5.0 * scale,
-                -2.2 * scale,
-                -2.5 * scale,
-                -2.2 * scale,
-                0.0,
-                1.0 * scale,
+            cr.set_line_width(lerp_f64(2.3, 3.2, dizzy_recover) * scale);
+            cr.move_to(
+                lerp_f64(-7.5, -6.4, dizzy_recover) * scale,
+                lerp_f64(1.0, -0.4, dizzy_recover) * scale,
             );
             cr.curve_to(
-                2.5 * scale,
-                4.2 * scale,
-                5.0 * scale,
-                4.2 * scale,
-                7.5 * scale,
-                1.0 * scale,
+                lerp_f64(-5.0, -4.2, dizzy_recover) * scale,
+                lerp_f64(-2.2, 1.6, dizzy_recover) * scale,
+                lerp_f64(-2.5, -2.1, dizzy_recover) * scale,
+                lerp_f64(-2.2, 2.55, dizzy_recover) * scale,
+                0.0,
+                lerp_f64(1.0, 2.425, dizzy_recover) * scale,
+            );
+            cr.curve_to(
+                lerp_f64(2.5, 2.1, dizzy_recover) * scale,
+                lerp_f64(4.2, 2.3, dizzy_recover) * scale,
+                lerp_f64(5.0, 4.2, dizzy_recover) * scale,
+                lerp_f64(4.2, 1.1, dizzy_recover) * scale,
+                lerp_f64(7.5, 6.4, dizzy_recover) * scale,
+                lerp_f64(1.0, -1.2, dizzy_recover) * scale,
             );
             let _ = cr.stroke();
         }

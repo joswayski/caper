@@ -285,8 +285,8 @@ pub enum SPart {
     DateFormat(usize),
     /// A time format, by its place in `TimeFormat::ALL`.
     TimeFormat(usize),
-    /// Hidden Caper Clicker Easter egg tucked in Settings → About.
-    ClickerSecret,
+    /// Interactive Squishy Caper mascot in Settings → About.
+    AboutMascot,
     /// Interactive Squishy Caper canvas inside `Page::Clicker`.
     ClickerMascot,
     ClickerGolden,
@@ -374,7 +374,7 @@ impl SPart {
             Self::Pause(k) => 63 + k,
             Self::DateFormat(k) => 70 + k,
             Self::TimeFormat(k) => 76 + k,
-            Self::ClickerSecret => 80,
+            Self::AboutMascot => 80,
             Self::ClickerMascot => 81,
             Self::ClickerGolden => 82,
             Self::ClickerReset => 83,
@@ -714,8 +714,9 @@ pub struct Settings {
     /// The version reads "Copied" until `TIMER_VERSION_COPIED`.
     pub version_copied: bool,
     pub slides: Slides<SPart>,
-    pub clicker_taps: u8,
-    pub clicker_unlocked: bool,
+    pub about_squishy: caper_client::squishy::SquishyCaper,
+    pub about_squishy_batcher: caper_client::squishy::SquishBatcher,
+    pub about_squishy_last: Option<std::time::Instant>,
     pub clicker: Option<clicker::ClickerState>,
 }
 
@@ -748,8 +749,9 @@ impl Settings {
             notice: String::new(),
             version_copied: false,
             slides: Slides::default(),
-            clicker_taps: 0,
-            clicker_unlocked: clicker::is_unlocked(),
+            about_squishy: caper_client::squishy::SquishyCaper::new(!crate::files::motion()),
+            about_squishy_batcher: Default::default(),
+            about_squishy_last: None,
             clicker: None,
         }
     }
@@ -890,13 +892,7 @@ impl Settings {
             SPart::Close if self.page == Page::Connection => "Close connection details".into(),
             SPart::Close if self.page == Page::Clicker => "Close Caper Clicker".into(),
             SPart::Close => "Close settings".into(),
-            SPart::ClickerSecret => {
-                if self.clicker_unlocked {
-                    "Open Caper Clicker".into()
-                } else {
-                    "Suspicious caper".into()
-                }
-            }
+            SPart::AboutMascot => "Squishy Caper".into(),
             SPart::CopyVersion if !self.snap.version_copied => {
                 caper_client::updates::InstalledVersion::current().accessible_name
             }
@@ -1070,15 +1066,7 @@ impl Settings {
         if let (Page::Inbox, Some(inbox)) = (self.page, &snap.inbox) {
             b.inbox(inbox)?;
         } else if self.page == Page::Settings {
-            b.settings(
-                &snap,
-                self.tab,
-                nav_w > 0.0,
-                self.sample_mode,
-                self.clicker_taps,
-                self.clicker_unlocked,
-                &self.notice,
-            )?;
+            b.settings(&snap, self.tab, nav_w > 0.0, self.sample_mode, &self.notice)?;
         } else if self.page == Page::AudioTest {
             if let Some(a) = &snap.audio {
                 b.audio(a, self.sample_mode)?;
@@ -1146,8 +1134,6 @@ impl Builder<'_> {
         tab: Tab,
         has_sidebar: bool,
         sample_mode: bool,
-        clicker_taps: u8,
-        clicker_unlocked: bool,
         notice: &str,
     ) -> Result<()> {
         const CARD_PAD: f32 = 14.0;
@@ -1519,35 +1505,7 @@ impl Builder<'_> {
                 b.switch_row(SPart::KeepRunning)?;
             }
             Tab::About | Tab::Notifications | Tab::Privacy => {
-                let about_y = b.y;
                 b.text("About", Style::Section)?;
-                let secret_size = 22.0;
-                b.items.push(Item {
-                    part: SPart::ClickerSecret,
-                    rect: (
-                        (b.inner - secret_size).max(0.0),
-                        about_y - 3.0,
-                        secret_size,
-                        secret_size,
-                    ),
-                    text: if clicker_unlocked {
-                        "Open Caper Clicker".into()
-                    } else {
-                        "Suspicious caper".into()
-                    },
-                    style: Style::Label,
-                    face: None,
-                });
-                if clicker_taps > 0 && !clicker_unlocked {
-                    b.text(
-                        if clicker_taps == 1 {
-                            "psst…"
-                        } else {
-                            "one more…"
-                        },
-                        Style::Detail,
-                    )?;
-                }
                 b.y += 6.0;
                 let installed = caper_client::updates::InstalledVersion::current();
                 if installed.copy_text.is_none() {
@@ -1589,6 +1547,17 @@ impl Builder<'_> {
                 if !message.is_empty() {
                     b.text(&message, Style::Status(error))?;
                 }
+                const MASCOT_SIZE: f32 = 120.0;
+                b.y += 20.0;
+                let mx = ((b.inner - MASCOT_SIZE) / 2.0).max(0.0);
+                b.items.push(Item {
+                    part: SPart::AboutMascot,
+                    rect: (mx, b.y, MASCOT_SIZE, MASCOT_SIZE),
+                    text: "Squishy Caper".into(),
+                    style: Style::Label,
+                    face: None,
+                });
+                b.y += MASCOT_SIZE + 12.0;
             }
         }
         Ok(())
@@ -2297,20 +2266,8 @@ impl Settings {
                 let pressed = self.pressed == Some(part) && hover;
                 draw_theme_card(g, dc, r, is_paper, selected, hover, pressed)?;
             }
-            SPart::ClickerSecret => {
-                let alpha = if hover {
-                    0.9
-                } else if self.clicker_unlocked {
-                    0.72
-                } else {
-                    0.34
-                };
-                let cx = x + w / 2.0;
-                let cy = y + h / 2.0;
-                unsafe {
-                    let dot = dc.CreateSolidColorBrush(&gfx::color(0x638E46, alpha), None)?;
-                    fill_round(dc, rect(cx - 4.5, cy - 4.5, cx + 4.5, cy + 4.5), 4.5, &dot);
-                }
+            SPart::AboutMascot => {
+                crate::squishy::draw(g, dc, r, &self.about_squishy)?;
             }
             SPart::ClickerMascot => {
                 if let Some(c) = &self.clicker {
@@ -3017,7 +2974,7 @@ impl App {
             ) {
                 self.settings_back = None;
             }
-            if s.page == Page::Clicker {
+            if s.page == Page::Clicker || (s.page == Page::Settings && s.tab == Tab::About) {
                 unsafe {
                     let _ = KillTimer(Some(self.hwnd), clicker::TIMER_CLICKER);
                 }
@@ -3026,6 +2983,11 @@ impl App {
                     if let (Some((squishes, flings)), Some(live)) = (c.flush(), &self.live) {
                         live.report_squishes(squishes, flings);
                     }
+                }
+                if let (Some((squishes, flings)), Some(live)) =
+                    (s.about_squishy_batcher.take(), &self.live)
+                {
+                    live.report_squishes(squishes, flings);
                 }
             }
             if matches!(s.page, Page::Feedback | Page::Connection) {
@@ -3175,6 +3137,25 @@ impl App {
                             && let Some(live) = &mut self.live
                         {
                             live.voice.refresh_devices();
+                        }
+                        if prev == Tab::About {
+                            unsafe {
+                                let _ = KillTimer(Some(self.hwnd), clicker::TIMER_CLICKER);
+                            }
+                            s.about_squishy_last = None;
+                            if let (Some((squishes, flings)), Some(live)) =
+                                (s.about_squishy_batcher.take(), &self.live)
+                            {
+                                live.report_squishes(squishes, flings);
+                            }
+                        } else if next == Tab::About {
+                            caper_client::voice::warm_squishy_sounds();
+                            s.about_squishy =
+                                caper_client::squishy::SquishyCaper::new(!crate::files::motion());
+                            s.about_squishy_last = Some(std::time::Instant::now());
+                            unsafe {
+                                SetTimer(Some(self.hwnd), clicker::TIMER_CLICKER, 16, None);
+                            }
                         }
                         self.settings_changed();
                         self.events |= EV_SCREEN | EV_FOCUS;
@@ -3343,15 +3324,23 @@ impl App {
                 }
                 return;
             }
-            SPart::ClickerSecret => {
-                if s.clicker_unlocked {
-                    return self.open_clicker();
+            SPart::AboutMascot => {
+                let flung = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+                s.about_squishy.poke(flung);
+                caper_client::voice::play_squishy_sound(
+                    caper_client::squishy::SquishySound::for_release(s.about_squishy.mood),
+                    s.about_squishy.pokes,
+                );
+                let flush = s.about_squishy_batcher.record(
+                    1,
+                    u32::from(s.about_squishy.mood == caper_client::squishy::Mood::Dizzy),
+                );
+                if let (Some((squishes, flings)), Some(live)) = (flush, &self.live) {
+                    live.report_squishes(squishes, flings);
                 }
-                s.clicker_taps = s.clicker_taps.saturating_add(1);
-                if s.clicker_taps >= 3 {
-                    s.clicker_taps = 0;
-                    s.clicker_unlocked = true;
-                    return self.open_clicker();
+                s.about_squishy_last = Some(std::time::Instant::now());
+                unsafe {
+                    SetTimer(Some(self.hwnd), clicker::TIMER_CLICKER, 16, None);
                 }
             }
             SPart::ClickerMascot => {
@@ -3472,7 +3461,7 @@ impl App {
     }
 
     fn open_clicker(&mut self) {
-        self.save_settings_return(SPart::ClickerSecret);
+        self.save_settings_return(SPart::Close);
         if let Some(s) = &mut self.settings {
             s.page = Page::Clicker;
             s.has_back = self.signin.is_none();
@@ -3489,15 +3478,12 @@ impl App {
         self.settings_changed();
     }
 
-    /// The sign-in wordmark's caper (web's `/clicker` link): unlocks the
-    /// Caper Clicker and opens it over the form, signed out on its local
-    /// save, as the Settings egg presents it.
+    /// The sign-in wordmark's caper (web's `/clicker` link): opens the
+    /// Caper Clicker over the form, signed out on its local save.
     pub fn open_wordmark_clicker(&mut self) {
         self.set_signin_focus(false);
         self.close_settings();
-        let mut s = Settings::new(false, None);
-        s.clicker_unlocked = true;
-        self.settings = Some(s);
+        self.settings = Some(Settings::new(false, None));
         self.open_clicker();
         // Closing it goes back to the form, not to Settings.
         self.settings_back = None;
@@ -3505,13 +3491,14 @@ impl App {
     }
 
     pub fn pause_clicker_timer(&mut self) {
-        if self
-            .settings
-            .as_ref()
-            .is_some_and(|s| s.page == Page::Clicker)
-        {
+        if self.settings.as_ref().is_some_and(|s| {
+            s.page == Page::Clicker || (s.page == Page::Settings && s.tab == Tab::About)
+        }) {
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), clicker::TIMER_CLICKER);
+            }
+            if let Some(s) = &mut self.settings {
+                s.about_squishy_last = None;
             }
         }
     }
@@ -3526,10 +3513,60 @@ impl App {
                 SetTimer(Some(self.hwnd), clicker::TIMER_CLICKER, 16, None);
             }
             self.settings_changed();
+        } else if let Some(s) = self
+            .settings
+            .as_mut()
+            .filter(|s| s.page == Page::Settings && s.tab == Tab::About)
+            && !s.about_squishy.is_idle_at_rest()
+        {
+            s.about_squishy_last = Some(std::time::Instant::now());
+            unsafe {
+                SetTimer(Some(self.hwnd), clicker::TIMER_CLICKER, 16, None);
+            }
         }
     }
 
     pub fn clicker_tick(&mut self) {
+        if let Some(s) = self
+            .settings
+            .as_mut()
+            .filter(|s| s.page == Page::Settings && s.tab == Tab::About)
+        {
+            if unsafe { IsIconic(self.hwnd).as_bool() || GetForegroundWindow() != self.hwnd } {
+                unsafe {
+                    let _ = KillTimer(Some(self.hwnd), clicker::TIMER_CLICKER);
+                }
+                s.about_squishy_last = None;
+                return;
+            }
+            let now = std::time::Instant::now();
+            let dt = s
+                .about_squishy_last
+                .map_or(1.0 / 60.0, |last| now.duration_since(last).as_secs_f32());
+            s.about_squishy_last = Some(now);
+            s.about_squishy.set_reduced_motion(!crate::files::motion());
+            if s.about_squishy.is_idle_at_rest() {
+                if let (Some((squishes, flings)), Some(live)) =
+                    (s.about_squishy_batcher.take(), &self.live)
+                {
+                    live.report_squishes(squishes, flings);
+                }
+                unsafe {
+                    let _ = KillTimer(Some(self.hwnd), clicker::TIMER_CLICKER);
+                }
+                s.about_squishy_last = None;
+                return;
+            }
+            s.about_squishy.step(dt);
+            if let (Some((squishes, flings)), Some(live)) =
+                (s.about_squishy_batcher.tick(dt), &self.live)
+            {
+                live.report_squishes(squishes, flings);
+            }
+            self.dirty.settings = true;
+            self.need = true;
+            return;
+        }
         let Some(s) = self.settings.as_mut().filter(|s| s.page == Page::Clicker) else {
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), clicker::TIMER_CLICKER);
@@ -3603,6 +3640,28 @@ impl App {
                     }
                     return done;
                 }
+                if s.page == Page::Settings
+                    && s.tab == Tab::About
+                    && let Some(bounds) = s.part_rect(SPart::AboutMascot)
+                {
+                    if s.about_squishy.pressed || contains(bounds, x, y) {
+                        let (nx, ny) = crate::squishy::to_normalized(x, y, bounds);
+                        s.about_squishy.move_pointer(nx, ny);
+                        s.about_squishy_last = Some(std::time::Instant::now());
+                        unsafe {
+                            SetTimer(Some(self.hwnd), clicker::TIMER_CLICKER, 16, None);
+                        }
+                        self.dirty.settings = true;
+                        self.need = true;
+                        if s.about_squishy.pressed {
+                            return done;
+                        }
+                    } else if s.about_squishy.hovering {
+                        s.about_squishy.leave_pointer();
+                        self.dirty.settings = true;
+                        self.need = true;
+                    }
+                }
                 if s.page == Page::Clicker
                     && let Some(bounds) = s.part_rect(SPart::ClickerMascot)
                     && let Some(c) = &mut s.clicker
@@ -3638,6 +3697,24 @@ impl App {
                     if let Some(v) = s.gauge_at(p, x) {
                         self.set_gauge(p, v, false);
                     }
+                    return done;
+                }
+                if part == Some(SPart::AboutMascot)
+                    && let Some(bounds) = s.part_rect(SPart::AboutMascot)
+                {
+                    let (nx, ny) = crate::squishy::to_normalized(x, y, bounds);
+                    s.about_squishy.press(nx, ny);
+                    caper_client::voice::play_squishy_sound(
+                        caper_client::squishy::SquishySound::Squish,
+                        s.about_squishy.pokes,
+                    );
+                    s.about_squishy_last = Some(std::time::Instant::now());
+                    unsafe {
+                        SetCapture(self.hwnd);
+                        SetTimer(Some(self.hwnd), clicker::TIMER_CLICKER, 16, None);
+                    }
+                    self.dirty.settings = true;
+                    self.need = true;
                     return done;
                 }
                 if part == Some(SPart::ClickerMascot)
@@ -3689,6 +3766,29 @@ impl App {
                     }
                     return done;
                 }
+                if pressed == Some(SPart::AboutMascot) {
+                    unsafe {
+                        let _ = ReleaseCapture();
+                    }
+                    if s.about_squishy.pressed {
+                        let flung = s.about_squishy.release();
+                        caper_client::voice::play_squishy_sound(
+                            caper_client::squishy::SquishySound::for_release(s.about_squishy.mood),
+                            s.about_squishy.pokes,
+                        );
+                        let flush = s.about_squishy_batcher.record(1, u32::from(flung));
+                        if let (Some((squishes, flings)), Some(live)) = (flush, &self.live) {
+                            live.report_squishes(squishes, flings);
+                        }
+                        s.about_squishy_last = Some(std::time::Instant::now());
+                        unsafe {
+                            SetTimer(Some(self.hwnd), clicker::TIMER_CLICKER, 16, None);
+                        }
+                    }
+                    self.dirty.settings = true;
+                    self.need = true;
+                    return done;
+                }
                 if pressed == Some(SPart::ClickerMascot) {
                     unsafe {
                         let _ = ReleaseCapture();
@@ -3709,6 +3809,19 @@ impl App {
             }
             WM_CAPTURECHANGED | WM_CANCELMODE if s.pressed == Some(SPart::Meter) => {
                 s.pressed = None;
+                done
+            }
+            WM_CAPTURECHANGED | WM_CANCELMODE if s.pressed == Some(SPart::AboutMascot) => {
+                s.pressed = None;
+                if s.about_squishy.pressed {
+                    let flung = s.about_squishy.release();
+                    let flush = s.about_squishy_batcher.record(1, u32::from(flung));
+                    if let (Some((squishes, flings)), Some(live)) = (flush, &self.live) {
+                        live.report_squishes(squishes, flings);
+                    }
+                }
+                self.dirty.settings = true;
+                self.need = true;
                 done
             }
             WM_CAPTURECHANGED | WM_CANCELMODE if s.pressed == Some(SPart::ClickerMascot) => {

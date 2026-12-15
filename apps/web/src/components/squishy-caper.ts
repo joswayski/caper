@@ -107,6 +107,10 @@ export const FAST_LOAD_CALM_SEC = 0.22;
 export const IDLE_RAMP_DURATION_SEC = 0.35;
 export const HINT_DELAY_SEC = 2.0;
 export const QUIP_DELAY_SEC = 2.6;
+/** Final window of a dizzy spin where spirals slow down and blend smoothly back into normal eyes and smile. */
+export const DIZZY_RECOVER_SEC = 0.55;
+/** Window over which dizzy spiral spin decelerates smoothly before recovery finishes. */
+export const DIZZY_SLOWDOWN_SEC = 0.85;
 /**
  * After this long without a touch, hover or reaction, a resting caper winds its
  * idle play down and holds still until touched, so empty screens stop drawing.
@@ -259,6 +263,8 @@ export interface SquishyCaperState {
   lastPokeElapsed: number;
   mood: SquishyMood;
   moodTimer: number;
+  /** Monotonically integrated dizzy eye spiral angle (degrees) so spin decelerates smoothly without reversing. */
+  dizzySpin: number;
   ambientSparkleTimer: number;
   nextId: number;
   particles: SquishyParticle[];
@@ -306,6 +312,7 @@ export function createSquishyState(options?: {
     lastPokeElapsed: -10,
     mood: options?.error ? "worried" : "idle",
     moodTimer: 0,
+    dizzySpin: 0,
     ambientSparkleTimer: 0.72,
     nextId: 1,
     particles: [],
@@ -333,15 +340,29 @@ export function sneakyPeekGaze(elapsed: number): { lookX: number; lookY: number;
   };
 }
 
+/**
+ * Smooth 0..1 recovery blend during the tail of a dizzy mood so spiral eyes,
+ * wavy mouth, and rosy blush ease back into the normal idle face instead of snapping.
+ */
+export function squishyDizzyRecovery(state: SquishyCaperState): number {
+  if (state.mood !== "dizzy" || state.error || state.moodTimer >= DIZZY_RECOVER_SEC) return 0;
+  return smoothstep(1 - state.moodTimer / DIZZY_RECOVER_SEC);
+}
+
 /** Soft rosy blush opacity: bright on joyful/squished/shy/love moods, warm and subtle while idling or hovering. */
 export function squishyBlushOpacity(state: SquishyCaperState): number {
   if (state.error) return 0;
   if (state.mood === "shy" || state.mood === "love") return 0.78;
+  const ramp = idleMotionRamp(state.elapsed);
+  const idleBlush = state.hovering ? 0.44 : 0.28 * ramp;
+  if (state.mood === "dizzy") {
+    const recover = squishyDizzyRecovery(state);
+    return 0.62 + (idleBlush - 0.62) * recover;
+  }
   if (
     state.mood === "squished" ||
     state.mood === "happy" ||
     state.mood === "blep" ||
-    state.mood === "dizzy" ||
     state.mood === "giggle" ||
     state.mood === "starry" ||
     state.mood === "yay" ||
@@ -349,9 +370,7 @@ export function squishyBlushOpacity(state: SquishyCaperState): number {
   ) {
     return 0.62;
   }
-  const ramp = idleMotionRamp(state.elapsed);
-  if (state.hovering) return 0.44;
-  return 0.28 * ramp;
+  return idleBlush;
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -715,7 +734,12 @@ export function stepSquishy(state: SquishyCaperState, rawDt: number): void {
 
   state.elapsed += dt;
 
-  // Mood recovery timer
+  // Mood recovery timer & decelerating dizzy eye spin
+  if (!state.pressed && state.mood === "dizzy") {
+    const slowdown = state.moodTimer < DIZZY_SLOWDOWN_SEC ? smoothstep(1 - state.moodTimer / DIZZY_SLOWDOWN_SEC) : 0;
+    const speedFactor = 0.12 + 0.88 * (1 - slowdown);
+    state.dizzySpin = (state.dizzySpin + dt * 320 * speedFactor) % 360;
+  }
   if (!state.pressed && state.moodTimer > 0) {
     state.moodTimer = Math.max(0, state.moodTimer - dt);
     if (state.moodTimer === 0) {

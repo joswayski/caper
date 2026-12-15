@@ -121,6 +121,10 @@ internal class SquishyCaperEngine(var reducedMotion: Boolean = false, private va
         const val IDLE_REST_SEC = 8f
         const val HINT_DELAY_SEC = 2.0f
         const val QUIP_DELAY_SEC = 2.6f
+        /** Final window of a dizzy spin where spirals slow down and blend smoothly back into normal eyes and smile. */
+        const val DIZZY_RECOVER_SEC = 0.55f
+        /** Window over which dizzy spiral spin decelerates smoothly before recovery finishes. */
+        const val DIZZY_SLOWDOWN_SEC = 0.85f
 
         val WAITING_QUIPS = listOf(
             "waking up the capers…",
@@ -255,6 +259,8 @@ internal class SquishyCaperEngine(var reducedMotion: Boolean = false, private va
     private var lastPokeElapsed = -10f
     var mood = SquishyMood.Idle
     private var moodTimer = 0f
+    /** Monotonically integrated dizzy eye spiral angle (degrees) so spin decelerates smoothly without reversing. */
+    var dizzySpin = 0f
     private var ambientSparkleTimer = 0.72f
     private var nextId = 1
     val particles = mutableListOf<SquishyParticle>()
@@ -287,17 +293,29 @@ internal class SquishyCaperEngine(var reducedMotion: Boolean = false, private va
             abs(squish) > 0.002f || abs(squishV) > 0.002f ||
             abs(pullX) > 0.002f || abs(pullY) > 0.002f || abs(pullVx) > 0.002f || abs(pullVy) > 0.002f ||
             abs(spin) > 0.1f || abs(spinV) > 1f
+    /** Smooth 0..1 recovery blend during the tail of a dizzy mood so spiral eyes, wavy mouth, and blush ease back to idle. */
+    val dizzyRecovery: Float
+        get() = if (mood != SquishyMood.Dizzy || error || moodTimer >= DIZZY_RECOVER_SEC) {
+            0f
+        } else {
+            smoothstep(1f - moodTimer / DIZZY_RECOVER_SEC)
+        }
     val showBlush: Boolean
         get() = mood == SquishyMood.Squished || mood == SquishyMood.Happy || mood == SquishyMood.Blep ||
             mood == SquishyMood.Dizzy || mood == SquishyMood.Love || mood == SquishyMood.Starry ||
             mood == SquishyMood.Shy || mood == SquishyMood.Giggle || mood == SquishyMood.Yay ||
             mood == SquishyMood.Wink
     val blushOpacity: Float
-        get() = when {
-            error -> 0f
-            mood == SquishyMood.Shy || mood == SquishyMood.Love -> 0.78f
-            showBlush -> 0.62f
-            else -> 0.28f * idleRamp()
+        get() {
+            if (error) return 0f
+            if (mood == SquishyMood.Shy || mood == SquishyMood.Love) return 0.78f
+            val idleBlush = 0.28f * idleRamp()
+            if (mood == SquishyMood.Dizzy) {
+                val recover = dizzyRecovery
+                return 0.62f + (idleBlush - 0.62f) * recover
+            }
+            if (showBlush) return 0.62f
+            return idleBlush
         }
 
     fun idleRamp(): Float = if (error || reducedMotion) 0f else smoothstep((elapsed - FAST_LOAD_CALM_SEC) / IDLE_RAMP_DURATION_SEC)
@@ -438,6 +456,11 @@ internal class SquishyCaperEngine(var reducedMotion: Boolean = false, private va
         if (dt <= 0f) return
         elapsed += dt
 
+        if (!pressed && mood == SquishyMood.Dizzy) {
+            val slowdown = if (moodTimer < DIZZY_SLOWDOWN_SEC) smoothstep(1f - moodTimer / DIZZY_SLOWDOWN_SEC) else 0f
+            val speedFactor = 0.12f + 0.88f * (1f - slowdown)
+            dizzySpin = (dizzySpin + dt * 320f * speedFactor) % 360f
+        }
         if (!pressed && moodTimer > 0f) {
             moodTimer = max(0f, moodTimer - dt)
             if (moodTimer == 0f) mood = if (error) SquishyMood.Worried else SquishyMood.Idle
@@ -1146,9 +1169,10 @@ private fun DrawScope.drawSquishyCaper(engine: SquishyCaperEngine, scratch: Path
     if (engine.mood == SquishyMood.Cool) {
         drawLine(ink, leftEye, rightEye, strokeWidth = 2.3f * scale, cap = StrokeCap.Round)
     }
-    drawSquishyEye(leftEye, engine.mood, true, scale, eyeScaleY, engine.elapsed, tiltDeg, ink, glint, scratch)
-    drawSquishyEye(rightEye, engine.mood, false, scale, eyeScaleY, engine.elapsed, tiltDeg, ink, glint, scratch)
-    drawSquishyMouth(mouth, engine.mood, scale, tiltDeg, ink, scratch)
+    val dizzyRecover = engine.dizzyRecovery
+    drawSquishyEye(leftEye, engine.mood, true, scale, eyeScaleY, engine.elapsed, engine.dizzySpin, dizzyRecover, tiltDeg, ink, glint, scratch)
+    drawSquishyEye(rightEye, engine.mood, false, scale, eyeScaleY, engine.elapsed, engine.dizzySpin, dizzyRecover, tiltDeg, ink, glint, scratch)
+    drawSquishyMouth(mouth, engine.mood, scale, tiltDeg, dizzyRecover, ink, scratch)
 
     // 5. Floating particles
     for (p in engine.particles) {
@@ -1189,6 +1213,13 @@ private fun DrawScope.drawSquishyCaper(engine: SquishyCaperEngine, scratch: Path
     }
 }
 
+private fun smoothstepUnit(t: Float): Float {
+    val c = t.coerceIn(0f, 1f)
+    return c * c * (3f - 2f * c)
+}
+
+private fun lerpFloat(a: Float, b: Float, t: Float): Float = a + (b - a) * t
+
 private fun DrawScope.drawSquishyEye(
     pt: Offset,
     mood: SquishyMood,
@@ -1196,6 +1227,8 @@ private fun DrawScope.drawSquishyEye(
     scale: Float,
     eyeScaleY: Float,
     elapsed: Float,
+    dizzySpin: Float,
+    dizzyRecover: Float,
     tiltDeg: Float,
     ink: Color,
     glint: Color,
@@ -1224,17 +1257,35 @@ private fun DrawScope.drawSquishyEye(
                 drawCircle(glint, radius = 1.8f * scale, center = Offset(-1.7f * scale, -1.8f * scale))
             }
             SquishyMood.Dizzy -> {
-                val spinDeg = (elapsed * 320f * (if (isLeft) 1f else -1f)) % 360f
-                withTransform({ rotate(spinDeg, Offset.Zero) }) {
-                    scratch.rewind()
-                    val steps = 20
-                    for (i in 0..steps) {
-                        val t = i.toFloat() / steps
-                        val a = t * PI.toFloat() * 3.8f
-                        val r = t * 5f * scale
-                        if (i == 0) scratch.moveTo(cos(a) * r, sin(a) * r) else scratch.lineTo(cos(a) * r, sin(a) * r)
+                val spinDeg = (dizzySpin * (if (isLeft) 1f else -1f)) % 360f
+                val spiralAlpha = 1f - smoothstepUnit(dizzyRecover / 0.82f)
+                val spiralScale = 1f - 0.35f * dizzyRecover
+                if (spiralAlpha > 0.01f) {
+                    withTransform({
+                        rotate(spinDeg, Offset.Zero)
+                        scale(spiralScale, spiralScale, pivot = Offset.Zero)
+                    }) {
+                        scratch.rewind()
+                        val steps = 20
+                        for (i in 0..steps) {
+                            val t = i.toFloat() / steps
+                            val a = t * PI.toFloat() * 3.8f
+                            val r = t * 5f * scale
+                            if (i == 0) scratch.moveTo(cos(a) * r, sin(a) * r) else scratch.lineTo(cos(a) * r, sin(a) * r)
+                        }
+                        drawPath(scratch, ink.copy(alpha = spiralAlpha), style = thin)
                     }
-                    drawPath(scratch, ink, style = thin)
+                }
+                val normalAlpha = smoothstepUnit((dizzyRecover - 0.22f) / 0.78f)
+                if (normalAlpha > 0.01f) {
+                    withTransform({ rotate(tiltDeg, Offset.Zero) }) {
+                        val ry = 4.4f * (0.45f + 0.55f * normalAlpha) * scale
+                        drawOval(
+                            ink.copy(alpha = normalAlpha),
+                            topLeft = Offset(-4.4f * scale, -ry),
+                            size = Size(8.8f * scale, ry * 2f),
+                        )
+                    }
                 }
             }
             SquishyMood.Yay -> withTransform({ rotate(tiltDeg, Offset.Zero) }) {
@@ -1361,6 +1412,7 @@ private fun DrawScope.drawSquishyMouth(
     mood: SquishyMood,
     scale: Float,
     tiltDeg: Float,
+    dizzyRecover: Float,
     ink: Color,
     scratch: Path,
 ) {
@@ -1401,10 +1453,25 @@ private fun DrawScope.drawSquishyMouth(
             }
             SquishyMood.Dizzy -> {
                 scratch.rewind()
-                scratch.moveTo(-7.5f * scale, 1f * scale)
-                scratch.quadraticTo(-3.8f * scale, -3f * scale, 0f, 1f * scale)
-                scratch.quadraticTo(3.8f * scale, 5f * scale, 7.5f * scale, 1f * scale)
-                drawPath(scratch, ink, style = thin)
+                scratch.moveTo(lerpFloat(-7.5f, -6.4f, dizzyRecover) * scale, lerpFloat(1f, -0.4f, dizzyRecover) * scale)
+                scratch.quadraticTo(
+                    lerpFloat(-3.8f, -3.2f, dizzyRecover) * scale,
+                    lerpFloat(-3f, 2.4f, dizzyRecover) * scale,
+                    0f,
+                    lerpFloat(1f, 2.2f, dizzyRecover) * scale,
+                )
+                scratch.quadraticTo(
+                    lerpFloat(3.8f, 3.2f, dizzyRecover) * scale,
+                    lerpFloat(5f, 2.0f, dizzyRecover) * scale,
+                    lerpFloat(7.5f, 6.4f, dizzyRecover) * scale,
+                    lerpFloat(1f, -1.2f, dizzyRecover) * scale,
+                )
+                val mouthStyle = Stroke(
+                    width = lerpFloat(2.3f, 3.2f, dizzyRecover) * scale,
+                    cap = StrokeCap.Round,
+                    join = StrokeJoin.Round,
+                )
+                drawPath(scratch, ink, style = mouthStyle)
             }
             SquishyMood.Worried -> {
                 scratch.rewind()

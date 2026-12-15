@@ -86,9 +86,9 @@ import AppKit
         play.toolTip = player.isPlaying(file) ? "Pause" : "Play"
         time.stringValue = VoiceDuration.playerLabel(durationMs: file.durationMs, elapsedMs: elapsed)
         time.setAccessibilityLabel(elapsed == nil ? "Duration \(time.stringValue)" : "\(time.stringValue) remaining")
-        let showSpeed = player.isCurrent(file) || player.playbackSpeed != 1.0
-        speed.isHidden = !showSpeed
+        speed.isHidden = false
         speed.title = player.playbackSpeedLabel
+        speed.contentTintColor = player.playbackSpeed != 1.0 ? AppKitKit.text : AppKitKit.muted
         speed.setAccessibilityLabel("Playback speed \(player.playbackSpeedLabel)")
         speed.toolTip = "Playback speed"
         waveform.file = file; waveform.needsLayout = true
@@ -114,15 +114,11 @@ import AppKit
         panel.frame = CGRect(x: 0, y: 0, width: width, height: 44)
         play.frame = CGRect(x: 8, y: 6, width: 32, height: 32); play.layer?.cornerRadius = 16
         let timeWidth = max(30, time.fittingSize.width)
-        let speedWidth: CGFloat = speed.isHidden ? 0 : 38
-        let rightReserve = timeWidth + (speedWidth > 0 ? speedWidth + 6 : 0)
-        if speedWidth > 0 {
-            speed.frame = CGRect(x: width - speedWidth - 10, y: 11, width: speedWidth, height: 22)
-            speed.layer?.cornerRadius = 11
-            time.frame = CGRect(x: width - rightReserve - 10, y: 13, width: timeWidth, height: 18)
-        } else {
-            time.frame = CGRect(x: width - timeWidth - 12, y: 13, width: timeWidth, height: 18)
-        }
+        let speedWidth: CGFloat = 38
+        let rightReserve = timeWidth + speedWidth + 6
+        speed.frame = CGRect(x: width - speedWidth - 10, y: 11, width: speedWidth, height: 22)
+        speed.layer?.cornerRadius = 11
+        time.frame = CGRect(x: width - rightReserve - 10, y: 13, width: timeWidth, height: 18)
         waveform.frame = CGRect(x: 50, y: 8, width: max(1, width - rightReserve - 72), height: 28)
         let full = NativePresentation.textHeight(NSAttributedString(string: transcript.stringValue, attributes: [.font: AppKitKit.font(13)]), width: max(1, width - 14))
         let textHeight = expanded ? full : min(transcriptLimit, full)
@@ -240,9 +236,9 @@ import UIKit
         play.accessibilityLabel = player.isPlaying(file) ? "Pause voice message" : "Play voice message"
         time.text = VoiceDuration.playerLabel(durationMs: file.durationMs, elapsedMs: elapsed)
         time.accessibilityLabel = elapsed == nil ? "Duration \(time.text ?? "")" : "\(time.text ?? "") remaining"
-        let showSpeed = player.isCurrent(file) || player.playbackSpeed != 1.0
-        speed.isHidden = !showSpeed
+        speed.isHidden = false
         speed.setTitle(player.playbackSpeedLabel, for: .normal)
+        speed.tintColor = UIColor(player.playbackSpeed != 1.0 ? CaperTheme.text : CaperTheme.muted)
         speed.accessibilityLabel = "Playback speed \(player.playbackSpeedLabel)"
         waveform.file = file; waveform.setNeedsLayout()
         let text: String
@@ -271,14 +267,10 @@ import UIKit
         panel.frame = CGRect(x: 0, y: 0, width: width, height: 56)
         play.frame = CGRect(x: 8, y: 6, width: 44, height: 44)
         let timeWidth = max(30, time.sizeThatFits(bounds.size).width)
-        let speedWidth: CGFloat = speed.isHidden ? 0 : 40
-        let rightReserve = timeWidth + (speedWidth > 0 ? speedWidth + 6 : 0)
-        if speedWidth > 0 {
-            speed.frame = CGRect(x: width - speedWidth - 10, y: 17, width: speedWidth, height: 22)
-            time.frame = CGRect(x: width - rightReserve - 10, y: 19, width: timeWidth, height: 18)
-        } else {
-            time.frame = CGRect(x: width - timeWidth - 12, y: 19, width: timeWidth, height: 18)
-        }
+        let speedWidth: CGFloat = 40
+        let rightReserve = timeWidth + speedWidth + 6
+        speed.frame = CGRect(x: width - speedWidth - 10, y: 17, width: speedWidth, height: 22)
+        time.frame = CGRect(x: width - rightReserve - 10, y: 19, width: timeWidth, height: 18)
         waveform.frame = CGRect(x: 62, y: 6, width: max(1, width - rightReserve - 84), height: 44)
         let full = fullHeight(width), limit = ceil(transcript.font!.lineHeight * CGFloat(VoiceTranscript.clampedLines)), textHeight = expanded ? full : min(limit, full)
         transcript.isHidden = transcript.text.isEmpty; rule.isHidden = transcript.isHidden
