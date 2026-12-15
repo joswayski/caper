@@ -113,26 +113,6 @@ fn save_async(game: &CaperClicker) {
     }
 }
 
-pub fn is_unlocked() -> bool {
-    load().unlocked_easter_egg
-}
-
-/// Sets the unlocked flag in the save, keeping its `saved_at` so the next
-/// open still pays for the time away.
-pub fn mark_unlocked() {
-    let raw = std::fs::read_to_string(storage_path()).unwrap_or_default();
-    if CaperClicker::deserialize(&raw).unlocked_easter_egg {
-        return;
-    }
-    let mut kept: String = raw
-        .lines()
-        .filter(|line| !line.starts_with("unlocked="))
-        .map(|line| format!("{line}\n"))
-        .collect();
-    kept.push_str("unlocked=1\n");
-    write(&kept);
-}
-
 pub fn open_window(parent: &gtk::Window, on_report: Rc<dyn Fn(u32, u32)>) {
     caper_client::voice::warm_squishy_sounds();
     let mut initial = load();

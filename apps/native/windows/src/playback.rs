@@ -156,7 +156,7 @@ fn play_rect(r: D2D_RECT_F) -> D2D_RECT_F {
 }
 
 /// Compact speed toggle pill (`1×` / `1.5×` / `2×`) at the right end of the bar.
-const SPEED_W: f32 = 28.0;
+const SPEED_W: f32 = 34.0;
 const SPEED_H: f32 = 22.0;
 
 fn speed_rect(r: D2D_RECT_F) -> D2D_RECT_F {

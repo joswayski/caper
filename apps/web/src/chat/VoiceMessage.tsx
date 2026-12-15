@@ -87,6 +87,7 @@ export function VoicePlayer({
       const ctx = canvas.getContext("2d");
       if (!ctx) return;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
       drawPreviewWaveform(ctx, w, h, peaks, nextProgress, seed);
     },
     [peaks, seed],
@@ -248,10 +249,11 @@ export function VoicePlayer({
       <span ref={timeEl} className="chat-voice-time" aria-hidden="true">
         {time}
       </span>
-      {!compact && (started || speed !== 1) && (
+      {!compact && (
         <button
           type="button"
           className="chat-voice-speed"
+          data-active={speed !== 1 || undefined}
           aria-label={`Playback speed ${speed}x, change speed`}
           onClick={() => {
             haptics.tap();

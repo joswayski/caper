@@ -46,6 +46,16 @@ struct VoiceMessageView: View {
                 Text(label).font(CaperTheme.font(12)).monospacedDigit().foregroundStyle(CaperTheme.muted)
                     .fixedSize()
                     .accessibilityLabel(elapsed == nil ? "Duration \(label)" : "\(label) remaining")
+                Button(action: SwipeTapGuard.unlessSwiping { player.cyclePlaybackSpeed() }) {
+                    Text(player.playbackSpeedLabel)
+                        .font(CaperTheme.font(11, weight: .semibold)).monospacedDigit()
+                        .foregroundStyle(player.playbackSpeed != 1.0 ? CaperTheme.text : CaperTheme.muted)
+                        .frame(width: 38, height: 22)
+                        .overlay(Capsule().stroke(CaperTheme.border))
+                }
+                .buttonStyle(.plain)
+                .modifier(ControlPointer())
+                .accessibilityLabel("Playback speed \(player.playbackSpeedLabel)")
             }
             .padding(.leading, 8).padding(.trailing, 12).padding(.vertical, 6)
             .frame(maxWidth: Self.width, alignment: .leading)

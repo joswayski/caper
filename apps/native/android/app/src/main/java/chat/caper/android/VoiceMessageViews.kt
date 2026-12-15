@@ -527,22 +527,30 @@ private fun Modifier.waveform(
                 .waveform(levels, progressOf, TextMuted.copy(alpha = 0.42f)),
         )
         VoiceClockText(active && status.failed, clock)
-        if (enabled && (active || status.speed != 1f)) {
+        if (enabled) {
             val view = LocalView.current
             val label = VoicePlayback.speedLabel(status.speed)
             Box(
                 Modifier
+                    .width(40.dp)
                     .clip(RoundedCornerShape(999.dp))
                     .border(1.dp, Border, RoundedCornerShape(999.dp))
                     .clickable(role = Role.Button, onClickLabel = "Change playback speed") {
                         Haptics.tap(view)
                         VoicePlayback.cycleSpeed()
                     }
-                    .padding(horizontal = 7.dp, vertical = 3.dp)
+                    .padding(vertical = 3.dp)
                     .semantics { contentDescription = "Playback speed $label" },
                 contentAlignment = Alignment.Center,
             ) {
-                Text(label, color = TextMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, style = TabularNumbers, maxLines = 1)
+                Text(
+                    label,
+                    color = if (status.speed != 1f) CaperText else TextMuted,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    style = TabularNumbers,
+                    maxLines = 1,
+                )
             }
         }
     }

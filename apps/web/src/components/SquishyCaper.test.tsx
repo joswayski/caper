@@ -18,6 +18,8 @@ import {
   releaseSquishy,
   setSquishyOptions,
   squishyAtRest,
+  squishyBlushOpacity,
+  squishyDizzyRecovery,
   squishyHintOpacity,
   squishySubCaption,
   stepSquishy,
@@ -461,4 +463,44 @@ test("squish power grows with how far and how long a squish is held", () => {
   expect(biggerPull).toBeGreaterThan(smallPull);
   expect(squish(null, 1.2)).toBeGreaterThan(0.4);
   expect(squish(null, 2.5)).toBe(1);
+});
+
+test("dizzy recovery blends smoothly back into idle instead of snapping", () => {
+  const state = createSquishyState();
+  pokeSquishy(state, true);
+  expect(state.mood).toBe("dizzy");
+  expect(squishyDizzyRecovery(state)).toBe(0);
+
+  // Advance past the full-spin portion into early recovery
+  let earlySpinStep = 0;
+  let prevSpin = state.dizzySpin;
+  for (let i = 0; i < 60; i++) {
+    stepSquishy(state, 0.016);
+    if (i === 5) earlySpinStep = (state.dizzySpin - prevSpin + 360) % 360;
+    prevSpin = state.dizzySpin;
+  }
+  expect(state.mood).toBe("dizzy");
+  expect(squishyDizzyRecovery(state)).toBe(0);
+
+  // Step through the recovery tail and verify smooth monotonic recovery + decelerating spin
+  let lastRecover = 0;
+  let lateSpinStep = earlySpinStep;
+  while (state.mood === "dizzy") {
+    const beforeSpin = state.dizzySpin;
+    stepSquishy(state, 0.016);
+    if (state.mood === "dizzy") {
+      const r = squishyDizzyRecovery(state);
+      expect(r).toBeGreaterThanOrEqual(lastRecover);
+      if (r > 0.7) {
+        lateSpinStep = (state.dizzySpin - beforeSpin + 360) % 360;
+      }
+      lastRecover = r;
+    }
+  }
+  expect(lastRecover).toBeGreaterThan(0.9);
+  expect(lateSpinStep).toBeLessThan(earlySpinStep);
+  expect(state.mood).toBe("idle");
+  // Blush at idle matches the blended end of recovery without a large jump
+  const idleBlush = squishyBlushOpacity(state);
+  expect(idleBlush).toBeLessThan(0.45);
 });

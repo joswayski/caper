@@ -15,6 +15,10 @@ use std::f32::consts::PI;
 pub const FAST_LOAD_CALM_SEC: f32 = 0.22;
 pub const IDLE_RAMP_DURATION_SEC: f32 = 0.35;
 pub const HINT_DELAY_SEC: f32 = 2.0;
+/// Final window of a dizzy spin where spirals slow down and blend smoothly back into normal eyes and smile.
+pub const DIZZY_RECOVER_SEC: f32 = 0.55;
+/// Window over which dizzy spiral spin decelerates smoothly before recovery finishes.
+pub const DIZZY_SLOWDOWN_SEC: f32 = 0.85;
 /// After this long without a touch, hover or reaction, a resting mascot winds
 /// its idle play down and holds still until touched, so empty screens stop
 /// redrawing. Loading indicators keep playing ([`SquishyCaper::loading`]).
@@ -402,6 +406,8 @@ pub struct SquishyCaper {
     last_poke_elapsed: f32,
     pub mood: Mood,
     mood_timer: f32,
+    /// Monotonically integrated dizzy eye spiral angle (radians) so spin decelerates smoothly without reversing.
+    pub dizzy_spin: f32,
     ambient_sparkle_timer: f32,
     next_id: u32,
     pub particles: Vec<Particle>,
@@ -504,6 +510,7 @@ impl SquishyCaper {
             last_poke_elapsed: -10.0,
             mood: Mood::Idle,
             mood_timer: 0.0,
+            dizzy_spin: 0.0,
             ambient_sparkle_timer: 0.72,
             next_id: 1,
             particles: Vec::new(),
@@ -787,6 +794,15 @@ impl SquishyCaper {
         }
         self.elapsed += dt;
 
+        if !self.pressed && self.mood == Mood::Dizzy {
+            let slowdown = if self.mood_timer < DIZZY_SLOWDOWN_SEC {
+                smoothstep(1.0 - self.mood_timer / DIZZY_SLOWDOWN_SEC)
+            } else {
+                0.0
+            };
+            let speed_factor = 0.12 + 0.88 * (1.0 - slowdown);
+            self.dizzy_spin = (self.dizzy_spin + dt * 5.6 * speed_factor) % (2.0 * PI);
+        }
         if !self.pressed && self.mood_timer > 0.0 {
             self.mood_timer = (self.mood_timer - dt).max(0.0);
             if self.mood_timer == 0.0 {
@@ -950,6 +966,15 @@ impl SquishyCaper {
         });
     }
 
+    /// Smooth 0..1 recovery blend during the tail of a dizzy mood so spiral eyes,
+    /// wavy mouth, and blush ease back into the normal idle face instead of snapping.
+    pub fn dizzy_recovery(&self) -> f32 {
+        if self.mood != Mood::Dizzy || self.error || self.mood_timer >= DIZZY_RECOVER_SEC {
+            return 0.0;
+        }
+        smoothstep(1.0 - self.mood_timer / DIZZY_RECOVER_SEC)
+    }
+
     pub fn blush_opacity(&self) -> f32 {
         if self.error {
             return 0.0;
@@ -957,13 +982,19 @@ impl SquishyCaper {
         if matches!(self.mood, Mood::Shy | Mood::Love) {
             return 0.78;
         }
+        let idle_blush = if self.hovering {
+            0.44
+        } else {
+            0.28 * self.idle_ramp()
+        };
+        if self.mood == Mood::Dizzy {
+            let recover = self.dizzy_recovery();
+            return 0.62 + (idle_blush - 0.62) * recover;
+        }
         if self.show_blush() {
             return 0.62;
         }
-        if self.hovering {
-            return 0.44;
-        }
-        0.28 * self.idle_ramp()
+        idle_blush
     }
 
     /// Sneaky "crossing the street" left/right eye look when idle.
@@ -1480,6 +1511,43 @@ mod tests {
             "expected at least 8 distinct moods across 14 rapid pokes, got {:?}",
             seen
         );
+    }
+
+    #[test]
+    fn dizzy_recovery_blends_smoothly_and_decelerates_spin() {
+        let mut c = SquishyCaper::new(false);
+        c.poke(true);
+        assert_eq!(c.mood, Mood::Dizzy);
+        assert_eq!(c.dizzy_recovery(), 0.0);
+
+        let mut early_spin_step = 0.0_f32;
+        let mut prev_spin = c.dizzy_spin;
+        for i in 0..60 {
+            c.step(0.016);
+            if i == 5 {
+                early_spin_step = (c.dizzy_spin - prev_spin).rem_euclid(2.0 * PI);
+            }
+            prev_spin = c.dizzy_spin;
+        }
+        assert_eq!(c.dizzy_recovery(), 0.0);
+
+        let mut last_recover = 0.0_f32;
+        let mut late_spin_step = early_spin_step;
+        while c.mood == Mood::Dizzy {
+            let before = c.dizzy_spin;
+            c.step(0.016);
+            if c.mood == Mood::Dizzy {
+                let r = c.dizzy_recovery();
+                assert!(r >= last_recover);
+                if r > 0.7 {
+                    late_spin_step = (c.dizzy_spin - before).rem_euclid(2.0 * PI);
+                }
+                last_recover = r;
+            }
+        }
+        assert!(last_recover > 0.9);
+        assert!(late_spin_step < early_spin_step);
+        assert_eq!(c.mood, Mood::Idle);
     }
 }
 

@@ -24,15 +24,30 @@ pub fn to_normalized(x: f32, y: f32, bounds: (f32, f32, f32, f32)) -> (f32, f32)
 }
 
 fn rotate_around(deg: f32, cx: f32, cy: f32) -> Matrix3x2 {
+    scale_rotate_around(1.0, deg, cx, cy)
+}
+
+fn scale_rotate_around(s_factor: f32, deg: f32, cx: f32, cy: f32) -> Matrix3x2 {
     let (s, c) = deg.to_radians().sin_cos();
+    let a = c * s_factor;
+    let b = s * s_factor;
     Matrix3x2 {
-        M11: c,
-        M12: s,
-        M21: -s,
-        M22: c,
-        M31: cx - cx * c + cy * s,
-        M32: cy - cx * s - cy * c,
+        M11: a,
+        M12: b,
+        M21: -b,
+        M22: a,
+        M31: cx - cx * a + cy * b,
+        M32: cy - cx * b - cy * a,
     }
+}
+
+fn smoothstep_unit(t: f32) -> f32 {
+    let c = t.clamp(0.0, 1.0);
+    c * c * (3.0 - 2.0 * c)
+}
+
+fn lerp_f32(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
 }
 
 unsafe fn add_quad(sink: &ID2D1GeometrySink, p0: Vector2, q: Vector2, p2: Vector2) {
@@ -209,6 +224,7 @@ pub fn draw(
         if state.mood == Mood::Cool {
             dc.DrawLine(left_eye, right_eye, &ink, 2.3 * scale, &round_style);
         }
+        let dizzy_recover = state.dizzy_recovery();
         draw_eye(
             &factory,
             dc,
@@ -219,6 +235,8 @@ pub fn draw(
             scale,
             eye_scale_y,
             state.elapsed,
+            state.dizzy_spin,
+            dizzy_recover,
             tilt_deg,
             &ink,
             &glint,
@@ -234,6 +252,8 @@ pub fn draw(
             scale,
             eye_scale_y,
             state.elapsed,
+            state.dizzy_spin,
+            dizzy_recover,
             tilt_deg,
             &ink,
             &glint,
@@ -247,6 +267,7 @@ pub fn draw(
             state.mood,
             scale,
             tilt_deg,
+            dizzy_recover,
             &ink,
             &round_style,
         )?;
@@ -378,6 +399,7 @@ pub fn draw(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 unsafe fn draw_eye(
     factory: &ID2D1Factory,
     dc: &ID2D1DeviceContext,
@@ -388,6 +410,8 @@ unsafe fn draw_eye(
     scale: f32,
     eye_scale_y: f32,
     elapsed: f32,
+    dizzy_spin: f32,
+    dizzy_recover: f32,
     tilt_deg: f32,
     ink: &ID2D1SolidColorBrush,
     glint: &ID2D1SolidColorBrush,
@@ -466,28 +490,48 @@ unsafe fn draw_eye(
                 );
             }
             Mood::Dizzy => {
-                let spin = (elapsed * 320.0 * if is_left { 1.0 } else { -1.0 }) % 360.0;
-                dc.SetTransform(&(rotate_around(spin, pt.X, pt.Y) * *base));
-                let path = factory.CreatePathGeometry()?;
-                let s = path.Open()?;
-                let steps = 20;
-                for i in 0..=steps {
-                    let t = i as f32 / steps as f32;
-                    let a = t * PI * 3.8;
-                    let r = t * 5.0 * scale;
-                    let p = Vector2 {
-                        X: pt.X + a.cos() * r,
-                        Y: pt.Y + a.sin() * r,
-                    };
-                    if i == 0 {
-                        s.BeginFigure(p, D2D1_FIGURE_BEGIN_HOLLOW);
-                    } else {
-                        s.AddLine(p);
+                let spin = (dizzy_spin.to_degrees() * if is_left { 1.0 } else { -1.0 }) % 360.0;
+                let spiral_alpha = 1.0 - smoothstep_unit(dizzy_recover / 0.82);
+                let spiral_scale = 1.0 - 0.35 * dizzy_recover;
+                if spiral_alpha > 0.01 {
+                    dc.SetTransform(&(scale_rotate_around(spiral_scale, spin, pt.X, pt.Y) * *base));
+                    let spiral_ink =
+                        dc.CreateSolidColorBrush(&color(0x162111, spiral_alpha), None)?;
+                    let path = factory.CreatePathGeometry()?;
+                    let s = path.Open()?;
+                    let steps = 20;
+                    for i in 0..=steps {
+                        let t = i as f32 / steps as f32;
+                        let a = t * PI * 3.8;
+                        let r = t * 5.0 * scale;
+                        let p = Vector2 {
+                            X: pt.X + a.cos() * r,
+                            Y: pt.Y + a.sin() * r,
+                        };
+                        if i == 0 {
+                            s.BeginFigure(p, D2D1_FIGURE_BEGIN_HOLLOW);
+                        } else {
+                            s.AddLine(p);
+                        }
                     }
+                    s.EndFigure(D2D1_FIGURE_END_OPEN);
+                    s.Close()?;
+                    dc.DrawGeometry(&path, &spiral_ink, 2.2 * scale, round);
                 }
-                s.EndFigure(D2D1_FIGURE_END_OPEN);
-                s.Close()?;
-                dc.DrawGeometry(&path, ink, 2.2 * scale, round);
+                let normal_alpha = smoothstep_unit((dizzy_recover - 0.22) / 0.78);
+                if normal_alpha > 0.01 {
+                    dc.SetTransform(&(rotate_around(tilt_deg, pt.X, pt.Y) * *base));
+                    let normal_ink =
+                        dc.CreateSolidColorBrush(&color(0x162111, normal_alpha), None)?;
+                    dc.FillEllipse(
+                        &D2D1_ELLIPSE {
+                            point: pt,
+                            radiusX: 4.4 * scale,
+                            radiusY: 4.4 * (0.45 + 0.55 * normal_alpha) * scale,
+                        },
+                        &normal_ink,
+                    );
+                }
             }
             Mood::Yay => {
                 dc.SetTransform(&(rotate_around(tilt_deg, pt.X, pt.Y) * *base));
@@ -884,6 +928,7 @@ unsafe fn draw_eye(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 unsafe fn draw_mouth(
     factory: &ID2D1Factory,
     dc: &ID2D1DeviceContext,
@@ -892,6 +937,7 @@ unsafe fn draw_mouth(
     mood: Mood,
     scale: f32,
     tilt_deg: f32,
+    dizzy_recover: f32,
     ink: &ID2D1SolidColorBrush,
     round: &ID2D1StrokeStyle,
 ) -> Result<()> {
@@ -1005,20 +1051,20 @@ unsafe fn draw_mouth(
                 let wave = factory.CreatePathGeometry()?;
                 let s = wave.Open()?;
                 let p0 = Vector2 {
-                    X: pt.X - 7.5 * scale,
-                    Y: pt.Y + 1.0 * scale,
+                    X: pt.X + lerp_f32(-7.5, -6.4, dizzy_recover) * scale,
+                    Y: pt.Y + lerp_f32(1.0, -0.4, dizzy_recover) * scale,
                 };
                 let mid = Vector2 {
                     X: pt.X,
-                    Y: pt.Y + 1.0 * scale,
+                    Y: pt.Y + lerp_f32(1.0, 2.2, dizzy_recover) * scale,
                 };
                 s.BeginFigure(p0, D2D1_FIGURE_BEGIN_HOLLOW);
                 add_quad(
                     &s,
                     p0,
                     Vector2 {
-                        X: pt.X - 3.8 * scale,
-                        Y: pt.Y - 3.0 * scale,
+                        X: pt.X + lerp_f32(-3.8, -3.2, dizzy_recover) * scale,
+                        Y: pt.Y + lerp_f32(-3.0, 2.4, dizzy_recover) * scale,
                     },
                     mid,
                 );
@@ -1026,17 +1072,17 @@ unsafe fn draw_mouth(
                     &s,
                     mid,
                     Vector2 {
-                        X: pt.X + 3.8 * scale,
-                        Y: pt.Y + 5.0 * scale,
+                        X: pt.X + lerp_f32(3.8, 3.2, dizzy_recover) * scale,
+                        Y: pt.Y + lerp_f32(5.0, 2.0, dizzy_recover) * scale,
                     },
                     Vector2 {
-                        X: pt.X + 7.5 * scale,
-                        Y: pt.Y + 1.0 * scale,
+                        X: pt.X + lerp_f32(7.5, 6.4, dizzy_recover) * scale,
+                        Y: pt.Y + lerp_f32(1.0, -1.2, dizzy_recover) * scale,
                     },
                 );
                 s.EndFigure(D2D1_FIGURE_END_OPEN);
                 s.Close()?;
-                dc.DrawGeometry(&wave, ink, 2.3 * scale, round);
+                dc.DrawGeometry(&wave, ink, lerp_f32(2.3, 3.2, dizzy_recover) * scale, round);
             }
             Mood::Worried => {
                 let frown = factory.CreatePathGeometry()?;
