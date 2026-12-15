@@ -25,7 +25,9 @@ use audio::Mic;
 use caper_client::activity::Filter;
 use caper_client::dates::{DateFormat, TimeFormat};
 use caper_client::model::{DELETE_ACCOUNT_URL, DM_PRIVACY, NotificationLevel};
-use caper_client::notifications::{Change, PAUSE_PRESETS, PausePreset, Scope, account_level_label};
+use caper_client::notifications::{
+    Change, PAUSE_PRESETS, PausePreset, Scope, Status, account_level_label,
+};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::Hash;
@@ -108,30 +110,33 @@ const MENU_ITEM_H: f32 = 32.0;
 const MENU_HEAD_H: f32 = 30.0;
 /// A menu's hairline separator row.
 const MENU_SEP_H: f32 = 9.0;
-/// The Profile & Status menu's item after its presets (`PAUSE_PRESETS`).
-pub const MENU_TURN_OFF: usize = PAUSE_PRESETS.len();
-/// The Profile & Status menu's "Edit profile…" item.
-pub const MENU_EDIT_PROFILE: usize = PAUSE_PRESETS.len() + 1;
-/// The Profile & Status menu's "Pause notifications" row, which folds the
-/// presets like a space's Mute space.
-pub const MENU_PAUSE: usize = PAUSE_PRESETS.len() + 2;
+/// A menu item with a second line under its label.
+const MENU_DETAIL_H: f32 = 44.0;
+/// The Profile & Status menu's "Edit profile…" item, after Do Not
+/// Disturb's presets (`PAUSE_PRESETS`).
+pub const MENU_EDIT_PROFILE: usize = PAUSE_PRESETS.len();
+/// The Profile & Status menu's first status row (`Status::ALL`); Do Not
+/// Disturb's row folds the presets like a space's Mute space.
+const MENU_STATUS: usize = PAUSE_PRESETS.len() + 1;
 /// The account bar's microphone and speaker buttons and their device chevrons,
 /// between your name and the gear.
 const FOOT_BUTTON_W: f32 = 28.0;
 const FOOT_CHEVRON_W: f32 = 16.0;
 
-/// The Profile & Status menu's item `k`: a preset, Turn off, or Edit profile.
+/// The Profile & Status menu's status row `k`, if it is one.
+fn menu_status(k: usize) -> Option<Status> {
+    Status::ALL.get(k.checked_sub(MENU_STATUS)?).copied()
+}
+
+/// The Profile & Status menu's item `k`: a status, a Do Not Disturb
+/// preset, or Edit profile.
 fn menu_item(k: usize) -> &'static str {
     if k == MENU_EDIT_PROFILE {
         "Edit profile\u{2026}"
-    } else if k == MENU_PAUSE {
-        "Pause notifications"
-    } else if k == MENU_TURN_OFF {
-        "Turn off Do Not Disturb"
+    } else if let Some(status) = menu_status(k) {
+        status.label()
     } else {
-        PAUSE_PRESETS
-            .get(k)
-            .map_or("Turn off Do Not Disturb", |p| p.0)
+        PAUSE_PRESETS.get(k).map_or("", |p| p.0)
     }
 }
 
@@ -171,6 +176,8 @@ pub enum MenuKind {
 enum Line {
     Heading(String),
     Item(usize),
+    /// An item with a second line (`App::account_item_detail`).
+    Detailed(usize),
     Separator,
 }
 
@@ -179,7 +186,15 @@ impl Line {
         match self {
             Self::Heading(_) => MENU_HEAD_H,
             Self::Item(_) => MENU_ITEM_H,
+            Self::Detailed(_) => MENU_DETAIL_H,
             Self::Separator => MENU_SEP_H,
+        }
+    }
+
+    fn item(&self) -> Option<usize> {
+        match self {
+            Self::Item(k) | Self::Detailed(k) => Some(*k),
+            _ => None,
         }
     }
 }
@@ -2797,7 +2812,7 @@ impl Builder<'_> {
 pub struct AccountMenu {
     pub hover: Option<usize>,
     pub kind: MenuKind,
-    /// Whether Pause notifications shows its presets.
+    /// Whether Do Not Disturb's row shows its presets.
     pub pause_open: bool,
 }
 
@@ -3884,8 +3899,16 @@ impl App {
         .into()
     }
 
-    /// Do Not Disturb's heading in its menu, and your name's help
-    /// text: its end while it is on.
+    /// Your name's tooltip and help text: Do Not Disturb's end while it
+    /// is your status.
+    pub fn me_tip(&self) -> String {
+        match self.live.as_ref().map(crate::live::Live::status) {
+            Some(Status::DoNotDisturb) => self.pause_heading(),
+            _ => "Set status or edit profile".into(),
+        }
+    }
+
+    /// Do Not Disturb and its end while it is on.
     pub fn pause_heading(&self) -> String {
         match self.live.as_ref().and_then(crate::live::Live::paused) {
             Some(until) => format!("Do Not Disturb \u{b7} {until}"),
@@ -3902,21 +3925,24 @@ impl App {
         }
     }
 
-    /// The open menu's lines: Profile & Status (Do Not Disturb choices +
-    /// Edit profile…) or a chevron's System default and devices.
+    /// The open menu's lines: Profile & Status (the statuses, Do Not
+    /// Disturb's presets folded under it, then Edit profile…) or a
+    /// chevron's System default and devices.
     fn account_lines(&self) -> Vec<Line> {
         let Some(m) = &self.account_menu else {
             return Vec::new();
         };
         match m.kind {
             MenuKind::DoNotDisturb => {
-                let mut lines = vec![Line::Heading(self.pause_heading())];
-                if self.live.as_ref().is_some_and(|l| l.paused().is_some()) {
-                    lines.push(Line::Item(MENU_TURN_OFF));
-                } else {
-                    lines.push(Line::Item(MENU_PAUSE));
-                    if m.pause_open {
-                        lines.extend((0..MENU_TURN_OFF).map(Line::Item));
+                let mut lines = vec![Line::Heading("Status".into())];
+                for (i, status) in Status::ALL.into_iter().enumerate() {
+                    let k = MENU_STATUS + i;
+                    lines.push(match status {
+                        Status::DoNotDisturb | Status::Invisible => Line::Detailed(k),
+                        _ => Line::Item(k),
+                    });
+                    if status == Status::DoNotDisturb && m.pause_open {
+                        lines.extend((0..PAUSE_PRESETS.len()).map(Line::Item));
                     }
                 }
                 lines.push(Line::Separator);
@@ -3974,13 +4000,39 @@ impl App {
                 .is_some()
     }
 
-    /// Whether item `k` of a device menu is the chosen device.
+    /// Whether item `k` is your current status or the chosen device.
     pub fn account_item_checked(&self, k: usize) -> bool {
         let (Some(m), Some(live)) = (&self.account_menu, &self.live) else {
             return false;
         };
-        m.kind != MenuKind::DoNotDisturb
-            && live.voice.chosen_device_row(m.kind == MenuKind::Input) == Some(k)
+        match m.kind {
+            MenuKind::DoNotDisturb => menu_status(k) == Some(live.status()),
+            kind => live.voice.chosen_device_row(kind == MenuKind::Input) == Some(k),
+        }
+    }
+
+    /// The status item `k` of the open Profile & Status menu sets.
+    pub fn account_item_status(&self, k: usize) -> Option<Status> {
+        self.account_menu
+            .as_ref()
+            .filter(|m| m.kind == MenuKind::DoNotDisturb)
+            .and_then(|_| menu_status(k))
+    }
+
+    /// Item `k`'s second line: Do Not Disturb's end while it is your
+    /// status, else what it does.
+    pub fn account_item_detail(&self, k: usize) -> Option<String> {
+        match self.account_item_status(k)? {
+            Status::DoNotDisturb => Some(
+                self.live
+                    .as_ref()
+                    .filter(|l| l.status() == Status::DoNotDisturb)
+                    .and_then(crate::live::Live::paused)
+                    .unwrap_or_else(|| "Pause notifications".into()),
+            ),
+            Status::Invisible => Some("Appear offline".into()),
+            _ => None,
+        }
     }
 
     /// The rail footer's tiles (`Notifications`, and team-only `Feedback`),
@@ -4086,8 +4138,8 @@ impl App {
         let (x, mut y, w, _) = self.account_menu_rect();
         y += 6.0;
         for line in self.account_lines() {
-            if line == Line::Item(k) {
-                return (x + 6.0, y, w - 12.0, MENU_ITEM_H);
+            if line.item() == Some(k) {
+                return (x + 6.0, y, w - 12.0, line.height());
             }
             y += line.height();
         }
@@ -4096,13 +4148,7 @@ impl App {
 
     /// The open menu's items, top to bottom.
     pub fn account_items(&self) -> Vec<usize> {
-        self.account_lines()
-            .into_iter()
-            .filter_map(|line| match line {
-                Line::Item(k) => Some(k),
-                _ => None,
-            })
-            .collect()
+        self.account_lines().iter().filter_map(Line::item).collect()
     }
 
     /// Opens menu `kind`, or closes the open one; another kind replaces it.
@@ -4131,11 +4177,9 @@ impl App {
     }
 
     pub fn account_activate(&mut self, k: usize) {
-        if let Some(m) = self
-            .account_menu
-            .as_mut()
-            .filter(|m| m.kind == MenuKind::DoNotDisturb && k == MENU_PAUSE)
-        {
+        if let Some(m) = self.account_menu.as_mut().filter(|m| {
+            m.kind == MenuKind::DoNotDisturb && menu_status(k) == Some(Status::DoNotDisturb)
+        }) {
             m.pause_open = !m.pause_open;
             self.dirty.settings = true;
             self.dirty.sidebar = true;
@@ -4165,9 +4209,14 @@ impl App {
             MenuKind::DoNotDisturb => {}
         }
         if let Some(live) = &mut self.live {
-            live.pause((k < MENU_TURN_OFF).then_some(k));
+            match menu_status(k) {
+                Some(status) => live.set_status(status, None),
+                // A preset under Do Not Disturb.
+                None => live.set_status(Status::DoNotDisturb, Some(k)),
+            }
         }
-        // The moon, rail bell icon, and status follow at once; a failed save reverts them.
+        // Your avatar's mark, the rail bell and the status under your name
+        // follow at once; a failed save reverts them.
         self.mutes_changed();
         if self.settings.is_some() {
             self.settings_changed();
@@ -4403,8 +4452,10 @@ impl App {
                 );
             }
         }
-        let paused = live.paused().is_some();
-        if paused {
+        // The status you chose, shown at once rather than when the server
+        // echoes it: invisible beats Do Not Disturb, which beats idle.
+        let status = live.status();
+        if status == Status::DoNotDisturb {
             // Do Not Disturb's moon on the avatar's corner.
             let badge = D2D1_ELLIPSE {
                 point: windows_numerics::Vector2 {
@@ -4438,12 +4489,14 @@ impl App {
                 radiusY: 3.5,
                 ..dot_ring
             };
-            let dot_brush = if live.own_online() {
-                &g.brushes.caper
-            } else {
-                &g.brushes.border
+            // Offline is a solid muted dot, never see-through.
+            let dot_color = match status {
+                Status::Invisible => crate::theme::text_muted(),
+                Status::Idle => crate::theme::idle(),
+                _ if live.own_online() => crate::theme::caper(),
+                _ => crate::theme::text_muted(),
             };
-            unsafe { dc.FillEllipse(&dot, dot_brush) };
+            unsafe { dc.FillEllipse(&dot, &g.solid(dot_color)?) };
         }
         let (mx, _, mw, _) = self.me_rect();
         let name_w = mx - dx + mw - 6.0 - (cx + 21.0);
@@ -4456,9 +4509,9 @@ impl App {
             unsafe { name.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)? };
             crate::emoji::apply(&name, &live.account_name, 13.0, 1.0)?;
             let nm = gfx::metrics(&name);
-            if paused {
+            if status != Status::Online {
                 let note = g.layout(
-                    &gfx::wide("Do Not Disturb"),
+                    &gfx::wide(status.label()),
                     &g.formats.direct_note,
                     name_w.max(1.0),
                 )?;
@@ -4674,19 +4727,21 @@ impl App {
         let (mx, my, mw, mh) = self.account_menu_rect();
         self.settings_p.ensure(g, px(mw), px(mh))?;
         self.settings_p.offset((mx * s).round(), (my * s).round())?;
-        let lines: Vec<(Line, String, bool, bool)> = self
+        type Drawn = (Line, String, Option<String>, bool, bool);
+        let lines: Vec<Drawn> = self
             .account_lines()
             .into_iter()
             .map(|line| {
-                let (label, checked, default) = match line {
-                    Line::Item(k) => (
+                let (label, detail, checked, default) = match line.item() {
+                    Some(k) => (
                         self.account_item_label(k),
+                        self.account_item_detail(k),
                         self.account_item_checked(k),
                         self.account_item_default(k),
                     ),
-                    _ => (String::new(), false, false),
+                    None => (String::new(), None, false, false),
                 };
-                (line, label, checked, default)
+                (line, label, detail, checked, default)
             })
             .collect();
         // Until notification settings load, Do Not Disturb's choices can't save.
@@ -4697,7 +4752,7 @@ impl App {
             fill_round(dc, r, RADIUS_POPOVER, &g.brushes.surface);
             stroke_round(dc, r, RADIUS_POPOVER, &g.brushes.border);
             let mut y = 6.0;
-            for (line, label, checked, default) in &lines {
+            for (line, label, detail, checked, default) in &lines {
                 let h = line.height();
                 match line {
                     Line::Heading(heading) => {
@@ -4712,7 +4767,7 @@ impl App {
                             &g.brushes.border,
                         );
                     },
-                    Line::Item(k) => {
+                    Line::Item(k) | Line::Detailed(k) => {
                         let (x, w) = (6.0, mw - 12.0);
                         if m.hover == Some(*k) {
                             fill_round(dc, rect(x, y, x + w, y + h), RADIUS_ITEM, &g.brushes.hover);
@@ -4725,11 +4780,15 @@ impl App {
                         } else {
                             &g.brushes.text
                         };
+                        let status = (m.kind == MenuKind::DoNotDisturb)
+                            .then(|| menu_status(*k))
+                            .flatten();
+                        let dnd = status == Some(Status::DoNotDisturb);
                         let icon = match m.kind {
                             MenuKind::DoNotDisturb if *k == MENU_EDIT_PROFILE => Some(Icon::User),
-                            MenuKind::DoNotDisturb if *k == MENU_TURN_OFF => Some(Icon::Bell),
-                            MenuKind::DoNotDisturb if *k == MENU_PAUSE => Some(Icon::Moon),
-                            // Presets line up with Pause notifications' label.
+                            MenuKind::DoNotDisturb if dnd => Some(Icon::Moon),
+                            // Other statuses draw their dot; presets line
+                            // up with Do Not Disturb's label.
                             MenuKind::DoNotDisturb => None,
                             MenuKind::Input => Some(Icon::Mic),
                             MenuKind::Output => Some(Icon::Volume),
@@ -4748,7 +4807,25 @@ impl App {
                                 1.0,
                             );
                         }
-                        if m.kind == MenuKind::DoNotDisturb && *k == MENU_PAUSE {
+                        // The dot others see on your avatar, solid.
+                        let dot = match status {
+                            Some(Status::Online) => Some(crate::theme::caper()),
+                            Some(Status::Idle) => Some(crate::theme::idle()),
+                            Some(Status::Invisible) => Some(crate::theme::text_muted()),
+                            _ => None,
+                        };
+                        if let Some(dot) = dot {
+                            let e = D2D1_ELLIPSE {
+                                point: windows_numerics::Vector2 {
+                                    X: x + 16.0,
+                                    Y: y + h / 2.0,
+                                },
+                                radiusX: 4.5,
+                                radiusY: 4.5,
+                            };
+                            unsafe { dc.FillEllipse(&e, &g.solid(dot)?) };
+                        }
+                        if dnd {
                             icons::draw(
                                 dc,
                                 if m.pause_open {
@@ -4782,8 +4859,10 @@ impl App {
                         } else {
                             0.0
                         };
-                        let l =
-                            g.layout(&gfx::wide(label), &g.formats.dialog_note, w - 62.0 - tag)?;
+                        // Do Not Disturb's check sits left of its chevron.
+                        let check_shift = if dnd { 18.0 } else { 0.0 };
+                        let text_w = w - 62.0 - tag - check_shift;
+                        let l = g.layout(&gfx::wide(label), &g.formats.dialog_note, text_w)?;
                         // A long device name ends in an ellipsis before the check.
                         unsafe {
                             l.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
@@ -4798,15 +4877,28 @@ impl App {
                             l.SetTrimming(&sign, &ellipsis)?;
                         }
                         let lm = gfx::metrics(&l);
-                        text::draw(dc, &l, x + 32.0, y + (h - lm.height) / 2.0, brush);
+                        match detail {
+                            Some(detail) => {
+                                let d =
+                                    g.layout(&gfx::wide(detail), &g.formats.direct_note, text_w)?;
+                                unsafe { d.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)? };
+                                let dm = gfx::metrics(&d);
+                                let top = y + (h - lm.height - dm.height) / 2.0;
+                                text::draw(dc, &l, x + 32.0, top, brush);
+                                text::draw(dc, &d, x + 32.0, top + lm.height, &g.brushes.muted);
+                            }
+                            None => {
+                                text::draw(dc, &l, x + 32.0, y + (h - lm.height) / 2.0, brush);
+                            }
+                        }
                         if *checked {
                             icons::draw(
                                 dc,
                                 Icon::Check,
                                 rect(
-                                    x + w - 26.0,
+                                    x + w - 26.0 - check_shift,
                                     y + h / 2.0 - 8.0,
-                                    x + w - 10.0,
+                                    x + w - 10.0 - check_shift,
                                     y + h / 2.0 + 8.0,
                                 ),
                                 crate::theme::text(),

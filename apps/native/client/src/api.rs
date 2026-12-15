@@ -4,8 +4,8 @@ use crate::invites::{InviteLink, InviteLinks, InvitePreview, JoinedInvite};
 use crate::model::{
     Account, Blocks, Channel, ChatSession, DirectConversation, DirectConversations, History,
     Member, Members, Message, NotificationLevel, NotificationOverride, NotificationSettings,
-    OfficialSpace, People, Person, Privacy, ReactionUpdate, Reactors, Space, SpaceDetail, Spaces,
-    TypingStatus,
+    OfficialSpace, People, Person, PresenceChoice, Privacy, ReactionUpdate, Reactors, Space,
+    SpaceDetail, Spaces, TypingStatus,
 };
 use crate::notifications::{Change, Scope};
 use crate::uploads::UploadError;
@@ -840,6 +840,22 @@ impl Api {
         )
     }
 
+    /// Sets the chosen status: presence and Do Not Disturb together.
+    pub fn save_status(
+        &self,
+        token: &str,
+        presence: PresenceChoice,
+        paused_until: Option<&str>,
+    ) -> Result<NotificationSettings, ApiError> {
+        self.request(
+            Method::PUT,
+            "api/notifications/settings",
+            Some(token),
+            None,
+            Some(json!({"presence": presence.as_str(), "pausedUntil": paused_until})),
+        )
+    }
+
     /// `PUT` one field of a space, channel or DM override; `None` resets it.
     pub fn save_notification_override(
         &self,
@@ -860,7 +876,9 @@ impl Api {
             Change::HideMutedChannels(hide) => json!({"hideMutedChannels": hide}),
             Change::Level(level) => json!({"level": level.map(NotificationLevel::as_str)}),
             Change::Mute(until) => json!({"mutedUntil": until}),
-            Change::Pause(_) => return Err(invalid("Invalid Caper endpoint.")),
+            Change::Pause(_) | Change::Status { .. } => {
+                return Err(invalid("Invalid Caper endpoint."));
+            }
         };
         self.request(Method::PUT, &path, Some(token), None, Some(body))
     }

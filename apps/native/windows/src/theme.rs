@@ -81,6 +81,8 @@ pub struct Palette {
     /// A resize handle's line while hovered, dragged or keyboard-focused.
     pub resize_highlight: u32,
     pub voice_green: u32,
+    /// An idle presence dot.
+    pub idle: u32,
     pub pin_gold: u32,
     pub pin_wash: (u32, f32),
     /// A muted microphone or deafened output: its icon, and at 16% its wash.
@@ -113,6 +115,7 @@ impl Palette {
         caper: CAPER,
         resize_highlight: 0x2E3430,
         voice_green: VOICE_GREEN,
+        idle: 0xD8A64F,
         pin_gold: PIN_GOLD,
         pin_wash: (PIN_GOLD, 0.11),
         voice_off: 0xFF6E7F,
@@ -147,6 +150,7 @@ impl Palette {
             caper: hex(&doc.brand.caper, d.caper),
             resize_highlight: hex(&doc.brand.resize_highlight, d.resize_highlight),
             voice_green: hex(&doc.status.voice, d.voice_green),
+            idle: hex(&doc.status.idle, d.idle),
             pin_gold: hex(&doc.status.pin, d.pin_gold),
             pin_wash: (
                 hex(&doc.status.pin, d.pin_gold),
@@ -267,6 +271,10 @@ pub fn caper() -> u32 {
 
 pub fn voice_green() -> u32 {
     palette().voice_green
+}
+
+pub fn idle() -> u32 {
+    palette().idle
 }
 
 pub fn pin_gold() -> u32 {

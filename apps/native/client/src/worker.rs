@@ -3703,6 +3703,16 @@ fn execute_account(api: &Api, token: &str, operation: AccountOperation) -> Accou
                     .save_paused_until(token, until.as_deref())
                     .inspect(crate::os_notifications::follow_pause)
                     .map(Saved::Settings),
+                (
+                    Scope::Account,
+                    Change::Status {
+                        presence,
+                        paused_until,
+                    },
+                ) => api
+                    .save_status(token, *presence, paused_until.as_deref())
+                    .inspect(crate::os_notifications::follow_pause)
+                    .map(Saved::Settings),
                 (Scope::Account, Change::VoiceStarted(Some(enabled))) => api
                     .save_voice_started(token, *enabled)
                     .inspect(crate::os_notifications::follow_pause)

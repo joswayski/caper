@@ -23,6 +23,7 @@ use crate::signin::Part;
 use crate::thread::Part as TPart;
 use crate::viewer::{Part as MPart, Viewer};
 use crate::{App, composer::Composer, gfx};
+use caper_client::notifications::Status;
 use std::cell::Cell;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::DirectWrite::*;
@@ -945,10 +946,12 @@ fn name(a: &App, id: Id) -> String {
         Id::Gear => "User Settings".into(),
         Id::Me => {
             let account = a.live.as_ref().map_or("", |l| l.account_name.as_str());
-            if a.live.as_ref().is_some_and(|l| l.paused().is_some()) {
-                format!("{account}, {}", a.pause_heading())
-            } else {
-                format!("{account}, profile and status")
+            match a.live.as_ref().map(crate::live::Live::status) {
+                Some(Status::DoNotDisturb) => format!("{account}, {}", a.pause_heading()),
+                Some(status @ (Status::Idle | Status::Invisible)) => {
+                    format!("{account}, {}", status.label())
+                }
+                _ => format!("{account}, profile and status"),
             }
         }
         Id::Audio(b) => a.foot_button_name(b),
@@ -2028,6 +2031,11 @@ pub fn node(id: Id) -> IRawElementProviderSimple {
     Node { id }.into()
 }
 
+/// Whether the account menu's item `k` is a status row.
+fn status_item(k: usize) -> bool {
+    crate::with_app(|a| a.account_item_status(k).is_some()).unwrap_or(false)
+}
+
 /// Whether the open menu's item `k` is Hide muted channels.
 fn hide_muted_item(k: usize) -> bool {
     crate::with_app(|a| {
@@ -2068,6 +2076,10 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
             }
             Id::Settings(p) if p.is_toggle() => pattern == UIA_TogglePatternId,
             Id::Settings(p) if p.is_slider() => pattern == UIA_RangeValuePatternId,
+            // The status menu's rows: one is selected, your current status.
+            Id::AccountItem(k) if status_item(k) => {
+                pattern == UIA_InvokePatternId || pattern == UIA_SelectionItemPatternId
+            }
             Id::Video(c) => match c.part {
                 crate::video::Part::Seek | crate::video::Part::Volume => {
                     pattern == UIA_RangeValuePatternId
@@ -2321,10 +2333,12 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
                     }
                     // egui's tooltip on its dock.
                     Id::UpdateDock => VARIANT::from(BSTR::from(a.update_dock_help())),
-                    // Do Not Disturb's state and end, as the tooltip says.
-                    Id::Me if a.live.as_ref().is_some_and(|l| l.paused().is_some()) => {
-                        VARIANT::from(BSTR::from(a.pause_heading()))
-                    }
+                    // What it opens, or Do Not Disturb's end, as the tooltip says.
+                    Id::Me => VARIANT::from(BSTR::from(a.me_tip())),
+                    // A status's second line ("Appear offline").
+                    Id::AccountItem(k) => a
+                        .account_item_detail(k)
+                        .map_or_else(VARIANT::default, |d| VARIANT::from(BSTR::from(d))),
                     Id::Settings(SPart::CopyVersion) => {
                         caper_client::updates::InstalledVersion::current()
                             .details
@@ -2885,6 +2899,7 @@ impl ISelectionItemProvider_Impl for Node_Impl {
                 }
                 Id::Gif(GPart::Tab(k)) => a.gifs.as_ref().is_some_and(|p| p.selected_tab() == k),
                 Id::Settings(p) => a.settings.as_ref().is_some_and(|s| s.checked(p)),
+                Id::AccountItem(k) => a.account_item_checked(k),
                 _ => false,
             }
             .into())
@@ -3852,8 +3867,9 @@ pub fn tip_at(a: &App, x: f32, y: f32) -> Option<(String, (f32, f32, f32, f32))>
     let text = match id {
         Id::Space(i) => a.c.spaces.get(i)?.name.clone(),
         Id::UpdateDock => a.update_dock_help(),
-        // Do Not Disturb's end while it is on, as web's tooltip.
-        Id::Me if a.live.as_ref().is_some_and(|l| l.paused().is_some()) => a.pause_heading(),
+        // What it opens, or Do Not Disturb's end while it is on, as web's
+        // tooltip; not over its own open menu.
+        Id::Me if a.account_menu.is_none() => a.me_tip(),
         Id::Audio(b) => a.foot_button_name(b),
         Id::Settings(SPart::CopyVersion) => {
             caper_client::updates::InstalledVersion::current().details?

@@ -1788,13 +1788,13 @@ impl Ui {
         // Over the presence dot while Do Not Disturb is on.
         let account_moon = images.moon_badge();
         account_avatar.root.add_overlay(&account_moon);
-        // Your avatar and name open the Profile & Status popover (Do Not Disturb + Edit profile).
+        // Your avatar and name open the Profile & Status popover (status + Edit profile).
         let profile_row = gtk::Box::new(gtk::Orientation::Horizontal, 7);
         profile_row.append(&account_avatar.root);
         profile_row.append(&names);
         let account_profile: gtk::Button = crate::app::named("GtkButton", "Profile and status");
         account_profile.set_child(Some(&profile_row));
-        account_profile.set_tooltip_text(Some("Status, Do Not Disturb & Profile"));
+        account_profile.set_tooltip_text(Some("Set status or edit profile"));
         account_profile.add_css_class("flat");
         account_profile.add_css_class("account-profile");
         account_profile.set_hexpand(true);

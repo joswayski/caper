@@ -18,7 +18,7 @@ use caper_client::model::{
     Account, Apply, ChatSession, DirectConversation, DirectStatus, Message, MessageReply, Space,
     SpaceDetail, Spaces, Timeline,
 };
-use caper_client::notifications::Scope;
+use caper_client::notifications::{Scope, Status};
 use caper_client::permissions;
 use caper_client::reactions::Reacted;
 use caper_client::saved_drafts::{SavedDrafts, thread_key};
@@ -1404,7 +1404,7 @@ impl App {
         });
         let app = self.clone();
         ui.first_logout.connect_clicked(move |_| app.sign_out());
-        // Your avatar and name open the Profile & Status popover (Do Not Disturb + Edit profile).
+        // Your avatar and name open the Profile & Status popover (status + Edit profile).
         let app = self.clone();
         ui.account_profile
             .connect_clicked(move |button| app.dnd_menu(button));
@@ -3552,8 +3552,7 @@ impl App {
                 // A change made while this one saved goes next.
                 if let Some(change) = state.settings.notifications.finish_save(&scope, result) {
                     if scope == Scope::Account {
-                        state.settings.pause_last =
-                            matches!(change, caper_client::notifications::Change::Pause(_));
+                        state.settings.pause_error = settings::pause_error(&change);
                     }
                     self.account_op(state, AccountOperation::SaveNotifications { scope, change });
                 }
@@ -9272,14 +9271,26 @@ impl App {
                 .map(|pause| {
                     caper_client::notifications::pause_label(pause, &chrono::Local::now())
                 });
-            ui.account_status.set_visible(paused.is_some());
-            ui.account_moon.set_visible(paused.is_some());
+            // The status you chose, shown at once rather than when the
+            // server echoes it: invisible beats Do Not Disturb.
+            let status = state.settings.notifications.status(chrono::Utc::now());
+            ui.account_status.set_label(status.label());
+            ui.account_status.set_visible(status != Status::Online);
+            ui.account_moon.set_visible(status == Status::DoNotDisturb);
+            ui.account_avatar.set_presence(match status {
+                Status::Invisible => "offline",
+                Status::Idle => "idle",
+                _ => "online",
+            });
+            ui.account_avatar.quiet_presence();
             // Also the profile button's accessible description (GTK 4.8 has no
             // other way to set one after building). The status label inside
             // keeps no tooltip of its own: GTK would describe the button by it.
             ui.account_profile.set_tooltip_text(Some(&match &paused {
-                Some(until) => format!("Do Not Disturb · {until}"),
-                None => "Status, Do Not Disturb & Profile".into(),
+                Some(until) if status == Status::DoNotDisturb => {
+                    format!("Do Not Disturb · {until}")
+                }
+                _ => "Set status or edit profile".into(),
             }));
             let (bell_icon, bell_color) = if paused.is_some() {
                 (Icon::BellOff, "#d8a64f")

@@ -791,8 +791,43 @@ pub struct NotificationSettings {
     /// Do Not Disturb: `forever`, an RFC 3339 time, or `None` (off).
     #[serde(default)]
     pub paused_until: Option<String>,
+    /// The status the account chose; Do Not Disturb is `paused_until`.
+    #[serde(default)]
+    pub presence: PresenceChoice,
     #[serde(default)]
     pub overrides: Vec<NotificationOverride>,
+}
+
+/// The account's chosen `presence`: `Online` follows activity (online or
+/// idle), `Idle` always shows idle, `Invisible` shows offline to everyone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PresenceChoice {
+    #[default]
+    Online,
+    Idle,
+    Invisible,
+}
+
+impl PresenceChoice {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Online => "online",
+            Self::Idle => "idle",
+            Self::Invisible => "invisible",
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for PresenceChoice {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(
+            match Option::<String>::deserialize(deserializer)?.as_deref() {
+                Some("idle") => Self::Idle,
+                Some("invisible") => Self::Invisible,
+                _ => Self::Online,
+            },
+        )
+    }
 }
 
 /// A space (`spaceId`), channel (`spaceId` + `channelId`) or DM

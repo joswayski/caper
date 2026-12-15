@@ -857,12 +857,33 @@ label.body {
 }
 
 .presence.offline {
-  background: @caper_border;
+  background: @caper_text_muted;
 }
 
 /* Under Do Not Disturb's moon (`.dnd-badge`). */
 .presence.dnd {
   background: @caper_surface_sidebar;
+}
+
+/* The status menu's marks: the dots others see on your avatar, centred in
+   the moon's 15 px column. */
+.status-mark {
+  min-width: 8px;
+  min-height: 8px;
+  margin: 0 3.5px;
+  border-radius: 9999px;
+}
+
+.status-mark.online {
+  background: @caper_green;
+}
+
+.status-mark.idle {
+  background: #cd9e52;
+}
+
+.status-mark.offline {
+  background: @caper_text_muted;
 }
 
 /* A reply's quote card, as desktop: a surface panel above the reply. */

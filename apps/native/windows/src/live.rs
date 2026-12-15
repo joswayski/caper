@@ -7,7 +7,7 @@
 use crate::avatars::Face;
 use crate::model::{self, Conversation, Person, Reaction, Span};
 use caper_client::dates::{self, DateOrder};
-use caper_client::notifications::{Change, Scope};
+use caper_client::notifications::{Change, STATUS_ERROR, Scope, Status};
 use caper_client::reactions::{
     REACTOR_CACHE_LIMIT, Reacted, Reactions, ReactorCache, ReactorState,
 };
@@ -29,6 +29,15 @@ pub const WM_LIVE: u32 = WM_APP + 1;
 
 /// A Do Not Disturb change that did not save, as every client words it.
 pub const PAUSE_FAILED: &str = "That change wasn\u{2019}t saved. Try again.";
+
+/// What a failed save of `change` says where Do Not Disturb's errors show.
+fn pause_failure(change: &Change) -> Option<&'static str> {
+    match change {
+        Change::Pause(_) => Some(PAUSE_FAILED),
+        Change::Status { .. } => Some(STATUS_ERROR),
+        _ => None,
+    }
+}
 
 /// What the worker asked of the window, applied on the UI thread (timers
 /// and titles belong to the window's own thread).
@@ -814,8 +823,10 @@ pub struct Live {
     block_error: Option<String>,
     notifications: caper_client::notifications::Notifications,
     /// A Do Not Disturb save is in flight, and the last one failed.
-    pause_saving: bool,
-    pause_error: bool,
+    /// What a failure of the account save in flight says, when it is Do
+    /// Not Disturb or a status, and what the last such failure said.
+    pause_saving: Option<&'static str>,
+    pause_error: Option<&'static str>,
     /// When the unread badges are read again after a notification arrived.
     unread_due: Option<Instant>,
     /// The signed-in account's epoch, as egui's `account_epoch`: what its
@@ -1214,8 +1225,8 @@ impl Live {
             block_busy: false,
             block_error: None,
             notifications: Default::default(),
-            pause_saving: false,
-            pause_error: false,
+            pause_saving: None,
+            pause_error: None,
             unread_due: None,
             account_epoch: 0,
             scheduled: Default::default(),
@@ -1395,8 +1406,8 @@ impl Live {
     pub fn change_notifications(&mut self, scope: Scope, change: Change) {
         if self.token.is_some() && self.notifications.begin(&scope, &change) {
             if scope == Scope::Account {
-                self.pause_saving = matches!(change, Change::Pause(_));
-                self.pause_error = false;
+                self.pause_saving = pause_failure(&change);
+                self.pause_error = None;
             }
             self.account(AccountOperation::SaveNotifications { scope, change });
         }
@@ -1407,6 +1418,18 @@ impl Live {
         use caper_client::notifications::{PAUSE_PRESETS, pause_value};
         let until = preset.map(|k| pause_value(PAUSE_PRESETS[k].1, &chrono::Local::now()));
         self.change_notifications(Scope::Account, Change::Pause(until));
+    }
+
+    /// The status menu's choice: Do Not Disturb by `PAUSE_PRESETS` index.
+    pub fn set_status(&mut self, status: Status, preset: Option<usize>) {
+        use caper_client::notifications::{PAUSE_PRESETS, pause_value};
+        let until = preset.map(|k| pause_value(PAUSE_PRESETS[k].1, &chrono::Local::now()));
+        self.change_notifications(Scope::Account, Change::status(status, until));
+    }
+
+    /// The status you chose, as your avatar and the status menu show it.
+    pub fn status(&self) -> Status {
+        self.notifications.status(chrono::Utc::now())
     }
 
     /// When Do Not Disturb ends ("Until 3:45 PM"), while it is on.
@@ -1639,8 +1662,10 @@ impl Live {
         snap.notify_error = n.error(&Scope::Account).map(str::to_owned);
         snap.pause = self.paused();
         // A failed Do Not Disturb change says so in its own group.
-        if self.pause_error && snap.notify_error.take().is_some() {
-            snap.pause_error = Some(PAUSE_FAILED.into());
+        if let Some(failed) = self.pause_error
+            && snap.notify_error.take().is_some()
+        {
+            snap.pause_error = Some(failed.into());
         }
         if let Some(me) = &self.account_id {
             let p = person(me, &self.account_name, self.account_avatar.clone());
@@ -1808,16 +1833,18 @@ impl Live {
                 self.notifications.finish_load(revision, result);
             }
             AccountResult::NotificationsSaved { scope, result } => {
-                if scope == Scope::Account && std::mem::take(&mut self.pause_saving) {
-                    self.pause_error = result.is_err();
-                    if self.pause_error {
-                        out.push(Update::Warning(PAUSE_FAILED.into()));
+                if scope == Scope::Account
+                    && let Some(failed) = self.pause_saving.take()
+                {
+                    self.pause_error = result.is_err().then_some(failed);
+                    if result.is_err() {
+                        out.push(Update::Warning(failed.into()));
                     }
                 }
                 // A change made while this one saved goes next.
                 if let Some(change) = self.notifications.finish_save(&scope, result) {
                     if scope == Scope::Account {
-                        self.pause_saving = matches!(change, Change::Pause(_));
+                        self.pause_saving = pause_failure(&change);
                     }
                     self.account(AccountOperation::SaveNotifications { scope, change });
                 }

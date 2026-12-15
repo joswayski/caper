@@ -3,7 +3,7 @@
 //! apply at once and revert if saving fails. Pure so the rules are testable.
 
 use crate::dates::{self, DateOrder};
-use crate::model::{NotificationLevel, NotificationOverride, NotificationSettings};
+use crate::model::{NotificationLevel, NotificationOverride, NotificationSettings, PresenceChoice};
 use chrono::{DateTime, Datelike, SecondsFormat, TimeZone, Timelike, Utc};
 use std::collections::BTreeMap;
 
@@ -59,7 +59,70 @@ pub enum Change {
     /// Do Not Disturb, account only: `forever`, an RFC 3339 time, or `None`
     /// to turn it off.
     Pause(Option<String>),
+    /// The status menu's choice, account only: presence and Do Not Disturb
+    /// saved together.
+    Status {
+        presence: PresenceChoice,
+        paused_until: Option<String>,
+    },
 }
+
+impl Change {
+    /// The status menu's choice: `Online`, `Idle` and `Invisible` end Do Not
+    /// Disturb; `DoNotDisturb` pauses until `paused_until` and shows online
+    /// underneath.
+    pub fn status(status: Status, paused_until: Option<String>) -> Self {
+        let presence = match status {
+            Status::Idle => PresenceChoice::Idle,
+            Status::Invisible => PresenceChoice::Invisible,
+            Status::Online | Status::DoNotDisturb => PresenceChoice::Online,
+        };
+        let paused_until = paused_until.filter(|_| status == Status::DoNotDisturb);
+        Self::Status {
+            presence,
+            paused_until,
+        }
+    }
+
+    /// Pause and Status both set Do Not Disturb, so they queue as one kind.
+    fn kind(&self) -> std::mem::Discriminant<Self> {
+        match self {
+            Self::Status { .. } => std::mem::discriminant(&Self::Pause(None)),
+            change => std::mem::discriminant(change),
+        }
+    }
+}
+
+/// The status your own avatar and the status menu show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    Online,
+    Idle,
+    DoNotDisturb,
+    Invisible,
+}
+
+impl Status {
+    /// The status menu's rows, in order.
+    pub const ALL: [Self; 4] = [
+        Self::Online,
+        Self::Idle,
+        Self::DoNotDisturb,
+        Self::Invisible,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Online => "Online",
+            Self::Idle => "Idle",
+            Self::DoNotDisturb => "Do Not Disturb",
+            Self::Invisible => "Invisible",
+        }
+    }
+}
+
+/// Shown where Do Not Disturb's errors show when a status fails to save.
+pub const STATUS_ERROR: &str = "Couldn’t change your status. Try again.";
 
 /// A save's answer: the account's full settings, or one override.
 #[derive(Debug)]
@@ -238,7 +301,8 @@ pub fn default_label(inherited: NotificationLevel) -> String {
 enum Previous {
     VoiceStarted(bool),
     Level(NotificationLevel),
-    Pause(Option<String>),
+    /// Presence and Do Not Disturb, restored together.
+    Status(PresenceChoice, Option<String>),
     Override(Option<NotificationOverride>),
 }
 
@@ -302,18 +366,25 @@ impl Notifications {
         let Some(previous) = apply(settings, scope, change) else {
             return false;
         };
+        let status = Change::Status {
+            presence: settings.presence,
+            paused_until: settings.paused_until.clone(),
+        };
         self.revision += 1;
         self.error = None;
         if self.saving.contains_key(scope) {
             let queue = self.queued.entry(scope.clone()).or_default();
             // The latest choice of each kind wins; reverting it restores the
-            // value from before the first one.
-            let kind = std::mem::discriminant(change);
-            match queue
-                .iter_mut()
-                .find(|(c, _)| std::mem::discriminant(c) == kind)
-            {
-                Some(entry) => entry.0 = change.clone(),
+            // value from before the first one. A pause and a status merge
+            // into one status carrying both values as they now show.
+            let kind = change.kind();
+            match queue.iter_mut().find(|(c, _)| c.kind() == kind) {
+                Some(entry)
+                    if std::mem::discriminant(&entry.0) == std::mem::discriminant(change) =>
+                {
+                    entry.0 = change.clone();
+                }
+                Some(entry) => entry.0 = status,
                 None => queue.push((change.clone(), previous)),
             }
             return false;
@@ -377,6 +448,7 @@ impl Notifications {
                 settings.level = current.level;
                 settings.voice_started = current.voice_started;
                 settings.paused_until = current.paused_until.clone();
+                settings.presence = current.presence;
             } else {
                 let entry = current
                     .overrides
@@ -401,6 +473,25 @@ impl Notifications {
             settings.mobile = account.mobile;
             settings.voice_started = account.voice_started;
             settings.paused_until = account.paused_until;
+            settings.presence = account.presence;
+        }
+    }
+
+    /// The chosen presence, `Online` before the first load.
+    pub fn presence(&self) -> PresenceChoice {
+        self.settings
+            .as_ref()
+            .map_or(PresenceChoice::Online, |settings| settings.presence)
+    }
+
+    /// The current status as of `now`: invisible beats Do Not Disturb,
+    /// which beats idle.
+    pub fn status(&self, now: DateTime<Utc>) -> Status {
+        match self.presence() {
+            PresenceChoice::Invisible => Status::Invisible,
+            _ if self.paused(now).is_some() => Status::DoNotDisturb,
+            PresenceChoice::Idle => Status::Idle,
+            PresenceChoice::Online => Status::Online,
         }
     }
 
@@ -555,7 +646,25 @@ fn apply(settings: &mut NotificationSettings, scope: &Scope, change: &Change) ->
             if settings.paused_until == *until {
                 return None;
             }
-            Previous::Pause(std::mem::replace(&mut settings.paused_until, until.clone()))
+            Previous::Status(
+                settings.presence,
+                std::mem::replace(&mut settings.paused_until, until.clone()),
+            )
+        }
+        (
+            Scope::Account,
+            Change::Status {
+                presence,
+                paused_until,
+            },
+        ) => {
+            if settings.presence == *presence && settings.paused_until == *paused_until {
+                return None;
+            }
+            Previous::Status(
+                std::mem::replace(&mut settings.presence, *presence),
+                std::mem::replace(&mut settings.paused_until, paused_until.clone()),
+            )
         }
         (Scope::Account, _) => return None,
         (scope, change) => {
@@ -570,7 +679,7 @@ fn apply(settings: &mut NotificationSettings, scope: &Scope, change: &Change) ->
                 Change::HideMutedChannels(hide) => entry.hide_muted_channels = *hide,
                 Change::Level(level) => entry.level = *level,
                 Change::Mute(until) => entry.muted_until = until.clone(),
-                Change::Pause(_) => return None,
+                Change::Pause(_) | Change::Status { .. } => return None,
             }
             if previous.as_ref() == Some(&entry) || (previous.is_none() && entry == scope.empty()) {
                 return None;
@@ -585,7 +694,10 @@ fn restore(settings: &mut NotificationSettings, scope: &Scope, previous: Previou
     match previous {
         Previous::VoiceStarted(enabled) => settings.voice_started = enabled,
         Previous::Level(level) => settings.level = level,
-        Previous::Pause(until) => settings.paused_until = until,
+        Previous::Status(presence, until) => {
+            settings.presence = presence;
+            settings.paused_until = until;
+        }
         Previous::Override(entry) => set_entry(&mut settings.overrides, scope, entry),
     }
 }
@@ -1009,6 +1121,118 @@ mod tests {
         notifications.finish_load(revision, Err("offline".into()));
         assert_eq!(notifications.load_error(), Some("offline"));
         assert!(notifications.ready(), "a failed refresh keeps what loaded");
+    }
+
+    #[test]
+    fn status_reads_presence_and_unknown_reads_online() {
+        let read = |presence: serde_json::Value| {
+            let mut value = serde_json::json!({"level": "all", "mobile": "never"});
+            if !presence.is_null() {
+                value["presence"] = presence;
+            }
+            serde_json::from_value::<NotificationSettings>(value)
+                .unwrap()
+                .presence
+        };
+        assert_eq!(read(serde_json::Value::Null), PresenceChoice::Online);
+        assert_eq!(read("idle".into()), PresenceChoice::Idle);
+        assert_eq!(read("invisible".into()), PresenceChoice::Invisible);
+        assert_eq!(read("busy".into()), PresenceChoice::Online);
+
+        let now = at("2026-10-08T12:00:00Z");
+        let mut notifications = loaded();
+        assert_eq!(notifications.status(now), Status::Online);
+        // Invisible beats Do Not Disturb, which beats idle.
+        assert!(notifications.begin(
+            &Scope::Account,
+            &Change::status(Status::DoNotDisturb, Some("forever".into()))
+        ));
+        assert_eq!(notifications.status(now), Status::DoNotDisturb);
+        assert_eq!(notifications.presence(), PresenceChoice::Online);
+        let mut answer = settings();
+        answer.paused_until = Some("forever".into());
+        notifications.finish_save(&Scope::Account, Ok(Saved::Settings(answer.clone())));
+        answer.presence = PresenceChoice::Idle;
+        notifications.apply_account(answer.clone());
+        assert_eq!(notifications.status(now), Status::DoNotDisturb);
+        answer.presence = PresenceChoice::Invisible;
+        notifications.apply_account(answer);
+        assert_eq!(notifications.status(now), Status::Invisible);
+    }
+
+    #[test]
+    fn status_applies_at_once_and_reverts_both_values_on_failure() {
+        let now = at("2026-10-08T12:00:00Z");
+        let mut notifications = loaded();
+        let pause = Change::status(Status::DoNotDisturb, Some("forever".into()));
+        assert_eq!(
+            pause,
+            Change::Status {
+                presence: PresenceChoice::Online,
+                paused_until: Some("forever".into())
+            }
+        );
+        assert!(notifications.begin(&Scope::Account, &pause));
+        notifications.finish_save(&Scope::Account, Err("offline".into()));
+        assert_eq!(notifications.paused(now), None);
+
+        // Settle on Do Not Disturb, then choose Invisible: one change ends
+        // the pause and hides you, and a failure restores both.
+        let mut answer = settings();
+        answer.paused_until = Some("forever".into());
+        notifications.apply_account(answer);
+        assert_eq!(notifications.status(now), Status::DoNotDisturb);
+        let invisible = Change::status(Status::Invisible, Some("ignored".into()));
+        assert!(notifications.begin(&Scope::Account, &invisible));
+        assert_eq!(notifications.presence(), PresenceChoice::Invisible);
+        assert_eq!(notifications.paused(now), None, "the pause ends with it");
+        assert!(
+            !notifications.begin(&Scope::Account, &invisible),
+            "already current"
+        );
+        notifications.finish_save(&Scope::Account, Err("offline".into()));
+        assert_eq!(notifications.presence(), PresenceChoice::Online);
+        assert_eq!(notifications.paused(now), Some(Mute::Forever));
+        assert_eq!(notifications.status(now), Status::DoNotDisturb);
+        assert!(notifications.error(&Scope::Account).is_some());
+    }
+
+    #[test]
+    fn status_saving_survives_loads_and_pushes_and_queues_with_a_pause() {
+        let now = at("2026-10-08T12:00:00Z");
+        let mut notifications = loaded();
+        let stale = notifications.start_load().unwrap();
+        assert!(notifications.begin(&Scope::Account, &Change::status(Status::Idle, None)));
+        notifications.finish_load(stale, Ok(settings()));
+        assert_eq!(notifications.status(now), Status::Idle, "a stale load");
+        let revision = notifications.start_load().unwrap();
+        notifications.finish_load(revision, Ok(settings()));
+        assert_eq!(notifications.status(now), Status::Idle, "a load mid-save");
+        let mut elsewhere = settings();
+        elsewhere.presence = PresenceChoice::Invisible;
+        notifications.apply_account(elsewhere);
+        assert_eq!(notifications.status(now), Status::Idle, "a push mid-save");
+
+        // A pause, then a status, chosen while the first status saves wait
+        // as one status: the latest choice wins.
+        assert!(!notifications.begin(&Scope::Account, &Change::Pause(Some("forever".into()))));
+        assert_eq!(notifications.status(now), Status::DoNotDisturb);
+        let invisible = Change::status(Status::Invisible, None);
+        assert!(!notifications.begin(&Scope::Account, &invisible));
+        assert_eq!(notifications.status(now), Status::Invisible);
+        assert_eq!(notifications.paused(now), None);
+        let mut answer = settings();
+        answer.presence = PresenceChoice::Idle;
+        assert_eq!(
+            notifications.finish_save(&Scope::Account, Ok(Saved::Settings(answer))),
+            Some(invisible),
+            "sent next"
+        );
+        assert_eq!(notifications.status(now), Status::Invisible);
+        // Its failure restores what showed before the pause: idle.
+        notifications.finish_save(&Scope::Account, Err("offline".into()));
+        assert_eq!(notifications.status(now), Status::Idle);
+        assert_eq!(notifications.paused(now), None);
     }
 
     #[test]

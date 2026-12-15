@@ -3,7 +3,7 @@
 //! starting), Voice & audio, Startup (launch at login, and keeping Caper
 //! running when its window closes), Privacy & blocked accounts (with Delete
 //! account), About (version, updates, What's new), Log out and Quit Caper.
-//! The moon button in the account bar opens Do Not Disturb's menu. Account
+//! Your name in the account bar opens the status menu. Account
 //! choices save as soon as they change and revert with an inline error. A
 //! child of `app`.
 
@@ -13,7 +13,7 @@ use crate::images::{Avatar, AvatarView, Icon};
 use crate::ui::label;
 use caper_client::dates::{self, DateFormat, TimeFormat};
 use caper_client::model::{DELETE_ACCOUNT_URL, DM_PRIVACY, NotificationLevel, TypingStatus};
-use caper_client::notifications::{self, Change, PAUSE_PRESETS, Scope};
+use caper_client::notifications::{self, Change, PAUSE_PRESETS, STATUS_ERROR, Scope, Status};
 use caper_client::typing_status;
 use caper_client::worker::AccountOperation;
 use gtk::{glib, prelude::*};
@@ -62,9 +62,9 @@ pub(super) struct AccountSettings {
     pub privacy_saving: bool,
     pub privacy_error: Option<String>,
     pub notifications: notifications::Notifications,
-    /// The latest account notification change was Do Not Disturb, so a
-    /// failed save shows its error there.
-    pub pause_last: bool,
+    /// What a failed save of the latest account notification change says
+    /// under Do Not Disturb, when that change was Do Not Disturb or a status.
+    pub pause_error: Option<&'static str>,
     pub blocks_error: Option<String>,
     /// Typing status as saved, `None` until it loads; a save in flight and
     /// why loading or saving failed. `typing_loaded` counts each new saved
@@ -92,6 +92,15 @@ impl AccountSettings {
 const PAUSE_ERROR: &str = "Couldn’t save your changes. Try again.";
 /// Under the choices Do Not Disturb overrides while it is on.
 const DND_PAUSED: &str = "Paused while Do Not Disturb is on.";
+
+/// What a failed save of `change` says under Do Not Disturb, if anything.
+pub(super) fn pause_error(change: &Change) -> Option<&'static str> {
+    match change {
+        Change::Pause(_) => Some(PAUSE_ERROR),
+        Change::Status { .. } => Some(STATUS_ERROR),
+        _ => None,
+    }
+}
 
 /// Do Not Disturb's end label ("Until 3:45 PM"), or `None` while it is off.
 fn pause_label(notifications: &notifications::Notifications) -> Option<String> {
@@ -940,7 +949,7 @@ impl App {
             // is sent once that save settles.
             if state.settings.notifications.begin(&scope, &change) {
                 if scope == Scope::Account {
-                    state.settings.pause_last = matches!(change, Change::Pause(_));
+                    state.settings.pause_error = pause_error(&change);
                 }
                 self.account_op(
                     &state,
@@ -964,89 +973,149 @@ impl App {
             .unwrap_or_else(|| self.ui.window.clone().upcast())
     }
 
-    /// The account bar's Profile & Status popover: clean Do Not Disturb section
-    /// ("Do Not Disturb" / "Do Not Disturb · …", Pause notifications / Turn off),
-    /// separator, and "Edit profile…". Presence shows directly on your dock avatar.
+    /// The account bar's Profile & Status popover: a "Status" heading over
+    /// Online, Idle, Do Not Disturb (its durations folded under it) and
+    /// Invisible, the current one checked; separator; "Edit profile…".
     pub(super) fn dnd_menu(self: &Rc<Self>, anchor: &gtk::Button) {
-        let (paused, ready, error) = {
+        let (current, paused, ready, error) = {
             let mut state = self.state.borrow_mut();
             if !state.settings.notifications.ready() {
                 self.load_notifications(&mut state);
             }
             let notifications = &state.settings.notifications;
             (
+                notifications.status(chrono::Utc::now()),
                 pause_label(notifications),
                 notifications.ready(),
-                state.settings.pause_last && notifications.error(&Scope::Account).is_some(),
+                state
+                    .settings
+                    .pause_error
+                    .filter(|_| notifications.error(&Scope::Account).is_some()),
             )
         };
         let popover = gtk::Popover::new();
         popover.add_css_class("menu");
         let items = gtk::Box::new(gtk::Orientation::Vertical, 2);
         items.add_css_class("profile-menu");
-        let heading_text = match &paused {
-            Some(until) => format!("Do Not Disturb · {until}"),
-            None => "Do Not Disturb".to_owned(),
-        };
-        let heading = label(&heading_text, &["muted", "small"]);
+        let heading = label("Status", &["muted", "small"]);
         heading.set_xalign(0.0);
         heading.set_margin_start(10);
         heading.set_margin_end(10);
         heading.set_margin_top(6);
         heading.set_margin_bottom(2);
         items.append(&heading);
-        let add = |items: &gtk::Box, text: &str, preset: Option<notifications::PausePreset>| {
-            let button = gtk::Button::with_label(text);
-            button.add_css_class("flat");
-            button.add_css_class("menu-item");
-            button.set_sensitive(ready);
-            if let Some(label) = button.child().and_downcast::<gtk::Label>() {
-                label.set_xalign(0.0);
-            }
+        // A choice saves at once and closes the menu.
+        let choose = |button: &gtk::Button,
+                      status: Status,
+                      preset: Option<notifications::PausePreset>| {
             let (weak, menu) = (Rc::downgrade(self), popover.clone());
             button.connect_clicked(move |_| {
                 menu.popdown();
                 if let Some(app) = weak.upgrade() {
                     // A preset's time counts from the click.
-                    let change = preset.map_or(Change::Pause(None), pause_change);
-                    app.change_notifications(Scope::Account, change);
+                    let until = preset
+                        .map(|preset| notifications::pause_value(preset, &chrono::Local::now()));
+                    app.change_notifications(Scope::Account, Change::status(status, until));
                 }
             });
-            items.append(&button);
         };
-        if paused.is_some() {
-            add(&items, "Turn off Do Not Disturb", None);
-        } else {
-            // Durations stay folded under one row, like a space's Mute space.
-            let pause = gtk::Button::new();
-            pause.add_css_class("flat");
-            pause.add_css_class("menu-item");
-            pause.set_sensitive(ready);
-            let pause_line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            pause_line.append(&self.images.icon_image(Icon::Moon, "#b9bcbe", 15));
-            let pause_label = label("Pause notifications", &[]);
-            pause_label.set_xalign(0.0);
-            pause_label.set_hexpand(true);
-            pause_line.append(&pause_label);
-            pause_line.append(&self.images.icon_image(Icon::ChevronRight, "#b9bcbe", 14));
-            pause.set_child(Some(&pause_line));
-            crate::app::set_expanded(pause.upcast_ref(), false);
-            items.append(&pause);
+        for status in Status::ALL {
+            let detail = match status {
+                Status::DoNotDisturb => Some(
+                    paused
+                        .clone()
+                        .filter(|_| current == status)
+                        .unwrap_or_else(|| "Pause notifications".into()),
+                ),
+                Status::Invisible => Some("Appear offline".to_owned()),
+                _ => None,
+            };
+            let row = gtk::Button::new();
+            row.add_css_class("flat");
+            row.add_css_class("menu-item");
+            row.set_sensitive(ready);
+            let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            // The mark others see on your avatar: a dot, or the moon.
+            let mark: gtk::Widget = match status {
+                Status::DoNotDisturb => self.images.icon_image(Icon::Moon, "#b9bcbe", 15).upcast(),
+                status => {
+                    let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+                    dot.set_css_classes(&[
+                        "status-mark",
+                        match status {
+                            Status::Online => "online",
+                            Status::Idle => "idle",
+                            _ => "offline",
+                        },
+                    ]);
+                    dot.set_valign(gtk::Align::Center);
+                    dot.upcast()
+                }
+            };
+            line.append(&mark);
+            let text = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            text.set_hexpand(true);
+            text.set_valign(gtk::Align::Center);
+            let name = label(status.label(), &[]);
+            name.set_xalign(0.0);
+            text.append(&name);
+            if let Some(detail) = &detail {
+                let second = label(detail, &["muted", "small"]);
+                second.set_xalign(0.0);
+                text.append(&second);
+            }
+            line.append(&text);
+            if status == current {
+                line.append(&self.images.icon_image(Icon::Check, "#b9bcbe", 14));
+            }
+            if status == Status::DoNotDisturb {
+                line.append(&self.images.icon_image(Icon::ChevronRight, "#b9bcbe", 14));
+            }
+            row.set_child(Some(&line));
+            // Named by its label, described by its second line; the check
+            // mark is its checked state.
+            let mut accessibility = format!(
+                "<property name=\"label\">{}</property><state name=\"checked\">{}</state>",
+                glib::markup_escape_text(status.label()),
+                status == current,
+            );
+            if let Some(detail) = &detail {
+                accessibility.push_str(&format!(
+                    "<property name=\"description\">{}</property>",
+                    glib::markup_escape_text(detail),
+                ));
+            }
+            super::apply_accessibility(row.upcast_ref(), &accessibility);
+            items.append(&row);
+            if status != Status::DoNotDisturb {
+                choose(&row, status, None);
+                continue;
+            }
+            // Durations stay folded under it, like a space's Mute space.
+            crate::app::set_expanded(row.upcast_ref(), false);
             let choices = gtk::Box::new(gtk::Orientation::Vertical, 2);
             choices.set_margin_start(23);
             choices.set_visible(false);
             for (text, preset) in PAUSE_PRESETS {
-                add(&choices, text, Some(preset));
+                let button = gtk::Button::with_label(text);
+                button.add_css_class("flat");
+                button.add_css_class("menu-item");
+                button.set_sensitive(ready);
+                if let Some(label) = button.child().and_downcast::<gtk::Label>() {
+                    label.set_xalign(0.0);
+                }
+                choose(&button, Status::DoNotDisturb, Some(preset));
+                choices.append(&button);
             }
             items.append(&choices);
-            pause.connect_clicked(move |pause| {
+            row.connect_clicked(move |row| {
                 let open = !choices.is_visible();
                 choices.set_visible(open);
-                crate::app::set_expanded(pause.upcast_ref(), open);
+                crate::app::set_expanded(row.upcast_ref(), open);
             });
         }
-        if error {
-            let line = label(PAUSE_ERROR, &["error", "small"]);
+        if let Some(error) = error {
+            let line = label(error, &["error", "small"]);
             line.set_wrap(true);
             line.set_max_width_chars(28);
             line.set_xalign(0.0);
@@ -1420,8 +1489,8 @@ impl App {
         for note in &dialog.dnd_paused {
             note.set_visible(paused.is_some());
         }
-        let pause_error = settings.pause_last && account_error.is_some();
-        status(&dialog.dnd_error, pause_error.then_some(PAUSE_ERROR), true);
+        let pause_error = settings.pause_error.filter(|_| account_error.is_some());
+        status(&dialog.dnd_error, pause_error, true);
         for (choice, check) in &dialog.levels {
             check.set_sensitive(level.is_some());
             if level == Some(*choice) && !check.is_active() {
@@ -1433,7 +1502,7 @@ impl App {
         if dialog.voice_started.is_active() != voice {
             dialog.voice_started.set_active(voice);
         }
-        let (text, error) = if let Some(error) = account_error.filter(|_| !pause_error) {
+        let (text, error) = if let Some(error) = account_error.filter(|_| pause_error.is_none()) {
             (Some(error.to_owned()), true)
         } else if level.is_none() {
             match settings.notifications.load_error() {
