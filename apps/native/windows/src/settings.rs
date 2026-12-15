@@ -1828,14 +1828,18 @@ impl Settings {
                 );
                 if self.nav.2 > 0.0 {
                     let (nx, ny, nw, nh) = self.nav;
-                    dc.FillRectangle(
-                        &rect(nx, ny, nx + nw, ny + nh),
-                        &g.solid(crate::theme::surface_sidebar())?,
-                    );
+                    // The sidebar is flush with the card's left and bottom
+                    // edges: round only its bottom-left corner to the card's,
+                    // then restroke the card border it painted over.
+                    let sidebar = g.solid(crate::theme::surface_sidebar())?;
+                    fill_round(dc, rect(nx, ny, nx + nw, ny + nh), RADIUS_DIALOG, &sidebar);
+                    dc.FillRectangle(&rect(nx, ny, nx + nw, ny + RADIUS_DIALOG), &sidebar);
+                    dc.FillRectangle(&rect(nx + RADIUS_DIALOG, ny, nx + nw, ny + nh), &sidebar);
                     dc.FillRectangle(
                         &rect(nx + nw - 1.0, ny, nx + nw, ny + nh),
                         &g.brushes.border,
                     );
+                    stroke_round(dc, card, RADIUS_DIALOG, &g.brushes.border);
                     for (k, tab) in self.visible_tabs() {
                         let part = SPart::Tab(k);
                         if let Some((tx, ty, tw, th)) = self.part_rect(part) {
