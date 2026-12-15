@@ -626,6 +626,8 @@ pub struct Rows {
     pub quote_hover: Option<usize>,
     /// The row whose Add reaction is under the pointer: drawn lit, as web.
     pub add_hover: Option<usize>,
+    /// The row whose thread link is under the pointer: drawn lit, as web.
+    pub thread_hover: Option<usize>,
     /// Each drawn reply's hanging string, by message id, and when it last
     /// stepped.
     dangles: HashMap<String, (Dangle, std::time::Instant)>,
@@ -655,6 +657,7 @@ impl Rows {
             arrivals: Default::default(),
             quote_hover: None,
             add_hover: None,
+            thread_hover: None,
             dangles: HashMap::new(),
         }
     }
@@ -1587,7 +1590,12 @@ impl Rows {
         if let Some((_, w, view)) = &row.thread {
             let vw = gfx::metrics(view).widthIncludingTrailingWhitespace;
             let y = top + row.thread_y;
-            return Some(rect(BODY_X, y, BODY_X + 6.0 + w + 8.0 + vw, y + THREAD_H));
+            return Some(rect(
+                BODY_X,
+                y,
+                BODY_X + 6.0 + w + 8.0 + vw + 6.0,
+                y + THREAD_H,
+            ));
         }
         let m = gfx::metrics(row.context.as_ref()?);
         let y = top + row.context_y;
@@ -2074,6 +2082,7 @@ pub fn draw_row(
     let progress = rows.arrivals.progress(&m.id);
     let quote_lit = rows.quote_hover == Some(i);
     let add_lit = rows.add_hover == Some(i);
+    let thread_lit = rows.thread_hover == Some(i);
     let dangles = &mut rows.dangles;
     crate::motion::row(
         dc,
@@ -2093,6 +2102,7 @@ pub fn draw_row(
                 files,
                 quote_lit,
                 add_lit,
+                thread_lit,
                 Some(dangles),
             )
         },
@@ -2112,6 +2122,7 @@ fn draw_content(
     mut files: Option<&mut crate::files::Ctx>,
     quote_lit: bool,
     add_lit: bool,
+    thread_lit: bool,
     // The reply strings by message id; none for a forwarded original, which has no quote.
     dangles: Option<&mut HashMap<String, (Dangle, std::time::Instant)>>,
 ) -> Result<()> {
@@ -2421,6 +2432,14 @@ fn draw_content(
             crate::text::draw(dc, l, BODY_X, top + row.context_y, &g.brushes.muted);
         }
         if let Some((count, w, view)) = &row.thread {
+            // Web's hover: a wash and hairline over the row's own hover.
+            if thread_lit {
+                let vw = gfx::metrics(view).widthIncludingTrailingWhitespace;
+                let y = top + row.thread_y;
+                let r = rect(BODY_X, y, BODY_X + 6.0 + w + 8.0 + vw + 6.0, y + THREAD_H);
+                fill_round(dc, r, RADIUS, &g.brushes.hover);
+                stroke_round(dc, r, RADIUS, &g.brushes.border);
+            }
             let ty = top + row.thread_y + 3.0;
             crate::text::draw(dc, count, BODY_X + 6.0, ty, &g.brushes.terracotta_bright);
             crate::text::draw(dc, view, BODY_X + 6.0 + w + 8.0, ty, &g.brushes.muted);
@@ -2621,6 +2640,7 @@ fn draw_content(
                     None,
                     None,
                     files.as_deref_mut(),
+                    false,
                     false,
                     false,
                     None,

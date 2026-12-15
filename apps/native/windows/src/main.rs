@@ -3330,6 +3330,7 @@ impl App {
         self.track_scheduled_hover();
         self.track_quote_hover();
         self.track_add_hover();
+        self.track_thread_link_hover();
         self.track_head_hover();
         self.track_foot_hover();
         self.track_jump_hover();
@@ -3355,6 +3356,7 @@ impl App {
         self.track_scheduled_hover();
         self.track_quote_hover();
         self.track_add_hover();
+        self.track_thread_link_hover();
         self.track_head_hover();
         self.track_foot_hover();
         self.track_jump_hover();
@@ -4173,6 +4175,7 @@ impl App {
                 self.track_scheduled_hover();
                 self.track_quote_hover();
                 self.track_add_hover();
+                self.track_thread_link_hover();
                 self.track_card();
                 self.need = true;
             }
@@ -5770,6 +5773,7 @@ impl App {
         // Scrolling carries the quote panels under a still pointer too.
         self.track_quote_hover();
         self.track_add_hover();
+        self.track_thread_link_hover();
         let lit = self.bar_row();
         if lit != self.lit_row {
             self.redraw.extend(self.lit_row);

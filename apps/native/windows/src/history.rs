@@ -446,6 +446,17 @@ impl App {
         }
     }
 
+    /// Lights the thread link under the pointer and settles the one it left.
+    pub fn track_thread_link_hover(&mut self) {
+        let hover = self.pointer.and_then(|(x, y)| self.thread_link_at(x, y));
+        if hover != self.rows.thread_hover {
+            self.redraw.extend(self.rows.thread_hover);
+            self.redraw.extend(hover);
+            self.rows.thread_hover = hover;
+            self.need = true;
+        }
+    }
+
     /// Row `i`'s View original in client DIPs, while the row is laid out.
     pub fn quote_link_rect(&self, i: usize) -> Option<(f32, f32, f32, f32)> {
         if self.live.is_none() || i < self.rows.lo || i >= self.rows.len() {
