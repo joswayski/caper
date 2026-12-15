@@ -5,19 +5,19 @@ import kotlinx.serialization.Serializable
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 
-internal enum class SearchScope(val wire: String) {
+enum class SearchScope(val wire: String) {
     SPACE("space"),
     DIRECT("direct"),
     ALL("all"),
 }
 
-internal enum class SearchSort(val wire: String) {
+enum class SearchSort(val wire: String) {
     RELEVANT("relevant"),
     NEWEST("newest"),
     OLDEST("oldest"),
 }
 
-internal data class SearchQuery(
+data class SearchQuery(
     val q: String = "",
     val scope: SearchScope = SearchScope.ALL,
     val spaceId: String? = null,
@@ -60,7 +60,7 @@ internal data class SearchQuery(
 }
 
 @Serializable
-internal data class SearchHit(
+data class SearchHit(
     val message: ChatMessage,
     val spaceId: String? = null,
     val spaceName: String? = null,
@@ -94,7 +94,7 @@ internal data class SearchHit(
 }
 
 @Serializable
-internal data class SearchPage(
+data class SearchPage(
     val results: List<SearchHit> = emptyList(),
     val hasMore: Boolean = false,
     val nextOffset: Int? = null,
@@ -103,7 +103,7 @@ internal data class SearchPage(
 )
 
 @Serializable
-internal data class SearchHistoryItem(
+data class SearchHistoryItem(
     val id: String,
     val scope: String,
     val spaceId: String? = null,
@@ -113,6 +113,6 @@ internal data class SearchHistoryItem(
 )
 
 @Serializable
-internal data class SearchHistoryPage(
+data class SearchHistoryPage(
     val items: List<SearchHistoryItem> = emptyList(),
 )

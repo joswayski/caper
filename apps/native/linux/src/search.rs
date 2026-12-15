@@ -446,7 +446,9 @@ impl App {
                         .map(|d| d.space.id.clone());
                     let loc = hit.location_label_for(current_space_id.as_deref());
                     let meta = match hit.match_badge() {
-                        Some(badge) => format!("{} in {} · {}", hit.message.author.name, loc, badge),
+                        Some(badge) => {
+                            format!("{} in {} · {}", hit.message.author.name, loc, badge)
+                        }
                         None => format!("{} in {}", hit.message.author.name, loc),
                     };
                     let meta_lbl = label(&meta, &["dim"]);

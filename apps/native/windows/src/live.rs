@@ -5693,6 +5693,16 @@ impl Live {
         }
     }
 
+    pub fn search_context(&self) -> (String, String) {
+        let space_id = self.space.clone().unwrap_or_default();
+        let space_name = self
+            .detail
+            .as_ref()
+            .map(|d| d.space.name.clone())
+            .unwrap_or_default();
+        (space_id, space_name)
+    }
+
     pub fn run_search(&mut self, query: &str) {
         let trimmed = query.trim();
         if trimmed.is_empty() {

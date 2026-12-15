@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -38,6 +39,8 @@ import chat.caper.android.data.SearchHit
 import chat.caper.android.data.SearchQuery
 import chat.caper.android.data.SearchScope
 import chat.caper.android.data.SearchSort
+import chat.caper.android.model.AppUiState
+import chat.caper.android.ui.TextMuted
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -50,6 +53,7 @@ private val HAS_FILTERS = listOf(
     "pin" to "Pinned",
 )
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SearchDialog(
     state: AppUiState,

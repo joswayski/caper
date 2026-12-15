@@ -526,15 +526,10 @@ impl App {
         if self.dialog.as_ref().is_some_and(|d| d.is_search()) {
             return self.dismiss_dialog();
         }
-        let space = self
+        let (space, space_name) = self
             .live
             .as_ref()
-            .and_then(|l| l.space.clone())
-            .unwrap_or_default();
-        let space_name = self
-            .live
-            .as_ref()
-            .and_then(|l| l.detail.as_ref().map(|d| d.space.name.clone()))
+            .map(|l| l.search_context())
             .unwrap_or_default();
         self.open_dialog(Dialog::browse(Browse {
             space,

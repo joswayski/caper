@@ -96,10 +96,11 @@ mod roles;
 mod scheduling;
 #[path = "screens.rs"]
 mod screens;
-#[path = "switcher.rs"]
+#[path = "search.rs"]
 mod search;
 #[path = "settings.rs"]
 pub(crate) mod settings;
+#[path = "switcher.rs"]
 mod switcher;
 #[path = "updates.rs"]
 mod updates;
