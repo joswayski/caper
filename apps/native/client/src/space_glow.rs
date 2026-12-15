@@ -1289,7 +1289,7 @@ impl<'a> NavScene<'a> {
         let base_turn = (v_dist * 0.45).min(mix(14.0, 5.5, far_tight));
         let turn = mix(
             base_turn,
-            (v_dist * 0.45).max(10.0).min(15.0),
+            (v_dist * 0.45).clamp(10.0, 15.0),
             active_off_frac,
         );
         let y_mid_s = y_s + dir * turn;
