@@ -244,13 +244,27 @@ class SpaceGlowTest {
         val atFooter = SpaceGlow.shadeNav(underFooter, 59.5f, 469f, 0.5f)[3]
         assertTrue("expected comet base near row > 0.85, got $nearRow", nearRow > 0.85f)
         assertTrue("expected monotonic taper toward edge ($nearRow >= $midTail > $lowerTail > $atFooter)", nearRow >= midTail && midTail > lowerTail && lowerTail > atFooter)
-        assertTrue("expected luminous tail approaching railBottom (> 0.2), got $lowerTail", lowerTail > 0.2f)
+        assertTrue("expected luminous tail approaching railBottom (> 0.15), got $lowerTail", lowerTail > 0.15f)
         assertTrue("expected clean zero at railBottom (< 0.01), got $atFooter", atFooter < 0.01f)
+        // Scrolling the connected space farther past railBottom softens the tail dynamically.
+        fun footerAt(spY: Float) = SpaceGlow.NavFrame(
+            railWidth = 60f, totalWidth = 290f, stageHeight = 600f, headerHeight = 56f, railTop = 0f, railBottom = 470f,
+            tileHalf = 24f, tileRadius = 14.4f,
+            tiles = floatArrayOf(440f, spY), spaceX = 30f, spaceY = spY, spaceUpper = spY, spaceLower = spY,
+            spaceRound = 0f, spaceLean = 0f, spacePresence = 1f, rowX = 180f, rowY = 140f,
+            rowHalfW = 100f, rowHalfH = 22f, rowRadius = 10f, rowUpper = 140f, rowLower = 140f,
+            rowRound = 0f, rowLean = 0f, rowPresence = 1f, sinceSelect = 5f, seed = 0.4f, time = 1f,
+            colors = SpaceGlow.DEFAULT_COLORS, sidebar = sidebar, pillFill = Rgb(21f / 255f, 23f / 255f, 30f / 255f),
+        )
+        val distNear = SpaceGlow.shadeNav(underFooter, 59.5f, 380f, 0.5f)[3]
+        val distMid = SpaceGlow.shadeNav(footerAt(720f), 59.5f, 380f, 0.5f)[3]
+        val distFar = SpaceGlow.shadeNav(footerAt(1100f), 59.5f, 380f, 0.5f)[3]
+        assertTrue("expected dynamic distance softening: $distNear > $distMid > $distFar > 0.02", distNear > distMid && distMid > distFar && distFar > 0.02f)
         // Above headerHeight, an off-screen-above seam filament keeps its right halo symmetric with its left.
         val offAbove = SpaceGlow.NavFrame(
             railWidth = 60f, totalWidth = 290f, stageHeight = 600f, headerHeight = 56f, railTop = 0f, railBottom = 470f,
             tileHalf = 24f, tileRadius = 14.4f,
-            tiles = floatArrayOf(36f, 98f, 160f), spaceX = 30f, spaceY = -180f, spaceUpper = -180f, spaceLower = -180f,
+            tiles = floatArrayOf(440f, 540f), spaceX = 30f, spaceY = -50f, spaceUpper = -50f, spaceLower = -50f,
             spaceRound = 0f, spaceLean = 0f, spacePresence = 1f, rowX = 180f, rowY = 260f,
             rowHalfW = 100f, rowHalfH = 22f, rowRadius = 10f, rowUpper = 260f, rowLower = 260f,
             rowRound = 0f, rowLean = 0f, rowPresence = 1f, sinceSelect = 5f, seed = 0.4f, time = 1f,

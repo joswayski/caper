@@ -1120,14 +1120,17 @@ struct NavScene<'a> {
     off_top: f32,
     off_bot: f32,
     sp_off_frac: f32,
+    sp_far: f32,
     sp_off_bot: bool,
     sp_tail_dir: f32,
     sp_room: f32,
     row_off_frac: f32,
+    row_far: f32,
     row_off_bot: bool,
     row_tail_dir: f32,
     row_room: f32,
     active_off_frac: f32,
+    far_max: f32,
     goo_soft: f32,
     row_below_foot: f32,
     space_body: DeformedBody,
@@ -1219,6 +1222,8 @@ impl<'a> NavScene<'a> {
         let sp_off = off_top.max(off_bot);
         let sp_off_bot = off_bot > off_top;
         let sp_off_frac = smoothstep(0.0, f.tile_half * 2.0, sp_off);
+        let sp_extra = (sp_off - f.tile_half * 1.5).max(0.0);
+        let sp_far = sp_extra / (sp_extra + 180.0);
         let sp_body_vis = 1.0 - smoothstep(f.tile_half * 1.35, f.tile_half * 2.45, sp_off);
         let sp_vanish = {
             let gone = 1.0 - sp_body_vis;
@@ -1230,10 +1235,13 @@ impl<'a> NavScene<'a> {
         let row_off = r_off_top.max(r_off_bot);
         let row_off_bot = r_off_bot > r_off_top;
         let row_off_frac = smoothstep(0.0, 44.0, row_off);
+        let row_extra = (row_off - 36.0).max(0.0);
+        let row_far = row_extra / (row_extra + 180.0);
         let row_body_vis = 1.0 - smoothstep(22.0, 52.0, row_off);
         let row_vanish_total = row_vanish(row_pres * row_body_vis);
 
         let active_off_frac = sp_off_frac.max(row_off_frac);
+        let far_max = (sp_far * sp_off_frac).max(row_far * row_off_frac);
         let row_below_foot = if has_footer {
             smoothstep(rail_bottom - 14.0, rail_bottom + 4.0, y_c) * (1.0 - sp_off_frac)
         } else {
@@ -1420,14 +1428,17 @@ impl<'a> NavScene<'a> {
             off_top,
             off_bot,
             sp_off_frac,
+            sp_far,
             sp_off_bot,
             sp_tail_dir,
             sp_room,
             row_off_frac,
+            row_far,
             row_off_bot,
             row_tail_dir,
             row_room,
             active_off_frac,
+            far_max,
             goo_soft,
             row_below_foot,
             space_body,
@@ -1562,41 +1573,77 @@ impl<'a> NavScene<'a> {
         };
         line.along_max = (line.sp_along * self.sp_off_frac).max(line.row_along * self.row_off_frac);
 
+        let sp_w_start = mix(0.50, 0.12, self.sp_far);
         let sp_w = mix(
             1.0,
-            0.92 * (1.0 - smoothstep(0.50, 1.0, line.sp_along))
-                .max(0.0)
-                .powf(0.85),
+            mix(0.92, 0.58, self.sp_far)
+                * (1.0 - smoothstep(sp_w_start, 1.0, line.sp_along))
+                    .max(0.0)
+                    .powf(mix(0.85, 1.45, self.sp_far)),
             self.sp_off_frac,
         );
+        let row_w_start = mix(0.50, 0.12, self.row_far);
         let row_w = mix(
             1.0,
-            0.92 * (1.0 - smoothstep(0.50, 1.0, line.row_along))
-                .max(0.0)
-                .powf(0.85),
+            mix(0.92, 0.58, self.row_far)
+                * (1.0 - smoothstep(row_w_start, 1.0, line.row_along))
+                    .max(0.0)
+                    .powf(mix(0.85, 1.45, self.row_far)),
             self.row_off_frac,
         );
         line.conduit_thick = self.conduit_thick * sp_w * row_w;
 
         let sp_fade = if self.sp_off_frac > 0.001 {
-            let t_curve = 1.0 - smoothstep(0.62, 1.0, line.sp_along);
+            let fade_start = mix(0.62, 0.10, self.sp_far);
+            let t_curve = 1.0 - smoothstep(fade_start, 1.0, line.sp_along);
+            let feather_span = mix(18.0, 52.0, self.sp_far);
             let edge_feather = if self.sp_off_bot {
-                1.0 - smoothstep(self.rail_bottom - 18.0, self.rail_bottom - 1.0, py)
+                1.0 - smoothstep(self.rail_bottom - feather_span, self.rail_bottom - 1.0, py)
             } else {
-                smoothstep(self.rail_top + 1.0, self.rail_top + 18.0, py)
+                smoothstep(self.rail_top + 1.0, self.rail_top + feather_span, py)
             };
-            mix(1.0, t_curve.max(0.0).powf(0.82), self.sp_off_frac) * edge_feather * self.sp_room
+            let dist_gain = mix(
+                1.0,
+                mix(1.0, 0.58, self.sp_far),
+                smoothstep(0.0, 0.35, line.sp_along),
+            );
+            mix(
+                1.0,
+                t_curve.max(0.0).powf(mix(0.82, 1.65, self.sp_far)) * dist_gain,
+                self.sp_off_frac,
+            ) * edge_feather
+                * self.sp_room
         } else {
             1.0
         };
         let row_fade = if self.row_off_frac > 0.001 {
-            let t_curve = 1.0 - smoothstep(0.62, 1.0, line.row_along);
+            let fade_start = mix(0.62, 0.10, self.row_far);
+            let t_curve = 1.0 - smoothstep(fade_start, 1.0, line.row_along);
+            let feather_span = mix(18.0, 52.0, self.row_far);
             let edge_feather = if self.row_off_bot {
-                1.0 - smoothstep(self.f.stage_height - 18.0, self.f.stage_height - 1.0, py)
+                1.0 - smoothstep(
+                    self.f.stage_height - feather_span,
+                    self.f.stage_height - 1.0,
+                    py,
+                )
             } else {
-                smoothstep(self.f.header_height + 1.0, self.f.header_height + 18.0, py)
+                smoothstep(
+                    self.f.header_height + 1.0,
+                    self.f.header_height + feather_span,
+                    py,
+                )
             };
-            mix(1.0, t_curve.max(0.0).powf(0.82), self.row_off_frac) * edge_feather * self.row_room
+            let dist_gain = mix(
+                1.0,
+                mix(1.0, 0.58, self.row_far),
+                smoothstep(0.0, 0.35, line.row_along),
+            );
+            mix(
+                1.0,
+                t_curve.max(0.0).powf(mix(0.82, 1.65, self.row_far)) * dist_gain,
+                self.row_off_frac,
+            ) * edge_feather
+                * self.row_room
         } else {
             1.0
         };
@@ -1811,7 +1858,8 @@ impl<'a> NavScene<'a> {
                 let n_soft = smoothstep(0.18, 0.82, n);
                 let haze_taper = mix(
                     1.0,
-                    1.0 - 0.58 * smoothstep(0.1, 0.9, l.along_max),
+                    1.0 - mix(0.58, 0.80, self.far_max)
+                        * smoothstep(mix(0.10, 0.0, self.far_max), 0.9, l.along_max),
                     on_path * outside_bodies,
                 );
                 let haze_reach = mix(15.5, 22.0, n_soft) * haze_taper;
@@ -2411,12 +2459,12 @@ mod tests {
             a_in > a_just_off && a_just_off > a_far && a_far > 0.05,
             "{a_in} {a_just_off} {a_far}"
         );
-        // Far off-screen: the comet tail stays luminous further toward the top rail edge,
+        // Just off-screen above: the comet tail stays luminous right toward the top rail edge,
         // tapers monotonically across the final stretch, and dissolves cleanly to zero at the edge.
-        let near_row = sample(-200.0, 230.0);
-        let upper_mid = sample(-200.0, 80.0);
-        let near_tip = sample(-200.0, 35.0);
-        let at_edge = sample(-200.0, 2.0);
+        let near_row = sample(-45.0, 230.0);
+        let upper_mid = sample(-45.0, 80.0);
+        let near_tip = sample(-45.0, 35.0);
+        let at_edge = sample(-45.0, 2.0);
         assert!(
             near_row > 0.85
                 && near_row >= upper_mid
@@ -2425,9 +2473,18 @@ mod tests {
                 && at_edge < 0.01,
             "{near_row} {upper_mid} {near_tip} {at_edge}"
         );
+        // Scrolling the connected space farther off-screen dynamically softens the tail instead
+        // of locking to a static gradient, while keeping a visible directional cue.
+        let dist_near = sample(-45.0, 60.0);
+        let dist_mid = sample(-200.0, 60.0);
+        let dist_far = sample(-600.0, 60.0);
+        assert!(
+            dist_near > dist_mid && dist_mid > dist_far && dist_far > 0.02,
+            "expected dynamic distance softening: {dist_near} {dist_mid} {dist_far}"
+        );
         // Header seam continuity: above header_height, the right side of the seam halo continues
         // symmetrically beside the space title while the header interior stays clear.
-        let off_above = nav_frame(-200.0, 260.0, 1.0, 1.0);
+        let off_above = nav_frame(-50.0, 260.0, 1.0, 1.0);
         let left_seam = shade_nav(&off_above, 53.0, 35.0, 0.5)[3];
         let right_seam = shade_nav(&off_above, 66.0, 35.0, 0.5)[3];
         assert!(

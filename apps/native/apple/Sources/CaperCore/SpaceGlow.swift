@@ -1084,6 +1084,8 @@ public enum SpaceGlow {
         let spOff = max(offTop, offBot)
         let spOffBot = offBot > offTop
         let spOffFrac = smoothstep(0, f.tileHalf * 2, spOff)
+        let spExtra = max(spOff - f.tileHalf * 1.5, 0)
+        let spFar = spExtra / (spExtra + 180)
         let spBodyVis = 1 - smoothstep(f.tileHalf * 1.35, f.tileHalf * 2.45, spOff)
         let spGone = 1 - spBodyVis
         let spVanish = (navMargin + 8) * spGone * spGone * spGone
@@ -1099,8 +1101,11 @@ public enum SpaceGlow {
         let rowOff = max(rOffTop, rOffBot)
         let rowOffBot = rOffBot > rOffTop
         let rowOffFrac = smoothstep(0, 44, rowOff)
+        let rowExtra = max(rowOff - 36, 0)
+        let rowFar = rowExtra / (rowExtra + 180)
         let rowBodyVis = 1 - smoothstep(22, 52, rowOff)
         let activeOffFrac = max(spOffFrac, rowOffFrac)
+        let farMax = max(spFar * spOffFrac, rowFar * rowOffFrac)
         let rowBelowFoot: Float = hasFooter ? smoothstep(railBottom - 14, railBottom + 4, yc) * (1 - spOffFrac) : 0
 
         let spHW = mix(6, f.tileHalf + 2.5, spPres)
@@ -1173,8 +1178,10 @@ public enum SpaceGlow {
                     }
                     alongMax = max(spAlong * spOffFrac, rowAlong * rowOffFrac)
 
-                    let spW = mix(1, 0.92 * pow(max(0, 1 - smoothstep(0.50, 1, spAlong)), 0.85), spOffFrac)
-                    let rowW = mix(1, 0.92 * pow(max(0, 1 - smoothstep(0.50, 1, rowAlong)), 0.85), rowOffFrac)
+                    let spWStart = mix(0.50, 0.12, spFar)
+                    let spW = mix(1, mix(0.92, 0.58, spFar) * pow(max(0, 1 - smoothstep(spWStart, 1, spAlong)), mix(0.85, 1.45, spFar)), spOffFrac)
+                    let rowWStart = mix(0.50, 0.12, rowFar)
+                    let rowW = mix(1, mix(0.92, 0.58, rowFar) * pow(max(0, 1 - smoothstep(rowWStart, 1, rowAlong)), mix(0.85, 1.45, rowFar)), rowOffFrac)
                     let conduitThick = mix(veinThick, 9.2, gooSoft) * bridgeVis * spW * rowW * spRoom * rowRoom
 
                     let elbowTuck = smoothstep(0.05, 0.65, spOffFrac)
@@ -1203,21 +1210,27 @@ public enum SpaceGlow {
 
                     let spFade: Float
                     if spOffFrac > 0.001 {
-                        let tCurve = 1 - smoothstep(0.62, 1, spAlong)
+                        let fadeStart = mix(0.62, 0.10, spFar)
+                        let tCurve = 1 - smoothstep(fadeStart, 1, spAlong)
+                        let featherSpan = mix(18, 52, spFar)
                         let edgeFeather = spOffBot
-                            ? (1 - smoothstep(railBottom - 18, railBottom - 1, py))
-                            : smoothstep(railTop + 1, railTop + 18, py)
-                        spFade = mix(1, pow(max(0, tCurve), 0.82), spOffFrac) * edgeFeather * spRoom
+                            ? (1 - smoothstep(railBottom - featherSpan, railBottom - 1, py))
+                            : smoothstep(railTop + 1, railTop + featherSpan, py)
+                        let distGain = mix(1, mix(1, 0.58, spFar), smoothstep(0, 0.35, spAlong))
+                        spFade = mix(1, pow(max(0, tCurve), mix(0.82, 1.65, spFar)) * distGain, spOffFrac) * edgeFeather * spRoom
                     } else {
                         spFade = 1
                     }
                     let rowFade: Float
                     if rowOffFrac > 0.001 {
-                        let tCurve = 1 - smoothstep(0.62, 1, rowAlong)
+                        let fadeStart = mix(0.62, 0.10, rowFar)
+                        let tCurve = 1 - smoothstep(fadeStart, 1, rowAlong)
+                        let featherSpan = mix(18, 52, rowFar)
                         let edgeFeather = rowOffBot
-                            ? (1 - smoothstep(f.stageHeight - 18, f.stageHeight - 1, py))
-                            : smoothstep(f.headerHeight + 1, f.headerHeight + 18, py)
-                        rowFade = mix(1, pow(max(0, tCurve), 0.82), rowOffFrac) * edgeFeather * rowRoom
+                            ? (1 - smoothstep(f.stageHeight - featherSpan, f.stageHeight - 1, py))
+                            : smoothstep(f.headerHeight + 1, f.headerHeight + featherSpan, py)
+                        let distGain = mix(1, mix(1, 0.58, rowFar), smoothstep(0, 0.35, rowAlong))
+                        rowFade = mix(1, pow(max(0, tCurve), mix(0.82, 1.65, rowFar)) * distGain, rowOffFrac) * edgeFeather * rowRoom
                     } else {
                         rowFade = 1
                     }
@@ -1298,7 +1311,7 @@ public enum SpaceGlow {
         let haze: Float
         if d >= 0 {
             let nSoft = smoothstep(0.18, 0.82, n)
-            let hazeTaper = mix(1, 1 - 0.58 * smoothstep(0.1, 0.9, alongMax), onPath * outsideBodies)
+            let hazeTaper = mix(1, 1 - mix(0.58, 0.80, farMax) * smoothstep(mix(0.10, 0, farMax), 0.9, alongMax), onPath * outsideBodies)
             let hazeReach = mix(15.5, 22.0, nSoft) * hazeTaper
             let hazeWindow = 1 - smoothstep(hazeReach * 0.22, hazeReach, d)
             let hazeEdge = smoothstep(0, 8, px) * (1 - smoothstep(f.totalWidth - 8, f.totalWidth, px))
@@ -1521,6 +1534,8 @@ public enum SpaceGlow {
         float sp_off = max(off_top, off_bot);
         bool sp_off_bot = off_bot > off_top;
         float sp_off_frac = nav_smooth_step(0.0f, tile_half * 2.0f, sp_off);
+        float sp_extra = max(sp_off - tile_half * 1.5f, 0.0f);
+        float sp_far = sp_extra / (sp_extra + 180.0f);
         float sp_body_vis = 1.0f - nav_smooth_step(tile_half * 1.35f, tile_half * 2.45f, sp_off);
         float sp_gone = 1.0f - sp_body_vis;
         float sp_vanish = (NAV_MARGIN + 8.0f) * sp_gone * sp_gone * sp_gone;
@@ -1536,8 +1551,11 @@ public enum SpaceGlow {
         float row_off = max(r_off_top, r_off_bot);
         bool row_off_bot = r_off_bot > r_off_top;
         float row_off_frac = nav_smooth_step(0.0f, 44.0f, row_off);
+        float row_extra = max(row_off - 36.0f, 0.0f);
+        float row_far = row_extra / (row_extra + 180.0f);
         float row_body_vis = 1.0f - nav_smooth_step(22.0f, 52.0f, row_off);
         float active_off_frac = max(sp_off_frac, row_off_frac);
+        float far_max = max(sp_far * sp_off_frac, row_far * row_off_frac);
         float row_below_foot = has_footer > 0.5f
             ? nav_smooth_step(rail_bot - 14.0f, rail_bot + 4.0f, row_y) * (1.0f - sp_off_frac)
             : 0.0f;
@@ -1611,8 +1629,10 @@ public enum SpaceGlow {
                     }
                     along_max = max(sp_along * sp_off_frac, row_along * row_off_frac);
 
-                    float sp_w = mix(1.0f, 0.92f * pow(max(0.0f, 1.0f - nav_smooth_step(0.50f, 1.0f, sp_along)), 0.85f), sp_off_frac);
-                    float row_w = mix(1.0f, 0.92f * pow(max(0.0f, 1.0f - nav_smooth_step(0.50f, 1.0f, row_along)), 0.85f), row_off_frac);
+                    float sp_w_start = mix(0.50f, 0.12f, sp_far);
+                    float sp_w = mix(1.0f, mix(0.92f, 0.58f, sp_far) * pow(max(0.0f, 1.0f - nav_smooth_step(sp_w_start, 1.0f, sp_along)), mix(0.85f, 1.45f, sp_far)), sp_off_frac);
+                    float row_w_start = mix(0.50f, 0.12f, row_far);
+                    float row_w = mix(1.0f, mix(0.92f, 0.58f, row_far) * pow(max(0.0f, 1.0f - nav_smooth_step(row_w_start, 1.0f, row_along)), mix(0.85f, 1.45f, row_far)), row_off_frac);
                     float conduit_thick = mix(NAV_VEIN_THICK, 9.2f, goo_soft) * bridge_vis * sp_w * row_w * sp_room * row_room;
 
                     float elbow_tuck = nav_smooth_step(0.05f, 0.65f, sp_off_frac);
@@ -1642,19 +1662,25 @@ public enum SpaceGlow {
 
                     float sp_fade = 1.0f;
                     if (sp_off_frac > 0.001f) {
-                        float t_curve = 1.0f - nav_smooth_step(0.62f, 1.0f, sp_along);
+                        float fade_start = mix(0.62f, 0.10f, sp_far);
+                        float t_curve = 1.0f - nav_smooth_step(fade_start, 1.0f, sp_along);
+                        float feather_span = mix(18.0f, 52.0f, sp_far);
                         float edge_feather = sp_off_bot
-                            ? (1.0f - nav_smooth_step(rail_bot - 18.0f, rail_bot - 1.0f, py))
-                            : nav_smooth_step(rail_top + 1.0f, rail_top + 18.0f, py);
-                        sp_fade = mix(1.0f, pow(max(0.0f, t_curve), 0.82f), sp_off_frac) * edge_feather * sp_room;
+                            ? (1.0f - nav_smooth_step(rail_bot - feather_span, rail_bot - 1.0f, py))
+                            : nav_smooth_step(rail_top + 1.0f, rail_top + feather_span, py);
+                        float dist_gain = mix(1.0f, mix(1.0f, 0.58f, sp_far), nav_smooth_step(0.0f, 0.35f, sp_along));
+                        sp_fade = mix(1.0f, pow(max(0.0f, t_curve), mix(0.82f, 1.65f, sp_far)) * dist_gain, sp_off_frac) * edge_feather * sp_room;
                     }
                     float row_fade = 1.0f;
                     if (row_off_frac > 0.001f) {
-                        float t_curve = 1.0f - nav_smooth_step(0.62f, 1.0f, row_along);
+                        float fade_start = mix(0.62f, 0.10f, row_far);
+                        float t_curve = 1.0f - nav_smooth_step(fade_start, 1.0f, row_along);
+                        float feather_span = mix(18.0f, 52.0f, row_far);
                         float edge_feather = row_off_bot
-                            ? (1.0f - nav_smooth_step(stage_h - 18.0f, stage_h - 1.0f, py))
-                            : nav_smooth_step(header_h + 1.0f, header_h + 18.0f, py);
-                        row_fade = mix(1.0f, pow(max(0.0f, t_curve), 0.82f), row_off_frac) * edge_feather * row_room;
+                            ? (1.0f - nav_smooth_step(stage_h - feather_span, stage_h - 1.0f, py))
+                            : nav_smooth_step(header_h + 1.0f, header_h + feather_span, py);
+                        float dist_gain = mix(1.0f, mix(1.0f, 0.58f, row_far), nav_smooth_step(0.0f, 0.35f, row_along));
+                        row_fade = mix(1.0f, pow(max(0.0f, t_curve), mix(0.82f, 1.65f, row_far)) * dist_gain, row_off_frac) * edge_feather * row_room;
                     }
                     tail_fade = sp_fade * row_fade;
                 } else {
@@ -1728,7 +1754,7 @@ public enum SpaceGlow {
         float haze = 0.0f;
         if (d >= 0.0f) {
             float n_soft = nav_smooth_step(0.18f, 0.82f, n);
-            float haze_taper = mix(1.0f, 1.0f - 0.58f * nav_smooth_step(0.1f, 0.9f, along_max), on_path * outside_bodies);
+            float haze_taper = mix(1.0f, 1.0f - mix(0.58f, 0.80f, far_max) * nav_smooth_step(mix(0.10f, 0.0f, far_max), 0.9f, along_max), on_path * outside_bodies);
             float haze_reach = mix(15.5f, 22.0f, n_soft) * haze_taper;
             float haze_window = 1.0f - nav_smooth_step(haze_reach * 0.22f, haze_reach, d);
             float total_w = f.pillFill.w > 0.0f ? f.pillFill.w : (rail_w + 220.0f);

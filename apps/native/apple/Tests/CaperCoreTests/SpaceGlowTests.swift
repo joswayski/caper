@@ -275,12 +275,21 @@ final class SpaceGlowTests: XCTestCase {
         XCTAssertGreaterThan(nearRow, 0.85)
         XCTAssertGreaterThanOrEqual(nearRow, midTail)
         XCTAssertGreaterThan(midTail, lowerTail)
-        XCTAssertGreaterThan(lowerTail, 0.2)
+        XCTAssertGreaterThan(lowerTail, 0.15)
         XCTAssertGreaterThan(lowerTail, atFooter)
         XCTAssertLessThan(atFooter, 0.01)
+        // Scrolling the connected space farther past railBottom softens the tail dynamically.
+        var midFooter = underFooter; midFooter.spaceY = 720; midFooter.spaceUpper = 720; midFooter.spaceLower = 720
+        var farFooter = underFooter; farFooter.spaceY = 1100; farFooter.spaceUpper = 1100; farFooter.spaceLower = 1100
+        let distNear = SpaceGlow.shadeNav(underFooter, 59.5, 380, 0.5)[3]
+        let distMid = SpaceGlow.shadeNav(midFooter, 59.5, 380, 0.5)[3]
+        let distFar = SpaceGlow.shadeNav(farFooter, 59.5, 380, 0.5)[3]
+        XCTAssertGreaterThan(distNear, distMid)
+        XCTAssertGreaterThan(distMid, distFar)
+        XCTAssertGreaterThan(distFar, 0.02)
         // Above headerHeight, an off-screen-above seam filament keeps its right halo symmetric with its left.
         var offAbove = underFooter
-        offAbove.spaceY = -180; offAbove.spaceUpper = -180; offAbove.spaceLower = -180
+        offAbove.spaceY = -50; offAbove.spaceUpper = -50; offAbove.spaceLower = -50
         offAbove.rowY = 260; offAbove.rowUpper = 260; offAbove.rowLower = 260
         let leftSeam = SpaceGlow.shadeNav(offAbove, 53, 35, 0.5)[3]
         let rightSeam = SpaceGlow.shadeNav(offAbove, 66, 35, 0.5)[3]

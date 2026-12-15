@@ -410,6 +410,8 @@ void main() {
   float spOff = max(offTop, offBot);
   bool spOffBot = offBot > offTop;
   float spOffFrac = ss(0.0, uHalf * 2.0, spOff);
+  float spExtra = max(0.0, spOff - uHalf * 1.5);
+  float spFar = spExtra / (spExtra + 180.0);
   float spBodyVis = 1.0 - ss(uHalf * 1.35, uHalf * 2.45, spOff);
   float spGone = 1.0 - spBodyVis;
   float spVanish = (NAV_MARGIN + 8.0) * spGone * spGone * spGone;
@@ -426,6 +428,8 @@ void main() {
   float rowOff = max(rOffTop, rOffBot);
   bool rowOffBot = rOffBot > rOffTop;
   float rowOffFrac = ss(0.0, 44.0, rowOff);
+  float rowExtra = max(0.0, rowOff - 36.0);
+  float rowFar = rowExtra / (rowExtra + 180.0);
   float rowBodyVis = 1.0 - ss(22.0, 52.0, rowOff);
   float activeOffFrac = max(spOffFrac, rowOffFrac);
   float rowBelowFoot = hasFooter ? ss(railBot - 14.0, railBot + 4.0, yC) * (1.0 - spOffFrac) : 0.0;
@@ -447,6 +451,7 @@ void main() {
   float spAlong = 0.0;
   float rowAlong = 0.0;
   float alongMax = 0.0;
+  float farMax = 0.0;
   float tailFade = 1.0;
   float gooSoftVal = 0.0;
   vec2 spHalf = mix(vec2(6., 6.), vec2(uHalf + 2.5), spPres);
@@ -506,9 +511,12 @@ void main() {
           rowAlong = clamp((p.y - yS) * rowTailDir / span, 0.0, 1.0);
         }
         alongMax = max(spAlong * spOffFrac, rowAlong * rowOffFrac);
+        farMax = max(spFar * spOffFrac, rowFar * rowOffFrac);
 
-        float spW = mix(1.0, 0.92 * pow(max(0.0, 1.0 - ss(0.50, 1.0, spAlong)), 0.85), spOffFrac);
-        float rowW = mix(1.0, 0.92 * pow(max(0.0, 1.0 - ss(0.50, 1.0, rowAlong)), 0.85), rowOffFrac);
+        float spWStart = mix(0.50, 0.12, spFar);
+        float spW = mix(1.0, mix(0.92, 0.58, spFar) * pow(max(0.0, 1.0 - ss(spWStart, 1.0, spAlong)), mix(0.85, 1.45, spFar)), spOffFrac);
+        float rowWStart = mix(0.50, 0.12, rowFar);
+        float rowW = mix(1.0, mix(0.92, 0.58, rowFar) * pow(max(0.0, 1.0 - ss(rowWStart, 1.0, rowAlong)), mix(0.85, 1.45, rowFar)), rowOffFrac);
         float conduitThick = mix(VEIN_THICK, 9.2, gooSoft) * bridgeVis * spW * rowW * spRoom * rowRoom;
 
         float elbowTuck = ss(0.05, 0.65, spOffFrac);
@@ -537,19 +545,25 @@ void main() {
 
         float spFade = 1.0;
         if (spOffFrac > 0.001) {
-          float tCurve = 1.0 - ss(0.62, 1.0, spAlong);
+          float fadeStart = mix(0.62, 0.10, spFar);
+          float tCurve = 1.0 - ss(fadeStart, 1.0, spAlong);
+          float featherSpan = mix(18.0, 52.0, spFar);
           float edgeFeather = spOffBot
-            ? (1.0 - ss(railBot - 18.0, railBot - 1.0, p.y))
-            : ss(uRailTop + 1.0, uRailTop + 18.0, p.y);
-          spFade = mix(1.0, pow(max(0.0, tCurve), 0.82), spOffFrac) * edgeFeather * spRoom;
+            ? (1.0 - ss(railBot - featherSpan, railBot - 1.0, p.y))
+            : ss(uRailTop + 1.0, uRailTop + featherSpan, p.y);
+          float distGain = mix(1.0, mix(1.0, 0.58, spFar), ss(0.0, 0.35, spAlong));
+          spFade = mix(1.0, pow(max(0.0, tCurve), mix(0.82, 1.65, spFar)) * distGain, spOffFrac) * edgeFeather * spRoom;
         }
         float rowFade = 1.0;
         if (rowOffFrac > 0.001) {
-          float tCurve = 1.0 - ss(0.62, 1.0, rowAlong);
+          float fadeStart = mix(0.62, 0.10, rowFar);
+          float tCurve = 1.0 - ss(fadeStart, 1.0, rowAlong);
+          float featherSpan = mix(18.0, 52.0, rowFar);
           float edgeFeather = rowOffBot
-            ? (1.0 - ss(uStageH - 18.0, uStageH - 1.0, p.y))
-            : ss(uHeaderH + 1.0, uHeaderH + 18.0, p.y);
-          rowFade = mix(1.0, pow(max(0.0, tCurve), 0.82), rowOffFrac) * edgeFeather * rowRoom;
+            ? (1.0 - ss(uStageH - featherSpan, uStageH - 1.0, p.y))
+            : ss(uHeaderH + 1.0, uHeaderH + featherSpan, p.y);
+          float distGain = mix(1.0, mix(1.0, 0.58, rowFar), ss(0.0, 0.35, rowAlong));
+          rowFade = mix(1.0, pow(max(0.0, tCurve), mix(0.82, 1.65, rowFar)) * distGain, rowOffFrac) * edgeFeather * rowRoom;
         }
         tailFade = spFade * rowFade;
       } else {
@@ -620,7 +634,7 @@ void main() {
   float dRim = mix(d, max(d, 0.), veinCore * 0.92);
   float rim = exp(-soft(dRim) / mix(1.2, 1.35, isLight)) * mix(.94, 1.0, isLight) * breathe * mix(1., shadow, .5);
   float nSoft = ss(0.18, 0.82, n);
-  float hazeTaper = mix(1.0, 1.0 - 0.58 * ss(0.1, 0.9, alongMax), onPath * outsideBodies);
+  float hazeTaper = mix(1.0, 1.0 - mix(0.58, 0.80, farMax) * ss(mix(0.10, 0.0, farMax), 0.9, alongMax), onPath * outsideBodies);
   float hazeReach = mix(15.5, 22.0, nSoft) * hazeTaper;
   float hazeWindow = 1.0 - ss(hazeReach * 0.22, hazeReach, d);
   float hazeEdge = ss(0.0, 8.0, p.x) * (1.0 - ss(uTotalW - 8.0, uTotalW, p.x));
