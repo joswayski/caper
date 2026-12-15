@@ -647,20 +647,15 @@ def main() -> None:
     assert find(audio, text="25%") is not None
     output = find(audio, description="Output volume")
     left, top, right, bottom = map(int, re.findall(r"\d+", output.attrib["bounds"]))
-    # Compose's accessibility bounds include padding outside the touch track.
-    # Drag the current 100% thumb past the minimum instead of tapping padding;
-    # sampled motion events may stop short of the final pointer-up coordinate.
-    adb(
-        "shell",
-        "input",
-        "swipe",
-        str((left + right) // 2),
-        str((top + bottom) // 2),
-        str(left - (right - left) // 4),
-        str((top + bottom) // 2),
-        "500",
+    # Compose's accessibility bounds include padding outside the touch track, and
+    # one `input swipe` on a stalled emulator can stop sampling motion events short
+    # of 0% (leaving e.g. 4%). Send separate motion events past the minimum with drag_until.
+    drag_until(
+        (left + right) // 2,
+        max(0, left - (right - left) // 4),
+        (top + bottom) // 2,
+        text="0%",
     )
-    wait_for(text="0%")
     # The microphone test sits below the fold of the tall page.
     lower = reveal("Test microphone", anchor="Only you can hear audio tests.")
     assert find(lower, description="Microphone level inactive") is not None, "Missing the microphone level meter"
