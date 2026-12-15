@@ -151,8 +151,11 @@ final class SignInViewController: UIViewController, UITextFieldDelegate {
     }()
 
     private var codeStep: Bool { model.challengeID != nil }
-    /// Past the resend limit no code would arrive.
-    private var resendExhausted: Bool { model.resendsRemaining <= 0 }
+    /// Resend code now: `allowed` is false while resends are used up and the
+    /// server's wait runs, when `note` takes its place.
+    private var resendState: (label: String, enabled: Bool, allowed: Bool, note: String?, waiting: Bool) {
+        NativePresentation.resend(availableAt: model.resendAvailableAt, resendsRemaining: model.resendsRemaining, now: Date())
+    }
 
     private func render() {
         let busy = model.busy
@@ -187,13 +190,6 @@ final class SignInViewController: UIViewController, UITextFieldDelegate {
         } else { errorBox.isHidden = true }
         renderErrorStrength()
 
-        var notes: [String] = []
-        if code && model.loginAttemptsRemaining == 1 { notes.append("One try left — double-check your code before continuing.") }
-        if code, let notice = model.codeNotice, model.error == nil { notes.append(notice) }
-        if code && resendExhausted { notes.append("Still didn’t get it? Check your spam folder, or try again in 15 minutes.") }
-        note.text = notes.joined(separator: "\n\n")
-        note.isHidden = notes.isEmpty
-
         let title: String, busyTitle: String
         if !code { (title, busyTitle) = ("Email me a code", "Sending…") }
         else if exhausted { (title, busyTitle) = ("Email me a new code", "Sending…") }
@@ -204,11 +200,41 @@ final class SignInViewController: UIViewController, UITextFieldDelegate {
         } else if !busy { busyWidth.isActive = false }
         primary.setTitle(busy ? busyTitle : title)
         primary.configuration?.showsActivityIndicator = busy
-        primary.isHidden = exhausted && resendExhausted
         differentEmail.isHidden = !code
         differentEmail.isEnabled = !busy
         renderPrimaryEnabled()
         renderResend()
+    }
+
+    /// The notes under the field, and what depends on the resend wait; the
+    /// ticker reruns this each second while a wait runs.
+    private func renderResend() {
+        let code = codeStep
+        let state = resendState
+        var notes: [String] = []
+        if code && model.loginAttemptsRemaining == 1 { notes.append("One try left — double-check your code before continuing.") }
+        if code, let notice = model.codeNotice, model.error == nil { notes.append(notice) }
+        if code, let limit = state.note { notes.append(limit) }
+        let text = notes.joined(separator: "\n\n")
+        if note.text != text { note.text = text }
+        note.isHidden = notes.isEmpty
+        // Email me a new code gives way to the note while no code can be requested.
+        primary.isHidden = code && model.loginAttemptsRemaining == 0 && !state.allowed
+
+        let visible = code && state.allowed && model.loginAttemptsRemaining != 0
+        resend.isHidden = !visible
+        resend.setTitle(state.label)
+        resend.isEnabled = state.enabled && !model.busy
+        if code && state.waiting {
+            if ticker == nil {
+                ticker = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.renderResend() }
+                }
+            }
+        } else {
+            ticker?.invalidate()
+            ticker = nil
+        }
     }
 
     /// An edited-since or in-flight error is dimmed in place; a new result shows it at full strength.
@@ -227,25 +253,6 @@ final class SignInViewController: UIViewController, UITextFieldDelegate {
         else if !codeStep { primary.isEnabled = !text.isEmpty }
         else if model.loginAttemptsRemaining == 0 { primary.isEnabled = true }
         else { primary.isEnabled = text.count == 6 }
-    }
-
-    private func renderResend() {
-        let state = NativePresentation.resend(availableAt: model.resendAvailableAt, resendsRemaining: model.resendsRemaining, now: Date())
-        let visible = codeStep && state.allowed && model.loginAttemptsRemaining != 0
-        resend.isHidden = !visible
-        resend.setTitle(state.label)
-        resend.isEnabled = state.enabled && !model.busy
-        let needsTicker = visible && !state.enabled
-        if needsTicker {
-            if ticker == nil {
-                ticker = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-                    MainActor.assumeIsolated { self?.renderResend() }
-                }
-            }
-        } else {
-            ticker?.invalidate()
-            ticker = nil
-        }
     }
 
     private func edited() {
@@ -296,7 +303,7 @@ final class SignInViewController: UIViewController, UITextFieldDelegate {
     }
 
     private func sendNewCode() {
-        guard !model.busy, codeStep, !resendExhausted else { return }
+        guard !model.busy, codeStep, resendState.allowed else { return }
         // Dimmed by the request until its result replaces the error.
         errorStale = false
         let sent = model.codesSent

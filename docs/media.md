@@ -3906,10 +3906,12 @@ Cloudflare resources: Realtime SFU app `caper-voice-mvp`
 | `AUTH_REVIEW_EMAIL`, `AUTH_REVIEW_CODE` | Optional pair for App Store and Google Play reviewers. Set both or neither (startup fails otherwise). Requesting a code for that address emails nothing, and the fixed 6-character code (sign-in alphabet, no `0`, `O`, `1`, `I`, `L`, `U` or `V`) completes the normal single-use challenge with the usual limits. Keep that account to demo content; rotate the code if it leaks. |
 | `AUTH_CODE_ATTEMPTS` | Attempts per code; default `3`, allowed `1`–`10` |
 | `AUTH_EMAIL_15M_LIMIT` | Code requests per email from one source in 15 minutes; default `3` |
-| `AUTH_EMAIL_DAILY_LIMIT` | Code requests per email from one source in 24 hours; default `5` |
-| `AUTH_EMAIL_DAILY_CAP` | Code requests per email from all sources in 24 hours; default `20`. A new code cancels only the same source's earlier codes. |
+| `AUTH_EMAIL_DAILY_LIMIT` | Code requests per email from one source in 24 hours; default `24` |
+| `AUTH_EMAIL_DAILY_CAP` | Code requests per email from all sources in 24 hours; default `50`. A new code cancels only the same source's earlier codes. |
 | `AUTH_IP_HOURLY_LIMIT` | Code requests per source per hour; default `10`. A source is an IPv4 address or an IPv6 /64 (IPv4-mapped counts as IPv4), hashed with `AUTH_SECRET`. |
 | `AUTH_GLOBAL_HOURLY_LIMIT` | Code requests across the service per hour; default `500` |
+
+Only codes whose email went out count toward these limits. A requester past its own per-email or per-source limit gets `429` with `retryAfterSeconds` (and `Retry-After`) when it has no usable code, or `202` reusing its active code with `resendAfterSeconds` set to the same wait; a `202` with `resendsRemaining: 0` also carries that wait. The absolute and global caps still answer like a normal send, so one caller cannot learn about other people's requests.
 | `NOTIFICATIONS_WEBHOOK_URL` | Optional server-only HTTPS URL for best-effort application notifications (`user.created`). URLs with credentials, query strings or fragments are rejected. Redirects are never followed. |
 | `CAPER_API_ORIGIN` | Web-only. Origin the web server uses for server-rendered account and invite lookups (`http://caper-api:3001` in-cluster, `http://api:3001` in Compose); the only place the server sends a visitor's session cookie. Unset outside development, the homepage renders a placeholder and invite pages show unavailable. Lookups time out after three seconds; responses are private, no-store. |
 | `NOTIFICATIONS_ENABLED` | `true` starts phone-push workers in the API role (requires `CHAT_ENABLED`). Default off: `GET /api/push/config` lists no platform. |

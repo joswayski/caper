@@ -690,11 +690,12 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * "Resend code" and "Email me a new code": a new code for the same email entry. The new
-     * challenge replaces the old one (fresh attempts) and restarts the resend wait.
+     * challenge replaces the old one (fresh attempts) and restarts the resend wait. With no
+     * resends left it is offered again once the server's wait ends, and the server decides.
+     * A 429 sends nothing, so the current code step stays, with the error.
      */
     fun resendCode() = launchAccountAction(keepError = true) { request ->
         val screen = mutable.value.screen as? SessionScreen.Verify ?: return@launchAccountAction
-        if (screen.resendsRemaining <= 0) return@launchAccountAction
         val challenge = api.requestCode(screen.email)
         val cooldownMillis = challenge.resendAfterSeconds?.coerceAtLeast(0)?.times(1_000L) ?: RESEND_COOLDOWN_MILLIS
         val resendsRemaining = challenge.resendsRemaining?.coerceAtLeast(0) ?: (screen.resendsRemaining - 1).coerceAtLeast(0)
@@ -6170,6 +6171,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         400 -> "Enter a valid email address."
         401 -> if ((error as ApiException).attemptsRemaining == 0) "That code can no longer be used. Request a new one."
             else "That code is incorrect or expired. Request a new one if needed."
+        429 -> tooManyCodesMessage((error as ApiException).retryAfterSeconds)
         503 -> "Sign-in is temporarily unavailable. Please try again later."
         else -> "Something went wrong. Please try again."
     }

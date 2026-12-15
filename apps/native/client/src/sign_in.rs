@@ -1,12 +1,14 @@
-//! Sign-in code entry: the code alphabet and the "Resend code" cooldown,
-//! shared by every desktop client's sign-in screen.
+//! Sign-in code entry: the code alphabet, the "Resend code" cooldown and the
+//! wait once the API's code limit is reached, shared by every desktop
+//! client's sign-in screen.
 
 use std::time::Duration;
 
 /// "Resend code" waits this long after each code is sent.
 pub const RESEND_COOLDOWN: Duration = Duration::from_secs(60);
-/// The API stops sending after three codes per 15 minutes, so a fourth would
-/// never verify: one code plus at most two resends per email entry.
+/// The API allows three codes per 15 minutes: one code plus at most two
+/// resends per email entry. Its `resendsRemaining` replaces this count when
+/// present, and its 429 says how long a limited requester waits.
 pub const MAX_RESENDS: u8 = 2;
 
 /// Response from `POST /api/auth/email/request`. Optional fields fall back to
@@ -29,7 +31,9 @@ impl CodeChallenge {
         }
     }
 
-    /// Wait before "Resend code" is available again.
+    /// Wait before "Resend code" is available again. Once no resends remain,
+    /// the server reports the wait until it allows another code, which may
+    /// be hours.
     pub fn resend_cooldown(&self) -> Duration {
         self.resend_after_seconds
             .map(Duration::from_secs)
@@ -86,11 +90,67 @@ pub fn resend_wait_for(cooldown: Duration, elapsed: Duration) -> Option<Duration
 /// "Resend code in 0:42" (whole seconds rounded up), and how long until the
 /// shown second changes.
 pub fn resend_countdown(wait: Duration) -> (String, Duration) {
-    let seconds = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
+    let (wait, next) = wait_countdown(wait);
+    (format!("Resend code in {wait}"), next)
+}
+
+/// While no resends remain, how long until the server allows another code,
+/// `elapsed` after the latest one. The new-code actions stay hidden behind
+/// [`limit_hint`] until it ends; then the server decides again.
+pub fn limit_wait(
+    resends_remaining: u8,
+    cooldown: Duration,
+    elapsed: Duration,
+) -> Option<Duration> {
+    if resends_remaining == 0 {
+        resend_wait_for(cooldown, elapsed)
+    } else {
+        None
+    }
+}
+
+/// Shown in place of "Resend code" while [`limit_wait`] runs, and how long
+/// until its text changes.
+pub fn limit_hint(wait: Duration) -> (String, Duration) {
+    let (wait, next) = wait_countdown(wait);
     (
-        format!("Resend code in {}:{:02}", seconds / 60, seconds % 60),
-        wait.saturating_sub(Duration::from_secs(seconds.saturating_sub(1))),
+        format!(
+            "Still didn\u{2019}t get it? Check your spam folder. You can request a new code in {wait}."
+        ),
+        next,
     )
+}
+
+/// The API refused another code (429) and said how long to wait.
+pub fn too_many_codes(retry_after: Option<Duration>) -> String {
+    match retry_after.filter(|wait| !wait.is_zero()) {
+        Some(wait) => format!(
+            "Too many codes requested. Try again in {}.",
+            wait_countdown(wait).0
+        ),
+        None => "Too many codes requested. Try again later.".into(),
+    }
+}
+
+/// A wait as people read it: "12:34" under an hour (whole seconds rounded
+/// up), otherwise "4h 12m" or "4h" (whole minutes rounded up), and how long
+/// until the shown text changes.
+pub fn wait_countdown(wait: Duration) -> (String, Duration) {
+    let seconds = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
+    if seconds < 3600 {
+        return (
+            format!("{}:{:02}", seconds / 60, seconds % 60),
+            wait.saturating_sub(Duration::from_secs(seconds.saturating_sub(1))),
+        );
+    }
+    let minutes = seconds.div_ceil(60);
+    let label = match (minutes / 60, minutes % 60) {
+        (hours, 0) => format!("{hours}h"),
+        (hours, minutes) => format!("{hours}h {minutes}m"),
+    };
+    // The next minute down, or the switch to "59:59" below an hour.
+    let changes_at = ((minutes - 1) * 60).max(3599);
+    (label, wait.saturating_sub(Duration::from_secs(changes_at)))
 }
 
 #[cfg(test)]
@@ -120,6 +180,58 @@ mod tests {
         assert_eq!(
             resend_countdown(Duration::from_millis(1)).0,
             "Resend code in 0:01"
+        );
+    }
+
+    #[test]
+    fn waits_count_down_in_seconds_under_an_hour_then_hours_and_minutes() {
+        let secs = Duration::from_secs;
+        assert_eq!(wait_countdown(secs(754)), ("12:34".into(), secs(1)));
+        assert_eq!(
+            wait_countdown(Duration::from_millis(3_599_400)),
+            ("1h".into(), Duration::from_millis(400))
+        );
+        assert_eq!(wait_countdown(secs(3599)).0, "59:59");
+        // Exactly an hour reads "1h" until it drops to "59:59" a second later.
+        assert_eq!(wait_countdown(secs(3600)), ("1h".into(), secs(1)));
+        assert_eq!(wait_countdown(secs(3601)), ("1h 1m".into(), secs(1)));
+        assert_eq!(wait_countdown(secs(4 * 3600 + 12 * 60)).0, "4h 12m");
+        // Minutes round up, so the wait shown is never shorter than the real one.
+        assert_eq!(
+            wait_countdown(secs(4 * 3600 + 11 * 60 + 20)),
+            ("4h 12m".into(), secs(20))
+        );
+        assert_eq!(wait_countdown(secs(4 * 3600)).0, "4h");
+        assert_eq!(wait_countdown(secs(4 * 3600 - 30)).0, "4h");
+        assert_eq!(wait_countdown(secs(23 * 3600 + 59 * 60)).0, "23h 59m");
+    }
+
+    #[test]
+    fn exhausted_resends_wait_for_the_server_then_offer_a_code_again() {
+        let secs = Duration::from_secs;
+        let cooldown = secs(4 * 3600 + 12 * 60);
+        assert_eq!(limit_wait(1, cooldown, secs(10)), None);
+        assert_eq!(limit_wait(0, cooldown, secs(0)), Some(cooldown));
+        assert_eq!(limit_wait(0, cooldown, cooldown), None);
+        assert_eq!(
+            limit_hint(cooldown).0,
+            "Still didn\u{2019}t get it? Check your spam folder. You can request a new code in 4h 12m."
+        );
+        assert_eq!(
+            limit_hint(secs(754)).0,
+            "Still didn\u{2019}t get it? Check your spam folder. You can request a new code in 12:34."
+        );
+        assert_eq!(
+            too_many_codes(Some(secs(754))),
+            "Too many codes requested. Try again in 12:34."
+        );
+        assert_eq!(
+            too_many_codes(Some(secs(3 * 3600))),
+            "Too many codes requested. Try again in 3h."
+        );
+        assert_eq!(
+            too_many_codes(None),
+            "Too many codes requested. Try again later."
         );
     }
 

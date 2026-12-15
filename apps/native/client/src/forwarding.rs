@@ -351,6 +351,7 @@ fn invalid() -> ApiError {
         status: Some(reqwest::StatusCode::BAD_GATEWAY),
         message: "Couldn\u{2019}t forward the message. Try again.".into(),
         attempts_remaining: None,
+        retry_after_seconds: None,
         code: None,
     }
 }

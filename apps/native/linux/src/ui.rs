@@ -1503,10 +1503,8 @@ impl Ui {
         links.append(&other_email);
         links.append(&resend);
         code_actions.append(&links);
-        let spam_hint = label(
-            "Still didn’t get it? Check your spam folder, or try again in 15 minutes.",
-            &["muted", "signin-spam"],
-        );
+        // Filled in while resends wait for the server (`App::render_resend`).
+        let spam_hint = label("", &["muted", "signin-spam"]);
         spam_hint.set_wrap(true);
         spam_hint.set_xalign(0.0);
         code_actions.append(&spam_hint);

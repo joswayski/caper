@@ -1573,6 +1573,7 @@ fn prepare_navigation(
             status: None,
             message: "Couldn\u{2019}t open this space.".into(),
             attempts_remaining: None,
+            retry_after_seconds: None,
             code: None,
         }
         .into());
@@ -1588,6 +1589,7 @@ fn prepare_navigation(
                         status: Some(reqwest::StatusCode::NOT_FOUND),
                         message: "This channel is no longer accessible.".into(),
                         attempts_remaining: None,
+                        retry_after_seconds: None,
                         code: None,
                     })?,
             )
@@ -1642,6 +1644,7 @@ fn prepare_navigation(
             status: None,
             message: "Couldn\u{2019}t open this conversation.".into(),
             attempts_remaining: None,
+            retry_after_seconds: None,
             code: None,
         }
         .into());
@@ -1656,6 +1659,7 @@ fn prepare_navigation(
                 status: None,
                 message: "Couldn\u{2019}t load messages. Try again.".into(),
                 attempts_remaining: None,
+                retry_after_seconds: None,
                 code: None,
             }
             .into());
@@ -1666,6 +1670,7 @@ fn prepare_navigation(
                 status: None,
                 message: "Couldn\u{2019}t load messages. Try again.".into(),
                 attempts_remaining: None,
+                retry_after_seconds: None,
                 code: None,
             },
         )?;
@@ -3164,7 +3169,7 @@ fn execute(api: &Api, command: Command, events: &Sender<Event>, host: &impl Host
             generation,
             result: api
                 .request_code(&email)
-                .map_err(|error| login_error(&error)),
+                .map_err(|error| code_request_error(&error)),
         },
         Command::VerifyCode {
             generation,
@@ -5034,6 +5039,16 @@ pub fn login_error(error: &crate::api::ApiError) -> String {
     .into()
 }
 
+/// `POST /api/auth/email/request`'s refusals: a limited requester (429) gets
+/// no code and hears how long to wait.
+pub fn code_request_error(error: &crate::api::ApiError) -> String {
+    if error.status == Some(reqwest::StatusCode::TOO_MANY_REQUESTS) {
+        crate::sign_in::too_many_codes(error.retry_after_seconds.map(Duration::from_secs))
+    } else {
+        login_error(error)
+    }
+}
+
 /// Web's profile save copy (`account/ProfileForm.tsx`).
 pub fn profile_error(error: &crate::api::ApiError) -> String {
     use reqwest::StatusCode;
@@ -5050,7 +5065,7 @@ pub fn profile_error(error: &crate::api::ApiError) -> String {
 
 #[cfg(test)]
 mod login_copy_tests {
-    use super::{login_error, profile_error};
+    use super::{code_request_error, login_error, profile_error};
     use crate::api::ApiError;
     use reqwest::StatusCode;
 
@@ -5059,6 +5074,7 @@ mod login_copy_tests {
             status: Some(status),
             message: "raw server text".into(),
             attempts_remaining,
+            retry_after_seconds: None,
             code: None,
         }
     }
@@ -5075,6 +5091,17 @@ mod login_copy_tests {
         );
         assert_eq!(
             login_error(&error(StatusCode::SERVICE_UNAVAILABLE, None)),
+            "Sign-in is temporarily unavailable. Please try again later."
+        );
+        assert_eq!(
+            code_request_error(&ApiError {
+                retry_after_seconds: Some(4 * 3600 + 12 * 60),
+                ..error(StatusCode::TOO_MANY_REQUESTS, None)
+            }),
+            "Too many codes requested. Try again in 4h 12m."
+        );
+        assert_eq!(
+            code_request_error(&error(StatusCode::SERVICE_UNAVAILABLE, None)),
             "Sign-in is temporarily unavailable. Please try again later."
         );
         assert_eq!(

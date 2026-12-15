@@ -39,12 +39,15 @@ export class AccountApiError extends Error {
   readonly status: number;
   readonly attemptsRemaining?: number;
   readonly code?: string;
+  /** Seconds until a rate-limited request may be retried. */
+  readonly retryAfterSeconds?: number;
 
-  constructor(status: number, message: string, attemptsRemaining?: number, code?: string) {
+  constructor(status: number, message: string, attemptsRemaining?: number, code?: string, retryAfterSeconds?: number) {
     super(message);
     this.status = status;
     this.attemptsRemaining = attemptsRemaining;
     this.code = code;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
 }
 
@@ -107,10 +110,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       error?: unknown;
       attemptsRemaining?: number;
       code?: string;
+      retryAfterSeconds?: number;
     } | null;
     // Proxies and gateways answer with their own JSON (`{"error": true, ...}`); only an API message is a message.
     const message = typeof body?.error === "string" ? body.error : "Account request failed";
-    throw new AccountApiError(response.status, message, body?.attemptsRemaining, body?.code);
+    throw new AccountApiError(response.status, message, body?.attemptsRemaining, body?.code, body?.retryAfterSeconds);
   }
   return response.status === 204 ? (undefined as T) : (response.json() as Promise<T>);
 }

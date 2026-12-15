@@ -5,10 +5,13 @@ public struct APIError: LocalizedError, Equatable {
     public let message: String
     public let code: String?
     public let attemptsRemaining: Int?
+    /// Seconds until a refused request may be tried again (a 429's body or `Retry-After`).
+    public let retryAfterSeconds: Int?
     public var errorDescription: String? { message }
 
-    public init(status: Int, message: String, code: String? = nil, attemptsRemaining: Int? = nil) {
+    public init(status: Int, message: String, code: String? = nil, attemptsRemaining: Int? = nil, retryAfterSeconds: Int? = nil) {
         self.status = status; self.message = message; self.code = code; self.attemptsRemaining = attemptsRemaining
+        self.retryAfterSeconds = retryAfterSeconds
     }
 
     var endsVoiceAccess: Bool {
@@ -27,9 +30,11 @@ public struct APIError: LocalizedError, Equatable {
     }
 }
 
-private struct ErrorBody: Decodable { let error: String?; let attemptsRemaining: Int?; let code: String? }
+private struct ErrorBody: Decodable { let error: String?; let attemptsRemaining: Int?; let code: String?; let retryAfterSeconds: Int? }
 public struct EmailChallenge: Decodable, Sendable, Equatable {
     public let challengeId: String
+    /// Seconds until another code may be requested: the cooldown between
+    /// codes, or with `resendsRemaining` 0 the wait until the limit lifts.
     public let resendAfterSeconds: Int?
     public let resendsRemaining: Int?
     public let reused: Bool?
@@ -1326,10 +1331,13 @@ public actor APIClient {
                     try await Task.sleep(for: .milliseconds(250 * (1 << attempt)))
                     continue
                 }
+                let retryAfter = detail?.retryAfterSeconds
+                    ?? http.value(forHTTPHeaderField: "retry-after").flatMap { Int($0.trimmingCharacters(in: .whitespaces)) }
                 // DM privacy and block refusals use the client's own wording.
                 throw APIError(status: http.statusCode,
                                message: DirectMessageErrors.message(code: detail?.code) ?? detail?.error ?? "That request did not work.",
-                               code: detail?.code, attemptsRemaining: detail?.attemptsRemaining)
+                               code: detail?.code, attemptsRemaining: detail?.attemptsRemaining,
+                               retryAfterSeconds: retryAfter)
             }
             if T.self == Empty.self { return Empty() as! T }
             do { return try decoder.decode(T.self, from: data) }

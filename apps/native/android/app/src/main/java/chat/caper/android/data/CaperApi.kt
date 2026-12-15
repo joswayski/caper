@@ -34,7 +34,11 @@ import org.conscrypt.Conscrypt
 /** Which app and release sends API requests, as `x-caper-client`: `android/2026.11.19.3`. */
 internal const val CLIENT_LABEL = "android/" + BuildConfig.VERSION_NAME
 
-class ApiException(val status: Int, override val message: String, val code: String? = null, val attemptsRemaining: Int? = null) : IOException(message)
+/** [retryAfterSeconds]: a 429's wait, from its body or else its `Retry-After` header. */
+class ApiException(
+    val status: Int, override val message: String, val code: String? = null, val attemptsRemaining: Int? = null,
+    val retryAfterSeconds: Int? = null,
+) : IOException(message)
 
 /** Process-wide OkHttpClient sharing one Dispatcher, ConnectionPool, and TaskRunner across API and WebSocket clients. */
 internal object SharedHttpClient {
@@ -1019,7 +1023,8 @@ class CaperApi(
                     val text = response.body.string()
                     if (!response.isSuccessful) {
                         val detail = runCatching { json.decodeFromString<ErrorBody>(text) }.getOrNull()
-                        throw ApiException(response.code, detail?.error ?: "Request failed (${response.code}).", detail?.code, detail?.attemptsRemaining)
+                        throw ApiException(response.code, detail?.error ?: "Request failed (${response.code}).", detail?.code, detail?.attemptsRemaining,
+                            detail?.retryAfterSeconds ?: response.header("Retry-After")?.trim()?.toIntOrNull())
                     }
                     if (T::class == Unit::class || response.code == 204 || text.isBlank()) Unit as T
                     else json.decodeFromString(text)

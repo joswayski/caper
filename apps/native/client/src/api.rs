@@ -42,6 +42,9 @@ pub struct ApiError {
     pub message: String,
     /// Remaining sign-in code attempts, when the server reports them.
     pub attempts_remaining: Option<u64>,
+    /// A 429's wait before trying again: the body's `retryAfterSeconds`, or
+    /// the `Retry-After` header.
+    pub retry_after_seconds: Option<u64>,
     /// The server's machine-readable `code`, such as `dm_blocked`.
     pub code: Option<String>,
 }
@@ -2026,6 +2029,7 @@ impl Api {
                 status: None,
                 message: "Could not reach Caper. Check your connection and try again.".into(),
                 attempts_remaining: None,
+                retry_after_seconds: None,
                 code: None,
             })?;
         let body: Value = checked(response)?
@@ -2365,6 +2369,7 @@ impl Api {
                 status: None,
                 message: failure.into(),
                 attempts_remaining: None,
+                retry_after_seconds: None,
                 code: None,
             });
         }
@@ -2391,6 +2396,7 @@ impl Api {
                 status: None,
                 message: "Couldn\u{2019}t load the edit history. Try again.".into(),
                 attempts_remaining: None,
+                retry_after_seconds: None,
                 code: None,
             });
         }
@@ -2497,6 +2503,7 @@ impl Api {
             status: None,
             message: "Could not reach Caper. Check your connection and try again.".into(),
             attempts_remaining: None,
+            retry_after_seconds: None,
             code: None,
         })?;
         // Only 401 means the capability itself is invalid; a 403 is a refusal
@@ -2602,6 +2609,11 @@ fn checked(response: Response) -> Result<Response, ApiError> {
     if status.is_success() {
         return Ok(response);
     }
+    let retry_after_header = response
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<u64>().ok());
     let body = response.json::<Value>().ok();
     let code = body
         .as_ref()
@@ -2618,7 +2630,13 @@ fn checked(response: Response) -> Result<Response, ApiError> {
     Err(ApiError {
         status: Some(status),
         message,
-        attempts_remaining: body.and_then(|body| body["attemptsRemaining"].as_u64()),
+        attempts_remaining: body
+            .as_ref()
+            .and_then(|body| body["attemptsRemaining"].as_u64()),
+        retry_after_seconds: body
+            .as_ref()
+            .and_then(|body| body["retryAfterSeconds"].as_u64())
+            .or(retry_after_header),
         code,
     })
 }
@@ -2813,6 +2831,7 @@ fn invite_path(code: &str) -> Result<&str, ApiError> {
             status: Some(StatusCode::NOT_FOUND),
             message: crate::invites::INVALID_LINK.into(),
             attempts_remaining: None,
+            retry_after_seconds: None,
             code: None,
         })
     }
@@ -2832,6 +2851,7 @@ fn invalid(message: &str) -> ApiError {
         status: None,
         message: message.into(),
         attempts_remaining: None,
+        retry_after_seconds: None,
         code: None,
     }
 }
@@ -2883,6 +2903,57 @@ mod tests {
                 .unwrap()
                 .as_u16(),
             409,
+        );
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn code_request_limits_report_how_long_to_wait() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let api = Api::new(&format!("http://{}", server.local_addr().unwrap())).unwrap();
+        let worker = std::thread::spawn(move || {
+            for (head, body) in [
+                (
+                    "429 Too Many Requests\r\nRetry-After: 900",
+                    r#"{"error":"too many codes requested","retryAfterSeconds":15120}"#,
+                ),
+                ("429 Too Many Requests\r\nRetry-After: 754", "{}"),
+                (
+                    "202 Accepted",
+                    r#"{"challengeId":"c","resendAfterSeconds":15120,"resendsRemaining":0,"reused":false}"#,
+                ),
+            ] {
+                let (stream, _) = server.accept().unwrap();
+                let mut reader = BufReader::new(stream);
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                assert_eq!(line, "POST /api/auth/email/request HTTP/1.1\r\n");
+                let mut length = 0;
+                loop {
+                    line.clear();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+                let mut request = vec![0; length];
+                std::io::Read::read_exact(&mut reader, &mut request).unwrap();
+                write!(reader.get_mut(), "HTTP/1.1 {head}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+        });
+        let limited = api.request_code("me@example.com").unwrap_err();
+        assert_eq!(limited.status.unwrap().as_u16(), 429);
+        assert_eq!(limited.retry_after_seconds, Some(15120));
+        let header_only = api.request_code("me@example.com").unwrap_err();
+        assert_eq!(header_only.retry_after_seconds, Some(754));
+        let challenge = api.request_code("me@example.com").unwrap();
+        assert_eq!(challenge.resends_remaining, Some(0));
+        assert_eq!(
+            challenge.resend_cooldown(),
+            std::time::Duration::from_secs(15120)
         );
         worker.join().unwrap();
     }

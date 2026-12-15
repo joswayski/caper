@@ -10,13 +10,19 @@ export const Route = createFileRoute("/login")({
   component: Login,
 });
 
-/** The API sends at most 3 codes per email every 15 minutes; past that it silently sends none. */
+/** The API sends at most 3 codes per email every 15 minutes; with none left it says how long to wait. */
 const RESEND_COOLDOWN_MS = 60_000;
 const MAX_RESENDS = 2;
 
+/** A live m:ss countdown under an hour; "4h 12m" past that. */
 function countdown(milliseconds: number) {
   const seconds = Math.max(0, Math.ceil(milliseconds / 1000));
-  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+  // Rounds up to the minute so the wait shown is never shorter than the real one.
+  const totalMinutes = Math.ceil(seconds / 60);
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  return minutes ? `${hours}h ${minutes}m` : `${hours}h`;
 }
 
 function loginError(error: unknown) {
@@ -25,6 +31,10 @@ function loginError(error: unknown) {
       return "Too many incorrect attempts. Request a new code to continue.";
     if (error.status === 401) return "That code is invalid or expired. Double-check it or request a new one.";
     if (error.status === 400) return "Enter a valid email address.";
+    if (error.status === 429)
+      return typeof error.retryAfterSeconds === "number"
+        ? `Too many codes requested. Try again in ${countdown(error.retryAfterSeconds * 1000)}.`
+        : "Too many codes requested. Try again later.";
     if (error.status === 503) return "Sign-in is temporarily unavailable. Try again in a moment.";
   }
   return "Something went wrong. Please try again.";
@@ -199,7 +209,7 @@ function Login() {
                   {notice}
                 </p>
               )}
-              {attemptsRemaining === 0 && resendsRemaining <= 0 ? null : attemptsRemaining === 0 ? (
+              {attemptsRemaining === 0 && resendsRemaining <= 0 && resendAt > now ? null : attemptsRemaining === 0 ? (
                 <button
                   className={`${primaryButtonClass} mt-3 min-w-[14.5rem]`}
                   type="button"
@@ -253,9 +263,10 @@ function Login() {
               >
                 Use a different email
               </button>
-              {resendsRemaining <= 0 ? (
-                <p className="text-[.85rem] leading-[1.5] text-content-muted">
-                  Still didn’t get it? Check your spam folder, or try again in 15 minutes.
+              {resendsRemaining <= 0 && resendAt > now ? (
+                <p className="text-[.85rem] leading-[1.5] text-content-muted tabular-nums">
+                  Still didn’t get it? Check your spam folder. You can request a new code in {countdown(resendAt - now)}
+                  .
                 </p>
               ) : (
                 attemptsRemaining !== 0 && (

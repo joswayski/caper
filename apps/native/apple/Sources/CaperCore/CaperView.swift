@@ -9178,13 +9178,15 @@ private struct LoginPage: View {
                             .accessibilityIdentifier("login-code-resent")
                     }
                     if model.loginAttemptsRemaining == 0 {
-                        // Also a resend: it counts toward the limit and starts the wait. Past
-                        // the limit no code would arrive, so only the note below remains.
-                        if model.resendsRemaining > 0 {
-                            Button { code = ""; sendNewCode() } label: { actionLabel("Email me a new code", busy: "Sending…") }
-                                .buttonStyle(LoginActionButton(minWidth: 232)).disabled(model.busy)
-                                .accessibilityLabel(model.busy ? "Sending…" : "Email me a new code")
-                                .frame(maxWidth: .infinity, alignment: .trailing).padding(.top, 12)
+                        // Also a resend: it counts toward the limit and starts the wait. While
+                        // no more codes can be requested, only the note below remains.
+                        TimelineView(.periodic(from: model.codeSentAt ?? .now, by: 1)) { context in
+                            if resendState(at: context.date).allowed {
+                                Button { code = ""; sendNewCode() } label: { actionLabel("Email me a new code", busy: "Sending…") }
+                                    .buttonStyle(LoginActionButton(minWidth: 232)).disabled(model.busy)
+                                    .accessibilityLabel(model.busy ? "Sending…" : "Email me a new code")
+                                    .frame(maxWidth: .infinity, alignment: .trailing).padding(.top, 12)
+                            }
                         }
                     } else {
                         Button { Task { await model.verify(code: code); if model.account != nil && model.phase != .onboarding { close() } } } label: {
@@ -9199,10 +9201,14 @@ private struct LoginPage: View {
                         VStack(alignment: .leading, spacing: 14) { differentEmailButton; resendButton }
                     }.padding(.top, 18)
                     if model.resendsRemaining <= 0 {
-                        // In place of Resend code: the server sends no more codes for now.
-                        Text("Still didn’t get it? Check your spam folder, or try again in 15 minutes.").foregroundStyle(CaperTheme.muted)
-                            .fixedSize(horizontal: false, vertical: true).padding(.top, 14)
-                            .accessibilityIdentifier("login-resend-limit")
+                        // In place of Resend code until the server's wait ends.
+                        TimelineView(.periodic(from: model.codeSentAt ?? .now, by: 1)) { context in
+                            if let note = resendState(at: context.date).note {
+                                Text(note).foregroundStyle(CaperTheme.muted).monospacedDigit()
+                                    .fixedSize(horizontal: false, vertical: true).padding(.top, 14)
+                                    .accessibilityIdentifier("login-resend-limit")
+                            }
+                        }
                     }
                 }
             }
@@ -9239,32 +9245,38 @@ private struct LoginPage: View {
             .buttonStyle(.plain).foregroundStyle(CaperTheme.muted).modifier(ControlHover()).disabled(model.busy)
     }
 
+    private func resendState(at date: Date) -> (label: String, enabled: Bool, allowed: Bool, note: String?, waiting: Bool) {
+        NativePresentation.resend(availableAt: model.resendAvailableAt, resendsRemaining: model.resendsRemaining, now: date)
+    }
+
     /// Web's Resend code: unavailable for a minute after each code, with an
-    /// m:ss countdown, and at most two resends per email entry. Hidden once the
-    /// code's attempts are used up, where Email me a new code does the same.
+    /// m:ss countdown, and at most two resends per email entry; after the last,
+    /// the note below replaces it until the server's wait ends. Hidden once
+    /// the code's attempts are used up, where Email me a new code does the same.
     @ViewBuilder private var resendButton: some View {
-        if model.resendsRemaining > 0 && model.loginAttemptsRemaining != 0 {
+        if model.loginAttemptsRemaining != 0 {
             TimelineView(.periodic(from: model.codeSentAt ?? .now, by: 1)) { context in
-                let remaining = CodeResend.secondsRemaining(availableAt: model.resendAvailableAt, now: context.date)
-                let label = CodeResend.label(secondsRemaining: remaining)
-                Button(action: sendNewCode) {
-                    // Sized for the countdown, so the row never re-wraps as it ticks.
-                    ZStack(alignment: .leading) {
-                        Text(CodeResend.label(secondsRemaining: 60)).hidden()
-                        Text(label)
-                    }.monospacedDigit()
+                let state = resendState(at: context.date)
+                if state.allowed {
+                    Button(action: sendNewCode) {
+                        // Sized for the countdown, so the row never re-wraps as it ticks.
+                        ZStack(alignment: .leading) {
+                            Text(CodeResend.label(secondsRemaining: 60)).hidden()
+                            Text(state.label)
+                        }.monospacedDigit()
+                    }
+                    .buttonStyle(.plain).foregroundStyle(CaperTheme.muted).modifier(ControlHover())
+                    .disabled(model.busy || !state.enabled)
+                    .accessibilityLabel(state.label)
+                    .accessibilityIdentifier("login-resend-code")
                 }
-                .buttonStyle(.plain).foregroundStyle(CaperTheme.muted).modifier(ControlHover())
-                .disabled(model.busy || remaining > 0)
-                .accessibilityLabel(label)
-                .accessibilityIdentifier("login-resend-code")
             }
         }
     }
 
     /// Requests another code for the same email, as the first request did.
     private func sendNewCode() {
-        guard !model.busy, model.challengeID != nil, model.resendsRemaining > 0 else { return }
+        guard !model.busy, model.challengeID != nil, resendState(at: .now).allowed else { return }
         let sent = model.codesSent
         Task {
             // On success the model switches to the new challenge and resets attempts.

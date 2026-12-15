@@ -22,7 +22,9 @@ use caper_client::notifications::Scope;
 use caper_client::permissions;
 use caper_client::reactions::Reacted;
 use caper_client::saved_drafts::{SavedDrafts, thread_key};
-use caper_client::sign_in::{MAX_RESENDS, RESEND_COOLDOWN, resend_countdown, resend_wait_for};
+use caper_client::sign_in::{
+    MAX_RESENDS, RESEND_COOLDOWN, limit_hint, limit_wait, resend_countdown, resend_wait_for,
+};
 use caper_client::worker::{
     AccountOperation, AccountResult, AdminOperation, Command, Event, Worker, current,
 };
@@ -7824,11 +7826,9 @@ impl App {
             !state.busy && ui.email.text().contains('@'),
         );
         let exhausted = state.attempts_remaining == Some(0);
-        let resends_left = state.resends_remaining > 0;
         ui.code.set_sensitive(!exhausted);
+        // `render_resend` shows or hides the button while resends wait.
         if exhausted {
-            // Counts as a resend; at the limit the API would send nothing.
-            ui.code_button.button.set_visible(resends_left);
             ui.code_button.set(
                 "Email me a new code",
                 state.busy.then_some("Sending…"),
@@ -7837,7 +7837,6 @@ impl App {
         } else {
             let mut code = ui.code.text().to_string();
             caper_client::sign_in::clean_sign_in_code(&mut code);
-            ui.code_button.button.set_visible(true);
             ui.code_button.set(
                 "Continue",
                 (state.busy && !state.resending).then_some("Checking…"),
@@ -7846,7 +7845,6 @@ impl App {
         }
         ui.last_attempt
             .set_visible(state.challenge.is_some() && state.attempts_remaining == Some(1));
-        ui.spam_hint.set_visible(!resends_left);
         self.render_resend(&state);
         let error = state.error.as_deref().unwrap_or_default();
         ui.signin_error.set_label(error);
@@ -8206,33 +8204,49 @@ impl App {
         self.render_narrow(shown);
     }
 
+    /// "Resend code" and its countdown, or, once no resends remain, the
+    /// spam-folder hint until the server allows another code; then the
+    /// new-code actions return and the server decides.
     fn render_resend(self: &Rc<Self>, state: &State) {
         let ui = &self.ui;
-        ui.resend
-            .set_visible(state.resends_remaining > 0 && state.attempts_remaining != Some(0));
-        match state
-            .code_sent_at
-            .and_then(|sent| resend_wait_for(state.resend_cooldown, sent.elapsed()))
+        let exhausted = state.attempts_remaining == Some(0);
+        let elapsed = state.code_sent_at.map(|sent| sent.elapsed());
+        let limited = elapsed.and_then(|elapsed| {
+            limit_wait(state.resends_remaining, state.resend_cooldown, elapsed)
+        });
+        ui.code_button
+            .button
+            .set_visible(!exhausted || limited.is_none());
+        ui.resend.set_visible(!exhausted && limited.is_none());
+        ui.spam_hint.set_visible(limited.is_some());
+        let next = if let Some(wait) = limited {
+            let (hint, next) = limit_hint(wait);
+            ui.spam_hint.set_label(&hint);
+            Some(next)
+        } else if let Some(wait) =
+            elapsed.and_then(|elapsed| resend_wait_for(state.resend_cooldown, elapsed))
         {
-            Some(wait) => {
-                let (label, next) = resend_countdown(wait);
-                ui.resend.set_label(&label);
-                ui.resend.set_sensitive(false);
-                if state.challenge.is_some() && !self.countdown.replace(true) {
-                    let app = Rc::downgrade(self);
-                    glib::timeout_add_local_once(next, move || {
-                        if let Some(app) = app.upgrade() {
-                            app.countdown.set(false);
-                            let state = app.state.borrow();
-                            app.render_resend(&state);
-                        }
-                    });
+            let (label, next) = resend_countdown(wait);
+            ui.resend.set_label(&label);
+            ui.resend.set_sensitive(false);
+            Some(next)
+        } else {
+            ui.resend.set_label("Resend code");
+            ui.resend.set_sensitive(!state.busy);
+            None
+        };
+        if let Some(next) = next
+            && state.challenge.is_some()
+            && !self.countdown.replace(true)
+        {
+            let app = Rc::downgrade(self);
+            glib::timeout_add_local_once(next, move || {
+                if let Some(app) = app.upgrade() {
+                    app.countdown.set(false);
+                    let state = app.state.borrow();
+                    app.render_resend(&state);
                 }
-            }
-            None => {
-                ui.resend.set_label("Resend code");
-                ui.resend.set_sensitive(!state.busy);
-            }
+            });
         }
     }
 

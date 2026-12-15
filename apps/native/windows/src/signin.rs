@@ -5,8 +5,8 @@
 use crate::composer::Composer;
 use crate::gfx::{Gfx, fill_round, rect, stroke_round, wide};
 use caper_client::sign_in::{
-    CodeChallenge, MAX_RESENDS, RESEND_COOLDOWN, clean_sign_in_code, resend_countdown,
-    resend_wait_for,
+    CodeChallenge, MAX_RESENDS, RESEND_COOLDOWN, clean_sign_in_code, limit_hint, limit_wait,
+    resend_countdown, resend_wait_for,
 };
 use std::time::{Duration, Instant};
 use windows::Win32::Graphics::Direct2D::*;
@@ -240,22 +240,39 @@ impl SignIn {
         }
     }
 
+    /// A new code may be requested: resends remain, or the server's wait
+    /// after the last one has ended (then the server decides).
     fn resends_left(&self) -> bool {
-        self.resends_remaining > 0
+        self.limit_wait().is_none()
+    }
+
+    /// While no resends remain, the wait until the server allows another
+    /// code; the new-code actions give way to the spam-folder hint.
+    pub fn limit_wait(&self) -> Option<Duration> {
+        self.challenge.as_ref()?;
+        self.sent_at.and_then(|sent| {
+            limit_wait(self.resends_remaining, self.resend_cooldown, sent.elapsed())
+        })
     }
 
     /// Time until "Resend code" is available, while it counts down.
     pub fn resend_wait(&self) -> Option<Duration> {
-        if self.challenge.is_none() || self.exhausted() || !self.resends_left() || self.loading {
+        if self.challenge.is_none()
+            || self.exhausted()
+            || self.resends_remaining == 0
+            || self.loading
+        {
             return None;
         }
         self.sent_at
             .and_then(|sent| resend_wait_for(self.resend_cooldown, sent.elapsed()))
     }
 
-    /// When the countdown's label next changes.
+    /// When the countdown's label or the limit hint next changes.
     pub fn next_tick(&self) -> Option<Duration> {
-        self.resend_wait().map(|wait| resend_countdown(wait).1)
+        self.resend_wait()
+            .map(|wait| resend_countdown(wait).1)
+            .or_else(|| self.limit_wait().map(|wait| limit_hint(wait).1))
     }
 
     /// After the field's text changed: clean a code, dim the error.
@@ -551,13 +568,8 @@ impl SignIn {
                 self.parts.push((Part::Resend, r, enabled));
             }
             y += r.3;
-            if !self.resends_left() {
-                let l = layout(
-                    g,
-                    "Still didn\u{2019}t get it? Check your spam folder, or try again in 15 minutes.",
-                    &g.formats.link_small,
-                    width,
-                )?;
+            if let Some(wait) = self.limit_wait() {
+                let l = layout(g, &limit_hint(wait).0, &g.formats.link_small, width)?;
                 unsafe { l.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)? };
                 self.text(dc, &l, x0, y + 8.0, &g.brushes.muted);
             }
@@ -860,8 +872,57 @@ mod tests {
                 Some(format!("challenge-{sent}").as_str())
             );
         }
+        s.sent_at = Some(Instant::now());
+        assert!(s.activate(Part::Resend).is_none(), "no third resend yet");
+        assert!(s.limit_wait().is_some());
+        // Once the wait ends the server decides again.
         s.sent_at = Some(Instant::now() - RESEND_COOLDOWN);
-        assert!(s.activate(Part::Resend).is_none(), "no third resend");
+        assert!(s.limit_wait().is_none());
+        assert!(matches!(s.activate(Part::Resend), Some(Request::Code(_))));
+    }
+
+    #[test]
+    fn limited_resends_wait_for_the_server_and_hide_new_code_actions() {
+        let mut s = challenged();
+        s.code_requested(Ok(CodeChallenge {
+            challenge_id: "last".into(),
+            resend_after_seconds: Some(4 * 3600 + 12 * 60),
+            resends_remaining: Some(0),
+            reused: false,
+        }));
+        assert_eq!(
+            s.limit_wait().map(|wait| limit_hint(wait).0).as_deref(),
+            Some(
+                "Still didn\u{2019}t get it? Check your spam folder. You can request a new code in 4h 12m."
+            )
+        );
+        assert!(s.resend_wait().is_none());
+        assert!(s.next_tick().is_some());
+        assert!(s.activate(Part::Resend).is_none());
+        s.verify_failed("Wrong code".into(), Some(0));
+        assert!(
+            s.activate(Part::Primary).is_none(),
+            "no new code while waiting"
+        );
+        s.sent_at = Some(Instant::now() - Duration::from_secs(4 * 3600 + 12 * 60));
+        assert!(s.limit_wait().is_none());
+        assert_eq!(s.primary_label(), "Email me a new code");
+        assert!(matches!(s.activate(Part::Primary), Some(Request::Code(_))));
+    }
+
+    #[test]
+    fn a_refused_code_request_stays_on_the_email_step() {
+        let mut s = SignIn::new();
+        s.restoring = false;
+        s.email.text = wide("me@example.com");
+        assert!(matches!(s.activate(Part::Primary), Some(Request::Code(_))));
+        s.code_requested(Err("Too many codes requested. Try again in 12:34.".into()));
+        assert!(s.challenge.is_none());
+        assert_eq!(s.title(), "Welcome to Caper");
+        assert_eq!(
+            s.message(),
+            Some("Too many codes requested. Try again in 12:34.")
+        );
     }
 
     #[test]

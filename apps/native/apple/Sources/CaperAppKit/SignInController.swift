@@ -17,6 +17,10 @@ import CaperCore
         guard let self, self.resend.isEnabled else { return }
         self.sendNewCode()
     }
+    /// In place of Resend code while no more codes can be requested yet.
+    private let limitNote = NativeStyle.label("")
+    /// Whether Resend code was offered at the last full update.
+    private var resendShownAllowed: Bool?
     private lazy var changeEmail = NativeButton("Use a different email") { [weak self] in
         self?.errorStale = false
         self?.model.challengeID = nil; self?.model.error = nil; self?.code.stringValue = ""
@@ -47,7 +51,11 @@ import CaperCore
         error.maximumNumberOfLines = 4
         error.lineBreakMode = .byWordWrapping
         error.setAccessibilityIdentifier("sign-in-error")
-        [heading, error, submit, resend, changeEmail].forEach { view.addSubview($0) }
+        limitNote.textColor = NativeStyle.muted
+        limitNote.maximumNumberOfLines = 3
+        limitNote.lineBreakMode = .byWordWrapping
+        limitNote.setAccessibilityIdentifier("login-resend-limit")
+        [heading, error, submit, resend, limitNote, changeEmail].forEach { view.addSubview($0) }
         observation.start { [weak self] in self?.update() }
     }
     override func viewDidAppear() {
@@ -59,8 +67,12 @@ import CaperCore
         let width = min(360, max(0, view.bounds.width - 48))
         let x = (view.bounds.width - width) / 2
         let fields = [email, code, username, name].filter { !$0.isHidden }
-        let controls = [resend, changeEmail].filter { !$0.isHidden }
-        let height = 64 + CGFloat(fields.count) * 60 + 52 + CGFloat(controls.count) * 42 + 80
+        // The limit note takes Resend code's place, with room for two lines.
+        let controls = ([resend, limitNote, changeEmail] as [NSView]).filter { !$0.isHidden }
+        func controlHeight(_ control: NSView) -> CGFloat { control === limitNote ? 40 : 32 }
+        let controlsHeight = controls.reduce(CGFloat(0)) { $0 + controlHeight($1) + 10 }
+        let submitHeight: CGFloat = submit.isHidden ? 0 : 52
+        let height = 64 + CGFloat(fields.count) * 60 + submitHeight + controlsHeight + 80
         var y = max(40, (view.bounds.height - height) / 2)
         heading.frame = NSRect(x: x, y: y, width: min(400, view.bounds.width - x - 24), height: 44)
         y += 64
@@ -68,11 +80,13 @@ import CaperCore
             field.frame = NSRect(x: x, y: y, width: width, height: 48)
             y += 60
         }
-        submit.frame = NSRect(x: x, y: y, width: width, height: 40)
-        y += 52
+        if !submit.isHidden {
+            submit.frame = NSRect(x: x, y: y, width: width, height: 40)
+            y += 52
+        }
         for control in controls {
-            control.frame = NSRect(x: x, y: y, width: width, height: 32)
-            y += 42
+            control.frame = NSRect(x: x, y: y, width: width, height: controlHeight(control))
+            y += controlHeight(control) + 10
         }
         error.frame = NSRect(x: x, y: y, width: width, height: 80)
     }
@@ -85,8 +99,12 @@ import CaperCore
         username.isHidden = !onboarding; name.isHidden = !onboarding
         let exhausted = challenge && model.loginAttemptsRemaining == 0
         let resendState = NativePresentation.resend(availableAt: model.resendAvailableAt, resendsRemaining: model.resendsRemaining, now: Date())
+        resendShownAllowed = resendState.allowed
         changeEmail.isHidden = onboarding || !challenge
         resend.isHidden = changeEmail.isHidden || exhausted || !resendState.allowed
+        limitNote.isHidden = changeEmail.isHidden || resendState.note == nil
+        // Email me a new code gives way to the limit note while no code can be requested.
+        submit.isHidden = exhausted && !resendState.allowed
         submit.title = model.busy ? "Please wait…" : onboarding ? "Save profile" : exhausted ? "Email me a new code" : challenge ? "Sign in" : "Send code"
         submit.setAccessibilityLabel(submit.title)
         let valid = onboarding ? !username.stringValue.isEmpty && !name.stringValue.isEmpty
@@ -119,13 +137,16 @@ import CaperCore
     }
     private func updateResend() {
         let state = NativePresentation.resend(availableAt: model.resendAvailableAt, resendsRemaining: model.resendsRemaining, now: Date())
+        // The wait ended (or began): Resend code and Email me a new code reappear.
+        if state.allowed != resendShownAllowed { update(); return }
         if resend.title != state.label {
             resend.title = state.label
             resend.setAccessibilityLabel(state.label)
         }
         resend.isEnabled = state.enabled && !model.busy
-        let needsTicker = model.phase != .onboarding && model.challengeID != nil
-            && model.loginAttemptsRemaining != 0 && state.allowed && !state.enabled
+        let note = state.note ?? ""
+        if limitNote.stringValue != note { limitNote.stringValue = note }
+        let needsTicker = model.phase != .onboarding && model.challengeID != nil && state.waiting
         if needsTicker {
             if timer == nil {
                 timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in

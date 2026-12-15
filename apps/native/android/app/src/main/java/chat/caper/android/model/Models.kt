@@ -696,7 +696,7 @@ data class ThreadUi(val rootId: String, val loading: Boolean = true, val hasMore
 @Serializable data class ChatSession(val token: String, val author: ChatAuthor)
 /** `POST /api/dictation`. */
 @Serializable data class DictationResult(val text: String = "")
-@Serializable data class ErrorBody(val error: String? = null, val code: String? = null, val attemptsRemaining: Int? = null)
+@Serializable data class ErrorBody(val error: String? = null, val code: String? = null, val attemptsRemaining: Int? = null, val retryAfterSeconds: Int? = null)
 @Serializable data class MemberList(val members: List<Member>, val invitations: List<Member> = emptyList())
 /** One page of `GET /api/spaces/{id}/members?after=&q=`: [next] is the following page's `after`, null at the end. */
 @Serializable data class MemberPage(val members: List<Member>, val next: String? = null, val memberCount: Int? = null)
@@ -793,6 +793,8 @@ sealed interface SessionScreen {
     /**
      * The code step. [resends] counts new codes for this email entry (see `data/CodeResend.kt`);
      * [sentAt] is when the current code was sent, on the `SystemClock.elapsedRealtime` clock.
+     * [resendCooldownMillis] is the server's wait after it; with no [resendsRemaining] that is the
+     * wait until another code is allowed, which can be many hours.
      */
     data class Verify(
         val challengeId: String, val email: String, val attemptsRemaining: Int? = null,

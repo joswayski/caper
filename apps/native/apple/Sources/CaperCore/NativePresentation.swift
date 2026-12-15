@@ -132,10 +132,15 @@ public enum NativePresentation {
         return (CodeResend.label(secondsRemaining: seconds), seconds == 0 && allowed, allowed)
     }
 
-    public static func resend(availableAt: Date?, resendsRemaining: Int, now: Date) -> (label: String, enabled: Bool, allowed: Bool) {
+    /// Resend code's label and availability; `allowed` also governs Email me a
+    /// new code. With no resends left, both give way to `note` until the
+    /// server's wait ends. `waiting` is true while either needs a live tick.
+    public static func resend(availableAt: Date?, resendsRemaining: Int, now: Date)
+        -> (label: String, enabled: Bool, allowed: Bool, note: String?, waiting: Bool) {
         let seconds = CodeResend.secondsRemaining(availableAt: availableAt, now: now)
-        let allowed = resendsRemaining > 0
-        return (CodeResend.label(secondsRemaining: seconds), seconds == 0 && allowed, allowed)
+        let allowed = CodeResend.allowed(resendsRemaining: resendsRemaining, secondsRemaining: seconds)
+        return (CodeResend.label(secondsRemaining: seconds), seconds == 0 && allowed, allowed,
+                CodeResend.limitNote(resendsRemaining: resendsRemaining, secondsRemaining: seconds), seconds > 0)
     }
 
     /// Theme-aware syntax highlighting color for `shared/messages/code.rs::TokenKind`.

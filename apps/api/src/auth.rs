@@ -93,8 +93,8 @@ impl AuthLimits {
         Ok(Self {
             code_attempts: parse_limit(environment, "AUTH_CODE_ATTEMPTS", 3, 10)? as i16,
             email_15m: parse_limit(environment, "AUTH_EMAIL_15M_LIMIT", 3, 100)?,
-            email_daily: parse_limit(environment, "AUTH_EMAIL_DAILY_LIMIT", 5, 1_000)?,
-            email_daily_cap: parse_limit(environment, "AUTH_EMAIL_DAILY_CAP", 20, 10_000)?,
+            email_daily: parse_limit(environment, "AUTH_EMAIL_DAILY_LIMIT", 24, 1_000)?,
+            email_daily_cap: parse_limit(environment, "AUTH_EMAIL_DAILY_CAP", 50, 10_000)?,
             ip_hourly: parse_limit(environment, "AUTH_IP_HOURLY_LIMIT", 10, 10_000)?,
             global_hourly: parse_limit(environment, "AUTH_GLOBAL_HOURLY_LIMIT", 500, 1_000_000)?,
         })
@@ -106,8 +106,8 @@ impl Default for AuthLimits {
         Self {
             code_attempts: 3,
             email_15m: 3,
-            email_daily: 5,
-            email_daily_cap: 20,
+            email_daily: 24,
+            email_daily_cap: 50,
             ip_hourly: 10,
             global_hourly: 500,
         }
@@ -279,17 +279,19 @@ impl AuthVerifier {
         ): (i64, i64, i64, i64, i64, Option<Uuid>, Option<i64>) = sqlx::query_as(
             "SELECT
                 (SELECT count(*) FROM public.auth_email_challenges
-                 WHERE email = $1 AND request_ip_hash = $2
+                 WHERE email = $1 AND request_ip_hash = $2 AND delivery_failed_at IS NULL
                    AND created_at > now() - interval '15 minutes'),
                 (SELECT count(*) FROM public.auth_email_challenges
-                 WHERE email = $1 AND request_ip_hash = $2
+                 WHERE email = $1 AND request_ip_hash = $2 AND delivery_failed_at IS NULL
                    AND created_at > now() - interval '24 hours'),
                 (SELECT count(*) FROM public.auth_email_challenges
-                 WHERE email = $1 AND created_at > now() - interval '24 hours'),
+                 WHERE email = $1 AND delivery_failed_at IS NULL
+                   AND created_at > now() - interval '24 hours'),
                 (SELECT count(*) FROM public.auth_email_challenges
-                 WHERE request_ip_hash = $2 AND created_at > now() - interval '1 hour'),
+                 WHERE request_ip_hash = $2 AND delivery_failed_at IS NULL
+                   AND created_at > now() - interval '1 hour'),
                 (SELECT count(*) FROM public.auth_email_challenges
-                 WHERE created_at > now() - interval '1 hour'),
+                 WHERE delivery_failed_at IS NULL AND created_at > now() - interval '1 hour'),
                 active.id,
                 active.cooldown_remaining_secs
              FROM (SELECT 1) AS _
@@ -324,16 +326,20 @@ impl AuthVerifier {
         if let (Some(active_id), Some(remaining_secs)) = (active_id, active_cooldown)
             && remaining_secs > 0
         {
+            let resends_remaining =
+                remaining_for_requester(auth.limits, email_recent, email_daily, ip_hourly);
+            let resend_after_seconds = if resends_remaining == 0 {
+                limit_wait_secs(&mut transaction, auth.limits, &email, &ip_hash)
+                    .await?
+                    .max(remaining_secs as u64)
+            } else {
+                remaining_secs as u64
+            };
             transaction.commit().await.map_err(database_unavailable)?;
             return Ok(RequestedCode {
                 challenge_id: active_id,
-                resend_after_seconds: remaining_secs as u64,
-                resends_remaining: remaining_for_requester(
-                    auth.limits,
-                    email_recent,
-                    email_daily,
-                    ip_hourly,
-                ),
+                resend_after_seconds,
+                resends_remaining,
                 reused: true,
             });
         }
@@ -342,21 +348,24 @@ impl AuthVerifier {
             || email_daily >= auth.limits.email_daily
             || ip_hourly >= auth.limits.ip_hourly;
         if requester_limited {
+            let wait_secs =
+                limit_wait_secs(&mut transaction, auth.limits, &email, &ip_hash).await?;
             transaction.commit().await.map_err(database_unavailable)?;
-            return Ok(match active_id {
-                Some(active_id) => RequestedCode {
+            // A still-valid code stays usable; without one, say so instead of
+            // pretending a code went out.
+            return match active_id {
+                Some(active_id) => Ok(RequestedCode {
                     challenge_id: active_id,
-                    resend_after_seconds: 0,
+                    resend_after_seconds: wait_secs,
                     resends_remaining: 0,
                     reused: true,
-                },
-                None => RequestedCode {
-                    challenge_id: Uuid::new_v4(),
-                    resend_after_seconds: 0,
-                    resends_remaining: 0,
-                    reused: false,
-                },
-            });
+                }),
+                None => Err(ApiError::new(
+                    axum::http::StatusCode::TOO_MANY_REQUESTS,
+                    "too many codes requested",
+                )
+                .with_retry_after(wait_secs)),
+            };
         }
 
         let id = Uuid::new_v4();
@@ -407,17 +416,25 @@ impl AuthVerifier {
         .bind(id)
         .bind(&email)
         .bind(code_hash)
-        .bind(ip_hash)
+        .bind(&ip_hash)
         .bind(auth.limits.code_attempts)
         .bind(Utc::now() + CODE_LIFETIME)
         .execute(&mut *transaction)
         .await
         .map_err(database_unavailable)?;
+        // The last allowed code waits for the limit window, not the cooldown.
+        let resend_after_seconds = if resends_remaining == 0 {
+            limit_wait_secs(&mut transaction, auth.limits, &email, &ip_hash)
+                .await?
+                .max(cooldown_secs as u64)
+        } else {
+            cooldown_secs as u64
+        };
         transaction.commit().await.map_err(database_unavailable)?;
 
         let requested = RequestedCode {
             challenge_id: id,
-            resend_after_seconds: cooldown_secs as u64,
+            resend_after_seconds,
             resends_remaining,
             reused: false,
         };
@@ -427,7 +444,8 @@ impl AuthVerifier {
         }
         if auth.sender.send_login_code(&email, &code).await.is_err() {
             let _ = sqlx::query(
-                "UPDATE public.auth_email_challenges SET consumed_at = now() WHERE id = $1",
+                "UPDATE public.auth_email_challenges
+                 SET consumed_at = now(), delivery_failed_at = now() WHERE id = $1",
             )
             .bind(id)
             .execute(pool)
@@ -714,6 +732,47 @@ pub(crate) fn rate_limit_network(ip: IpAddr) -> IpAddr {
     }
 }
 
+/// Seconds until this requester may get another code: every exceeded window
+/// allows one once its limit-th newest delivered code ages out. These windows
+/// count only the requester's own codes, so the answer reveals nothing about
+/// anyone else.
+async fn limit_wait_secs(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    limits: AuthLimits,
+    email: &str,
+    ip_hash: &[u8],
+) -> Result<u64, ApiError> {
+    // Each window allows a new code once its limit-th newest code ages
+    // out, and every exceeded window must allow it.
+    let (wait_secs,): (i64,) = sqlx::query_as(
+        "SELECT GREATEST(1,
+            (SELECT ceil(extract(epoch FROM created_at + interval '15 minutes' - now()))::bigint
+             FROM public.auth_email_challenges
+             WHERE email = $1 AND request_ip_hash = $2 AND delivery_failed_at IS NULL
+               AND created_at > now() - interval '15 minutes'
+             ORDER BY created_at DESC OFFSET $3 LIMIT 1),
+            (SELECT ceil(extract(epoch FROM created_at + interval '24 hours' - now()))::bigint
+             FROM public.auth_email_challenges
+             WHERE email = $1 AND request_ip_hash = $2 AND delivery_failed_at IS NULL
+               AND created_at > now() - interval '24 hours'
+             ORDER BY created_at DESC OFFSET $4 LIMIT 1),
+            (SELECT ceil(extract(epoch FROM created_at + interval '1 hour' - now()))::bigint
+             FROM public.auth_email_challenges
+             WHERE request_ip_hash = $2 AND delivery_failed_at IS NULL
+               AND created_at > now() - interval '1 hour'
+             ORDER BY created_at DESC OFFSET $5 LIMIT 1))",
+    )
+    .bind(email)
+    .bind(ip_hash)
+    .bind(limits.email_15m - 1)
+    .bind(limits.email_daily - 1)
+    .bind(limits.ip_hourly - 1)
+    .fetch_one(&mut **transaction)
+    .await
+    .map_err(database_unavailable)?;
+    Ok(wait_secs as u64)
+}
+
 fn remaining_for_requester(
     limits: AuthLimits,
     email_recent: i64,
@@ -819,11 +878,15 @@ mod tests {
     struct RecordingSender {
         deliveries: std::sync::Mutex<Vec<(String, String)>>,
         welcomes: std::sync::Mutex<Vec<String>>,
+        failing: std::sync::atomic::AtomicBool,
     }
 
     #[async_trait::async_trait]
     impl email::EmailSender for RecordingSender {
         async fn send_login_code(&self, recipient: &str, code: &str) -> Result<(), ()> {
+            if self.failing.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(());
+            }
             self.deliveries
                 .lock()
                 .unwrap()
@@ -902,6 +965,7 @@ mod tests {
         let sender = Arc::new(RecordingSender {
             deliveries: std::sync::Mutex::new(vec![]),
             welcomes: std::sync::Mutex::new(vec![]),
+            failing: Default::default(),
         });
         let verifier = AuthVerifier {
             enabled: Some(EnabledAuth {
@@ -999,7 +1063,8 @@ mod tests {
         assert_eq!(remaining_for_requester(defaults, 1, 1, 1), 2);
         assert_eq!(remaining_for_requester(defaults, 2, 2, 2), 1);
         assert_eq!(remaining_for_requester(defaults, 3, 3, 3), 0);
-        assert_eq!(remaining_for_requester(defaults, 1, 5, 5), 0);
+        assert_eq!(remaining_for_requester(defaults, 1, 23, 5), 1);
+        assert_eq!(remaining_for_requester(defaults, 1, 24, 5), 0);
         assert_eq!(remaining_for_requester(defaults, 1, 1, 10), 0);
     }
 
@@ -1009,6 +1074,7 @@ mod tests {
         let sender = Arc::new(RecordingSender {
             deliveries: std::sync::Mutex::new(vec![]),
             welcomes: std::sync::Mutex::new(vec![]),
+            failing: Default::default(),
         });
         let verifier = AuthVerifier {
             enabled: Some(EnabledAuth {
@@ -1180,8 +1246,9 @@ mod tests {
             .unwrap();
         assert!(!third.reused);
         assert_eq!(third.resends_remaining, 0);
-        // Past the 60-second cooldown, a fourth request within 15 minutes still
-        // sends nothing and reuses the active third challenge.
+        // Past the 60-second cooldown, a fourth request within 15 minutes
+        // sends nothing, reuses the active third challenge, and says when a
+        // new code is allowed: once the first code is 15 minutes old.
         sqlx::query(
             "UPDATE public.auth_email_challenges SET created_at = now() - interval '61 seconds' WHERE id = $1",
         )
@@ -1196,7 +1263,11 @@ mod tests {
         assert_eq!(fourth.challenge_id, third.challenge_id);
         assert!(fourth.reused);
         assert_eq!(fourth.resends_remaining, 0);
-        assert_eq!(fourth.resend_after_seconds, 0);
+        assert!(
+            (1..900).contains(&fourth.resend_after_seconds),
+            "{}",
+            fourth.resend_after_seconds
+        );
         assert_eq!(
             sender.deliveries.lock().unwrap().len(),
             3,
@@ -1279,6 +1350,7 @@ mod tests {
         let sender = Arc::new(RecordingSender {
             deliveries: std::sync::Mutex::new(vec![]),
             welcomes: std::sync::Mutex::new(vec![]),
+            failing: Default::default(),
         });
         let verifier = AuthVerifier {
             enabled: Some(EnabledAuth {
@@ -1352,7 +1424,7 @@ mod tests {
             .unwrap();
 
         // Many sources together stop at the absolute daily cap.
-        for host in 10..30 {
+        for host in 10..70 {
             let stranger: IpAddr = format!("198.51.100.{host}").parse().unwrap();
             verifier
                 .request_code(Some(&pool), "victim@caper.chat", stranger)
@@ -1361,8 +1433,8 @@ mod tests {
         }
         assert_eq!(
             sender.deliveries.lock().unwrap().len(),
-            20,
-            "no more than 20 codes a day go to one address"
+            50,
+            "no more than 50 codes a day go to one address"
         );
     }
 
@@ -1372,6 +1444,7 @@ mod tests {
         let sender = Arc::new(RecordingSender {
             deliveries: std::sync::Mutex::new(vec![]),
             welcomes: std::sync::Mutex::new(vec![]),
+            failing: Default::default(),
         });
         let verifier = AuthVerifier {
             enabled: Some(EnabledAuth {
@@ -1448,17 +1521,91 @@ mod tests {
             .verify_code(Some(&pool), third.challenge_id, "K7MP3Q")
             .await
             .unwrap();
-        let throttled = verifier
+        let Err(throttled) = verifier
             .request_code(Some(&pool), "review@caper.chat", ip)
             .await
+        else {
+            panic!("the fourth request in 15 minutes must not create a challenge");
+        };
+        assert_eq!(throttled.status, axum::http::StatusCode::TOO_MANY_REQUESTS);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    #[ignore = "requires disposable Postgres DATABASE_URL"]
+    async fn failed_sends_do_not_count_and_throttling_says_when_to_retry(pool: PgPool) {
+        let sender = Arc::new(RecordingSender {
+            deliveries: std::sync::Mutex::new(vec![]),
+            welcomes: std::sync::Mutex::new(vec![]),
+            failing: true.into(),
+        });
+        let verifier = AuthVerifier {
+            enabled: Some(EnabledAuth {
+                secret: Arc::from(b"a sufficiently long test-only auth secret".as_slice()),
+                sender: sender.clone(),
+                limits: AuthLimits::default(),
+                review: None,
+            }),
+            bypass: false,
+        };
+        let ip: IpAddr = "192.0.2.20".parse().unwrap();
+        let request = || verifier.request_code(Some(&pool), "outage@caper.chat", ip);
+        let age_codes = || async {
+            sqlx::query(
+                "UPDATE public.auth_email_challenges SET created_at = created_at - interval '61 seconds'
+                 WHERE email = 'outage@caper.chat'",
+            )
+            .execute(&pool)
+            .await
             .unwrap();
-        assert_eq!(throttled.resends_remaining, 0);
+        };
+
+        // Three sends fail during an outage; none of them uses up a try.
+        for _ in 0..3 {
+            let error = request().await.err().unwrap();
+            assert_eq!(error.status, axum::http::StatusCode::SERVICE_UNAVAILABLE);
+        }
+        sender
+            .failing
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        let first = request().await.unwrap();
+        assert!(!first.reused);
+        assert_eq!(first.resends_remaining, 2);
+        age_codes().await;
+        request().await.unwrap();
+        age_codes().await;
+        let third = request().await.unwrap();
+        assert_eq!(third.resends_remaining, 0);
+        // The last allowed code says when the 15-minute window reopens (the
+        // first code is 122 seconds old), not the 60-second cooldown.
         assert!(
-            verifier
-                .verify_code(Some(&pool), throttled.challenge_id, "K7MP3Q")
-                .await
-                .is_err(),
-            "the fourth request in 15 minutes must not create a challenge"
+            (776..=779).contains(&third.resend_after_seconds),
+            "{}",
+            third.resend_after_seconds
         );
+        age_codes().await;
+        assert_eq!(sender.deliveries.lock().unwrap().len(), 3);
+
+        // The first delivered code is now 183 seconds old, so a fourth code is
+        // allowed in 717 seconds. Meanwhile the third code stays usable.
+        let held = request().await.unwrap();
+        assert_eq!(held.challenge_id, third.challenge_id);
+        assert!(held.reused);
+        assert!(
+            (715..=718).contains(&held.resend_after_seconds),
+            "{}",
+            held.resend_after_seconds
+        );
+
+        // With no usable code left, the request is refused, not faked.
+        let code = sender.deliveries.lock().unwrap().last().unwrap().1.clone();
+        verifier
+            .verify_code(Some(&pool), third.challenge_id, &code)
+            .await
+            .unwrap();
+        let refused = request().await.err().unwrap();
+        assert_eq!(refused.status, axum::http::StatusCode::TOO_MANY_REQUESTS);
+        let wait = refused.retry_after_seconds.unwrap();
+        assert!((715..=718).contains(&wait), "{wait}");
+        assert_eq!(sender.deliveries.lock().unwrap().len(), 3);
     }
 }

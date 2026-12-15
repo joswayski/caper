@@ -207,7 +207,7 @@ import chat.caper.android.data.VoiceMessages
 import chat.caper.android.data.isVoiceMessage
 import chat.caper.android.data.FileDrop
 import chat.caper.android.data.LinkRange
-import chat.caper.android.data.RESEND_LIMIT_HINT
+import chat.caper.android.data.resendLimitHint
 import chat.caper.android.data.RESENT_CODE_STATUS
 import chat.caper.android.data.TimelineEntry
 import chat.caper.android.data.channelKey
@@ -6110,6 +6110,21 @@ private val mascotVectors = android.util.LruCache<Int, ImageVector>(64)
     var errorStale by remember { mutableStateOf(false) }
     LaunchedEffect(busy) { if (busy) errorStale = false else resending = false }
     val sendNewCode = { resending = true; resend() }
+    // The resend wait: a minute between codes, or with no resends left the server's wait, which
+    // can be hours. Ticks live while either resend control or the limit hint shows.
+    var now by remember { mutableLongStateOf(android.os.SystemClock.elapsedRealtime()) }
+    LaunchedEffect(screen.sentAt, screen.resendCooldownMillis) {
+        while (true) {
+            now = android.os.SystemClock.elapsedRealtime()
+            val left = screen.sentAt + screen.resendCooldownMillis - now
+            if (left <= 0) break
+            // Wake when the whole-second countdown next changes.
+            delay((left - 1) % 1_000 + 1)
+        }
+    }
+    val secondsLeft = resendSecondsLeft(screen.sentAt, screen.resendCooldownMillis, now)
+    // With no resends left, shown in place of both resend controls until the wait ends.
+    val limitHint = resendLimitHint(screen.resendsRemaining, secondsLeft)
     AuthFrame {
         LaunchedEffect(busy, screen.challengeId) { if (!busy && !exhausted) runCatching { codeFocus.requestFocus() } }
         Text("Check your email.", Modifier.padding(bottom = 4.dp).semantics { heading() }, fontSize = 49.sp, lineHeight = 53.sp, fontWeight = FontWeight.Bold, letterSpacing = (-2.5).sp)
@@ -6127,28 +6142,18 @@ private val mascotVectors = android.util.LruCache<Int, ImageVector>(64)
         val statusNotice = screen.notice ?: if (screen.resends > 0) RESENT_CODE_STATUS else null
         if (statusNotice != null && error == null) Text(statusNotice, Modifier.padding(top = 12.dp).semantics { liveRegion = LiveRegionMode.Polite }, color = TextMuted, fontSize = 14.sp)
         // "Email me a new code" counts as a resend too, and restarts the wait.
-        // At the resend limit the API would send nothing, so the button is hidden (as on web).
-        // Only the request that is running says so: a resend leaves Continue as it was.
-        if (exhausted) { if (screen.resendsRemaining > 0) PrimaryButton("Email me a new code", "Sending…", busy, true,
+        // With no resends left it is hidden while the server's wait runs (as on web), then
+        // offered again. Only the request that is running says so: a resend leaves Continue as it was.
+        if (exhausted) { if (limitHint == null) PrimaryButton("Email me a new code", "Sending…", busy, true,
             Modifier.align(Alignment.End).padding(top = 12.dp), minWidth = 232.dp, onClick = sendNewCode) }
         else PrimaryButton("Continue", "Checking…", busy && !resending, code.length == 6 && !busy,
             Modifier.align(Alignment.End).padding(top = 12.dp)) { submit(screen.challengeId, code) }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(20.dp), itemVerticalAlignment = Alignment.CenterVertically) {
             TextButton(back, enabled = !busy, contentPadding = PaddingValues(vertical = 16.dp), shape = MaterialTheme.shapes.small) { Text("Use a different email", color = TextMuted) }
-            // Hidden while "Email me a new code" is shown; after the last resend, a hint replaces it.
-            if (screen.resendsRemaining <= 0) Text(RESEND_LIMIT_HINT, Modifier.padding(vertical = 16.dp), color = TextMuted, fontSize = 14.sp)
+            // Hidden while "Email me a new code" is shown; with no resends left, the hint
+            // replaces it until the server's wait ends.
+            if (limitHint != null) Text(limitHint, Modifier.padding(vertical = 16.dp), color = TextMuted, fontSize = 14.sp, style = TabularNumbers)
             else if (!exhausted) {
-                var now by remember { mutableLongStateOf(android.os.SystemClock.elapsedRealtime()) }
-                LaunchedEffect(screen.sentAt, screen.resendCooldownMillis) {
-                    while (true) {
-                        now = android.os.SystemClock.elapsedRealtime()
-                        val left = screen.sentAt + screen.resendCooldownMillis - now
-                        if (left <= 0) break
-                        // Wake when the whole-second countdown next changes.
-                        delay((left - 1) % 1_000 + 1)
-                    }
-                }
-                val secondsLeft = resendSecondsLeft(screen.sentAt, screen.resendCooldownMillis, now)
                 val ready = !busy && secondsLeft == 0
                 TextButton(sendNewCode, enabled = ready, contentPadding = PaddingValues(vertical = 16.dp), shape = MaterialTheme.shapes.small) {
                     Text(if (resending) "Sending…" else resendLabel(secondsLeft), color = if (ready) TextMuted else TextMuted.copy(alpha = 0.6f), style = TabularNumbers)

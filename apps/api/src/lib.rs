@@ -1183,6 +1183,7 @@ struct ApiError {
     code: Option<&'static str>,
     error_id: Option<Uuid>,
     attempts_remaining: Option<u8>,
+    retry_after_seconds: Option<u64>,
 }
 impl ApiError {
     fn new(status: StatusCode, message: &'static str) -> Self {
@@ -1192,7 +1193,13 @@ impl ApiError {
             code: None,
             error_id: None,
             attempts_remaining: None,
+            retry_after_seconds: None,
         }
+    }
+
+    fn with_retry_after(mut self, seconds: u64) -> Self {
+        self.retry_after_seconds = Some(seconds);
+        self
     }
 
     fn with_attempts_remaining(mut self, attempts_remaining: u8) -> Self {
@@ -1216,7 +1223,15 @@ impl IntoResponse for ApiError {
         if let Some(code) = self.code {
             body["code"] = json!(code);
         }
+        if let Some(seconds) = self.retry_after_seconds {
+            body["retryAfterSeconds"] = json!(seconds);
+        }
         let mut response = (self.status, Json(body)).into_response();
+        if let Some(seconds) = self.retry_after_seconds {
+            response
+                .headers_mut()
+                .insert(axum::http::header::RETRY_AFTER, seconds.into());
+        }
         if let Some(id) = self.error_id {
             response
                 .headers_mut()

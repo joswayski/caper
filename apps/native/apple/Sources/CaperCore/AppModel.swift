@@ -994,6 +994,17 @@ public final class AppModel {
         await work(generation: attempt, keepError: true) {
             let challenge: EmailChallenge
             do { challenge = try await self.api.requestCode(email: email) }
+            catch let api as APIError where api.status == 429 {
+                // Limited: no code was created, so the step stays as it is. On
+                // the code step, Resend code waits out the server's wait.
+                if self.generation == attempt, wasResend, self.challengeID != nil,
+                   let seconds = api.retryAfterSeconds, seconds > 0 {
+                    self.resendsRemaining = 0
+                    self.resendAvailableAt = Date().addingTimeInterval(TimeInterval(seconds))
+                    self.codeNotice = nil
+                }
+                throw UserFacingError(message: CodeResend.limitedMessage(retryAfterSeconds: api.retryAfterSeconds))
+            }
             catch { throw Self.loginFailure(error) }
             guard self.generation == attempt else { return }
             self.error = nil
@@ -4262,8 +4273,9 @@ public final class AppModel {
 enum CodeResend {
     /// Each code, the first included, starts a one-minute wait.
     static let wait: TimeInterval = 60
-    /// Three codes per email entry: the server silently stops sending after
-    /// three in 15 minutes, so a fourth would never arrive.
+    /// Three codes per email entry, matching the server's three codes per 15
+    /// minutes (and 24 per day). Past its limit the server refuses with 429,
+    /// and a challenge with no resends left carries the wait until the next code.
     static let maximumResends = 2
 
     /// Whole seconds until Resend code is available, rounded up; 0 when it is.
@@ -4284,9 +4296,37 @@ enum CodeResend {
         return "\(seconds / 60):" + (seconds % 60 < 10 ? "0" : "") + "\(seconds % 60)"
     }
 
+    /// A wait in sign-in copy: m:ss under an hour ("12:34"), otherwise hours
+    /// and minutes rounded up to the minute ("4h 12m", or "4h" on the hour).
+    static func waitText(_ seconds: Int) -> String {
+        let seconds = max(0, seconds)
+        guard seconds >= 3600 else { return countdown(seconds) }
+        let minutes = (seconds + 59) / 60
+        let hours = minutes / 60, rest = minutes % 60
+        return rest == 0 ? "\(hours)h" : "\(hours)h \(rest)m"
+    }
+
     /// The button's label while waiting, then "Resend code".
     static func label(secondsRemaining: Int) -> String {
         secondsRemaining > 0 ? "Resend code in \(countdown(secondsRemaining))" : "Resend code"
+    }
+
+    /// Whether Resend code (and Email me a new code) is offered: while resends
+    /// remain, or once the wait after the last one ends, when the server decides.
+    static func allowed(resendsRemaining: Int, secondsRemaining: Int) -> Bool {
+        resendsRemaining > 0 || secondsRemaining == 0
+    }
+
+    /// In place of Resend code while no more codes can be requested yet.
+    static func limitNote(resendsRemaining: Int, secondsRemaining: Int) -> String? {
+        guard !allowed(resendsRemaining: resendsRemaining, secondsRemaining: secondsRemaining) else { return nil }
+        return "Still didn’t get it? Check your spam folder. You can request a new code in \(waitText(secondsRemaining))."
+    }
+
+    /// The server's 429 for code requests: no code was created or sent.
+    static func limitedMessage(retryAfterSeconds: Int?) -> String {
+        guard let seconds = retryAfterSeconds, seconds > 0 else { return "Too many codes requested. Try again later." }
+        return "Too many codes requested. Try again in \(waitText(seconds))."
     }
 
     /// Status line under the code field when a code was resent or reused.
