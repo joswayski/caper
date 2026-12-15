@@ -73,11 +73,13 @@ internal fun blockedRunLabel(count: Int): String = if (count == 1) "1 blocked me
 
 internal const val DM_NOT_ACCEPTED = "dm_not_accepted"
 internal const val DM_BLOCKED = "dm_blocked"
+internal const val DM_REVIEW_ACCOUNT = "dm_review_account"
 
 /** Copy for the DM privacy and block errors; null for anything else. */
 internal fun directMessageError(code: String?): String? = when (code) {
     DM_NOT_ACCEPTED -> "This person isn't accepting direct messages."
     DM_BLOCKED -> "You blocked this person. Unblock them to message them."
+    DM_REVIEW_ACCOUNT -> "This review account can only message @caper, not other people."
     else -> null
 }
 

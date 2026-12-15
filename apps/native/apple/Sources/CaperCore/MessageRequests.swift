@@ -91,12 +91,14 @@ public struct BlockTarget: Equatable, Identifiable, Sendable {
 enum DirectMessageErrors {
     static let notAccepted = "This person isn't accepting direct messages."
     static let blocked = "You blocked this person. Unblock them to message them."
+    static let reviewAccount = "This review account can only message @caper, not other people."
 
     /// The client's wording for the DM privacy and block error codes.
     static func message(code: String?) -> String? {
         switch code {
         case "dm_not_accepted": return notAccepted
         case "dm_blocked": return blocked
+        case "dm_review_account": return reviewAccount
         default: return nil
         }
     }

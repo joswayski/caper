@@ -2647,6 +2647,7 @@ fn checked(response: Response) -> Result<Response, ApiError> {
     let message = match code.as_deref() {
         Some("dm_not_accepted") => "This person isn't accepting direct messages.".into(),
         Some("dm_blocked") => "You blocked this person. Unblock them to message them.".into(),
+        Some("dm_review_account") => "This review account can only message @caper, not other people.".into(),
         // Only for display: callers branch on `status` and `code`, never this text.
         _ => body
             .as_ref()

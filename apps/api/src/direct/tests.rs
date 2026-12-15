@@ -2084,29 +2084,46 @@ async fn review_account_reaches_only_the_caper_team(pool: PgPool) {
         }
     };
 
-    // Neither side can start a new conversation, and both get the usual refusal.
-    for (from, to) in [("review", "carol"), ("carol", "review")] {
+    // Neither side can start a new conversation. The reviewer is told why;
+    // everyone else gets the usual refusal.
+    for (from, to, code) in [
+        ("review", "carol", "dm_review_account"),
+        ("carol", "review", "dm_not_accepted"),
+    ] {
         let error = create_conversation(&pool, None, users[from], to)
             .await
             .unwrap_err();
         assert_eq!(
             (error.status, error.code),
-            (StatusCode::FORBIDDEN, Some("dm_not_accepted")),
+            (StatusCode::FORBIDDEN, Some(code)),
             "{from} -> {to}"
         );
     }
-    assert_eq!(
-        groups::create_group(&pool, users["review"], &[users["carol"]], None, true)
-            .await
-            .unwrap_err()
-            .code,
-        Some("dm_not_accepted")
-    );
+    for (owner, target) in [("review", "carol"), ("carol", "review")] {
+        let code = if owner == "review" {
+            "dm_review_account"
+        } else {
+            "dm_not_accepted"
+        };
+        assert_eq!(
+            groups::create_group(&pool, users[owner], &[users[target]], None, true)
+                .await
+                .unwrap_err()
+                .code,
+            Some(code),
+            "{owner} grouping {target}"
+        );
+    }
     // Existing DMs and groups go quiet: no messages, reactions or calls.
     let spam = channel(spam).await;
     let group = channel(group).await;
-    for (dm, user) in [(spam, "review"), (spam, "bob"), (group, "review")] {
-        assert_eq!(send(dm, users[user]).await, Err(Some("dm_not_accepted")));
+    for (dm, user, code) in [
+        (spam, "review", "dm_review_account"),
+        (spam, "bob", "dm_not_accepted"),
+        (group, "review", "dm_review_account"),
+        (group, "carol", "dm_not_accepted"),
+    ] {
+        assert_eq!(send(dm, users[user]).await, Err(Some(code)), "{user}");
         assert!(!call(dm, users[user]).await, "{user} called");
     }
     // The Caper team, through admins or the team alias, stays reachable.

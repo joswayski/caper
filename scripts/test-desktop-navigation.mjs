@@ -844,6 +844,7 @@ try {
     for (const [code, message] of [
       ["dm_not_accepted", "This person isn’t accepting direct messages."],
       ["dm_blocked", "You blocked this person. Unblock them to message them."],
+      ["dm_review_account", "This review account can only message @caper, not other people."],
     ]) {
       evaluate(`navigationFixture.directError = ${JSON.stringify(code)}`);
       browser("click", ".start-direct-form .primary");
@@ -866,6 +867,7 @@ try {
       assert.equal(evaluate('document.querySelector(".start-direct-form input").value'), "blocked_person");
       assert.equal(evaluate('document.querySelector(".start-direct-form .primary").disabled'), false);
       if (code === "dm_not_accepted") captureDirect("refused");
+      if (code === "dm_review_account") captureDirect("review-account");
     }
     browser("fill", ".start-direct-form input", "another_person");
     assert.equal(evaluate('document.querySelector(".start-direct-error").textContent'), "");

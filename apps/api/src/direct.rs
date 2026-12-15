@@ -41,6 +41,15 @@ fn not_accepting() -> ApiError {
     .with_code("dm_not_accepted")
 }
 
+/// Shown only to the app-review account, which may reach only the Caper team.
+fn review_account_limited() -> ApiError {
+    ApiError::new(
+        StatusCode::FORBIDDEN,
+        "This review account can only message @caper, not other people.",
+    )
+    .with_code("dm_review_account")
+}
+
 fn blocked_by_you() -> ApiError {
     ApiError::new(StatusCode::FORBIDDEN, "unblock this person to message them")
         .with_code("dm_blocked")
@@ -315,10 +324,11 @@ async fn create_conversation(
     let accepted = if low == high {
         true
     } else {
-        let (you_blocked, they_blocked, shared, policy): (bool, bool, bool, String) = sqlx::query_as(
+        let (you_blocked, they_blocked, limited, reviewer, shared, policy): (bool, bool, bool, bool, bool, String) = sqlx::query_as(
             "SELECT EXISTS(SELECT 1 FROM public.user_blocks WHERE blocker_id=$1 AND blocked_id=$2 AND deleted_at IS NULL),
-                    EXISTS(SELECT 1 FROM public.user_blocks WHERE blocker_id=$2 AND blocked_id=$1 AND deleted_at IS NULL)
-                      OR NOT public.direct_contact_allowed($1,$2),
+                    EXISTS(SELECT 1 FROM public.user_blocks WHERE blocker_id=$2 AND blocked_id=$1 AND deleted_at IS NULL),
+                    NOT public.direct_contact_allowed($1,$2),
+                    (SELECT review_account FROM public.users WHERE id=$1),
                     EXISTS(SELECT 1 FROM public.space_members a JOIN public.space_members b ON b.space_id=a.space_id JOIN public.spaces s ON s.id=a.space_id
                            WHERE a.user_id=$1 AND b.user_id=$2 AND a.deleted_at IS NULL AND b.deleted_at IS NULL AND s.deleted_at IS NULL AND NOT s.demo),
                     (SELECT dm_policy FROM public.users WHERE id=$2)",
@@ -326,12 +336,19 @@ async fn create_conversation(
         if you_blocked {
             return Err(blocked_by_you());
         }
+        // The app-review account may reach only the Caper team; everyone
+        // else trying to reach it gets the ordinary refusal.
+        if limited {
+            return Err(if reviewer {
+                review_account_limited()
+            } else {
+                not_accepting()
+            });
+        }
         // The Caper account takes every conversation; the team answers.
         if team {
             true
         } else {
-            // `they_blocked` also covers the app-review account, which may
-            // reach only the Caper team.
             if they_blocked || policy == "nobody" || (policy == "spaces" && !shared) {
                 return Err(not_accepting());
             }
@@ -444,12 +461,14 @@ async fn block_state(
 ) -> Result<(bool, bool, bool), ApiError> {
     // Someone outside the conversation got here through feedback access: no
     // blocks apply to them, and their reply never accepts a request. The
-    // app-review account counts as blocked by anyone outside the Caper team,
-    // in one-to-one and group DMs alike.
-    sqlx::query_as(
+    // app-review account can't reach anyone outside the Caper team, in
+    // one-to-one and group DMs alike; to everyone else it looks blocked.
+    let (you_blocked, they_blocked, pending_for_you, limited, reviewer): (bool, bool, bool, bool, bool) = sqlx::query_as(
         "SELECT COALESCE(d.you_blocked,false),
-                COALESCE(d.they_blocked,false) OR NOT public.direct_channel_contact_allowed($1,$2),
-                COALESCE(d.pending_for_you,false)
+                COALESCE(d.they_blocked,false),
+                COALESCE(d.pending_for_you,false),
+                NOT public.direct_channel_contact_allowed($1,$2),
+                COALESCE((SELECT review_account FROM public.users WHERE id=$2),false)
          FROM (SELECT 1) AS _ LEFT JOIN (
              SELECT EXISTS(SELECT 1 FROM public.user_blocks b WHERE b.blocker_id=$2 AND b.blocked_id=peer AND b.deleted_at IS NULL) AS you_blocked,
                     EXISTS(SELECT 1 FROM public.user_blocks b WHERE b.blocker_id=peer AND b.blocked_id=$2 AND b.deleted_at IS NULL) AS they_blocked,
@@ -463,7 +482,11 @@ async fn block_state(
     .bind(user)
     .fetch_one(connection)
     .await
-    .map_err(|_| chat::unavailable())
+    .map_err(|_| chat::unavailable())?;
+    if limited && reviewer {
+        return Err(review_account_limited());
+    }
+    Ok((you_blocked, they_blocked || limited, pending_for_you))
 }
 
 fn refuse_blocked(you_blocked: bool, they_blocked: bool) -> Result<(), ApiError> {

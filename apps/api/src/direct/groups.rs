@@ -5,7 +5,9 @@
 //! who started it, removes others; when the owner leaves, the longest-standing
 //! member takes over. Starting a group with exactly the people of an existing
 //! one reopens it unless the caller asks for a separate group.
-use super::{blocked_by_you, conversation, lookup_rate_limit_n, not_accepting, pool};
+use super::{
+    blocked_by_you, conversation, lookup_rate_limit_n, not_accepting, pool, review_account_limited,
+};
 use crate::{
     ApiError, AppState,
     auth::{Principal, random_id},
@@ -137,10 +139,11 @@ async fn admit(connection: &mut PgConnection, user: i64, targets: &[i64]) -> Res
         return Err(ApiError::new(StatusCode::NOT_FOUND, "account not found"));
     }
     if !targets.is_empty() {
-        let rows: Vec<(bool, bool, bool, String)> = sqlx::query_as(
+        let rows: Vec<(bool, bool, bool, bool, bool, String)> = sqlx::query_as(
             "SELECT EXISTS(SELECT 1 FROM public.user_blocks WHERE blocker_id=$1 AND blocked_id=t.target AND deleted_at IS NULL),
-                    EXISTS(SELECT 1 FROM public.user_blocks WHERE blocker_id=t.target AND blocked_id=$1 AND deleted_at IS NULL)
-                      OR NOT public.direct_contact_allowed($1,t.target),
+                    EXISTS(SELECT 1 FROM public.user_blocks WHERE blocker_id=t.target AND blocked_id=$1 AND deleted_at IS NULL),
+                    NOT public.direct_contact_allowed($1,t.target),
+                    (SELECT review_account FROM public.users WHERE id=$1),
                     EXISTS(SELECT 1 FROM public.space_members a JOIN public.space_members b ON b.space_id=a.space_id JOIN public.spaces s ON s.id=a.space_id
                            WHERE a.user_id=$1 AND b.user_id=t.target AND a.deleted_at IS NULL AND b.deleted_at IS NULL AND s.deleted_at IS NULL AND NOT s.demo)
                     OR EXISTS(SELECT 1 FROM public.direct_conversations d JOIN public.channels c ON c.id=d.channel_id AND c.deleted_at IS NULL
@@ -155,9 +158,16 @@ async fn admit(connection: &mut PgConnection, user: i64, targets: &[i64]) -> Res
         .fetch_all(&mut *connection)
         .await
         .map_err(|_| chat::unavailable())?;
-        for (you_blocked, they_blocked, known, policy) in rows {
+        for (you_blocked, they_blocked, limited, reviewer, known, policy) in rows {
             if you_blocked {
                 return Err(blocked_by_you());
+            }
+            if limited {
+                return Err(if reviewer {
+                    review_account_limited()
+                } else {
+                    not_accepting()
+                });
             }
             if they_blocked || policy == "nobody" {
                 return Err(not_accepting());

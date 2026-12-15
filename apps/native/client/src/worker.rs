@@ -1490,7 +1490,10 @@ impl Outgoing {
 /// A DM refusal (blocked, or a request not yet accepted) is an ordinary
 /// failure, not lost access to the conversation.
 pub fn dm_refusal(code: Option<&str>) -> bool {
-    matches!(code, Some("dm_blocked" | "dm_not_accepted"))
+    matches!(
+        code,
+        Some("dm_blocked" | "dm_not_accepted" | "dm_review_account")
+    )
 }
 
 #[derive(Debug)]
