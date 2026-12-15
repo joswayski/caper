@@ -180,7 +180,14 @@ async fn send(
         })?
         .map(|_| ())
         .map_err(|error| {
-            tracing::error!(purpose, kind = %error.as_service_error().map_or("transport", |_| "service"), "email delivery failed");
+            // The full chain names the real failure, such as a credential
+            // provider error, which `kind` alone reports only as transport.
+            tracing::error!(
+                purpose,
+                kind = %error.as_service_error().map_or("transport", |_| "service"),
+                error = %aws_sdk_sesv2::error::DisplayErrorContext(&error),
+                "email delivery failed"
+            );
         })
 }
 
