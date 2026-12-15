@@ -4697,7 +4697,7 @@ impl Live {
     pub fn thread_following(&self) -> Option<bool> {
         self.token
             .as_ref()
-            .and_then(|_| self.thread.as_ref())
+            .and(self.thread.as_ref())
             .and_then(Thread::is_following)
     }
 
