@@ -4714,6 +4714,32 @@ it. Windows/Linux show collapsed, expandable release notes; macOS keeps its AppK
 alert. If an installed updater cannot update itself, run the newer Windows Setup
 over the existing installation (do not uninstall). Never reuse a build number.
 
+### Desktop updates prepared ahead
+
+After a check finds an update the app can install, the app runs
+`caper-updater prepare` in the background while you keep using Caper. It
+downloads, verifies and unpacks the update exactly as `apply` would (patch or
+full archive, signed SHA-256, and on Mac `codesign` plus the team check) into
+`.<app>.prepare`, then renames it to `.<app>.ready` and records
+`{from_build, build, root}` in `.<app>.ready.json`, all beside the install. It
+reruns on every check and does nothing once that release is ready.
+
+`apply` first claims a ready update prepared from the installed build: it moves
+it to `.<app>.update`, checks it is a complete install (and its Mac signature
+again), and swaps it in without any network, so Restart to update closes Caper
+for about a second. Anything unusable, or prepared from another build, is
+deleted and `apply` downloads as before. `check` deletes a ready update prepared
+from another build. The app stops a running `prepare` before starting `apply`,
+which removes its partial stage.
+
+Quitting Caper normally (Quit Caper, or closing the window when it doesn't keep
+running) runs `apply --on-quit` when an update is ready: it installs once Caper exits and
+does not reopen it, so the next launch is already new. With nothing ready it does
+nothing. The Mac skips this during shutdown or logout; Windows does not quit
+through its normal path when the session ends. After a restart to update, every
+desktop app reopens its last space and channel, window size and position,
+drafts and call.
+
 ### Phone update notice
 
 Once TestFlight or Google Play has a release's phone build for testers,

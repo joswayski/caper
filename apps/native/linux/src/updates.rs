@@ -229,6 +229,16 @@ impl State {
 
 impl App {
     pub(super) fn start_updates(self: &Rc<Self>) {
+        // Quitting installs a prepared update once Caper has exited; a
+        // restart to update has already started the updater, so this skips.
+        if let Some(application) = self.ui.window.application() {
+            let app = Rc::downgrade(self);
+            application.connect_shutdown(move |_| {
+                if let Some(app) = app.upgrade() {
+                    app.updates.borrow_mut().install_on_quit();
+                }
+            });
+        }
         {
             let mut whats_new = self.whats_new.borrow_mut();
             let stored = self.prefs.get::<String>(whats_new.key());

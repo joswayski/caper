@@ -8,6 +8,11 @@ import Observation
 /// after launch and every 15 minutes; when the user accepts, the updater waits
 /// for Caper to quit, swaps in the new notarized app and reopens it.
 ///
+/// Once a check finds an update it can install, `caper-updater prepare`
+/// downloads, verifies and unpacks it beside the app while Caper keeps running,
+/// so Restart to update only swaps it in. Quitting Caper normally installs a
+/// prepared update without reopening (`installOnQuit`).
+///
 /// Update reviews live in the main window; operational failures remain alerts.
 @MainActor @Observable public final class AppUpdater {
     public typealias Update = DesktopUpdate
@@ -25,6 +30,14 @@ import Observation
     public private(set) var reviewRequest = 0
     public private(set) var lastSuccessfulCheck: Date?
     private var manualCheck = false
+    /// The background `prepare`, stopped before the updater swaps the app.
+    private var preparing: Process?
+    /// The available update is prepared beside the app.
+    private var prepared = false
+    /// Restart to update or install on quit already started the updater.
+    private var applying = false
+    /// A quit during shutdown or logout never starts the swap.
+    private var poweringOff = false
 
     static let firstCheckDelay: TimeInterval = 20
     static let checkInterval: TimeInterval = 15 * 60
@@ -161,6 +174,10 @@ import Observation
 
     public func start() {
         guard isAvailable, timer == nil else { return }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willPowerOffNotification,
+                                                          object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.poweringOff = true }
+        }
         firstCheckTask?.cancel()
         firstCheckTask = Task { @MainActor [weak self] in
             do { try await Task.sleep(for: .seconds(Self.firstCheckDelay)) } catch { return }
@@ -221,6 +238,8 @@ import Observation
             }
             lastSuccessfulCheck = Date()
             availableUpdate = parsed
+            // Checked again by prepare, which is a no-op once this release is ready.
+            if parsed?.canApply == true { prepareInBackground() } else { prepared = false }
             guard let update = availableUpdate else {
                 offeredUpdate = nil
                 if manual { inform("Caper is up to date", "\(installedVersion)\n\nNo newer published release is available.") }
@@ -261,9 +280,66 @@ import Observation
         return savedAt > 0 && age >= 0 && age < 10 * 60
     }
 
+    private func prepareInBackground() {
+        guard let updater, preparing == nil, !applying else { return }
+        let process = Process()
+        process.executableURL = updater
+        process.arguments = ["prepare", "--current-build", String(build), "--install", Bundle.main.bundleURL.path]
+        process.standardOutput = Pipe()
+        process.standardError = FileHandle.nullDevice
+        process.terminationHandler = { [weak self] finished in
+            let data = (finished.standardOutput as? Pipe)?.fileHandleForReading.readDataToEndOfFile() ?? Data()
+            let ready = finished.terminationStatus == 0 && Self.preparedOutput(data)
+            let pid = finished.processIdentifier
+            let owner = self
+            Task { @MainActor in owner?.finishPreparing(pid: pid, ready: ready) }
+        }
+        do { try process.run() } catch { return }
+        preparing = process
+    }
+
+    private func finishPreparing(pid: Int32, ready: Bool) {
+        guard preparing?.processIdentifier == pid else { return }
+        preparing = nil
+        prepared = ready
+    }
+
+    nonisolated static func preparedOutput(_ data: Data) -> Bool {
+        struct Output: Decodable { let prepared: Bool }
+        let line = data.split(separator: UInt8(ascii: "\n")).first ?? Data()
+        return (try? JSONDecoder().decode(Output.self, from: Data(line)))?.prepared == true
+    }
+
+    /// Ends a running prepare so it never touches the app while it is swapped.
+    private func stopPreparing() {
+        guard let process = preparing else { return }
+        preparing = nil
+        if process.isRunning {
+            process.terminate()
+            process.waitUntilExit()
+        }
+    }
+
+    /// Caper is quitting normally (not restarting to update): when an update is
+    /// prepared, the updater installs it once Caper exits, without reopening it.
+    public func installOnQuit() {
+        guard let updater, prepared, !applying, !poweringOff else { return }
+        stopPreparing()
+        let process = Process()
+        process.executableURL = updater
+        process.arguments = [
+            "apply", "--current-build", String(build),
+            "--install", Bundle.main.bundleURL.path,
+            "--wait-pid", String(ProcessInfo.processInfo.processIdentifier),
+            "--on-quit",
+        ]
+        applying = (try? process.run()) != nil
+    }
+
     /// Starts the updater, which waits for this process to exit, then quits.
     private func restart() {
         guard let updater else { return }
+        stopPreparing()
         let process = Process()
         process.executableURL = updater
         process.arguments = [
@@ -273,6 +349,7 @@ import Observation
         ]
         do {
             try process.run()
+            applying = true
             if NSApp.isActive {
                 UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.reopenInFrontKey)
                 // Lets the reopened copy take focus, if macOS still honors it

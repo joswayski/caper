@@ -2049,6 +2049,31 @@ impl App {
         self.render();
     }
 
+    fn landings(&self) -> caper_client::navigation::SpaceLandings {
+        caper_client::navigation::SpaceLandings::restore(
+            &self
+                .prefs
+                .get::<String>(caper_client::navigation::SpaceLandings::STORAGE_KEY)
+                .unwrap_or_default(),
+        )
+    }
+
+    /// The next launch, such as after a restart to update, opens here.
+    fn save_landing(&self, account: &str, space: &str, channel: &str) {
+        let mut landings = self.landings();
+        landings.set(
+            account,
+            caper_client::navigation::SpaceLanding {
+                space: space.to_owned(),
+                channel: Some(channel.to_owned()),
+            },
+        );
+        if let Some(json) = landings.to_json() {
+            self.prefs
+                .set(caper_client::navigation::SpaceLandings::STORAGE_KEY, json);
+        }
+    }
+
     fn establish(&self, state: &mut State, token: String, account: Account, spaces: Spaces) {
         state.epoch += 1;
         state.admin.feed_live = false;
@@ -2060,13 +2085,27 @@ impl App {
         state.token = Some(token);
         crate::rows::set_quick_reactions(account.quick_reactions());
         state.drafts.open_for(Some(&drafts_dir()), &account.id);
+        // The space and channel this account last had open (as web and the
+        // Mac do), else the first space and its first joined channel.
+        let saved = self.landings().get(&account.id).cloned();
         state.account = Some(account);
         state.set_spaces(spaces);
+        let landing = {
+            let ids: Vec<&str> = state.spaces.iter().map(|space| space.id.as_str()).collect();
+            caper_client::navigation::initial_space(&ids, saved.as_ref())
+        };
+        if let Some(saved) = saved
+            && landing.as_deref() == Some(saved.space.as_str())
+            && let Some(channel) = saved.channel
+        {
+            // Opened only while still joined; else the first joined one.
+            state.last_channel.entry(saved.space).or_insert(channel);
+        }
         let opening_space = if state.needs_profile() {
             state.profile_setup = true;
             state.page = Some(Page::Chat);
             None
-        } else if let Some(space) = state.spaces.first().map(|space| space.id.clone()) {
+        } else if let Some(space) = landing {
             // Show the Squishy Caper loading screen (also after signing in from
             // the sign-in page) until the landing space and channel arrive in
             // `navigation_prepared`.
@@ -6964,6 +7003,13 @@ impl App {
                             state
                                 .last_channel
                                 .insert(detail.space.id.clone(), history.channel.id.clone());
+                            if let Some(account) = &state.account {
+                                self.save_landing(
+                                    &account.id,
+                                    &detail.space.id,
+                                    &history.channel.id,
+                                );
+                            }
                         }
                         if state.direct.is_none() || state.channel_name.is_empty() {
                             state.channel_name = history.channel.name.clone();

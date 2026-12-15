@@ -179,6 +179,8 @@ final class CaperAppKitApp: NSObject, NSApplicationDelegate, NSMenuItemValidatio
 
     @objc private func leaveCall(_ sender: Any?) { if let model { VoicePresentation.leave(model) } }
 
+    /// A prepared update installs once Caper has exited.
+    func applicationWillTerminate(_ notification: Notification) { updater?.installOnQuit() }
     func applicationDidBecomeActive(_ notification: Notification) { syncReading(active: true) }
     func applicationDidResignActive(_ notification: Notification) { syncReading(active: false) }
     /// As Mac apps do, closing the window leaves Caper running (calls and

@@ -6,12 +6,17 @@
 //! whether a newer signed release exists. When the user accepts, the app
 //! starts `caper-updater apply` and quits; the updater swaps the new version in
 //! and reopens Caper. Development builds carry no build number and never check.
+//!
+//! Once a check finds an update this copy can install, the same thread runs
+//! `caper-updater prepare`, which downloads, verifies and unpacks it beside the
+//! install while Caper keeps running. Restart to update then only swaps it in,
+//! and quitting Caper normally installs it ([`Updates::install_on_quit`]).
 //! A restart that leaves a call saves a [`Rejoin`], and the reopened Caper
 //! joins that call again.
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
@@ -170,6 +175,8 @@ struct State {
     status: Status,
     reviewing: bool,
     show_after_check: bool,
+    /// The available update is prepared beside the install.
+    ready: bool,
 }
 
 impl State {
@@ -194,7 +201,18 @@ pub struct Updates {
     install: Option<Install>,
     state: Arc<Mutex<State>>,
     requests: Option<mpsc::Sender<()>>,
+    preparing: Arc<Mutex<Preparing>>,
+    /// Restart to update started the updater; quitting must not start another.
+    applying: bool,
     pub error: Option<String>,
+}
+
+/// The background `prepare` process, stopped before Caper hands the install
+/// to `apply` so the two never touch it at once.
+#[derive(Default)]
+struct Preparing {
+    child: Option<Child>,
+    stopped: bool,
 }
 
 #[derive(Clone)]
@@ -212,9 +230,11 @@ impl Updates {
 
     fn with_install(wake: impl Fn() + Send + 'static, install: Option<Install>) -> Self {
         let state = Arc::new(Mutex::new(State::default()));
+        let preparing = Arc::new(Mutex::new(Preparing::default()));
         let mut requests = None;
         if let Some(install) = install.clone() {
             let state = Arc::clone(&state);
+            let preparing = Arc::clone(&preparing);
             let (sender, receiver) = mpsc::channel();
             if std::thread::Builder::new()
                 .name("caper-update-check".into())
@@ -245,6 +265,7 @@ impl Updates {
                             wake();
                         }
                         let result = check(&install);
+                        let deferred = matches!(result, Ok(Outcome::Deferred));
                         let (changed, has_available) = {
                             let mut guard = state.lock().unwrap();
                             match result {
@@ -264,6 +285,17 @@ impl Updates {
                         if changed {
                             wake();
                         }
+                        let installable = !deferred
+                            && state
+                                .lock()
+                                .unwrap()
+                                .available
+                                .as_ref()
+                                .is_some_and(|available| available.can_apply);
+                        // Checked again by `prepare`, which is a no-op once
+                        // this release is ready.
+                        let ready = installable && prepare(&install, &preparing);
+                        state.lock().unwrap().ready = ready;
                         delay = if has_available {
                             CHECK_EVERY_WHEN_AVAILABLE
                         } else {
@@ -280,6 +312,8 @@ impl Updates {
             install,
             state,
             requests,
+            preparing,
+            applying: false,
             error: None,
         }
     }
@@ -293,8 +327,11 @@ impl Updates {
                 status: Status::Available,
                 reviewing: true,
                 show_after_check: false,
+                ready: false,
             })),
             requests: None,
+            preparing: Arc::default(),
+            applying: false,
             error: None,
         }
     }
@@ -382,6 +419,7 @@ impl Updates {
         let Some(install) = &self.install else {
             return false;
         };
+        stop_preparing(&self.preparing);
         let mut command = Command::new(&install.updater);
         // The updater and the copy it reopens inherit these.
         if in_front {
@@ -408,12 +446,114 @@ impl Updates {
             .stderr(Stdio::null());
         hide_console(&mut command);
         match command.spawn() {
-            Ok(_) => true,
+            Ok(_) => {
+                self.applying = true;
+                true
+            }
             Err(error) => {
+                self.preparing.lock().unwrap().stopped = false;
                 self.error = Some(format!("Could not start the update: {error}"));
                 false
             }
         }
+    }
+
+    /// Caper is quitting normally (not restarting to update): when an update
+    /// is prepared, starts the updater to install it once this process exits,
+    /// without reopening Caper. The next launch is the new version.
+    pub fn install_on_quit(&mut self) {
+        let Some(install) = &self.install else {
+            return;
+        };
+        if self.applying || !self.state.lock().unwrap().ready {
+            return;
+        }
+        stop_preparing(&self.preparing);
+        let mut command = Command::new(&install.updater);
+        command
+            .env_remove(REOPEN_IN_FRONT)
+            .arg("apply")
+            .arg("--current-build")
+            .arg(install.build.to_string())
+            .arg("--install")
+            .arg(&install.folder)
+            .arg("--wait-pid")
+            .arg(std::process::id().to_string())
+            .arg("--on-quit")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        hide_console(&mut command);
+        self.applying = command.spawn().is_ok();
+    }
+}
+
+/// Runs `caper-updater prepare` and reports whether the update is ready.
+/// [`stop_preparing`] ends it early.
+fn prepare(install: &Install, preparing: &Mutex<Preparing>) -> bool {
+    #[derive(Deserialize)]
+    struct Output {
+        prepared: bool,
+    }
+    {
+        let mut slot = preparing.lock().unwrap();
+        if slot.stopped {
+            return false;
+        }
+        let mut command = Command::new(&install.updater);
+        command
+            .arg("prepare")
+            .arg("--current-build")
+            .arg(install.build.to_string())
+            .arg("--install")
+            .arg(&install.folder)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        hide_console(&mut command);
+        match command.spawn() {
+            Ok(child) => slot.child = Some(child),
+            Err(_) => return false,
+        }
+    }
+    loop {
+        let mut slot = preparing.lock().unwrap();
+        let Some(child) = slot.child.as_mut() else {
+            return false; // Stopped.
+        };
+        match child.try_wait() {
+            Ok(None) => {}
+            Ok(Some(_)) => {
+                // Exited: collecting its output does not wait.
+                let Ok(output) = slot.child.take().unwrap().wait_with_output() else {
+                    return false;
+                };
+                let line = output
+                    .stdout
+                    .split(|byte| *byte == b'\n')
+                    .next()
+                    .unwrap_or_default();
+                return output.status.success()
+                    && serde_json::from_slice::<Output>(line).is_ok_and(|output| output.prepared);
+            }
+            Err(_) => {
+                slot.child = None;
+                return false;
+            }
+        }
+        drop(slot);
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// Ends a running `prepare` and keeps another from starting. Its partial
+/// stage is replaced by the next prepare or removed by `apply`.
+fn stop_preparing(preparing: &Mutex<Preparing>) {
+    let mut slot = preparing.lock().unwrap();
+    slot.stopped = true;
+    if let Some(mut child) = slot.child.take() {
+        child.kill().ok();
+        child.wait().ok();
     }
 }
 
@@ -773,6 +913,74 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(matches!(updates.status(), Status::Failed(_)));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_quit_installs_a_prepared_update_once_and_never_after_a_restart() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::Instant;
+        let folder = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&folder).unwrap();
+        let calls = folder.join("calls");
+        let updater = folder.join("updater");
+        std::fs::write(
+            &updater,
+            format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\ncase $1 in\n\
+                 check) echo '{{\"update\":true,\"version\":\"0.1.19\",\"can_apply\":true}}' ;;\n\
+                 prepare) echo '{{\"prepared\":true,\"build\":19}}' ;;\nesac\n",
+                calls.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&updater, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let start = || {
+            let mut updates = Updates::with_install(
+                || {},
+                Some(Install {
+                    build: 18,
+                    updater: updater.clone(),
+                    folder: folder.clone(),
+                }),
+            );
+            updates.check_now();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !updates.state.lock().unwrap().ready {
+                assert!(Instant::now() < deadline, "the update was never prepared");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            updates
+        };
+        let applies = || {
+            // Give a wrongly started second updater time to log itself.
+            std::thread::sleep(Duration::from_millis(300));
+            std::fs::read_to_string(&calls)
+                .unwrap_or_default()
+                .lines()
+                .filter(|line| line.starts_with("apply"))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+
+        let mut updates = start();
+        updates.install_on_quit();
+        updates.install_on_quit();
+        let quit = applies();
+        assert_eq!(quit.len(), 1, "{quit:?}");
+        assert!(quit[0].ends_with("--on-quit"), "{}", quit[0]);
+        drop(updates);
+
+        // Restart to update already started the updater, which reopens Caper.
+        std::fs::remove_file(&calls).unwrap();
+        let mut updates = start();
+        assert!(updates.apply(false, None));
+        updates.install_on_quit();
+        let restart = applies();
+        assert_eq!(restart.len(), 1, "{restart:?}");
+        assert!(!restart[0].contains("--on-quit"), "{}", restart[0]);
+        drop(updates);
+        std::fs::remove_dir_all(folder).ok();
     }
 
     #[test]

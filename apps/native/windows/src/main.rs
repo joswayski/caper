@@ -7609,6 +7609,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 with_app(|a| {
                     a.flush_empty_squishy();
                     a.tray.hide();
+                    // A prepared update installs once Caper has exited.
+                    a.updates.install_on_quit();
                 });
                 caper_client::background::dismiss();
                 let _ = RevokeDragDrop(hwnd);

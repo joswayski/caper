@@ -2134,7 +2134,8 @@ impl Live {
         self.rebuilt()
     }
 
-    /// Opens the account's first space; its first joined channel follows.
+    /// Opens the space and channel this account last had open (as web and
+    /// the Mac do), else its first space and first joined channel.
     fn open(
         &mut self,
         token: String,
@@ -2154,7 +2155,16 @@ impl Live {
             .or(account.username)
             .unwrap_or_default();
         self.account_name.clone_from(&self.name);
-        let space = spaces.spaces.first().map(|s| s.id.clone());
+        let saved = self.landings().get(&account.id).cloned();
+        let ids: Vec<&str> = spaces.spaces.iter().map(|s| s.id.as_str()).collect();
+        let space = caper_client::navigation::initial_space(&ids, saved.as_ref());
+        if let Some(saved) = saved
+            && space.as_deref() == Some(saved.space.as_str())
+            && let Some(channel) = saved.channel
+        {
+            // Opened only while still joined; else the first joined one.
+            self.last_channel.entry(saved.space).or_insert(channel);
+        }
         // Uploads are offered once the server's usage answers.
         self.worker.send(Command::AssetUsage {
             token: token.clone(),
@@ -6956,6 +6966,33 @@ impl Live {
         }
     }
 
+    fn landings(&self) -> caper_client::navigation::SpaceLandings {
+        caper_client::navigation::SpaceLandings::restore(
+            self.preferences
+                .get(caper_client::navigation::SpaceLandings::STORAGE_KEY)
+                .unwrap_or_default(),
+        )
+    }
+
+    /// The next launch, such as after a restart to update, opens here.
+    fn save_landing(&mut self, space: &str, channel: &str) {
+        let Some(account) = self.account_id.clone() else {
+            return;
+        };
+        let mut landings = self.landings();
+        landings.set(
+            &account,
+            caper_client::navigation::SpaceLanding {
+                space: space.to_owned(),
+                channel: Some(channel.to_owned()),
+            },
+        );
+        if let Some(json) = landings.to_json() {
+            self.preferences
+                .set(caper_client::navigation::SpaceLandings::STORAGE_KEY, json);
+        }
+    }
+
     /// Restart to update: the reopened Caper joins this call again.
     pub fn save_rejoin(&mut self) {
         if let Some(rejoin) = self.voice.rejoin() {
@@ -7674,6 +7711,7 @@ impl Live {
                     {
                         self.last_channel
                             .insert(d.space.id.clone(), channel.clone());
+                        self.save_landing(&d.space.id, &channel);
                     }
                     self.direct = direct.then(|| channel.clone());
                     self.direct_name.clone_from(&history.channel.name);

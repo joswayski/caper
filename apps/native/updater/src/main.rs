@@ -8,6 +8,11 @@
 //! downloads and verifies the archive, waits for the app to exit, swaps the new
 //! copy in, and reopens Caper.
 //!
+//! While the app keeps running, `prepare` downloads, verifies and unpacks the
+//! update beside the install ahead of time, so `apply` only swaps it in. With
+//! `--on-quit`, `apply` installs a prepared update after a normal quit and does
+//! not reopen Caper.
+//!
 //! Release tooling uses `sign`, `public-key`, `verify`, `sign-mldsa`,
 //! `mldsa-public-key`, and `verify-mldsa` with the Ed25519 and ML-DSA-65 keys
 //! kept in AWS Secrets Manager. The Ed25519 public key is compiled in from
@@ -46,6 +51,7 @@ const MAX_ARCHIVE_BYTES: u64 = 1024 * 1024 * 1024;
 const EXIT_WAIT: Duration = Duration::from_secs(60);
 /// Set on the relocated copy so it does not relocate again.
 const RELOCATED_FLAG: &str = "--relocated";
+const ON_QUIT_FLAG: &str = "--on-quit";
 /// Name prefix of the relocated updater's temporary folder.
 const RELOCATION_PREFIX: &str = "caper-updater-";
 
@@ -86,6 +92,7 @@ fn run(args: &[OsString]) -> Result<()> {
             }
             result => result,
         },
+        "prepare" => prepare_ahead(&options),
         "apply" => apply(&options, args),
         "sign" => sign(&options),
         "public-key" => public_key(&options),
@@ -100,7 +107,7 @@ fn run(args: &[OsString]) -> Result<()> {
 }
 
 fn usage() -> Box<dyn std::error::Error> {
-    "usage: caper-updater check --current-build N | apply --current-build N --install PATH --wait-pid PID | sign --key PEM --manifest FILE | public-key --key PEM | verify --public-key B64 [--mldsa-public-key B64] --manifest FILE | sign-mldsa --seed-file PATH --manifest FILE | mldsa-public-key --seed-file PATH | verify-mldsa --mldsa-public-key B64 --manifest FILE | delta --platform P --base ARCHIVE --from-build N --target ARCHIVE --to-build N --output FILE | rebuild --platform P --patch FILE --from-build N --to-build N --install PATH --output DIR".into()
+    "usage: caper-updater check --current-build N | prepare --current-build N --install PATH | apply --current-build N --install PATH --wait-pid PID [--on-quit] | sign --key PEM --manifest FILE | public-key --key PEM | verify --public-key B64 [--mldsa-public-key B64] --manifest FILE | sign-mldsa --seed-file PATH --manifest FILE | mldsa-public-key --seed-file PATH | verify-mldsa --mldsa-public-key B64 --manifest FILE | delta --platform P --base ARCHIVE --from-build N --target ARCHIVE --to-build N --output FILE | rebuild --platform P --patch FILE --from-build N --to-build N --install PATH --output DIR".into()
 }
 
 #[derive(Default)]
@@ -115,6 +122,9 @@ struct Options {
     public_key: Option<String>,
     mldsa_public_key: Option<String>,
     relocated: bool,
+    /// `apply` after a normal quit: installs only a prepared update and
+    /// never reopens Caper.
+    on_quit: bool,
     platform: Option<String>,
     base: Option<PathBuf>,
     target: Option<PathBuf>,
@@ -132,6 +142,10 @@ impl Options {
             let flag = flag.to_str().ok_or("arguments must be UTF-8 flags")?;
             if flag == RELOCATED_FLAG {
                 options.relocated = true;
+                continue;
+            }
+            if flag == ON_QUIT_FLAG {
+                options.on_quit = true;
                 continue;
             }
             let value = args.next().ok_or_else(|| format!("{flag} needs a value"))?;
@@ -242,6 +256,17 @@ fn check(options: &Options) -> Result<()> {
             patch: None,
         });
     };
+    // An update prepared for another installed build (one installed by hand,
+    // or the one this replaced) can never be used: free its disk space.
+    let install = options
+        .install
+        .as_deref()
+        .map(|path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()));
+    if let Some(install) = install.as_deref()
+        && read_ready(install).is_some_and(|ready| ready.from_build != current)
+    {
+        discard_ready(install);
+    }
     let client = http()?;
     let manifest = fetch_manifest(&client, key, compiled_mldsa_public_key())?;
     let can_apply = options.install.as_deref().map(|install| {
@@ -388,6 +413,17 @@ fn apply(options: &Options, args: &[OsString]) -> Result<()> {
         "updating {} from build {current}",
         install.display()
     ));
+    // Taken (and on Mac, its signature checked) while the app is still
+    // closing: a prepared update needs no network and swaps in at once.
+    let prepared = claim_ready(layout, &install, current);
+    if options.on_quit && prepared.is_none() {
+        // Nothing to install after a quit: no failure notice, no reopening.
+        if let Ok(path) = install::sibling(&install, "update-error") {
+            fs::remove_file(path).ok();
+        }
+        remove_relocated_copy();
+        return Ok(());
+    }
     if let Some(pid) = options.wait_pid
         && let Err(error) = wait_for_exit(pid, EXIT_WAIT)
     {
@@ -398,18 +434,188 @@ fn apply(options: &Options, args: &[OsString]) -> Result<()> {
     // The app has already quit. A failed download, verification or swap must
     // still reopen the working install instead of leaving Caper closed.
     let result = (|| -> Result<()> {
-        let key = PUBLIC_KEY.ok_or("this build has no update key")?;
-        let client = http()?;
-        let manifest = fetch_manifest(&client, key, compiled_mldsa_public_key())?;
-        let artifact = manifest
-            .update_for(platform, current)
-            .ok_or("no newer build for this platform")?;
-        // A fresh private folder, removed on drop: a predictable path in a
-        // shared /tmp could be pre-created or swapped between hashing and
-        // unpacking by another local user.
-        let download_folder = private_temp_folder("caper-update-")?;
         let stage = install::sibling(&install, "update")?;
-        let replacement = prepare(
+        let (replacement, build) = match prepared {
+            Some(ready) => (ready.root, ready.build),
+            None => {
+                let key = PUBLIC_KEY.ok_or("this build has no update key")?;
+                let client = http()?;
+                let manifest = fetch_manifest(&client, key, compiled_mldsa_public_key())?;
+                let artifact = manifest
+                    .update_for(platform, current)
+                    .ok_or("no newer build for this platform")?;
+                // A fresh private folder, removed on drop: a predictable path in a
+                // shared /tmp could be pre-created or swapped between hashing and
+                // unpacking by another local user.
+                let download_folder = private_temp_folder("caper-update-")?;
+                let replacement = prepare(
+                    &client,
+                    &Target {
+                        layout,
+                        platform,
+                        build: manifest.build,
+                        artifact,
+                    },
+                    current,
+                    &install,
+                    &stage,
+                    download_folder.path(),
+                )?;
+                (replacement, manifest.build)
+            }
+        };
+        let old = install::swap(&install, &replacement)
+            .map_err(|error| format!("Could not replace the installed app: {error}"))?;
+        log(&format!("installed build {build}"));
+        install::remove_if_present(&stage).ok();
+        // A background prepare the app stopped before quitting.
+        if let Ok(partial) = install::sibling(&install, "prepare") {
+            install::remove_if_present(&partial).ok();
+        }
+        install::remove_if_present(&old).ok();
+        Ok(())
+    })();
+    if let Err(error) = &result {
+        log(&format!(
+            "update failed: {error}; keeping the installed app"
+        ));
+        record_failure(&install, current, &error.to_string());
+    } else if let Ok(path) = install::sibling(&install, "update-error") {
+        fs::remove_file(path).ok();
+    }
+    // After a quit, the next launch opens whichever build is installed.
+    let relaunched = if options.on_quit {
+        Ok(())
+    } else {
+        relaunch(layout, &install)
+    };
+    remove_relocated_copy();
+    relaunched?;
+    result
+}
+
+/// An update `prepare` staged beside the install, recorded in
+/// `.<install>.ready.json` once `.<install>.ready` holds the verified build.
+#[derive(Serialize, Deserialize)]
+struct Ready {
+    /// The installed build it was prepared from; any other install ignores it.
+    from_build: u64,
+    build: u64,
+    /// The new app's folder inside the ready folder: one name, or empty when
+    /// the ready folder is the app (Windows).
+    root: String,
+}
+
+impl Ready {
+    fn root_in(&self, folder: &Path) -> PathBuf {
+        if self.root.is_empty() {
+            folder.to_path_buf()
+        } else {
+            folder.join(&self.root)
+        }
+    }
+}
+
+fn read_ready(install: &Path) -> Option<Ready> {
+    let file = fs::File::open(install::sibling(install, "ready.json").ok()?).ok()?;
+    let ready: Ready = serde_json::from_reader(file.take(16 * 1024)).ok()?;
+    let mut parts = Path::new(&ready.root).components();
+    let one_name = matches!(
+        (parts.next(), parts.next()),
+        (None, _) | (Some(std::path::Component::Normal(_)), None)
+    );
+    one_name.then_some(ready)
+}
+
+/// The build prepared for this installed build, if one is ready.
+fn ready_build(install: &Path, current: u64) -> Option<u64> {
+    let ready = read_ready(install)?;
+    let folder = install::sibling(install, "ready").ok()?;
+    (ready.from_build == current && ready.root_in(&folder).is_dir()).then_some(ready.build)
+}
+
+fn discard_ready(install: &Path) {
+    for suffix in ["ready.json", "ready"] {
+        if let Ok(path) = install::sibling(install, suffix) {
+            install::remove_if_present(&path).ok();
+        }
+    }
+}
+
+/// A prepared update, moved to `apply`'s own stage.
+struct Claimed {
+    root: PathBuf,
+    build: u64,
+}
+
+/// Takes the update prepared for `current`, if any. Moving it out of the
+/// ready folder first means a `prepare` still running cannot replace it
+/// during the swap. Anything unusable is discarded and `apply` downloads.
+fn claim_ready(layout: Layout, install: &Path, current: u64) -> Option<Claimed> {
+    let ready = read_ready(install)?;
+    let claimed = (|| -> Result<Claimed> {
+        if ready.from_build != current {
+            return Err("it was prepared for another build".into());
+        }
+        let stage = install::sibling(install, "update")?;
+        install::remove_if_present(&stage)?;
+        fs::rename(install::sibling(install, "ready")?, &stage)?;
+        let root = ready.root_in(&stage);
+        if !install::is_self_contained(layout, &root) {
+            return Err("it is incomplete".into());
+        }
+        if layout == Layout::MacBundle {
+            install::check_mac_signature(install, &root)?;
+        }
+        Ok(Claimed {
+            root,
+            build: ready.build,
+        })
+    })();
+    discard_ready(install);
+    match claimed {
+        Ok(claimed) => {
+            log(&format!("using the prepared build {}", claimed.build));
+            Some(claimed)
+        }
+        Err(error) => {
+            log(&format!("not using the prepared update: {error}"));
+            if let Ok(stage) = install::sibling(install, "update") {
+                install::remove_if_present(&stage).ok();
+            }
+            None
+        }
+    }
+}
+
+/// `prepare`: stages the newest update beside the install while Caper keeps
+/// running, with the same verification as `apply`. Prints
+/// `{"prepared":true,"build":N}`, or `{"prepared":false}` when there is none.
+fn prepare_ahead(options: &Options) -> Result<()> {
+    let current = options
+        .current_build
+        .ok_or("prepare needs --current-build")?;
+    let install = options
+        .install
+        .as_deref()
+        .ok_or("prepare needs --install")?;
+    let install = fs::canonicalize(install)?;
+    let platform = manifest::current_platform().ok_or("unsupported platform")?;
+    let layout = Layout::for_platform(platform).ok_or("unsupported platform")?;
+    let key = PUBLIC_KEY.ok_or("this build has no update key")?;
+    if !install::can_replace(layout, &install) {
+        return Err("this install cannot update itself".into());
+    }
+    let client = http()?;
+    let manifest = fetch_manifest(&client, key, compiled_mldsa_public_key())?;
+    let Some(artifact) = manifest.update_for(platform, current) else {
+        discard_ready(&install);
+        return print_json(&serde_json::json!({"prepared": false}));
+    };
+    if ready_build(&install, current) != Some(manifest.build) {
+        let downloads = private_temp_folder("caper-update-")?;
+        let stage = install::sibling(&install, "prepare")?;
+        let staged = prepare(
             &client,
             &Target {
                 layout,
@@ -420,25 +626,48 @@ fn apply(options: &Options, args: &[OsString]) -> Result<()> {
             current,
             &install,
             &stage,
-            download_folder.path(),
-        )?;
-        let old = install::swap(&install, &replacement)
-            .map_err(|error| format!("Could not replace the installed app: {error}"))?;
-        log(&format!("installed build {}", manifest.build));
-        install::remove_if_present(&stage).ok();
-        install::remove_if_present(&old).ok();
-        Ok(())
-    })();
-    if let Err(error) = &result {
-        log(&format!("update failed: {error}; reopening installed app"));
-        record_failure(&install, current, &error.to_string());
-    } else if let Ok(path) = install::sibling(&install, "update-error") {
-        fs::remove_file(path).ok();
+            downloads.path(),
+        )
+        .and_then(|root| publish_ready(&install, &stage, &root, current, manifest.build));
+        if let Err(error) = staged {
+            install::remove_if_present(&stage).ok();
+            log(&format!(
+                "could not prepare build {}: {error}",
+                manifest.build
+            ));
+            return Err(error);
+        }
+        log(&format!("prepared build {}", manifest.build));
     }
-    let relaunched = relaunch(layout, &install);
-    remove_relocated_copy();
-    relaunched?;
-    result
+    print_json(&serde_json::json!({"prepared": true, "build": manifest.build}))
+}
+
+/// Moves a finished stage to the ready folder, then records it.
+fn publish_ready(
+    install: &Path,
+    stage: &Path,
+    root: &Path,
+    from_build: u64,
+    build: u64,
+) -> Result<()> {
+    let root = root
+        .strip_prefix(stage)?
+        .to_str()
+        .ok_or("the prepared app has a non-UTF-8 name")?
+        .to_owned();
+    discard_ready(install);
+    fs::rename(stage, install::sibling(install, "ready")?)?;
+    let partial = install::sibling(install, "ready.json.partial")?;
+    fs::write(
+        &partial,
+        serde_json::to_vec(&Ready {
+            from_build,
+            build,
+            root,
+        })?,
+    )?;
+    fs::rename(&partial, install::sibling(install, "ready.json")?)?;
+    Ok(())
 }
 
 /// The release `apply` installs.
@@ -1880,6 +2109,50 @@ mod tests {
             ];
             assert_eq!(run(responses, &installed), new);
         }
+    }
+
+    #[test]
+    fn a_prepared_update_is_used_only_by_the_build_it_was_prepared_from() {
+        let work = tempfile::tempdir().unwrap();
+        let install = work.path().join("Caper");
+        let app = |folder: &Path, exe: &str| {
+            fs::create_dir_all(folder).unwrap();
+            fs::write(folder.join("Caper.exe"), exe).unwrap();
+            fs::write(folder.join("caper-updater.exe"), b"updater").unwrap();
+        };
+        app(&install, "old");
+        let publish = |exe: &str| {
+            let stage = install::sibling(&install, "prepare").unwrap();
+            app(&stage, exe);
+            publish_ready(&install, &stage, &stage, 4, 5).unwrap();
+            assert!(!stage.exists());
+        };
+        publish("new");
+        assert_eq!(ready_build(&install, 4), Some(5));
+        assert_eq!(ready_build(&install, 3), None);
+
+        // Another installed build discards it instead of installing it.
+        assert!(claim_ready(Layout::WindowsFolder, &install, 3).is_none());
+        assert!(read_ready(&install).is_none());
+        assert!(!install::sibling(&install, "ready").unwrap().exists());
+
+        publish("new");
+        let claimed = claim_ready(Layout::WindowsFolder, &install, 4).unwrap();
+        assert_eq!(claimed.build, 5);
+        assert_eq!(fs::read(claimed.root.join("Caper.exe")).unwrap(), b"new");
+        // Claimed once: a second apply has nothing prepared.
+        assert!(read_ready(&install).is_none());
+        assert!(claim_ready(Layout::WindowsFolder, &install, 4).is_none());
+
+        // A record pointing outside the ready folder is never read.
+        publish("new");
+        fs::write(
+            install::sibling(&install, "ready.json").unwrap(),
+            br#"{"from_build":4,"build":5,"root":"../Caper"}"#,
+        )
+        .unwrap();
+        assert!(claim_ready(Layout::WindowsFolder, &install, 4).is_none());
+        assert_eq!(fs::read(install.join("Caper.exe")).unwrap(), b"old");
     }
 
     fn program_with_edit(program: &[u8]) -> Vec<u8> {
