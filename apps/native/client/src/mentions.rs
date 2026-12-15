@@ -575,7 +575,8 @@ mod tests {
         let mentions = [
             user("user00000001", "alice"),
             entry("everyone", None, None),
-            entry("role", Some("r"), Some("bob")),
+            // A kind this client doesn't know stays plain.
+            entry("unknown", Some("r"), Some("bob")),
         ];
         let text = "hey @Alice's (@alice) @everyone @here @bob bob@alice.com x/@alice @@alice @al";
         assert_eq!(pills(text, &mentions), ["@Alice", "@alice", "@everyone"]);
@@ -585,6 +586,8 @@ mod tests {
             "specials need their own entries (DMs never have them)"
         );
         assert_eq!(pills("@here now", &[entry("here", None, None)]), ["@here"]);
+        let role = [entry("role", Some("r"), Some("Night Owls"))];
+        assert_eq!(pills("@night_owls @night", &role), ["@night_owls"]);
         let long = format!("@{} @alice", "a".repeat(33));
         assert_eq!(pills(&long, &mentions), ["@alice"]);
         assert_eq!(pills("é @ALICE ✨", &mentions), ["@ALICE"]);

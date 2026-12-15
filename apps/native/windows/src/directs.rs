@@ -1601,7 +1601,11 @@ impl App {
             self.dm_menu_changed();
             if let (Scope::Space(space), Some(live)) = (&scope, self.live.as_mut()) {
                 live.mark_space_read(space);
-                self.invalidate_all();
+                // Its rail badge and channel dots clear at once.
+                self.dirty.rail = true;
+                self.dirty.sidebar = true;
+                self.events |= crate::EV_ROWS;
+                self.need = true;
             }
             return;
         }

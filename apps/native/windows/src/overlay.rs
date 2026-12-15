@@ -570,6 +570,7 @@ impl Part {
             Self::SpaceEmoji(k) => 260_000 + k as usize,
             Self::Roles(k) => 300_000 + k as usize,
             Self::TypingEmoji(k) => 310_000 + k as usize,
+            Self::EditAttachment(k) => 320_000 + k,
         }
     }
 
@@ -3250,7 +3251,8 @@ impl App {
             | Part::SpaceEmoji(_)
             | Part::Schedule(_)
             | Part::Roles(_)
-            | Part::TypingEmoji(_) => {}
+            | Part::TypingEmoji(_)
+            | Part::EditAttachment(_) => {}
         }
         self.dialog_changed();
         if let Err(e) = self.drain_live() {

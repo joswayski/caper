@@ -742,7 +742,9 @@ final class APIClientTests: XCTestCase {
         XCTAssertEqual(chat.messages.filter { $0.threadRootId == root.id }.map(\.id), [older.id, latest.id])
         // A new authorized history replaces reply rows and must discard their cache.
         await chat.preview(history: history)
-        MockURLProtocol.handler = { _ in
+        MockURLProtocol.handler = { request in
+            // Opening also reads the thread's follow state; only history counts.
+            guard request.url?.path.hasSuffix("/thread") == true else { throw URLError(.badURL) }
             threadRequests += 1
             return (200, try JSONEncoder().encode(ThreadHistory(root: root, messages: [], cursor: "3", hasMore: false, hasNewer: false)))
         }
