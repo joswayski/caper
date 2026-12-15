@@ -54,8 +54,9 @@ async fn run(environment: &RuntimeEnvironment) -> Result<(), String> {
     match (args.next().as_deref(), args.next()) {
         (Some("--migrate"), None) => return caper_api::migrate_database(environment).await,
         (Some("--gateway"), None) => return run_gateway(environment).await,
+        (Some("--worker"), None) => return run_worker(environment).await,
         (None, None) => {}
-        _ => return Err("usage: caper-api [--migrate|--gateway]".into()),
+        _ => return Err("usage: caper-api [--migrate|--gateway|--worker]".into()),
     }
     let config = Config::from_env(environment)?;
     let bind = config.bind;
@@ -66,6 +67,7 @@ async fn run(environment: &RuntimeEnvironment) -> Result<(), String> {
     state.enable_shared_media(environment).await?;
     state.enable_chat(environment).await?;
     state.enable_assets(environment)?;
+    state.enable_search(environment)?;
     state.enable_klipy(environment)?;
     state.enable_notifications(environment)?;
     spawn_cleanup(state.clone());
@@ -127,6 +129,48 @@ async fn run_gateway(environment: &RuntimeEnvironment) -> Result<(), String> {
     )
     .await
     .map_err(|_| "chat gateway drain failed".to_owned())
+}
+
+async fn run_worker(environment: &RuntimeEnvironment) -> Result<(), String> {
+    let bind = environment
+        .get("WORKER_BIND")
+        .unwrap_or_else(|| "0.0.0.0:3003".into());
+    let listener = tokio::net::TcpListener::bind(&bind)
+        .await
+        .map_err(|_| "could not bind worker health listener")?;
+    let pool = caper_api::connect_runtime_database(environment).await?;
+    caper_api::start_worker_loops(&pool, environment).await?;
+    tracing::info!(
+        event_name = "caper_worker_started",
+        %bind,
+        "caper background worker started"
+    );
+    let ready_pool = pool.clone();
+    let router = axum::Router::new()
+        .route(
+            "/health",
+            axum::routing::get(|| async { axum::http::StatusCode::NO_CONTENT }),
+        )
+        .route(
+            "/readyz",
+            axum::routing::get(move || {
+                let pool = ready_pool.clone();
+                async move {
+                    if sqlx::query_scalar::<_, i32>("SELECT 1")
+                        .fetch_one(&pool)
+                        .await
+                        .is_ok()
+                    {
+                        axum::http::StatusCode::NO_CONTENT
+                    } else {
+                        axum::http::StatusCode::SERVICE_UNAVAILABLE
+                    }
+                }
+            }),
+        );
+    serve_with_drain(listener, router, shutdown_signal())
+        .await
+        .map_err(|_| "caper worker drain failed".to_owned())
 }
 
 async fn serve_with_drain(

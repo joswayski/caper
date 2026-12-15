@@ -804,6 +804,30 @@ impl Assets {
         self.quota_bytes
     }
 
+    /// Downloads a stored R2 object up to `max_bytes` for background workers
+    /// (such as search indexing and multimodal embeddings).
+    pub(crate) async fn download_object(&self, key: &str, max_bytes: usize) -> Result<Vec<u8>, ()> {
+        let mut response = self
+            .r2
+            .http
+            .get(self.r2.presign("GET", key, 180, &[]))
+            .timeout(Duration::from_secs(60))
+            .send()
+            .await
+            .map_err(|_| ())?;
+        if !response.status().is_success() {
+            return Err(());
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_| ())? {
+            if bytes.len().saturating_add(chunk.len()) > max_bytes {
+                return Err(());
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(bytes)
+    }
+
     pub(crate) fn compression(&self) -> Compression {
         self.compression.clone()
     }

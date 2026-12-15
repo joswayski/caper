@@ -8,11 +8,479 @@ use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
 const DEFAULT_BASE_URL: &str = "https://openrouter.ai/api/v1";
+const DEFAULT_GOOGLE_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
 /// Tried in order: a later model only runs when an earlier one fails.
 const DEFAULT_TRANSCRIBE_MODELS: &str = "microsoft/mai-transcribe-2.5,elevenlabs/scribe-v2";
+const DEFAULT_OPENROUTER_EMBED_MODELS: &str = "google/gemini-embedding-2";
+const DEFAULT_GOOGLE_EMBED_MODELS: &str = "gemini-embedding-2";
+pub(crate) const DEFAULT_EMBED_DIMS: usize = 768;
+const MIN_EMBED_DIMS: usize = 128;
+const MAX_EMBED_DIMS: usize = 3072;
 const TIMEOUT: Duration = Duration::from_secs(180);
 /// Bounds what is kept from a provider body that is not JSON.
 const MAX_ERROR_TEXT: usize = 2_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EmbedProvider {
+    OpenRouter,
+    Google,
+}
+
+impl EmbedProvider {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::OpenRouter => "openrouter",
+            Self::Google => "google",
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Embedder {
+    http: reqwest::Client,
+    provider: EmbedProvider,
+    base_url: String,
+    api_key: String,
+    models: Vec<String>,
+    dimensions: usize,
+}
+
+impl Embedder {
+    /// Configurable multimodal embedder.
+    /// - `AI_EMBED_PROVIDER`: `openrouter` (default) or `google`
+    /// - `AI_EMBED_MODEL` / `AI_EMBED_MODELS`: comma-separated fallback list
+    /// - `AI_EMBED_DIMS`: output dimensions (default 768)
+    /// - `AI_EMBED_BASE_URL`: optional gateway override
+    pub(crate) fn from_env(environment: &RuntimeEnvironment) -> Result<Option<Self>, String> {
+        let provider = match environment
+            .get("AI_EMBED_PROVIDER")
+            .map(|v| v.trim().to_ascii_lowercase())
+            .filter(|v| !v.is_empty())
+            .as_deref()
+        {
+            None | Some("openrouter") => EmbedProvider::OpenRouter,
+            Some("google") | Some("gemini") => EmbedProvider::Google,
+            Some(_) => return Err("AI_EMBED_PROVIDER must be 'openrouter' or 'google'".into()),
+        };
+
+        let api_key = match provider {
+            EmbedProvider::OpenRouter => environment
+                .get("AI_EMBED_API_KEY")
+                .or_else(|| environment.get("OPENROUTER_API_KEY")),
+            EmbedProvider::Google => environment
+                .get("AI_EMBED_API_KEY")
+                .or_else(|| environment.get("GEMINI_API_KEY"))
+                .or_else(|| environment.get("GOOGLE_API_KEY")),
+        }
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty());
+
+        let Some(api_key) = api_key else {
+            return Ok(None);
+        };
+
+        let base_url = environment
+            .get("AI_EMBED_BASE_URL")
+            .or_else(|| match provider {
+                EmbedProvider::OpenRouter => environment.get("AI_BASE_URL"),
+                EmbedProvider::Google => None,
+            })
+            .map(|v| v.trim().trim_end_matches('/').to_owned())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| match provider {
+                EmbedProvider::OpenRouter => DEFAULT_BASE_URL.into(),
+                EmbedProvider::Google => DEFAULT_GOOGLE_BASE_URL.into(),
+            });
+        if !base_url.starts_with("https://") && !loopback(&base_url) {
+            return Err("AI_EMBED_BASE_URL must use https".into());
+        }
+
+        let configured_models = environment
+            .get("AI_EMBED_MODELS")
+            .or_else(|| environment.get("AI_EMBED_MODEL"))
+            .unwrap_or_default();
+        let mut model_list = models(&configured_models);
+        if model_list.is_empty() {
+            model_list = models(match provider {
+                EmbedProvider::OpenRouter => DEFAULT_OPENROUTER_EMBED_MODELS,
+                EmbedProvider::Google => DEFAULT_GOOGLE_EMBED_MODELS,
+            });
+        }
+
+        let dimensions = match environment.get("AI_EMBED_DIMS") {
+            None => DEFAULT_EMBED_DIMS,
+            Some(value) if value.trim().is_empty() => DEFAULT_EMBED_DIMS,
+            Some(value) => value
+                .trim()
+                .parse::<usize>()
+                .ok()
+                .filter(|&d| (MIN_EMBED_DIMS..=MAX_EMBED_DIMS).contains(&d))
+                .ok_or("AI_EMBED_DIMS must be an integer between 128 and 3072")?,
+        };
+
+        Ok(Some(Self::new(
+            provider, base_url, api_key, model_list, dimensions,
+        )))
+    }
+
+    pub(crate) fn new(
+        provider: EmbedProvider,
+        base_url: String,
+        api_key: String,
+        models: Vec<String>,
+        dimensions: usize,
+    ) -> Self {
+        Self {
+            http: crate::http_client_builder()
+                .timeout(Duration::from_secs(60))
+                .user_agent("caper-api")
+                .build()
+                .expect("valid embed HTTP client"),
+            provider,
+            base_url,
+            api_key,
+            models,
+            dimensions,
+        }
+    }
+
+    pub(crate) fn provider(&self) -> EmbedProvider {
+        self.provider
+    }
+
+    pub(crate) fn primary_model(&self) -> &str {
+        self.models.first().map(String::as_str).unwrap_or("")
+    }
+
+    pub(crate) fn dimensions(&self) -> usize {
+        self.dimensions
+    }
+
+    /// Generates an L2-normalized embedding for text (query or document).
+    pub(crate) async fn embed_text(
+        &self,
+        text: &str,
+        is_query: bool,
+        source: Value,
+    ) -> (Option<Vec<f32>>, Vec<Call>) {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return (None, Vec::new());
+        }
+        let clipped: String = trimmed.chars().take(16_000).collect();
+        let mut calls = Vec::new();
+        for model in &self.models {
+            let (vec, call) = match self.provider {
+                EmbedProvider::OpenRouter => {
+                    let body = json!({
+                        "model": model,
+                        "input": clipped,
+                        "dimensions": self.dimensions,
+                        "encoding_format": "float",
+                    });
+                    let logged = json!({
+                        "model": model,
+                        "kind": if is_query { "query_text" } else { "doc_text" },
+                        "chars": clipped.chars().count(),
+                        "dimensions": self.dimensions,
+                        "source": source,
+                    });
+                    self.post_openrouter_embed(model, &body, logged).await
+                }
+                EmbedProvider::Google => {
+                    let task_type = if is_query {
+                        "RETRIEVAL_QUERY"
+                    } else {
+                        "RETRIEVAL_DOCUMENT"
+                    };
+                    let body = json!({
+                        "model": google_model_name(model),
+                        "content": { "parts": [{ "text": clipped }] },
+                        "taskType": task_type,
+                        "outputDimensionality": self.dimensions,
+                    });
+                    let logged = json!({
+                        "model": model,
+                        "kind": if is_query { "query_text" } else { "doc_text" },
+                        "chars": clipped.chars().count(),
+                        "dimensions": self.dimensions,
+                        "source": source,
+                    });
+                    self.post_google_embed(model, &body, logged).await
+                }
+            };
+            calls.push(call);
+            if let Some(vec) = vec {
+                return (Some(vec), calls);
+            }
+        }
+        (None, calls)
+    }
+
+    /// Generates a multimodal embedding for binary media (images, GIFs, PDFs,
+    /// audio, or short video) in the same shared vector space as text queries.
+    pub(crate) async fn embed_media(
+        &self,
+        bytes: &[u8],
+        content_type: &str,
+        hint: Option<&str>,
+        source: Value,
+    ) -> (Option<Vec<f32>>, Vec<Call>) {
+        if bytes.is_empty() {
+            return (None, Vec::new());
+        }
+        let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+        let hint_text = hint.map(str::trim).filter(|v| !v.is_empty());
+        let mut calls = Vec::new();
+        for model in &self.models {
+            let (vec, call) = match self.provider {
+                EmbedProvider::OpenRouter => {
+                    let data_url = format!("data:{content_type};base64,{encoded}");
+                    let mut parts = Vec::new();
+                    if let Some(text) = hint_text {
+                        parts.push(json!({ "type": "text", "text": text }));
+                    }
+                    if content_type.starts_with("image/") {
+                        parts.push(json!({
+                            "type": "image_url",
+                            "image_url": { "url": data_url },
+                        }));
+                    } else {
+                        parts.push(json!({
+                            "type": "file",
+                            "file": {
+                                "filename": hint_text.unwrap_or("attachment"),
+                                "file_data": data_url,
+                            },
+                        }));
+                    }
+                    let body = json!({
+                        "model": model,
+                        "input": [{ "content": parts }],
+                        "dimensions": self.dimensions,
+                        "encoding_format": "float",
+                    });
+                    let logged = json!({
+                        "model": model,
+                        "kind": "media",
+                        "content_type": content_type,
+                        "bytes": bytes.len(),
+                        "dimensions": self.dimensions,
+                        "source": source,
+                    });
+                    self.post_openrouter_embed(model, &body, logged).await
+                }
+                EmbedProvider::Google => {
+                    let mut parts = Vec::new();
+                    if let Some(text) = hint_text {
+                        parts.push(json!({ "text": text }));
+                    }
+                    parts.push(json!({
+                        "inline_data": {
+                            "mime_type": content_type,
+                            "data": encoded,
+                        }
+                    }));
+                    let body = json!({
+                        "model": google_model_name(model),
+                        "content": { "parts": parts },
+                        "taskType": "RETRIEVAL_DOCUMENT",
+                        "outputDimensionality": self.dimensions,
+                    });
+                    let logged = json!({
+                        "model": model,
+                        "kind": "media",
+                        "content_type": content_type,
+                        "bytes": bytes.len(),
+                        "dimensions": self.dimensions,
+                        "source": source,
+                    });
+                    self.post_google_embed(model, &body, logged).await
+                }
+            };
+            calls.push(call);
+            if let Some(vec) = vec {
+                return (Some(vec), calls);
+            }
+        }
+        (None, calls)
+    }
+
+    async fn post_openrouter_embed(
+        &self,
+        model: &str,
+        body: &Value,
+        input: Value,
+    ) -> (Option<Vec<f32>>, Call) {
+        let started = Instant::now();
+        let response = self
+            .http
+            .post(format!("{}/embeddings", self.base_url))
+            .bearer_auth(&self.api_key)
+            .header("X-Title", "Caper")
+            .json(body)
+            .send()
+            .await;
+        self.finish_embed_call(model, input, started, response, extract_openrouter_vector)
+            .await
+    }
+
+    async fn post_google_embed(
+        &self,
+        model: &str,
+        body: &Value,
+        input: Value,
+    ) -> (Option<Vec<f32>>, Call) {
+        let started = Instant::now();
+        let short_model = model.strip_prefix("google/").unwrap_or(model);
+        let short_model = short_model.strip_prefix("models/").unwrap_or(short_model);
+        let url = format!("{}/models/{short_model}:embedContent", self.base_url);
+        let response = self
+            .http
+            .post(url)
+            .header("x-goog-api-key", &self.api_key)
+            .json(body)
+            .send()
+            .await;
+        self.finish_embed_call(model, input, started, response, extract_google_vector)
+            .await
+    }
+
+    async fn finish_embed_call(
+        &self,
+        model: &str,
+        input: Value,
+        started: Instant,
+        response: Result<reqwest::Response, reqwest::Error>,
+        extract: fn(&Value) -> Option<Vec<f32>>,
+    ) -> (Option<Vec<f32>>, Call) {
+        let mut call = Call {
+            model: model.into(),
+            succeeded: false,
+            http_status: None,
+            latency_ms: 0,
+            input,
+            output: None,
+            error: None,
+            cost_usd: None,
+        };
+        let mut vector = None;
+        match response {
+            Err(error) => {
+                call.error = Some(if error.is_timeout() {
+                    "timed out".into()
+                } else {
+                    "request failed".into()
+                });
+            }
+            Ok(response) => {
+                let status = response.status();
+                call.http_status = Some(status.as_u16());
+                // Allow slightly larger JSON for float embedding arrays.
+                match read_body_limited(response, 4 * 1024 * 1024).await {
+                    Err(error) => call.error = Some(error.into()),
+                    Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
+                        Ok(value) => {
+                            call.cost_usd = value
+                                .pointer("/usage/cost")
+                                .and_then(Value::as_f64)
+                                .filter(|v| v.is_finite() && *v >= 0.0);
+                            if !status.is_success() {
+                                call.error = Some(
+                                    value
+                                        .pointer("/error/message")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("provider error")
+                                        .chars()
+                                        .take(MAX_ERROR_TEXT)
+                                        .collect(),
+                                );
+                                call.output = Some(value);
+                            } else if let Some(mut v) = extract(&value) {
+                                if v.len() > self.dimensions {
+                                    v.truncate(self.dimensions);
+                                }
+                                if v.len() == self.dimensions && l2_normalize(&mut v) {
+                                    call.succeeded = true;
+                                    call.output = Some(json!({
+                                        "dimensions": v.len(),
+                                        "usage": value.get("usage").cloned().unwrap_or(Value::Null),
+                                    }));
+                                    vector = Some(v);
+                                } else {
+                                    call.error = Some(format!(
+                                        "invalid embedding length {} (expected {})",
+                                        v.len(),
+                                        self.dimensions
+                                    ));
+                                }
+                            } else {
+                                call.error = Some("response had no embedding".into());
+                            }
+                        }
+                        Err(_) => {
+                            call.error = Some(
+                                String::from_utf8_lossy(&bytes)
+                                    .chars()
+                                    .take(MAX_ERROR_TEXT)
+                                    .collect(),
+                            );
+                        }
+                    },
+                }
+            }
+        }
+        call.latency_ms = i32::try_from(started.elapsed().as_millis()).unwrap_or(i32::MAX);
+        (vector, call)
+    }
+}
+
+fn google_model_name(model: &str) -> String {
+    let bare = model.strip_prefix("google/").unwrap_or(model);
+    if bare.starts_with("models/") {
+        bare.to_owned()
+    } else {
+        format!("models/{bare}")
+    }
+}
+
+fn extract_openrouter_vector(value: &Value) -> Option<Vec<f32>> {
+    let arr = value.pointer("/data/0/embedding")?.as_array()?;
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let v = item.as_f64()? as f32;
+        if !v.is_finite() {
+            return None;
+        }
+        out.push(v);
+    }
+    Some(out)
+}
+
+fn extract_google_vector(value: &Value) -> Option<Vec<f32>> {
+    let arr = value.pointer("/embedding/values")?.as_array()?;
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let v = item.as_f64()? as f32;
+        if !v.is_finite() {
+            return None;
+        }
+        out.push(v);
+    }
+    Some(out)
+}
+
+pub(crate) fn l2_normalize(vec: &mut [f32]) -> bool {
+    let norm_sq: f64 = vec.iter().map(|&v| f64::from(v) * f64::from(v)).sum();
+    if !norm_sq.is_finite() || norm_sq <= 0.0 {
+        return false;
+    }
+    let inv = (1.0 / norm_sq.sqrt()) as f32;
+    for v in vec.iter_mut() {
+        *v *= inv;
+    }
+    true
+}
 
 #[derive(Clone)]
 pub(crate) struct Ai {
@@ -339,5 +807,69 @@ mod tests {
         assert!(text.is_none());
         assert!(!calls[0].succeeded);
         assert_eq!(calls[0].error.as_deref(), Some("response body too large"));
+    }
+
+    #[tokio::test]
+    async fn openrouter_multimodal_embedder_normalizes_vectors() {
+        let base = serve(Router::new().route(
+            "/embeddings",
+            post(|Json(body): Json<Value>| async move {
+                assert_eq!(body["model"], "google/gemini-embedding-2");
+                assert_eq!(body["dimensions"], 4);
+                Json(json!({
+                    "data": [{ "embedding": [3.0, 4.0, 0.0, 0.0] }],
+                    "usage": { "cost": 0.00001 }
+                }))
+            }),
+        ))
+        .await;
+        let embedder = Embedder::new(
+            EmbedProvider::OpenRouter,
+            base,
+            "k".into(),
+            vec!["google/gemini-embedding-2".into()],
+            4,
+        );
+        let (vec, calls) = embedder
+            .embed_media(
+                b"img",
+                "image/jpeg",
+                Some("red car.jpg"),
+                json!({"asset": "a1"}),
+            )
+            .await;
+        let vec = vec.expect("expected embedding");
+        assert_eq!(vec.len(), 4);
+        assert!((vec[0] - 0.6).abs() < 1e-5);
+        assert!((vec[1] - 0.8).abs() < 1e-5);
+        assert!(calls[0].succeeded);
+        assert_eq!(calls[0].input["bytes"], 3);
+    }
+
+    #[tokio::test]
+    async fn google_direct_embedder_posts_inline_data_and_normalizes() {
+        let base = serve(Router::new().route(
+            "/models/gemini-embedding-2:embedContent",
+            post(|Json(body): Json<Value>| async move {
+                assert_eq!(body["outputDimensionality"], 4);
+                assert_eq!(body["taskType"], "RETRIEVAL_QUERY");
+                Json(json!({
+                    "embedding": { "values": [0.0, 3.0, 4.0, 0.0] }
+                }))
+            }),
+        ))
+        .await;
+        let embedder = Embedder::new(
+            EmbedProvider::Google,
+            base,
+            "goog-key".into(),
+            vec!["gemini-embedding-2".into()],
+            4,
+        );
+        let (vec, calls) = embedder.embed_text("red car", true, Value::Null).await;
+        let vec = vec.expect("expected google embedding");
+        assert!((vec[1] - 0.6).abs() < 1e-5);
+        assert!((vec[2] - 0.8).abs() < 1e-5);
+        assert!(calls[0].succeeded);
     }
 }

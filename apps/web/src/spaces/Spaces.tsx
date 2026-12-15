@@ -120,6 +120,8 @@ import {
 } from "./navigation";
 import { transitionBrowse } from "./browseTransition";
 import { QuickSwitcher, ShortcutHelp, type SwitcherItem } from "./QuickSwitcher";
+import { SearchDialog } from "./SearchDialog";
+import type { SearchHit } from "./search";
 import { adjacentConversation, primaryModifier } from "./shortcuts";
 import {
   getOfficialSpace,
@@ -5164,6 +5166,7 @@ export default function Spaces({
     [],
   );
   const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
   const [shortcutHelp, setShortcutHelp] = useState(false);
   // Other spaces' channels for the quick switcher, read again each time it opens.
   const [switcherDetails, setSwitcherDetails] = useState<Record<string, SpaceDetail>>({});
@@ -5419,6 +5422,16 @@ export default function Spaces({
           <button
             className="space-rail-utility"
             type="button"
+            title="Search messages, media, and files"
+            aria-label="Search messages, media, and files"
+            aria-haspopup="dialog"
+            onClick={() => setSearchOpen(true)}
+          >
+            <Search aria-hidden="true" />
+          </button>
+          <button
+            className="space-rail-utility"
+            type="button"
             title={
               doNotDisturb.on
                 ? `Notifications · Do Not Disturb (${doNotDisturb.until})`
@@ -5579,6 +5592,14 @@ export default function Spaces({
     if (primaryModifier(event) && !event.altKey && !event.shiftKey && key === "k") {
       event.preventDefault();
       if (switcherOpen || !modal) setSwitcherOpen((open) => !open);
+      setSearchOpen(false);
+      setShortcutHelp(false);
+      return;
+    }
+    if (primaryModifier(event) && !event.altKey && key === "f") {
+      event.preventDefault();
+      if (searchOpen || !modal) setSearchOpen((open) => !open);
+      setSwitcherOpen(false);
       setShortcutHelp(false);
       return;
     }
@@ -5586,6 +5607,7 @@ export default function Spaces({
       event.preventDefault();
       if (shortcutHelp || !modal) setShortcutHelp((open) => !open);
       setSwitcherOpen(false);
+      setSearchOpen(false);
       return;
     }
     if (modal) return;
@@ -6706,6 +6728,18 @@ export default function Spaces({
       {channelDialogs}
       {directDialogs}
       {switcherOpen && <QuickSwitcher items={switcherItems} onClose={() => setSwitcherOpen(false)} />}
+      {searchOpen && account && (
+        <SearchDialog
+          currentSpace={detail ? { id: detail.space.id, name: detail.space.name } : undefined}
+          inDirect={!!directView}
+          channels={detail?.channels ?? []}
+          members={detail?.members ?? []}
+          onClose={() => setSearchOpen(false)}
+          onOpenHit={(hit: SearchHit) => {
+            void openMessageLink({ channel: hit.channelId, message: hit.message.id });
+          }}
+        />
+      )}
       {shortcutHelp && <ShortcutHelp onClose={() => setShortcutHelp(false)} />}
       {accessNotice}
       {railSpaceMenu}

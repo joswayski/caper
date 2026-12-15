@@ -101,6 +101,7 @@ export const SHORTCUT_GROUPS: { title: string; shortcuts: { label: string; keys:
   {
     title: "Navigation",
     shortcuts: [
+      { label: "Search messages, media, and files", keys: [["mod", "F"]] },
       { label: "Quick switcher", keys: [["mod", "K"]] },
       {
         label: "Previous or next conversation",

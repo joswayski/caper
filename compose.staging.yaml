@@ -77,6 +77,46 @@ services:
       AXIOM_TOKEN: ${AXIOM_TOKEN:-}
       AXIOM_DATASET: ${AXIOM_DATASET:-caper}
       AXIOM_ENDPOINT: ${AXIOM_ENDPOINT:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      AI_EMBED_PROVIDER: ${AI_EMBED_PROVIDER:-openrouter}
+      AI_EMBED_MODEL: ${AI_EMBED_MODEL:-google/gemini-embedding-2}
+      AI_EMBED_DIMS: ${AI_EMBED_DIMS:-768}
+      TURBOPUFFER_API_KEY: ${TURBOPUFFER_API_KEY:-}
+      TURBOPUFFER_REGION: ${TURBOPUFFER_REGION:-aws-us-east-1}
+      TURBOPUFFER_NAMESPACE_PREFIX: ${TURBOPUFFER_NAMESPACE_PREFIX:-caper-staging}
+      RUN_BACKGROUND_WORKERS: "false"
+
+  worker:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+      target: api
+    command: ["--worker"]
+    restart: on-failure
+    depends_on:
+      - api
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgres://caper_runtime:caper_runtime@postgres:5432/caperchat?sslmode=disable}
+      DATABASE_ALLOW_INSECURE: "true"
+      APP_SECRET_ID: ${APP_SECRET_ID:-staging/apps/caper}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
+      AWS_REGION: us-east-1
+      AWS_DEFAULT_REGION: us-east-1
+      AWS_EC2_METADATA_DISABLED: "true"
+      ASSET_QUOTA_BYTES: ${ASSET_QUOTA_BYTES:-10737418240}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      AI_EMBED_PROVIDER: ${AI_EMBED_PROVIDER:-openrouter}
+      AI_EMBED_MODEL: ${AI_EMBED_MODEL:-google/gemini-embedding-2}
+      AI_EMBED_DIMS: ${AI_EMBED_DIMS:-768}
+      TURBOPUFFER_API_KEY: ${TURBOPUFFER_API_KEY:-}
+      TURBOPUFFER_REGION: ${TURBOPUFFER_REGION:-aws-us-east-1}
+      TURBOPUFFER_NAMESPACE_PREFIX: ${TURBOPUFFER_NAMESPACE_PREFIX:-caper-staging}
+      WORKER_BIND: 0.0.0.0:3003
+      LOG_FORMAT: ${LOG_FORMAT:-json}
+      RUST_LOG: ${RUST_LOG:-caper_api=info}
+      ENVIRONMENT: staging
 
   chat-gateway:
     build:

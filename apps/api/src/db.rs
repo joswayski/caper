@@ -274,6 +274,11 @@ async fn grant_runtime_access(pool: &PgPool, runtime_role: &str) -> Result<(), S
         format!("GRANT SELECT, INSERT, UPDATE, DELETE ON public.ai_jobs TO {role}"),
         format!("GRANT SELECT, INSERT ON public.ai_calls TO {role}"),
         format!("GRANT USAGE ON SEQUENCE public.ai_jobs_id_seq, public.ai_calls_id_seq TO {role}"),
+        // Search indexing jobs, backfill cursor, and space index tracking are
+        // operational state maintained by the search worker and message trigger.
+        format!(
+            "GRANT SELECT, INSERT, UPDATE, DELETE ON public.search_jobs, public.search_space_state, public.search_backfill_state TO {role}"
+        ),
         // Caper loader squishes accumulate in place per client and per account.
         format!(
             "GRANT SELECT, INSERT, UPDATE ON public.caper_squish_totals, public.user_caper_squishes TO {role}"

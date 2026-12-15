@@ -1,0 +1,1020 @@
+//! Hybrid + multimodal message, media, transcript, and document search.
+//!
+//! Powered by Turbopuffer (sharded per space `{prefix}-space-{id}` + shared
+//! `{prefix}-dms`) with Postgres remaining the authoritative source of truth
+//! for permissions (`can_view_channel`), soft deletes (`deleted_at IS NULL`),
+//! and message hydration. When `TURBOPUFFER_API_KEY` is not set, searches fall
+//! back cleanly to Postgres so local development and pre-key rollouts work
+//! without configuration.
+
+use crate::{
+    ApiError, AppState, RuntimeEnvironment,
+    ai::Embedder,
+    assets::{self, Assets, CdnSigner},
+    auth::Principal,
+    chat,
+};
+use axum::{
+    Extension, Json, Router,
+    extract::{Path, Query, State},
+    http::StatusCode,
+    routing::get,
+};
+use chrono::{DateTime, Utc};
+use futures_util::stream::{self, StreamExt};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use tokio::sync::Notify;
+
+pub(crate) mod chunker;
+pub(crate) mod query;
+pub(crate) mod turbopuffer;
+pub(crate) mod worker;
+
+use query::{
+    ParsedQuery, normalize_author_type, normalize_has, parse_date_bound, parse_inline, push_unique,
+};
+use turbopuffer::{MatchSource, NamespaceQuery, RawHit, SortMode, TurbopufferClient};
+
+const DEFAULT_LIMIT: usize = 25;
+const MAX_LIMIT: usize = 50;
+const MAX_OFFSET: usize = 500;
+const MAX_QUERY_CHARS: usize = 500;
+const FANOUT_CONCURRENCY: usize = 16;
+const SEARCHES_PER_MINUTE: u32 = 60;
+const RATE_WINDOW: Duration = Duration::from_secs(60);
+const MAX_RATE_KEYS: usize = 4096;
+
+#[derive(Clone)]
+pub(crate) struct Search {
+    pool: PgPool,
+    turbopuffer: Option<TurbopufferClient>,
+    embedder: Option<Embedder>,
+    cdn: Option<Arc<CdnSigner>>,
+    wake: Arc<Notify>,
+    rate: Arc<Mutex<HashMap<i64, (Instant, u32)>>>,
+}
+
+impl Search {
+    pub(crate) fn from_env(
+        pool: Option<&PgPool>,
+        environment: &RuntimeEnvironment,
+    ) -> Result<Option<Self>, String> {
+        let Some(pool) = pool.cloned() else {
+            return Ok(None);
+        };
+        let turbopuffer = TurbopufferClient::from_env(environment)?;
+        let embedder = Embedder::from_env(environment)?;
+        let cdn = CdnSigner::from_env(environment)?;
+        Ok(Some(Self {
+            pool,
+            turbopuffer,
+            embedder,
+            cdn,
+            wake: Arc::new(Notify::new()),
+            rate: Arc::new(Mutex::new(HashMap::new())),
+        }))
+    }
+
+    pub(crate) fn spawn_worker_if_enabled(&self, assets: Option<Assets>) {
+        let Some(turbopuffer) = self.turbopuffer.clone() else {
+            return;
+        };
+        let http = crate::http_client_builder()
+            .timeout(Duration::from_secs(15))
+            .user_agent("caper-worker")
+            .build()
+            .expect("valid search worker HTTP client");
+        worker::spawn_worker(worker::WorkerContext {
+            pool: self.pool.clone(),
+            assets,
+            embedder: self.embedder.clone(),
+            turbopuffer,
+            http,
+            wake: self.wake.clone(),
+        });
+    }
+
+    fn allow_search(&self, user_id: i64) -> bool {
+        let now = Instant::now();
+        let mut map = self.rate.lock().unwrap_or_else(|e| e.into_inner());
+        if map.len() > MAX_RATE_KEYS {
+            map.retain(|_, (started, _)| now.duration_since(*started) < RATE_WINDOW);
+        }
+        let entry = map.entry(user_id).or_insert((now, 0));
+        if now.duration_since(entry.0) >= RATE_WINDOW {
+            *entry = (now, 1);
+            return true;
+        }
+        if entry.1 >= SEARCHES_PER_MINUTE {
+            return false;
+        }
+        entry.1 += 1;
+        true
+    }
+}
+
+pub(crate) fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/api/search", get(search_global))
+        .route("/api/search/status", get(search_status))
+        .route("/api/spaces/{space}/search", get(search_space))
+        .route("/api/direct/search", get(search_direct))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct SearchParams {
+    #[serde(default)]
+    q: String,
+    scope: Option<String>,
+    space_id: Option<String>,
+    /// Comma-separated user IDs, `@usernames`, or names (`from:`).
+    from: Option<String>,
+    /// Comma-separated channel external IDs or `#names` (`in:`).
+    #[serde(rename = "in")]
+    in_channels: Option<String>,
+    /// Comma-separated user IDs, `@usernames`, or names (`mentions:`).
+    mentions: Option<String>,
+    /// Comma-separated content filters (`image,video,audio,voice,file,gif,link,embed,reaction,pin`).
+    has: Option<String>,
+    author_type: Option<String>,
+    pinned: Option<bool>,
+    in_thread: Option<bool>,
+    after: Option<String>,
+    before: Option<String>,
+    sort: Option<String>,
+    limit: Option<usize>,
+    offset: Option<usize>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    Space,
+    Direct,
+    All,
+}
+
+#[derive(Clone)]
+struct AllowedChannel {
+    id: i64,
+    external_id: String,
+    name: String,
+    space_id: Option<i64>,
+    space_external_id: Option<String>,
+    space_name: Option<String>,
+    kind: &'static str,
+}
+
+async fn search_status(
+    State(state): State<AppState>,
+    Extension(_principal): Extension<Principal>,
+) -> Result<Json<Value>, ApiError> {
+    let search = state
+        .search
+        .as_ref()
+        .ok_or_else(|| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "search unavailable"))?;
+
+    let backfill: Option<(i64, Option<DateTime<Utc>>)> = sqlx::query_as(
+        "SELECT last_message_id, completed_at FROM public.search_backfill_state WHERE id = 1",
+    )
+    .fetch_optional(&search.pool)
+    .await
+    .unwrap_or(None);
+
+    let pending_jobs: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM public.search_jobs WHERE finished_at IS NULL")
+            .fetch_one(&search.pool)
+            .await
+            .unwrap_or(0);
+
+    Ok(Json(json!({
+        "engine": if search.turbopuffer.is_some() { "turbopuffer" } else { "postgres_fallback" },
+        "region": search.turbopuffer.as_ref().map(|t| t.region()),
+        "namespacePrefix": search.turbopuffer.as_ref().map(|t| t.namespace_prefix()),
+        "multimodal": search.embedder.is_some(),
+        "embedProvider": search.embedder.as_ref().map(|e| e.provider().as_str()),
+        "embedModel": search.embedder.as_ref().map(|e| e.primary_model()),
+        "embedDimensions": search.embedder.as_ref().map(|e| e.dimensions()),
+        "pendingJobs": pending_jobs,
+        "backfillCompleted": backfill.and_then(|(_, done)| done).is_some(),
+    })))
+}
+
+async fn search_space(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    Path(space): Path<String>,
+    Query(mut params): Query<SearchParams>,
+) -> Result<Json<Value>, ApiError> {
+    params.scope = Some("space".into());
+    params.space_id = Some(space);
+    execute_search(&state, &principal, params).await
+}
+
+async fn search_direct(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    Query(mut params): Query<SearchParams>,
+) -> Result<Json<Value>, ApiError> {
+    params.scope = Some("direct".into());
+    execute_search(&state, &principal, params).await
+}
+
+async fn search_global(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    Query(params): Query<SearchParams>,
+) -> Result<Json<Value>, ApiError> {
+    execute_search(&state, &principal, params).await
+}
+
+async fn execute_search(
+    state: &AppState,
+    principal: &Principal,
+    params: SearchParams,
+) -> Result<Json<Value>, ApiError> {
+    let search = state
+        .search
+        .as_ref()
+        .ok_or_else(|| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "search unavailable"))?;
+
+    if !search.allow_search(principal.user.id) {
+        return Err(ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "too many searches; slow down a little",
+        ));
+    }
+
+    if params.q.chars().count() > MAX_QUERY_CHARS {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "search query is too long",
+        ));
+    }
+
+    let scope = match params
+        .scope
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some("space") => Scope::Space,
+        Some("direct" | "dm" | "dms") => Scope::Direct,
+        Some("all" | "global") => Scope::All,
+        None if params
+            .space_id
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty()) =>
+        {
+            Scope::Space
+        }
+        None => Scope::All,
+        Some(_) => {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "scope must be space, direct, or all",
+            ));
+        }
+    };
+
+    let limit = params.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
+    let offset = params.offset.unwrap_or(0).min(MAX_OFFSET);
+
+    let mut parsed = parse_inline(&params.q);
+    merge_explicit_params(&mut parsed, &params)?;
+
+    if parsed.is_empty() {
+        return Ok(Json(json!({
+            "results": [],
+            "hasMore": false,
+            "nextOffset": Value::Null,
+            "engine": if search.turbopuffer.is_some() { "turbopuffer" } else { "postgres_fallback" },
+            "sort": "newest",
+        })));
+    }
+
+    let sort = match params
+        .sort
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("relevant" | "relevance") => SortMode::Relevant,
+        Some("newest" | "recent") => SortMode::Newest,
+        Some("oldest") => SortMode::Oldest,
+        None | Some("") => {
+            if parsed.text.trim().is_empty() {
+                SortMode::Newest
+            } else {
+                SortMode::Relevant
+            }
+        }
+        Some(_) => {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "sort must be relevant, newest, or oldest",
+            ));
+        }
+    };
+
+    // 1. Resolve every channel the caller is currently permitted to view.
+    let mut channels = resolve_allowed_channels(
+        &search.pool,
+        principal.user.id,
+        scope,
+        params.space_id.as_deref(),
+    )
+    .await?;
+
+    if !parsed.in_channels.is_empty() {
+        channels.retain(|ch| {
+            parsed.in_channels.iter().any(|needle| {
+                ch.external_id.eq_ignore_ascii_case(needle) || ch.name.eq_ignore_ascii_case(needle)
+            })
+        });
+    }
+
+    if channels.is_empty() {
+        return Ok(Json(json!({
+            "results": [],
+            "hasMore": false,
+            "nextOffset": Value::Null,
+            "engine": if search.turbopuffer.is_some() { "turbopuffer" } else { "postgres_fallback" },
+            "sort": sort_name(sort),
+        })));
+    }
+
+    let channel_map: HashMap<i64, AllowedChannel> =
+        channels.iter().map(|c| (c.id, c.clone())).collect();
+
+    // 2. Resolve `from:` and `mentions:` user tokens to account IDs / external IDs.
+    let from_user_ids = if parsed.from.is_empty() {
+        None
+    } else {
+        let resolved = resolve_users(&search.pool, &parsed.from).await?;
+        if resolved.is_empty() {
+            return Ok(empty_response(search, sort));
+        }
+        Some(resolved.into_iter().map(|(id, _)| id).collect::<Vec<_>>())
+    };
+
+    let mention_user_ext_ids = if parsed.mentions.is_empty() {
+        None
+    } else {
+        let resolved = resolve_users(&search.pool, &parsed.mentions).await?;
+        if resolved.is_empty() {
+            return Ok(empty_response(search, sort));
+        }
+        Some(resolved.into_iter().map(|(_, ext)| ext).collect::<Vec<_>>())
+    };
+
+    // 3. Execute retrieval (Turbopuffer hybrid when configured, else Postgres fallback).
+    let raw_hits = if let Some(tpuf) = &search.turbopuffer {
+        query_turbopuffer(
+            search,
+            tpuf,
+            &channels,
+            &parsed,
+            from_user_ids.as_deref(),
+            mention_user_ext_ids.as_deref(),
+            sort,
+            limit + offset + 1,
+        )
+        .await?
+    } else {
+        query_postgres_fallback(
+            &search.pool,
+            &channels,
+            &parsed,
+            from_user_ids.as_deref(),
+            mention_user_ext_ids.as_deref(),
+            sort,
+            limit + offset + 1,
+        )
+        .await?
+    };
+
+    // 4. Paginate & hydrate from Postgres, re-verifying channel access and
+    //    `deleted_at IS NULL` so deleted or revoked content can never leak.
+    let page_hits: Vec<RawHit> = raw_hits.into_iter().skip(offset).take(limit + 1).collect();
+    let has_more = page_hits.len() > limit;
+    let page_hits: Vec<RawHit> = page_hits.into_iter().take(limit).collect();
+
+    let results = hydrate_hits(
+        &search.pool,
+        search.cdn.as_deref(),
+        &channel_map,
+        &page_hits,
+        &parsed.text,
+    )
+    .await?;
+
+    Ok(Json(json!({
+        "results": results,
+        "hasMore": has_more,
+        "nextOffset": if has_more { json!(offset + limit) } else { Value::Null },
+        "engine": if search.turbopuffer.is_some() { "turbopuffer" } else { "postgres_fallback" },
+        "sort": sort_name(sort),
+    })))
+}
+
+fn empty_response(search: &Search, sort: SortMode) -> Json<Value> {
+    Json(json!({
+        "results": [],
+        "hasMore": false,
+        "nextOffset": Value::Null,
+        "engine": if search.turbopuffer.is_some() { "turbopuffer" } else { "postgres_fallback" },
+        "sort": sort_name(sort),
+    }))
+}
+
+fn sort_name(sort: SortMode) -> &'static str {
+    match sort {
+        SortMode::Relevant => "relevant",
+        SortMode::Newest => "newest",
+        SortMode::Oldest => "oldest",
+    }
+}
+
+fn merge_explicit_params(parsed: &mut ParsedQuery, params: &SearchParams) -> Result<(), ApiError> {
+    if let Some(from) = &params.from {
+        for item in from.split(',') {
+            push_unique(&mut parsed.from, item.trim().trim_start_matches('@'));
+        }
+    }
+    if let Some(in_ch) = &params.in_channels {
+        for item in in_ch.split(',') {
+            push_unique(&mut parsed.in_channels, item.trim().trim_start_matches('#'));
+        }
+    }
+    if let Some(mentions) = &params.mentions {
+        for item in mentions.split(',') {
+            push_unique(&mut parsed.mentions, item.trim().trim_start_matches('@'));
+        }
+    }
+    if let Some(has) = &params.has {
+        for item in has.split(',') {
+            if let Some(norm) = normalize_has(item) {
+                push_unique(&mut parsed.has, norm);
+            }
+        }
+    }
+    if let Some(at) = &params.author_type {
+        for item in at.split(',') {
+            if let Some(norm) = normalize_author_type(item) {
+                push_unique(&mut parsed.author_types, norm);
+            }
+        }
+    }
+    if let Some(pinned) = params.pinned {
+        parsed.pinned = Some(pinned);
+    }
+    if let Some(in_thread) = params.in_thread {
+        parsed.in_thread = Some(in_thread);
+    }
+    if let Some(after) = params
+        .after
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        parsed.after = Some(parse_date_bound(after, true).ok_or_else(|| {
+            ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid after date (use YYYY-MM-DD or ISO-8601)",
+            )
+        })?);
+    }
+    if let Some(before) = params
+        .before
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        parsed.before = Some(parse_date_bound(before, false).ok_or_else(|| {
+            ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid before date (use YYYY-MM-DD or ISO-8601)",
+            )
+        })?);
+    }
+    Ok(())
+}
+
+async fn resolve_allowed_channels(
+    pool: &PgPool,
+    user_id: i64,
+    scope: Scope,
+    space_external_id: Option<&str>,
+) -> Result<Vec<AllowedChannel>, ApiError> {
+    let mut out = Vec::new();
+
+    if matches!(scope, Scope::Space | Scope::All) {
+        let rows: Vec<(i64, String, String, i64, String, String)> = if scope == Scope::Space {
+            let space_ext = space_external_id
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "spaceId is required"))?;
+            sqlx::query_as(
+                "SELECT c.id, c.external_id, c.name, s.id, s.external_id, s.name
+                 FROM public.channels c
+                 JOIN public.spaces s ON s.id = c.space_id
+                 WHERE s.external_id = $1
+                   AND s.deleted_at IS NULL
+                   AND c.deleted_at IS NULL
+                   AND public.can_view_channel(c.id, $2)",
+            )
+            .bind(space_ext)
+            .bind(user_id)
+            .fetch_all(pool)
+            .await
+            .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "search unavailable"))?
+        } else {
+            sqlx::query_as(
+                "SELECT c.id, c.external_id, c.name, s.id, s.external_id, s.name
+                 FROM public.channels c
+                 JOIN public.spaces s ON s.id = c.space_id
+                 JOIN public.space_members sm ON sm.space_id = s.id AND sm.user_id = $1 AND sm.deleted_at IS NULL
+                 WHERE s.deleted_at IS NULL
+                   AND c.deleted_at IS NULL
+                   AND public.can_view_channel(c.id, $1)",
+            )
+            .bind(user_id)
+            .fetch_all(pool)
+            .await
+            .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "search unavailable"))?
+        };
+
+        for (id, external_id, name, space_id, space_ext, space_name) in rows {
+            out.push(AllowedChannel {
+                id,
+                external_id,
+                name,
+                space_id: Some(space_id),
+                space_external_id: Some(space_ext),
+                space_name: Some(space_name),
+                kind: "space",
+            });
+        }
+    }
+
+    if matches!(scope, Scope::Direct | Scope::All) {
+        // 1:1 DMs
+        let dm_rows: Vec<(i64, String, String)> = sqlx::query_as(
+            "SELECT c.id, c.external_id, COALESCE(other.display_name, other.username, 'Direct message')
+             FROM public.direct_conversations dc
+             JOIN public.channels c ON c.id = dc.channel_id AND c.deleted_at IS NULL
+             LEFT JOIN public.users other ON other.id = CASE
+                 WHEN dc.low_user_id = $1 THEN dc.high_user_id
+                 ELSE dc.low_user_id
+             END AND other.deleted_at IS NULL
+             WHERE dc.low_user_id = $1 OR dc.high_user_id = $1",
+        )
+        .bind(user_id)
+        .fetch_all(pool)
+        .await
+        .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "search unavailable"))?;
+
+        for (id, external_id, title) in dm_rows {
+            out.push(AllowedChannel {
+                id,
+                external_id,
+                name: title,
+                space_id: None,
+                space_external_id: None,
+                space_name: None,
+                kind: "dm",
+            });
+        }
+
+        // Group DMs
+        let group_rows: Vec<(i64, String, String)> = sqlx::query_as(
+            "SELECT c.id, c.external_id, COALESCE(public.direct_group_title(c.id, $1), 'Group DM')
+             FROM public.direct_group_members m
+             JOIN public.channels c ON c.id = m.channel_id AND c.deleted_at IS NULL
+             WHERE m.user_id = $1 AND m.deleted_at IS NULL",
+        )
+        .bind(user_id)
+        .fetch_all(pool)
+        .await
+        .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "search unavailable"))?;
+
+        for (id, external_id, title) in group_rows {
+            out.push(AllowedChannel {
+                id,
+                external_id,
+                name: title,
+                space_id: None,
+                space_external_id: None,
+                space_name: None,
+                kind: "group_dm",
+            });
+        }
+    }
+
+    Ok(out)
+}
+
+async fn resolve_users(
+    pool: &PgPool,
+    selectors: &[String],
+) -> Result<Vec<(i64, String)>, ApiError> {
+    let lowered: Vec<String> = selectors.iter().map(|s| s.to_ascii_lowercase()).collect();
+    let rows: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT id, external_id
+         FROM public.users
+         WHERE deleted_at IS NULL
+           AND (
+               lower(external_id) = ANY($1)
+               OR lower(username) = ANY($1)
+               OR lower(display_name) = ANY($1)
+           )
+         LIMIT 50",
+    )
+    .bind(&lowered)
+    .fetch_all(pool)
+    .await
+    .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "search unavailable"))?;
+    Ok(rows)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn query_turbopuffer(
+    search: &Search,
+    tpuf: &TurbopufferClient,
+    channels: &[AllowedChannel],
+    parsed: &ParsedQuery,
+    from_user_ids: Option<&[i64]>,
+    mention_user_ext_ids: Option<&[String]>,
+    sort: SortMode,
+    target_count: usize,
+) -> Result<Vec<RawHit>, ApiError> {
+    // Group channels by Turbopuffer namespace (`space_id` -> space namespace, `None` -> DMs).
+    let mut by_namespace: HashMap<String, (Option<i64>, Vec<i64>)> = HashMap::new();
+    for ch in channels {
+        let ns = tpuf.namespace_for_space(ch.space_id);
+        by_namespace
+            .entry(ns)
+            .or_insert_with(|| (ch.space_id, Vec::new()))
+            .1
+            .push(ch.id);
+    }
+
+    // For global fanout across many spaces, skip spaces that have zero indexed docs.
+    if by_namespace.len() > 1 {
+        let space_ids: Vec<i64> = by_namespace.values().filter_map(|(sid, _)| *sid).collect();
+        if !space_ids.is_empty() {
+            let active: Vec<i64> = sqlx::query_scalar(
+                "SELECT space_id FROM public.search_space_state
+                 WHERE space_id = ANY($1) AND doc_count > 0",
+            )
+            .bind(&space_ids)
+            .fetch_all(&search.pool)
+            .await
+            .unwrap_or_default();
+            if !active.is_empty() {
+                let active_set: HashSet<i64> = active.into_iter().collect();
+                by_namespace.retain(|_, (sid, _)| match sid {
+                    Some(id) => active_set.contains(id),
+                    None => true,
+                });
+            }
+        }
+    }
+
+    if by_namespace.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    // Embed the text query once (shared across every fanned-out namespace).
+    let query_vector = if !parsed.text.trim().is_empty() {
+        if let Some(embedder) = &search.embedder {
+            let (vec, calls) = embedder
+                .embed_text(
+                    &parsed.text,
+                    true,
+                    json!({"namespaces": by_namespace.len()}),
+                )
+                .await;
+            assets::record_calls(&search.pool, None, "embed_query", &calls).await;
+            vec
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let text_opt = (!parsed.text.trim().is_empty()).then_some(parsed.text.as_str());
+    let vec_slice = query_vector.as_deref();
+    let per_ns_limit = target_count.min(100);
+
+    let tasks: Vec<(String, Value)> = by_namespace
+        .into_iter()
+        .map(|(ns, (_, ch_ids))| {
+            let filters = build_tpuf_filters(&ch_ids, parsed, from_user_ids, mention_user_ext_ids);
+            (ns, filters)
+        })
+        .collect();
+
+    let mut merged: Vec<RawHit> = stream::iter(tasks)
+        .map(|(ns, filters)| async move {
+            let req = NamespaceQuery {
+                text_query: text_opt,
+                query_vector: vec_slice,
+                filters,
+                sort,
+                limit: per_ns_limit,
+            };
+            match tpuf.query_namespace(&ns, &req).await {
+                Ok(hits) => hits,
+                Err(err) => {
+                    tracing::warn!(
+                        event_name = "search_namespace_query_failed",
+                        namespace = %ns,
+                        error = %err,
+                        "turbopuffer namespace query failed"
+                    );
+                    Vec::new()
+                }
+            }
+        })
+        .buffer_unordered(FANOUT_CONCURRENCY)
+        .flat_map(stream::iter)
+        .collect()
+        .await;
+
+    sort_hits(&mut merged, sort);
+    Ok(merged)
+}
+
+fn build_tpuf_filters(
+    channel_ids: &[i64],
+    parsed: &ParsedQuery,
+    from_user_ids: Option<&[i64]>,
+    mention_user_ext_ids: Option<&[String]>,
+) -> Value {
+    let mut clauses: Vec<Value> = vec![json!(["channel_id", "In", channel_ids])];
+
+    if let Some(authors) = from_user_ids {
+        clauses.push(json!(["author_id", "In", authors]));
+    }
+    if !parsed.author_types.is_empty() {
+        clauses.push(json!(["author_type", "In", parsed.author_types]));
+    }
+    if let Some(mentions) = mention_user_ext_ids {
+        clauses.push(json!(["mention_user_ids", "ContainsAny", mentions]));
+    }
+    for tag in &parsed.has {
+        clauses.push(json!(["has", "Contains", tag]));
+    }
+    if let Some(pinned) = parsed.pinned {
+        clauses.push(json!(["is_pinned", "Eq", pinned]));
+    }
+    if let Some(in_thread) = parsed.in_thread {
+        clauses.push(json!(["is_thread", "Eq", in_thread]));
+    }
+    if let Some(after) = parsed.after {
+        clauses.push(json!(["created_at", "Gte", after.timestamp_millis()]));
+    }
+    if let Some(before) = parsed.before {
+        clauses.push(json!(["created_at", "Lte", before.timestamp_millis()]));
+    }
+
+    if clauses.len() == 1 {
+        clauses.into_iter().next().unwrap()
+    } else {
+        json!(["And", clauses])
+    }
+}
+
+fn sort_hits(hits: &mut [RawHit], sort: SortMode) {
+    match sort {
+        SortMode::Relevant => hits.sort_by(|a, b| {
+            b.score
+                .total_cmp(&a.score)
+                .then_with(|| b.created_at.cmp(&a.created_at))
+                .then_with(|| b.message_id.cmp(&a.message_id))
+        }),
+        SortMode::Newest => hits.sort_by(|a, b| {
+            b.created_at
+                .cmp(&a.created_at)
+                .then_with(|| b.message_id.cmp(&a.message_id))
+        }),
+        SortMode::Oldest => hits.sort_by(|a, b| {
+            a.created_at
+                .cmp(&b.created_at)
+                .then_with(|| a.message_id.cmp(&b.message_id))
+        }),
+    }
+}
+
+/// Clean Postgres fallback when `TURBOPUFFER_API_KEY` is not configured.
+/// Supports every Discord/Slack filter, voice transcripts, attachment filenames,
+/// link embeds, permissions, and sorting.
+#[allow(clippy::too_many_arguments)]
+async fn query_postgres_fallback(
+    pool: &PgPool,
+    channels: &[AllowedChannel],
+    parsed: &ParsedQuery,
+    from_user_ids: Option<&[i64]>,
+    mention_user_ext_ids: Option<&[String]>,
+    sort: SortMode,
+    limit: usize,
+) -> Result<Vec<RawHit>, ApiError> {
+    let channel_ids: Vec<i64> = channels.iter().map(|c| c.id).collect();
+    let needle = parsed.text.trim();
+    let like_pattern = if needle.is_empty() {
+        None
+    } else {
+        Some(format!(
+            "%{}%",
+            needle
+                .trim_matches('"')
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_")
+        ))
+    };
+
+    let order_clause = match sort {
+        SortMode::Oldest => "m.created_at ASC, m.id ASC",
+        SortMode::Relevant | SortMode::Newest => "m.created_at DESC, m.id DESC",
+    };
+
+    let sql = format!(
+        "SELECT m.id, m.channel_id, COALESCE(c.space_id, 0),
+                COALESCE(m.payload->'content'->>'text', ''),
+                m.created_at
+         FROM public.messages m
+         JOIN public.channels c ON c.id = m.channel_id
+         JOIN public.chat_sessions cs ON cs.id = m.session_id
+         WHERE m.channel_id = ANY($1)
+           AND m.deleted_at IS NULL
+           AND ($2::bigint[] IS NULL OR cs.user_id = ANY($2))
+           AND ($3::boolean IS NULL OR (jsonb_typeof(m.payload->'pin') = 'object') = $3)
+           AND ($4::boolean IS NULL OR (m.thread_root_id IS NOT NULL) = $4)
+           AND ($5::timestamptz IS NULL OR m.created_at >= $5)
+           AND ($6::timestamptz IS NULL OR m.created_at <= $6)
+           AND ($7::text IS NULL OR (
+               COALESCE(m.payload->'content'->>'text', '') ILIKE $7 ESCAPE '\\'
+               OR COALESCE((m.payload->'content'->'embeds')::text, '') ILIKE $7 ESCAPE '\\'
+               OR EXISTS (
+                   SELECT 1 FROM public.assets a
+                   WHERE a.message_id = m.id AND a.deleted_at IS NULL
+                     AND (a.filename ILIKE $7 ESCAPE '\\' OR COALESCE(a.transcript, '') ILIKE $7 ESCAPE '\\')
+               )
+           ))
+           AND ($8::text[] IS NULL OR EXISTS (
+               SELECT 1 FROM jsonb_array_elements(COALESCE(m.payload->'content'->'mentions', '[]'::jsonb)) elem
+               WHERE elem->>'type' = 'user' AND elem->>'id' = ANY($8)
+           ))
+           AND ($9::text[] IS NULL OR (
+               (NOT ('image' = ANY($9)) OR jsonb_typeof(m.payload->'content'->'gif') = 'object' OR EXISTS (SELECT 1 FROM public.assets a WHERE a.message_id = m.id AND a.deleted_at IS NULL AND a.kind = 'image'))
+               AND (NOT ('video' = ANY($9)) OR EXISTS (SELECT 1 FROM public.assets a WHERE a.message_id = m.id AND a.deleted_at IS NULL AND a.kind = 'video'))
+               AND (NOT ('audio' = ANY($9)) OR EXISTS (SELECT 1 FROM public.assets a WHERE a.message_id = m.id AND a.deleted_at IS NULL AND a.kind = 'audio'))
+               AND (NOT ('voice' = ANY($9)) OR EXISTS (SELECT 1 FROM public.assets a WHERE a.message_id = m.id AND a.deleted_at IS NULL AND a.voice))
+               AND (NOT ('file' = ANY($9)) OR EXISTS (SELECT 1 FROM public.assets a WHERE a.message_id = m.id AND a.deleted_at IS NULL AND a.kind = 'file'))
+               AND (NOT ('gif' = ANY($9)) OR jsonb_typeof(m.payload->'content'->'gif') = 'object' OR EXISTS (SELECT 1 FROM public.assets a WHERE a.message_id = m.id AND a.deleted_at IS NULL AND a.content_type = 'image/gif'))
+               AND (NOT ('embed' = ANY($9)) OR jsonb_array_length(COALESCE(m.payload->'content'->'embeds', '[]'::jsonb)) > 0)
+               AND (NOT ('link' = ANY($9)) OR COALESCE(m.payload->'content'->>'text', '') ~ 'https?://')
+               AND (NOT ('reaction' = ANY($9)) OR jsonb_array_length(COALESCE(m.payload->'reactions', '[]'::jsonb)) > 0)
+               AND (NOT ('pin' = ANY($9)) OR jsonb_typeof(m.payload->'pin') = 'object')
+           ))
+           AND ($10::text[] IS NULL OR (
+               (CASE WHEN cs.user_id IS NOT NULL THEN 'user' ELSE 'guest' END) = ANY($10)
+           ))
+         ORDER BY {order_clause}
+         LIMIT $11"
+    );
+
+    let has_opt = (!parsed.has.is_empty()).then_some(parsed.has.as_slice());
+    let author_types_opt =
+        (!parsed.author_types.is_empty()).then_some(parsed.author_types.as_slice());
+
+    let rows: Vec<(i64, i64, i64, String, DateTime<Utc>)> = sqlx::query_as(&sql)
+        .bind(&channel_ids)
+        .bind(from_user_ids)
+        .bind(parsed.pinned)
+        .bind(parsed.in_thread)
+        .bind(parsed.after)
+        .bind(parsed.before)
+        .bind(like_pattern.as_deref())
+        .bind(mention_user_ext_ids)
+        .bind(has_opt)
+        .bind(author_types_opt)
+        .bind(limit as i64)
+        .fetch_all(pool)
+        .await
+        .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "search unavailable"))?;
+
+    Ok(rows
+        .into_iter()
+        .enumerate()
+        .map(
+            |(i, (message_id, _channel_id, _space_id, text, created_at))| RawHit {
+                message_id,
+                doc_kind: "message".into(),
+                asset_id: None,
+                text,
+                created_at: created_at.timestamp_millis(),
+                score: 1.0 / (i as f64 + 1.0),
+                matched_by: if like_pattern.is_some() {
+                    MatchSource::Keyword
+                } else {
+                    MatchSource::Filter
+                },
+            },
+        )
+        .collect())
+}
+
+type HydratedRow = (i64, i64, Value, Option<i16>, Option<String>, Option<String>);
+
+async fn hydrate_hits(
+    pool: &PgPool,
+    cdn: Option<&CdnSigner>,
+    channels: &HashMap<i64, AllowedChannel>,
+    hits: &[RawHit],
+    query_text: &str,
+) -> Result<Vec<Value>, ApiError> {
+    if hits.is_empty() {
+        return Ok(Vec::new());
+    }
+    let message_ids: Vec<i64> = hits.iter().map(|h| h.message_id).collect();
+    let allowed_channel_ids: Vec<i64> = channels.keys().copied().collect();
+
+    let rows: Vec<HydratedRow> = sqlx::query_as(
+        "SELECT m.id, m.channel_id, m.payload, u.avatar_id, u.display_name, u.avatar_asset
+         FROM public.messages m
+         JOIN public.chat_sessions cs ON cs.id = m.session_id
+         LEFT JOIN public.users u ON u.id = cs.user_id AND u.deleted_at IS NULL
+         WHERE m.id = ANY($1)
+           AND m.channel_id = ANY($2)
+           AND m.deleted_at IS NULL",
+    )
+    .bind(&message_ids)
+    .bind(&allowed_channel_ids)
+    .fetch_all(pool)
+    .await
+    .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "search unavailable"))?;
+
+    let mut hydrated: HashMap<i64, (i64, Value)> = HashMap::with_capacity(rows.len());
+    for (id, channel_id, payload, avatar_id, display_name, avatar_asset) in rows {
+        let mut message = chat::enrich_author(payload, avatar_id, display_name.as_deref());
+        if let Some(asset) = avatar_asset
+            && let Some(author) = message.get_mut("author").and_then(Value::as_object_mut)
+        {
+            author.insert("avatarAsset".into(), json!(asset));
+        }
+        let message = assets::sign_attachments(message, cdn);
+        hydrated.insert(id, (channel_id, message));
+    }
+
+    let mut out = Vec::with_capacity(hits.len());
+    for hit in hits {
+        let Some((channel_id, message)) = hydrated.get(&hit.message_id) else {
+            // Deleted or revoked since indexing — drop silently.
+            continue;
+        };
+        let Some(ch) = channels.get(channel_id) else {
+            continue;
+        };
+        let snippet_source = if !hit.text.trim().is_empty() {
+            hit.text.as_str()
+        } else {
+            message
+                .pointer("/content/text")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+        };
+        let snippet = chunker::build_snippet(snippet_source, query_text, 220);
+        let match_source = match hit.matched_by {
+            MatchSource::Keyword => "keyword",
+            MatchSource::Semantic => "semantic",
+            MatchSource::Hybrid => "hybrid",
+            MatchSource::Filter => "filter",
+        };
+        out.push(json!({
+            "message": message,
+            "spaceId": ch.space_external_id,
+            "spaceName": ch.space_name,
+            "channelId": ch.external_id,
+            "channelName": ch.name,
+            "channelKind": ch.kind,
+            "matchKind": hit.doc_kind,
+            "matchSource": match_source,
+            "matchedAssetId": hit.asset_id,
+            "snippet": snippet,
+            "score": hit.score,
+        }));
+    }
+    Ok(out)
+}

@@ -1,0 +1,794 @@
+//! Background search indexing & historical backfill worker.
+//!
+//! Claims coalesced jobs from `public.search_jobs` via `FOR UPDATE SKIP LOCKED`
+//! with generation tracking so concurrent edits/deletes never leave stale rows
+//! in Turbopuffer. Embeds message text, voice transcripts, attached images/GIFs,
+//! video poster frames, cached link-embed thumbnails, and chunked documents
+//! (Markdown, code, CSV, PDFs) using the configured multimodal embedder.
+
+use super::{
+    chunker,
+    turbopuffer::{SearchRow, TurbopufferClient},
+};
+use crate::{
+    ai::Embedder,
+    assets::{self, Assets},
+};
+use chrono::{DateTime, Utc};
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use std::{sync::Arc, time::Duration};
+use tokio::sync::Notify;
+
+const MAX_ATTEMPTS: i16 = 5;
+const IDLE_POLL: Duration = Duration::from_secs(5);
+const BACKFILL_INTERVAL: Duration = Duration::from_secs(15);
+const BACKFILL_BATCH: i64 = 100;
+const BACKFILL_MAX_PENDING: i64 = 200;
+/// Cap downloaded media bytes per attachment so a huge file never stalls the worker.
+const MAX_IMAGE_EMBED_BYTES: usize = 8 * 1024 * 1024;
+const MAX_DOC_BYTES: usize = 8 * 1024 * 1024;
+const MAX_EMBED_THUMB_BYTES: usize = 2 * 1024 * 1024;
+
+#[derive(Clone)]
+pub(crate) struct WorkerContext {
+    pub pool: PgPool,
+    pub assets: Option<Assets>,
+    pub embedder: Option<Embedder>,
+    pub turbopuffer: TurbopufferClient,
+    pub http: reqwest::Client,
+    pub wake: Arc<Notify>,
+}
+
+/// Spawns both the live `search_jobs` processor and the gentle background
+/// historical backfill loop. Safe across multiple `caper-worker` replicas.
+pub(crate) fn spawn_worker(ctx: WorkerContext) {
+    let processor = ctx.clone();
+    tokio::spawn(async move {
+        loop {
+            match process_next(&processor).await {
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(err) => tracing::warn!(
+                    event_name = "search_worker_error",
+                    error = %err,
+                    "search indexing loop will retry"
+                ),
+            }
+            let _ = tokio::time::timeout(IDLE_POLL, processor.wake.notified()).await;
+        }
+    });
+
+    tokio::spawn(async move {
+        // Let startup settle before beginning historical backfill.
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        loop {
+            match enqueue_backfill_batch(&ctx.pool).await {
+                Ok(Enqueued::More(count)) if count > 0 => {
+                    ctx.wake.notify_one();
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+                Ok(Enqueued::Done) => {
+                    tracing::info!(
+                        event_name = "search_backfill_complete",
+                        "historical search backfill complete"
+                    );
+                    break;
+                }
+                Ok(Enqueued::More(_)) | Ok(Enqueued::Backoff) => {
+                    tokio::time::sleep(BACKFILL_INTERVAL).await;
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        event_name = "search_backfill_error",
+                        error = %err,
+                        "search backfill check failed"
+                    );
+                    tokio::time::sleep(BACKFILL_INTERVAL).await;
+                }
+            }
+        }
+    });
+}
+
+enum Enqueued {
+    More(usize),
+    Backoff,
+    Done,
+}
+
+async fn enqueue_backfill_batch(pool: &PgPool) -> Result<Enqueued, String> {
+    let state: Option<(i64, Option<DateTime<Utc>>)> = sqlx::query_as(
+        "SELECT last_message_id, completed_at FROM public.search_backfill_state WHERE id = 1",
+    )
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| format!("backfill state query failed: {e}"))?;
+
+    let Some((last_id, completed_at)) = state else {
+        return Ok(Enqueued::Done);
+    };
+    if completed_at.is_some() {
+        return Ok(Enqueued::Done);
+    }
+
+    let pending: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM public.search_jobs WHERE finished_at IS NULL")
+            .fetch_one(pool)
+            .await
+            .map_err(|e| format!("pending search_jobs count failed: {e}"))?;
+    if pending >= BACKFILL_MAX_PENDING {
+        return Ok(Enqueued::Backoff);
+    }
+
+    let rows: Vec<(i64, i64, Option<i64>)> = sqlx::query_as(
+        "SELECT m.id, m.channel_id, c.space_id
+         FROM public.messages m
+         JOIN public.channels c ON c.id = m.channel_id
+         WHERE m.id > $1 AND m.deleted_at IS NULL
+         ORDER BY m.id ASC
+         LIMIT $2",
+    )
+    .bind(last_id)
+    .bind(BACKFILL_BATCH)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| format!("backfill select failed: {e}"))?;
+
+    if rows.is_empty() {
+        sqlx::query(
+            "UPDATE public.search_backfill_state
+             SET completed_at = now(), updated_at = now()
+             WHERE id = 1 AND completed_at IS NULL",
+        )
+        .execute(pool)
+        .await
+        .map_err(|e| format!("backfill complete update failed: {e}"))?;
+        return Ok(Enqueued::Done);
+    }
+
+    let max_id = rows.last().map(|r| r.0).unwrap_or(last_id);
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| format!("backfill tx begin failed: {e}"))?;
+    for &(message_id, channel_id, space_id) in &rows {
+        sqlx::query(
+            "INSERT INTO public.search_jobs (message_id, channel_id, space_id, kind)
+             VALUES ($1, $2, $3, 'upsert')
+             ON CONFLICT (message_id) DO NOTHING",
+        )
+        .bind(message_id)
+        .bind(channel_id)
+        .bind(space_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("backfill enqueue failed: {e}"))?;
+    }
+    sqlx::query(
+        "UPDATE public.search_backfill_state
+         SET last_message_id = GREATEST(last_message_id, $1), updated_at = now()
+         WHERE id = 1",
+    )
+    .bind(max_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| format!("backfill cursor update failed: {e}"))?;
+    tx.commit()
+        .await
+        .map_err(|e| format!("backfill tx commit failed: {e}"))?;
+
+    Ok(Enqueued::More(rows.len()))
+}
+
+pub(crate) async fn process_next(ctx: &WorkerContext) -> Result<bool, String> {
+    let claimed: Option<(i64, i64, Option<i64>, String, i64, i16)> = sqlx::query_as(
+        "WITH due AS (
+             SELECT message_id FROM public.search_jobs
+             WHERE finished_at IS NULL AND available_at <= now()
+               AND (locked_at IS NULL OR locked_at < now() - interval '10 minutes')
+             ORDER BY available_at ASC, message_id ASC
+             LIMIT 1
+             FOR UPDATE SKIP LOCKED
+         )
+         UPDATE public.search_jobs j
+         SET locked_at = now(), attempts = LEAST(j.attempts + 1, 32767), updated_at = now()
+         FROM due
+         WHERE j.message_id = due.message_id
+         RETURNING j.message_id, j.channel_id, j.space_id, j.kind, j.generation, j.attempts",
+    )
+    .fetch_optional(&ctx.pool)
+    .await
+    .map_err(|e| format!("claim search_job failed: {e}"))?;
+
+    let Some((message_id, _channel_id, space_id, kind, generation, attempts)) = claimed else {
+        return Ok(false);
+    };
+
+    let outcome = match kind.as_str() {
+        "delete" => run_delete(ctx, message_id, space_id).await,
+        _ => run_upsert(ctx, message_id, space_id).await,
+    };
+
+    match outcome {
+        Ok(()) => {
+            // Only mark finished if no newer mutation bumped `generation` while
+            // we were indexing; otherwise clear `locked_at` so it runs again immediately.
+            sqlx::query(
+                "UPDATE public.search_jobs
+                 SET finished_at = CASE WHEN generation = $2 THEN now() ELSE NULL END,
+                     locked_at = NULL,
+                     last_error = NULL,
+                     updated_at = now()
+                 WHERE message_id = $1",
+            )
+            .bind(message_id)
+            .bind(generation)
+            .execute(&ctx.pool)
+            .await
+            .map_err(|e| format!("finish search_job failed: {e}"))?;
+        }
+        Err(err) => {
+            let trimmed_err: String = err.chars().take(500).collect();
+            let give_up = attempts >= MAX_ATTEMPTS;
+            if give_up {
+                tracing::warn!(
+                    event_name = "search_job_failed",
+                    message_id,
+                    attempts,
+                    error = %trimmed_err,
+                    "search indexing job gave up"
+                );
+            }
+            let backoff_secs = (15 * i32::from(attempts).max(1)).min(600);
+            sqlx::query(
+                "UPDATE public.search_jobs
+                 SET finished_at = CASE WHEN $3 AND generation = $2 THEN now() ELSE NULL END,
+                     locked_at = NULL,
+                     available_at = now() + make_interval(secs => $4),
+                     last_error = $5,
+                     updated_at = now()
+                 WHERE message_id = $1",
+            )
+            .bind(message_id)
+            .bind(generation)
+            .bind(give_up)
+            .bind(backoff_secs)
+            .bind(&trimmed_err)
+            .execute(&ctx.pool)
+            .await
+            .map_err(|e| format!("reschedule search_job failed: {e}"))?;
+        }
+    }
+
+    Ok(true)
+}
+
+async fn run_delete(
+    ctx: &WorkerContext,
+    message_id: i64,
+    space_id: Option<i64>,
+) -> Result<(), String> {
+    let namespace = ctx.turbopuffer.namespace_for_space(space_id);
+    ctx.turbopuffer
+        .delete_message_docs(&namespace, message_id)
+        .await?;
+    Ok(())
+}
+
+type MessageRow = (
+    i64,
+    i64,
+    Option<i64>,
+    Option<i64>,
+    Value,
+    DateTime<Utc>,
+    Option<DateTime<Utc>>,
+    Option<i64>,
+);
+
+type AssetRow = (
+    i64,
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    bool,
+    Option<String>,
+);
+
+async fn run_upsert(
+    ctx: &WorkerContext,
+    message_id: i64,
+    fallback_space: Option<i64>,
+) -> Result<(), String> {
+    let row: Option<MessageRow> = sqlx::query_as(
+        "SELECT m.id, m.channel_id, c.space_id, cs.user_id, m.payload, m.created_at,
+                m.deleted_at, m.thread_root_id
+         FROM public.messages m
+         JOIN public.channels c ON c.id = m.channel_id
+         JOIN public.chat_sessions cs ON cs.id = m.session_id
+         WHERE m.id = $1",
+    )
+    .bind(message_id)
+    .fetch_optional(&ctx.pool)
+    .await
+    .map_err(|e| format!("load message for search failed: {e}"))?;
+
+    let Some((
+        id,
+        channel_id,
+        space_id,
+        author_user_id,
+        payload,
+        created_at,
+        deleted_at,
+        thread_root_id,
+    )) = row
+    else {
+        return run_delete(ctx, message_id, fallback_space).await;
+    };
+
+    let namespace = ctx.turbopuffer.namespace_for_space(space_id);
+    if deleted_at.is_some() {
+        return ctx.turbopuffer.delete_message_docs(&namespace, id).await;
+    }
+
+    let asset_rows: Vec<AssetRow> = sqlx::query_as(
+        "SELECT id, external_id, kind, content_type, filename, preview_content_type, voice, transcript
+         FROM public.assets
+         WHERE message_id = $1 AND deleted_at IS NULL AND purged_at IS NULL
+         ORDER BY position ASC NULLS LAST, id ASC",
+    )
+    .bind(id)
+    .fetch_all(&ctx.pool)
+    .await
+    .map_err(|e| format!("load assets for search failed: {e}"))?;
+
+    let author_id = author_user_id.unwrap_or(0);
+    let author_type = if author_user_id.is_some() {
+        "user"
+    } else {
+        "guest"
+    }
+    .to_owned();
+    let created_ms = created_at.timestamp_millis();
+    let is_pinned = payload.get("pin").is_some_and(Value::is_object);
+    let is_thread = thread_root_id.is_some();
+
+    let (mention_user_ids, mention_role_ids, mention_channel_ids) = extract_mentions(&payload);
+    let has = extract_has_tags(&payload, &asset_rows, is_pinned);
+    let combined_text = build_message_text(&payload, &asset_rows);
+
+    let mut rows: Vec<SearchRow> = Vec::new();
+    let base_row = SearchRow {
+        id: format!("msg:{id}"),
+        message_id: id,
+        channel_id,
+        space_id: space_id.unwrap_or(0),
+        author_id,
+        author_type: author_type.clone(),
+        doc_kind: if has.iter().any(|h| h == "voice")
+            && payload
+                .pointer("/content/text")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .is_empty()
+        {
+            "transcript".into()
+        } else {
+            "message".into()
+        },
+        asset_id: None,
+        chunk_index: None,
+        created_at: created_ms,
+        is_pinned,
+        is_thread,
+        has: has.clone(),
+        mention_user_ids: mention_user_ids.clone(),
+        mention_role_ids: mention_role_ids.clone(),
+        mention_channel_ids: mention_channel_ids.clone(),
+        text: combined_text.clone(),
+        vector: None,
+    };
+
+    // Embed primary message text (if non-empty and embedder configured).
+    let mut primary = base_row.clone();
+    if !combined_text.is_empty()
+        && let Some(embedder) = &ctx.embedder
+    {
+        let (vec, calls) = embedder
+            .embed_text(&combined_text, false, json!({"messageId": id}))
+            .await;
+        assets::record_calls(&ctx.pool, None, "embed_message", &calls).await;
+        primary.vector = vec;
+    }
+    rows.push(primary);
+
+    // Index each attachment: multimodal image/video embeddings + chunked documents.
+    if let Some(assets_store) = &ctx.assets {
+        for (
+            _asset_pk,
+            external_id,
+            kind,
+            content_type,
+            filename,
+            preview_content_type,
+            _voice,
+            _transcript,
+        ) in &asset_rows
+        {
+            match kind.as_str() {
+                "image" => {
+                    if let Some(embedder) = &ctx.embedder {
+                        let (key, mime) = match preview_content_type.as_deref() {
+                            Some(pt) => (assets::preview_key(external_id), pt),
+                            None => (assets::original_key(external_id), content_type.as_str()),
+                        };
+                        if let Ok(bytes) = assets_store
+                            .download_object(&key, MAX_IMAGE_EMBED_BYTES)
+                            .await
+                        {
+                            let (vec, calls) = embedder
+                                .embed_media(
+                                    &bytes,
+                                    mime,
+                                    Some(filename),
+                                    json!({"messageId": id, "asset": external_id}),
+                                )
+                                .await;
+                            assets::record_calls(&ctx.pool, None, "embed_image", &calls).await;
+                            if let Some(vec) = vec {
+                                let mut att_row = base_row.clone();
+                                att_row.id = format!("att:{external_id}");
+                                att_row.doc_kind = "image".into();
+                                att_row.asset_id = Some(external_id.clone());
+                                att_row.text = filename.clone();
+                                att_row.vector = Some(vec);
+                                rows.push(att_row);
+                            }
+                        }
+                    }
+                }
+                "video" => {
+                    if let (Some(embedder), Some(pt)) =
+                        (&ctx.embedder, preview_content_type.as_deref())
+                    {
+                        let key = assets::preview_key(external_id);
+                        if let Ok(bytes) = assets_store
+                            .download_object(&key, MAX_IMAGE_EMBED_BYTES)
+                            .await
+                        {
+                            let (vec, calls) = embedder
+                                .embed_media(
+                                    &bytes,
+                                    pt,
+                                    Some(filename),
+                                    json!({"messageId": id, "asset": external_id, "kind": "video_preview"}),
+                                )
+                                .await;
+                            assets::record_calls(&ctx.pool, None, "embed_video", &calls).await;
+                            if let Some(vec) = vec {
+                                let mut att_row = base_row.clone();
+                                att_row.id = format!("att:{external_id}");
+                                att_row.doc_kind = "video".into();
+                                att_row.asset_id = Some(external_id.clone());
+                                att_row.text = filename.clone();
+                                att_row.vector = Some(vec);
+                                rows.push(att_row);
+                            }
+                        }
+                    }
+                }
+                "file" => {
+                    let key = assets::original_key(external_id);
+                    if let Ok(bytes) = assets_store.download_object(&key, MAX_DOC_BYTES).await {
+                        if let Some(doc_text) =
+                            chunker::extract_document_text(&bytes, content_type, filename)
+                        {
+                            let chunks = chunker::chunk_document(&doc_text);
+                            for (chunk_idx, chunk_str) in chunks.into_iter().enumerate() {
+                                let vec = if let Some(embedder) = &ctx.embedder {
+                                    let (v, calls) = embedder
+                                        .embed_text(
+                                            &format!("{filename}\n{chunk_str}"),
+                                            false,
+                                            json!({"messageId": id, "asset": external_id, "chunk": chunk_idx}),
+                                        )
+                                        .await;
+                                    assets::record_calls(&ctx.pool, None, "embed_doc", &calls)
+                                        .await;
+                                    v
+                                } else {
+                                    None
+                                };
+                                let mut doc_row = base_row.clone();
+                                doc_row.id = format!("doc:{external_id}:{chunk_idx}");
+                                doc_row.doc_kind = "document".into();
+                                doc_row.asset_id = Some(external_id.clone());
+                                doc_row.chunk_index = Some(chunk_idx as i64);
+                                doc_row.text = chunk_str;
+                                doc_row.vector = vec;
+                                rows.push(doc_row);
+                            }
+                        } else if content_type == "application/pdf" {
+                            // Scanned or compressed PDF: embed directly via multimodal model.
+                            if let Some(embedder) = &ctx.embedder {
+                                let (vec, calls) = embedder
+                                    .embed_media(
+                                        &bytes,
+                                        "application/pdf",
+                                        Some(filename),
+                                        json!({"messageId": id, "asset": external_id, "kind": "pdf"}),
+                                    )
+                                    .await;
+                                assets::record_calls(&ctx.pool, None, "embed_pdf", &calls).await;
+                                if let Some(vec) = vec {
+                                    let mut doc_row = base_row.clone();
+                                    doc_row.id = format!("doc:{external_id}:0");
+                                    doc_row.doc_kind = "document".into();
+                                    doc_row.asset_id = Some(external_id.clone());
+                                    doc_row.chunk_index = Some(0);
+                                    doc_row.text = filename.clone();
+                                    doc_row.vector = Some(vec);
+                                    rows.push(doc_row);
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // Index Klipy GIF preview image if present.
+    if let Some(embedder) = &ctx.embedder {
+        if let Some(gif) = payload.pointer("/content/gif").and_then(Value::as_object) {
+            let gif_url = gif
+                .get("previewUrl")
+                .or_else(|| gif.get("url"))
+                .and_then(Value::as_str)
+                .filter(|u| u.starts_with("https://"));
+            let gif_title = gif.get("title").and_then(Value::as_str);
+            if let Some(url) = gif_url
+                && let Some((bytes, mime)) = fetch_public_image(&ctx.http, url).await
+            {
+                let (vec, calls) = embedder
+                    .embed_media(
+                        &bytes,
+                        &mime,
+                        gif_title,
+                        json!({"messageId": id, "kind": "gif"}),
+                    )
+                    .await;
+                assets::record_calls(&ctx.pool, None, "embed_gif", &calls).await;
+                if let Some(vec) = vec {
+                    let mut gif_row = base_row.clone();
+                    gif_row.id = format!("gif:{id}");
+                    gif_row.doc_kind = "image".into();
+                    gif_row.text = gif_title.unwrap_or("GIF").to_owned();
+                    gif_row.vector = Some(vec);
+                    rows.push(gif_row);
+                }
+            }
+        }
+
+        // Index cached link-embed images (e.g. from embed.caper.chat).
+        if let Some(embeds) = payload.pointer("/content/embeds").and_then(Value::as_array) {
+            for (idx, embed) in embeds.iter().take(5).enumerate() {
+                let img_url = embed
+                    .pointer("/image/url")
+                    .and_then(Value::as_str)
+                    .filter(|u| u.starts_with("https://"));
+                let title = embed.get("title").and_then(Value::as_str);
+                if let Some(url) = img_url
+                    && let Some((bytes, mime)) = fetch_public_image(&ctx.http, url).await
+                {
+                    let (vec, calls) = embedder
+                        .embed_media(
+                            &bytes,
+                            &mime,
+                            title,
+                            json!({"messageId": id, "kind": "embed_image", "embedIndex": idx}),
+                        )
+                        .await;
+                    assets::record_calls(&ctx.pool, None, "embed_link_image", &calls).await;
+                    if let Some(vec) = vec {
+                        let mut emb_row = base_row.clone();
+                        emb_row.id = format!("emb:{id}:{idx}");
+                        emb_row.doc_kind = "embed_image".into();
+                        emb_row.text = title.unwrap_or("").to_owned();
+                        emb_row.vector = Some(vec);
+                        rows.push(emb_row);
+                    }
+                }
+            }
+        }
+    }
+
+    ctx.turbopuffer
+        .replace_message_docs(&namespace, id, &rows)
+        .await?;
+
+    if let Some(sid) = space_id {
+        let _ = sqlx::query(
+            "INSERT INTO public.search_space_state (space_id, doc_count, updated_at)
+             VALUES ($1, 1, now())
+             ON CONFLICT (space_id) DO UPDATE
+             SET doc_count = public.search_space_state.doc_count + 1, updated_at = now()",
+        )
+        .bind(sid)
+        .execute(&ctx.pool)
+        .await;
+    }
+
+    Ok(())
+}
+
+async fn fetch_public_image(http: &reqwest::Client, url: &str) -> Option<(Vec<u8>, String)> {
+    let mut resp = http
+        .get(url)
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let content_type = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("image/jpeg")
+        .split(';')
+        .next()
+        .unwrap_or("image/jpeg")
+        .trim()
+        .to_ascii_lowercase();
+    if !content_type.starts_with("image/") {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = resp.chunk().await.ok()? {
+        if bytes.len().saturating_add(chunk.len()) > MAX_EMBED_THUMB_BYTES {
+            return None;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    (!bytes.is_empty()).then_some((bytes, content_type))
+}
+
+fn extract_mentions(payload: &Value) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let mut users = Vec::new();
+    let mut roles = Vec::new();
+    let mut channels = Vec::new();
+    if let Some(entries) = payload
+        .pointer("/content/mentions")
+        .and_then(Value::as_array)
+    {
+        for entry in entries {
+            let kind = entry.get("type").and_then(Value::as_str).unwrap_or("");
+            let id = entry.get("id").and_then(Value::as_str).unwrap_or("");
+            if id.is_empty() {
+                continue;
+            }
+            match kind {
+                "user" => push_dedup(&mut users, id),
+                "role" => push_dedup(&mut roles, id),
+                "channel" => push_dedup(&mut channels, id),
+                _ => {}
+            }
+        }
+    }
+    (users, roles, channels)
+}
+
+fn extract_has_tags(payload: &Value, assets: &[AssetRow], is_pinned: bool) -> Vec<String> {
+    let mut tags = Vec::new();
+    if is_pinned {
+        push_dedup(&mut tags, "pin");
+    }
+    if payload
+        .get("reactions")
+        .and_then(Value::as_array)
+        .is_some_and(|arr| !arr.is_empty())
+    {
+        push_dedup(&mut tags, "reaction");
+    }
+    if payload
+        .pointer("/content/gif")
+        .is_some_and(Value::is_object)
+    {
+        push_dedup(&mut tags, "gif");
+        push_dedup(&mut tags, "image");
+    }
+    if payload
+        .pointer("/content/embeds")
+        .and_then(Value::as_array)
+        .is_some_and(|arr| !arr.is_empty())
+    {
+        push_dedup(&mut tags, "embed");
+        push_dedup(&mut tags, "link");
+    }
+    let text = payload
+        .pointer("/content/text")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if text.contains("http://") || text.contains("https://") {
+        push_dedup(&mut tags, "link");
+    }
+    for (_, _, kind, content_type, _, _, voice, _) in assets {
+        if *voice {
+            push_dedup(&mut tags, "voice");
+            push_dedup(&mut tags, "audio");
+        } else {
+            match kind.as_str() {
+                "image" => {
+                    push_dedup(&mut tags, "image");
+                    if content_type == "image/gif" {
+                        push_dedup(&mut tags, "gif");
+                    }
+                }
+                "video" => push_dedup(&mut tags, "video"),
+                "audio" => push_dedup(&mut tags, "audio"),
+                _ => push_dedup(&mut tags, "file"),
+            }
+        }
+    }
+    tags
+}
+
+fn build_message_text(payload: &Value, assets: &[AssetRow]) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(text) = payload.pointer("/content/text").and_then(Value::as_str) {
+        let t = text.trim();
+        if !t.is_empty() {
+            parts.push(t.to_owned());
+        }
+    }
+    if let Some(gif_title) = payload
+        .pointer("/content/gif/title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        parts.push(gif_title.to_owned());
+    }
+    if let Some(embeds) = payload.pointer("/content/embeds").and_then(Value::as_array) {
+        for embed in embeds {
+            for field in ["title", "description", "siteName", "url"] {
+                if let Some(v) = embed
+                    .get(field)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    parts.push(v.to_owned());
+                }
+            }
+        }
+    }
+    for (_, _, _, _, filename, _, _, transcript) in assets {
+        let name = filename.trim();
+        if !name.is_empty() && name != "Voice message.m4a" {
+            parts.push(name.to_owned());
+        }
+        if let Some(tr) = transcript
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            parts.push(tr.to_owned());
+        }
+    }
+    parts.join("\n")
+}
+
+fn push_dedup(list: &mut Vec<String>, value: &str) {
+    if !list.iter().any(|existing| existing == value) {
+        list.push(value.to_owned());
+    }
+}

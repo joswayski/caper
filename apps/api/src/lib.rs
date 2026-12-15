@@ -117,6 +117,7 @@ mod klipy;
 mod limits;
 #[path = "../../../shared/messages/links.rs"]
 mod links;
+mod search;
 // The API only parses links; clients build them.
 mod media_store;
 mod mentions;
@@ -851,6 +852,7 @@ pub struct AppState {
     whats_new: Arc<whats_new::WhatsNew>,
     push: push::Push,
     klipy: klipy::Klipy,
+    search: Option<search::Search>,
     stats: Arc<stats::Stats>,
 }
 impl AppState {
@@ -901,6 +903,7 @@ impl AppState {
             whats_new: Arc::new(whats_new::WhatsNew::new()),
             push: push::Push::default(),
             klipy: klipy::Klipy::default(),
+            search: None,
             stats: Arc::default(),
         }
     }
@@ -932,7 +935,9 @@ impl AppState {
         if let Some(assets) = self.assets.as_mut() {
             assets.enable_transcripts(ai.is_some());
         }
-        if let Some(assets) = self.assets.clone() {
+        if run_background_workers(environment)
+            && let Some(assets) = self.assets.clone()
+        {
             if let Some(ai) = ai {
                 assets::spawn_transcriber(
                     assets.clone(),
@@ -941,6 +946,18 @@ impl AppState {
                 );
             }
             assets::spawn_purger(assets);
+        }
+        Ok(())
+    }
+
+    /// Hybrid/multimodal search powered by Turbopuffer (with automatic Postgres
+    /// fallback when `TURBOPUFFER_API_KEY` is unset).
+    pub fn enable_search(&mut self, environment: &RuntimeEnvironment) -> Result<(), String> {
+        self.search = search::Search::from_env(self.database.as_ref(), environment)?;
+        if run_background_workers(environment)
+            && let Some(search) = &self.search
+        {
+            search.spawn_worker_if_enabled(self.assets.clone());
         }
         Ok(())
     }
@@ -972,6 +989,37 @@ impl AppState {
         self.notifications_webhook = notifications::NotificationsWebhook::from_env(environment);
         Ok(())
     }
+}
+
+fn run_background_workers(environment: &RuntimeEnvironment) -> bool {
+    !matches!(
+        environment
+            .get("RUN_BACKGROUND_WORKERS")
+            .map(|v| v.trim().to_ascii_lowercase())
+            .as_deref(),
+        Some("false" | "0" | "no")
+    )
+}
+
+/// Starts all background processing loops for the dedicated `caper-worker`
+/// role: voice transcription, R2 asset purging, and Turbopuffer search
+/// indexing / multimodal embeddings / historical backfill.
+pub async fn start_worker_loops(
+    pool: &PgPool,
+    environment: &RuntimeEnvironment,
+) -> Result<(), String> {
+    let assets = assets::Assets::from_env(Some(pool), environment)?;
+    let ai = ai::Ai::from_env(environment)?;
+    if let Some(assets) = assets.clone() {
+        if let Some(ai) = ai {
+            assets::spawn_transcriber(assets.clone(), ai, None);
+        }
+        assets::spawn_purger(assets);
+    }
+    if let Some(search) = search::Search::from_env(Some(pool), environment)? {
+        search.spawn_worker_if_enabled(assets);
+    }
+    Ok(())
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -1289,6 +1337,7 @@ fn app_router(state: AppState, test_only_routes: Router<AppState>) -> Router {
         .merge(embeds::routes())
         .merge(push::routes())
         .merge(klipy::routes())
+        .merge(search::routes())
         .merge(typing_status::routes());
     let protected = protected.layer(axum::middleware::from_fn_with_state(
         state.clone(),

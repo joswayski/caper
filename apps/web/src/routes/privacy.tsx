@@ -4,7 +4,7 @@ import Wordmark from "../components/Wordmark";
 
 // Mailbox that answers privacy and account-deletion requests.
 const CONTACT = "privacy@caper.chat";
-const UPDATED = "November 30, 2026";
+const UPDATED = "December 15, 2026";
 const LINK =
   "rounded-[var(--radius-small)] text-content underline underline-offset-4 transition-colors hover:text-terracotta-bright focus-visible:outline-2 focus-visible:outline-terracotta focus-visible:outline-offset-4";
 
@@ -105,7 +105,11 @@ function Privacy() {
               Cloudflare carries voice and network traffic, stores attached files and avatars, and fetches link
               previews.
             </li>
-            <li>AI transcription providers (via OpenRouter) transcribe voice messages and dictation.</li>
+            <li>
+              AI providers (via OpenRouter or Google) transcribe voice messages and dictation, and create search
+              embeddings for messages, attached images, videos, and documents.
+            </li>
+            <li>Turbopuffer hosts the search index for spaces and direct messages.</li>
             <li>KLIPY serves GIFs and stickers when you open the picker.</li>
             <li>Axiom stores service logs.</li>
             <li>
