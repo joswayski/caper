@@ -47,27 +47,28 @@ pub fn attach(scroller: &gtk::ScrolledWindow, overlay: &gtk::Overlay) {
     marker.set_can_target(false);
     marker.set_visible(false);
     marker.set_draw_func(|_, cr, width, height| {
+        let hex_rgb = |hex: &str, fallback: (f64, f64, f64)| {
+            caper_client::themes::parse_hex(hex).map_or(fallback, |rgb| {
+                (
+                    f64::from((rgb >> 16) & 0xff) / 255.0,
+                    f64::from((rgb >> 8) & 0xff) / 255.0,
+                    f64::from(rgb & 0xff) / 255.0,
+                )
+            })
+        };
+        let theme = crate::settings::active_theme();
+        let bg = hex_rgb(&theme.surfaces.raised, (0.08, 0.09, 0.10));
+        let ring = hex_rgb(&theme.borders.default, (0.20, 0.22, 0.23));
+        let fg = hex_rgb(&theme.text.primary, (0.95, 0.96, 0.96));
         let (x, y) = (f64::from(width) / 2.0, f64::from(height) / 2.0);
         // Surface fill, border ring and a text-coloured dot with arrows.
         cr.arc(x, y, MARKER, 0.0, std::f64::consts::TAU);
-        cr.set_source_rgb(
-            0x15 as f64 / 255.0,
-            0x17 as f64 / 255.0,
-            0x19 as f64 / 255.0,
-        );
+        cr.set_source_rgb(bg.0, bg.1, bg.2);
         let _ = cr.fill_preserve();
         cr.set_line_width(1.0);
-        cr.set_source_rgb(
-            0x34 as f64 / 255.0,
-            0x38 as f64 / 255.0,
-            0x3b as f64 / 255.0,
-        );
+        cr.set_source_rgb(ring.0, ring.1, ring.2);
         let _ = cr.stroke();
-        cr.set_source_rgb(
-            0xf3 as f64 / 255.0,
-            0xf4 as f64 / 255.0,
-            0xf5 as f64 / 255.0,
-        );
+        cr.set_source_rgb(fg.0, fg.1, fg.2);
         cr.arc(x, y, 2.0, 0.0, std::f64::consts::TAU);
         let _ = cr.fill();
         for direction in [-1.0, 1.0] {

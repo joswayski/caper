@@ -17,12 +17,25 @@ use caper_client::notifications::{self, Change, PAUSE_PRESETS, Scope};
 use caper_client::typing_status;
 use caper_client::worker::AccountOperation;
 use gtk::{glib, prelude::*};
+use std::cell::RefCell;
 use std::rc::Rc;
+
+thread_local! {
+    static ACTIVE_THEME: RefCell<caper_client::themes::ThemeDocument> =
+        RefCell::new(caper_client::themes::obsidian());
+}
+
+/// The active theme (`obsidian`, `paper`, or custom `.capertheme.json`) for
+/// Pango markup, GTK TextTags, icons, and Cairo drawing outside CSS.
+pub(crate) fn active_theme() -> caper_client::themes::ThemeDocument {
+    ACTIVE_THEME.with(|theme| theme.borrow().clone())
+}
 
 /// A theme's colours and rules. Its provider outranks style.css, so a light
 /// theme's `.composer` border and focus ring would come back on the floating
 /// composers: they keep web's soft light shadow, focused or not.
 pub(super) fn theme_css(doc: &caper_client::themes::ThemeDocument) -> String {
+    ACTIVE_THEME.with(|theme| *theme.borrow_mut() = doc.clone());
     let mut css = doc.to_gtk_css();
     if doc.is_light() {
         css.push_str(
@@ -878,7 +891,7 @@ impl App {
         self.render_rows();
     }
 
-    pub(super) fn apply_theme_preset(&self, id: &str) {
+    pub(super) fn apply_theme_preset(self: &Rc<Self>, id: &str) {
         let doc = if id == "paper" {
             caper_client::themes::paper()
         } else {
@@ -893,6 +906,7 @@ impl App {
         self.ui
             .rail_glow
             .set_sidebar(crate::glow::rgb(&doc.surfaces.sidebar));
+        self.render_rows();
     }
 
     pub(super) fn load_notifications(&self, state: &mut State) {

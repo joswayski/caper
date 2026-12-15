@@ -622,10 +622,11 @@ impl App {
                 return;
             }
             let thread = root.is_some();
-            let reply_to_id = match (&state.compose, thread) {
-                (Some(Compose::Reply { id, .. }), false) => Some(id.clone()),
+            let reply_quote = match (&state.compose, thread) {
+                (Some(Compose::Reply { quote, .. }), false) => Some((**quote).clone()),
                 _ => None,
             };
+            let reply_to_id = reply_quote.as_ref().map(|quote| quote.id.clone());
             let broadcast = thread && self.ui.thread_composer.broadcast.is_active();
             let outgoing = caper_client::worker::Outgoing {
                 thread_root_id: root.clone(),
@@ -640,9 +641,12 @@ impl App {
                 client_id: outgoing.client_id.clone(),
                 outgoing,
                 unconfirmed: false,
+                retry_attempts: 0,
+                retry_scheduled: false,
                 text: String::new(),
                 created_at: chrono::Local::now().to_rfc3339(),
                 thread: root,
+                reply_quote,
                 files: Vec::new(),
                 share: Some(Share {
                     config,

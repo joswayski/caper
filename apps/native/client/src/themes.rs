@@ -125,6 +125,42 @@ pub fn paper() -> ThemeDocument {
     serde_json::from_str(PAPER_JSON).expect("bundled paper.json must be valid")
 }
 
+/// Shared dark/light syntax-highlighting token colors for fenced code blocks
+/// across Linux GTK4 and Windows Win32 (aligned with web, Apple, and Android).
+pub fn syntax_color(
+    kind: crate::formatting::code::TokenKind,
+    is_light: bool,
+) -> Option<&'static str> {
+    use crate::formatting::code::TokenKind;
+    if is_light {
+        match kind {
+            TokenKind::Plain => None,
+            TokenKind::Keyword => Some("#7c3aed"),
+            TokenKind::String => Some("#2e7d32"),
+            TokenKind::Comment => Some("#6b7280"),
+            TokenKind::Number => Some("#b45309"),
+            TokenKind::Type => Some("#0369a1"),
+            TokenKind::Function => Some("#0f766e"),
+            TokenKind::Attribute => Some("#c2410c"),
+            TokenKind::Addition => Some("#15803d"),
+            TokenKind::Deletion => Some("#b91c1c"),
+        }
+    } else {
+        match kind {
+            TokenKind::Plain => None,
+            TokenKind::Keyword => Some("#d2a8ff"),
+            TokenKind::String => Some("#a5d6a7"),
+            TokenKind::Comment => Some("#7a7a85"),
+            TokenKind::Number => Some("#f2b880"),
+            TokenKind::Type => Some("#79c0ff"),
+            TokenKind::Function => Some("#7ee7c8"),
+            TokenKind::Attribute => Some("#ffa657"),
+            TokenKind::Addition => Some("#4ade80"),
+            TokenKind::Deletion => Some("#f87171"),
+        }
+    }
+}
+
 pub fn parse_hex(hex: &str) -> Option<u32> {
     let body = hex.strip_prefix('#')?;
     if body.len() != 6 || !body.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -357,5 +393,28 @@ mod tests {
         let mut broken = obsidian();
         broken.surfaces.frame = "not-a-hex".into();
         assert!(validate_theme(&broken).is_err());
+    }
+
+    #[test]
+    fn syntax_colors_parse_for_both_appearances() {
+        use crate::formatting::code::TokenKind;
+        assert_eq!(syntax_color(TokenKind::Plain, false), None);
+        assert_eq!(syntax_color(TokenKind::Plain, true), None);
+        for kind in [
+            TokenKind::Keyword,
+            TokenKind::String,
+            TokenKind::Comment,
+            TokenKind::Number,
+            TokenKind::Type,
+            TokenKind::Function,
+            TokenKind::Attribute,
+            TokenKind::Addition,
+            TokenKind::Deletion,
+        ] {
+            for is_light in [false, true] {
+                let hex = syntax_color(kind, is_light).expect("non-plain token has a color");
+                assert!(parse_hex(hex).is_some(), "{hex}");
+            }
+        }
     }
 }

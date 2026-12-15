@@ -1554,6 +1554,24 @@ impl App {
                     self.ids = ids;
                     self.set_conversation(c)?;
                 }
+                live::Update::RestoreDraft { text, thread } => {
+                    let units: Vec<u16> = text.encode_utf16().collect();
+                    if let Some(root) = thread {
+                        if let Some(t) = self
+                            .thread
+                            .as_mut()
+                            .filter(|t| t.root == root && t.composer.text.is_empty())
+                        {
+                            t.composer.set_text(units);
+                            self.thread_composer_changed();
+                        }
+                    } else if self.composer.text.is_empty() {
+                        self.composer.set_text(units);
+                        self.composer_changed();
+                        self.member_search_follow();
+                        self.bar_changed();
+                    }
+                }
                 live::Update::Focus(id) => self.focus_message(&id)?,
                 // Names for a chip's card arrived; the next frame shows them.
                 live::Update::Reactors => self.need = true,

@@ -76,6 +76,7 @@ struct Card {
     pause: glib::WeakRef<gtk::Button>,
     wave: glib::WeakRef<gtk::DrawingArea>,
     time: glib::WeakRef<gtk::Label>,
+    speed: Option<glib::WeakRef<gtk::Button>>,
     /// Where a sent message shows why it can't play (chips show none).
     error: Option<glib::WeakRef<gtk::Label>>,
     /// How much has played (0–1), as the waveform draws it.
@@ -111,6 +112,7 @@ pub struct Voice {
     streams: Rc<Streams>,
     current: RefCell<Option<Current>>,
     cards: RefCell<Vec<Card>>,
+    speed: Cell<f32>,
     /// The running clock's period and generation; a clock whose
     /// generation is old ends at its next turn.
     ticking: Cell<(u64, Option<Duration>)>,
@@ -122,8 +124,23 @@ impl Voice {
             streams,
             current: RefCell::default(),
             cards: RefCell::default(),
+            speed: Cell::new(1.0),
             ticking: Cell::new((0, None)),
         }
+    }
+
+    pub fn cycle_speed(&self) {
+        let next = caper_client::player::next_speed(self.speed.get());
+        self.speed.set(next);
+        if let Some(player) = self
+            .current
+            .borrow_mut()
+            .as_mut()
+            .and_then(|current| current.player.as_mut())
+        {
+            player.set_speed(next);
+        }
+        self.render();
     }
 
     /// Plays or pauses `source` (or plays it from `at` ms), stopping any
@@ -176,6 +193,7 @@ impl Voice {
                 }
             };
             let mut player = Player::audio(binary, input, source.duration_ms());
+            player.set_speed(self.speed.get());
             match at {
                 Some(ms) => player.seek(ms, true),
                 None => player.play(),
@@ -339,6 +357,15 @@ impl Voice {
             if time.label() != text {
                 time.set_label(&text);
             }
+            if let Some(speed_btn) = card.speed.as_ref().and_then(glib::WeakRef::upgrade) {
+                let speed = self.speed.get();
+                let show = position.is_some() || (speed - 1.0).abs() > 0.01;
+                speed_btn.set_visible(show);
+                let label = caper_client::player::speed_label(speed);
+                if speed_btn.label().as_deref() != Some(label) {
+                    speed_btn.set_label(label);
+                }
+            }
             if let Some(error_label) = card.error.as_ref().and_then(glib::WeakRef::upgrade) {
                 error_label.set_label(error.as_deref().unwrap_or_default());
                 error_label.set_tooltip_text(error.as_deref());
@@ -392,6 +419,22 @@ pub fn card(images: &Images, attachment: &Attachment) -> gtk::Box {
     time.set_width_chars(5);
     time.set_xalign(1.0);
     bar.append(&time);
+    let speed: gtk::Button = crate::app::named("GtkButton", "Playback speed");
+    speed.set_label(caper_client::player::speed_label(voice.speed.get()));
+    speed.set_tooltip_text(Some("Playback speed"));
+    speed.add_css_class("flat");
+    speed.add_css_class("voice-speed");
+    speed.set_valign(gtk::Align::Center);
+    speed.set_visible(false);
+    {
+        let voice_ref = Rc::downgrade(&voice);
+        speed.connect_clicked(move |_| {
+            if let Some(voice) = voice_ref.upgrade() {
+                voice.cycle_speed();
+            }
+        });
+    }
+    bar.append(&speed);
     root.append(&bar);
     let error = label("", &["error", "small"]);
     error.set_xalign(0.0);
@@ -451,6 +494,7 @@ pub fn card(images: &Images, attachment: &Attachment) -> gtk::Box {
         pause: pause.downgrade(),
         wave: wave.downgrade(),
         time: time.downgrade(),
+        speed: Some(speed.downgrade()),
         error: Some(error.downgrade()),
         played,
         scrub,
@@ -571,6 +615,7 @@ pub fn chip(
         pause: pause.downgrade(),
         wave: wave.downgrade(),
         time: time.downgrade(),
+        speed: None,
         error: None,
         played,
         scrub: Rc::new(Cell::new(None)),

@@ -73,7 +73,7 @@ enum MessageGrouping {
                 run.messages.forEach(visit)
             }
         }
-        if let pending, pending.replyTo == nil, let previous,
+        if let pending, pending.replyTo == nil, inThread || pending.threadRootId == nil, let previous,
            follows(authorID: author?.id, at: ChatTimestamp.date(pending.createdAt), previousAuthorID: previous.authorID,
                    previousDate: previous.date, calendar: calendar) {
             result.pendingGrouped = true

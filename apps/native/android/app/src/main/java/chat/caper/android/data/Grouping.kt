@@ -3,6 +3,7 @@ package chat.caper.android.data
 import chat.caper.android.model.ChatMessage
 import java.time.Duration
 import java.time.Instant
+import java.time.OffsetDateTime
 import java.time.ZoneId
 
 /** A message stays in its author's run while it is at most this long after the row above. */
@@ -64,7 +65,9 @@ internal fun parseTimestampInstant(value: String): Instant? {
     synchronized(parsedInstantCache) {
         parsedInstantCache[value]?.let { return it }
     }
-    val parsed = runCatching { Instant.parse(value) }.getOrNull() ?: return null
+    val parsed = runCatching { Instant.parse(value) }
+        .recoverCatching { OffsetDateTime.parse(value).toInstant() }
+        .getOrNull() ?: return null
     synchronized(parsedInstantCache) {
         parsedInstantCache[value] = parsed
     }

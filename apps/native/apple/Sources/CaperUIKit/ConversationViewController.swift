@@ -1027,8 +1027,11 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
         if key != shownKey { revealedBlocked = [] }
         // A jump (Go to message) replaces the window and centres its target,
         // revealing it first when its author is blocked, as SwiftUI does.
+        // Do not consume focusRevision while the first-paint 16-row slice has
+        // not yet revealed the jump target; AfterFrame renders the full window.
         let jump = live && model.chat.focusRevision != lastFocusRevision ? model.chat.focusedMessageID : nil
-        if live { lastFocusRevision = model.chat.focusRevision }
+        let targetPresent = jump == nil || messages.contains(where: { $0.id == jump })
+        if live && targetPresent { lastFocusRevision = model.chat.focusRevision }
         if let jump, messages.contains(where: { $0.id == jump }) { revealedBlocked.insert(jump) }
         var built = TimelineRows.build(messages, pending: pending, author: author, viewerID: viewerID,
                                        focusedID: live ? model.chat.focusedMessageID : nil, chat: live ? model.chat : nil,

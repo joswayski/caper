@@ -16,7 +16,7 @@ import AppKit
     private let waveform = AppKitVoicePosition()
     private let time = AppKitKit.label("", size: 12, color: AppKitKit.muted)
     private let transcript = AppKitKit.label("", size: 13, color: AppKitKit.muted)
-    private var play: AppKitKitButton!, expand: AppKitKitButton!
+    private var play: AppKitKitButton!, speed: AppKitKitButton!, expand: AppKitKitButton!
     private let panel = CALayer(), rule = CALayer()
     private var expanded = false
     override var isFlipped: Bool { true }
@@ -29,6 +29,9 @@ import AppKit
         play = AppKitKitButton("", kind: .primary) { [weak self] in
             guard let self, available?() != false else { return }; VoiceMessagePlayer.shared.toggle(self.file, chat: self.chat)
         }
+        speed = AppKitKitButton("1×", kind: .secondary) {
+            VoiceMessagePlayer.shared.cyclePlaybackSpeed()
+        }
         expand = AppKitKitButton("", kind: .plain) { [weak self] in
             guard let self else { return }; expanded.toggle(); render(); heightChanged?()
         }
@@ -36,7 +39,7 @@ import AppKit
             guard let self, available?() != false else { return }; VoiceMessagePlayer.shared.seek(self.file, chat: self.chat, fraction: fraction)
         }
         transcript.isSelectable = true
-        for view in [play!, waveform, time, transcript, expand!] { addSubview(view); view.translatesAutoresizingMaskIntoConstraints = true }
+        for view in [play!, waveform, time, speed!, transcript, expand!] { addSubview(view); view.translatesAutoresizingMaskIntoConstraints = true }
         setAccessibilityElement(true); setAccessibilityRole(.group); setAccessibilityIdentifier("voice-message-\(file.id)")
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(motionChanged), name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
         transcript.setAccessibilityIdentifier("voice-transcript-text"); render()
@@ -83,6 +86,11 @@ import AppKit
         play.toolTip = player.isPlaying(file) ? "Pause" : "Play"
         time.stringValue = VoiceDuration.playerLabel(durationMs: file.durationMs, elapsedMs: elapsed)
         time.setAccessibilityLabel(elapsed == nil ? "Duration \(time.stringValue)" : "\(time.stringValue) remaining")
+        let showSpeed = player.isCurrent(file) || player.playbackSpeed != 1.0
+        speed.isHidden = !showSpeed
+        speed.title = player.playbackSpeedLabel
+        speed.setAccessibilityLabel("Playback speed \(player.playbackSpeedLabel)")
+        speed.toolTip = "Playback speed"
         waveform.file = file; waveform.needsLayout = true
         switch file.transcript?.display ?? .hidden {
         case .hidden: transcript.stringValue = ""
@@ -106,8 +114,16 @@ import AppKit
         panel.frame = CGRect(x: 0, y: 0, width: width, height: 44)
         play.frame = CGRect(x: 8, y: 6, width: 32, height: 32); play.layer?.cornerRadius = 16
         let timeWidth = max(30, time.fittingSize.width)
-        time.frame = CGRect(x: width - timeWidth - 12, y: 13, width: timeWidth, height: 18)
-        waveform.frame = CGRect(x: 50, y: 8, width: max(1, width - timeWidth - 72), height: 28)
+        let speedWidth: CGFloat = speed.isHidden ? 0 : 38
+        let rightReserve = timeWidth + (speedWidth > 0 ? speedWidth + 6 : 0)
+        if speedWidth > 0 {
+            speed.frame = CGRect(x: width - speedWidth - 10, y: 11, width: speedWidth, height: 22)
+            speed.layer?.cornerRadius = 11
+            time.frame = CGRect(x: width - rightReserve - 10, y: 13, width: timeWidth, height: 18)
+        } else {
+            time.frame = CGRect(x: width - timeWidth - 12, y: 13, width: timeWidth, height: 18)
+        }
+        waveform.frame = CGRect(x: 50, y: 8, width: max(1, width - rightReserve - 72), height: 28)
         let full = NativePresentation.textHeight(NSAttributedString(string: transcript.stringValue, attributes: [.font: AppKitKit.font(13)]), width: max(1, width - 14))
         let textHeight = expanded ? full : min(transcriptLimit, full)
         transcript.isHidden = transcript.stringValue.isEmpty; rule.isHidden = transcript.isHidden
@@ -155,7 +171,7 @@ import UIKit
     private let chat: ChatModel?
     private let available: (() -> Bool)?
     private let waveform = UIKitVoicePosition()
-    private let play = UIButton(type: .system), expand = UIButton(type: .system)
+    private let play = UIButton(type: .system), speed = UIButton(type: .system), expand = UIButton(type: .system)
     private let time = UIKitMessageDialog.label("", size: 12)
     private let transcript = UITextView()
     private let panel = CALayer(), rule = CALayer()
@@ -169,6 +185,15 @@ import UIKit
         play.addAction(UIAction { [weak self] _ in
             guard let self, !SwipeTapGuard.swiping, available?() != false else { return }; VoiceMessagePlayer.shared.toggle(self.file, chat: self.chat)
         }, for: .touchUpInside)
+        speed.titleLabel?.font = UIFont(name: "Figtree-SemiBold", size: 11) ?? .systemFont(ofSize: 11, weight: .semibold)
+        speed.tintColor = UIColor(CaperTheme.muted)
+        speed.layer.borderWidth = 1
+        speed.layer.borderColor = UIColor(CaperTheme.border).cgColor
+        speed.layer.cornerRadius = 11
+        speed.addAction(UIAction { _ in
+            guard !SwipeTapGuard.swiping else { return }
+            VoiceMessagePlayer.shared.cyclePlaybackSpeed()
+        }, for: .touchUpInside)
         expand.titleLabel?.font = UIFont(name: "Figtree-Bold", size: 12); expand.contentHorizontalAlignment = .leading
         expand.tintColor = UIColor(CaperTheme.text)
         expand.addAction(UIAction { [weak self] _ in
@@ -181,7 +206,7 @@ import UIKit
         transcript.textContainerInset = .zero; transcript.textContainer.lineFragmentPadding = 0
         transcript.font = UIFont(name: "Figtree-Regular", size: 13) ?? .systemFont(ofSize: 13); transcript.textColor = UIColor(CaperTheme.muted)
         transcript.accessibilityIdentifier = "voice-transcript-text"
-        for view in [play, waveform, time, transcript, expand] { addSubview(view) }
+        for view in [play, waveform, time, speed, transcript, expand] { addSubview(view) }
         NotificationCenter.default.addObserver(self, selector: #selector(motionChanged), name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
         accessibilityIdentifier = "voice-message-\(file.id)"; render()
     }
@@ -215,6 +240,10 @@ import UIKit
         play.accessibilityLabel = player.isPlaying(file) ? "Pause voice message" : "Play voice message"
         time.text = VoiceDuration.playerLabel(durationMs: file.durationMs, elapsedMs: elapsed)
         time.accessibilityLabel = elapsed == nil ? "Duration \(time.text ?? "")" : "\(time.text ?? "") remaining"
+        let showSpeed = player.isCurrent(file) || player.playbackSpeed != 1.0
+        speed.isHidden = !showSpeed
+        speed.setTitle(player.playbackSpeedLabel, for: .normal)
+        speed.accessibilityLabel = "Playback speed \(player.playbackSpeedLabel)"
         waveform.file = file; waveform.setNeedsLayout()
         let text: String
         switch file.transcript?.display ?? .hidden {
@@ -242,8 +271,15 @@ import UIKit
         panel.frame = CGRect(x: 0, y: 0, width: width, height: 56)
         play.frame = CGRect(x: 8, y: 6, width: 44, height: 44)
         let timeWidth = max(30, time.sizeThatFits(bounds.size).width)
-        time.frame = CGRect(x: width - timeWidth - 12, y: 19, width: timeWidth, height: 18)
-        waveform.frame = CGRect(x: 62, y: 6, width: max(1, width - timeWidth - 84), height: 44)
+        let speedWidth: CGFloat = speed.isHidden ? 0 : 40
+        let rightReserve = timeWidth + (speedWidth > 0 ? speedWidth + 6 : 0)
+        if speedWidth > 0 {
+            speed.frame = CGRect(x: width - speedWidth - 10, y: 17, width: speedWidth, height: 22)
+            time.frame = CGRect(x: width - rightReserve - 10, y: 19, width: timeWidth, height: 18)
+        } else {
+            time.frame = CGRect(x: width - timeWidth - 12, y: 19, width: timeWidth, height: 18)
+        }
+        waveform.frame = CGRect(x: 62, y: 6, width: max(1, width - rightReserve - 84), height: 44)
         let full = fullHeight(width), limit = ceil(transcript.font!.lineHeight * CGFloat(VoiceTranscript.clampedLines)), textHeight = expanded ? full : min(limit, full)
         transcript.isHidden = transcript.text.isEmpty; rule.isHidden = transcript.isHidden
         transcript.frame = CGRect(x: 14, y: 64, width: max(1, width - 14), height: textHeight)

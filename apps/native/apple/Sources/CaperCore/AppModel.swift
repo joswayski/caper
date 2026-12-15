@@ -1240,6 +1240,14 @@ public final class AppModel {
         case .person(let person): applyProfileUpdate(person)
         case .space(let space): applySpaceUpdate(space)
         case .spacePermissions(let spaceID): applySpacePermissions(spaceID)
+        case .directUpdated:
+            Task { await refreshDirectMessages() }
+        case .readUpdated(let spaceID, _, let threadRootID):
+            Task {
+                if spaceID == nil && threadRootID == nil { await refreshDirectMessages() }
+                await refreshUnreadSpaces()
+                if threadRootID != nil { await chat.refreshUnreadThreads() }
+            }
         case .notificationRetracted(let messageID): retractNotification?(messageID)
         case .notificationsUpdated(let settings): applyNotificationsUpdate(settings)
         case .draftUpdated(let draft): chat.receiveServerDraft(draft)
@@ -5638,8 +5646,8 @@ public final class ChatModel {
         return ChatHistory(
             space: HistoryIdentity(id: spaceID, name: spaceName),
             channel: HistoryIdentity(id: channelID, name: channelName, direct: spaceID.isEmpty ? true : nil),
-            messages: channelMessages.map { attachmentSnapshots.overlay(forwardSnapshots.overlay(pinSnapshots.overlay(reactionSnapshots.overlay($0)))) },
-            pinnedMessages: pinnedMessages.map { attachmentSnapshots.overlay(forwardSnapshots.overlay(pinSnapshots.overlay(reactionSnapshots.overlay($0)))) },
+            messages: channelMessages.map(overlaySnapshots),
+            pinnedMessages: pinnedMessages.map(overlaySnapshots),
             cursor: delivery.cursor,
             hasMore: hasMore, hasNewer: hasNewer
         )

@@ -373,9 +373,12 @@ enum PendingAction { case retry, edit, dismiss }
         guard let index = entries.firstIndex(where: { if case .message(let m) = $0 { return m.id == id }; return false }) else { return false }
         dirtyRows.insert(key(entries[index]))
         realize(anchor: geometry.anchor(at: geometry.origin(of: index)))
-        // Centred in the part the composer leaves visible.
-        let offset = max(0, geometry.origin(of: index) - max(0, (contentSize.height - bottomReserve - geometry.height(at: index)) / 2))
-        realize(anchor: geometry.anchor(at: offset))
+        // Centred in the part the composer leaves visible; realize twice so newly
+        // measured tall rows above the target cannot drift it off-center.
+        for _ in 0..<2 {
+            let offset = max(0, geometry.origin(of: index) - max(0, (contentSize.height - bottomReserve - geometry.height(at: index)) / 2))
+            realize(anchor: geometry.anchor(at: offset))
+        }
         return true
     }
 

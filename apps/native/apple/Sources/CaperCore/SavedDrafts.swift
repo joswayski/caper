@@ -126,7 +126,10 @@ struct DraftSync: Equatable {
     mutating func accept(_ draft: ServerDraft) -> Bool {
         let key = draft.key
         if dirty.contains(key) { return false }
-        if let last = applied[key], draft.updatedAt <= last { return false }
+        if let last = applied[key],
+           draft.updatedAt < last || (draft.updatedAt == last && (draft.attachments?.isEmpty ?? true)) {
+            return false
+        }
         applied[key] = draft.updatedAt
         if draft.attachments != nil { filesKnown.insert(key) }
         return true

@@ -115,6 +115,26 @@ class HistoryRecoveryTest {
         assertEquals(false, result.hasMore)
     }
 
+    @Test fun `refreshed history never regresses newer local edits or deletions`() {
+        val edited = message("3", "same", "newer text").copy(revision = 2, editedAt = "2026-03-21T00:05:00Z", editSeq = "10")
+        val stale = message("3", "same", "older text").copy(revision = 1)
+        val result = recoverHistory(
+            retained = listOf(edited), retainedHasMore = false,
+            appliedCursor = "3", refreshed = history(stale, cursor = "3"),
+        )
+        val merged = result.messages.single { it.id == "same" }
+        assertEquals("newer text", merged.content.text)
+        assertEquals(2, merged.revision)
+        assertEquals("10", merged.editSeq)
+
+        val deleted = edited.copy(content = edited.content.copy(text = ""), deletedAt = "2026-03-21T00:06:00Z")
+        val deletedResult = recoverHistory(
+            retained = listOf(deleted), retainedHasMore = false,
+            appliedCursor = "3", refreshed = history(stale, cursor = "3"),
+        )
+        assertEquals("2026-03-21T00:06:00Z", deletedResult.messages.single().deletedAt)
+    }
+
     private fun history(
         vararg messages: ChatMessage,
         cursor: String = messages.lastOrNull()?.seq ?: "0",

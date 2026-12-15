@@ -883,32 +883,22 @@ pub fn spoiler_key(start: u32) -> String {
 }
 
 fn syntax_color(token: u8) -> u32 {
-    if crate::theme::is_light() {
-        return match token {
-            1 => 0x7C3AED, // Keyword
-            2 => 0x2F6F28, // String
-            3 => 0x6B7280, // Comment
-            4 => 0xB45309, // Number
-            5 => 0x0369A1, // Type
-            6 => 0x1D4ED8, // Function
-            7 => 0x92400E, // Attribute
-            8 => 0x15803D, // Addition
-            9 => 0xBE123C, // Deletion
-            _ => crate::theme::text(),
-        };
-    }
-    match token {
-        1 => 0xC695FF, // Keyword
-        2 => 0x87BC5C, // String
-        3 => 0x8C929C, // Comment
-        4 => 0xE5A869, // Number
-        5 => 0x7CC7FF, // Type
-        6 => 0x99C7F5, // Function
-        7 => 0xE5C07B, // Attribute
-        8 => 0x4ADE80, // Addition
-        9 => 0xFF7182, // Deletion
-        _ => crate::theme::text(),
-    }
+    use caper_client::formatting::code::TokenKind;
+    let kind = match token {
+        1 => TokenKind::Keyword,
+        2 => TokenKind::String,
+        3 => TokenKind::Comment,
+        4 => TokenKind::Number,
+        5 => TokenKind::Type,
+        6 => TokenKind::Function,
+        7 => TokenKind::Attribute,
+        8 => TokenKind::Addition,
+        9 => TokenKind::Deletion,
+        _ => TokenKind::Plain,
+    };
+    caper_client::themes::syntax_color(kind, crate::theme::is_light())
+        .and_then(caper_client::themes::parse_hex)
+        .unwrap_or_else(crate::theme::text)
 }
 
 fn build(g: &Gfx, c: &Conversation, i: usize, width: f32) -> Result<Row> {
@@ -2875,14 +2865,22 @@ impl crate::App {
                     .forward_parts(thread, i)
                     .into_iter()
                     .find(|(p, _, _)| *p == part)
-                && let Some(crate::playback::Part::Seek(at)) =
-                    crate::playback::part_at(f, rect(rx, ry, rx + w, ry + h), x, y)
+                && let Some(hit) = crate::playback::part_at(f, rect(rx, ry, rx + w, ry + h), x, y)
             {
-                let a = a.clone();
-                if let Some(duration) = a.duration_ms.filter(|d| *d > 0) {
-                    self.play_attachment(&a, Some((at * duration as f32) as u64));
+                match hit {
+                    crate::playback::Part::Speed => {
+                        self.cycle_voice_speed();
+                        return;
+                    }
+                    crate::playback::Part::Seek(at) => {
+                        let a = a.clone();
+                        if let Some(duration) = a.duration_ms.filter(|d| *d > 0) {
+                            self.play_attachment(&a, Some((at * duration as f32) as u64));
+                        }
+                        return;
+                    }
+                    _ => {}
                 }
-                return;
             }
         }
         self.forward_activate(thread, i, part);

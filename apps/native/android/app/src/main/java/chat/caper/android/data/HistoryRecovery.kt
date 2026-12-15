@@ -22,17 +22,47 @@ internal fun recoverHistory(
     val retainedById = retained.associateBy { it.id }
     val byId = LinkedHashMap<String, ChatMessage>()
     if (canRetain) byId.putAll(retainedById)
-    // Refreshed metadata wins, but never regress a newer reaction snapshot already applied locally.
+    // Refreshed metadata wins, but never regress newer live edits, deletes, pins,
+    // forwards, embeds, reactions, attachments, or ended calls already applied locally.
     refreshed.messages.forEach { fresh ->
         val old = retainedById[fresh.id]
-        val oldReaction = old?.reactionSeq?.toBigIntegerOrNull() ?: BigInteger.valueOf(-1)
+        if (old == null) {
+            byId[fresh.id] = fresh
+            return@forEach
+        }
+        var merged = fresh
+        val oldReaction = old.reactionSeq?.toBigIntegerOrNull() ?: BigInteger.valueOf(-1)
         val freshReaction = fresh.reactionSeq?.toBigIntegerOrNull() ?: BigInteger.valueOf(-1)
-        val merged = if (old != null && oldReaction > freshReaction) {
-            fresh.copy(reactions = old.reactions, reactionSeq = old.reactionSeq)
-        } else fresh
+        if (oldReaction > freshReaction) {
+            merged = merged.copy(reactions = old.reactions, reactionSeq = old.reactionSeq)
+        }
+        val oldPin = old.pinSeq?.toBigIntegerOrNull() ?: BigInteger.valueOf(-1)
+        val freshPin = merged.pinSeq?.toBigIntegerOrNull() ?: BigInteger.valueOf(-1)
+        if (oldPin > freshPin) {
+            merged = merged.copy(pin = old.pin, pinSeq = old.pinSeq)
+        }
+        val oldForward = old.forwardSeq?.toBigIntegerOrNull() ?: BigInteger.valueOf(-1)
+        val freshForward = merged.forwardSeq?.toBigIntegerOrNull() ?: BigInteger.valueOf(-1)
+        if (oldForward > freshForward) {
+            merged = merged.copy(forward = old.forward, forwardSeq = old.forwardSeq)
+        }
+        val oldEdit = old.editSeq?.toBigIntegerOrNull() ?: BigInteger.valueOf(-1)
+        val freshEdit = merged.editSeq?.toBigIntegerOrNull() ?: BigInteger.valueOf(-1)
+        val oldDeletedNewer = old.deletedAt != null && merged.deletedAt == null
+        if (oldDeletedNewer || old.revision > merged.revision || (old.revision == merged.revision && oldEdit > freshEdit)) {
+            merged = merged.copy(
+                content = old.content,
+                revision = old.revision,
+                editedAt = old.editedAt,
+                editSeq = old.editSeq,
+                deletedAt = old.deletedAt,
+            )
+        } else if (old.revision == merged.revision && merged.content.embeds.isEmpty() && old.content.embeds.isNotEmpty() && !merged.content.suppressEmbeds) {
+            merged = merged.copy(content = merged.content.copy(embeds = old.content.embeds))
+        }
         // Likewise for files: a newer `message.attachments` snapshot already applied stays.
         // And an ended call record never reopens from an older copy.
-        byId[fresh.id] = if (old != null) newerCall(newerAttachments(merged, old), old) else merged
+        byId[fresh.id] = newerCall(newerAttachments(merged, old), old)
     }
     return refreshed.copy(
         messages = byId.values.sortedBySeq(),

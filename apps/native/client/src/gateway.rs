@@ -158,6 +158,14 @@ pub enum ProfileEvent {
     /// (channels, categories, members, roles, overwrites or grants; its id).
     /// Clients reload the space and the spaces list.
     Permissions(String),
+    /// `direct.updated`: a group DM was created, renamed, or changed members.
+    DirectUpdated(String),
+    /// `read.updated`: another device marked a channel, DM, or thread read/unread.
+    ReadUpdated {
+        space_id: Option<String>,
+        channel_id: String,
+        thread_root_id: Option<String>,
+    },
     /// `notification.retracted`: this message (id) was deleted, so the
     /// notification shown for it is taken back. The account feed handles it.
     NotificationRetracted(String),
@@ -202,6 +210,26 @@ pub fn profiles_event(frame: &Value) -> Option<ProfileEvent> {
             .as_str()
             .filter(|id| !id.is_empty())
             .map(|id| ProfileEvent::Permissions(id.to_owned())),
+        "direct.updated" => event["conversationId"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .map(|id| ProfileEvent::DirectUpdated(id.to_owned())),
+        "read.updated" => {
+            event["channelId"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .map(|channel_id| ProfileEvent::ReadUpdated {
+                    space_id: event["spaceId"]
+                        .as_str()
+                        .filter(|id| !id.is_empty())
+                        .map(str::to_owned),
+                    channel_id: channel_id.to_owned(),
+                    thread_root_id: event["threadRootId"]
+                        .as_str()
+                        .filter(|id| !id.is_empty())
+                        .map(str::to_owned),
+                })
+        }
         "notification.retracted" => event["messageId"]
             .as_str()
             .filter(|id| !id.is_empty())
@@ -1333,6 +1361,33 @@ mod tests {
         );
         assert_eq!(
             profiles_event(&frame(json!({"type":"space.permissions","spaceId":""}))),
+            None
+        );
+        assert_eq!(
+            profiles_event(&frame(
+                json!({"type":"direct.updated","conversationId":"dm0000000001"})
+            )),
+            Some(ProfileEvent::DirectUpdated("dm0000000001".into()))
+        );
+        assert_eq!(
+            profiles_event(&frame(json!({"type":"direct.updated","conversationId":""}))),
+            None
+        );
+        assert_eq!(
+            profiles_event(&frame(json!({
+                "type":"read.updated",
+                "spaceId":"s1",
+                "channelId":"c1",
+                "threadRootId":"m1"
+            }))),
+            Some(ProfileEvent::ReadUpdated {
+                space_id: Some("s1".into()),
+                channel_id: "c1".into(),
+                thread_root_id: Some("m1".into()),
+            })
+        );
+        assert_eq!(
+            profiles_event(&frame(json!({"type":"read.updated","channelId":""}))),
             None
         );
         assert_eq!(

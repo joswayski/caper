@@ -909,6 +909,20 @@ final class VoiceMessagePlayer {
     private(set) var attachmentID: String?
     private(set) var playing = false
     private(set) var elapsedMs = 0
+    /// Playback speed shared across voice notes (`1.0`, `1.5`, `2.0`).
+    private(set) var playbackSpeed: Float = 1.0
+    static let playbackSpeeds: [Float] = [1.0, 1.5, 2.0]
+
+    var playbackSpeedLabel: String {
+        playbackSpeed == 1.5 ? "1.5×" : "\(Int(playbackSpeed))×"
+    }
+
+    func cyclePlaybackSpeed() {
+        CaperHaptics.tap()
+        let index = Self.playbackSpeeds.firstIndex(of: playbackSpeed) ?? 0
+        playbackSpeed = Self.playbackSpeeds[(index + 1) % Self.playbackSpeeds.count]
+        if playing { player?.rate = playbackSpeed }
+    }
 
     @ObservationIgnored private var player: AVPlayer?
     @ObservationIgnored private var timeObserver: Any?
@@ -948,7 +962,7 @@ final class VoiceMessagePlayer {
                 playing = false
             } else if let player {
                 beginSession()
-                player.play()
+                player.playImmediately(atRate: playbackSpeed)
                 playing = true
             }
             return
@@ -1019,7 +1033,7 @@ final class VoiceMessagePlayer {
                 playing = false
             } else if let player {
                 beginSession()
-                player.play()
+                player.playImmediately(atRate: playbackSpeed)
                 playing = true
             }
             return
@@ -1098,7 +1112,7 @@ final class VoiceMessagePlayer {
                 guard self.request == attempt else { return }
             }
             self.beginSession()
-            if self.playing { player.play() }
+            if self.playing { player.playImmediately(atRate: self.playbackSpeed) }
         }
     }
 

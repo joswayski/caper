@@ -34,6 +34,27 @@ const PLAYED_BATCH: u64 = 256;
 const DEFAULT_FPS: f32 = 30.0;
 const MAX_FPS: f32 = 60.0;
 
+/// Voice playback speeds offered across desktop clients, matching web/mobile.
+pub const PLAYBACK_SPEEDS: [f32; 3] = [1.0, 1.5, 2.0];
+
+pub fn next_speed(current: f32) -> f32 {
+    let index = PLAYBACK_SPEEDS
+        .iter()
+        .position(|&s| (s - current).abs() < 0.01)
+        .unwrap_or(0);
+    PLAYBACK_SPEEDS[(index + 1) % PLAYBACK_SPEEDS.len()]
+}
+
+pub fn speed_label(speed: f32) -> &'static str {
+    if (speed - 1.5).abs() < 0.01 {
+        "1.5×"
+    } else if (speed - 2.0).abs() < 0.01 {
+        "2×"
+    } else {
+        "1×"
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
     Loading,
@@ -55,6 +76,7 @@ pub struct Player {
     /// Where playback starts or stays while paused.
     position_ms: u64,
     volume: f32,
+    speed: f32,
     muted: bool,
     looping: bool,
     session: Option<Session>,
@@ -149,6 +171,7 @@ impl Player {
             state: State::Loading,
             position_ms: 0,
             volume: 1.0,
+            speed: 1.0,
             muted: false,
             looping: false,
             session: None,
@@ -221,6 +244,22 @@ impl Player {
             } else {
                 self.volume
             }));
+        }
+    }
+
+    pub fn speed(&self) -> f32 {
+        self.speed
+    }
+
+    pub fn set_speed(&mut self, speed: f32) {
+        let clamped = speed.clamp(0.5, 2.5);
+        self.speed = clamped;
+        if let Some(audio) = self
+            .session
+            .as_ref()
+            .and_then(|session| session.audio.as_ref())
+        {
+            audio.command(AudioCommand::Speed(clamped));
         }
     }
 
@@ -521,6 +560,7 @@ enum AudioCommand {
     Play,
     Pause,
     Volume(f32),
+    Speed(f32),
 }
 
 /// The audio decoder plus a thread that owns the output device.
@@ -572,7 +612,8 @@ impl Audio {
             finished: finished.clone(),
         };
         let volume = if player.muted { 0.0 } else { player.volume };
-        std::thread::spawn(move || output(source, receiver, volume, play));
+        let speed = player.speed;
+        std::thread::spawn(move || output(source, receiver, volume, speed, play));
         Some(Self {
             commands,
             played,
@@ -607,6 +648,7 @@ fn output(
     source: PcmSource,
     commands: mpsc::Receiver<AudioCommand>,
     mut volume: f32,
+    mut speed: f32,
     mut playing: bool,
 ) {
     let finished = source.finished.clone();
@@ -624,6 +666,7 @@ fn output(
             stream.log_on_drop(false);
             let sink = Sink::connect_new(stream.mixer());
             sink.set_volume(volume);
+            sink.set_speed(speed);
             sink.append(Returning {
                 source: Some(source),
                 back: back.clone(),
@@ -658,12 +701,14 @@ fn output(
             AudioCommand::Play => playing = true,
             AudioCommand::Pause => playing = false,
             AudioCommand::Volume(level) => volume = level,
+            AudioCommand::Speed(rate) => speed = rate,
         }
         if let Some((_, sink)) = &device {
             match command {
                 AudioCommand::Play => sink.play(),
                 AudioCommand::Pause => sink.pause(),
                 AudioCommand::Volume(level) => sink.set_volume(level),
+                AudioCommand::Speed(rate) => sink.set_speed(rate),
             }
         }
     }
@@ -842,6 +887,16 @@ mod tests {
         assert_eq!(time_label(0), "0:00");
         assert_eq!(time_label(65_400), "1:05");
         assert_eq!(time_label(3_723_000), "1:02:03");
+    }
+
+    #[test]
+    fn voice_playback_speeds_cycle_and_label() {
+        assert_eq!(next_speed(1.0), 1.5);
+        assert_eq!(next_speed(1.5), 2.0);
+        assert_eq!(next_speed(2.0), 1.0);
+        assert_eq!(speed_label(1.0), "1×");
+        assert_eq!(speed_label(1.5), "1.5×");
+        assert_eq!(speed_label(2.0), "2×");
     }
 
     #[test]

@@ -1,7 +1,35 @@
 //! Message edits: what an edited text must be, and the retained
 //! versions the history pages through and compares as web does.
 
-use crate::model::MessageVersion;
+use crate::model::{Message, MessageVersion};
+
+/// Automatic retry backoff (3s, 10s, 30s) for unconfirmed sends while live,
+/// matching web, Apple, and Android.
+pub const SEND_RETRY_DELAYS_MS: [u64; 3] = [3_000, 10_000, 30_000];
+
+/// The viewer's newest editable message in `messages` (oldest first) that is
+/// own, non-deleted, non-forward, non-join, and non-call: in `thread`, its
+/// root or a reply; otherwise a channel message (top-level or broadcast reply).
+pub fn last_editable<'a>(
+    messages: impl IntoIterator<Item = &'a Message>,
+    viewer: &str,
+    thread: Option<&str>,
+) -> Option<&'a Message> {
+    messages
+        .into_iter()
+        .filter(|message| match thread {
+            Some(root) => message.id == root || message.thread_root_id.as_deref() == Some(root),
+            None => message.is_channel_message(),
+        })
+        .filter(|message| {
+            message.author.id == viewer
+                && !message.is_deleted()
+                && message.forward.is_none()
+                && message.call.is_none()
+                && !crate::joins::is_join(message)
+        })
+        .last()
+}
 
 #[path = "../../../../shared/messages/history_diff.rs"]
 mod history_diff;

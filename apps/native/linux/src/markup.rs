@@ -14,15 +14,40 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 use std::rc::Rc;
 
-/// Mention pills, as desktop: one weight bolder, primary text on a 22%
-/// accent wash.
-const MENTION: &str = "background=\"#4e7835\" bgalpha=\"22%\" foreground=\"#f4f4f6\" \
-     weight=\"500\" underline=\"none\"";
+struct ThemeSpans {
+    mention: String,
+    quiet_mention: String,
+    hidden: String,
+    revealed: String,
+    inline_code: String,
+    is_light: bool,
+}
 
-/// Mentions in a reply quote, the "Replying to" excerpt and a forwarded
-/// card: the pill's accent wash at two-thirds strength, in the surrounding
-/// text's colour and weight, opening nothing.
-const QUIET_MENTION: &str = "background=\"#4e7835\" bgalpha=\"15%\" underline=\"none\"";
+fn theme_spans() -> ThemeSpans {
+    let theme = crate::settings::active_theme();
+    let is_light = theme.is_light();
+    let accent = &theme.accent.primary;
+    let primary = &theme.text.primary;
+    let border = &theme.borders.default;
+    let reveal_bg = if is_light { "#0f172a" } else { "#ffffff" };
+    let code_bg = if is_light {
+        theme.surfaces.composer.as_str()
+    } else {
+        "#232329"
+    };
+    ThemeSpans {
+        mention: format!(
+            "background=\"{accent}\" bgalpha=\"22%\" foreground=\"{primary}\" weight=\"500\" underline=\"none\""
+        ),
+        quiet_mention: format!("background=\"{accent}\" bgalpha=\"15%\" underline=\"none\""),
+        hidden: format!(
+            "background=\"{border}\" foreground=\"{border}\" fgalpha=\"1\" underline=\"none\""
+        ),
+        revealed: format!("background=\"{reveal_bg}\" bgalpha=\"5%\""),
+        inline_code: format!("font_family=\"monospace\" background=\"{code_bg}\""),
+        is_light,
+    }
+}
 
 /// Clean understated link underline, matching web's `.chat-link`.
 const URL_PILL: &str = "underline=\"single\"";
@@ -32,17 +57,6 @@ pub const PERSON: &str = "caper-person:";
 
 /// The link scheme of a hidden spoiler: `caper-spoiler:<index>`.
 pub const SPOILER_LINK: &str = "caper-spoiler:";
-
-/// A hidden spoiler, as web's: its text drawn invisibly on the solid border
-/// colour (#24262F).
-const HIDDEN: &str =
-    "background=\"#24262f\" foreground=\"#24262f\" fgalpha=\"1\" underline=\"none\"";
-
-/// A revealed spoiler, as web's: a rgb(255 255 255 / 5%) wash.
-const REVEALED: &str = "background=\"#ffffff\" bgalpha=\"5%\"";
-
-/// Inline code pill, as web's `.chat-inline-code`.
-const INLINE_CODE: &str = "font_family=\"monospace\" background=\"#232329\"";
 
 /// What a hidden spoiler is called, as web's button.
 pub const SPOILER_NAME: &str = "Spoiler, reveal";
@@ -316,22 +330,11 @@ impl Body {
 
 /// Syntax-highlighted Pango markup for a fenced code block.
 fn code_markup(code: &str, language: Language) -> String {
+    let is_light = crate::settings::active_theme().is_light();
     let mut out = String::new();
     for span in code::highlight(code, language) {
         let escaped = glib::markup_escape_text(&code[span.start..span.end]);
-        let color = match span.kind {
-            TokenKind::Plain => None,
-            TokenKind::Keyword => Some("#d2a8ff"),
-            TokenKind::String => Some("#a5d6a7"),
-            TokenKind::Comment => Some("#7a7a85"),
-            TokenKind::Number => Some("#f2b880"),
-            TokenKind::Type => Some("#79c0ff"),
-            TokenKind::Function => Some("#7ee7c8"),
-            TokenKind::Attribute => Some("#ffa657"),
-            TokenKind::Addition => Some("#4ade80"),
-            TokenKind::Deletion => Some("#f87171"),
-        };
-        if let Some(hex) = color {
+        if let Some(hex) = caper_client::themes::syntax_color(span.kind, is_light) {
             if span.kind == TokenKind::Comment {
                 out.push_str(&format!(
                     "<span foreground=\"{hex}\" style=\"italic\">{escaped}</span>"
@@ -349,6 +352,8 @@ fn code_markup(code: &str, language: Language) -> String {
 /// `pieces` as GtkLabel markup. A hidden spoiler is one link over its
 /// text, without the links and pills inside it.
 fn markup(pieces: &[Piece], revealed: &BTreeSet<usize>) -> String {
+    let spans = theme_spans();
+    let _ = spans.is_light;
     let mut out = String::new();
     // The hidden spoiler whose link is open.
     let mut open = None;
@@ -362,18 +367,19 @@ fn markup(pieces: &[Piece], revealed: &BTreeSet<usize>) -> String {
             && open.is_none()
         {
             out.push_str(&format!(
-                "<a href=\"{SPOILER_LINK}{index}\" title=\"{SPOILER_NAME}\" class=\"spoiler\"><span {HIDDEN}>"
+                "<a href=\"{SPOILER_LINK}{index}\" title=\"{SPOILER_NAME}\" class=\"spoiler\"><span {}>",
+                spans.hidden
             ));
             open = Some(index);
         }
         let mut close = Vec::new();
         if hidden.is_none() {
             if piece.spoiler.is_some() {
-                out.push_str(&format!("<span {REVEALED}>"));
+                out.push_str(&format!("<span {}>", spans.revealed));
                 close.push("</span>");
             }
             if piece.style & CODE != 0 {
-                out.push_str(&format!("<span {INLINE_CODE}>"));
+                out.push_str(&format!("<span {}>", spans.inline_code));
                 close.push("</span>");
             } else {
                 if let Some(href) = &piece.link {
@@ -385,7 +391,7 @@ fn markup(pieces: &[Piece], revealed: &BTreeSet<usize>) -> String {
                     }
                 }
                 if piece.quiet && piece.pill.is_some() {
-                    out.push_str(&format!("<span {QUIET_MENTION}>"));
+                    out.push_str(&format!("<span {}>", spans.quiet_mention));
                     close.push("</span>");
                 } else if let Some(person) = &piece.pill {
                     if let Some(id) = person {
@@ -395,7 +401,7 @@ fn markup(pieces: &[Piece], revealed: &BTreeSet<usize>) -> String {
                         ));
                         close.push("</a>");
                     }
-                    out.push_str(&format!("<span {MENTION}>"));
+                    out.push_str(&format!("<span {}>", spans.mention));
                     close.push("</span>");
                 }
             }
@@ -426,6 +432,7 @@ fn markup(pieces: &[Piece], revealed: &BTreeSet<usize>) -> String {
 /// (those wholly before `end`) drawn quietly: a reply quote and the
 /// "Replying to" excerpt.
 pub fn quiet_mentions(text: &str, end: usize, mentions: &[Mention]) -> String {
+    let quiet_mention = theme_spans().quiet_mention;
     let end = end.min(text.len());
     let mut out = String::new();
     let mut at = 0;
@@ -435,7 +442,7 @@ pub fn quiet_mentions(text: &str, end: usize, mentions: &[Mention]) -> String {
         }
         out.push_str(&glib::markup_escape_text(&text[at..range.start]));
         out.push_str(&format!(
-            "<span {QUIET_MENTION}>{}</span>",
+            "<span {quiet_mention}>{}</span>",
             glib::markup_escape_text(&text[range.clone()])
         ));
         at = range.end;
@@ -449,6 +456,7 @@ type LinkHandler = Rc<dyn Fn(&gtk::Label, &str) -> glib::Propagation>;
 #[derive(Default)]
 struct Shown {
     body: RefCell<Body>,
+    theme_id: RefCell<String>,
     revealed: RefCell<BTreeSet<usize>>,
     labels: RefCell<Vec<gtk::Label>>,
     link: RefCell<Option<LinkHandler>>,
@@ -486,10 +494,16 @@ impl View {
     }
 
     pub fn set(&self, body: &Body) {
+        let theme_id = crate::settings::active_theme().id;
         if *self.shown.body.borrow() == *body && !self.shown.labels.borrow().is_empty() {
+            if *self.shown.theme_id.borrow() != theme_id {
+                self.shown.theme_id.replace(theme_id);
+                self.shown.render();
+            }
             return;
         }
         self.shown.body.replace(body.clone());
+        self.shown.theme_id.replace(theme_id);
         self.shown.revealed.borrow_mut().clear();
         while let Some(child) = self.root.first_child() {
             self.root.remove(&child);
@@ -641,12 +655,13 @@ mod tests {
 
     #[test]
     fn only_resolved_mentions_become_pills() {
+        let mention = theme_spans().mention;
         // A token starts after whitespace or a bracket, so `**@maya**` is not one.
         let text = "hi @Maya and @nobody, **see @maya** **@maya**";
         assert_eq!(
             message(text, &[user("maya")]),
             format!(
-                "hi <a href=\"{PERSON}id\"><span {MENTION}>@Maya</span></a> and @nobody, <b>see </b><a href=\"{PERSON}id\"><span {MENTION}><b>@maya</b></span></a> <b>@maya</b>"
+                "hi <a href=\"{PERSON}id\"><span {mention}>@Maya</span></a> and @nobody, <b>see </b><a href=\"{PERSON}id\"><span {mention}><b>@maya</b></span></a> <b>@maya</b>"
             )
         );
         assert_eq!(
@@ -657,9 +672,10 @@ mod tests {
 
     #[test]
     fn links_are_found_between_mentions() {
+        let mention = theme_spans().mention;
         let markup = message("@maya www.caper.chat", &[user("maya")]);
         assert!(markup.starts_with(&format!(
-            "<a href=\"{PERSON}id\"><span {MENTION}>@maya</span></a> <a href=\""
+            "<a href=\"{PERSON}id\"><span {mention}>@maya</span></a> <a href=\""
         )));
         assert!(markup.ends_with(&format!("<span {URL_PILL}>www.caper.chat</span></a>")));
     }
@@ -668,11 +684,13 @@ mod tests {
     /// until it is revealed.
     #[test]
     fn spoilers_hide_until_revealed_together() {
+        let spans = theme_spans();
         let text = "a ||b **c** www.caper.chat @maya|| d ||e||";
         let body = Body::message(text, &[user("maya")]);
         let hidden = |index: usize| {
             format!(
-                "<a href=\"{SPOILER_LINK}{index}\" title=\"{SPOILER_NAME}\" class=\"spoiler\"><span {HIDDEN}>"
+                "<a href=\"{SPOILER_LINK}{index}\" title=\"{SPOILER_NAME}\" class=\"spoiler\"><span {}>",
+                spans.hidden
             )
         };
         assert_eq!(
@@ -685,10 +703,12 @@ mod tests {
         );
         let revealed = &body.blocks(&BTreeSet::from([0]))[0].1;
         assert!(revealed.starts_with(&format!(
-            "a <span {REVEALED}>b </span><span {REVEALED}><b>c</b></span>"
+            "a <span {}>b </span><span {}><b>c</b></span>",
+            spans.revealed, spans.revealed
         )));
         assert!(revealed.contains(&format!(
-            "<span {REVEALED}><a href=\"{PERSON}id\"><span {MENTION}>@maya</span></a></span>"
+            "<span {}><a href=\"{PERSON}id\"><span {}>@maya</span></a></span>",
+            spans.revealed, spans.mention
         )));
         assert!(revealed.contains(&format!(
             "<span {URL_PILL}>www.caper.chat</span></a></span>"

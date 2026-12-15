@@ -96,6 +96,13 @@ impl Host for WinHost {
 /// Ends the header's error for a send waiting to go again.
 pub const RESEND_NOTE: &str = "Your message will be sent again when the connection returns.";
 
+struct OutgoingSend {
+    outgoing: core_worker::Outgoing,
+    unconfirmed: bool,
+    retry_attempts: usize,
+    retry_at: Option<Instant>,
+}
+
 pub enum Update {
     /// Scheduled messages changed (`Live::scheduled`): the list, a
     /// conversation's time zones or the bar.
@@ -159,6 +166,12 @@ pub enum Update {
     /// The server refused a send shown as a pending row: the history
     /// again without it.
     Unsent(Box<(Conversation, Ids)>),
+    /// The server refused a send: restore its text to the channel or thread
+    /// composer if still empty.
+    RestoreDraft {
+        text: String,
+        thread: Option<String>,
+    },
     /// A message already shown: scroll to it and highlight it.
     Focus(String),
     /// The read state arrived: the "New messages" divider goes above this
@@ -739,8 +752,8 @@ pub struct Live {
     shares: HashMap<String, caper_client::klipy::Share>,
     /// Message sends not yet confirmed, by client id, and whether the last
     /// attempt failed with an unknown outcome (a network drop or 5xx): those
-    /// go again unchanged, same client message ID, when the gateway is live.
-    outgoing: std::cell::RefCell<HashMap<String, (core_worker::Outgoing, bool)>>,
+    /// go again unchanged, same client message ID, on retry or when live.
+    outgoing: std::cell::RefCell<HashMap<String, OutgoingSend>>,
     /// Sends shown as a pending row in the channel (`send`'s), by client id.
     sending: std::cell::RefCell<HashSet<String>>,
     /// Your DMs as the server last listed them, your account (for your own
@@ -3650,9 +3663,15 @@ impl Live {
     fn dispatch(&self, outgoing: core_worker::Outgoing, chat_token: String) {
         self.worker
             .send(outgoing.command(self.generation, self.token.clone(), chat_token));
-        self.outgoing
-            .borrow_mut()
-            .insert(outgoing.client_id.clone(), (outgoing, false));
+        self.outgoing.borrow_mut().insert(
+            outgoing.client_id.clone(),
+            OutgoingSend {
+                outgoing,
+                unconfirmed: false,
+                retry_attempts: 0,
+                retry_at: None,
+            },
+        );
     }
 
     /// Back online: each send whose outcome was unknown goes again unchanged.
@@ -3660,15 +3679,56 @@ impl Live {
         let Some(chat_token) = &self.chat_token else {
             return;
         };
-        for (outgoing, unconfirmed) in self.outgoing.borrow_mut().values_mut() {
-            if *unconfirmed && self.channel.as_deref() == Some(outgoing.channel.as_str()) {
-                *unconfirmed = false;
-                self.worker.send(outgoing.command(
+        for entry in self.outgoing.borrow_mut().values_mut() {
+            if entry.unconfirmed && self.channel.as_deref() == Some(entry.outgoing.channel.as_str())
+            {
+                entry.unconfirmed = false;
+                entry.retry_at = None;
+                self.worker.send(entry.outgoing.command(
                     self.generation,
                     self.token.clone(),
                     chat_token.clone(),
                 ));
             }
+        }
+    }
+
+    /// Retries unconfirmed sends whose backoff timer (`3s`, `10s`, `30s`) has
+    /// elapsed while the gateway is online, and schedules the next wake.
+    fn retry_due_unconfirmed(&self) {
+        if !self.gateway_online {
+            return;
+        }
+        let Some(chat_token) = &self.chat_token else {
+            return;
+        };
+        let now = Instant::now();
+        let mut next_wait: Option<Duration> = None;
+        for entry in self.outgoing.borrow_mut().values_mut() {
+            if !entry.unconfirmed
+                || self.channel.as_deref() != Some(entry.outgoing.channel.as_str())
+            {
+                continue;
+            }
+            let Some(at) = entry.retry_at else {
+                continue;
+            };
+            if now >= at {
+                entry.unconfirmed = false;
+                entry.retry_at = None;
+                entry.retry_attempts += 1;
+                self.worker.send(entry.outgoing.command(
+                    self.generation,
+                    self.token.clone(),
+                    chat_token.clone(),
+                ));
+            } else {
+                let wait = at.saturating_duration_since(now);
+                next_wait = Some(next_wait.map_or(wait, |cur| cur.min(wait)));
+            }
+        }
+        if let Some(wait) = next_wait {
+            self.host.wake_after(wait);
         }
     }
 
@@ -7236,6 +7296,7 @@ impl Live {
         }
         self.poll_voice_activity(&mut out);
         self.request_link_cards();
+        self.retry_due_unconfirmed();
         self.check_ring(&mut out);
         self.rejoin_call();
         if let Ok(mut r) = self.host.requests.lock() {
@@ -7876,15 +7937,25 @@ impl Live {
                 }
                 let unknown = result.as_ref().is_err_and(|f| !f.rejected());
                 let shown = !unknown && self.sending.borrow_mut().remove(&client_id);
-                {
+                let removed = {
                     let mut outgoing = self.outgoing.borrow_mut();
                     match outgoing.get_mut(&client_id) {
-                        Some((_, unconfirmed)) if unknown => *unconfirmed = true,
-                        _ => {
-                            outgoing.remove(&client_id);
+                        Some(entry) if unknown => {
+                            entry.unconfirmed = true;
+                            if let Some(&delay_ms) =
+                                caper_client::edits::SEND_RETRY_DELAYS_MS.get(entry.retry_attempts)
+                            {
+                                let delay = Duration::from_millis(delay_ms);
+                                entry.retry_at = Some(Instant::now() + delay);
+                                self.host.wake_after(delay);
+                            } else {
+                                entry.retry_at = None;
+                            }
+                            None
                         }
+                        _ => outgoing.remove(&client_id),
                     }
-                }
+                };
                 match result {
                     Err(f) if unknown && self.outgoing.borrow().contains_key(&client_id) => {
                         out.push(Update::Failed(format!("{} {RESEND_NOTE}", f.message)));
@@ -7917,6 +7988,15 @@ impl Live {
                         if shown && let Some(history) = self.rebuilt() {
                             out.push(Update::Unsent(Box::new(history)));
                         }
+                        if let Some(entry) = removed
+                            && !entry.outgoing.text.is_empty()
+                            && self.channel.as_deref() == Some(entry.outgoing.channel.as_str())
+                        {
+                            out.push(Update::RestoreDraft {
+                                text: entry.outgoing.text,
+                                thread: entry.outgoing.thread_root_id,
+                            });
+                        }
                         out.push(Update::Failed(f.message));
                     }
                 }
@@ -7927,6 +8007,22 @@ impl Live {
                 message,
             }) if generation == current && self.channel.as_deref() == Some(channel.as_str()) => {
                 let id = message.id.clone();
+                if self
+                    .author
+                    .as_ref()
+                    .is_some_and(|me| me.id == message.author.id)
+                    && self
+                        .outgoing
+                        .borrow_mut()
+                        .remove(&message.client_message_id)
+                        .is_some()
+                {
+                    self.sending.borrow_mut().remove(&message.client_message_id);
+                    if let Some(share) = self.shares.remove(&message.client_message_id) {
+                        share.send();
+                    }
+                    out.push(Update::SendConfirmed);
+                }
                 if self.typing.sent_message(&message.author.id) {
                     out.push(Update::Typing);
                 }
@@ -8925,6 +9021,18 @@ impl Live {
                 let _ = space;
                 self.permissions_changed();
             }
+            Event::Profiles {
+                epoch,
+                event: gateway::ProfileEvent::DirectUpdated(_),
+            } if epoch == self.account_epoch => {
+                self.load_directs();
+            }
+            Event::Profiles {
+                epoch,
+                event: gateway::ProfileEvent::ReadUpdated { .. },
+            } if epoch == self.account_epoch => {
+                self.load_unread(None);
+            }
             Event::Roles {
                 epoch,
                 request,
@@ -9444,21 +9552,7 @@ pub fn last_editable<'a>(
     me: &str,
     root: Option<&str>,
 ) -> Option<&'a core::Message> {
-    messages
-        .into_iter()
-        .filter(|m| match root {
-            Some(root) => m.id == root || m.thread_root_id.as_deref() == Some(root),
-            None => m.is_channel_message(),
-        })
-        // Join announcements and call records can't be edited.
-        .filter(|m| {
-            m.author.id == me
-                && !m.is_deleted()
-                && m.forward.is_none()
-                && !caper_client::joins::is_join(m)
-                && m.call.is_none()
-        })
-        .last()
+    caper_client::edits::last_editable(messages, me, root)
 }
 
 /// One displayed message. `me`

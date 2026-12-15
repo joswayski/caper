@@ -47,6 +47,14 @@ internal fun profileEvent(event: JsonObject, json: Json = profileJson): ProfileE
             .takeIf { it.id.isNotEmpty() && it.name.isNotEmpty() }?.let { ProfileEvent.SpaceChanged(it) }
         "space.permissions" -> (event.getValue("spaceId") as JsonPrimitive).takeIf { it.isString && it.content.isNotEmpty() }
             ?.let { ProfileEvent.SpacePermissions(it.content) }
+        "direct.updated" -> (event.getValue("conversationId") as JsonPrimitive).takeIf { it.isString && it.content.isNotEmpty() }
+            ?.let { ProfileEvent.DirectUpdated(it.content) }
+        "read.updated" -> (event.getValue("channelId") as JsonPrimitive).takeIf { it.isString && it.content.isNotEmpty() }
+            ?.let { channel ->
+                val spaceId = (event["spaceId"] as? JsonPrimitive)?.takeIf { it.isString && it.content.isNotEmpty() }?.content
+                val threadRootId = (event["threadRootId"] as? JsonPrimitive)?.takeIf { it.isString && it.content.isNotEmpty() }?.content
+                ProfileEvent.ReadUpdated(spaceId, channel.content, threadRootId)
+            }
         "draft.updated" -> json.decodeFromJsonElement(ServerDraft.serializer(), event.getValue("draft"))
             .takeIf { it.channelId.isNotEmpty() && it.threadRootId?.isEmpty() != true && it.updatedAt.isNotEmpty() }
             ?.let { ProfileEvent.DraftUpdated(it) }
@@ -263,7 +271,16 @@ class GatewayClient(
                     extraPresence.forEach { (id, ids) -> sendExtraPresenceSubscription(s.socket, id, ids) }
                     mediaSubscriptions.forEach { (id, channel) -> s.mediaPosition[id] = -1; sendMediaSubscription(s.socket, id, channel) }
                     if (profilesWanted) s.socket.send(PROFILES_SUBSCRIBE)
-                    s.heartbeat = scope.launch { while (true) { delay(heartbeatIntervalMs); val age = (System.currentTimeMillis() - lastActivityAt).coerceAtLeast(0); s.socket.send("""{"type":"heartbeat","activityAgeMs":$age}""") } }
+                    s.heartbeat = scope.launch {
+                        while (true) {
+                            delay(heartbeatIntervalMs)
+                            val age = (System.currentTimeMillis() - lastActivityAt).coerceAtLeast(0)
+                            if (!s.socket.send("""{"type":"heartbeat","activityAgeMs":$age}""")) {
+                                fail(s, false)
+                                break
+                            }
+                        }
+                    }
                     armWatchdog(s, receiveTimeoutMs)
                 }
                 "heartbeat" -> armWatchdog(s, receiveTimeoutMs)
@@ -446,7 +463,7 @@ class GatewayClient(
     }
 
     fun sendTyping(chatToken: String, typing: Boolean) {
-        val socket = synchronized(this) { active?.socket } ?: return
+        val socket = synchronized(this) { active?.takeIf { it.hello }?.socket } ?: return
         socket.send(buildJsonObject {
             put("type", "command"); put("id", UUID.randomUUID().toString()); put("issuedAt", System.currentTimeMillis() + serverOffsetMs)
             put("method", "typing"); put("channelId", channelId); put("chatToken", chatToken); putJsonObject("body") { put("typing", typing) }

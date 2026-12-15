@@ -223,10 +223,21 @@ internal object VoicePreferences {
  */
 @OptIn(UnstableApi::class)
 internal object VoicePlayback {
-    data class Status(val id: String? = null, val playing: Boolean = false, val failed: Boolean = false)
+    data class Status(val id: String? = null, val playing: Boolean = false, val failed: Boolean = false, val speed: Float = 1f)
+
+    private val speeds = floatArrayOf(1f, 1.5f, 2f)
 
     var status by mutableStateOf(Status())
         private set
+
+    fun speedLabel(speed: Float = status.speed): String = if (speed == 1.5f) "1.5×" else "${speed.toInt()}×"
+
+    fun cycleSpeed() {
+        val index = speeds.indexOfFirst { it == status.speed }.coerceAtLeast(0)
+        val next = speeds[(index + 1) % speeds.size]
+        status = status.copy(speed = next)
+        player?.setPlaybackSpeed(next)
+    }
     private var player: ExoPlayer? = null
     private var source: String? = null
     private var savedPositionMs: Long = 0L
@@ -258,6 +269,7 @@ internal object VoicePlayback {
         val current = player ?: return
         source = url
         current.setMediaItem(MediaItem.fromUri(url), positionMs)
+        current.setPlaybackSpeed(status.speed)
         current.prepare()
         current.playWhenReady = play
     }
@@ -290,14 +302,15 @@ internal object VoicePlayback {
         failure = onFailure
         if (status.id == id && source != null && !status.failed) {
             positionMs?.let { current.seekTo(it) }
+            current.setPlaybackSpeed(status.speed)
             current.play()
         } else {
             val startAt = positionMs ?: resume
             savedPositionMs = startAt
-            status = Status(id, playing = true)
+            status = status.copy(id = id, playing = true, failed = false)
             load(url, startAt, play = true)
         }
-        status = Status(id, playing = true)
+        status = status.copy(id = id, playing = true, failed = false)
     }
 
     fun toggle(context: Context, id: String, latest: () -> String?, onFailure: (Int?) -> Unit) {
@@ -340,7 +353,7 @@ internal object VoicePlayback {
         savedPositionMs = 0L
         latestUrl = { null }
         failure = {}
-        status = Status()
+        status = Status(speed = status.speed)
     }
 
     /** Stops [id] if it is the one playing (a staged recording that is being removed). */
@@ -514,6 +527,24 @@ private fun Modifier.waveform(
                 .waveform(levels, progressOf, TextMuted.copy(alpha = 0.42f)),
         )
         VoiceClockText(active && status.failed, clock)
+        if (enabled && (active || status.speed != 1f)) {
+            val view = LocalView.current
+            val label = VoicePlayback.speedLabel(status.speed)
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .border(1.dp, Border, RoundedCornerShape(999.dp))
+                    .clickable(role = Role.Button, onClickLabel = "Change playback speed") {
+                        Haptics.tap(view)
+                        VoicePlayback.cycleSpeed()
+                    }
+                    .padding(horizontal = 7.dp, vertical = 3.dp)
+                    .semantics { contentDescription = "Playback speed $label" },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(label, color = TextMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, style = TabularNumbers, maxLines = 1)
+            }
+        }
     }
 }
 

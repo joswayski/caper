@@ -408,7 +408,15 @@ public actor Gateway {
                 guard let checkpoint = sequence(event["cursor"]), streamState.position == nil || streamState.position == checkpoint else { throw URLError(.cannotParseResponse) }
                 streamState.position = checkpoint; streamState.chatReady = true
                 logical.appliedPosition = max(logical.appliedPosition ?? 0, checkpoint)
+            } else if stream === candidate,
+                      let eventType = event["type"] as? String,
+                      ["typing.updated", "attachment.progress", "message.embeds"].contains(eventType) {
+                // Non-sequenced chat events come from the active socket only until handoff completes.
+                return
             }
+        } else if kind == "profiles", stream === candidate {
+            // Avoid duplicating unsequenced profile/draft/read events while both sockets overlap.
+            return
         } else if kind == "notifications" {
             let ready = event["type"] as? String == "ready"
             guard ready || event["type"] as? String == "notification.created",

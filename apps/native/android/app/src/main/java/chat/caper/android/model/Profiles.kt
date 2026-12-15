@@ -35,6 +35,10 @@ sealed interface ProfileEvent {
     data class SpaceChanged(val space: Space) : ProfileEvent
     /** `space.permissions`: roles, member roles, overwrites or grants changed in that space; reload it for fresh bits. */
     data class SpacePermissions(val spaceId: String) : ProfileEvent
+    /** `direct.updated`: a group DM was created, renamed, or had members added/removed. */
+    data class DirectUpdated(val conversationId: String) : ProfileEvent
+    /** `read.updated`: another device marked a channel, DM, or thread read/unread. */
+    data class ReadUpdated(val spaceId: String?, val channelId: String, val threadRootId: String?) : ProfileEvent
     /**
      * `notifications.updated`: your account-level notification settings (level, phone choice,
      * voice starts, Do Not Disturb) were saved, here or on another device. [settings] has no overrides.

@@ -53,6 +53,24 @@ final class ProfileUpdatesTests: XCTestCase {
         XCTAssertNil(ProfileFeedEvent.parse(["type": "notification.retracted", "messageId": 5]))
     }
 
+    func testDirectAndReadEventsParseFromTheProfilesFeed() {
+        XCTAssertEqual(
+            ProfileFeedEvent.parse(["type": "direct.updated", "conversationId": "dm0000000001"]),
+            .directUpdated(conversationID: "dm0000000001")
+        )
+        XCTAssertNil(ProfileFeedEvent.parse(["type": "direct.updated", "conversationId": ""]))
+        XCTAssertEqual(
+            ProfileFeedEvent.parse([
+                "type": "read.updated",
+                "spaceId": "space0000001",
+                "channelId": "chan00000002",
+                "threadRootId": "msg0000000001",
+            ]),
+            .readUpdated(spaceID: "space0000001", channelID: "chan00000002", threadRootID: "msg0000000001")
+        )
+        XCTAssertNil(ProfileFeedEvent.parse(["type": "read.updated", "channelId": ""]))
+    }
+
     @MainActor
     func testRetractionsReachTheNotificationOwnerAndUnknownEventsStayIgnored() {
         let model = AppModel(api: APIClient(baseURL: URL(string: "https://caper.invalid")!))

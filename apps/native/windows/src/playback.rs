@@ -145,6 +145,8 @@ pub enum Part {
     Play,
     /// How far along the waveform (0–1).
     Seek(f32),
+    /// Cycles playback rate (`1×`, `1.5×`, `2×`).
+    Speed,
     Toggle,
 }
 
@@ -153,14 +155,25 @@ fn play_rect(r: D2D_RECT_F) -> D2D_RECT_F {
     rect(cx - 16.0, cy - 16.0, cx + 16.0, cy + 16.0)
 }
 
-/// The waveform's rectangle, left of the time (`time_w` wide).
+/// Compact speed toggle pill (`1×` / `1.5×` / `2×`) at the right end of the bar.
+const SPEED_W: f32 = 28.0;
+const SPEED_H: f32 = 22.0;
+
+fn speed_rect(r: D2D_RECT_F) -> D2D_RECT_F {
+    let right = r.right - 10.0;
+    let top = r.top + (BAR_H - SPEED_H) / 2.0;
+    rect(right - SPEED_W, top, right, top + SPEED_H)
+}
+
+/// The waveform's rectangle, left of the time (`time_w` wide) and speed pill.
 fn wave_rect(r: D2D_RECT_F, time_w: f32) -> D2D_RECT_F {
     let play = play_rect(r);
-    let time_left = r.right - 12.0 - time_w.max(28.0);
+    let speed = speed_rect(r);
+    let time_left = speed.left - 6.0 - time_w.max(28.0);
     rect(
-        play.right + 12.0,
+        play.right + 10.0,
         r.top + 10.0,
-        (time_left - 10.0).max(play.right + 13.0),
+        (time_left - 8.0).max(play.right + 11.0),
         r.top + BAR_H - 10.0,
     )
 }
@@ -180,6 +193,9 @@ pub fn part_at(f: &File, r: D2D_RECT_F, x: f32, y: f32) -> Option<Part> {
     if inside(&play_rect(r)) {
         return Some(Part::Play);
     }
+    if inside(&speed_rect(r)) {
+        return Some(Part::Speed);
+    }
     let wave = wave_rect(r, TIME_W);
     // The waveform's band, its full height, seeks.
     if inside(&rect(wave.left, r.top, wave.right, r.top + BAR_H)) {
@@ -193,7 +209,7 @@ pub fn part_at(f: &File, r: D2D_RECT_F, x: f32, y: f32) -> Option<Part> {
 }
 
 /// What a card shows of the one voice message loaded.
-#[derive(Clone, Default, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct View {
     pub id: String,
     pub playing: bool,
@@ -201,6 +217,21 @@ pub struct View {
     pub error: Option<String>,
     /// A drag across its waveform, shown instead of the position.
     pub scrub: Option<f32>,
+    /// Selected voice playback speed (`1.0`, `1.5`, `2.0`).
+    pub speed: f32,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            playing: false,
+            position: None,
+            error: None,
+            scrub: None,
+            speed: 1.0,
+        }
+    }
 }
 
 /// Draws a voice card (and its transcript) in `r`.
@@ -213,6 +244,7 @@ pub fn draw(
     revealed: &HashSet<String>,
     r: D2D_RECT_F,
 ) -> Result<()> {
+    let speed = view.map_or(1.0, |v| v.speed);
     let view = view.filter(|v| v.id == a.id);
     let playing = view.is_some_and(|v| v.playing);
     let duration = a.duration_ms.unwrap_or(0);
@@ -252,12 +284,31 @@ pub fn draw(
         1e6,
     )?;
     let tm = gfx::metrics(&time);
+    let speed_box = speed_rect(r);
     crate::text::draw(
         dc,
         &time,
-        r.right - 12.0 - tm.widthIncludingTrailingWhitespace,
+        speed_box.left - 6.0 - tm.widthIncludingTrailingWhitespace,
         r.top + (BAR_H - tm.height) / 2.0,
         &g.brushes.muted,
+    );
+    fill_round(dc, speed_box, SPEED_H / 2.0, &g.brushes.hover);
+    let speed_text = g.layout(
+        &gfx::wide(caper_client::player::speed_label(speed)),
+        &g.formats.direct_note,
+        1e6,
+    )?;
+    let sm = gfx::metrics(&speed_text);
+    crate::text::draw(
+        dc,
+        &speed_text,
+        speed_box.left + (SPEED_W - sm.widthIncludingTrailingWhitespace) / 2.0,
+        speed_box.top + (SPEED_H - sm.height) / 2.0,
+        if (speed - 1.0).abs() > 0.01 {
+            &g.brushes.text
+        } else {
+            &g.brushes.muted
+        },
     );
     let wave = wave_rect(r, TIME_W);
     match view.and_then(|v| v.error.as_deref()) {
@@ -352,9 +403,9 @@ struct Current {
     error: Option<String>,
 }
 
-#[derive(Default)]
 pub struct Playback {
     current: Option<Current>,
+    speed: f32,
     proxy: Option<MediaProxy>,
     pub video: Option<crate::video::Inline>,
     pub video_focus: Option<(crate::video::Target, crate::video::Part)>,
@@ -364,7 +415,27 @@ pub struct Playback {
     pub scrub: Option<(usize, usize, f32)>,
 }
 
+impl Default for Playback {
+    fn default() -> Self {
+        Self {
+            current: None,
+            speed: 1.0,
+            proxy: None,
+            video: None,
+            video_focus: None,
+            video_copied: None,
+            scrub: None,
+        }
+    }
+}
+
 impl Playback {
+    pub fn cycle_speed(&mut self) {
+        self.speed = caper_client::player::next_speed(self.speed);
+        if let Some(player) = self.current.as_mut().and_then(|c| c.player.as_mut()) {
+            player.set_speed(self.speed);
+        }
+    }
     /// The loopback route to media, started on first use; the media
     /// viewer's videos stream through it too.
     pub fn proxy(&mut self) -> Option<MediaProxy> {
@@ -408,6 +479,7 @@ impl Playback {
             }
             let local = self.proxy.as_ref().ok_or(unplayable)?.route(url);
             let mut player = Player::audio(binary, local.clone(), a.duration_ms);
+            player.set_speed(self.speed);
             match at {
                 Some(ms) => player.seek(ms, true),
                 None => player.play(),
@@ -458,6 +530,7 @@ impl Playback {
             Ok((binary, scratch)) => {
                 let input = scratch.path().to_string_lossy().into_owned();
                 let mut player = Player::audio(binary, input, prepared.duration_ms);
+                player.set_speed(self.speed);
                 player.play();
                 Current {
                     id,
@@ -500,7 +573,12 @@ impl Playback {
     }
 
     pub fn view(&self) -> Option<View> {
-        let c = self.current.as_ref()?;
+        let Some(c) = self.current.as_ref() else {
+            return ((self.speed - 1.0).abs() > 0.01).then(|| View {
+                speed: self.speed,
+                ..View::default()
+            });
+        };
         let state = c.player.as_ref().map(|p| (p.state(), p.position_ms()));
         Some(View {
             id: c.id.clone(),
@@ -511,6 +589,7 @@ impl Playback {
                 .clone()
                 .or_else(|| c.player.as_ref().and_then(|p| p.error().map(str::to_owned))),
             scrub: None,
+            speed: self.speed,
         })
     }
 }
@@ -641,6 +720,7 @@ impl App {
                 self.need = true;
             }
             Part::Play => self.play_attachment(&a, None),
+            Part::Speed => self.cycle_voice_speed(),
             Part::Seek(at) => {
                 let duration = a.duration_ms.unwrap_or(0);
                 if duration == 0 {
@@ -649,6 +729,15 @@ impl App {
                 self.play_attachment(&a, Some((at * duration as f32) as u64));
             }
         }
+    }
+
+    /// Cycles voice message playback speed (`1×`, `1.5×`, `2×`) across cards.
+    pub fn cycle_voice_speed(&mut self) {
+        self.playback.cycle_speed();
+        self.drawn = None;
+        self.dirty.thread = true;
+        self.events |= EV_ROWS;
+        self.need = true;
     }
 
     /// Shared by ordinary rows and a forwarded original's voice card.

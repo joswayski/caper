@@ -74,4 +74,11 @@ class PermissionsTest {
         val event = Json.parseToJsonElement("""{"type":"space.permissions","spaceId":"space0000001"}""").jsonObject
         assertEquals(ProfileEvent.SpacePermissions("space0000001"), profileEvent(event))
     }
+
+    @Test fun `direct and read update events parse from the profiles feed`() {
+        val direct = Json.parseToJsonElement("""{"type":"direct.updated","conversationId":"dm0000000001"}""").jsonObject
+        assertEquals(ProfileEvent.DirectUpdated("dm0000000001"), profileEvent(direct))
+        val read = Json.parseToJsonElement("""{"type":"read.updated","spaceId":"space0000001","channelId":"chan00000002","threadRootId":"msg0000000001"}""").jsonObject
+        assertEquals(ProfileEvent.ReadUpdated("space0000001", "chan00000002", "msg0000000001"), profileEvent(read))
+    }
 }

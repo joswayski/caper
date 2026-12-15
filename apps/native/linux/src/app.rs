@@ -204,10 +204,16 @@ struct Pending {
     outgoing: caper_client::worker::Outgoing,
     /// Its last attempt failed without a refusal: it waits for the gateway.
     unconfirmed: bool,
+    /// How many automatic timer retries have already been attempted.
+    retry_attempts: usize,
+    /// Whether an automatic retry timer is currently pending for this send.
+    retry_scheduled: bool,
     client_id: String,
     text: String,
     created_at: String,
     thread: Option<String>,
+    /// Reply quote attached to this send, restored if the server refuses it.
+    reply_quote: Option<MessageReply>,
     /// Its uploaded files, returned to the composer if the send fails.
     files: Vec<DraftFile>,
     /// A KLIPY GIF sent on its own, and what to tell KLIPY once it is.
@@ -4671,6 +4677,7 @@ impl App {
             let (generation, token) = (state.generation, state.token.clone());
             if let Some(pending) = state.pending.as_mut().filter(|pending| pending.unconfirmed) {
                 pending.unconfirmed = false;
+                pending.retry_scheduled = false;
                 self.worker
                     .send(pending.outgoing.command(generation, token, chat_token));
                 state.send_error = None;
@@ -4690,18 +4697,15 @@ impl App {
             if thread && thread_root.is_none() {
                 return;
             }
-            let reply_to_id = if thread {
-                state
-                    .thread
-                    .as_mut()
-                    .and_then(|thread| thread.reply.take())
-                    .map(|quote| quote.id)
+            let reply_quote = if thread {
+                state.thread.as_mut().and_then(|thread| thread.reply.take())
             } else {
                 match &state.compose {
-                    Some(Compose::Reply { id, .. }) => Some(id.clone()),
+                    Some(Compose::Reply { quote, .. }) => Some((**quote).clone()),
                     _ => None,
                 }
             };
+            let reply_to_id = reply_quote.as_ref().map(|quote| quote.id.clone());
             let (sent, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut state.files)
                 .into_iter()
                 .partition(|file| file.channel == channel && file.thread_root_id == thread_root);
@@ -4731,9 +4735,12 @@ impl App {
                 client_id: outgoing.client_id.clone(),
                 outgoing,
                 unconfirmed: false,
+                retry_attempts: 0,
+                retry_scheduled: false,
                 text: text.to_owned(),
                 created_at: chrono::Local::now().to_rfc3339(),
                 thread: thread_root,
+                reply_quote,
                 files: sent,
                 gif: None,
                 share: None,
@@ -4752,6 +4759,62 @@ impl App {
         // The sent draft clears on the account's other devices at once.
         self.flush_drafts(&mut self.state.borrow_mut());
         self.render();
+    }
+
+    /// Schedules bounded automatic retries (`3s`, `10s`, `30s`) for an
+    /// unconfirmed send while the gateway is live, matching web/mobile.
+    fn schedule_pending_retry(self: &Rc<Self>) {
+        let scheduled = {
+            let mut state = self.state.borrow_mut();
+            let generation = state.generation;
+            state
+                .pending
+                .as_mut()
+                .filter(|pending| pending.unconfirmed && !pending.retry_scheduled)
+                .and_then(|pending| {
+                    let delay_ms =
+                        *caper_client::edits::SEND_RETRY_DELAYS_MS.get(pending.retry_attempts)?;
+                    pending.retry_scheduled = true;
+                    Some((generation, pending.client_id.clone(), delay_ms))
+                })
+        };
+        let Some((generation, client_id, delay_ms)) = scheduled else {
+            return;
+        };
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local_once(Duration::from_millis(delay_ms), move || {
+            let Some(app) = weak.upgrade() else {
+                return;
+            };
+            let retried = {
+                let mut state = app.state.borrow_mut();
+                if state.generation != generation || state.status != "Live" {
+                    false
+                } else if let Some(chat_token) =
+                    state.session.as_ref().map(|session| session.token.clone())
+                    && let Some(pending) = state
+                        .pending
+                        .as_mut()
+                        .filter(|pending| pending.unconfirmed && pending.client_id == client_id)
+                {
+                    pending.unconfirmed = false;
+                    pending.retry_scheduled = false;
+                    pending.retry_attempts += 1;
+                    app.worker.send(pending.outgoing.command(
+                        state.generation,
+                        state.token.clone(),
+                        chat_token,
+                    ));
+                    state.send_error = None;
+                    true
+                } else {
+                    false
+                }
+            };
+            if retried {
+                app.render();
+            }
+        });
     }
 
     /// Closes the thread pane. Its reply box goes with it, so focus returns
@@ -5724,6 +5787,7 @@ impl App {
         }
         self.poll_profile_picture();
         self.renew_reading();
+        self.schedule_pending_retry();
         let setup = std::mem::take(&mut self.state.borrow_mut().profile_setup);
         if setup {
             self.open_profile_editor();
@@ -6307,14 +6371,15 @@ impl App {
                     }
                     // A network drop or server error may have stored it:
                     // it stays pending and goes again unchanged (same
-                    // client message ID) once the gateway is live.
+                    // client message ID) on retry or once the gateway is live.
                     Err(failure) if !failure.rejected() && pending.is_some() => {
                         state.send_error = Some(format!(
-                            "{} It will be sent again when the connection returns, or press Enter to retry now.",
+                            "{} It will be sent again automatically, or press Enter to retry now.",
                             failure.message
                         ));
                         state.pending = pending.map(|pending| Pending {
                             unconfirmed: true,
+                            retry_scheduled: false,
                             ..pending
                         });
                     }
@@ -6323,6 +6388,20 @@ impl App {
                         if let Some(pending) = pending {
                             state.files.extend(pending.files);
                             state.files_revision += 1;
+                            if let Some(quote) = pending.reply_quote {
+                                if let Some(root) = pending.thread.as_deref() {
+                                    if let Some(thread) = state.thread.as_mut().filter(|thread| {
+                                        thread.root == root && thread.reply.is_none()
+                                    }) {
+                                        thread.reply = Some(quote);
+                                    }
+                                } else if state.compose.is_none() {
+                                    state.compose = Some(Compose::Reply {
+                                        id: quote.id.clone(),
+                                        quote: Box::new(quote),
+                                    });
+                                }
+                            }
                             state.returned_draft = Some((pending.text, pending.thread.is_some()));
                         }
                     }
@@ -6586,6 +6665,17 @@ impl App {
                 epoch,
                 event: ProfileEvent::Permissions(_),
             } if epoch == state.epoch => self.permissions_changed(state),
+            Event::Profiles {
+                epoch,
+                event: ProfileEvent::DirectUpdated(_),
+            } if epoch == state.epoch => self.load_directs(state),
+            Event::Profiles {
+                epoch,
+                event: ProfileEvent::ReadUpdated { .. },
+            } if epoch == state.epoch => {
+                self.load_directs(state);
+                self.refresh_unread(state);
+            }
             Event::Profiles {
                 epoch,
                 event: ProfileEvent::Lost,
@@ -7223,6 +7313,7 @@ impl App {
                         state.pending.as_mut().filter(|pending| pending.unconfirmed)
                 {
                     pending.unconfirmed = false;
+                    pending.retry_scheduled = false;
                     self.worker.send(pending.outgoing.command(
                         state.generation,
                         state.token.clone(),
@@ -8888,21 +8979,7 @@ fn last_editable<'a>(
     author: &str,
     thread: Option<&str>,
 ) -> Option<&'a Message> {
-    messages
-        .into_iter()
-        .filter(|message| match thread {
-            Some(root) => message.id == root || message.thread_root_id.as_deref() == Some(root),
-            None => message.is_channel_message(),
-        })
-        // A join announcement can't be edited.
-        .filter(|message| {
-            message.author.id == author
-                && !message.is_deleted()
-                && message.forward.is_none()
-                && !caper_client::joins::is_join(message)
-                && message.call.is_none()
-        })
-        .last()
+    caper_client::edits::last_editable(messages, author, thread)
 }
 
 /// Sends the delete once the dialog is confirmed.

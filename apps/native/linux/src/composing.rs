@@ -239,6 +239,7 @@ fn replace(buffer: &gtk::TextBuffer, from: &str, to: &str) {
 /// floats above the field in a non-focusable popover anchored to `anchor`.
 pub fn attach(view: &gtk::TextView, anchor: &gtk::Box) -> Rc<Rich> {
     let buffer = view.buffer();
+    let theme = crate::settings::active_theme();
     let tags = [
         gtk::TextTag::builder().invisible(true).build(),
         gtk::TextTag::builder().weight(700).build(),
@@ -247,15 +248,17 @@ pub fn attach(view: &gtk::TextView, anchor: &gtk::Box) -> Rc<Rich> {
             .underline(pango::Underline::Single)
             .build(),
         gtk::TextTag::builder().strikethrough(true).build(),
-        gtk::TextTag::builder().background("#29292f").build(),
+        gtk::TextTag::builder()
+            .background(&theme.borders.default)
+            .build(),
         gtk::TextTag::builder().left_margin(QUOTE_INDENT).build(),
         gtk::TextTag::builder()
             .family("monospace")
-            .background("#232329")
+            .background(&theme.surfaces.raised)
             .build(),
         gtk::TextTag::builder()
             .family("monospace")
-            .background("#141418")
+            .background(&theme.surfaces.frame)
             .build(),
     ];
     for tag in &tags {
@@ -309,7 +312,7 @@ pub fn attach(view: &gtk::TextView, anchor: &gtk::Box) -> Rc<Rich> {
         }
         let button: gtk::ToggleButton = crate::app::named("GtkToggleButton", name);
         // At its own size: a filled 36px button would scale it up.
-        let image = crate::images::lucide_image(icon, "#b9bcbe", 17);
+        let image = crate::images::lucide_image(icon, &theme.text.muted, 17);
         image.set_halign(gtk::Align::Center);
         image.set_valign(gtk::Align::Center);
         button.set_child(Some(&image));

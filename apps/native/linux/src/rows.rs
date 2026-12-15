@@ -320,13 +320,17 @@ impl Original {
             person: message.author.clone(),
             avatar: author_avatar(&message.author),
             markup: if deleted {
-                crate::markup::Body::notice(
-                    "<span foreground=\"#b9bcbe\"><i>This message was deleted.</i></span>",
-                )
+                let muted = crate::settings::active_theme().text.muted;
+                crate::markup::Body::notice(&format!(
+                    "<span foreground=\"{muted}\"><i>This message was deleted.</i></span>"
+                ))
             } else if message.content.text.is_empty()
                 && message.content.attachments.iter().any(|file| file.voice)
             {
-                crate::markup::Body::notice("<span foreground=\"#b9bcbe\">Voice message</span>")
+                let muted = crate::settings::active_theme().text.muted;
+                crate::markup::Body::notice(&format!(
+                    "<span foreground=\"{muted}\">Voice message</span>"
+                ))
             } else {
                 crate::markup::Body::message(&message.content.text, &message.content.mentions)
             },
@@ -712,9 +716,10 @@ impl Markup {
 
 fn body(message: &Message, markup: &mut Markup) -> crate::markup::Body {
     if message.is_deleted() {
-        return crate::markup::Body::notice(
-            "<span foreground=\"#b9bcbe\"><i>This message was deleted.</i></span>",
-        );
+        let muted = crate::settings::active_theme().text.muted;
+        return crate::markup::Body::notice(&format!(
+            "<span foreground=\"{muted}\"><i>This message was deleted.</i></span>"
+        ));
     }
     markup.text(message)
 }
@@ -1284,7 +1289,8 @@ fn message_row(message: &Message, blocked: bool, markup: &mut Markup, viewer: &V
                 } else {
                     ""
                 };
-                format!("<b>{count}</b>{unread}  <span foreground=\"#b9bcbe\">View thread</span>")
+                let muted = crate::settings::active_theme().text.muted;
+                format!("<b>{count}</b>{unread}  <span foreground=\"{muted}\">View thread</span>")
             }),
         broadcast: !viewer.in_thread && message.broadcast && message.thread_root_id.is_some(),
         // As desktop: a pinned row keeps its pin wash instead.
@@ -1607,8 +1613,9 @@ fn time_tip(label: &gtk::Label, full_time: &str) {
 
 fn tool(images: &Images, icon: Icon, label: &str) -> gtk::Button {
     let button = crate::app::named::<gtk::Button>("GtkButton", label);
+    let muted = crate::settings::active_theme().text.muted;
     // At its own size: a filled 28px button would scale it up.
-    let image = images.icon_image(icon, "#b9bcbe", 16);
+    let image = images.icon_image(icon, &muted, 16);
     image.set_halign(gtk::Align::Center);
     image.set_valign(gtk::Align::Center);
     button.set_child(Some(&image));
@@ -2617,10 +2624,11 @@ fn fill_quote(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handl
 /// sentence with the caller's name in the name style, then the time.
 fn fill_call(widgets: &Widgets, images: &Images, call: &caper_client::calls::CallLine, time: &str) {
     use caper_client::calls::CallTone;
+    let theme = crate::settings::active_theme();
     let color = match call.tone {
-        CallTone::Live => "#4cc970",
-        CallTone::Ended => "#b9bcbe",
-        CallTone::Missed => "#ff6e7f",
+        CallTone::Live => theme.status.voice.as_str(),
+        CallTone::Ended => theme.text.muted.as_str(),
+        CallTone::Missed => theme.status.error_text.as_str(),
     };
     while let Some(child) = widgets.call_icon.first_child() {
         widgets.call_icon.remove(&child);
@@ -2628,8 +2636,9 @@ fn fill_call(widgets: &Widgets, images: &Images, call: &caper_client::calls::Cal
     widgets
         .call_icon
         .append(&images.icon_image(Icon::Phone, color, 16));
+    let muted = &theme.text.muted;
     widgets.call_text.set_markup(&format!(
-        "<span foreground=\"#b9bcbe\">{}</span><b>{}</b><span foreground=\"#b9bcbe\">{}</span>",
+        "<span foreground=\"{muted}\">{}</span><b>{}</b><span foreground=\"{muted}\">{}</span>",
         glib::markup_escape_text(&call.before),
         glib::markup_escape_text(&call.name),
         glib::markup_escape_text(&call.after),
@@ -2941,7 +2950,8 @@ fn fill(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handler) {
     // As web and the other clients: "Add reaction" ends the chips.
     if !same_chips && row.offers.react && !row.reactions.is_empty() {
         let add: gtk::Button = crate::app::named("GtkButton", "Add reaction");
-        add.set_child(Some(&images.icon_image(Icon::SmilePlus, "#b9bcbe", 18)));
+        let muted = crate::settings::active_theme().text.muted;
+        add.set_child(Some(&images.icon_image(Icon::SmilePlus, &muted, 18)));
         // Named "Add reaction" already, as the toolbar's buttons (`tooltip`).
         tooltip(&add, "Add reaction");
         add.add_css_class("reaction");

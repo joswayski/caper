@@ -17,6 +17,10 @@ public enum ProfileFeedEvent: Equatable, Sendable {
     /// Roles, member roles, channel overwrites or private grants changed in a
     /// space: reload it and the spaces list for fresh permission bits.
     case spacePermissions(spaceID: String)
+    /// A group DM was created, renamed, or its members changed: reload DMs.
+    case directUpdated(conversationID: String)
+    /// Another device marked a channel, DM, or thread read/unread.
+    case readUpdated(spaceID: String?, channelID: String, threadRootID: String?)
     /// A message was deleted: close the notification this app showed for it.
     case notificationRetracted(messageID: String)
     /// Your account's notification settings changed (on any of your devices):
@@ -42,6 +46,14 @@ public enum ProfileFeedEvent: Equatable, Sendable {
         case "space.permissions":
             guard let id = event["spaceId"] as? String, !id.isEmpty else { return nil }
             return .spacePermissions(spaceID: id)
+        case "direct.updated":
+            guard let id = event["conversationId"] as? String, !id.isEmpty else { return nil }
+            return .directUpdated(conversationID: id)
+        case "read.updated":
+            guard let channelID = event["channelId"] as? String, !channelID.isEmpty else { return nil }
+            let spaceID = (event["spaceId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            let threadRootID = (event["threadRootId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            return .readUpdated(spaceID: spaceID, channelID: channelID, threadRootID: threadRootID)
         case "notification.retracted":
             guard let id = event["messageId"] as? String, !id.isEmpty else { return nil }
             return .notificationRetracted(messageID: id)

@@ -5403,6 +5403,11 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                 membershipRefresh?.cancel()
                 refreshMembership()
             }
+            is ProfileEvent.DirectUpdated -> refreshDirectConversations()
+            is ProfileEvent.ReadUpdated -> {
+                if (event.spaceId == null && event.threadRootId == null) refreshDirectConversations()
+                refreshUnreadSpaces()
+            }
             is ProfileEvent.NotificationsChanged -> {
                 val edits = notificationEdits ?: return refreshNotificationSettings()
                 val next = event.settings
