@@ -18,9 +18,13 @@ import CaperCore
         self.sendNewCode()
     }
     private lazy var changeEmail = NativeButton("Use a different email") { [weak self] in
+        self?.errorStale = false
         self?.model.challengeID = nil; self?.model.error = nil; self?.code.stringValue = ""
     }
     private var timer: Timer?
+    /// A field changed since the error was shown. An outdated error stays in
+    /// place, dimmed, until the next result replaces it, so the form never jumps.
+    private var errorStale = false
     /// The step whose first field has focus: typing goes there without a click.
     private var focusedStep: Int?
 
@@ -92,9 +96,12 @@ import CaperCore
         for field in [email, code, username, name] { field.isEnabled = !model.busy }
         code.isEnabled = !model.busy && !exhausted
         changeEmail.isEnabled = !model.busy
+        error.alphaValue = 1
         if let message = model.error {
             error.textColor = NativeStyle.error
             error.stringValue = message
+            // Edited since, or a request in flight: dimmed until a new result.
+            if errorStale || model.busy { error.alphaValue = 0.55 }
         } else if challenge, let notice = model.codeNotice {
             error.textColor = NativeStyle.muted
             error.stringValue = notice
@@ -132,7 +139,7 @@ import CaperCore
     }
     func controlTextDidChange(_ notification: Notification) {
         guard !model.busy else { return }
-        if model.loginAttemptsRemaining != 0 { model.error = nil }
+        if model.loginAttemptsRemaining != 0, model.error != nil { errorStale = true }
         if let field = notification.object as? NSTextField, field === code {
             let normalized = NativePresentation.signInCode(code.stringValue)
             if normalized != code.stringValue {
@@ -148,6 +155,8 @@ import CaperCore
     @objc private func enterPressed() { submitForm() }
     private func submitForm() {
         guard submit.isEnabled else { return }
+        // The request dims the error until its result replaces it.
+        errorStale = false
         if model.phase == .onboarding {
             Task { await model.saveProfile(username: username.stringValue, displayName: name.stringValue) }
         } else if model.challengeID == nil {
@@ -161,6 +170,7 @@ import CaperCore
         }
     }
     private func sendNewCode() {
+        errorStale = false
         let sent = model.codesSent
         Task {
             await model.requestCode(email: email.stringValue.trimmingCharacters(in: .whitespacesAndNewlines))

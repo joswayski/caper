@@ -289,6 +289,9 @@ struct State {
     resends_remaining: u8,
     resending: bool,
     signin_status: Option<&'static str>,
+    /// The field changed since the sign-in error arrived: it stays in place,
+    /// dimmed, until the next result replaces it, so the form never jumps.
+    signin_error_stale: bool,
     token: Option<String>,
     account: Option<Account>,
     spaces: Vec<Space>,
@@ -1335,14 +1338,14 @@ impl App {
             .connect_clicked(move |_| app.request_code(false));
         let app = self.clone();
         ui.code.connect_activate(move |_| app.verify());
-        // As desktop: an edit clears the error and decides whether the
+        // As desktop: an edit dims the error and decides whether the
         // action can be used.
         for entry in [ui.email.clone(), ui.code.clone()] {
             let app = self.clone();
             entry.connect_changed(move |_| {
                 if let Ok(mut state) = app.state.try_borrow_mut() {
-                    if !state.busy {
-                        state.error = None;
+                    if state.error.is_some() {
+                        state.signin_error_stale = true;
                     }
                     drop(state);
                     app.render();
@@ -1385,6 +1388,7 @@ impl App {
                 let mut state = app.state.borrow_mut();
                 state.challenge = None;
                 state.error = None;
+                state.signin_error_stale = false;
                 state.signin_status = None;
                 state.attempts_remaining = None;
                 state.code_sent_at = None;
@@ -1973,8 +1977,6 @@ impl App {
             };
             if email.contains('@') {
                 state.busy = true;
-                state.error = None;
-                state.signin_status = None;
                 state.resending = resend;
                 if !resend {
                     state.resends_remaining = MAX_RESENDS;
@@ -2003,7 +2005,6 @@ impl App {
             // As desktop: Enter does what the button can, nothing more.
             if code.len() == 6 && state.attempts_remaining != Some(0) {
                 state.busy = true;
-                state.error = None;
                 self.worker.send(Command::VerifyCode {
                     generation: state.generation,
                     challenge,
@@ -5799,6 +5800,7 @@ impl App {
             }
             Event::CodeRequested { generation, result } if generation == state.generation => {
                 state.busy = false;
+                state.signin_error_stale = false;
                 let resend = std::mem::take(&mut state.resending);
                 match result {
                     Ok(challenge) => {
@@ -5813,6 +5815,7 @@ impl App {
                         state.clear_code = true;
                         state.resends_remaining = resends_remaining;
                         state.signin_status = status;
+                        state.error = None;
                     }
                     Err(error) => state.error = Some(error),
                 }
@@ -5823,11 +5826,13 @@ impl App {
                 attempts_remaining,
             } if generation == state.generation => {
                 state.busy = false;
+                state.signin_error_stale = false;
                 state.attempts_remaining = attempts_remaining;
                 match result {
                     Ok((token, account, spaces)) => {
                         state.challenge = None;
                         state.signin_status = None;
+                        state.error = None;
                         self.worker.send(Command::PersistCredential {
                             generation: state.generation,
                             token: token.clone(),
@@ -7477,11 +7482,8 @@ impl App {
             });
         // As desktop: each action waits for something it can send.
         ui.email_button.set(
-            if state.busy {
-                "Sending…"
-            } else {
-                "Email me a code"
-            },
+            "Email me a code",
+            state.busy.then_some("Sending…"),
             !state.busy && ui.email.text().contains('@'),
         );
         let exhausted = state.attempts_remaining == Some(0);
@@ -7491,11 +7493,8 @@ impl App {
             // Counts as a resend; at the limit the API would send nothing.
             ui.code_button.button.set_visible(resends_left);
             ui.code_button.set(
-                if state.busy {
-                    "Sending…"
-                } else {
-                    "Email me a new code"
-                },
+                "Email me a new code",
+                state.busy.then_some("Sending…"),
                 !state.busy,
             );
         } else {
@@ -7503,11 +7502,8 @@ impl App {
             caper_client::sign_in::clean_sign_in_code(&mut code);
             ui.code_button.button.set_visible(true);
             ui.code_button.set(
-                if state.busy && !state.resending {
-                    "Checking…"
-                } else {
-                    "Continue"
-                },
+                "Continue",
+                (state.busy && !state.resending).then_some("Checking…"),
                 !state.busy && code.len() == 6,
             );
         }
@@ -7518,6 +7514,13 @@ impl App {
         let error = state.error.as_deref().unwrap_or_default();
         ui.signin_error.set_label(error);
         ui.signin_error.set_visible(!error.is_empty());
+        // Outdated or awaiting a new result: dimmed in place.
+        ui.signin_error
+            .set_opacity(if state.signin_error_stale || state.busy {
+                0.55
+            } else {
+                1.0
+            });
         // Desktop shows one of the two: the error, else the status.
         let status = state
             .signin_status

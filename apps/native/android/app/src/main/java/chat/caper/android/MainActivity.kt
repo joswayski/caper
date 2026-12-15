@@ -566,8 +566,8 @@ internal data class VoiceJoinIntent(
             LocalSpaceGlowPaused provides (settingsPage != null && homeVisible),
         ) { when (val screen = state.screen) {
                 SessionScreen.Loading -> BrandLoading(viewModel::reportSquishes)
-                SessionScreen.SignedOut -> LoginScreen(state.busy, state.error, viewModel::clearError, viewModel::requestCode)
-                is SessionScreen.Verify -> VerifyScreen(screen, state.busy, state.error, viewModel::clearError, viewModel::showLogin, viewModel::verify, viewModel::resendCode)
+                SessionScreen.SignedOut -> LoginScreen(state.busy, state.error, viewModel::requestCode)
+                is SessionScreen.Verify -> VerifyScreen(screen, state.busy, state.error, viewModel::showLogin, viewModel::verify, viewModel::resendCode)
                 is SessionScreen.Profile -> ProfileScreen(screen.account, state.busy, state.error, null, submit = viewModel::saveProfile)
                 is SessionScreen.Unavailable -> UnavailableScreen(screen, state.loggingOut, state.error, viewModel::retryLoading, viewModel::logout)
                 SessionScreen.Home, is SessionScreen.Spaces -> {
@@ -6015,8 +6015,23 @@ private val mascotVectors = android.util.LruCache<Int, ImageVector>(64)
         colors = neutralTextButtonColors(TextMuted)) { Text(if (loggingOut) "Logging out…" else "Log out") }
 }
 
-@Composable internal fun LoginScreen(busy: Boolean, error: String?, clearError: () -> Unit, submit: (String) -> Unit) {
+/**
+ * Web's sign-in error box (login.tsx). It stays in place, dimmed, while it is outdated (the field
+ * was edited) or a request is running, until the next result replaces it, so the form never jumps.
+ */
+@Composable private fun SignInError(error: String, dimmed: Boolean, textPadding: PaddingValues) {
+    val alpha by animateFloatAsState(if (dimmed) 0.55f else 1f, if (reducedMotion()) snap() else tween(150), label = "sign-in error")
+    // Announced at once, like web's role="alert".
+    Surface(Modifier.fillMaxWidth().padding(top = 20.dp).alpha(alpha).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Assertive },
+        color = Color.Transparent, border = BorderStroke(1.dp, Terracotta), shape = MaterialTheme.shapes.small) {
+        Text(error, Modifier.padding(textPadding), lineHeight = 24.sp)
+    }
+}
+
+@Composable internal fun LoginScreen(busy: Boolean, error: String?, submit: (String) -> Unit) {
     var email by remember { mutableStateOf("") }
+    // Editing marks the error outdated; the next request's result replaces it.
+    var errorStale by remember { mutableStateOf(false) }
     val emailFocus = remember { FocusRequester() }
     var requested by remember { mutableStateOf(false) }
     AuthFrame {
@@ -6024,34 +6039,33 @@ private val mascotVectors = android.util.LruCache<Int, ImageVector>(64)
         // Like the Apple client, the keyboard isn't raised when sign-in first opens; only once a
         // request has finished. Inside AuthFrame's subcomposition, so the field is attached here.
         LaunchedEffect(busy) {
-            if (busy) requested = true else if (requested) runCatching { emailFocus.requestFocus() }
+            if (busy) { requested = true; errorStale = false } else if (requested) runCatching { emailFocus.requestFocus() }
         }
         Text("Welcome to Caper", Modifier.padding(bottom = 4.dp).semantics { heading() }, fontSize = 49.sp, lineHeight = 53.sp, fontWeight = FontWeight.Bold, letterSpacing = (-2.5).sp)
         Text("Enter your email to sign in or create an account.", color = TextMuted, lineHeight = 26.sp)
         Text("Email address", Modifier.padding(top = 20.dp, bottom = 8.dp), fontSize = 14.sp, fontWeight = FontWeight.Bold)
         OutlinedTextField(
-            email, { email = it; if (error != null) clearError() }, placeholder = { Text("you@example.com") },
+            email, { email = it; errorStale = true }, placeholder = { Text("you@example.com") },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Send),
             keyboardActions = KeyboardActions(onSend = { if (email.contains('@') && !busy) submit(email) }),
             // Named by the visible "Email address" above it (web: <label for>), not only by its placeholder.
             singleLine = true, readOnly = busy, modifier = Modifier.fillMaxWidth().focusRequester(emailFocus).semantics { contentDescription = "Email address" },
         )
-        // Announced at once, like web's role="alert".
-        if (error != null) Surface(Modifier.fillMaxWidth().padding(top = 20.dp).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Assertive }, color = Color.Transparent, border = BorderStroke(1.dp, Terracotta), shape = MaterialTheme.shapes.small) {
-            Text(error, Modifier.padding(horizontal = 14.dp, vertical = 12.dp), lineHeight = 24.sp)
-        }
+        if (error != null) SignInError(error, errorStale || busy, PaddingValues(horizontal = 14.dp, vertical = 12.dp))
         PrimaryButton("Email me a code", "Sending…", busy, email.contains('@'), Modifier.align(Alignment.End).padding(top = 12.dp)) { submit(email) }
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
-@Composable internal fun VerifyScreen(screen: SessionScreen.Verify, busy: Boolean, error: String?, clearError: () -> Unit, back: () -> Unit, submit: (String, String) -> Unit, resend: () -> Unit) {
+@Composable internal fun VerifyScreen(screen: SessionScreen.Verify, busy: Boolean, error: String?, back: () -> Unit, submit: (String, String) -> Unit, resend: () -> Unit) {
     var code by remember(screen.challengeId) { mutableStateOf("") }
     val exhausted = screen.attemptsRemaining == 0
     val codeFocus = remember { FocusRequester() }
     // Which request is running, so only that control says so.
     var resending by remember { mutableStateOf(false) }
-    LaunchedEffect(busy) { if (!busy) resending = false }
+    // Editing marks the error outdated; the next request's result replaces it.
+    var errorStale by remember { mutableStateOf(false) }
+    LaunchedEffect(busy) { if (busy) errorStale = false else resending = false }
     val sendNewCode = { resending = true; resend() }
     AuthFrame {
         LaunchedEffect(busy, screen.challengeId) { if (!busy && !exhausted) runCatching { codeFocus.requestFocus() } }
@@ -6059,12 +6073,12 @@ private val mascotVectors = android.util.LruCache<Int, ImageVector>(64)
         Text("We sent a 6-character code to ${screen.email}. It expires in 10 minutes.", color = TextMuted, lineHeight = 26.sp)
         Text("Sign-in code", Modifier.padding(top = 20.dp, bottom = 8.dp), fontSize = 14.sp, fontWeight = FontWeight.Bold)
         // Done submits a complete code, like Continue (and the email field's Send).
-        OutlinedTextField(code, { code = it.uppercase().filter { character -> character in "ABCDEFGHJKMNPQRSTWXYZ23456789" }.take(6); if (error != null) clearError() }, singleLine = true,
+        OutlinedTextField(code, { code = it.uppercase().filter { character -> character in "ABCDEFGHJKMNPQRSTWXYZ23456789" }.take(6); errorStale = true }, singleLine = true,
             placeholder = { Text("e.g. ABC234") },
             readOnly = busy, enabled = !exhausted, modifier = Modifier.fillMaxWidth().focusRequester(codeFocus).semantics { contentDescription = "Sign-in code" },
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters, autoCorrectEnabled = false, imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { if (code.length == 6 && !busy) submit(screen.challengeId, code) }))
-        if (error != null) Surface(Modifier.fillMaxWidth().padding(top = 20.dp).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Assertive }, color = Color.Transparent, border = BorderStroke(1.dp, Terracotta), shape = MaterialTheme.shapes.small) { Text(error, Modifier.padding(14.dp)) }
+        if (error != null) SignInError(error, errorStale || busy, PaddingValues(14.dp))
         if (screen.attemptsRemaining == 1) Text("One try left — double-check your code before continuing.", Modifier.padding(top = 12.dp).semantics { liveRegion = LiveRegionMode.Polite }, fontSize = 14.sp, fontWeight = FontWeight.Bold)
         // Shown after a resend or reused code, announced politely; the new challenge also cleared the field and the attempts.
         val statusNotice = screen.notice ?: if (screen.resends > 0) RESENT_CODE_STATUS else null

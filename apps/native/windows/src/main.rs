@@ -1453,6 +1453,7 @@ impl App {
                     if let Some(s) = &mut self.signin {
                         s.restoring = false;
                         s.error = warning;
+                        s.error_stale = false;
                     }
                     self.signin_screen_changed();
                     self.set_signin_focus(true);

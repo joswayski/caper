@@ -21,6 +21,13 @@ final class SignInViewController: UIViewController, UITextFieldDelegate {
     private let observer = ModelObserver()
     private var email = ""
     private var ticker: Timer?
+    /// The field changed since the error was shown. An outdated error stays in
+    /// place, dimmed, until the next result replaces it, so the form never jumps.
+    private var errorStale = false
+    /// The shown error was already announced at full strength.
+    private var errorAnnounced = false
+    /// Holds the primary button's width while its busy label is shown, so it doesn't shrink.
+    private lazy var busyWidth = primary.widthAnchor.constraint(greaterThanOrEqualToConstant: 0)
 
     init(model: AppModel) {
         self.model = model
@@ -177,8 +184,8 @@ final class SignInViewController: UIViewController, UITextFieldDelegate {
             errorLabel.text = error
             errorBox.accessibilityLabel = error
             errorBox.isHidden = false
-            UIAccessibility.post(notification: .announcement, argument: error)
         } else { errorBox.isHidden = true }
+        renderErrorStrength()
 
         var notes: [String] = []
         if code && model.loginAttemptsRemaining == 1 { notes.append("One try left — double-check your code before continuing.") }
@@ -191,6 +198,10 @@ final class SignInViewController: UIViewController, UITextFieldDelegate {
         if !code { (title, busyTitle) = ("Email me a code", "Sending…") }
         else if exhausted { (title, busyTitle) = ("Email me a new code", "Sending…") }
         else { (title, busyTitle) = ("Continue", "Checking…") }
+        if busy, !busyWidth.isActive {
+            busyWidth.constant = primary.bounds.width
+            busyWidth.isActive = true
+        } else if !busy { busyWidth.isActive = false }
         primary.setTitle(busy ? busyTitle : title)
         primary.configuration?.showsActivityIndicator = busy
         primary.isHidden = exhausted && resendExhausted
@@ -198,6 +209,16 @@ final class SignInViewController: UIViewController, UITextFieldDelegate {
         differentEmail.isEnabled = !busy
         renderPrimaryEnabled()
         renderResend()
+    }
+
+    /// An edited-since or in-flight error is dimmed in place; a new result shows it at full strength.
+    private func renderErrorStrength() {
+        let current = model.error != nil && !errorStale && !model.busy
+        errorBox.alpha = model.error == nil || current ? 1 : 0.55
+        if current, !errorAnnounced, let error = model.error {
+            UIAccessibility.post(notification: .announcement, argument: error)
+        }
+        errorAnnounced = current
     }
 
     private func renderPrimaryEnabled() {
@@ -235,7 +256,10 @@ final class SignInViewController: UIViewController, UITextFieldDelegate {
         } else {
             email = field.text ?? ""
         }
-        if model.error != nil, !(codeStep && model.loginAttemptsRemaining == 0) { model.error = nil }
+        if model.error != nil, !(codeStep && model.loginAttemptsRemaining == 0) {
+            errorStale = true
+            renderErrorStrength()
+        }
         renderPrimaryEnabled()
     }
 
@@ -253,23 +277,28 @@ final class SignInViewController: UIViewController, UITextFieldDelegate {
         guard !model.busy else { return }
         if !codeStep {
             guard !email.isEmpty else { return }
+            errorStale = false
             Task { await model.requestCode(email: email) }
         } else if model.loginAttemptsRemaining == 0 {
             sendNewCode()
         } else {
             let code = field.text ?? ""
             guard code.count == 6 else { return }
+            errorStale = false
             Task { await model.verify(code: code) }
         }
     }
 
     private func useDifferentEmail() {
+        errorStale = false
         model.challengeID = nil
         model.error = nil
     }
 
     private func sendNewCode() {
         guard !model.busy, codeStep, !resendExhausted else { return }
+        // Dimmed by the request until its result replaces the error.
+        errorStale = false
         let sent = model.codesSent
         Task {
             await model.requestCode(email: email)

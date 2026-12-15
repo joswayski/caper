@@ -666,12 +666,14 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
 
     fun showLogin() { mutable.value = mutable.value.copy(screen = SessionScreen.SignedOut, error = null) }
 
-    fun requestCode(email: String) = launchAccountAction { request ->
+    // Sign-in requests keep the current error on screen until their result replaces it, so the form never jumps.
+    fun requestCode(email: String) = launchAccountAction(keepError = true) { request ->
         val challenge = api.requestCode(email)
         val cooldownMillis = challenge.resendAfterSeconds?.coerceAtLeast(0)?.times(1_000L) ?: RESEND_COOLDOWN_MILLIS
         val resendsRemaining = challenge.resendsRemaining?.coerceAtLeast(0) ?: MAX_CODE_RESENDS
         val notice = codeStatusNotice(challenge.reused, resend = false, resendsRemaining, cooldownMillis)
         if (request == accountGeneration) mutable.value = mutable.value.copy(
+            error = null,
             screen = SessionScreen.Verify(
                 challenge.challengeId,
                 email,
@@ -687,7 +689,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
      * "Resend code" and "Email me a new code": a new code for the same email entry. The new
      * challenge replaces the old one (fresh attempts) and restarts the resend wait.
      */
-    fun resendCode() = launchAccountAction { request ->
+    fun resendCode() = launchAccountAction(keepError = true) { request ->
         val screen = mutable.value.screen as? SessionScreen.Verify ?: return@launchAccountAction
         if (screen.resendsRemaining <= 0) return@launchAccountAction
         val challenge = api.requestCode(screen.email)
@@ -695,6 +697,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         val resendsRemaining = challenge.resendsRemaining?.coerceAtLeast(0) ?: (screen.resendsRemaining - 1).coerceAtLeast(0)
         val notice = codeStatusNotice(challenge.reused, resend = true, resendsRemaining, cooldownMillis)
         if (request == accountGeneration && mutable.value.screen == screen) mutable.value = mutable.value.copy(
+            error = null,
             screen = SessionScreen.Verify(
                 challenge.challengeId,
                 screen.email,
@@ -707,7 +710,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    fun verify(challenge: String, code: String) = launchAccountAction { request ->
+    fun verify(challenge: String, code: String) = launchAccountAction(keepError = true) { request ->
         val result = try { api.verifyCode(challenge, code) } catch (error: ApiException) {
             val screen = mutable.value.screen
             if (request == accountGeneration && error.status == 401 && screen is SessionScreen.Verify && screen.challengeId == challenge)
@@ -6028,9 +6031,9 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     fun messageSpaceOwner(owner: Member) =
         messageMentioned(owner.id, owner.username, {}) { mutable.value = mutable.value.copy(error = it) }
 
-    private fun launchAccountAction(block: suspend (Long) -> Unit) = viewModelScope.launch {
+    private fun launchAccountAction(keepError: Boolean = false, block: suspend (Long) -> Unit) = viewModelScope.launch {
         val request = accountGeneration
-        mutable.value = mutable.value.copy(busy = true, error = null)
+        mutable.value = mutable.value.copy(busy = true, error = if (keepError) mutable.value.error else null)
         try { block(request) } catch (error: Throwable) {
             if (request == accountGeneration) mutable.value = mutable.value.copy(busy = false, error = accountMessage(error))
         }

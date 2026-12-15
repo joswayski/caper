@@ -30,6 +30,17 @@ function loginError(error: unknown) {
   return "Something went wrong. Please try again.";
 }
 
+function LoginError({ message, stale }: { message: string; stale: boolean }) {
+  return (
+    <p
+      className={`mt-5 rounded-control border border-terracotta px-3.5 py-3 leading-[1.5] transition-opacity duration-150 ${stale ? "opacity-55" : ""}`}
+      role="alert"
+    >
+      {message}
+    </p>
+  );
+}
+
 function Login() {
   const navigate = useNavigate();
   const [email, setEmail] = useState("");
@@ -38,6 +49,8 @@ function Login() {
   const [attemptsRemaining, setAttemptsRemaining] = useState<number>();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
+  // An outdated error stays in place, dimmed, until the next result replaces it, so the form never jumps.
+  const [errorStale, setErrorStale] = useState(false);
   const [resendsRemaining, setResendsRemaining] = useState(MAX_RESENDS);
   const [resendAt, setResendAt] = useState(0);
   const [now, setNow] = useState(() => Date.now());
@@ -65,11 +78,14 @@ function Login() {
       .catch(() => undefined);
   }, [navigate]);
 
+  function showError(message: string | undefined) {
+    setError(message);
+    setErrorStale(false);
+  }
+
   async function sendCode(resend = false) {
     if (pending) return;
     setPending(true);
-    setError(undefined);
-    setNotice(undefined);
     try {
       const result = await requestEmailCode(email);
       const cooldownMs =
@@ -89,17 +105,18 @@ function Login() {
       setResendAt(cooldownMs > 0 ? timestamp + cooldownMs : 0);
       setNow(timestamp);
       setResendsRemaining(nextRemaining);
-      if (result.reused) {
-        setNotice(
-          nextRemaining > 0 && cooldownMs > 0
+      showError(undefined);
+      setNotice(
+        result.reused
+          ? nextRemaining > 0 && cooldownMs > 0
             ? "We already sent a code to this email. Enter it below, or wait a moment to request a new one."
-            : "We already sent a code to this email. Enter it below.",
-        );
-      } else if (resend) {
-        setNotice("New code sent. Previous codes are no longer valid.");
-      }
+            : "We already sent a code to this email. Enter it below."
+          : resend
+            ? "New code sent. Previous codes are no longer valid."
+            : undefined,
+      );
     } catch (requestError) {
-      setError(loginError(requestError));
+      showError(loginError(requestError));
     } finally {
       setPending(false);
     }
@@ -114,7 +131,6 @@ function Login() {
     event.preventDefault();
     if (!challengeId || pending || attemptsRemaining === 0) return;
     setPending(true);
-    setError(undefined);
     try {
       const account = await verifyEmailCode(challengeId, code);
       await navigate({ href: signedInPath(account, window.location.search) });
@@ -123,7 +139,7 @@ function Login() {
         setAttemptsRemaining(verifyError.attemptsRemaining);
         if (verifyError.attemptsRemaining === 0) setCode("");
       }
-      setError(loginError(verifyError));
+      showError(loginError(verifyError));
     } finally {
       setPending(false);
     }
@@ -160,7 +176,7 @@ function Login() {
                       .replace(/[^A-HJKMNPQRSTWXYZ2-9]/g, "")
                       .slice(0, 6),
                   );
-                  if (attemptsRemaining !== 0) setError(undefined);
+                  if (attemptsRemaining !== 0) setErrorStale(true);
                 }}
                 autoComplete="one-time-code"
                 autoCapitalize="characters"
@@ -172,11 +188,7 @@ function Login() {
                 required
                 autoFocus
               />
-              {error && (
-                <p className="mt-5 rounded-control border border-terracotta px-3.5 py-3 leading-[1.5]" role="alert">
-                  {error}
-                </p>
-              )}
+              {error && <LoginError message={error} stale={errorStale || pending} />}
               {attemptsRemaining === 1 && (
                 <p className="mt-3 text-[.9rem] leading-[1.5] font-bold" role="status">
                   One try left — double-check your code before continuing.
@@ -232,7 +244,7 @@ function Login() {
                 onClick={() => {
                   setChallengeId(undefined);
                   setCode("");
-                  setError(undefined);
+                  showError(undefined);
                   setAttemptsRemaining(undefined);
                   setNotice(undefined);
                   setResendsRemaining(MAX_RESENDS);
@@ -275,7 +287,7 @@ function Login() {
                 value={email}
                 onChange={(event) => {
                   setEmail(event.target.value);
-                  setError(undefined);
+                  setErrorStale(true);
                 }}
                 autoComplete="email"
                 placeholder="you@example.com"
@@ -283,11 +295,7 @@ function Login() {
                 required
                 autoFocus
               />
-              {error && (
-                <p className="mt-5 rounded-control border border-terracotta px-3.5 py-3 leading-[1.5]" role="alert">
-                  {error}
-                </p>
-              )}
+              {error && <LoginError message={error} stale={errorStale || pending} />}
               <button
                 className={`${primaryButtonClass} mt-3 min-w-[12.5rem]`}
                 type="submit"

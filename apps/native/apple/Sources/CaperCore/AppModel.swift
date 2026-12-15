@@ -991,11 +991,12 @@ public final class AppModel {
     public func requestCode(email: String) async {
         let attempt = generation
         let wasResend = self.challengeID != nil
-        await work(generation: attempt) {
+        await work(generation: attempt, keepError: true) {
             let challenge: EmailChallenge
             do { challenge = try await self.api.requestCode(email: email) }
             catch { throw Self.loginFailure(error) }
             guard self.generation == attempt else { return }
+            self.error = nil
             let now = Date()
             let cooldown = TimeInterval(max(0, challenge.resendAfterSeconds ?? Int(CodeResend.wait)))
             let remaining = max(0, challenge.resendsRemaining ?? (wasResend ? self.resendsRemaining - 1 : CodeResend.maximumResends))
@@ -1019,7 +1020,7 @@ public final class AppModel {
         await voicePresence.stop()
         clearNavigationCache(); lastChannelBySpace = [:]
         let attempt = generation
-        await work(generation: attempt) {
+        await work(generation: attempt, keepError: true) {
             let account: Account
             do { account = try await self.api.verify(challengeId: challengeID, code: code) }
             catch {
@@ -1029,6 +1030,7 @@ public final class AppModel {
                 throw Self.loginFailure(error)
             }
             guard self.generation == attempt else { return }
+            self.error = nil
             self.account = account
             let next: Phase = self.needsProfile ? .onboarding : .ready
             if next == .ready { self.restoringWorkspace = true }
@@ -4212,8 +4214,12 @@ public final class AppModel {
     }
 
     private var needsProfile: Bool { account?.username == nil || account?.displayName == nil }
-    private func work(generation expectedGeneration: Int? = nil, _ operation: () async throws -> Void) async {
-        busy = true; error = nil
+    /// `keepError` leaves the current error on screen until the operation's
+    /// result replaces it, so sign-in never hides and re-shows it mid-request.
+    private func work(generation expectedGeneration: Int? = nil, keepError: Bool = false,
+                      _ operation: () async throws -> Void) async {
+        busy = true
+        if !keepError { error = nil }
         do { try await operation() }
         catch {
             guard expectedGeneration == nil || generation == expectedGeneration else { return }

@@ -2528,6 +2528,9 @@ impl RequestBar {
 pub struct LoginAction {
     pub button: gtk::Button,
     label: gtk::Label,
+    /// Holds the idle label's width while busy, so the button keeps its size.
+    sizer: gtk::Label,
+    labels: gtk::Stack,
     ready: gtk::Image,
     idle: gtk::Image,
 }
@@ -2544,8 +2547,13 @@ impl LoginAction {
         let line = gtk::Box::new(gtk::Orientation::Horizontal, 32);
         let label = label(text, &[]);
         label.set_xalign(0.0);
-        label.set_hexpand(true);
-        line.append(&label);
+        let sizer = crate::ui::label(text, &[]);
+        let labels = gtk::Stack::new();
+        labels.set_hhomogeneous(true);
+        labels.set_hexpand(true);
+        labels.add_child(&sizer);
+        labels.add_child(&label);
+        line.append(&labels);
         let ready = images.icon_image(Icon::ArrowRight, "#0c0d0f", 16);
         let idle = images.icon_image(Icon::ArrowRight, "#b9bcbe", 16);
         line.append(&ready);
@@ -2554,15 +2562,20 @@ impl LoginAction {
         let action = Self {
             button,
             label,
+            sizer,
+            labels,
             ready,
             idle,
         };
-        action.set(text, false);
+        action.set(text, None, false);
         action
     }
 
-    pub fn set(&self, text: &str, enabled: bool) {
-        self.label.set_label(text);
+    /// Shows `busy` while a request runs, sized for `idle` throughout.
+    pub fn set(&self, idle: &str, busy: Option<&str>, enabled: bool) {
+        self.sizer.set_label(idle);
+        self.label.set_label(busy.unwrap_or(idle));
+        self.labels.set_visible_child(&self.label);
         self.button.set_sensitive(enabled);
         self.ready.set_visible(enabled);
         self.idle.set_visible(!enabled);

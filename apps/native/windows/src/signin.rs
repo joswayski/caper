@@ -59,6 +59,9 @@ pub struct SignIn {
     pub loading: bool,
     resending: bool,
     pub error: Option<String>,
+    /// The field changed since `error` arrived: it stays in place, dimmed,
+    /// until the next result replaces it, so the form never jumps.
+    pub error_stale: bool,
     status: Option<&'static str>,
     attempts_remaining: Option<u64>,
     resends_remaining: u8,
@@ -111,6 +114,7 @@ impl SignIn {
             loading: false,
             resending: false,
             error: None,
+            error_stale: false,
             status: None,
             attempts_remaining: None,
             resends_remaining: MAX_RESENDS,
@@ -254,7 +258,7 @@ impl SignIn {
         self.resend_wait().map(|wait| resend_countdown(wait).1)
     }
 
-    /// After the field's text changed: clean a code, clear the error.
+    /// After the field's text changed: clean a code, dim the error.
     pub fn edited(&mut self) {
         if self.challenge.is_some() {
             let mut code = self.code_text();
@@ -266,9 +270,7 @@ impl SignIn {
                 self.code.anchor = self.code.caret;
             }
         }
-        if !self.loading {
-            self.error = None;
-        }
+        self.error_stale = true;
     }
 
     /// Enter in the field: the primary action when it is enabled.
@@ -291,7 +293,6 @@ impl SignIn {
             Part::Primary => match self.challenge.clone() {
                 None => {
                     self.loading = true;
-                    self.error = None;
                     Some(Request::Code(self.email_text()))
                 }
                 Some(_) if self.exhausted() => {
@@ -303,8 +304,6 @@ impl SignIn {
                 }
                 Some(challenge) => {
                     self.loading = true;
-                    self.error = None;
-                    self.status = None;
                     Some(Request::Verify {
                         challenge,
                         code: self.code_text(),
@@ -315,6 +314,7 @@ impl SignIn {
                 self.challenge = None;
                 self.code = Composer::default();
                 self.error = None;
+                self.error_stale = false;
                 self.attempts_remaining = None;
                 self.sent_at = None;
                 self.resend_cooldown = RESEND_COOLDOWN;
@@ -332,14 +332,13 @@ impl SignIn {
     fn resend(&mut self) -> Option<Request> {
         self.loading = true;
         self.resending = true;
-        self.error = None;
-        self.status = None;
         Some(Request::Code(self.email_text()))
     }
 
     pub fn code_requested(&mut self, result: std::result::Result<CodeChallenge, String>) {
         self.loading = false;
         let resend = std::mem::take(&mut self.resending);
+        self.error_stale = false;
         match result {
             Ok(challenge) => {
                 let cooldown = challenge.resend_cooldown();
@@ -353,6 +352,7 @@ impl SignIn {
                 self.resend_cooldown = cooldown;
                 self.resends_remaining = resends_remaining;
                 self.status = status;
+                self.error = None;
             }
             Err(error) => self.error = Some(error),
         }
@@ -362,6 +362,7 @@ impl SignIn {
         self.loading = false;
         self.attempts_remaining = attempts_remaining;
         self.error = Some(error);
+        self.error_stale = false;
     }
 
     pub fn hit(&self, x: f32, y: f32) -> Option<Part> {
@@ -743,16 +744,29 @@ impl SignIn {
         y: f32,
         width: f32,
     ) -> Result<f32> {
+        // Outdated or awaiting a new result: dimmed in place.
+        let alpha = if self.error_stale || self.loading {
+            0.55
+        } else {
+            1.0
+        };
         let fw = width.min(414.0);
         let l = layout(g, error, &g.formats.error, fw - 24.0)?;
         let fh = height(&l) + 28.0;
+        let p = crate::theme::palette();
+        let (border, text) = unsafe {
+            (
+                dc.CreateSolidColorBrush(&crate::gfx::color(p.terracotta, alpha), None)?,
+                dc.CreateSolidColorBrush(&crate::gfx::color(p.error, alpha), None)?,
+            )
+        };
         stroke_round(
             dc,
             rect(x, y, x + fw, y + fh),
             crate::theme::RADIUS_ITEM,
-            &g.brushes.terracotta,
+            &border,
         );
-        crate::text::draw(dc, &l, x + 12.0, y + 14.0, &g.brushes.error);
+        crate::text::draw(dc, &l, x + 12.0, y + 14.0, &text);
         Ok(y + fh)
     }
 
@@ -886,12 +900,35 @@ mod tests {
     }
 
     #[test]
-    fn edits_clean_the_code_and_clear_the_error() {
+    fn edits_clean_the_code_and_dim_the_error() {
         let mut s = challenged();
         s.error = Some("Wrong code".into());
         s.code.text = wide(" abc-23i4o5");
         s.edited();
         assert_eq!(s.code_text(), "ABC234");
+        assert_eq!(s.error.as_deref(), Some("Wrong code"));
+        assert!(s.error_stale);
+    }
+
+    #[test]
+    fn requests_keep_the_error_until_the_result_replaces_it() {
+        let mut s = challenged();
+        s.verify_failed("Wrong code".into(), Some(3));
+        s.code.text = wide("ABC235");
+        s.edited();
+        assert!(matches!(s.submit(), Some(Request::Verify { .. })));
+        assert_eq!(s.error.as_deref(), Some("Wrong code"));
+        s.verify_failed("Wrong code".into(), Some(2));
+        assert!(!s.error_stale, "a new result shows at full strength");
+        s.sent_at = Some(Instant::now() - RESEND_COOLDOWN);
+        assert!(matches!(s.activate(Part::Resend), Some(Request::Code(_))));
+        assert_eq!(s.error.as_deref(), Some("Wrong code"));
+        s.code_requested(Ok(CodeChallenge {
+            challenge_id: "challenge".into(),
+            resend_after_seconds: None,
+            resends_remaining: None,
+            reused: false,
+        }));
         assert!(s.error.is_none());
     }
 }

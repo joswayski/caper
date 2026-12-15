@@ -21,7 +21,7 @@ class SignInUiTest {
         hasText(text) and SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, mode)
 
     @Test fun emailStepNamesItsFieldAndAnnouncesItsErrorAtOnce() {
-        compose.setContent { CaperTheme { LoginScreen(busy = false, error = "Sign-in is temporarily unavailable.", clearError = {}, submit = {}) } }
+        compose.setContent { CaperTheme { LoginScreen(busy = false, error = "Sign-in is temporarily unavailable.", submit = {}) } }
         compose.onNodeWithText("Welcome to Caper").assert(isHeading())
         compose.onNode(hasSetTextAction() and hasContentDescription("Email address")).assertExists()
         compose.onNode(announced("Sign-in is temporarily unavailable.", LiveRegionMode.Assertive)).assertExists()
@@ -30,7 +30,7 @@ class SignInUiTest {
     @Test fun codeStepAnnouncesItsErrorAtOnceAndTheLastAttemptPolitely() {
         compose.setContent { CaperTheme {
             VerifyScreen(SessionScreen.Verify("challenge", "owner@example.test", attemptsRemaining = 1, resends = 1), busy = false,
-                error = "That code is incorrect or expired.", clearError = {}, back = {}, submit = { _, _ -> }, resend = {})
+                error = "That code is incorrect or expired.", back = {}, submit = { _, _ -> }, resend = {})
         } }
         compose.onNodeWithText("Check your email.").assert(isHeading())
         compose.onNode(hasSetTextAction() and hasContentDescription("Sign-in code")).assertExists()
@@ -43,13 +43,19 @@ class SignInUiTest {
     @Test fun aResentCodeIsAnnouncedPolitely() {
         compose.setContent { CaperTheme {
             VerifyScreen(SessionScreen.Verify("challenge", "owner@example.test", resends = 1), busy = false,
-                error = null, clearError = {}, back = {}, submit = { _, _ -> }, resend = {})
+                error = null, back = {}, submit = { _, _ -> }, resend = {})
         } }
         compose.onNode(announced(RESENT_CODE_STATUS, LiveRegionMode.Polite)).assertExists()
     }
 
+    @Test fun editingKeepsTheErrorInPlaceSoTheFormDoesNotMove() {
+        compose.setContent { CaperTheme { LoginScreen(busy = false, error = "Sign-in is temporarily unavailable.", submit = {}) } }
+        compose.onNode(hasSetTextAction() and hasContentDescription("Email address")).performTextInput("a")
+        compose.onNodeWithText("Sign-in is temporarily unavailable.").assertExists()
+    }
+
     @Test fun noErrorMeansNoAlert() {
-        compose.setContent { CaperTheme { LoginScreen(busy = false, error = null, clearError = {}, submit = {}) } }
+        compose.setContent { CaperTheme { LoginScreen(busy = false, error = null, submit = {}) } }
         compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Assertive)).assertDoesNotExist()
     }
 }
