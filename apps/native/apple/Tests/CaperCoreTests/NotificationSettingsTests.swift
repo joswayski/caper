@@ -737,3 +737,94 @@ extension NotificationModelTests {
         XCTAssertNil(model.doNotDisturb, "an expired pause is off")
     }
 }
+
+// MARK: Status
+
+extension NotificationSettingsTests {
+    func testPresenceParsesAndUnknownReadsAsOnline() throws {
+        XCTAssertEqual(try decode("{}").presence, .online)
+        XCTAssertEqual(try decode(#"{"presence":"idle"}"#).presence, .idle)
+        XCTAssertEqual(try decode(#"{"presence":"invisible"}"#).presence, .invisible)
+        XCTAssertEqual(try decode(#"{"presence":"busy"}"#).presence, .online, "an unknown presence reads as online")
+        XCTAssertEqual(try decode(#"{"presence":5}"#).presence, .online)
+        let event = ProfileFeedEvent.parse(["type": "notifications.updated", "settings": [
+            "level": "all", "mobile": "whenInactive", "voiceStarted": true, "pausedUntil": NSNull(), "presence": "invisible"] as [String: Any]])
+        guard case let .notificationsUpdated(settings)? = event else { return XCTFail("expected notification settings") }
+        XCTAssertEqual(settings.presence, .invisible)
+        XCTAssertEqual(try decode(sampleSettings).applyingAccount(settings).presence, .invisible)
+        XCTAssertEqual(try decode(sampleSettings).applyingAccount(settings, skipping: ["pausedUntil"]).presence, .online,
+                       "a status still saving keeps its presence")
+    }
+
+    func testStatusPrefersInvisibleThenDoNotDisturb() {
+        let now = Date(timeIntervalSince1970: 1_791_432_000)
+        XCTAssertEqual(NotificationSettings().status(at: now), .online)
+        XCTAssertEqual(NotificationSettings(presence: .idle).status(at: now), .idle)
+        XCTAssertEqual(NotificationSettings(pausedUntil: .forever, presence: .idle).status(at: now), .dnd)
+        XCTAssertEqual(NotificationSettings(pausedUntil: .forever, presence: .invisible).status(at: now), .invisible)
+        XCTAssertEqual(NotificationSettings(pausedUntil: .date(now.addingTimeInterval(-1)), presence: .idle).status(at: now), .idle,
+                       "an expired pause is off")
+        XCTAssertEqual(AccountStatus.allCases.map(\.title), ["Online", "Idle", "Do Not Disturb", "Invisible"])
+    }
+
+    func testStatusChangesSendPresenceAndPausedUntilTogether() throws {
+        XCTAssertEqual(try object(NotificationAccountChange.status(.online, pausedUntil: nil)),
+                       ["presence": "online", "pausedUntil": NSNull()])
+        XCTAssertEqual(try object(NotificationAccountChange.status(.invisible, pausedUntil: nil)),
+                       ["presence": "invisible", "pausedUntil": NSNull()])
+        XCTAssertEqual(try object(NotificationAccountChange.status(.online, pausedUntil: .forever)),
+                       ["presence": "online", "pausedUntil": "forever"])
+        XCTAssertEqual(try object(NotificationAccountChange.pause(.forever)), ["pausedUntil": "forever"], "Settings' switch leaves presence out")
+        let idle = NotificationSettings(pausedUntil: .forever).applying(.status(.idle, pausedUntil: nil))
+        XCTAssertEqual(idle.presence, .idle)
+        XCTAssertNil(idle.pausedUntil)
+        XCTAssertEqual(idle.applying(.pause(.forever)).presence, .idle, "a pause alone keeps the presence")
+    }
+}
+
+extension NotificationModelTests {
+    func testStatusIsOptimisticAndRevertsTogether() async throws {
+        let model = AppModel(api: client())
+        model.account = Account(id: "owner0000001", username: "owner", displayName: "Owner")
+        var failing = false
+        var bodies: [NSDictionary] = []
+        NotificationsMockURLProtocol.handler = { request in
+            if request.httpMethod == "GET" { return (200, Data(sampleSettings.utf8)) }
+            if failing { return (503, Data(#"{"error":"unavailable"}"#.utf8)) }
+            let body = try requestJSON(request)
+            if let body { bodies.append(body) }
+            let presence = body?["presence"] as? String ?? "online"
+            let paused = (body?["pausedUntil"] as? String).map { "\"\($0)\"" } ?? "null"
+            return (200, Data(#"{"level":"all","mobile":"whenInactive","presence":"\#(presence)","pausedUntil":\#(paused),"overrides":[]}"#.utf8))
+        }
+        await model.setStatus(.idle)
+        XCTAssertNil(model.accountStatus, "nothing is guessed before the first load")
+        await model.loadNotificationSettings()
+        XCTAssertEqual(model.accountStatus, .online)
+        XCTAssertEqual(model.ownStatusDot, model.ownPresence, "Online shows your live presence")
+
+        await model.setStatus(.online, pausedUntil: .forever)
+        XCTAssertEqual(model.accountStatus, .dnd)
+        XCTAssertEqual(model.doNotDisturb, .forever)
+        await model.setStatus(.invisible)
+        XCTAssertEqual(bodies, [["presence": "online", "pausedUntil": "forever"], ["presence": "invisible", "pausedUntil": NSNull()]])
+        XCTAssertEqual(model.accountStatus, .invisible)
+        XCTAssertNil(model.doNotDisturb, "a status other than Do Not Disturb ends it")
+        XCTAssertEqual(model.ownStatusDot, .offline)
+        XCTAssertEqual(model.notificationSettings?.overrides.count, 3, "only the status is taken from the response")
+
+        failing = true
+        await model.setStatus(.idle)
+        XCTAssertEqual(model.accountStatus, .invisible, "a failed change reverts")
+        XCTAssertEqual(model.notificationError, StatusLabels.saveFailed)
+        failing = false
+        await model.setStatus(.idle)
+        XCTAssertEqual(model.accountStatus, .idle)
+        XCTAssertEqual(model.ownStatusDot, .idle)
+        XCTAssertNil(model.notificationError)
+
+        model.receiveProfileFeed(["type": "notifications.updated", "settings": [
+            "level": "all", "mobile": "whenInactive", "voiceStarted": true, "pausedUntil": NSNull(), "presence": "online"] as [String: Any]])
+        XCTAssertEqual(model.accountStatus, .online, "changed on another device")
+    }
+}

@@ -616,7 +616,14 @@ export class DemoServer {
   }
 
   private notificationSettings(): NotificationSettings {
-    return { level: "all", mobile: "whenInactive", voiceStarted: true, pausedUntil: null, overrides: [] };
+    return {
+      level: "all",
+      mobile: "whenInactive",
+      voiceStarted: true,
+      pausedUntil: null,
+      presence: "online",
+      overrides: [],
+    };
   }
 
   async handle(request: Request): Promise<Response> {

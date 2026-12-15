@@ -9,6 +9,7 @@ private final class CaperMenuTraits: NSObject {
     var role: CaperMenuRole?
     var symbol: String?
     var symbolTint: NSColor?
+    var detail: String?
 }
 
 public extension NSMenuItem {
@@ -40,6 +41,12 @@ public extension NSMenuItem {
         get { (representedObject as? CaperMenuTraits)?.symbolTint }
         set { caperTraits.symbolTint = newValue }
     }
+
+    /// A muted second line under the title (`CaperMenuItem.detail`).
+    var caperDetail: String? {
+        get { (representedObject as? CaperMenuTraits)?.detail }
+        set { caperTraits.detail = newValue }
+    }
 }
 
 public extension CaperMenuItem {
@@ -65,6 +72,7 @@ public extension CaperMenuItem {
             if !identifier.isEmpty { result.identifier = identifier }
             result.symbol = item.caperSymbol
             result.symbolTint = item.caperSymbolTint?.cgColor
+            result.detail = item.caperDetail
             return result
         })
     }

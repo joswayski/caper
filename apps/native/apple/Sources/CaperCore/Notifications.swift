@@ -55,6 +55,47 @@ public enum MobilePushPolicy: String, Codable, CaseIterable, Identifiable, Senda
     }
 }
 
+/// `presence`: the status you chose. `online` follows your activity (online
+/// or idle), `idle` always shows idle, and `invisible` shows you offline to
+/// everyone. The server may add values later; an unknown one reads as `online`.
+public enum ChosenPresence: String, Sendable {
+    case online, idle, invisible
+}
+
+/// Your status as the account bar and its status menu show it.
+public enum AccountStatus: CaseIterable, Sendable {
+    case online, idle, dnd, invisible
+
+    /// For accessibility identifiers.
+    public var key: String {
+        switch self {
+        case .online: return "online"
+        case .idle: return "idle"
+        case .dnd: return "dnd"
+        case .invisible: return "invisible"
+        }
+    }
+
+    public var title: String {
+        switch self {
+        case .online: return "Online"
+        case .idle: return "Idle"
+        case .dnd: return DoNotDisturbLabels.title
+        case .invisible: return "Invisible"
+        }
+    }
+}
+
+/// Status menu copy shared by iOS and macOS.
+public enum StatusLabels {
+    public static let title = "Status"
+    /// Invisible's second line.
+    public static let appearOffline = "Appear offline"
+    public static let saveFailed = "Couldn’t change your status. Try again."
+    /// The Mac account button's tooltip while Do Not Disturb is off.
+    public static let accountHelp = "Set status or edit profile"
+}
+
 /// A mute's end: a time, or `"forever"` (until you turn it back on).
 public enum MuteUntil: Hashable, Sendable {
     case forever
@@ -223,6 +264,8 @@ public struct NotificationAccountChange: Encodable, Equatable, Sendable {
     public var mobile: MobilePushPolicy?
     public var voiceStarted: Bool? = nil
     public var pausedUntil: MuteUntil?? = .none
+    /// The status you chose; sent with `pausedUntil` when a status is picked.
+    public var presence: ChosenPresence? = nil
 
     public init(level: NotificationLevel? = nil, mobile: MobilePushPolicy? = nil) {
         self.level = level; self.mobile = mobile
@@ -235,13 +278,21 @@ public struct NotificationAccountChange: Encodable, Equatable, Sendable {
         return change
     }
 
-    private enum CodingKeys: String, CodingKey { case level, mobile, voiceStarted, pausedUntil }
+    /// A status menu choice: the presence and Do Not Disturb, saved together.
+    public static func status(_ presence: ChosenPresence, pausedUntil: MuteUntil?) -> NotificationAccountChange {
+        var change = NotificationAccountChange.pause(pausedUntil)
+        change.presence = presence
+        return change
+    }
+
+    private enum CodingKeys: String, CodingKey { case level, mobile, voiceStarted, pausedUntil, presence }
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encodeIfPresent(level?.rawValue, forKey: .level)
         try container.encodeIfPresent(mobile?.rawValue, forKey: .mobile)
         try container.encodeIfPresent(voiceStarted, forKey: .voiceStarted)
+        try container.encodeIfPresent(presence?.rawValue, forKey: .presence)
         if let pausedUntil {
             if let value = pausedUntil { try container.encode(value.serverValue, forKey: .pausedUntil) }
             else { try container.encodeNil(forKey: .pausedUntil) }
@@ -257,14 +308,17 @@ public struct NotificationSettings: Decodable, Equatable, Sendable {
     /// Do Not Disturb: nil (off), `forever`, or when it ends. A time that has
     /// passed is off; read it through `activePause(at:)`.
     public var pausedUntil: MuteUntil?
+    /// The status you chose; `online` when missing or unknown.
+    public var presence: ChosenPresence = .online
     public var overrides: [NotificationOverride]
 
     public init(level: NotificationLevel = .all, mobile: MobilePushPolicy = .whenInactive, overrides: [NotificationOverride] = [],
-                pausedUntil: MuteUntil? = nil) {
+                pausedUntil: MuteUntil? = nil, presence: ChosenPresence = .online) {
         self.level = level; self.mobile = mobile; self.overrides = overrides; self.pausedUntil = pausedUntil
+        self.presence = presence
     }
 
-    private enum CodingKeys: String, CodingKey { case level, mobile, overrides, voiceStarted, pausedUntil }
+    private enum CodingKeys: String, CodingKey { case level, mobile, overrides, voiceStarted, pausedUntil, presence }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -275,6 +329,8 @@ public struct NotificationSettings: Decodable, Equatable, Sendable {
         voiceStarted = try values.decodeIfPresent(Bool.self, forKey: .voiceStarted) ?? true
         let rawPause: String? = try? values.decodeIfPresent(String.self, forKey: .pausedUntil)
         pausedUntil = rawPause.flatMap { MuteUntil(serverValue: $0) }
+        let rawPresence: String? = try? values.decodeIfPresent(String.self, forKey: .presence)
+        presence = rawPresence.flatMap { ChosenPresence(rawValue: $0) } ?? .online
         let entries: [LossyOverride] = try values.decodeIfPresent([LossyOverride].self, forKey: .overrides) ?? []
         overrides = entries.compactMap(\.value)
     }
@@ -291,6 +347,14 @@ public struct NotificationSettings: Decodable, Equatable, Sendable {
     public func activePause(at now: Date) -> MuteUntil? {
         guard let pausedUntil, pausedUntil.isActive(at: now) else { return nil }
         return pausedUntil
+    }
+
+    /// Your status: Invisible wins over a pause set in Settings, since
+    /// everyone sees you offline; then Do Not Disturb while it lasts.
+    public func status(at now: Date) -> AccountStatus {
+        if presence == .invisible { return .invisible }
+        if activePause(at: now) != nil { return .dnd }
+        return presence == .idle ? .idle : .online
     }
 
     public func override(for scope: NotificationScope) -> NotificationOverride? {
@@ -390,17 +454,22 @@ public struct NotificationSettings: Decodable, Equatable, Sendable {
         if let mobile = change.mobile { copy.mobile = mobile }
         if let voice = change.voiceStarted { copy.voiceStarted = voice }
         if let pause = change.pausedUntil { copy.pausedUntil = pause }
+        if let presence = change.presence { copy.presence = presence }
         return copy
     }
 
     /// The account fields of a `notifications.updated` event over this copy;
-    /// overrides stay. `skipping` names fields with a change still in flight.
+    /// overrides stay. `skipping` names fields with a change still in flight;
+    /// `pausedUntil` covers the presence too, as a status saves both together.
     public func applyingAccount(_ settings: NotificationSettings, skipping saving: Set<String> = []) -> NotificationSettings {
         var copy = self
         if !saving.contains("level") { copy.level = settings.level }
         if !saving.contains("mobile") { copy.mobile = settings.mobile }
         if !saving.contains("voiceStarted") { copy.voiceStarted = settings.voiceStarted }
-        if !saving.contains("pausedUntil") { copy.pausedUntil = settings.pausedUntil }
+        if !saving.contains("pausedUntil") {
+            copy.pausedUntil = settings.pausedUntil
+            copy.presence = settings.presence
+        }
         return copy
     }
 }

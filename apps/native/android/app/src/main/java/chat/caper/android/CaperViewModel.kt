@@ -1969,6 +1969,13 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         return@editNotifications { it.copy(pausedUntil = saved) }
     }
 
+    /** The account menu's status: [presence] and Do Not Disturb's [pausedUntil] together; [saved] runs once the server has both. */
+    fun setStatus(presence: String, pausedUntil: String?, saved: () -> Unit = {}) =
+        editNotifications(STATUS_KEY, { it.copy(presence = presence, pausedUntil = pausedUntil) }, STATUS_SAVE_ERROR, saved) { token ->
+            val answer = api.setStatus(token, presence, pausedUntil)
+            return@editNotifications { it.copy(presence = answer.presence, pausedUntil = answer.pausedUntil) }
+        }
+
     fun setSpaceNotifications(spaceId: String, change: OverrideChange) =
         editOverride(NotificationOverride(spaceId = spaceId), change) { api.setSpaceNotifications(it, spaceId, change) }
 
@@ -1990,11 +1997,12 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
 
     private val notificationSaveOrder = boundedMap<String, Mutex>(256)
 
-    /** Shows [edit] at once, saves it, and puts [key] back with a short error when the save fails. */
+    /** Shows [edit] at once, saves it ([saved] runs then), and puts [key] back with a short error when the save fails. */
     private fun editNotifications(
         key: String,
         edit: (NotificationSettings) -> NotificationSettings,
         failure: String = NOTIFICATION_SAVE_ERROR,
+        saved: () -> Unit = {},
         save: suspend (String) -> (NotificationSettings) -> NotificationSettings,
     ) {
         val token = accountToken ?: return
@@ -2011,6 +2019,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                 if (request != accountGeneration) return@launch
                 edits.succeeded(key, ticket, answer)
                 mutable.value = mutable.value.copy(notificationSettings = edits.shown, notificationSaving = edits.saving)
+                saved()
             } catch (error: CancellationException) {
                 if (request == accountGeneration) {
                     edits.failed(key, ticket)
@@ -5499,7 +5508,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
             is ProfileEvent.NotificationsChanged -> {
                 val edits = notificationEdits ?: return refreshNotificationSettings()
                 val next = event.settings
-                edits.loaded(edits.confirmed.copy(level = next.level, mobile = next.mobile, voiceStarted = next.voiceStarted, pausedUntil = next.pausedUntil))
+                edits.loaded(edits.confirmed.copy(level = next.level, mobile = next.mobile, voiceStarted = next.voiceStarted, pausedUntil = next.pausedUntil, presence = next.presence))
                 mutable.value = mutable.value.copy(notificationSettings = edits.shown, notificationSettingsError = null)
             }
             // Saved on another device (this device's own echo changes nothing): a composer showing it takes the text.

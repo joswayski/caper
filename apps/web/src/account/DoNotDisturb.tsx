@@ -1,13 +1,14 @@
 import { useState } from "react";
-import { Bell, ChevronRight, Moon } from "lucide-react";
+import { Check, ChevronRight, Moon } from "lucide-react";
 import { useDateFormat, useTimeFormat } from "../chat/dates.ts";
-import type { MutedUntil } from "../spaces/client.ts";
+import type { ChosenPresence, MutedUntil } from "../spaces/client.ts";
 import {
   isMuted,
   pauseLabel,
   pausePresets,
   pauseUntil,
   setPausedUntil,
+  setStatus,
   useNotificationSettings,
 } from "../spaces/notifications.ts";
 
@@ -121,56 +122,99 @@ export function DoNotDisturbSettings() {
   );
 }
 
-/** The account menu's quick toggle: Pause notifications folds its durations, like a space's Mute space. The menu closes once a choice is saved. */
-export function DoNotDisturbMenu({ onDone }: { onDone: () => void }) {
-  const { loaded, on, until } = useDoNotDisturb();
-  const { error, saving, save } = useSave(onDone);
+export type OwnStatus = "online" | "idle" | "dnd" | "invisible";
+
+/** The status you picked, as the account bar and its menu show it. Invisible wins over a pause set in
+ * Settings, since everyone else sees you offline. Undefined until settings load. */
+export function useOwnStatus(): OwnStatus | undefined {
+  const settings = useNotificationSettings();
+  const { on } = useDoNotDisturb();
+  if (!settings.loaded) return undefined;
+  if (settings.presence === "invisible") return "invisible";
+  return on ? "dnd" : settings.presence;
+}
+
+export const statusNames: Record<OwnStatus, string> = {
+  online: "Online",
+  idle: "Idle",
+  dnd: "Do Not Disturb",
+  invisible: "Invisible",
+};
+
+/** The account menu's status picker, like Discord's: one choice. Do Not Disturb folds its durations, like a
+ * space's Mute space. The menu closes once a choice is saved. */
+export function StatusMenu({ onDone }: { onDone: () => void }) {
+  const settings = useNotificationSettings();
+  const { until } = useDoNotDisturb();
+  const current = useOwnStatus();
+  const [error, setError] = useState<string>();
+  const [saving, setSaving] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  const choose = (presence: ChosenPresence, pausedUntil: MutedUntil = null) => {
+    setSaving(true);
+    setError(undefined);
+    void setStatus(presence, pausedUntil).then(
+      () => {
+        setSaving(false);
+        onDone();
+      },
+      () => {
+        setSaving(false);
+        setError("Couldn’t change your status. Try again.");
+      },
+    );
+  };
+  const disabled = !settings.loaded || saving;
+  const row = (status: OwnStatus, detail?: string, onClick = () => choose(status as ChosenPresence)) => (
+    <button
+      type="button"
+      aria-current={current === status ? "true" : undefined}
+      className="status-menu-option"
+      disabled={disabled}
+      aria-expanded={status === "dnd" ? expanded : undefined}
+      onClick={onClick}
+    >
+      <StatusIcon status={status} />
+      <span className="status-menu-label">
+        <span>{statusNames[status]}</span>
+        {detail && <small>{detail}</small>}
+      </span>
+      {current === status && <Check className="status-menu-check" aria-hidden="true" />}
+      {status === "dnd" && <ChevronRight className="status-menu-chevron" aria-hidden="true" />}
+    </button>
+  );
   return (
-    <div className="dnd-menu" role="group" aria-label="Do Not Disturb" aria-busy={saving}>
-      {on ? (
-        <>
-          <strong>{`Do Not Disturb · ${until}`}</strong>
-          <button type="button" className="dnd-menu-off" disabled={saving} onClick={() => save(null)}>
-            <Bell aria-hidden="true" />
-            <span>Turn off Do Not Disturb</span>
-          </button>
-        </>
-      ) : (
-        <>
-          <strong>Do Not Disturb</strong>
-          <button
-            type="button"
-            className="dnd-menu-pause"
-            disabled={!loaded || saving}
-            aria-expanded={expanded}
-            onClick={() => setExpanded((open) => !open)}
-          >
-            <Moon aria-hidden="true" />
-            <span>Pause notifications</span>
-            <ChevronRight className="dnd-menu-chevron" aria-hidden="true" />
-          </button>
-          {expanded && (
-            <div className="dnd-menu-choices" role="group" aria-label="Pause notifications for">
-              {pausePresets.map((preset) => (
-                <button
-                  key={preset.label}
-                  type="button"
-                  disabled={!loaded || saving}
-                  onClick={() => save(pauseUntil(preset))}
-                >
-                  {preset.label}
-                </button>
-              ))}
-            </div>
-          )}
-        </>
+    <div className="status-menu" role="group" aria-label="Status" aria-busy={saving}>
+      <strong>Status</strong>
+      {row("online")}
+      {row("idle")}
+      {row("dnd", current === "dnd" ? until : "Pause notifications", () => setExpanded((open) => !open))}
+      {expanded && (
+        <div className="status-menu-choices" role="group" aria-label="Do Not Disturb for">
+          {pausePresets.map((preset) => (
+            <button
+              key={preset.label}
+              type="button"
+              disabled={disabled}
+              onClick={() => choose("online", pauseUntil(preset))}
+            >
+              {preset.label}
+            </button>
+          ))}
+        </div>
       )}
+      {row("invisible", "Appear offline")}
       {error && (
-        <p className="dnd-error" role="alert">
+        <p className="status-menu-error" role="alert">
           {error}
         </p>
       )}
     </div>
   );
+}
+
+/** The small mark beside each status: the same dot or moon other people see on your avatar. */
+function StatusIcon({ status }: { status: OwnStatus }) {
+  if (status === "dnd") return <Moon className="status-icon" data-status="dnd" aria-hidden="true" />;
+  return <span className="status-icon" data-status={status} aria-hidden="true" />;
 }

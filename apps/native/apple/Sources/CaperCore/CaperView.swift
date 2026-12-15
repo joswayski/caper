@@ -3460,7 +3460,7 @@ private struct MemberPresenceView: View {
             .accessibilityLabel("Open profile for \(member.displayName)")
     }
     private func statusColor(_ status: PresenceStatus) -> Color {
-        switch status { case .online: CaperTheme.green; case .idle: Color(red: 0.72, green: 0.60, blue: 0.35); case .dnd: CaperTheme.raised; case .offline, .unknown: CaperTheme.border }
+        switch status { case .online: CaperTheme.green; case .idle: Color(red: 0.72, green: 0.60, blue: 0.35); case .dnd: CaperTheme.raised; case .offline, .unknown: CaperTheme.muted }
     }
 }
 #endif
@@ -3658,7 +3658,7 @@ private struct AccountBar: View {
                 Button { sheet = model.account == nil ? .login : .profile } label: {
                     HStack(spacing: 7) {
                         Avatar(name: identityName, size: 30, avatarID: model.account?.avatarId, picture: model.account?.avatarPicture)
-                            .overlay(alignment: .bottomTrailing) { PresenceDot(status: model.ownPresence) }
+                            .overlay(alignment: .bottomTrailing) { PresenceDot(status: model.ownStatusDot) }
                         if showsName {
                             Text(identityName).font(CaperTheme.font(13, weight: .medium)).lineLimit(1).truncationMode(.tail)
                         }
@@ -3743,7 +3743,7 @@ private struct PresenceDot: View {
             .help(label).accessibilityElement().accessibilityLabel(label)
     }
     private var color: Color {
-        switch status { case .online?: CaperTheme.green; case .idle?: Color(red: 0.72, green: 0.60, blue: 0.35); default: CaperTheme.border }
+        switch status { case .online?: CaperTheme.green; case .idle?: Color(red: 0.72, green: 0.60, blue: 0.35); default: CaperTheme.muted }
     }
 }
 

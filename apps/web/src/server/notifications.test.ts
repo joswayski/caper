@@ -112,6 +112,7 @@ test("notification routes send only the changed fields and read unknown levels a
     voiceStarted: true,
     mobile: "whenInactive",
     pausedUntil: null,
+    presence: "online",
     overrides: [{ conversationId: "dm0000000001", level: null, mutedUntil: null }],
   });
   await updateNotificationSettings({ level: "nothing" });
@@ -270,6 +271,7 @@ test("Do Not Disturb saves, follows other devices, reverts on failure and ends b
       mobile: "whenInactive",
       voiceStarted: true,
       pausedUntil: null,
+      presence: "online",
     });
     assert.equal(store.useNotificationSettings().pausedUntil, until);
     put.resolve(new Response(null, { status: 500 }));
@@ -281,9 +283,11 @@ test("Do Not Disturb saves, follows other devices, reverts on failure and ends b
       mobile: "always",
       voiceStarted: false,
       pausedUntil: until,
+      presence: "invisible",
     });
     const state = store.useNotificationSettings();
     assert.equal(state.level, "mentions");
+    assert.equal(state.presence, "invisible", "another device's status follows");
     assert.equal(store.notificationsPaused(), true);
     assert.equal(state.overrides.size, 2, "pushes carry no overrides and keep the loaded ones");
     vi.advanceTimersByTime(30 * 60_000 + 500);

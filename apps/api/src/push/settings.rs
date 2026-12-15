@@ -313,23 +313,38 @@ struct Listed {
     stored: Stored,
 }
 
-/// Level, mobile, voice starts, paused forever, and a pause's end while it lasts.
-type AccountRow = (Option<String>, String, bool, bool, Option<DateTime<Utc>>);
+/// Level, mobile, voice starts, paused forever, a pause's end while it lasts,
+/// and the chosen status.
+type AccountRow = (
+    Option<String>,
+    String,
+    bool,
+    bool,
+    Option<DateTime<Utc>>,
+    String,
+);
 
 /// Account settings plus every override still in effect for a scope the
 /// account can still read.
 async fn settings(pool: &PgPool, user: i64) -> Result<Value, ApiError> {
     let account: Option<AccountRow> = sqlx::query_as(
         "SELECT default_level, mobile, voice_started, COALESCE(paused_until = 'infinity', false),
-                CASE WHEN paused_until > now() AND paused_until <> 'infinity' THEN paused_until END
+                CASE WHEN paused_until > now() AND paused_until <> 'infinity' THEN paused_until END, presence
          FROM public.notification_settings WHERE user_id=$1",
     )
     .bind(user)
     .fetch_optional(pool)
     .await
     .map_err(database_error)?;
-    let (level, mobile, voice_started, paused_forever, paused_until) =
-        account.unwrap_or((None, "whenInactive".into(), true, false, None));
+    let (level, mobile, voice_started, paused_forever, paused_until, presence) =
+        account.unwrap_or((
+            None,
+            "whenInactive".into(),
+            true,
+            false,
+            None,
+            "online".into(),
+        ));
     let rows: Vec<Listed> = sqlx::query_as(
         "SELECT s.external_id AS space_id, c.external_id AS channel_id, c.id IS NOT NULL AND c.space_id IS NULL AS direct,
                 o.level, o.voice_started, o.hide_muted_channels, COALESCE(o.muted_until = 'infinity', false) AS forever,
@@ -387,6 +402,7 @@ async fn settings(pool: &PgPool, user: i64) -> Result<Value, ApiError> {
         "mobile": mobile,
         "voiceStarted": voice_started,
         "pausedUntil": paused.muted_until(),
+        "presence": presence,
         "overrides": overrides,
     }))
 }
@@ -403,7 +419,10 @@ async fn update_settings(
     Extension(principal): Extension<Principal>,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, ApiError> {
-    let object = object(&body, &["level", "mobile", "voiceStarted", "pausedUntil"])?;
+    let object = object(
+        &body,
+        &["level", "mobile", "voiceStarted", "pausedUntil", "presence"],
+    )?;
     let paused_until = until(
         object.get("pausedUntil"),
         Utc::now(),
@@ -436,16 +455,26 @@ async fn update_settings(
                 .ok_or_else(|| bad_request("mobile must be always or whenInactive"))
         })
         .transpose()?;
+    let presence = object
+        .get("presence")
+        .map(|presence| {
+            presence
+                .as_str()
+                .filter(|presence| ["online", "idle", "invisible"].contains(presence))
+                .ok_or_else(|| bad_request("presence must be online, idle or invisible"))
+        })
+        .transpose()?;
     let pool = pool(&state)?;
     sqlx::query(
-        "INSERT INTO public.notification_settings (user_id, default_level, mobile, voice_started, paused_until)
+        "INSERT INTO public.notification_settings (user_id, default_level, mobile, voice_started, paused_until, presence)
          VALUES ($1, $3, COALESCE($5, 'whenInactive'), COALESCE($6,true),
-                 CASE WHEN $8 THEN 'infinity'::timestamptz ELSE $9 END)
+                 CASE WHEN $8 THEN 'infinity'::timestamptz ELSE $9 END, COALESCE($10, 'online'))
          ON CONFLICT (user_id) DO UPDATE SET
              default_level = CASE WHEN $2 THEN EXCLUDED.default_level ELSE notification_settings.default_level END,
              mobile = CASE WHEN $4 THEN EXCLUDED.mobile ELSE notification_settings.mobile END,
              voice_started = COALESCE($6,notification_settings.voice_started),
              paused_until = CASE WHEN $7 THEN EXCLUDED.paused_until ELSE notification_settings.paused_until END,
+             presence = COALESCE($10, notification_settings.presence),
              updated_at = now()",
     )
     .bind(principal.user.id)
@@ -457,6 +486,7 @@ async fn update_settings(
     .bind(paused_until.is_some())
     .bind(paused_forever)
     .bind(paused_at)
+    .bind(presence)
     .execute(pool)
     .await
     .map_err(database_error)?;
@@ -473,8 +503,8 @@ async fn update_settings(
             &json!({"audience":[principal.user.id],"event":{"type":"notifications.updated","settings":account}}),
         )
         .await;
-        // Do Not Disturb shows beside this account's status everywhere.
-        if paused_until.is_some() {
+        // The chosen status and Do Not Disturb show wherever this account does.
+        if paused_until.is_some() || presence.is_some() {
             chat.publish(
                 crate::presence::CHANGES_TOPIC,
                 &json!({"userId": principal.user.external_id}),

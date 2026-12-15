@@ -486,8 +486,12 @@ export interface NotificationSettings {
   voiceStarted: boolean;
   /** Do Not Disturb: `forever`, a UTC time, or null when off. */
   pausedUntil: MutedUntil;
+  /** The status everyone else sees: `online` follows activity, `invisible` shows offline. */
+  presence: ChosenPresence;
   overrides: NotificationOverride[];
 }
+
+export type ChosenPresence = "online" | "idle" | "invisible";
 
 /** A missing key leaves that field unchanged; null resets it. */
 export interface NotificationChange {
@@ -516,6 +520,7 @@ export function notificationSettings(value: NotificationSettings): NotificationS
     voiceStarted: value.voiceStarted !== false,
     mobile: value.mobile === "always" ? "always" : "whenInactive",
     pausedUntil: typeof value.pausedUntil === "string" ? value.pausedUntil : null,
+    presence: value.presence === "idle" || value.presence === "invisible" ? value.presence : "online",
     overrides: (value.overrides ?? []).map(notificationOverride),
   };
 }
@@ -529,6 +534,7 @@ export async function updateNotificationSettings(change: {
   mobile?: MobileNotifications;
   voiceStarted?: boolean;
   pausedUntil?: MutedUntil;
+  presence?: ChosenPresence;
 }) {
   return notificationSettings(
     await request<NotificationSettings>("/api/notifications/settings", { method: "PUT", body: JSON.stringify(change) }),

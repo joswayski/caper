@@ -1303,7 +1303,7 @@ async fn device_settings_and_override_routes_validate_and_logout_revokes(pool: P
         get_settings(app, &alice.token).await,
         (
             StatusCode::OK,
-            json!({"level": "all", "mobile": "whenInactive", "voiceStarted": true, "pausedUntil": null, "overrides": []})
+            json!({"level": "all", "mobile": "whenInactive", "voiceStarted": true, "pausedUntil": null, "presence": "online", "overrides": []})
         )
     );
     for (body, error) in [
@@ -1334,7 +1334,7 @@ async fn device_settings_and_override_routes_validate_and_logout_revokes(pool: P
         )
         .await
         .1,
-        json!({"level": "mentions", "mobile": "whenInactive", "voiceStarted": true, "pausedUntil": null, "overrides": []})
+        json!({"level": "mentions", "mobile": "whenInactive", "voiceStarted": true, "pausedUntil": null, "presence": "online", "overrides": []})
     );
     assert_eq!(
         put_json(
@@ -1345,7 +1345,7 @@ async fn device_settings_and_override_routes_validate_and_logout_revokes(pool: P
         )
         .await
         .1,
-        json!({"level": "mentions", "mobile": "always", "voiceStarted": true, "pausedUntil": null, "overrides": []})
+        json!({"level": "mentions", "mobile": "always", "voiceStarted": true, "pausedUntil": null, "presence": "online", "overrides": []})
     );
 
     // Do Not Disturb: forever, a time (whole seconds, UTC), then off again,
@@ -1405,7 +1405,7 @@ async fn device_settings_and_override_routes_validate_and_logout_revokes(pool: P
     assert_eq!(
         published,
         json!({"audience": [alice.id], "event": {"type": "notifications.updated", "settings":
-            {"level": "mentions", "mobile": "always", "voiceStarted": true, "pausedUntil": "forever"}}})
+            {"level": "mentions", "mobile": "always", "voiceStarted": true, "pausedUntil": "forever", "presence": "online"}}})
     );
     drop(feed);
     let paused_until = chrono::DateTime::from_timestamp(now() + 1800, 0).unwrap();
@@ -1414,7 +1414,7 @@ async fn device_settings_and_override_routes_validate_and_logout_revokes(pool: P
             .await
             .1,
         json!({"level": "mentions", "mobile": "always", "voiceStarted": true,
-               "pausedUntil": paused_until.to_rfc3339_opts(chrono::SecondsFormat::Secs, true), "overrides": []})
+               "pausedUntil": paused_until.to_rfc3339_opts(chrono::SecondsFormat::Secs, true), "presence": "online", "overrides": []})
     );
     assert_eq!(
         get_settings(app, &alice.token).await.1["pausedUntil"],
@@ -1439,6 +1439,32 @@ async fn device_settings_and_override_routes_validate_and_logout_revokes(pool: P
     assert_eq!(
         pause(json!({"pausedUntil": null})).await.1["pausedUntil"],
         Value::Null
+    );
+
+    // The status menu: one save picks a status and ends Do Not Disturb.
+    assert_eq!(
+        pause(json!({"presence": "away"})).await,
+        (
+            StatusCode::BAD_REQUEST,
+            json!({"error": "presence must be online, idle or invisible"})
+        )
+    );
+    pause(json!({"pausedUntil": "forever"})).await;
+    let chosen = pause(json!({"presence": "invisible", "pausedUntil": null}))
+        .await
+        .1;
+    assert_eq!(
+        (&chosen["presence"], &chosen["pausedUntil"]),
+        (&json!("invisible"), &Value::Null)
+    );
+    assert_eq!(
+        pause(json!({"level": "mentions"})).await.1["presence"],
+        "invisible",
+        "other changes keep the status"
+    );
+    assert_eq!(
+        pause(json!({"presence": "online"})).await.1["presence"],
+        "online"
     );
 
     // Overrides.

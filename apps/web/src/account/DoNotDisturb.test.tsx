@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, test, vi } from "vitest";
-import { DoNotDisturbMenu, DoNotDisturbSettings } from "./DoNotDisturb";
+import { DoNotDisturbSettings, StatusMenu } from "./DoNotDisturb";
 import * as notifications from "../spaces/notifications.ts";
 
 afterEach(() => {
@@ -10,13 +10,14 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-function stubDnd(pausedUntil: "forever" | string | null) {
+function stubDnd(pausedUntil: "forever" | string | null, presence: "online" | "idle" | "invisible" = "online") {
   vi.spyOn(notifications, "useNotificationSettings").mockReturnValue({
     loaded: true,
     level: "all",
     mobile: "whenInactive",
     voiceStarted: true,
     pausedUntil,
+    presence,
     overrides: new Map(),
   });
 }
@@ -69,35 +70,70 @@ test("DoNotDisturbSettings shows toggle and timed presets while off, and only th
   }
 });
 
-test("DoNotDisturbMenu folds presets under Pause notifications while off and shows only Turn off Do Not Disturb while on", async () => {
+test("StatusMenu offers one status at a time, folds Do Not Disturb's durations, and marks the current one", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  vi.spyOn(notifications, "setPausedUntil").mockResolvedValue();
+  const save = vi.spyOn(notifications, "setStatus").mockResolvedValue();
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);
+  const options = () => [...host.querySelectorAll<HTMLButtonElement>(".status-menu-option")];
+  const current = () =>
+    options()
+      .filter((b) => b.getAttribute("aria-current") === "true")
+      .map((b) => b.textContent);
 
   try {
     stubDnd(null);
+    const done = vi.fn();
     await act(async () => {
-      root.render(<DoNotDisturbMenu onDone={() => {}} />);
+      root.render(<StatusMenu onDone={done} />);
     });
-    expect([...host.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Pause notifications"]);
+    expect(options().map((b) => b.textContent)).toEqual([
+      "Online",
+      "Idle",
+      "Do Not DisturbPause notifications",
+      "InvisibleAppear offline",
+    ]);
+    expect(current()).toEqual(["Online"]);
     await act(async () => {
-      host.querySelector<HTMLButtonElement>(".dnd-menu-pause")?.click();
+      options()[3]?.click();
     });
-    expect([...host.querySelectorAll(".dnd-menu-choices button")].map((b) => b.textContent)).toEqual([
+    expect(save).toHaveBeenLastCalledWith("invisible", null);
+    expect(done).toHaveBeenCalled();
+
+    // Do Not Disturb asks how long first, and shows as Online underneath.
+    await act(async () => {
+      options()[2]?.click();
+    });
+    const durations = [...host.querySelectorAll<HTMLButtonElement>(".status-menu-choices button")];
+    expect(durations.map((b) => b.textContent)).toEqual([
       "30 minutes",
       "1 hour",
       "8 hours",
       "Until tomorrow morning",
       "Until I turn it off",
     ]);
+    await act(async () => {
+      durations[4]?.click();
+    });
+    expect(save).toHaveBeenLastCalledWith("online", "forever");
 
     stubDnd("forever");
     await act(async () => {
-      root.render(<DoNotDisturbMenu onDone={() => {}} />);
+      root.render(<StatusMenu onDone={done} />);
     });
-    expect([...host.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Turn off Do Not Disturb"]);
+    expect(current()).toEqual(["Do Not DisturbUntil you turn it off"]);
+
+    // Invisible wins over a pause set in Settings: everyone else sees you offline.
+    stubDnd("forever", "invisible");
+    await act(async () => {
+      root.render(<StatusMenu onDone={done} />);
+    });
+    expect(current()).toEqual(["InvisibleAppear offline"]);
+    await act(async () => {
+      options()[0]?.click();
+    });
+    expect(save).toHaveBeenLastCalledWith("online", null);
   } finally {
     await act(async () => {
       root.unmount();

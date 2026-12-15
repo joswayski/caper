@@ -588,7 +588,7 @@ private final class MemberCell: UICollectionViewListCell {
         case .online: dot.backgroundColor = UIKitStyle.green
         case .idle: dot.backgroundColor = UIColor(red: 0.72, green: 0.60, blue: 0.35, alpha: 1)
         case .dnd: dot.backgroundColor = UIKitStyle.raised
-        case .offline, .unknown: dot.backgroundColor = UIKitStyle.border
+        case .offline, .unknown: dot.backgroundColor = UIKitStyle.muted
         }
         dot.transform = status == .dnd ? CGAffineTransform(scaleX: 1.3, y: 1.3) : .identity
         moon.isHidden = status != .dnd

@@ -416,6 +416,10 @@ class CaperApi(
     suspend fun setDoNotDisturb(token: String, pausedUntil: String?): NotificationSettings = request<NotificationSettings>(
         "/api/notifications/settings", "PUT", token, buildJsonObject { put("pausedUntil", pausedUntil) }.toString(),
     ).normalized()
+    /** The account menu's status: [presence] (`online`, `idle` or `invisible`) and Do Not Disturb's [pausedUntil], set together. */
+    suspend fun setStatus(token: String, presence: String, pausedUntil: String?): NotificationSettings = request<NotificationSettings>(
+        "/api/notifications/settings", "PUT", token, buildJsonObject { put("presence", presence); put("pausedUntil", pausedUntil) }.toString(),
+    ).normalized()
     suspend fun setSpaceNotifications(token: String, space: String, change: OverrideChange): NotificationOverride =
         setOverride("/api/spaces/${space.pathId()}/notifications", token, change, spaceKey(space))
     suspend fun setChannelNotifications(token: String, space: String, channel: String, change: OverrideChange): NotificationOverride =

@@ -3246,7 +3246,7 @@ button.voice-strip-open {
     animation: none;
   }
 }
-/* Your name, and "Do Not Disturb" beneath it while it is on. */
+/* Your name, and the status you picked (Idle, Do Not Disturb, Invisible) beneath it. */
 .account-label {
   min-width: 0;
   flex: 1;
@@ -3289,63 +3289,100 @@ button.voice-strip-open {
   height: 9px;
   fill: currentColor;
 }
-.call-settings-panel > .dnd-menu {
-  gap: 0;
+.call-settings-panel > .status-menu {
+  display: grid;
 }
-.dnd-menu > strong {
+.status-menu > strong {
   padding: 6px 10px 4px;
   color: var(--text-muted);
   font-size: 0.74rem;
   font-weight: 600;
 }
-.dnd-menu button {
-  min-height: 36px;
-  padding: 8px 10px;
-}
-@media (max-width: 760px), (pointer: coarse) {
-  .dnd-menu button {
-    min-height: 44px;
-  }
-}
-.call-settings-panel .dnd-menu-pause,
-.call-settings-panel .dnd-menu-off {
+.call-settings-panel .status-menu-option {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding-inline: 10px;
+  gap: 10px;
+  min-height: 36px;
+  padding: 6px 10px;
 }
-.dnd-menu-pause > span,
-.dnd-menu-off > span {
+.call-settings-panel .status-menu-option[aria-current] {
+  background: var(--surface-hover);
+}
+.status-menu-label {
+  min-width: 0;
   flex: 1;
+  display: grid;
 }
-.dnd-menu-pause > svg,
-.dnd-menu-off > svg {
-  width: 15px;
-  height: 15px;
+.status-menu-label small {
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: 0.7rem;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.status-menu-check,
+.status-menu-chevron {
+  width: 14px;
+  height: 14px;
   flex: none;
   color: var(--text-muted);
 }
-.dnd-menu-pause > .dnd-menu-chevron {
-  width: 14px;
-  height: 14px;
+.status-menu-check {
+  color: var(--text);
+}
+.status-menu-chevron {
   transition: transform var(--motion-fast) var(--ease-out);
 }
-.dnd-menu-pause[aria-expanded="true"] > .dnd-menu-chevron {
+.status-menu-option[aria-expanded="true"] > .status-menu-chevron {
   transform: rotate(90deg);
 }
-/* Durations line up with Pause notifications' label. */
-.dnd-menu-choices {
+/* The mark other people see on your avatar for each status, at the presence dot's size. */
+.status-icon {
+  width: 10px;
+  height: 10px;
+  margin: 0 2px;
+  flex: none;
+  border-radius: 50%;
+}
+.status-icon[data-status="online"] {
+  background: var(--caper);
+}
+.status-icon[data-status="idle"] {
+  background: #c58b3c;
+}
+.status-icon[data-status="invisible"] {
+  background: var(--text-muted);
+}
+svg.status-icon[data-status="dnd"] {
+  width: 12px;
+  height: 12px;
+  margin: 0 1px;
+  border-radius: 0;
+  color: var(--text);
+  fill: currentColor;
+}
+/* Durations line up with the status labels. */
+.status-menu-choices {
   display: grid;
 }
-.call-settings-panel .dnd-menu-choices button {
-  padding-left: 33px;
+.call-settings-panel .status-menu-choices button {
+  min-height: 34px;
+  padding-left: 34px;
+  font-weight: 500;
+}
+@media (max-width: 760px), (pointer: coarse) {
+  .call-settings-panel .status-menu-option,
+  .call-settings-panel .status-menu-choices button {
+    min-height: 44px;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
-  .dnd-menu-pause > .dnd-menu-chevron {
+  .status-menu-chevron {
     transition: none;
   }
 }
-.dnd-menu .dnd-error {
+.status-menu .status-menu-error {
   margin: 4px 8px;
   color: var(--error-text);
   font-size: 0.76rem;

@@ -408,6 +408,43 @@ async fn multiplexed_presence_commands_and_cross_gateway_handoff() {
         snapshot["event"]["members"][0],
         json!({"userId": user_external, "status": "online", "doNotDisturb": true})
     );
+    // A chosen status shows instead of activity: idle keeps Do Not Disturb,
+    // invisible reads offline with no Do Not Disturb to give it away.
+    let choose = |presence: &'static str| {
+        let (pool, chat) = (pool.clone(), chat.clone());
+        let user_external = user_external.clone();
+        async move {
+            sqlx::query("UPDATE public.notification_settings SET presence=$2 WHERE user_id=$1")
+                .bind(user)
+                .bind(presence)
+                .execute(&pool)
+                .await
+                .unwrap();
+            chat.publish(
+                crate::presence::CHANGES_TOPIC,
+                &json!({"userId": user_external}),
+            )
+            .await;
+        }
+    };
+    choose("idle").await;
+    let snapshot = next(&mut old, "event", Some("people")).await;
+    assert_eq!(
+        snapshot["event"]["members"][0],
+        json!({"userId": user_external, "status": "idle", "doNotDisturb": true})
+    );
+    choose("invisible").await;
+    let snapshot = next(&mut old, "event", Some("people")).await;
+    assert_eq!(
+        snapshot["event"]["members"][0],
+        json!({"userId": user_external, "status": "offline"})
+    );
+    choose("online").await;
+    let snapshot = next(&mut old, "event", Some("people")).await;
+    assert_eq!(
+        snapshot["event"]["members"][0],
+        json!({"userId": user_external, "status": "online", "doNotDisturb": true})
+    );
     sqlx::query("UPDATE public.notification_settings SET paused_until=now()-interval '1 second' WHERE user_id=$1")
         .bind(user).execute(&pool).await.unwrap();
     let snapshot = next(&mut old, "event", Some("people")).await;

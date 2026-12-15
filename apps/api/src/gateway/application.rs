@@ -1317,7 +1317,8 @@ fn event_frame(id: &str, value: Value) -> Value {
     frame.insert("event".into(), value);
     Value::Object(frame)
 }
-/// Presence for `users`, in order, with `"doNotDisturb": true` on connected
+/// Presence for `users`, in order, as each person chose to show it: invisible
+/// reads offline, idle stays idle, and `"doNotDisturb": true` marks connected
 /// people who paused their notifications. A pause ends on its own, so the
 /// gateway's two-second recheck clears it without an event.
 async fn presence_statuses(
@@ -1326,9 +1327,10 @@ async fn presence_statuses(
     users: &[String],
 ) -> Result<Vec<Value>, ApiError> {
     let mut statuses = presence.statuses(users).await?;
-    let paused: Vec<String> = sqlx::query_scalar(
-        "SELECT u.external_id FROM public.users u JOIN public.notification_settings ns ON ns.user_id=u.id
-         WHERE u.external_id=ANY($1) AND ns.paused_until>now()",
+    let chosen: Vec<(String, String, bool)> = sqlx::query_as(
+        "SELECT u.external_id, ns.presence, COALESCE(ns.paused_until>now(), false)
+         FROM public.users u JOIN public.notification_settings ns ON ns.user_id=u.id
+         WHERE u.external_id=ANY($1) AND (ns.paused_until>now() OR ns.presence<>'online')",
     )
     .bind(users)
     .fetch_all(pool)
@@ -1338,11 +1340,21 @@ async fn presence_statuses(
         chat::unavailable()
     })?;
     for status in &mut statuses {
-        if status["status"] != "offline"
-            && status["userId"]
-                .as_str()
-                .is_some_and(|id| paused.iter().any(|p| p == id))
-        {
+        let Some((_, shown, paused)) = chosen
+            .iter()
+            .find(|(id, _, _)| status["userId"].as_str() == Some(id))
+        else {
+            continue;
+        };
+        if status["status"] == "offline" {
+            continue;
+        }
+        match shown.as_str() {
+            "invisible" => status["status"] = "offline".into(),
+            "idle" => status["status"] = "idle".into(),
+            _ => {}
+        }
+        if *paused && shown != "invisible" {
             status["doNotDisturb"] = true.into();
         }
     }

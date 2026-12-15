@@ -133,40 +133,58 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         present(UIKitHosting.settings(model: model), animated: !UIKitStyle.reduceMotion)
     }
 
-    /// Profile & Status menu: clean Do Not Disturb section (Turn off when on,
-    /// else Pause notifications submenu of the presets), then separator, Edit profile….
-    /// Presence shows directly as the green dot on your avatar in the account bar.
+    /// Status menu: Online, Idle, Do Not Disturb (its durations folded under
+    /// it, like a space's Mute space) and Invisible, the current one checked,
+    /// then separator, Edit profile….
     private func profileMenuItems() -> [UIMenuElement] {
         guard live, model.account != nil else { return [] }
         let model = self.model
         model.refreshNotificationSettingsIfStale()
         let ready = model.notificationSettings != nil
+        let current = model.accountStatus
+        func choice(_ status: AccountStatus, _ presence: ChosenPresence, subtitle: String? = nil) -> UIAction {
+            let action = UIAction(title: status.title, subtitle: subtitle, image: Self.statusImage(status),
+                                  attributes: ready ? [] : .disabled, state: current == status ? .on : .off) { _ in
+                Task { await model.setStatus(presence) }
+            }
+            action.accessibilityIdentifier = "status-\(status.key)"
+            return action
+        }
         let presets: [UIMenuElement] = DoNotDisturbPreset.allCases.map { preset in
-            let action = UIAction(title: preset.title, image: UIImage(systemName: "moon"), attributes: ready ? [] : .disabled) { _ in
-                Task { await model.setDoNotDisturb(preset.until(from: Date())) }
+            let action = UIAction(title: preset.title, attributes: ready ? [] : .disabled) { _ in
+                Task { await model.setStatus(.online, pausedUntil: preset.until(from: Date())) }
             }
             action.accessibilityIdentifier = "do-not-disturb-\(preset.key)"
             return action
         }
-        var items: [UIMenuElement] = []
-        if let pause = model.doNotDisturb {
-            let off = UIAction(title: "Turn off Do Not Disturb", image: UIImage(systemName: "bell"), attributes: ready ? [] : .disabled) { _ in
-                Task { await model.setDoNotDisturb(nil) }
-            }
-            off.accessibilityIdentifier = "do-not-disturb-off"
-            items.append(UIMenu(title: DoNotDisturbLabels.menuTitle(pause), options: .displayInline, children: [off]))
-        } else {
-            // Durations stay folded under one row, like a space's Mute space.
-            items.append(UIMenu(title: DoNotDisturbLabels.title, options: .displayInline, children: [
-                UIMenu(title: DoNotDisturbLabels.pause, image: UIImage(systemName: "moon"), children: presets),
-            ]))
-        }
+        // A submenu has no check, so while it is current its line says until when.
+        let pause = current == .dnd ? model.doNotDisturb : nil
+        let doNotDisturb = UIMenu(title: AccountStatus.dnd.title, subtitle: pause.map { DoNotDisturbLabels.endLabel($0) } ?? DoNotDisturbLabels.pause,
+                                  image: Self.statusImage(.dnd), children: presets)
         let editProfile = UIAction(title: "Edit profile…", image: UIImage(systemName: "person.crop.circle")) { [weak self] _ in
             self?.dialog(.profile)
         }
         editProfile.accessibilityIdentifier = "account-edit-profile"
-        items.append(UIMenu(options: .displayInline, children: [editProfile]))
-        return items
+        return [
+            UIMenu(title: StatusLabels.title, options: .displayInline, children: [
+                choice(.online, .online), choice(.idle, .idle), doNotDisturb,
+                choice(.invisible, .invisible, subtitle: StatusLabels.appearOffline),
+            ]),
+            UIMenu(options: .displayInline, children: [editProfile]),
+        ]
+    }
+
+    /// The status menu's marks: the dot or moon others see on your avatar.
+    private static func statusImage(_ status: AccountStatus) -> UIImage? {
+        let color: UIColor
+        switch status {
+        case .online: color = UIKitStyle.green
+        case .idle: color = UIColor(red: 0.72, green: 0.60, blue: 0.35, alpha: 1)
+        case .dnd, .invisible: color = UIKitStyle.muted
+        }
+        let symbol = status == .dnd ? "moon.fill" : "circle.fill"
+        return UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: status == .dnd ? 13 : 10, weight: .bold))?
+            .withTintColor(color, renderingMode: .alwaysOriginal)
     }
 
     init(model: AppModel) {
@@ -720,7 +738,6 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         presenceDot.layer.borderWidth = 2
         presenceDot.layer.borderColor = UIKitStyle.raised.cgColor
         presenceDot.translatesAutoresizingMaskIntoConstraints = false
-        accountStatus.text = DoNotDisturbLabels.title
         accountStatus.isHidden = true
         let names = UIStackView(arrangedSubviews: [accountName, accountStatus])
         names.axis = .vertical
@@ -807,14 +824,17 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
 
     private func renderPresence() {
         let account = model.account
-        let presence = live ? model.ownPresence : nil
+        // Your chosen Idle or Invisible, else your live presence.
+        let presence = live ? model.ownStatusDot : nil
         presenceDot.backgroundColor = switch presence {
         case .online?: UIKitStyle.green
         case .idle?: UIColor(red: 0.72, green: 0.60, blue: 0.35, alpha: 1)
-        default: UIKitStyle.border
+        default: UIKitStyle.muted
         }
-        let status = presence.map { $0.rawValue.prefix(1).uppercased() + $0.rawValue.dropFirst() } ?? "Status unavailable"
-        let pause = live && account != nil ? model.doNotDisturb : nil
+        let chosen = live && account != nil ? model.accountStatus : nil
+        let status = chosen == .invisible ? AccountStatus.invisible.title
+            : presence.map { $0.rawValue.prefix(1).uppercased() + $0.rawValue.dropFirst() } ?? "Status unavailable"
+        let pause = chosen == .dnd ? model.doNotDisturb : nil
         let end = pause.map { DoNotDisturbLabels.endLabel($0) }
         profile.accessibilityValue = end.map { "\(status), \(DoNotDisturbLabels.title), \($0)" } ?? status
     }
@@ -924,11 +944,14 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         accountAvatar.show(name: name, avatarID: account?.avatarId, picture: account?.avatarPicture)
         profile.accessibilityLabel = name.isEmpty ? "Sign in to edit your profile" : "Status and profile for \(name)"
         profile.showsMenuAsPrimaryAction = live && account != nil
-        // Do Not Disturb: a moon over the avatar and the subtitle, with its end spoken.
+        // Do Not Disturb: a moon over the avatar, with its end spoken. Any
+        // status but Online shows under your name.
         let pause = live && account != nil ? model.doNotDisturb : nil
-        presenceDot.isHidden = pause != nil
-        moonBadge.isHidden = pause == nil
-        accountStatus.isHidden = pause == nil
+        let chosen = live && account != nil ? model.accountStatus : nil
+        presenceDot.isHidden = chosen == .dnd
+        moonBadge.isHidden = chosen != .dnd
+        accountStatus.text = chosen?.title
+        accountStatus.isHidden = chosen == nil || chosen == .online
         // D1 rail footer: Notifications (with bell-off when DND) and team-only Feedback.
         let signedIn = live && account != nil
         let activityUnread = UIKitActivity.unread(model)

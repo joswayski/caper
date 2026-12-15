@@ -5,6 +5,7 @@ import {
   setDirectNotifications,
   setSpaceNotifications,
   updateNotificationSettings,
+  type ChosenPresence,
   type MobileNotifications,
   type MutedUntil,
   type NotificationChange,
@@ -105,6 +106,7 @@ export interface NotificationState {
   voiceStarted: boolean;
   /** Do Not Disturb; read it through `isMuted`, since it may have ended. */
   pausedUntil: MutedUntil;
+  presence: ChosenPresence;
   /** Keyed by `scopeKey`; scopes with nothing set are absent. */
   overrides: ReadonlyMap<string, NotificationOverride>;
 }
@@ -140,6 +142,7 @@ const INITIAL: NotificationState = {
   mobile: "whenInactive",
   voiceStarted: true,
   pausedUntil: null,
+  presence: "online",
   overrides: new Map(),
 };
 let state = INITIAL;
@@ -178,6 +181,7 @@ function sameState(a: NotificationState, b: NotificationState) {
     a.mobile !== b.mobile ||
     a.voiceStarted !== b.voiceStarted ||
     a.pausedUntil !== b.pausedUntil ||
+    a.presence !== b.presence ||
     a.overrides.size !== b.overrides.size
   )
     return false;
@@ -225,6 +229,7 @@ function fromSettings(settings: NotificationSettings): NotificationState {
     level: settings.level,
     mobile: settings.mobile,
     pausedUntil: settings.pausedUntil,
+    presence: settings.presence,
     overrides: new Map(settings.overrides.map((override) => [scopeKey(override), override])),
   };
 }
@@ -263,8 +268,8 @@ export function notificationsPaused(now = Date.now()) {
 export function receiveAccountNotificationSettings(settings: Omit<NotificationSettings, "overrides">) {
   if (!state.loaded || pending) return;
   revision++;
-  const { level, mobile, voiceStarted, pausedUntil } = settings;
-  publish({ ...state, level, mobile, voiceStarted, pausedUntil });
+  const { level, mobile, voiceStarted, pausedUntil, presence } = settings;
+  publish({ ...state, level, mobile, voiceStarted, pausedUntil, presence });
 }
 
 /** Loads after sign-in and whenever settings or a menu opens; ignored if a change was made meanwhile. */
@@ -326,6 +331,24 @@ export async function setPausedUntil(pausedUntil: MutedUntil) {
     if (mine === revision) publish({ ...state, pausedUntil: settings.pausedUntil });
   } catch (error) {
     if (state.pausedUntil === pausedUntil) publish({ ...state, pausedUntil: previous });
+    throw error;
+  } finally {
+    pending--;
+  }
+}
+
+/** The account menu's status: one choice, so Online, Idle and Invisible end Do Not Disturb, and Do Not
+ * Disturb (`pausedUntil` set) shows as Online underneath. */
+export async function setStatus(presence: ChosenPresence, pausedUntil: MutedUntil = null) {
+  const previous = { presence: state.presence, pausedUntil: state.pausedUntil };
+  const mine = ++revision;
+  pending++;
+  publish({ ...state, presence, pausedUntil });
+  try {
+    const settings = await queueAccountSave(() => updateNotificationSettings({ presence, pausedUntil }));
+    if (mine === revision) publish({ ...state, presence: settings.presence, pausedUntil: settings.pausedUntil });
+  } catch (error) {
+    if (state.presence === presence && state.pausedUntil === pausedUntil) publish({ ...state, ...previous });
     throw error;
   } finally {
     pending--;

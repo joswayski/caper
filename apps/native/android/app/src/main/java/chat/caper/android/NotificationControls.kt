@@ -5,12 +5,14 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -424,14 +426,27 @@ internal const val DND_PAUSED_NOTE = "Paused while Do Not Disturb is on."
     NotificationSaveError(state.notificationErrors[PAUSE_KEY]) { viewModel.dismissNotificationError(PAUSE_KEY) }
 }
 
-/** Section heading for the account profile dropdown: "Do Not Disturb" or "Do Not Disturb · <end>". */
-internal fun profileMenuStatusText(dndLabel: String?): String =
-    if (dndLabel == null) "Do Not Disturb" else "Do Not Disturb · $dndLabel"
+/** The color of an offline presence dot: solid, in the theme's muted text color. */
+internal val OfflineDot: Color get() = CaperThemeStore.active.textMuted
+
+/** The small mark beside a status in the account menu: the same dot or moon others see on your avatar. */
+@Composable private fun StatusMark(status: OwnStatus) {
+    val color = when (status) {
+        OwnStatus.Online -> CaperGreen
+        OwnStatus.Idle -> Idle
+        OwnStatus.Invisible -> OfflineDot
+        OwnStatus.DoNotDisturb -> null
+    }
+    if (color == null) MenuItemIcon(R.drawable.lucide_moon)
+    else Box(Modifier.size(18.dp), contentAlignment = Alignment.Center) { Box(Modifier.size(10.dp).clip(CircleShape).background(color)) }
+}
 
 /**
- * Unified account profile & Do Not Disturb dropdown opened by clicking the profile button in
- * [AccountBar]: compact "Do Not Disturb" heading, "Turn off" when on or "Pause notifications"
- * when off, a divider, and "Edit profile…". Presence shows directly on the avatar in [AccountBar].
+ * The account menu opened from your avatar in [AccountBar], like Discord's: a "Status" heading,
+ * Online, Idle, Do Not Disturb (its durations fold out under it) and Invisible with a check on the
+ * current one, then a divider and "Edit profile…". A choice shows at once, saves presence and
+ * Do Not Disturb together, and closes the menu once saved; a failed save puts the status back
+ * and says so here.
  */
 @Composable internal fun ProfileStatusMenu(
     expanded: Boolean,
@@ -443,32 +458,22 @@ internal fun profileMenuStatusText(dndLabel: String?): String =
     state.account ?: return
     val settings = state.notificationSettings
     val dndLabel = rememberDndLabel(settings?.pausedUntil)
+    val current = settings?.let { ownStatus(it.presence, dndLabel != null) }
     // Not while saving: a change then waits its turn, and dimming the group flashes it.
     val enabled = settings != null
-    var pausePage by remember(expanded) { mutableStateOf(false) }
+    var dndOpen by remember(expanded) { mutableStateOf(false) }
+    val close = { viewModel.dismissNotificationError(STATUS_KEY); onDismiss() }
     DropdownMenu(
         expanded = expanded,
-        onDismissRequest = onDismiss,
+        onDismissRequest = close,
         modifier = Modifier.widthIn(min = 240.dp),
         containerColor = SurfaceRaised,
         shape = PopoverShape,
         border = BorderStroke(1.dp, Border),
     ) {
-        val choose = { pausedUntil: String? -> onDismiss(); viewModel.setDoNotDisturb(pausedUntil) }
-        if (pausePage && dndLabel == null) {
-            MenuBack("Pause notifications", 13.sp) { pausePage = false }
-            DndPreset.entries.forEach { preset ->
-                DropdownMenuItem(
-                    text = { Text(preset.label, fontSize = 13.sp) },
-                    onClick = { choose(preset.pausedUntil(Instant.now())) },
-                    enabled = enabled,
-                    leadingIcon = { MenuItemIcon(R.drawable.lucide_moon) },
-                )
-            }
-            return@DropdownMenu
-        }
+        val choose = { presence: String, pausedUntil: String? -> viewModel.setStatus(presence, pausedUntil) { onDismiss() } }
         Text(
-            profileMenuStatusText(dndLabel),
+            "Status",
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp).semantics { heading() },
             color = TextMuted,
             fontSize = 11.sp,
@@ -476,26 +481,56 @@ internal fun profileMenuStatusText(dndLabel: String?): String =
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        if (dndLabel != null) {
+        OwnStatus.entries.forEach { status ->
+            val chosen = current == status
+            val dnd = status == OwnStatus.DoNotDisturb
             DropdownMenuItem(
-                text = { Text("Turn off Do Not Disturb", fontSize = 13.sp) },
-                onClick = { choose(null) },
+                text = {
+                    MenuLabel(status.label, when (status) {
+                        OwnStatus.DoNotDisturb -> if (chosen) dndLabel else "Pause notifications"
+                        OwnStatus.Invisible -> "Appear offline"
+                        OwnStatus.Online, OwnStatus.Idle -> null
+                    }, 13.sp)
+                },
+                onClick = {
+                    when (status) {
+                        OwnStatus.Online -> choose(PRESENCE_ONLINE, null)
+                        OwnStatus.Idle -> choose(PRESENCE_IDLE, null)
+                        OwnStatus.DoNotDisturb -> dndOpen = !dndOpen
+                        OwnStatus.Invisible -> choose(PRESENCE_INVISIBLE, null)
+                    }
+                },
+                modifier = Modifier.semantics {
+                    selected = chosen
+                    if (dnd) stateDescription = if (dndOpen) "Expanded" else "Collapsed"
+                },
                 enabled = enabled,
-                leadingIcon = { MenuItemIcon(R.drawable.lucide_bell) },
+                leadingIcon = { StatusMark(status) },
+                trailingIcon = if (chosen || dnd) {
+                    {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (chosen) MenuItemIcon(R.drawable.lucide_check, Text)
+                            if (dnd) Icon(painterResource(R.drawable.lucide_chevron_right), null,
+                                Modifier.padding(start = 4.dp).size(18.dp).graphicsLayer { rotationZ = if (dndOpen) 90f else 0f })
+                        }
+                    }
+                } else null,
             )
-        } else {
-            DropdownMenuItem(
-                text = { Text("Pause notifications", fontSize = 13.sp) },
-                onClick = { pausePage = true },
-                enabled = enabled,
-                leadingIcon = { MenuItemIcon(R.drawable.lucide_moon) },
-                trailingIcon = { MenuItemIcon(R.drawable.lucide_chevron_right) },
-            )
+            // The durations sit under Do Not Disturb, lined up with its label.
+            if (dnd && dndOpen) DndPreset.entries.forEach { preset ->
+                DropdownMenuItem(
+                    text = { Text(preset.label, fontSize = 13.sp) },
+                    onClick = { choose(PRESENCE_ONLINE, preset.pausedUntil(Instant.now())) },
+                    enabled = enabled,
+                    contentPadding = PaddingValues(start = 48.dp, end = 12.dp),
+                )
+            }
         }
+        NotificationSaveError(state.notificationErrors[STATUS_KEY], Modifier.padding(start = 12.dp)) { viewModel.dismissNotificationError(STATUS_KEY) }
         HorizontalDivider(color = Border)
         DropdownMenuItem(
             text = { Text("Edit profile…", fontSize = 13.sp) },
-            onClick = { onDismiss(); onEditProfile() },
+            onClick = { close(); onEditProfile() },
             leadingIcon = { MenuItemIcon(R.drawable.lucide_pencil) },
         )
     }

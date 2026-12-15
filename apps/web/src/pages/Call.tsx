@@ -40,7 +40,7 @@ import {
 } from "lucide-react";
 import type { ProfileFormHandle } from "../account/ProfileForm";
 import { hostProfileEditor } from "../account/profile-editor";
-import { DoNotDisturbBadge, DoNotDisturbMenu, useDoNotDisturb } from "../account/DoNotDisturb";
+import { DoNotDisturbBadge, StatusMenu, statusNames, useDoNotDisturb, useOwnStatus } from "../account/DoNotDisturb";
 import WhatsNew from "../updates/WhatsNew";
 import { LazyBoundary } from "../components/LazyBoundary";
 
@@ -865,6 +865,7 @@ export default function Call({
   };
   const settingsBackdrop = useBackdropDismiss(closeSettings);
   const doNotDisturb = useDoNotDisturb();
+  const ownStatus = useOwnStatus();
   const [whatsNewOpen, setWhatsNewOpen] = useState(false);
   const audioMenuRef = useRef<HTMLDivElement>(null);
   const audioDialog = useRef<HTMLDialogElement>(null);
@@ -2966,12 +2967,21 @@ export default function Call({
                       {(speaking) => (
                         <span className="account-avatar" data-speaking={speaking ? "" : undefined}>
                           <Avatar person={account} name={identityName} />
-                          {/* Your own avatar wears the moon while Do Not Disturb holds alerts back. */}
-                          {account && doNotDisturb.on ? (
+                          {/* Your own avatar wears the moon while Do Not Disturb holds alerts back, and the
+                              status you picked rather than waiting on the server to echo it. */}
+                          {account && ownStatus === "dnd" ? (
                             <DoNotDisturbBadge />
                           ) : (
                             <PresenceDot
-                              status={accountPresence ? selfPresence : localPresence}
+                              status={
+                                account && ownStatus === "invisible"
+                                  ? "offline"
+                                  : account && ownStatus === "idle"
+                                    ? "idle"
+                                    : accountPresence
+                                      ? selfPresence
+                                      : localPresence
+                              }
                               live={accountPresence ? presenceLive : true}
                             />
                           )}
@@ -2982,9 +2992,9 @@ export default function Call({
                       <strong className="account-name" title={identityName}>
                         {identityName || "Loading…"}
                       </strong>
-                      {account && doNotDisturb.on && (
-                        <small className="account-dnd" title={doNotDisturb.until}>
-                          Do Not Disturb
+                      {account && ownStatus && ownStatus !== "online" && (
+                        <small className="account-dnd" title={ownStatus === "dnd" ? doNotDisturb.until : undefined}>
+                          {statusNames[ownStatus]}
                         </small>
                       )}
                     </span>
@@ -3016,9 +3026,9 @@ export default function Call({
                         content={
                           open
                             ? undefined
-                            : doNotDisturb.on
+                            : ownStatus === "dnd"
                               ? `Do Not Disturb · ${doNotDisturb.until}`
-                              : "Status, Do Not Disturb & Profile"
+                              : "Set status or edit profile"
                         }
                       >
                         <button
@@ -3035,7 +3045,7 @@ export default function Call({
                       </Tooltip>
                     )}
                   >
-                    <DoNotDisturbMenu onDone={() => setAudioMenu(undefined)} />
+                    <StatusMenu onDone={() => setAudioMenu(undefined)} />
                     <div className="profile-menu-divider" />
                     <button
                       type="button"

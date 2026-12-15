@@ -163,9 +163,10 @@ import CaperCore
     }
     /// The gear opens Settings, where every account preference lives.
     private lazy var settings = NativeButton.icon("Account settings", symbol: "gearshape") { [weak self] in self?.showSettings?() }
-    private let accountStatus = NativeStyle.label(DoNotDisturbLabels.title, size: 11)
+    /// Your status under your name, unless it is Online.
+    private let accountStatus = NativeStyle.label("", size: 11)
     private let moonBadge = NSImageView()
-    private var paused = false
+    private var showsStatus = false
     /// The shipping app's updater, as SwiftUI's account bar shows it: "Update
     /// available" above the account row; "Check for updates" is in Settings.
     /// The development host leaves it nil.
@@ -287,7 +288,7 @@ import CaperCore
         settings.setAccessibilityIdentifier("account-settings-menu")
         error.textColor = NativeStyle.error
         observation.start { [weak self] in self?.render() }
-        presenceObservation.start(reading: { [model] in model.ownPresence }) { [weak self] in self?.renderPresence($0) }
+        presenceObservation.start(reading: { [model] in model.ownStatusDot }) { [weak self] in self?.renderPresence($0) }
         speakingObservation.start(reading: { [model] in model.voice.isSelfSpeaking }) { [weak self] in self?.renderSpeaking($0) }
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -298,7 +299,7 @@ import CaperCore
         accountSpeakingRing.borderColor = NativeStyle.voiceSessionGreen.cgColor
         accountPresence.layer?.borderColor = NativeStyle.raised.cgColor
         moonBadge.layer?.backgroundColor = NativeStyle.raised.cgColor
-        render(); renderPresence(model.ownPresence); renderSpeaking(model.voice.isSelfSpeaking)
+        render(); renderPresence(model.ownStatusDot); renderSpeaking(model.voice.isSelfSpeaking)
     }
 
     private func updateAccountPanelBorder() {
@@ -316,11 +317,13 @@ import CaperCore
         CATransaction.commit()
     }
 
+    /// `presence`: your chosen Idle or Invisible, else your live presence.
     private func renderPresence(_ presence: PresenceStatus?) {
         let resolved = presence ?? (model.account != nil ? .online : nil)
-        account.setAccessibilityValue(resolved == nil || resolved == .unknown ? "Status unavailable" : resolved!.rawValue.capitalized)
+        account.setAccessibilityValue(model.accountStatus == .invisible ? AccountStatus.invisible.title
+            : resolved == nil || resolved == .unknown ? "Status unavailable" : resolved!.rawValue.capitalized)
         accountPresence.layer?.backgroundColor = (resolved == .online ? NativeStyle.green : resolved == .idle
-            ? NSColor(srgbRed: 0.72, green: 0.60, blue: 0.35, alpha: 1) : NativeStyle.border).cgColor
+            ? NSColor(srgbRed: 0.72, green: 0.60, blue: 0.35, alpha: 1) : NativeStyle.muted).cgColor
         accountPresence.layer?.borderColor = NativeStyle.raised.cgColor
     }
 
@@ -408,7 +411,7 @@ import CaperCore
         CATransaction.commit()
         moonBadge.frame = NSRect(x: accountAvatar.frame.maxX - 9, y: accountAvatar.frame.maxY - 9, width: 12, height: 12)
         let nameHeight = ceil(accountName.cell?.cellSize.height ?? 16)
-        let statusHeight = paused ? ceil(accountStatus.cell?.cellSize.height ?? 13) : 0
+        let statusHeight = showsStatus ? ceil(accountStatus.cell?.cellSize.height ?? 13) : 0
         let textWidth = max(0, account.frame.maxX - accountAvatar.frame.maxX - 12)
         accountName.frame = NSRect(
             x: accountAvatar.frame.maxX + 8,
@@ -418,7 +421,7 @@ import CaperCore
         )
         accountStatus.frame = NSRect(x: accountName.frame.minX, y: accountName.frame.maxY, width: textWidth, height: statusHeight)
         accountName.isHidden = account.frame.width < 76
-        accountStatus.isHidden = !paused || accountName.isHidden
+        accountStatus.isHidden = !showsStatus || accountName.isHidden
         updateGlow()
     }
 
@@ -865,17 +868,22 @@ import CaperCore
             ? "Sign in to edit your profile"
             : "Status and profile for \(model.account?.displayName ?? "your account")")
         if let current = model.account { accountAvatar.update(current) }
-        // Do Not Disturb: the moon over the avatar, the subtitle, and its end
-        // in the tooltip; re-read when a timed pause ends.
-        if paused != (pause != nil) { paused = pause != nil; needsLayout = true }
+        // Any status but Online shows under your name; Do Not Disturb puts the
+        // moon over the avatar and its end in the tooltip. Re-read when a
+        // timed pause ends.
+        let chosen = model.account != nil ? model.accountStatus : nil
+        let statusLine = chosen == .online ? nil : chosen?.title
+        if accountStatus.stringValue != (statusLine ?? "") { accountStatus.stringValue = statusLine ?? "" }
+        if showsStatus != (statusLine != nil) { showsStatus = statusLine != nil; needsLayout = true }
+        let dndEnd = chosen == .dnd ? end : nil
         accountStatus.textColor = NativeStyle.muted
-        accountPresence.isHidden = paused || model.account == nil
-        renderPresence(model.ownPresence)
-        moonBadge.isHidden = !paused
+        accountPresence.isHidden = chosen == .dnd || model.account == nil
+        renderPresence(model.ownStatusDot)
+        moonBadge.isHidden = chosen != .dnd
         moonBadge.contentTintColor = NativeStyle.muted
         moonBadge.layer?.backgroundColor = NativeStyle.raised.cgColor
-        account.toolTip = end.map { "\(DoNotDisturbLabels.title) · \($0)" } ?? "Status, Do Not Disturb & Profile"
-        account.setAccessibilityHelp(end.map { "\(DoNotDisturbLabels.title), \($0)" })
+        account.toolTip = dndEnd.map { "\(DoNotDisturbLabels.title) · \($0)" } ?? StatusLabels.accountHelp
+        account.setAccessibilityHelp(dndEnd.map { "\(DoNotDisturbLabels.title), \($0)" })
         updateAccountPanelBorder()
         mute.image = NSImage(systemSymbolName: model.voice.muted ? "mic.slash" : "mic", accessibilityDescription: nil)
         mute.setAccessibilityLabel(model.voice.muted ? "Unmute microphone" : "Mute microphone")
@@ -1107,32 +1115,50 @@ import CaperCore
         } else { popup(items, at: self.space) }
     }
 
-    /// Profile & Status menu: clean Do Not Disturb section (Turn off when on,
-    /// else Pause notifications expanding inline to presets), separator, Edit profile….
-    /// Presence shows directly as the green dot on your avatar in the account bar.
+    /// Status menu: Online, Idle, Do Not Disturb (its durations folded under
+    /// it, like a space's Mute space) and Invisible, each with the mark others
+    /// see on your avatar and the current one checked; separator, Edit profile….
     private func openProfileMenu() {
         guard model.account != nil else { show?(.profile); return }
         let model = self.model
         model.refreshNotificationSettingsIfStale()
         let ready = model.notificationSettings != nil
+        let current = model.accountStatus
+        func mark(_ item: NSMenuItem, _ status: AccountStatus) {
+            switch status {
+            case .online: item.caperSymbol = "circle.fill"; item.caperSymbolTint = NativeStyle.green
+            case .idle: item.caperSymbol = "circle.fill"; item.caperSymbolTint = NSColor(srgbRed: 0.72, green: 0.60, blue: 0.35, alpha: 1)
+            case .dnd: item.caperSymbol = "moon.fill"; item.caperSymbolTint = NativeStyle.muted
+            case .invisible: item.caperSymbol = "circle.fill"; item.caperSymbolTint = NativeStyle.muted
+            }
+        }
+        func choice(_ status: AccountStatus, _ presence: ChosenPresence, detail: String? = nil) -> NSMenuItem {
+            let item = NavigationMenuItem(status.title, enabled: ready, selected: current == status) {
+                Task { await model.setStatus(presence) }
+            }
+            mark(item, status)
+            item.caperDetail = detail
+            item.setAccessibilityIdentifier("status-\(status.key)")
+            return item
+        }
         let presets: [NSMenuItem] = DoNotDisturbPreset.allCases.map { preset in
-            let item = NavigationMenuItem(preset.title, symbol: "moon", enabled: ready) { Task { await model.setDoNotDisturb(preset.until(from: Date())) } }
+            let item = NavigationMenuItem(preset.title, enabled: ready) {
+                Task { await model.setStatus(.online, pausedUntil: preset.until(from: Date())) }
+            }
             item.setAccessibilityIdentifier("do-not-disturb-\(preset.key)")
             return item
         }
-        var items: [NSMenuItem] = []
-        if let pause = model.doNotDisturb {
-            let heading = NSMenuItem(title: DoNotDisturbLabels.menuTitle(pause), action: nil, keyEquivalent: "")
-            heading.caperRole = .note
-            let off = NavigationMenuItem("Turn off Do Not Disturb", symbol: "bell", enabled: ready) { Task { await model.setDoNotDisturb(nil) } }
-            off.setAccessibilityIdentifier("do-not-disturb-off")
-            items = [heading, off]
-        } else {
-            let heading = NSMenuItem(title: DoNotDisturbLabels.title, action: nil, keyEquivalent: "")
-            heading.caperRole = .note
-            // Durations stay folded under one row, like a space's Mute space.
-            items = [heading, NavigationMenus.submenu(DoNotDisturbLabels.pause, symbol: "moon", presets)]
-        }
+        // A submenu row has no check, so while it is current its line says until when.
+        let doNotDisturb = NavigationMenus.submenu(AccountStatus.dnd.title, presets)
+        mark(doNotDisturb, .dnd)
+        doNotDisturb.caperDetail = (current == .dnd ? model.doNotDisturb : nil).map { DoNotDisturbLabels.endLabel($0) }
+            ?? DoNotDisturbLabels.pause
+        doNotDisturb.isEnabled = ready
+        doNotDisturb.setAccessibilityIdentifier("status-\(AccountStatus.dnd.key)")
+        let heading = NSMenuItem(title: StatusLabels.title, action: nil, keyEquivalent: "")
+        heading.caperRole = .note
+        var items: [NSMenuItem] = [heading, choice(.online, .online), choice(.idle, .idle), doNotDisturb,
+                                   choice(.invisible, .invisible, detail: StatusLabels.appearOffline)]
         let editProfile = NavigationMenuItem("Edit profile…", symbol: "person.crop.circle") { [weak self] in
             self?.show?(.profile)
         }

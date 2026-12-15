@@ -69,6 +69,7 @@ internal fun NotificationSettings.normalized(now: Instant = Instant.now()) = cop
     level = knownLevel(level) ?: LEVEL_ALL,
     mobile = if (mobile == MOBILE_ALWAYS) MOBILE_ALWAYS else MOBILE_WHEN_INACTIVE,
     pausedUntil = pausedUntil?.takeIf { dndActive(it, now) },
+    presence = knownPresence(presence),
     overrides = overrides.filter { it.conversationId != null || it.channelId != null || it.spaceId != null }
         .map { it.normalized() }.distinctBy { it.key },
 )
@@ -167,6 +168,40 @@ internal enum class DndPreset(val label: String) {
 
 private fun utcSeconds(instant: Instant) = instant.truncatedTo(ChronoUnit.SECONDS).toString()
 
+// --- Status -----------------------------------------------------------------------------------
+
+/** The chosen presence: `online` follows activity, `idle` always shows idle, `invisible` shows you offline. */
+internal const val PRESENCE_ONLINE = "online"
+internal const val PRESENCE_IDLE = "idle"
+internal const val PRESENCE_INVISIBLE = "invisible"
+
+/** A presence from a newer server that this client does not know reads as `online`. */
+internal fun knownPresence(presence: String?): String = when (presence) {
+    PRESENCE_IDLE -> PRESENCE_IDLE
+    PRESENCE_INVISIBLE -> PRESENCE_INVISIBLE
+    else -> PRESENCE_ONLINE
+}
+
+/** The account menu's status (presence and Do Not Disturb together) in [NotificationEdits]. */
+internal const val STATUS_KEY = "status"
+internal const val STATUS_SAVE_ERROR = "Couldn’t change your status. Try again."
+
+/** The status you picked, as the account bar and its menu show it, in the menu's order. */
+internal enum class OwnStatus(val label: String) {
+    Online("Online"),
+    Idle("Idle"),
+    DoNotDisturb("Do Not Disturb"),
+    Invisible("Invisible"),
+}
+
+/** Invisible wins over a pause set in Settings, since everyone else sees you offline; then Do Not Disturb ([dndOn]), then idle. */
+internal fun ownStatus(presence: String, dndOn: Boolean): OwnStatus = when {
+    presence == PRESENCE_INVISIBLE -> OwnStatus.Invisible
+    dndOn -> OwnStatus.DoNotDisturb
+    presence == PRESENCE_IDLE -> OwnStatus.Idle
+    else -> OwnStatus.Online
+}
+
 /**
  * `Until 3:45 PM` (today), `Until tomorrow at 8:00 AM`, `Until Thu 8:00 AM` (later), or
  * `Until you turn it off`; null while Do Not Disturb is off. Times follow [hour24] (the
@@ -240,6 +275,7 @@ internal fun NotificationSettings.withSettingFrom(key: String, source: Notificat
     MOBILE_KEY -> copy(mobile = source.mobile)
     VOICE_KEY -> copy(voiceStarted = source.voiceStarted)
     PAUSE_KEY -> copy(pausedUntil = source.pausedUntil)
+    STATUS_KEY -> copy(presence = source.presence, pausedUntil = source.pausedUntil)
     else -> withOverride(key, source.override(key))
 }
 

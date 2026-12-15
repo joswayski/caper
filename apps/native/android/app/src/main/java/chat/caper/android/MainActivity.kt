@@ -220,6 +220,8 @@ import chat.caper.android.data.muteActive
 import chat.caper.android.data.override
 import chat.caper.android.data.spaceKey
 import chat.caper.android.data.spaceMuted
+import chat.caper.android.data.OwnStatus
+import chat.caper.android.data.ownStatus
 import chat.caper.android.data.directUnread
 import chat.caper.android.data.collapsesFor
 import chat.caper.android.data.groupBlocked
@@ -2259,16 +2261,17 @@ internal fun headerSubtitle(members: Int?, inVoice: Int): String = listOfNotNull
     }
 }
 
-@Composable private fun AccountBarAvatar(state: AppUiState, viewModel: CaperViewModel, voice: VoiceState, dnd: Boolean) {
+@Composable private fun AccountBarAvatar(state: AppUiState, viewModel: CaperViewModel, voice: VoiceState, status: OwnStatus?) {
     val canSpeak = inVoice(voice) && !voice.muted && voice.selfId != null
     val selfSpeaking = if (canSpeak) {
         val liveSpeaking by VoiceCallService.speakingParticipants.collectAsStateWithLifecycle()
         voice.selfId in liveSpeaking || voice.selfId in voice.speakingParticipants
     } else false
-    AccountAvatar(state, viewModel, dnd = dnd, speaking = selfSpeaking)
+    AccountAvatar(state, viewModel, status = status, speaking = selfSpeaking)
 }
 
-@Composable private fun AccountAvatar(state: AppUiState, viewModel: CaperViewModel, dnd: Boolean = false, speaking: Boolean = false) {
+/** Your avatar with the status you picked ([status], null while settings load); Online shows your live presence. */
+@Composable private fun AccountAvatar(state: AppUiState, viewModel: CaperViewModel, status: OwnStatus? = null, speaking: Boolean = false) {
     val name = state.account?.displayName ?: "Guest"
     // Web: account spaces show the server's presence for you; General and guests show local presence.
     val accountPresence = state.account != null && state.selectedSpace?.space?.demo == false
@@ -2292,9 +2295,16 @@ internal fun headerSubtitle(members: Int?, inVoice: Int): String = listOfNotNull
             avatarUrl = state.account?.avatarUrl,
             voiceRing = speaking,
         )
-        // Do Not Disturb replaces the presence dot with the moon at the bottom-right corner, matching every other client.
-        val ownStatus = if (dnd) "dnd" else (if (accountPresence) state.presence[state.account?.id] else local)?.let { if (it == "dnd") "online" else it }
-        PresenceDot(ownStatus, live = dnd || !accountPresence || state.presenceLive, SurfaceRaised, Modifier.align(Alignment.BottomEnd))
+        // Do Not Disturb replaces the presence dot with the moon at the bottom-right corner, matching every other client;
+        // Invisible and Idle show what others see, and Online your live presence.
+        val chosen = when (status) {
+            OwnStatus.DoNotDisturb -> "dnd"
+            OwnStatus.Invisible -> "offline"
+            OwnStatus.Idle -> "idle"
+            OwnStatus.Online, null -> null
+        }
+        val shown = chosen ?: (if (accountPresence) state.presence[state.account?.id] else local)?.let { if (it == "dnd") "online" else it }
+        PresenceDot(shown, live = chosen != null || !accountPresence || state.presenceLive, SurfaceRaised, Modifier.align(Alignment.BottomEnd))
     }
 }
 
@@ -2309,7 +2319,7 @@ internal fun headerSubtitle(members: Int?, inVoice: Int): String = listOfNotNull
         return
     }
     Box(modifier.size(11.dp).clip(CircleShape).background(ring).padding(2.dp).clip(CircleShape)
-        .background(when (status) { "online" -> CaperGreen; "idle" -> Idle; "offline" -> Border; else -> ring })
+        .background(when (status) { "online" -> CaperGreen; "idle" -> Idle; "offline" -> OfflineDot; else -> ring })
         .semantics { contentDescription = label })
 }
 
@@ -2328,6 +2338,8 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
 ) {
     // Do Not Disturb's end label while it is on (it turns off by itself at the end).
     val dndLabel = state.account?.let { rememberDndLabel(state.notificationSettings?.pausedUntil) }
+    // The status you picked; null while settings load or signed out.
+    val status = state.account?.let { state.notificationSettings?.let { ownStatus(it.presence, dndLabel != null) } }
     val inCall = inVoice(voice)
     var profileMenuOpen by remember { mutableStateOf(false) }
     // "Update available" above the account bar, as on desktop.
@@ -2366,7 +2378,12 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                             }
                             .semantics {
                                 contentDescription = if (state.account == null) "Sign in to edit your profile"
-                                    else "Status and profile for ${state.account.displayName ?: "Guest"}" + (dndLabel?.let { ", Do Not Disturb, $it" } ?: "")
+                                    else "Status and profile for ${state.account.displayName ?: "Guest"}" + when (status) {
+                                        null, OwnStatus.Online -> ""
+                                        OwnStatus.DoNotDisturb -> ", Do Not Disturb, $dndLabel"
+                                        OwnStatus.Idle -> ", Idle"
+                                        OwnStatus.Invisible -> ", Invisible"
+                                    }
                             }
                             .padding(start = 6.dp, end = 4.dp),
                         contentAlignment = Alignment.CenterStart,
@@ -2375,12 +2392,12 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                         // avatar shows alone; the button above still names the account.
                         val nameFits = maxWidth >= 30.dp + 7.dp + 44.dp
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            AccountBarAvatar(state, viewModel, voice, dnd = dndLabel != null)
+                            AccountBarAvatar(state, viewModel, voice, status = status)
                             if (nameFits) {
                                 Spacer(Modifier.width(7.dp))
                                 Column {
                                     Text(state.account?.displayName ?: "Guest", maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                    if (dndLabel != null) Text("Do Not Disturb", maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 11.sp, color = TextMuted)
+                                    if (status != null && status != OwnStatus.Online) Text(status.label, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 11.sp, color = TextMuted)
                                 }
                             }
                         }

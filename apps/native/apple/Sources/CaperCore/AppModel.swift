@@ -4384,6 +4384,33 @@ extension AppModel {
         await saveAccountNotifications(.pause(until), field: "pausedUntil", failure: DoNotDisturbLabels.saveFailed)
     }
 
+    /// Your status for the account bar and its menu; nil until settings load.
+    /// Redraws by itself when a timed Do Not Disturb ends.
+    public var accountStatus: AccountStatus? {
+        _ = muteExpiryTick
+        return notificationSettings?.status(at: Date())
+    }
+
+    /// Your own avatar's dot: Invisible shows offline and Idle shows idle;
+    /// otherwise your live presence. Do Not Disturb shows its moon instead.
+    public var ownStatusDot: PresenceStatus? {
+        switch accountStatus {
+        case .invisible?: return .offline
+        case .idle?: return .idle
+        case .online?, .dnd?, nil: return ownPresence
+        }
+    }
+
+    /// The status menu's choice: the presence and Do Not Disturb in one save
+    /// (Online, Idle and Invisible end Do Not Disturb). Optimistic; a failure
+    /// reverts and shows why. It shares Do Not Disturb's save, so the two
+    /// never race.
+    public func setStatus(_ presence: ChosenPresence, pausedUntil: MuteUntil? = nil) async {
+        guard notificationSettings != nil else { return }
+        await saveAccountNotifications(.status(presence, pausedUntil: pausedUntil), field: "pausedUntil",
+                                       failure: StatusLabels.saveFailed)
+    }
+
     /// `notifications.updated` from the `profiles` feed: a change saved on
     /// any of your devices. A field with a change still in flight keeps it.
     func applyNotificationsUpdate(_ settings: NotificationSettings) {
@@ -4539,6 +4566,7 @@ extension AppModel {
                                                 mobile: change.mobile == nil ? nil : current.mobile)
         restore.voiceStarted = change.voiceStarted == nil ? nil : current.voiceStarted
         restore.pausedUntil = change.pausedUntil == nil ? .none : .some(current.pausedUntil)
+        restore.presence = change.presence == nil ? nil : current.presence
         scheduleMuteExpiry()
         defer { scheduleMuteExpiry() }
         do {
@@ -4551,6 +4579,7 @@ extension AppModel {
                                                       mobile: change.mobile == nil ? nil : saved.mobile)
             confirmed.voiceStarted = change.voiceStarted == nil ? nil : saved.voiceStarted
             confirmed.pausedUntil = change.pausedUntil == nil ? .none : .some(saved.pausedUntil)
+            confirmed.presence = change.presence == nil ? nil : saved.presence
             notificationSettings = notificationSettings?.applying(confirmed)
             // The next send applies the waiting change again over the
             // server's answer, before anything redraws.

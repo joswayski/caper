@@ -382,7 +382,7 @@ private final class MemberRow: NativeView {
     private func applyBadgeColors() {
         let background = raised ? NativeStyle.sidebarRaised : NativeStyle.sidebar
         badge.backgroundColor = (status == .online ? NativeStyle.green : status == .idle
-            ? NSColor(srgbRed: 0.72, green: 0.60, blue: 0.35, alpha: 1) : status == .dnd ? NativeStyle.raised : NativeStyle.border).cgColor
+            ? NSColor(srgbRed: 0.72, green: 0.60, blue: 0.35, alpha: 1) : status == .dnd ? NativeStyle.raised : NativeStyle.muted).cgColor
         badge.borderColor = background.cgColor
         moon.contentTintColor = NativeStyle.text
     }

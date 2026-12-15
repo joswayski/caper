@@ -76,6 +76,7 @@ Reactions appear in the inbox and badge but never send an OS push.
 | `voiceStarted` | account (default `true`); space override `true`/`false`/`null` | voice-start alerts only |
 | `hideMutedChannels` | space override `true`/`null` | the space's channel list leaves out its own-muted channels |
 | `pausedUntil` | account | Do Not Disturb: `"forever"`, a time at most 365 days ahead, or `null` (off) |
+| `presence` | account | the chosen status: `online` (default, follows activity), `idle` or `invisible` |
 
 A muted space mutes all its channels; a channel override cannot unmute it. Only
 direct @mentions and `feedback` break through a mute. Clients treat an unknown
@@ -107,7 +108,7 @@ counts, badges and the inbox keep updating, and nothing is delivered later.
   worker, iPhone/Android foreground presentation). That covers events already in
   flight when DND starts.
 - **Sync:** every successful `PUT /api/notifications/settings` publishes
-  `{"type":"notifications.updated","settings":{"level","mobile","voiceStarted","pausedUntil"}}`
+  `{"type":"notifications.updated","settings":{"level","mobile","voiceStarted","pausedUntil","presence"}}`
   to the account's own `profiles` subscriptions (no overrides, no replay;
   clients reload settings after reconnecting). Clients apply it unless a change
   of their own is still saving.
@@ -119,11 +120,19 @@ counts, badges and the inbox keep updating, and nothing is delivered later.
   with timed presets only while off). While on, "Notify me about" and the
   voice-start choice each say "Paused while Do Not Disturb is on."; changes
   to them still save for when it ends. Every client's account
-  bar opens the quick menu alongside Edit profile from clicking your name and
-  avatar (a Pause notifications row that expands to the presets while off,
-  and only Turn off Do Not Disturb while on), while Notifications lives in the
-  Space Rail footer (switching to a bell-slash icon with a muted badge while Do Not Disturb is active).
-  While on, a moon replaces the presence dot on your own
+  bar opens the Status menu alongside Edit profile from clicking your name and
+  avatar (tooltip "Set status or edit profile" where there is hover), while
+  Notifications lives in the Space Rail footer (switching to a bell-slash icon
+  with a muted badge while Do Not Disturb is active). The menu is one choice,
+  as in Discord: **Online**, **Idle**, **Do Not Disturb** (expands to the
+  presets) and **Invisible** ("Appear offline"), with a check on the current
+  one. One save sends both fields: Online, Idle and Invisible send their
+  `presence` with `pausedUntil: null`, and a Do Not Disturb preset sends
+  `presence: "online"` with the preset. Your current status is Invisible when
+  `presence` is `invisible` (even with a pause set in Settings), else Do Not
+  Disturb while paused, else Idle or Online. Idle, Do Not Disturb and Invisible
+  show under your name; your own avatar shows the moon, the idle dot or the
+  offline dot to match. While on, a moon replaces the presence dot on your own
   avatar and "Do Not Disturb" shows under your name, with the end as `Until 3:45
   PM`, `Until tomorrow at 8:00 AM`, `Until Thu 8:00 AM`, `Until Dec 3, 8:00 AM` or
   `Until you turn it off`. Clients redraw when a timed pause ends.
@@ -132,6 +141,11 @@ counts, badges and the inbox keep updating, and nothing is delivered later.
   `paused_until` is ahead; the gateway rechecks every two seconds, so it
   clears when a pause ends. Member lists draw the moon in place of the
   presence dot, list them under Online, and name the status "Do Not Disturb".
+  The chosen `presence` applies to connected people the same way: `idle`
+  always reads `idle`, and `invisible` reads `offline` with no
+  `doNotDisturb`, for every viewer including the account's own presence feed.
+  Push delivery still uses real activity. Saving `presence` publishes the same
+  presence change as a pause.
 
 ### Phone hold (`mobile = whenInactive`)
 
