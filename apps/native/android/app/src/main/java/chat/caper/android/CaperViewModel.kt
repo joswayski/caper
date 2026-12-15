@@ -291,6 +291,9 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     private var chatToken: String? = null
     private var chatAuthor: ChatAuthor? = null
     private var gateway: GatewayClient? = null
+    private var gatewayKey: Triple<String?, String?, Boolean>? = null
+    private var gatewayChannelRequest = 0L
+    private var gatewayChannel = ""
     private var gatewayTarget: Pair<String, Boolean>? = null
     private var gatewayPaused: Pair<String, Boolean>? = null
     private var startupPrereqs: Job? = null
@@ -1211,11 +1214,17 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                 if (!channel.direct && channel.joined) mutable.value.account?.id?.let {
                     SpaceLandings.save(getApplication(), it, SpaceLanding(channel.spaceId, channel.id))
                 }
+                val sameSpaceGateway = !channel.direct && channel.joined &&
+                    mutable.value.selectedChannel?.spaceId == channel.spaceId &&
+                    mutable.value.selectedChannel?.joined == true &&
+                    gateway != null &&
+                    gatewayKey == Triple(accountToken, mutable.value.selectedSpace?.takeIf { !it.space.demo }?.space?.id, true)
                 closeChannel(
                     clearPending = true,
                     nextChannel = channel,
                     nextDirectId = null,
                     nextVisitUnread = visitUnread,
+                    keepGateway = sameSpaceGateway,
                 )
                 renewDraftUploads(channel.id)
                 installHistoryPins(history)
@@ -2438,6 +2447,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                 gatewayPaused = gatewayTarget
                 gateway?.close()
                 gateway = null
+                gatewayKey = null
             }
             refreshShareShortcuts()
             drafts.flush()
@@ -4627,18 +4637,30 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val presenceSpace = mutable.value.selectedSpace?.takeIf { participating && !it.space.demo }?.space?.id
+        val nextKey = Triple(accountToken, presenceSpace, participating)
+        val existing = gateway
+        if (existing != null && gatewayKey == nextKey) {
+            gatewayChannelRequest = request
+            gatewayChannel = channel
+            existing.switchChannel(channel, cursor)
+            return
+        }
+        gateway?.close(); gateway = null
+        gatewayKey = nextKey
+        gatewayChannelRequest = request
+        gatewayChannel = channel
         val cachedPresence = presenceSpace?.let { presenceSnapshots[it] }
         mutable.value = mutable.value.copy(presence = cachedPresence.orEmpty(), presenceLoading = presenceSpace != null && cachedPresence == null, presenceLive = false)
         presenceTimeout?.cancel()
         presenceTimeout = viewModelScope.launch {
             delay(10_000)
-            if (generation != request) return@launch
+            if (generation != gatewayChannelRequest) return@launch
             mutable.value = mutable.value.copy(presenceLoading = false)
             // No first snapshot yet: subscribe again with backoff rather than stay blank.
             // A snapshot cancels this job; an ended feed reconnects the stream.
             if (presenceSpace == null) return@launch
             var retries = 0
-            while (generation == request) {
+            while (generation == gatewayChannelRequest) {
                 watchVisiblePresence(force = true)
                 retries++
                 delay(minOf(5_000L shl minOf(retries, 4), 60_000L))
@@ -4648,22 +4670,22 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
             baseUrl = api.baseUrl, token = accountToken, channelId = channel, initialCursor = cursor,
             // Profile and space changes come from the account-wide [profileFeed], not per conversation.
             onMessage = { value -> viewModelScope.launch {
-                if (generation == request) {
+                if (generation == gatewayChannelRequest) {
                     durableReplayCursor = value.seq
                     addMessage(value)
                 }
             } },
-            onReaction = { value -> viewModelScope.launch { if (generation == request) receiveReaction(value) } },
-            onAttachments = { value -> viewModelScope.launch { if (generation == request) receiveAttachments(value) } },
-            onAttachmentProgress = { value -> viewModelScope.launch { if (generation == request) receiveAttachmentProgress(value) } },
-            onEmbeds = { value -> viewModelScope.launch { if (generation == request) receiveEmbeds(value) } },
-            onPin = { value -> viewModelScope.launch { if (generation == request) receivePin(value) } },
-            onForward = { value -> viewModelScope.launch { if (generation == request) receiveForward(value) } },
-            onEdit = { value -> viewModelScope.launch { if (generation == request) receiveEdit(value) } },
-            onCall = { value -> viewModelScope.launch { if (generation == request) receiveCall(value) } },
-            onTyping = { author, active, revision -> viewModelScope.launch { if (participating && generation == request) receiveTyping(author, active, revision) } },
+            onReaction = { value -> viewModelScope.launch { if (generation == gatewayChannelRequest) receiveReaction(value) } },
+            onAttachments = { value -> viewModelScope.launch { if (generation == gatewayChannelRequest) receiveAttachments(value) } },
+            onAttachmentProgress = { value -> viewModelScope.launch { if (generation == gatewayChannelRequest) receiveAttachmentProgress(value) } },
+            onEmbeds = { value -> viewModelScope.launch { if (generation == gatewayChannelRequest) receiveEmbeds(value) } },
+            onPin = { value -> viewModelScope.launch { if (generation == gatewayChannelRequest) receivePin(value) } },
+            onForward = { value -> viewModelScope.launch { if (generation == gatewayChannelRequest) receiveForward(value) } },
+            onEdit = { value -> viewModelScope.launch { if (generation == gatewayChannelRequest) receiveEdit(value) } },
+            onCall = { value -> viewModelScope.launch { if (generation == gatewayChannelRequest) receiveCall(value) } },
+            onTyping = { author, active, revision -> viewModelScope.launch { if (participating && generation == gatewayChannelRequest) receiveTyping(author, active, revision) } },
             onPresence = { snapshot -> viewModelScope.launch {
-                if (participating && generation == request) {
+                if (participating && generation == gatewayChannelRequest) {
                     val statuses = snapshot.members.associate { it.userId to it.shown }
                     if (presenceSpace != null) presenceSnapshots[presenceSpace] = statuses
                     presenceTimeout?.cancel()
@@ -4671,13 +4693,13 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } },
             onExtraPresence = { snapshot -> viewModelScope.launch {
-                if (!participating || generation != request) return@launch
+                if (!participating || generation != gatewayChannelRequest) return@launch
                 val pages = mutable.value.selectedSpace?.let { currentMemberPages(it, mutable.value.memberPages) }
                 if (pages == null || pages.spaceId != presenceSpace) return@launch
                 mutable.value = mutable.value.copy(memberPages = pages.copy(statuses = pages.statuses + snapshot.members.associate { it.userId to it.shown }))
             } },
             onMedia = { channelId, people, sessionStartedAt -> viewModelScope.launch {
-                if (participating && generation == request && (channelId.isEmpty() && mutable.value.selectedSpace?.space?.demo == true ||
+                if (participating && generation == gatewayChannelRequest && (channelId.isEmpty() && mutable.value.selectedSpace?.space?.demo == true ||
                     (mutable.value.selectedSpace?.channels?.any { it.id == channelId } == true || visitedVoiceChannel() == channelId ||
                         mutable.value.callableDirect?.id == channelId) &&
                     channelId !in mutable.value.deniedVoiceChannels)) {
@@ -4689,7 +4711,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } },
             onMediaDenied = { channelId -> viewModelScope.launch {
-                if (generation == request) {
+                if (generation == gatewayChannelRequest) {
                     VoiceCallService.stopIfChannel(getApplication(), channelId)
                     mutable.value = mutable.value.copy(
                         voiceRosters = mutable.value.voiceRosters - channelId,
@@ -4699,18 +4721,19 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } },
             onMediaDisconnected = { viewModelScope.launch {
-                if (generation == request && gatewayPaused == null) {
+                if (generation == gatewayChannelRequest && gatewayPaused == null) {
                     mutable.value = mutable.value.copy(voiceRosters = emptyMap(), voiceSessionStartedAt = emptyMap())
                 }
             } },
-            onAccessDenied = { viewModelScope.launch { if (generation == request) revokeChannel() } },
-            onResync = { viewModelScope.launch { if (generation == request) resyncChannel(channel) } },
+            onAccessDenied = { viewModelScope.launch { if (generation == gatewayChannelRequest) revokeChannel() } },
+            onResync = { viewModelScope.launch { if (generation == gatewayChannelRequest) resyncChannel(gatewayChannel) } },
         )
         gateway = connection
+        gatewayStatus?.cancel()
         gatewayStatus = viewModelScope.launch {
             var wasLive = false
             connection.status.collect { status ->
-                if (generation != request) return@collect
+                if (generation != gatewayChannelRequest) return@collect
                 mutable.value = mutable.value.copy(gateway = status,
                     presenceLive = mutable.value.presenceLive && status == GatewayStatus.LIVE,
                     presenceLoading = mutable.value.presenceLoading && status != GatewayStatus.ERROR)
@@ -6024,6 +6047,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         nextChannel: Channel? = null,
         nextDirectId: String? = null,
         nextVisitUnread: UnreadChannel? = null,
+        keepGateway: Boolean = false,
     ) {
         if (clearPending) {
             sendRetry?.cancel()
@@ -6031,7 +6055,11 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         }
         cancelConversationOpening()
         ++historyAnchorRequest
-        gateway?.close(); gateway = null
+        if (!keepGateway) {
+            gateway?.close(); gateway = null
+            gatewayKey = null
+            gatewayStatus?.cancel(); gatewayStatus = null
+        }
         gatewayTarget = null
         gatewayPaused = null
         uploadSend?.cancel()
@@ -6042,7 +6070,6 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         mutable.value = mutable.value.copy(unreadThreads = emptyMap(), markedUnread = null)
         durableReplayCursor = null
         refreshingHistory = false
-        gatewayStatus?.cancel(); gatewayStatus = null
         typingExpiry?.cancel(); typingExpiry = null; typers.clear()
         // A new conversation starts quiet; the old stream's typing expires on its own.
         typingIdle?.cancel(); typingIdle = null; typingActive = false; typingSent = false
@@ -6070,16 +6097,19 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         pinSnapshotCursor = null
         presenceTimeout?.cancel(); presenceTimeout = null
         mutable.value = mutable.value.copy(
-            selectedChannel = nextChannel, selectedDirectId = nextDirectId, messages = emptyList(), typingAuthors = emptyList(), presence = emptyMap(), presenceLoading = false, presenceLive = false,
+            selectedChannel = nextChannel, selectedDirectId = nextDirectId, messages = emptyList(), typingAuthors = emptyList(),
+            presence = if (keepGateway) mutable.value.presence else emptyMap(),
+            presenceLoading = if (keepGateway) mutable.value.presenceLoading else false,
+            presenceLive = if (keepGateway) mutable.value.presenceLive else false,
             channelVisitUnread = nextVisitUnread,
             visit = null, feedbackShown = false,
             thread = null, threadOnlyRows = emptySet(), replyTargets = emptyMap(), composerFocusRequest = null, editLastRequest = null,
             contextStart = null, contextEnd = null, hasNewerMessages = false, loadingNewer = false,
             focusedMessageId = null, loadingMessageContext = false, messageContextError = null,
             loadingOlder = false, olderError = null, newerError = null, messagesLoading = false, messagesError = null, refreshError = null,
-            voiceRosters = emptyMap(),
-            voiceSessionStartedAt = emptyMap(),
-            gateway = GatewayStatus.DISCONNECTED, pendingMessage = if (clearPending) null else mutable.value.pendingMessage,
+            voiceRosters = if (keepGateway) mutable.value.voiceRosters else emptyMap(),
+            voiceSessionStartedAt = if (keepGateway) mutable.value.voiceSessionStartedAt else emptyMap(),
+            gateway = if (keepGateway) GatewayStatus.CONNECTING else GatewayStatus.DISCONNECTED, pendingMessage = if (clearPending) null else mutable.value.pendingMessage,
             reactionSaves = emptyMap(), attachmentProgress = emptyMap(),
             pinnedMessages = emptyList(), pinSaves = emptyMap(),
             pinIntents = emptyMap(), editIntents = emptyMap(),

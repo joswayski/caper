@@ -66,7 +66,7 @@ internal fun profileEvent(event: JsonObject, json: Json = profileJson): ProfileE
 }.getOrNull()
 
 class GatewayClient(
-    private val baseUrl: String, private val token: String?, private val channelId: String,
+    private val baseUrl: String, private val token: String?, @Volatile private var channelId: String,
     initialCursor: String, private val onMessage: (ChatMessage) -> Unit,
     private val onReaction: (ReactionUpdate) -> Unit = {},
     private val onAttachments: (AttachmentsUpdate) -> Unit = {},
@@ -103,7 +103,7 @@ class GatewayClient(
         var watchdog: Job? = null, var catchup: Job? = null,
     )
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val subscriptionId = UUID.randomUUID().toString()
+    private var subscriptionId = UUID.randomUUID().toString()
     private var presenceSubscriptionId: String? = null
     private var presenceSpaceId: String? = null
     private var presenceUserIds = emptyList<String>()
@@ -129,6 +129,34 @@ class GatewayClient(
     val status: StateFlow<GatewayStatus> = mutableStatus
 
     fun start() = open(false)
+
+    /**
+     * Switches the chat subscription to another channel over the existing WebSocket without
+     * tearing down TLS, presence, or voice media subscriptions.
+     */
+    fun switchChannel(newChannelId: String, newCursor: String) {
+        synchronized(this) {
+            if (closed) return
+            val oldSub = subscriptionId
+            val nextSub = UUID.randomUUID().toString()
+            subscriptionId = nextSub
+            channelId = newChannelId
+            cursor = newCursor
+            for (stream in streams()) {
+                stream.subscribed.remove(oldSub)
+                stream.chatSubscribed = false
+                stream.chatReady = false
+                stream.chatPosition = newCursor
+                if (stream.hello) {
+                    stream.socket.send("""{"type":"unsubscribe","id":"$oldSub"}""")
+                    stream.socket.send("""{"type":"subscribe","id":"$nextSub","kind":"chat","channelId":"$newChannelId","after":"$newCursor","embeds":true}""")
+                }
+            }
+            if (active?.hello == true) {
+                mutableStatus.value = GatewayStatus.CONNECTING
+            }
+        }
+    }
     fun reportActivity() {
         val now = System.currentTimeMillis()
         val wasIdle = now - lastActivityAt >= idleTimeoutMs

@@ -518,7 +518,8 @@ async fn list(
     let pool = pool(&state)?;
     let user = principal.user.id;
     let rows: Vec<Row> = sqlx::query_as(&format!(
-        "{SELECT} WHERE sm.user_id=$1 AND sm.status IN ('pending','failed') AND {READABLE}
+        "{SELECT} WHERE sm.user_id=$1 AND sm.status IN ('pending','failed')
+           AND (sm.status = 'failed' OR ({READABLE}))
          ORDER BY sm.send_at, sm.id LIMIT 200"
     ))
     .bind(user)

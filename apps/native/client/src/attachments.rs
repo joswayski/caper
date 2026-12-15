@@ -202,7 +202,12 @@ impl AnimationFiles {
                 return Ok(bytes);
             }
         }
-        api.fetch_media(url).map(Arc::new)
+        if let Some(bytes) = disk_cache_read(key, url) {
+            return Ok(Arc::new(bytes));
+        }
+        let bytes = api.fetch_media(url)?;
+        disk_cache_write(key, url, &bytes);
+        Ok(Arc::new(bytes))
     }
 
     /// Keeps `bytes`, which decoded as an animation, as `key`'s file.
@@ -230,6 +235,116 @@ impl AnimationFiles {
         let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         kept.files.clear();
         kept.bytes = 0;
+    }
+}
+
+const DISK_CACHE_MAX_FILE_BYTES: usize = 8 * 1024 * 1024;
+const DISK_CACHE_MAX_TOTAL_BYTES: u64 = 128 * 1024 * 1024;
+const DISK_CACHE_MAX_FILES: usize = 600;
+static DISK_CACHE_WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn disk_cache_dir() -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "windows")]
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(std::path::PathBuf::from)
+        .map(|dir| dir.join("Caper").join("cache").join("media"));
+    #[cfg(not(target_os = "windows"))]
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".cache"))
+        })
+        .map(|dir| dir.join("caper").join("media"));
+    base
+}
+
+fn disk_cache_eligible(url: &str) -> bool {
+    !url.starts_with("http://127.0.0.1") && !url.starts_with("http://localhost")
+}
+
+fn disk_cache_path(key: &str) -> Option<std::path::PathBuf> {
+    let dir = disk_cache_dir()?;
+    let mut name = String::with_capacity(key.len().min(120));
+    for byte in key.bytes().take(120) {
+        if byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_' {
+            name.push(byte as char);
+        } else {
+            let _ = std::fmt::Write::write_fmt(&mut name, format_args!("_{byte:02x}"));
+        }
+    }
+    if name.is_empty() {
+        return None;
+    }
+    Some(dir.join(format!("{name}.bin")))
+}
+
+fn disk_cache_read(key: &str, url: &str) -> Option<Vec<u8>> {
+    if !disk_cache_eligible(url) {
+        return None;
+    }
+    let path = disk_cache_path(key)?;
+    let bytes = std::fs::read(&path).ok()?;
+    if bytes.is_empty() || bytes.len() > DISK_CACHE_MAX_FILE_BYTES {
+        return None;
+    }
+    Some(bytes)
+}
+
+fn disk_cache_write(key: &str, url: &str, bytes: &[u8]) {
+    if !disk_cache_eligible(url) || bytes.is_empty() || bytes.len() > DISK_CACHE_MAX_FILE_BYTES {
+        return;
+    }
+    let Some(path) = disk_cache_path(key) else {
+        return;
+    };
+    let Some(dir) = path.parent() else {
+        return;
+    };
+    if std::fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    let write_seq = DISK_CACHE_WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = dir.join(format!(".tmp-{}-{write_seq}", std::process::id()));
+    if std::fs::write(&tmp, bytes).is_ok() {
+        if std::fs::rename(&tmp, &path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        } else if write_seq.is_multiple_of(64) {
+            disk_cache_prune(dir);
+        }
+    }
+}
+
+fn disk_cache_prune(dir: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<(std::time::SystemTime, u64, std::path::PathBuf)> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("bin") {
+                return None;
+            }
+            let meta = entry.metadata().ok()?;
+            let modified = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+            Some((modified, meta.len(), path))
+        })
+        .collect();
+    let mut total_bytes: u64 = files.iter().map(|(_, size, _)| *size).sum();
+    if files.len() <= DISK_CACHE_MAX_FILES && total_bytes <= DISK_CACHE_MAX_TOTAL_BYTES {
+        return;
+    }
+    files.sort_by_key(|(modified, _, _)| *modified);
+    let mut count = files.len();
+    for (_, size, path) in files {
+        if count <= DISK_CACHE_MAX_FILES && total_bytes <= DISK_CACHE_MAX_TOTAL_BYTES {
+            break;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            count = count.saturating_sub(1);
+            total_bytes = total_bytes.saturating_sub(size);
+        }
     }
 }
 

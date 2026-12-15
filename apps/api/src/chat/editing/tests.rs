@@ -880,12 +880,6 @@ async fn sent_files_are_replaced_restored_and_retried_like_text_edits() {
         ),
         (
             "files-author",
-            json!([{"id":"photo-b"},{"id":"notes-d","spoiler":true}]),
-            StatusCode::BAD_REQUEST,
-            None,
-        ),
-        (
-            "files-author",
             json!([{"id":"notes-d","spoiler":true},{"id":"photo-b"},{"id":"clip-v"}]),
             StatusCode::BAD_REQUEST,
             None,

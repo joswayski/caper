@@ -1843,6 +1843,11 @@ fn manage<H: Host>(
     visible: Arc<VisibleLease>,
 ) {
     let mut gateway: Option<gateway::GatewayControl> = None;
+    let mut gateway_key: Option<(
+        Option<String>,
+        Option<(String, Vec<String>)>,
+        gateway::MediaWatch,
+    )> = None;
     // `WatchPresence`'s members, and the space the open gateway watches.
     let mut extra_presence: Option<(String, Vec<String>)> = None;
     let mut presence_space: Option<String> = None;
@@ -2107,9 +2112,6 @@ fn manage<H: Host>(
                 presence,
                 media,
             } => {
-                if let Some(control) = gateway.take() {
-                    control.stop();
-                }
                 // Another space's members aren't watched; the same space's
                 // stay watched through the new connection.
                 presence_space = presence.as_ref().map(|(space, _)| space.clone());
@@ -2118,6 +2120,16 @@ fn manage<H: Host>(
                     .is_some_and(|(space, _)| Some(space) != presence_space.as_ref())
                 {
                     extra_presence = None;
+                }
+                let next_key = (token.clone(), presence.clone(), media.clone());
+                if gateway_key.as_ref() == Some(&next_key)
+                    && let Some(control) = &gateway
+                {
+                    control.switch_channel(generation, channel, cursor);
+                    continue;
+                }
+                if let Some(control) = gateway.take() {
+                    control.stop();
                 }
                 let gateway_events = events.clone();
                 let gateway_host = host.clone();
@@ -2135,11 +2147,13 @@ fn manage<H: Host>(
                     control.watch_extra(ids.clone());
                 }
                 gateway = Some(control);
+                gateway_key = Some(next_key);
             }
             Command::StopGateway => {
                 if let Some(control) = gateway.take() {
                     control.stop();
                 }
+                gateway_key = None;
             }
             Command::WatchPresence { space, ids } => {
                 if presence_space.as_ref() == Some(&space)

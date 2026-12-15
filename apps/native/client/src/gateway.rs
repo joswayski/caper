@@ -19,13 +19,13 @@ const PRESENCE_DEADLINE: Duration = Duration::from_secs(10);
 /// connection is read again.
 const CATCHUP_BURST: usize = 32;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MediaChannel {
     pub id: String,
     pub demo: bool,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct MediaWatch {
     pub epoch: u64,
     pub channels: Vec<MediaChannel>,
@@ -269,17 +269,36 @@ struct ExtraWatch {
 /// each change can unsubscribe and subscribe four.
 const EXTRA_EVERY: Duration = Duration::from_secs(2);
 
+struct ChannelSwitch {
+    generation: u64,
+    channel: String,
+    cursor: String,
+}
+
 pub struct GatewayControl {
     stop: Arc<AtomicBool>,
     activity: Arc<Mutex<Instant>>,
     extra: Arc<Mutex<ExtraWatch>>,
-    /// The socket's thread, unparked from a reconnect wait by `stop`.
+    switch: Arc<Mutex<Option<ChannelSwitch>>>,
+    /// The socket's thread, unparked from a reconnect wait by `stop` or `switch_channel`.
     thread: thread::Thread,
 }
 
 impl GatewayControl {
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
+        self.thread.unpark();
+    }
+    /// Switches the active chat subscription to another channel on the same
+    /// multiplexed WebSocket without tearing down TLS, presence, or voice.
+    pub fn switch_channel(&self, generation: u64, channel: String, cursor: String) {
+        if let Ok(mut pending) = self.switch.lock() {
+            *pending = Some(ChannelSwitch {
+                generation,
+                channel,
+                cursor,
+            });
+        }
         self.thread.unpark();
     }
     /// Watches `ids` by id in the presence space, besides its first page
@@ -350,6 +369,8 @@ pub fn spawn_with(
     let thread_activity = activity.clone();
     let extra = Arc::new(Mutex::new(ExtraWatch::default()));
     let thread_extra = extra.clone();
+    let switch = Arc::new(Mutex::new(None));
+    let thread_switch = switch.clone();
     let mut url = base.join("api/chat/events").expect("constant gateway path");
     url.set_scheme(if base.scheme() == "https" {
         "wss"
@@ -371,6 +392,7 @@ pub fn spawn_with(
             stopped,
             thread_activity,
             thread_extra,
+            thread_switch,
         )
     })
     .thread()
@@ -379,6 +401,7 @@ pub fn spawn_with(
         stop,
         activity,
         extra,
+        switch,
         thread,
     }
 }
@@ -440,8 +463,8 @@ fn extra_subscription(id: &str, space: &str, ids: &[String]) -> Value {
 fn run(
     url: url::Url,
     token: Option<String>,
-    generation: u64,
-    channel: String,
+    mut generation: u64,
+    mut channel: String,
     mut cursor: String,
     presence: Option<(String, Vec<String>)>,
     media: MediaWatch,
@@ -449,9 +472,16 @@ fn run(
     stop: Arc<AtomicBool>,
     activity: Arc<Mutex<Instant>>,
     extra: Arc<Mutex<ExtraWatch>>,
+    switch: Arc<Mutex<Option<ChannelSwitch>>>,
 ) {
     let mut attempt = 0_u32;
     while !stop.load(Ordering::Relaxed) {
+        if let Some(next) = switch.lock().ok().and_then(|mut s| s.take()) {
+            generation = next.generation;
+            channel = next.channel;
+            cursor = next.cursor;
+            attempt = 0;
+        }
         events.send(GatewayEvent::Status {
             generation,
             channel: channel.clone(),
@@ -467,8 +497,8 @@ fn run(
         let result = connect_once(
             &url,
             &token,
-            generation,
-            &channel,
+            &mut generation,
+            &mut channel,
             &mut cursor,
             presence.as_ref(),
             &media,
@@ -476,6 +506,7 @@ fn run(
             &stop,
             &activity,
             &extra,
+            &switch,
             &mut live,
         );
         // A connection that went live starts the backoff over: a drop after
@@ -514,8 +545,10 @@ fn run(
         // or `stop` unparks it.
         let deadline = Instant::now() + delay;
         while let Some(left) = deadline.checked_duration_since(Instant::now()) {
-            if stop.load(Ordering::Relaxed) {
-                return;
+            if stop.load(Ordering::Relaxed)
+                || switch.lock().ok().is_some_and(|pending| pending.is_some())
+            {
+                break;
             }
             thread::park_timeout(left);
         }
@@ -536,8 +569,8 @@ pub(crate) fn backoff_delay(attempt: u32) -> Duration {
 fn connect_once(
     url: &url::Url,
     token: &Option<String>,
-    generation: u64,
-    channel: &str,
+    generation: &mut u64,
+    channel: &mut String,
     cursor: &mut String,
     presence: Option<&(String, Vec<String>)>,
     media: &MediaWatch,
@@ -545,6 +578,7 @@ fn connect_once(
     stop: &Arc<AtomicBool>,
     activity: &Mutex<Instant>,
     extra: &Mutex<ExtraWatch>,
+    switch: &Mutex<Option<ChannelSwitch>>,
     live: &mut bool,
 ) -> Result<(), Failure> {
     let mut active = ChatStream::new(Connection::open(url, token.as_deref(), stop)?, cursor);
@@ -552,7 +586,7 @@ fn connect_once(
     let mut opening: Option<ConnectionAttempt> = None;
     let mut migrating = false;
     let mut retry_at = Instant::now();
-    let subscription = uuid::Uuid::new_v4().to_string();
+    let mut subscription = uuid::Uuid::new_v4().to_string();
     let presence_subscription = presence.map(|_| uuid::Uuid::new_v4().to_string());
     let mut media_subscriptions: BTreeMap<_, _> = media
         .channels
@@ -574,6 +608,46 @@ fn connect_once(
                 candidate.connection.close();
             }
             return Ok(());
+        }
+        if let Some(next) = switch.lock().ok().and_then(|mut s| s.take()) {
+            let old_sub = std::mem::replace(&mut subscription, uuid::Uuid::new_v4().to_string());
+            *generation = next.generation;
+            *channel = next.channel;
+            *cursor = next.cursor;
+            events.send(GatewayEvent::Status {
+                generation: *generation,
+                channel: channel.clone(),
+                online: false,
+                detail: "Connecting…".into(),
+            });
+            let resub_chat = |stream: &mut ChatStream| -> Result<(), Failure> {
+                stream.subscribed.remove(&old_sub);
+                stream.cursor = cursor.clone();
+                stream.ready = false;
+                if stream.connection.hello {
+                    stream
+                        .connection
+                        .send(json!({"type":"unsubscribe", "id":old_sub}))?;
+                    stream.connection.send(json!({
+                        "type":"subscribe",
+                        "id":subscription,
+                        "kind":"chat",
+                        "channelId":channel,
+                        "after":cursor,
+                        "embeds":true
+                    }))?;
+                }
+                Ok(())
+            };
+            resub_chat(&mut active)?;
+            if let Some(stream) = &mut candidate
+                && resub_chat(stream).is_err()
+            {
+                if let Some(mut failed) = candidate.take() {
+                    failed.connection.close();
+                }
+                retry_at = Instant::now() + Duration::from_millis(250);
+            }
         }
         // Watched members changed: only the chunks that changed subscribe
         // again, at most every EXTRA_EVERY.
@@ -662,7 +736,7 @@ fn connect_once(
                         activity,
                         &subscription,
                         presence_subscription.as_deref(),
-                        generation,
+                        *generation,
                         channel,
                         cursor,
                         presence,

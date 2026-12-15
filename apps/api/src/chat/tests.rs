@@ -2613,12 +2613,18 @@ async fn durable_account_delivery_replay_handoff_and_demo_retirement() {
     old_server.abort();
     new_server.abort();
 
-    // Renewing an account chat credential must not turn a retry into a second message.
+    // Renewing an account chat credential must not turn a retry into a second message:
+    // the same user and content returns the original message; different content conflicts.
     let other_token = "another-account-chat-token";
     sqlx::query("INSERT INTO public.chat_sessions (external_id, token_hash, name, user_id, account_session_hash) VALUES ($1,$2,'Account Name',$3,$4)")
         .bind(random_id(12)).bind(Sha256::digest(other_token.as_bytes()).as_slice()).bind(user).bind(&account_hash).execute(&pool).await.unwrap();
+    let retried = persist(&pool, &channel, other_token, id, "one")
+        .await
+        .unwrap();
+    assert_eq!(retried["seq"], "1");
+    assert_eq!(retried["content"]["text"], "one");
     assert_eq!(
-        persist(&pool, &channel, other_token, id, "one")
+        persist(&pool, &channel, other_token, id, "different")
             .await
             .unwrap_err()
             .status,

@@ -386,12 +386,8 @@ async fn resolve(
              SELECT id, joined, false AS visitor, blocked FROM members
              UNION ALL SELECT id, joined, true AS visitor, blocked FROM visitors)
          SELECT u.id, u.external_id, candidates.joined,
-                ($4::bigint IS NOT NULL AND COALESCE(ts.state, 'default') <> 'muted' AND (
-                    ts.state = 'following'
-                    OR EXISTS(SELECT 1 FROM public.messages p JOIN public.chat_sessions ps ON ps.id=p.session_id
-                              WHERE (p.id=$4 OR p.thread_root_id=$4) AND ps.user_id=u.id)
-                )) AS thread_subscribed,
-                ($4::bigint IS NOT NULL AND ts.state = 'muted') AS thread_muted,
+                COALESCE($4::bigint IS NOT NULL AND ts.state = 'following', false) AS thread_subscribed,
+                COALESCE($4::bigint IS NOT NULL AND ts.state = 'muted', false) AS thread_muted,
                 candidates.visitor, candidates.blocked,
                 EXISTS(SELECT 1 FROM public.feedback_team t WHERE t.user_id=u.id AND t.deleted_at IS NULL) AS team,
                 ns.default_level AS account_level,
