@@ -228,9 +228,8 @@ private struct UIKitMessageDialogBridge: UIViewControllerRepresentable {
         attachmentsStack.isHidden = state.existingAttachments.isEmpty
         for file in state.existingAttachments {
             let removed = state.removedAttachmentIDs.contains(file.id)
-            let name = UILabel()
-            name.text = removed ? "\(file.name) (removed)" : file.name
-            name.font = CaperTheme.uiFont(13)
+            let name = Self.label(removed ? "\(file.name) (removed)" : file.name, size: 13)
+            name.numberOfLines = 1
             name.textColor = UIColor(removed ? CaperTheme.muted : CaperTheme.text)
             name.lineBreakMode = .byTruncatingMiddle
             let toggle = Self.button(removed ? "Restore" : "Remove") { [state] in state.toggleAttachmentRemoval(file.id) }
