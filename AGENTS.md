@@ -11,11 +11,21 @@ Adapted from the conventions in `joswayski/captures`.
 - `shared/limits/limits.json` and `shared/permissions/permissions.json`: single sources of truth for user-facing limits and permission bits. `apps/api/src/limits.rs` verifies every limit against its enforcing Rust constant and serves live values at `GET /api/limits`; `apps/web` renders `/docs`, `/docs/limits`, and `/docs/permissions` directly from these specs. Update `shared/limits/limits.json` whenever changing a documented limit.
 - `docs/media.md`: configuration, deployment, privacy, contracts, and call runbook.
 
+## Every change ships on every platform
+
+**This is the most important rule in this repository.** Caper has seven clients: web desktop, web mobile, Android, iOS, macOS, Windows and Linux. Every product change (a feature, a UI tweak, a bug fix, new copy) is made on all seven in the same piece of work, before you report it done.
+
+- A change is not finished while any client lacks it. Never ship a change to one client and leave the others for later, and never fix only the platform in the report or screenshot.
+- Before finishing, check each client by name and list in your final message what changed on each, or why the change does not apply there (for example, the code is shared, or the platform has no such surface).
+- A server change that clients render (a new field, a badge, a status) is not done until every client renders it. Check that each client draws the result, not only that it parses the field.
+- Windows (`apps/native/windows`) and Linux (`apps/native/linux`) are separate Rust desktop apps, and macOS (`CaperAppKit`) and iOS (`CaperUIKit`/`CaperCore`) are separate from each other. A change to one does not reach the other.
+- Missing toolchains, devices or CI are validation gaps, not reasons to skip a client: make the best possible change everywhere and report what you could not build or see.
+- Native presentation may differ; capabilities must not. Make a platform-specific change only when the owner explicitly asks for one.
+- Confirm which platform a report or screenshot comes from, and ask when it is unclear, but still fix every client the problem applies to.
+
 ## Working conventions
 
 - Keep changes focused; reuse existing patterns before adding dependencies or abstractions.
-- Implement every product behavior change across all applicable clients: web (desktop and mobile layouts), Android, Apple (iOS/macOS), and Rust desktop. Never leave a feature web-only or native-only unless the owner explicitly requests a platform-specific change. Missing toolchains, devices or CI are validation gaps, not reasons to omit an implementation: make the best possible cross-platform change and report what could not be verified. Platform-native presentation may differ, but capabilities must stay equivalent.
-- Whenever you make a change, including a bug fix reported on one platform, check whether it applies to every other client (web desktop/mobile, Android, iOS, macOS, Windows, Linux), and fix or update each one it applies to. Confirm which platform a report or screenshot comes from before fixing, and ask when it is unclear.
 - Other agents may work concurrently. Use an isolated worktree for new concurrent work; never stash, overwrite, or publish another agent's changes.
 - Treat native clients as independent implementations. Browser WebRTC success does not prove native capture or playback support.
 - Never expose provider secrets or log SDP, credentials, or raw media. No unrestricted Cloudflare API proxy.
