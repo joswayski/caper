@@ -324,7 +324,7 @@ pub struct Images {
     pub voice: std::rc::Rc<crate::playback::Voice>,
     api: Api,
     signals: async_channel::Sender<Signal>,
-    icons: RefCell<HashMap<(Icon, &'static str), gdk::Texture>>,
+    icons: RefCell<HashMap<(Icon, String), gdk::Texture>>,
     mascots: RefCell<HashMap<u16, gdk::Texture>>,
     mascot_order: RefCell<VecDeque<u16>>,
     pictures: RefCell<Pictures>,
@@ -385,15 +385,15 @@ impl Images {
     }
 
     /// `icon` stroked in `color` (`#rrggbb`).
-    pub fn icon(&self, icon: Icon, color: &'static str) -> Option<gdk::Texture> {
-        if let Some(texture) = self.icons.borrow().get(&(icon, color)) {
+    pub fn icon(&self, icon: Icon, color: &str) -> Option<gdk::Texture> {
+        if let Some(texture) = self.icons.borrow().get(&(icon, color.to_owned())) {
             return Some(texture.clone());
         }
         let svg = icon_source(icon).replace("#ffffff", color);
         let texture = render_svg(svg.as_bytes(), ICON_EDGE)?;
         self.icons
             .borrow_mut()
-            .insert((icon, color), texture.clone());
+            .insert((icon, color.to_owned()), texture.clone());
         Some(texture)
     }
 
@@ -410,7 +410,7 @@ impl Images {
         moon
     }
 
-    pub fn icon_image(&self, icon: Icon, color: &'static str, size: i32) -> gtk::Image {
+    pub fn icon_image(&self, icon: Icon, color: &str, size: i32) -> gtk::Image {
         // Icons decorate a named control or sit beside their text; screen
         // readers skip them.
         let image = gtk::Image::builder()

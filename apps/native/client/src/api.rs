@@ -966,7 +966,9 @@ impl Api {
             None,
             None,
         )?)?;
-        let response: Response = parse_json(&body)?;
+        let response: Response = body
+            .json()
+            .map_err(|_| invalid("Something went wrong. Try again."))?;
         Ok(response
             .channels
             .into_iter()
@@ -993,7 +995,9 @@ impl Api {
             None,
             None,
         )?)?;
-        let response: Response = parse_json(&body)?;
+        let response: Response = body
+            .json()
+            .map_err(|_| invalid("Something went wrong. Try again."))?;
         Ok((response.state, response.participating))
     }
 
@@ -1017,7 +1021,9 @@ impl Api {
             None,
             Some(json!({ "state": state })),
         )?)?;
-        let response: Response = parse_json(&body)?;
+        let response: Response = body
+            .json()
+            .map_err(|_| invalid("Something went wrong. Try again."))?;
         Ok((response.state, response.participating))
     }
 

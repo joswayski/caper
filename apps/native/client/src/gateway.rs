@@ -792,7 +792,7 @@ fn connect_once(
             let mut old = std::mem::replace(&mut active, candidate.take().unwrap());
             if let (Some((space, _)), Some(members)) = (presence, active.presence.take()) {
                 events.send(GatewayEvent::Presence {
-                    generation,
+                    generation: *generation,
                     space: space.clone(),
                     members,
                 });
@@ -800,7 +800,7 @@ fn connect_once(
             if let Some((space, _)) = presence {
                 for (_, members) in std::mem::take(&mut active.extra_presence) {
                     events.send(GatewayEvent::ExtraPresence {
-                        generation,
+                        generation: *generation,
                         space: space.clone(),
                         members,
                     });

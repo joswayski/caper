@@ -3781,7 +3781,7 @@ impl App {
         }
     }
 
-    fn toggle_thread_subscription(&self) {
+    fn toggle_thread_subscription(self: &Rc<Self>) {
         let mut state = self.state.borrow_mut();
         let (Some(token), Some(channel)) = (state.token.clone(), state.channel.clone()) else {
             return;
@@ -3811,7 +3811,7 @@ impl App {
     }
 
     /// Marks every readable unread channel in `space` read in one request.
-    pub(super) fn mark_space_read(&self, space: &str) {
+    pub(super) fn mark_space_read(self: &Rc<Self>, space: &str) {
         let mut state = self.state.borrow_mut();
         let Some(token) = state.token.clone() else {
             return;
