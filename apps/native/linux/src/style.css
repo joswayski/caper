@@ -310,7 +310,7 @@ entry.signin-entry {
 .signin-error {
   margin-top: 12px;
   padding: 14px 12px;
-  border: 1px solid @caper_terracotta;
+  border: 1px solid @caper_danger;
   border-radius: 10px;
   font-size: 13px;
 }

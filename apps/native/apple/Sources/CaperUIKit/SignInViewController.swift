@@ -82,7 +82,7 @@ final class SignInViewController: UIViewController, UITextFieldDelegate {
         errorBox.backgroundColor = UIKitStyle.surface
         errorBox.layer.cornerRadius = CaperTheme.Radius.control
         errorBox.layer.borderWidth = 1
-        errorBox.layer.borderColor = UIKitStyle.terracottaBright.cgColor
+        errorBox.layer.borderColor = UIKitStyle.error.cgColor
         errorLabel.numberOfLines = 0
         errorBox.addSubview(errorLabel)
         NSLayoutConstraint.activate([

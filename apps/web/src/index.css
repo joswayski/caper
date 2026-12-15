@@ -19,6 +19,8 @@
   --color-accent-bright: var(--accent-bright);
   --color-terracotta: var(--terracotta);
   --color-terracotta-bright: var(--terracotta-bright);
+  --color-danger: var(--danger);
+  --color-danger-wash: var(--danger-wash);
   --color-caper: var(--caper);
   --color-caper-bright: var(--caper-bright);
   --color-action: var(--action);

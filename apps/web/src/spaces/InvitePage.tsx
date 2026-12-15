@@ -148,7 +148,7 @@ export default function InvitePage({ code, state: loadedState }: { code: string;
                 : `${state.preview.memberCount} ${state.preview.memberCount === 1 ? "member" : "members"}`}
             </p>
             {error && (
-              <p className="mt-6 rounded-control border border-terracotta px-3.5 py-3 leading-[1.5]" role="alert">
+              <p className="mt-6 rounded-control border border-danger bg-danger-wash px-3.5 py-3 leading-[1.5]" role="alert">
                 {error}
               </p>
             )}

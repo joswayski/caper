@@ -33,7 +33,7 @@ function loginError(error: unknown) {
 function LoginError({ message, stale }: { message: string; stale: boolean }) {
   return (
     <p
-      className={`mt-5 rounded-control border border-terracotta px-3.5 py-3 leading-[1.5] transition-opacity duration-150 ${stale ? "opacity-55" : ""}`}
+      className={`mt-5 rounded-control border border-danger bg-danger-wash px-3.5 py-3 leading-[1.5] transition-opacity duration-150 ${stale ? "opacity-55" : ""}`}
       role="alert"
     >
       {message}

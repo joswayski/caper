@@ -756,7 +756,7 @@ impl SignIn {
         let p = crate::theme::palette();
         let (border, text) = unsafe {
             (
-                dc.CreateSolidColorBrush(&crate::gfx::color(p.terracotta, alpha), None)?,
+                dc.CreateSolidColorBrush(&crate::gfx::color(p.error, alpha), None)?,
                 dc.CreateSolidColorBrush(&crate::gfx::color(p.error, alpha), None)?,
             )
         };

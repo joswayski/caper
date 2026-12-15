@@ -6023,7 +6023,7 @@ private val mascotVectors = android.util.LruCache<Int, ImageVector>(64)
     val alpha by animateFloatAsState(if (dimmed) 0.55f else 1f, if (reducedMotion()) snap() else tween(150), label = "sign-in error")
     // Announced at once, like web's role="alert".
     Surface(Modifier.fillMaxWidth().padding(top = 20.dp).alpha(alpha).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Assertive },
-        color = Color.Transparent, border = BorderStroke(1.dp, Terracotta), shape = MaterialTheme.shapes.small) {
+        color = Color.Transparent, border = BorderStroke(1.dp, Danger), shape = MaterialTheme.shapes.small) {
         Text(error, Modifier.padding(textPadding), lineHeight = 24.sp)
     }
 }
