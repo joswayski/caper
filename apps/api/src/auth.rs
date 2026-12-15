@@ -202,6 +202,25 @@ impl AuthVerifier {
         })
     }
 
+    /// Flags the app-review account, and only it, so it can reach only the
+    /// Caper team (`direct_contact_allowed`), including sessions that signed
+    /// in before the flag existed or before `AUTH_REVIEW_EMAIL` changed.
+    pub async fn sync_review_account(&self, pool: &PgPool) -> Result<(), sqlx::Error> {
+        let email = self
+            .enabled
+            .as_ref()
+            .and_then(|auth| auth.review.as_ref())
+            .map(|review| review.email.as_str());
+        sqlx::query(
+            "UPDATE public.users SET review_account=COALESCE(email=$1,false)
+             WHERE review_account OR email=$1",
+        )
+        .bind(email)
+        .execute(pool)
+        .await
+        .map(|_| ())
+    }
+
     #[cfg(test)]
     pub fn test_bypass() -> Self {
         Self {
@@ -563,6 +582,17 @@ impl AuthVerifier {
             transaction.commit().await.map_err(database_unavailable)?;
             return Err(invalid_code(None));
         };
+        let is_review = auth
+            .review
+            .as_ref()
+            .is_some_and(|review| review.email == challenge.email);
+        if is_review {
+            sqlx::query("UPDATE public.users SET review_account=true WHERE id=$1")
+                .bind(user.id)
+                .execute(&mut *transaction)
+                .await
+                .map_err(database_unavailable)?;
+        }
         let token_bytes: [u8; 32] = rand::random();
         let token = URL_SAFE_NO_PAD.encode(token_bytes);
         let token_hash = Sha256::digest(token.as_bytes()).to_vec();
@@ -577,10 +607,6 @@ impl AuthVerifier {
         .await
         .map_err(database_unavailable)?;
         transaction.commit().await.map_err(database_unavailable)?;
-        let is_review = auth
-            .review
-            .as_ref()
-            .is_some_and(|review| review.email == challenge.email);
         if user.created && !is_review {
             // Sign-in never waits on, or fails because of, the welcome note.
             let sender = auth.sender.clone();

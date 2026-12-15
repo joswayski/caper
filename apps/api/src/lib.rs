@@ -962,6 +962,11 @@ impl AppState {
         environment: &RuntimeEnvironment,
     ) -> Result<(), String> {
         self.auth = auth::AuthVerifier::from_env(environment).await?;
+        if let Some(pool) = &self.database
+            && self.auth.sync_review_account(pool).await.is_err()
+        {
+            tracing::warn!("could not flag the app review account");
+        }
         self.debug_users = accounts::DebugUsers::from_env(environment);
         self.reserved_usernames = accounts::ReservedUsernames::from_env(environment);
         self.notifications_webhook = notifications::NotificationsWebhook::from_env(environment);

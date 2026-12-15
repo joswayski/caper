@@ -139,7 +139,8 @@ async fn admit(connection: &mut PgConnection, user: i64, targets: &[i64]) -> Res
     if !targets.is_empty() {
         let rows: Vec<(bool, bool, bool, String)> = sqlx::query_as(
             "SELECT EXISTS(SELECT 1 FROM public.user_blocks WHERE blocker_id=$1 AND blocked_id=t.target AND deleted_at IS NULL),
-                    EXISTS(SELECT 1 FROM public.user_blocks WHERE blocker_id=t.target AND blocked_id=$1 AND deleted_at IS NULL),
+                    EXISTS(SELECT 1 FROM public.user_blocks WHERE blocker_id=t.target AND blocked_id=$1 AND deleted_at IS NULL)
+                      OR NOT public.direct_contact_allowed($1,t.target),
                     EXISTS(SELECT 1 FROM public.space_members a JOIN public.space_members b ON b.space_id=a.space_id JOIN public.spaces s ON s.id=a.space_id
                            WHERE a.user_id=$1 AND b.user_id=t.target AND a.deleted_at IS NULL AND b.deleted_at IS NULL AND s.deleted_at IS NULL AND NOT s.demo)
                     OR EXISTS(SELECT 1 FROM public.direct_conversations d JOIN public.channels c ON c.id=d.channel_id AND c.deleted_at IS NULL

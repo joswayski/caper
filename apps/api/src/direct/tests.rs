@@ -1998,3 +1998,135 @@ async fn call_records_start_answer_and_end_once(pool: PgPool) {
         .unwrap();
     assert_eq!(last, records[2].0);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires disposable Postgres DATABASE_URL"]
+async fn review_account_reaches_only_the_caper_team(pool: PgPool) {
+    let mut users = std::collections::HashMap::new();
+    for name in ["review", "admin", "bob", "carol"] {
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO users (external_id,username,display_name) VALUES ($1,$2,$2) RETURNING id",
+        )
+        .bind(random_id(12))
+        .bind(name)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        users.insert(name, id);
+    }
+    // A shared space accepts DMs automatically, as the official space does.
+    let space: i64 = sqlx::query_scalar(
+        "INSERT INTO spaces (external_id,name,owner_id) VALUES ('official','Caper',$1) RETURNING id",
+    )
+    .bind(users["admin"])
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    for id in users.values() {
+        sqlx::query("INSERT INTO space_members (space_id,user_id) VALUES ($1,$2)")
+            .bind(space)
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query("INSERT INTO feedback_team (user_id) VALUES ($1)")
+        .bind(users["admin"])
+        .execute(&pool)
+        .await
+        .unwrap();
+    // Conversations the review account started before it was flagged.
+    let spam = create_conversation(&pool, None, users["review"], "bob")
+        .await
+        .unwrap();
+    let (group, _) = groups::create_group(
+        &pool,
+        users["review"],
+        &[users["bob"], users["carol"]],
+        None,
+        true,
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE users SET review_account=true WHERE id=$1")
+        .bind(users["review"])
+        .execute(&pool)
+        .await
+        .unwrap();
+    let channel = |external: String| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>("SELECT id FROM channels WHERE external_id=$1")
+                .bind(external)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        }
+    };
+    let call = |channel: i64, user: i64| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, bool>("SELECT direct_call_member($1,$2)")
+                .bind(channel)
+                .bind(user)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        }
+    };
+    let send = |channel: i64, user: i64| {
+        let pool = pool.clone();
+        async move {
+            let mut connection = pool.acquire().await.unwrap();
+            authorize_send(&mut connection, channel, user)
+                .await
+                .map_err(|error| error.code)
+        }
+    };
+
+    // Neither side can start a new conversation, and both get the usual refusal.
+    for (from, to) in [("review", "carol"), ("carol", "review")] {
+        let error = create_conversation(&pool, None, users[from], to)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (error.status, error.code),
+            (StatusCode::FORBIDDEN, Some("dm_not_accepted")),
+            "{from} -> {to}"
+        );
+    }
+    assert_eq!(
+        groups::create_group(&pool, users["review"], &[users["carol"]], None, true)
+            .await
+            .unwrap_err()
+            .code,
+        Some("dm_not_accepted")
+    );
+    // Existing DMs and groups go quiet: no messages, reactions or calls.
+    let spam = channel(spam).await;
+    let group = channel(group).await;
+    for (dm, user) in [(spam, "review"), (spam, "bob"), (group, "review")] {
+        assert_eq!(send(dm, users[user]).await, Err(Some("dm_not_accepted")));
+        assert!(!call(dm, users[user]).await, "{user} called");
+    }
+    // The Caper team, through admins or the team alias, stays reachable.
+    let admin = create_conversation(&pool, None, users["review"], "admin")
+        .await
+        .unwrap();
+    let admin = channel(admin).await;
+    assert_eq!(send(admin, users["review"]).await, Ok(()));
+    assert_eq!(send(admin, users["admin"]).await, Ok(()));
+    assert!(call(admin, users["review"]).await);
+    assert!(
+        groups::create_group(&pool, users["review"], &[users["admin"]], None, true)
+            .await
+            .is_ok()
+    );
+    // Everyone else is unaffected.
+    let bob_carol = create_conversation(&pool, None, users["bob"], "carol")
+        .await
+        .unwrap();
+    let bob_carol = channel(bob_carol).await;
+    assert_eq!(send(bob_carol, users["bob"]).await, Ok(()));
+    assert!(call(bob_carol, users["carol"]).await);
+}
