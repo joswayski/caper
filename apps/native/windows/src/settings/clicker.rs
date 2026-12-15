@@ -120,10 +120,6 @@ pub fn save_game_async(game: &CaperClicker) {
     }
 }
 
-pub fn is_unlocked() -> bool {
-    load_game().unlocked_easter_egg
-}
-
 /// Snapshot of text/button-affecting clicker state so 60 fps mascot wobble
 /// doesn't trigger a full DirectWrite relayout when nothing textual changed.
 #[derive(PartialEq, Eq)]

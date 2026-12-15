@@ -17,6 +17,7 @@ import { VOICE_BARS, VoiceTranscript } from "../chat/VoiceMessage.tsx";
 import {
   createStrataSeed,
   createStrataSeedFromWaveform,
+  drawPreviewWaveform,
   PRISMATIC_PALETTE,
   strataEnvelope,
   StrataWave,
@@ -300,6 +301,11 @@ test("voice attachments validate, keep their fields and render the voice player;
   assert.match(html, /aria-label="Play voice message"/);
   assert.match(html, /role="slider"/);
   assert.match(html, /<canvas class="chat-voice-wave-canvas"/, "prismatic waveform canvas");
+  assert.match(
+    html,
+    /class="chat-voice-speed"/,
+    "playback speed pill is rendered inline at rest to avoid layout shift",
+  );
   assert.match(html, />0:04</, "idle shows the total duration");
   assert.match(html, /Transcribing…/);
   assert.doesNotMatch(html, /Voice message\.m4a/, "the filename is not shown");
@@ -310,6 +316,36 @@ test("voice attachments validate, keep their fields and render the voice player;
   );
   assert.match(flat, /data-flat="true"/, "a missing waveform draws a flat placeholder");
   assert.doesNotMatch(flat, /Transcribing|chat-voice-transcript/, "no transcript UI without a transcript");
+});
+
+test("drawPreviewWaveform clears the canvas on each paint so the playhead never trails", () => {
+  const calls: string[] = [];
+  const gradient = { addColorStop() {} };
+  const ctx = {
+    clearRect: (...args: number[]) => calls.push(`clearRect(${args.join(",")})`),
+    createLinearGradient: () => gradient,
+    beginPath: () => {},
+    moveTo: () => {},
+    lineTo: () => {},
+    quadraticCurveTo: () => {},
+    closePath: () => {},
+    fill: () => {},
+    stroke: () => {},
+    save: () => {},
+    restore: () => {},
+    rect: () => {},
+    clip: () => {},
+    fillStyle: "",
+    strokeStyle: "",
+    lineWidth: 1,
+    lineCap: "round",
+    globalAlpha: 1,
+  } as unknown as CanvasRenderingContext2D;
+
+  const peaks = [0.2, 0.5, 0.8, 0.4];
+  drawPreviewWaveform(ctx, 200, 30, peaks, 0.25);
+  drawPreviewWaveform(ctx, 200, 30, peaks, 0.5);
+  assert.deepEqual(calls, ["clearRect(0,0,200,30)", "clearRect(0,0,200,30)"]);
 });
 
 test("excerpts call voice notes Voice message instead of their filename", () => {

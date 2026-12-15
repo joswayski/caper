@@ -23,6 +23,7 @@ import {
   setSquishyOptions,
   squishyAtRest,
   squishyBlushOpacity,
+  squishyDizzyRecovery,
   squishyHintOpacity,
   squishySubCaption,
   stepSquishy,
@@ -165,6 +166,15 @@ function svgEl<K extends keyof SVGElementTagNameMap>(
   return node;
 }
 
+function smoothstepUnit(t: number): number {
+  const c = t < 0 ? 0 : t > 1 ? 1 : t;
+  return c * c * (3 - 2 * c);
+}
+
+function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
 function buildEyeNode(
   x: number,
   y: number,
@@ -172,6 +182,8 @@ function buildEyeNode(
   isLeft: boolean,
   eyeScaleY: number,
   elapsed: number,
+  dizzySpin: number,
+  dizzyRecover: number,
   tiltDeg: number,
 ): SVGElement {
   switch (mood) {
@@ -198,12 +210,42 @@ function buildEyeNode(
       return g;
     }
     case "dizzy": {
-      const spin = (elapsed * 320 * (isLeft ? 1 : -1)) % 360;
-      return svgEl("path", {
-        d: `M ${x} ${y} m 0 -0.5 a 1.3 1.3 0 1 1 1.3 1.3 a 2.7 2.7 0 1 1 -2.9 -2.5 a 4.4 4.4 0 1 1 4.6 4.2`,
-        class: "squishy-caper-face-stroke-thin",
-        transform: `rotate(${spin} ${x} ${y})`,
-      });
+      const spin = (dizzySpin * (isLeft ? 1 : -1)) % 360;
+      if (dizzyRecover <= 0.001) {
+        return svgEl("path", {
+          d: `M ${x} ${y} m 0 -0.5 a 1.3 1.3 0 1 1 1.3 1.3 a 2.7 2.7 0 1 1 -2.9 -2.5 a 4.4 4.4 0 1 1 4.6 4.2`,
+          class: "squishy-caper-face-stroke-thin",
+          transform: `rotate(${spin} ${x} ${y})`,
+        });
+      }
+      const g = svgEl("g", {});
+      const spiralAlpha = 1 - smoothstepUnit(dizzyRecover / 0.82);
+      const spiralScale = 1 - 0.35 * dizzyRecover;
+      if (spiralAlpha > 0.01) {
+        g.append(
+          svgEl("path", {
+            d: `M ${x} ${y} m 0 -0.5 a 1.3 1.3 0 1 1 1.3 1.3 a 2.7 2.7 0 1 1 -2.9 -2.5 a 4.4 4.4 0 1 1 4.6 4.2`,
+            class: "squishy-caper-face-stroke-thin",
+            transform: `translate(${x} ${y}) rotate(${spin}) scale(${spiralScale}) translate(${-x} ${-y})`,
+            opacity: spiralAlpha,
+          }),
+        );
+      }
+      const normalAlpha = smoothstepUnit((dizzyRecover - 0.22) / 0.78);
+      if (normalAlpha > 0.01) {
+        g.append(
+          svgEl("ellipse", {
+            cx: x,
+            cy: y,
+            rx: 4.4,
+            ry: 4.4 * (0.45 + 0.55 * normalAlpha),
+            class: "squishy-caper-face-fill",
+            transform: `rotate(${tiltDeg} ${x} ${y})`,
+            opacity: normalAlpha,
+          }),
+        );
+      }
+      return g;
     }
     case "yay": {
       const g = svgEl("g", { transform: `rotate(${tiltDeg} ${x} ${y})` });
@@ -335,7 +377,7 @@ function buildEyeNode(
   }
 }
 
-function buildMouthNode(x: number, y: number, mood: SquishyMood, tiltDeg: number): SVGElement {
+function buildMouthNode(x: number, y: number, mood: SquishyMood, tiltDeg: number, dizzyRecover = 0): SVGElement {
   switch (mood) {
     case "squished":
       return svgEl("ellipse", {
@@ -377,12 +419,23 @@ function buildMouthNode(x: number, y: number, mood: SquishyMood, tiltDeg: number
       );
       return g;
     }
-    case "dizzy":
+    case "dizzy": {
+      const lx = lerp(-7.5, -6.4, dizzyRecover);
+      const ly = lerp(1, -0.4, dizzyRecover);
+      const c1x = lerp(-3.8, -3.2, dizzyRecover);
+      const c1y = lerp(-3, 2.4, dizzyRecover);
+      const my = lerp(1, 2.2, dizzyRecover);
+      const c2x = lerp(3.8, 3.2, dizzyRecover);
+      const c2y = lerp(5, 2.0, dizzyRecover);
+      const rx = lerp(7.5, 6.4, dizzyRecover);
+      const ry = lerp(1, -1.2, dizzyRecover);
       return svgEl("path", {
-        d: `M ${x - 7.5} ${y + 1} Q ${x - 3.8} ${y - 3} ${x} ${y + 1} T ${x + 7.5} ${y + 1}`,
+        d: `M ${x + lx} ${y + ly} Q ${x + c1x} ${y + c1y} ${x} ${y + my} Q ${x + c2x} ${y + c2y} ${x + rx} ${y + ry}`,
         class: "squishy-caper-face-stroke-thin",
+        style: dizzyRecover > 0.001 ? `stroke-width:${lerp(2.3, 3.2, dizzyRecover)}` : "",
         transform: `rotate(${tiltDeg} ${x} ${y})`,
       });
+    }
     case "worried":
       return svgEl("path", {
         d: `M ${x - 5.5} ${y + 3.2} Q ${x} ${y - 2.5} ${x + 5.5} ${y + 3.2}`,
@@ -780,10 +833,31 @@ export default function SquishyCaper({
             }),
           );
         }
+        const dizzyRecover = squishyDizzyRecovery(state);
         moodNodes.push(
-          buildEyeNode(leftEye.x, leftEye.y, state.mood, true, eyeScaleY, state.elapsed, tiltDeg),
-          buildEyeNode(rightEye.x, rightEye.y, state.mood, false, eyeScaleY, state.elapsed, tiltDeg),
-          buildMouthNode(mouth.x, mouth.y, state.mood, tiltDeg),
+          buildEyeNode(
+            leftEye.x,
+            leftEye.y,
+            state.mood,
+            true,
+            eyeScaleY,
+            state.elapsed,
+            state.dizzySpin,
+            dizzyRecover,
+            tiltDeg,
+          ),
+          buildEyeNode(
+            rightEye.x,
+            rightEye.y,
+            state.mood,
+            false,
+            eyeScaleY,
+            state.elapsed,
+            state.dizzySpin,
+            dizzyRecover,
+            tiltDeg,
+          ),
+          buildMouthNode(mouth.x, mouth.y, state.mood, tiltDeg, dizzyRecover),
         );
         if (state.mood === "worried") {
           moodNodes.push(

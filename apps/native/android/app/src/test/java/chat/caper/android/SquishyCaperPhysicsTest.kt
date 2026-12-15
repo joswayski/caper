@@ -72,6 +72,52 @@ class SquishyCaperPhysicsTest {
     }
 
     @Test
+    fun dizzyRecoveryBlendsSmoothlyAndDeceleratesSpin() {
+        val engine = SquishyCaperEngine(reducedMotion = false)
+        engine.press(0.2f, 0.1f)
+        engine.move(1.4f, -0.7f)
+        repeat(10) { engine.step(0.016f) }
+        assertTrue(engine.release())
+        assertEquals(SquishyMood.Dizzy, engine.mood)
+        assertEquals(0f, engine.dizzyRecovery(), 0.0001f)
+
+        var lastSpin = engine.dizzySpin
+        var earlySpinRate = 0f
+        var lateSpinRate = 0f
+        var lastRecovery = 0f
+        var sawMidRecovery = false
+
+        for (i in 0 until 180) {
+            engine.step(0.016f)
+            if (engine.mood != SquishyMood.Dizzy) break
+            val dSpin = engine.dizzySpin - lastSpin
+            assertTrue("dizzySpin must not reverse: $dSpin", dSpin >= 0f)
+            lastSpin = engine.dizzySpin
+
+            val recovery = engine.dizzyRecovery()
+            assertTrue("dizzyRecovery must be monotonic", recovery >= lastRecovery)
+            lastRecovery = recovery
+
+            if (recovery == 0f && earlySpinRate == 0f) {
+                earlySpinRate = dSpin
+            }
+            if (recovery in 0.2f..0.8f) {
+                sawMidRecovery = true
+                val cheek = engine.cheekAlpha()
+                assertTrue("cheekAlpha should blend down: $cheek", cheek > 0.2f && cheek < 0.62f)
+            }
+            if (recovery > 0.7f) {
+                lateSpinRate = dSpin
+            }
+        }
+
+        assertTrue(sawMidRecovery)
+        assertTrue("expected near-complete recovery before idle: $lastRecovery", lastRecovery > 0.85f)
+        assertTrue("spin should decelerate: late=$lateSpinRate early=$earlySpinRate", lateSpinRate < earlySpinRate * 0.6f)
+        assertEquals(SquishyMood.Idle, engine.mood)
+    }
+
+    @Test
     fun reducedMotionDisablesBounceWhileStillSwappingFaces() {
         val engine = SquishyCaperEngine(reducedMotion = true)
         repeat(60) { engine.step(0.016f) }

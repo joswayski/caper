@@ -319,6 +319,7 @@ export function drawPreviewWaveform(
   seed: StrataSeed = createStrataSeed("prismatic"),
 ) {
   if (width <= 0 || height <= 0) return;
+  ctx.clearRect(0, 0, width, height);
   const clampedProgress = Math.max(0, Math.min(1, progress));
   const mid = height / 2;
   const pts = Math.max(48, Math.min(96, Math.round(width / 4)));

@@ -53,6 +53,10 @@ public final class SquishyCaperEngine {
     public static let fastLoadCalmSec: CGFloat = 0.22
     public static let idleRampDurationSec: CGFloat = 0.35
     public static let hintDelaySec: CGFloat = 2.0
+    /// Final window of a dizzy spin where spirals slow down and blend smoothly back into normal eyes and smile.
+    public static let dizzyRecoverSec: CGFloat = 0.55
+    /// Window over which dizzy spiral spin decelerates smoothly before recovery finishes.
+    public static let dizzySlowdownSec: CGFloat = 0.85
     /// After this long without a touch, hover or reaction, a resting caper
     /// winds its idle play down and holds still until touched.
     public static let idleRestSec: CGFloat = 8.0
@@ -179,6 +183,8 @@ public final class SquishyCaperEngine {
     private var lastPokeElapsed: CGFloat = -10
     public var mood: Mood = .idle
     private var moodTimer: CGFloat = 0
+    /// Monotonically integrated dizzy eye spiral angle (radians) so spin decelerates smoothly without reversing.
+    public var dizzySpin: CGFloat = 0
     private var ambientSparkleTimer: CGFloat = 0.72
     private var nextID = 1
     public var particles: [Particle] = []
@@ -249,12 +255,19 @@ public final class SquishyCaperEngine {
         lastPower = 0
         mood = error ? .worried : .idle
         moodTimer = 0
+        dizzySpin = 0
         ambientSparkleTimer = 0.72
         particles = []
         callout = nil
     }
 
     public var totalSquish: CGFloat { squish + idleSquish }
+    /// Smooth 0...1 recovery blend during the tail of a dizzy mood so spiral eyes,
+    /// wavy mouth, and rosy blush ease back into the normal idle face instead of snapping.
+    public var dizzyRecovery: CGFloat {
+        guard mood == .dizzy, !error, moodTimer < Self.dizzyRecoverSec else { return 0 }
+        return Self.smoothstep(1 - moodTimer / Self.dizzyRecoverSec)
+    }
     public var showBlush: Bool {
         mood == .squished || mood == .happy || mood == .blep || mood == .dizzy
             || mood == .love || mood == .starry || mood == .shy || mood == .giggle
@@ -263,9 +276,13 @@ public final class SquishyCaperEngine {
     public var blushOpacity: CGFloat {
         if error { return 0 }
         if mood == .shy || mood == .love { return 0.78 }
+        let idleBlush: CGFloat = hovering ? 0.44 : 0.28 * idleRamp()
+        if mood == .dizzy {
+            let recover = dizzyRecovery
+            return 0.62 + (idleBlush - 0.62) * recover
+        }
         if showBlush { return 0.62 }
-        if hovering { return 0.44 }
-        return 0.28 * idleRamp()
+        return idleBlush
     }
 
     /// Sneaky "crossing the street" left/right eye look when idle.
@@ -442,6 +459,13 @@ public final class SquishyCaperEngine {
         guard dt > 0 else { return }
         elapsed += dt
 
+        if !pressed, mood == .dizzy {
+            let slowdown: CGFloat = moodTimer < Self.dizzySlowdownSec
+                ? Self.smoothstep(1 - moodTimer / Self.dizzySlowdownSec)
+                : 0
+            let speedFactor: CGFloat = 0.12 + 0.88 * (1 - slowdown)
+            dizzySpin = (dizzySpin + dt * 5.6 * speedFactor).truncatingRemainder(dividingBy: .pi * 2)
+        }
         if !pressed, moodTimer > 0 {
             moodTimer = max(0, moodTimer - dt)
             if moodTimer == 0 { mood = error ? .worried : .idle }
@@ -776,9 +800,10 @@ public enum SquishyCaperRenderer {
             ctx.addLine(to: rightEye)
             ctx.strokePath()
         }
-        drawEye(in: ctx, at: leftEye, mood: engine.mood, isLeft: true, scale: scale, eyeScaleY: eyeScaleY, elapsed: engine.elapsed, tilt: tilt, ink: ink, glint: glint)
-        drawEye(in: ctx, at: rightEye, mood: engine.mood, isLeft: false, scale: scale, eyeScaleY: eyeScaleY, elapsed: engine.elapsed, tilt: tilt, ink: ink, glint: glint)
-        drawMouth(in: ctx, at: mouth, mood: engine.mood, scale: scale, tilt: tilt, ink: ink)
+        let dizzyRecover = engine.dizzyRecovery
+        drawEye(in: ctx, at: leftEye, mood: engine.mood, isLeft: true, scale: scale, eyeScaleY: eyeScaleY, elapsed: engine.elapsed, dizzySpin: engine.dizzySpin, dizzyRecover: dizzyRecover, tilt: tilt, ink: ink, glint: glint)
+        drawEye(in: ctx, at: rightEye, mood: engine.mood, isLeft: false, scale: scale, eyeScaleY: eyeScaleY, elapsed: engine.elapsed, dizzySpin: engine.dizzySpin, dizzyRecover: dizzyRecover, tilt: tilt, ink: ink, glint: glint)
+        drawMouth(in: ctx, at: mouth, mood: engine.mood, scale: scale, tilt: tilt, dizzyRecover: dizzyRecover, ink: ink)
 
         if engine.mood == .worried {
             ctx.saveGState()
@@ -831,10 +856,19 @@ public enum SquishyCaperRenderer {
         }
     }
 
+    private static func smoothstepUnit(_ t: CGFloat) -> CGFloat {
+        let c = max(0, min(1, t))
+        return c * c * (3 - 2 * c)
+    }
+
+    private static func lerp(_ a: CGFloat, _ b: CGFloat, _ t: CGFloat) -> CGFloat {
+        a + (b - a) * t
+    }
+
     private static func drawEye(
         in ctx: CGContext, at pt: CGPoint, mood: SquishyCaperEngine.Mood,
-        isLeft: Bool, scale: CGFloat, eyeScaleY: CGFloat, elapsed: CGFloat,
-        tilt: CGFloat, ink: CGColor, glint: CGColor
+        isLeft: Bool, scale: CGFloat, eyeScaleY: CGFloat, elapsed: CGFloat, dizzySpin: CGFloat,
+        dizzyRecover: CGFloat, tilt: CGFloat, ink: CGColor, glint: CGColor
     ) {
         ctx.saveGState()
         ctx.translateBy(x: pt.x, y: pt.y)
@@ -861,18 +895,36 @@ public enum SquishyCaperRenderer {
             ctx.setFillColor(glint)
             ctx.fillEllipse(in: CGRect(x: -3.5 * scale, y: -3.6 * scale, width: 3.6 * scale, height: 3.6 * scale))
         case .dizzy:
-            let spinAngle = elapsed * 5.6 * (isLeft ? 1 : -1)
-            ctx.rotate(by: spinAngle)
-            ctx.setStrokeColor(ink); ctx.setLineWidth(2.2 * scale)
-            let steps = 20
-            for i in 0...steps {
-                let t = CGFloat(i) / CGFloat(steps)
-                let a = t * .pi * 3.8
-                let r = t * 5.0 * scale
-                let p = CGPoint(x: cos(a) * r, y: sin(a) * r)
-                if i == 0 { ctx.move(to: p) } else { ctx.addLine(to: p) }
+            let spinAngle = dizzySpin * (isLeft ? 1 : -1)
+            let spiralAlpha = 1 - smoothstepUnit(dizzyRecover / 0.82)
+            let spiralScale = 1 - 0.35 * dizzyRecover
+            if spiralAlpha > 0.01 {
+                ctx.saveGState()
+                ctx.setAlpha(spiralAlpha)
+                ctx.rotate(by: spinAngle)
+                ctx.scaleBy(x: spiralScale, y: spiralScale)
+                ctx.setStrokeColor(ink); ctx.setLineWidth(2.2 * scale)
+                let steps = 20
+                for i in 0...steps {
+                    let t = CGFloat(i) / CGFloat(steps)
+                    let a = t * .pi * 3.8
+                    let r = t * 5.0 * scale
+                    let p = CGPoint(x: cos(a) * r, y: sin(a) * r)
+                    if i == 0 { ctx.move(to: p) } else { ctx.addLine(to: p) }
+                }
+                ctx.strokePath()
+                ctx.restoreGState()
             }
-            ctx.strokePath()
+            let normalAlpha = smoothstepUnit((dizzyRecover - 0.22) / 0.78)
+            if normalAlpha > 0.01 {
+                ctx.saveGState()
+                ctx.setAlpha(normalAlpha)
+                ctx.rotate(by: tilt)
+                ctx.setFillColor(ink)
+                let ry = 4.4 * (0.45 + 0.55 * normalAlpha) * scale
+                ctx.fillEllipse(in: CGRect(x: -4.4 * scale, y: -ry, width: 8.8 * scale, height: ry * 2))
+                ctx.restoreGState()
+            }
         case .yay:
             ctx.rotate(by: tilt)
             ctx.setFillColor(ink)
@@ -1024,7 +1076,7 @@ public enum SquishyCaperRenderer {
 
     private static func drawMouth(
         in ctx: CGContext, at pt: CGPoint, mood: SquishyCaperEngine.Mood,
-        scale: CGFloat, tilt: CGFloat, ink: CGColor
+        scale: CGFloat, tilt: CGFloat, dizzyRecover: CGFloat, ink: CGColor
     ) {
         ctx.saveGState()
         ctx.translateBy(x: pt.x, y: pt.y)
@@ -1059,10 +1111,16 @@ public enum SquishyCaperRenderer {
             ctx.setStrokeColor(ink); ctx.setLineWidth(1.8 * scale)
             ctx.strokePath()
         case .dizzy:
-            ctx.setStrokeColor(ink); ctx.setLineWidth(2.3 * scale)
-            ctx.move(to: CGPoint(x: -7.5 * scale, y: 1 * scale))
-            ctx.addQuadCurve(to: CGPoint(x: 0, y: 1 * scale), control: CGPoint(x: -3.8 * scale, y: -3 * scale))
-            ctx.addQuadCurve(to: CGPoint(x: 7.5 * scale, y: 1 * scale), control: CGPoint(x: 3.8 * scale, y: 5 * scale))
+            ctx.setStrokeColor(ink); ctx.setLineWidth(lerp(2.3, 3.2, dizzyRecover) * scale)
+            ctx.move(to: CGPoint(x: lerp(-7.5, -6.4, dizzyRecover) * scale, y: lerp(1, -0.4, dizzyRecover) * scale))
+            ctx.addQuadCurve(
+                to: CGPoint(x: 0, y: lerp(1, 2.2, dizzyRecover) * scale),
+                control: CGPoint(x: lerp(-3.8, -3.2, dizzyRecover) * scale, y: lerp(-3, 2.4, dizzyRecover) * scale)
+            )
+            ctx.addQuadCurve(
+                to: CGPoint(x: lerp(7.5, 6.4, dizzyRecover) * scale, y: lerp(1, -1.2, dizzyRecover) * scale),
+                control: CGPoint(x: lerp(3.8, 3.2, dizzyRecover) * scale, y: lerp(5, 2.0, dizzyRecover) * scale)
+            )
             ctx.strokePath()
         case .worried:
             ctx.setStrokeColor(ink); ctx.setLineWidth(2.3 * scale)

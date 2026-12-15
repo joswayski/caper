@@ -479,17 +479,14 @@ import SwiftUI
     private var scroll: NSScrollView!
     private var page: NSView?
     private var profile: AppKitProfilePresentation?
-    private var clickerHost: NSViewController?
-    private var clickerTaps = 0
-    private let clickerHint = AppKitKit.label("", size: 11, color: AppKitKit.muted)
-    private lazy var clickerSecret: NSButton = {
-        let btn = NSButton(title: "●", target: self, action: #selector(handleClickerSecret))
-        btn.isBordered = false
-        btn.font = .systemFont(ofSize: 10, weight: .bold)
-        btn.contentTintColor = NSColor(CaperTheme.green).withAlphaComponent(CaperClickerEngine.isEasterEggUnlocked ? 0.72 : 0.34)
-        btn.toolTip = CaperClickerEngine.isEasterEggUnlocked ? "Caper Clicker" : "…"
-        btn.setAccessibilityIdentifier("settings-caper-clicker-easter-egg")
-        return btn
+    private lazy var aboutCaper: AppKitSquishyCaperView = {
+        let view = AppKitSquishyCaperView()
+        view.translatesAutoresizingMaskIntoConstraints = false
+        view.isActive = false
+        view.onReportSquishes = { [weak model] squishes, flings in
+            model?.reportSquishes(squishes: squishes, flings: flings)
+        }
+        return view
     }()
 
     init(model: AppModel, whatsNew: WhatsNewModel, loginItem: CaperLoginItem, updater: AppUpdater?, onClose: @escaping () -> Void) {
@@ -583,13 +580,18 @@ import SwiftUI
         // About pane
         let buttons = row([check, notes])
         let aboutHeading = AppKitKit.label("About", size: 12, weight: .bold, color: AppKitKit.muted)
-        clickerHint.isHidden = true
-        let spacer = NSView()
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let aboutHeadRow = row([aboutHeading, clickerHint, spacer, clickerSecret])
-        aboutHeadRow.alignment = .centerY
-        let about = AppKitKit.stack([aboutHeadRow, version, buttons, status], spacing: 12)
-        AppKitKit.fillWidth(aboutHeadRow, of: about)
+        let aboutCaperWrap = NSView()
+        aboutCaperWrap.translatesAutoresizingMaskIntoConstraints = false
+        aboutCaperWrap.addSubview(aboutCaper)
+        NSLayoutConstraint.activate([
+            aboutCaper.centerXAnchor.constraint(equalTo: aboutCaperWrap.centerXAnchor),
+            aboutCaper.topAnchor.constraint(equalTo: aboutCaperWrap.topAnchor, constant: 24),
+            aboutCaper.bottomAnchor.constraint(equalTo: aboutCaperWrap.bottomAnchor, constant: -12),
+            aboutCaper.widthAnchor.constraint(equalToConstant: 120),
+            aboutCaper.heightAnchor.constraint(equalToConstant: 120),
+        ])
+        let about = AppKitKit.stack([aboutHeading, version, buttons, status, aboutCaperWrap], spacing: 12)
+        AppKitKit.fillWidth(aboutCaperWrap, of: about)
         let aboutPane = AppKitKit.stack([about], spacing: 18)
 
         categoryPanes = [
@@ -718,6 +720,11 @@ import SwiftUI
         }
         logOut.isHidden = !signedIn
         sidebarFooterRule.isHidden = !signedIn
+        syncAboutCaperActivity()
+    }
+
+    private func syncAboutCaperActivity() {
+        aboutCaper.isActive = activeCategory == .about && page == nil && view.window != nil
     }
 
     override func viewDidLoad() {
@@ -734,6 +741,7 @@ import SwiftUI
         super.viewWillAppear()
         refreshLoginItem()
         render()
+        syncAboutCaperActivity()
         if model.account != nil {
             Task { [model] in await model.loadNotificationSettings() }
             Task { [model] in await model.loadTypingStatus() }
@@ -744,6 +752,11 @@ import SwiftUI
         }
     }
 
+    override func viewDidDisappear() {
+        super.viewDidDisappear()
+        aboutCaper.isActive = false
+    }
+
     // MARK: Pages
 
     private func showPage(_ next: NSView) {
@@ -751,6 +764,7 @@ import SwiftUI
         page = next
         next.translatesAutoresizingMaskIntoConstraints = false
         shellView.isHidden = true; header.isHidden = true
+        aboutCaper.isActive = false
         // A page returns to Settings, so its header leads with Back, not ✕.
         (next as? AppKitSettingsDialog)?.header.showBack()
         view.addSubview(next)
@@ -768,44 +782,15 @@ import SwiftUI
         self.profile = profile
     }
 
-    @objc private func handleClickerSecret() {
-        if CaperClickerEngine.isEasterEggUnlocked {
-            openClicker()
-            return
-        }
-        clickerTaps += 1
-        if clickerTaps >= 3 {
-            clickerTaps = 0
-            clickerHint.stringValue = ""
-            clickerHint.isHidden = true
-            CaperClickerEngine.isEasterEggUnlocked = true
-            clickerSecret.contentTintColor = NSColor(CaperTheme.green).withAlphaComponent(0.72)
-            clickerSecret.toolTip = "Caper Clicker"
-            openClicker()
-        } else {
-            clickerHint.stringValue = clickerTaps == 1 ? "psst…" : "one more…"
-            clickerHint.isHidden = false
-        }
-    }
-
-    private func openClicker() {
-        let host = NSHostingController(rootView: CaperClickerView(model: model) { [weak self] in
-            self?.closePage()
-        })
-        addChild(host)
-        showPage(host.view)
-        self.clickerHost = host
-    }
-
     /// Back to Settings from a page; nothing when none is open.
     func closePage() {
         audioStudio.stop()
         guard let page else { return }
         self.page = nil
         if let profile { profile.stop(); profile.removeFromParent(); self.profile = nil }
-        if let clickerHost { clickerHost.removeFromParent(); self.clickerHost = nil }
         page.removeFromSuperview()
         shellView.isHidden = false; header.isHidden = false
+        syncAboutCaperActivity()
     }
 
     /// Escape: true when a page was open. The profile editor asks before
