@@ -130,6 +130,9 @@ pub struct Message {
     /// quiet line with normal message interactions (reactions, replies,
     /// threads, pins and actions, except editing).
     pub join: Option<Join>,
+    /// Written by a Caper admin (feedback team member): the ADMIN badge
+    /// after the name, as web.
+    pub admin: bool,
 }
 
 /// A join announcement's row: the newcomer's announcement id, display name and
@@ -769,6 +772,7 @@ impl Conversation {
             links: Vec::new(),
             join: None,
             call: None,
+            admin: false,
         });
     }
 }
@@ -811,6 +815,7 @@ impl Conversation {
             links: Vec::new(),
             join: None,
             call: None,
+            admin: false,
         });
     }
 }

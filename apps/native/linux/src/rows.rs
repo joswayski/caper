@@ -478,7 +478,11 @@ impl Row {
         }
         let text = self.markup.plain();
         let files = self.content.attachments.len() + usize::from(self.content.gif.is_some());
-        let mut parts = vec![self.author.clone(), self.time.clone()];
+        let mut parts = vec![self.author.clone()];
+        if self.person.admin && !self.person.is_guest {
+            parts.push("Admin".to_owned());
+        }
+        parts.push(self.time.clone());
         let text = text.trim();
         parts.extend((!text.is_empty()).then(|| text.to_owned()));
         if text.is_empty() {
@@ -1522,6 +1526,8 @@ struct Widgets {
     gutter_time: gtk::Label,
     header: gtk::Box,
     author: gtk::Label,
+    /// The ADMIN badge after a feedback team member's name, as web.
+    admin: gtk::Label,
     time: gtk::Label,
     /// "(edited)" in the header, and a grouped row's inline marker: both
     /// open the message's history.
@@ -1860,6 +1866,10 @@ fn build_widgets() -> Widgets {
     let edited_inline = marker();
     edited_inline.set_halign(gtk::Align::Start);
     let pinned = label("pinned");
+    let admin = label("admin-badge");
+    admin.set_label("ADMIN");
+    admin.set_valign(gtk::Align::Center);
+    admin.set_visible(false);
     let body = crate::markup::View::default();
     let notice = label("notice");
     notice.set_label(caper_client::mentions::FEEDBACK_NOTICE);
@@ -1929,6 +1939,7 @@ fn build_widgets() -> Widgets {
     join.append(&join_time);
     join.append(&join_pinned);
     header.append(&author);
+    header.append(&admin);
     header.append(&time);
     header.append(&edited);
     header.append(&pinned);
@@ -2077,6 +2088,7 @@ fn build_widgets() -> Widgets {
         gutter_time,
         header,
         author,
+        admin,
         time,
         edited,
         edited_inline,
@@ -2794,6 +2806,9 @@ fn fill(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handler) {
         widgets.avatar.set(images, &row.avatar);
     }
     widgets.author.set_label(&row.author);
+    widgets
+        .admin
+        .set_visible(row.person.admin && !row.person.is_guest);
     widgets.time.set_label(&row.time);
     // As web: rest on either time for its full date. A grouped row's header,
     // and so its time, is hidden: neither hovered nor read out until shown.

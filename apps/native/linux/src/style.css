@@ -913,6 +913,18 @@ label.body {
   font-size: 11px;
 }
 
+/* A feedback team member's ADMIN badge after the name, as web. */
+.admin-badge {
+  padding: 1px 4px 1px 5px;
+  border: 1px solid alpha(@caper_pin_gold, 0.55);
+  border-radius: 4px;
+  background: alpha(@caper_pin_gold, 0.1);
+  color: @caper_pin_gold;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+}
+
 /* Reactions: counted chips, terracotta when yours. */
 .reactions {
   margin-top: 5px;

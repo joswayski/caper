@@ -9880,6 +9880,7 @@ pub fn message(
         links: link_cards(m),
         join: None,
         call: None,
+        admin: m.author.admin && !m.author.is_guest,
     }
 }
 
@@ -9923,6 +9924,7 @@ fn call_row(
         links: Vec::new(),
         call: Some(call),
         join: None,
+        admin: false,
     }
 }
 

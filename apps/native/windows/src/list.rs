@@ -225,6 +225,24 @@ pub struct Header {
     pub time: IDWriteTextLayout,
     pub name_w: f32,
     pub initials: IDWriteTextLayout,
+    /// The ADMIN badge's label and pill width, after the name.
+    pub admin: Option<(IDWriteTextLayout, f32)>,
+}
+
+/// Room between the name and the ADMIN badge, and the badge and the time.
+const BADGE_GAP: f32 = 6.0;
+const BADGE_H: f32 = 15.0;
+
+impl Header {
+    /// The badge's width with its gap, or nothing without one.
+    fn badge_w(&self) -> f32 {
+        self.admin.as_ref().map_or(0.0, |(_, w)| w + BADGE_GAP)
+    }
+
+    /// Where the time starts, after the name and any badge.
+    fn time_x(&self) -> f32 {
+        BODY_X + self.name_w + 8.0 + self.badge_w()
+    }
 }
 
 /// A forward reuses ordinary text/media layouts, but never exposes actions
@@ -440,7 +458,7 @@ impl ForwardCard {
             unsafe {
                 let _ = row.text.SetMaxWidth(row.width);
                 if let Some(header) = &mut row.header {
-                    let width = (row.width - 65.0).max(1.0);
+                    let width = (row.width - 65.0 - header.badge_w()).max(1.0);
                     let _ = header.name.SetMaxWidth(width);
                     header.name_w = gfx::metrics(&header.name)
                         .widthIncludingTrailingWhitespace
@@ -1064,11 +1082,22 @@ fn build(g: &Gfx, c: &Conversation, i: usize, width: f32) -> Result<Row> {
         let initials = g.layout(&gfx::wide(&author.initials), &g.formats.initials, AVATAR)?;
         emoji::apply(&initials, &author.initials, 13.0, 1.0)?;
         unsafe { initials.SetMaxHeight(AVATAR)? };
+        // Web's pill: 9px bold gold caps, letter-spaced, 5px side padding.
+        let admin = if m.admin {
+            let l = g.layout(&gfx::wide("ADMIN"), &g.formats.admin_badge, 10_000.0)?;
+            let spaced: IDWriteTextLayout1 = l.cast()?;
+            unsafe { spaced.SetCharacterSpacing(0.0, 0.36, 0.0, text_range(0, 5))? };
+            let w = gfx::metrics(&l).widthIncludingTrailingWhitespace + 9.25;
+            Some((l, w))
+        } else {
+            None
+        };
         Some(Header {
             name_w: gfx::metrics(&name).widthIncludingTrailingWhitespace,
             name,
             time,
             initials,
+            admin,
         })
     };
     let mut reactions = Vec::new();
@@ -1344,7 +1373,7 @@ fn build(g: &Gfx, c: &Conversation, i: usize, width: f32) -> Result<Row> {
 fn place(row: &mut Row, m: &crate::model::Message) {
     if let Some(h) = &mut row.header {
         let time_w = gfx::metrics(&h.time).widthIncludingTrailingWhitespace;
-        let room = (row.width - time_w - 8.0).max(24.0);
+        let room = (row.width - time_w - 8.0 - h.badge_w()).max(24.0);
         unsafe {
             let _ = h.name.SetMaxWidth(room);
         }
@@ -1683,7 +1712,7 @@ impl Rows {
         }
         let h = row.header.as_ref().filter(|_| in_time)?;
         let m = gfx::metrics(&h.time);
-        let (x, y) = (BODY_X + h.name_w + 8.0, row.header_y + 4.0);
+        let (x, y) = (h.time_x(), row.header_y + 4.0);
         Some(rect(
             x,
             y,
@@ -1700,7 +1729,7 @@ impl Rows {
             let m = gfx::metrics(&h.time);
             let top = content_top(grouped) + row.header_y + 4.0;
             return Some((
-                BODY_X + h.name_w + 8.0,
+                h.time_x(),
                 top,
                 m.widthIncludingTrailingWhitespace,
                 m.height,
@@ -2361,13 +2390,21 @@ fn draw_content(
                 f.animated.push(media_row);
             }
             crate::text::draw(dc, &h.name, BODY_X, hy, &g.brushes.text);
-            crate::text::draw(
-                dc,
-                &h.time,
-                BODY_X + h.name_w + 8.0,
-                hy + 4.0,
-                &g.brushes.muted,
-            );
+            if let Some((l, w)) = &h.admin {
+                let gold = crate::theme::pin_gold();
+                let bx = BODY_X + h.name_w + BADGE_GAP;
+                let by = hy + (gfx::metrics(&h.name).height - BADGE_H) / 2.0;
+                let pill = rect(bx, by, bx + w, by + BADGE_H);
+                if let Ok(fill) = dc.CreateSolidColorBrush(&gfx::color(gold, 0.10), None) {
+                    fill_round(dc, pill, RADIUS_SMALL, &fill);
+                }
+                if let Ok(edge) = dc.CreateSolidColorBrush(&gfx::color(gold, 0.55), None) {
+                    stroke_round(dc, pill, RADIUS_SMALL, &edge);
+                }
+                let th = gfx::metrics(l).height;
+                crate::text::draw(dc, l, bx + 5.0, by + (BADGE_H - th) / 2.0, &g.solid(gold)?);
+            }
+            crate::text::draw(dc, &h.time, h.time_x(), hy + 4.0, &g.brushes.muted);
         }
         // A call record's phone, as the DM header's Call button draws it,
         // centred in the avatar's column on the text's first line.

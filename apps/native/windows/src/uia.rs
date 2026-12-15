@@ -1326,8 +1326,11 @@ fn row_name(c: &crate::model::Conversation, i: usize, text: Option<String>) -> S
         name.push_str("Replied to a thread. ");
     }
     name.push_str(&format!(
-        "{}, {}: {}",
-        c.members[m.author].name, m.time, text
+        "{}{}, {}: {}",
+        c.members[m.author].name,
+        if m.admin { ", Admin" } else { "" },
+        m.time,
+        text
     ));
     if m.edited_inline {
         name.push_str(" (edited)");
