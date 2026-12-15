@@ -569,11 +569,11 @@ class HighlightsTests(unittest.TestCase):
             self.assertEqual(request.get_header("Authorization"), "Bearer fake-openrouter-key")
             self.assertEqual(body["response_format"]["json_schema"]["schema"], notes.OUTPUT_SCHEMA)
             self.assertEqual(body["messages"][1]["content"], prompt_of(self.requests[-1]))
-            if body["model"] == "particle-ai/particle-1:free":
+            if body["model"] == "nvidia/nemotron-3.5-super-vl:free":
                 raise urllib.error.HTTPError(
                     "https://openrouter.ai/api/v1/chat/completions", 404, "gone", {}, io.BytesIO(b"{}")
                 )
-            self.assertEqual(body["model"], "nvidia/nemotron-3.5-super-vl:free")
+            self.assertEqual(body["model"], "baidu/ernie-5.5-flash-preview:free")
             answer = {"highlights": [highlight([newest], title="Clearer channel controls")]}
             message = {"content": json.dumps(answer)}
             return io.BytesIO(encoded({"choices": [{"finish_reason": "stop", "message": message}]}))
@@ -604,10 +604,10 @@ class HighlightsTests(unittest.TestCase):
         self.assertEqual(
             [body["model"] for body in fallback],
             [
-                "particle-ai/particle-1:free",
                 "nvidia/nemotron-3.5-super-vl:free",
-                "particle-ai/particle-1:free",
+                "baidu/ernie-5.5-flash-preview:free",
                 "nvidia/nemotron-3.5-super-vl:free",
+                "baidu/ernie-5.5-flash-preview:free",
             ],
         )
 

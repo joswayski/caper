@@ -5961,8 +5961,8 @@ flight.
   `./scripts/store-ship-dispatch-secrets.sh --profile production` (from the
   infrastructure checkout).
 - The generator defaults to `claude-opus-5-5` at `medium` effort, then
-  `gemini-4-hydrogen` at the `medium` thinking level, with free OpenRouter models (`particle-ai/particle-1:free`,
-  `nvidia/nemotron-3.5-super-vl:free`, `baidu/ernie-5.5-flash-preview:free`,
+  `gemini-4-hydrogen` at the `medium` thinking level, with free OpenRouter models
+  (`nvidia/nemotron-3.5-super-vl:free`, `baidu/ernie-5.5-flash-preview:free`,
   `openrouter/free`) tried in order as the OpenRouter fallback. Optional Actions
   variables `CAPER_RELEASE_NOTES_CLAUDE_MODEL` (a Claude model ID),
   `CAPER_RELEASE_NOTES_CLAUDE_EFFORT` (`low`, `medium`, `high`, `xhigh` or `max`),
