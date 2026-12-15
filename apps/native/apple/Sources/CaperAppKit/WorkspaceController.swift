@@ -1810,6 +1810,18 @@ import CaperCore
     // MARK: Go menu (CaperAppKitApp): quick switcher, conversation stepping, call keys
 
     func toggleQuickSwitcher() { dialogs.toggleQuickSwitcher(in: presentationParent) }
+    func toggleSearch() {
+        if let presented = presentedViewControllers?.first(where: { $0 is SearchViewController }) {
+            dismiss(presented)
+            return
+        }
+        let controller = SearchViewController(model: model) { [weak self] in
+            if let shown = self?.presentedViewControllers?.first(where: { $0 is SearchViewController }) {
+                self?.dismiss(shown)
+            }
+        }
+        presentAsSheet(controller)
+    }
     func toggleShortcutHelp() { dialogs.toggleShortcutHelp(in: presentationParent) }
     var canStepConversations: Bool { !dialogs.isShowingDialog }
     func stepConversation(forward: Bool, unreadOnly: Bool) {

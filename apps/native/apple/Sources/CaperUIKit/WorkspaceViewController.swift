@@ -404,6 +404,7 @@ final class WorkspaceViewController: UIViewController {
             return command
         }
         var commands = [
+            command("Search", "f", .command, #selector(openSearch)),
             command("Quick Switcher", "k", .command, #selector(quickSwitcher)),
             command("Previous Conversation", UIKeyCommand.inputUpArrow, .alternate, #selector(previousConversation)),
             command("Next Conversation", UIKeyCommand.inputDownArrow, .alternate, #selector(nextConversation)),
@@ -426,6 +427,12 @@ final class WorkspaceViewController: UIViewController {
     }
 
     /// ⌘K and ⌘/ open their sheet over the workspace, and close it again.
+    @objc private func openSearch() {
+        guard covering == nil, let root = view.window?.rootViewController else { return }
+        let nav = UINavigationController(rootViewController: SearchViewController(model: model))
+        root.present(nav, animated: !UIKitStyle.reduceMotion)
+    }
+
     private func toggleSheet(switcher: Bool) {
         let top = covering
         if UIKitHosting.isKeyboardSheet(top, switcher: switcher) { top?.dismiss(animated: false); return }

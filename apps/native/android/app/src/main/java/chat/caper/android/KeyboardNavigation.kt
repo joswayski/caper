@@ -145,7 +145,7 @@ internal data class SwitcherItem(
     }
 }
 
-internal enum class KeyboardSheet { SWITCHER, SHORTCUTS }
+internal enum class KeyboardSheet { SWITCHER, SEARCH, SHORTCUTS }
 
 /**
  * A hardware keyboard's navigation keys, taken ahead of the focused field only for combinations
@@ -160,6 +160,7 @@ internal fun navigationKey(event: KeyEvent, viewModel: CaperViewModel, context: 
     val inCall = VoiceCallService.state.value.phase == VoiceState.Phase.CONNECTED
     when {
         primary && !event.isAltPressed && !event.isShiftPressed && event.keyCode == KeyEvent.KEYCODE_K -> viewModel.toggleKeyboardSheet(KeyboardSheet.SWITCHER)
+        primary && !event.isAltPressed && event.keyCode == KeyEvent.KEYCODE_F -> viewModel.toggleKeyboardSheet(KeyboardSheet.SEARCH)
         primary && !event.isAltPressed && event.keyCode == KeyEvent.KEYCODE_SLASH -> viewModel.toggleKeyboardSheet(KeyboardSheet.SHORTCUTS)
         event.isAltPressed && !primary && (event.keyCode == KeyEvent.KEYCODE_DPAD_UP || event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN) ->
             viewModel.stepConversation(forward = event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN, unreadOnly = event.isShiftPressed)

@@ -1262,6 +1262,10 @@ public actor APIClient {
         return event
     }
 
+    public func search(_ query: SearchQuery) async throws -> SearchPage {
+        try await request(query.requestPath)
+    }
+
     public func media<T: Decodable, B: Encodable>(channelID: String?, operation: String, token mediaToken: String? = nil, body: B) async throws -> T {
         let root = channelID.map { "api/channels/\($0)/media" } ?? "api/media"
         return try await request("\(root)/\(operation)", method: "POST", body: body, extraHeaders: mediaToken.map { ["x-caper-media-token": $0] } ?? [:])

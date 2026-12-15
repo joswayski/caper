@@ -217,6 +217,8 @@ class CaperApi(
                 .also { require(it.message.id == message && it.message.channelId == channel) { "Message is unavailable." } }
         } catch (error: ApiException) { if (error.status == 404) null else throw error }
     }
+    suspend fun search(token: String, query: SearchQuery): SearchPage = get(query.requestPath(), token)
+
     suspend fun space(token: String, id: String): SpaceDetail = get("/api/spaces/${id.pathId()}", token)
     /** Where "joined the space" messages go (owner only): a public channel, or null to turn them off. */
     suspend fun setJoinChannel(token: String, space: String, channelId: String?): JoinChannel = request(

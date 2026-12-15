@@ -2901,6 +2901,12 @@ impl App {
     pub fn dialog_changed(&mut self) {
         let (g, w, h) = (&self.g, self.w, self.h);
         if let Some(d) = &mut self.dialog {
+            if d.is_search() {
+                let query = d.draft();
+                if let Some(live) = &mut self.live {
+                    live.run_search(&query);
+                }
+            }
             if d.kind == Kind::Profile {
                 d.profile_changed();
             }

@@ -49,8 +49,6 @@ pub mod audio_track;
 pub mod data_channel;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub mod desktop_capturer;
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-pub mod screen_audio;
 pub mod ice_candidate;
 pub mod media_stream;
 pub mod media_stream_track;
@@ -61,6 +59,8 @@ pub mod rtp_parameters;
 pub mod rtp_receiver;
 pub mod rtp_sender;
 pub mod rtp_transceiver;
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+pub mod screen_audio;
 pub mod session_description;
 pub mod stats;
 pub mod video_frame;

@@ -282,6 +282,14 @@ pub enum Command {
         target: crate::api::UnreadTarget,
         seq: String,
     },
+    /// Hybrid/multimodal search across a space, DMs, or all accessible spaces.
+    Search {
+        epoch: u64,
+        request: u64,
+        token: String,
+        query: Box<crate::search::SearchQuery>,
+        append: bool,
+    },
     /// A message link: where its message is, if this account may see it.
     /// `open`: to go there; otherwise for its card (`link_cards`).
     ResolveMessageLink {
@@ -973,6 +981,12 @@ pub enum Event {
     SwitcherSpace {
         epoch: u64,
         detail: Box<SpaceDetail>,
+    },
+    SearchCompleted {
+        epoch: u64,
+        request: u64,
+        append: bool,
+        result: Result<crate::search::SearchPage, String>,
     },
     ActivityLoaded {
         epoch: u64,
@@ -3022,6 +3036,20 @@ fn execute(api: &Api, command: Command, events: &Sender<Event>, host: &impl Host
                 .mark_unread(&token, &target, &seq)
                 .map_err(|error| error.to_string()),
             target,
+        },
+        Command::Search {
+            epoch,
+            request,
+            token,
+            query,
+            append,
+        } => Event::SearchCompleted {
+            epoch,
+            request,
+            append,
+            result: api
+                .search(&token, &query)
+                .map_err(|error| error.to_string()),
         },
         Command::ResolveMessageLink {
             epoch,

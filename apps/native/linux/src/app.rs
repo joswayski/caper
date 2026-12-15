@@ -96,9 +96,10 @@ mod roles;
 mod scheduling;
 #[path = "screens.rs"]
 mod screens;
+#[path = "switcher.rs"]
+mod search;
 #[path = "settings.rs"]
 pub(crate) mod settings;
-#[path = "switcher.rs"]
 mod switcher;
 #[path = "updates.rs"]
 mod updates;
@@ -893,6 +894,8 @@ pub struct App {
     forwarding: RefCell<forward::Forwarding>,
     /// The open quick switcher (Ctrl+K).
     switcher: RefCell<Option<switcher::Switcher>>,
+    /// The open search dialog (Ctrl+F).
+    search: RefCell<Option<search::SearchView>>,
     profile_dialog: RefCell<Option<account::ProfileDialog>>,
     /// Wakes the main loop from other threads.
     wakes: Wakes,
@@ -1233,6 +1236,7 @@ pub fn start(
         profile: RefCell::default(),
         forwarding: RefCell::default(),
         switcher: RefCell::default(),
+        search: RefCell::default(),
         profile_dialog: RefCell::default(),
         wakes,
         settings: RefCell::default(),
@@ -5890,6 +5894,7 @@ impl App {
                     | Event::OpenNotification { .. }
                     | Event::ActivityRead { .. }
                     | Event::SwitcherSpace { .. }
+                    | Event::SearchCompleted { .. }
                     | Event::Dictated { .. }
                     | Event::DraftsLoaded { .. }
                     | Event::SignedInDrafts { .. }
@@ -5952,6 +5957,14 @@ impl App {
                 }
                 Event::SwitcherSpace { epoch, detail } if epoch == self.state.borrow().epoch => {
                     self.switcher_space(*detail)
+                }
+                Event::SearchCompleted {
+                    epoch,
+                    request,
+                    append,
+                    result,
+                } if epoch == self.state.borrow().epoch => {
+                    self.on_search_completed(request, append, result)
                 }
                 Event::ActivityRead {
                     epoch,

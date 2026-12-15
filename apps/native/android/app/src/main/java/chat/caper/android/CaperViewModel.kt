@@ -2745,6 +2745,10 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Hybrid/multimodal search across spaces and DMs. */
+    internal suspend fun searchMessages(query: chat.caper.android.data.SearchQuery): chat.caper.android.data.SearchPage =
+        api.search(requireAccountToken(), query)
+
     /** Message links resolve here: `{spaceId, message}`, or null when this account can't see it. */
     suspend fun resolveMessageLink(channel: String, message: String): ForwardSource? =
         api.resolveMessageLink(requireAccountToken(), channel, message)

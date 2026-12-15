@@ -204,6 +204,7 @@ pub enum Update {
     Inbox,
     /// Another space's channels loaded for the open quick switcher.
     Switcher,
+    Search,
     /// Dictation `key`'s words, or the HTTP status of its failure.
     Dictated {
         key: u64,
@@ -829,6 +830,8 @@ pub struct Live {
     /// Other spaces' details for the open quick switcher, read again each
     /// time it opens (as on web).
     switcher_spaces: Vec<core::SpaceDetail>,
+    search_request: u64,
+    search_hits: Vec<caper_client::search::SearchHit>,
     /// The notification inbox, as every client keeps it.
     pub activity: caper_client::activity::Inbox,
     /// Where an opened notification points: its navigation, the message
@@ -1100,6 +1103,8 @@ impl Live {
             rejoin: rejoin.map(|rejoin| (rejoin, false)),
             worker,
             switcher_spaces: Vec::new(),
+            search_request: 0,
+            search_hits: Vec::new(),
             input_reported: std::time::Instant::now(),
             media,
             media_ready,
@@ -5535,6 +5540,7 @@ impl Live {
                 .collect(),
             switcher: false,
             help: false,
+            search: false,
         })
     }
 
@@ -5656,7 +5662,82 @@ impl Live {
             rows,
             switcher: true,
             help: false,
+            search: false,
         }
+    }
+
+    pub fn run_search(&mut self, query: &str) {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            self.search_hits.clear();
+            return;
+        }
+        let Some(token) = self.token.clone() else {
+            return;
+        };
+        self.search_request = self.search_request.wrapping_add(1);
+        let scope = if self.direct.is_some() {
+            caper_client::search::SearchScope::Direct
+        } else if self.space.is_some() {
+            caper_client::search::SearchScope::Space
+        } else {
+            caper_client::search::SearchScope::All
+        };
+        let req = caper_client::search::SearchQuery {
+            q: trimmed.to_owned(),
+            scope: Some(scope),
+            space_id: if scope == caper_client::search::SearchScope::Space {
+                self.space.clone()
+            } else {
+                None
+            },
+            limit: Some(25),
+            ..Default::default()
+        };
+        self.worker.send(Command::Search {
+            epoch: self.account_epoch,
+            request: self.search_request,
+            token,
+            query: Box::new(req),
+            append: false,
+        });
+    }
+
+    pub fn search_rows(&self) -> Vec<crate::browse::Row> {
+        self.search_hits
+            .iter()
+            .map(|hit| {
+                let snippet = hit
+                    .snippet
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(hit.message.content.text.as_str());
+                let detail = match hit.match_badge() {
+                    Some(badge) => {
+                        format!(
+                            "{} in {} · {badge}",
+                            hit.message.author.name,
+                            hit.location_label()
+                        )
+                    }
+                    None => format!("{} in {}", hit.message.author.name, hit.location_label()),
+                };
+                crate::browse::Row {
+                    id: hit.message.id.clone(),
+                    name: if snippet.is_empty() {
+                        hit.match_badge().unwrap_or("Attachment").into()
+                    } else {
+                        snippet.chars().take(90).collect()
+                    },
+                    private: false,
+                    joined: true,
+                    unread: false,
+                    detail,
+                    alternates: Vec::new(),
+                    target: crate::browse::Target::Message(hit.channel_id.clone()),
+                }
+            })
+            .collect()
     }
 
     /// Loads other spaces' channels for the quick switcher that just opened.
@@ -5700,6 +5781,7 @@ impl Live {
             Target::Person(username) => self.create_direct(username.clone()),
             // The shortcuts sheet's rows only describe keys.
             Target::Shortcut => {}
+            Target::Message(channel) => self.open_message_link(channel, &row.id),
         }
     }
 
@@ -9165,6 +9247,22 @@ impl Live {
                 self.switcher_spaces.push(*detail);
                 out.push(Update::Switcher);
             }
+            Event::SearchCompleted {
+                epoch,
+                request,
+                append,
+                result,
+            } if epoch == self.account_epoch && request == self.search_request => match result {
+                Ok(page) => {
+                    if append {
+                        self.search_hits.extend(page.results);
+                    } else {
+                        self.search_hits = page.results;
+                    }
+                    out.push(Update::Search);
+                }
+                Err(error) => out.push(Update::Warning(error)),
+            },
             Event::ActivityLoaded {
                 epoch,
                 request,

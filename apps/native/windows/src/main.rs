@@ -1765,6 +1765,7 @@ impl App {
                 }
                 live::Update::Inbox => self.inbox_changed(),
                 live::Update::Switcher => self.switcher_changed(),
+                live::Update::Search => self.search_changed(),
                 live::Update::Typing => {
                     self.dirty.typing = true;
                     self.need = true;
@@ -2966,6 +2967,7 @@ impl App {
         }
         match vk {
             VK_K if ctrl && !alt && !shift && !covered && !other_dialog => self.open_switcher(),
+            VK_F if ctrl && !alt && !covered && !other_dialog => self.open_search(),
             VK_OEM_2 if ctrl && !alt && !covered && !other_dialog => self.open_shortcut_help(),
             VK_UP | VK_DOWN if alt && !ctrl && !covered && self.dialog.is_none() => {
                 if let Some(live) = &mut self.live {

@@ -620,6 +620,7 @@ internal data class VoiceJoinIntent(
 
     if (homeVisible && overlay == null && settingsPage == null) when (keyboardSheet) {
         KeyboardSheet.SWITCHER -> QuickSwitcherDialog(state, viewModel, { viewModel.keyboardSheet.value = null }) { navigationOpen = false }
+        KeyboardSheet.SEARCH -> SearchDialog(state, viewModel, { viewModel.keyboardSheet.value = null }) { navigationOpen = false }
         KeyboardSheet.SHORTCUTS -> ShortcutHelpDialog { viewModel.keyboardSheet.value = null }
         null -> {}
     }

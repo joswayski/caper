@@ -63,6 +63,7 @@ pub mod reactions;
 pub mod rope;
 pub mod saved_drafts;
 pub mod scheduled;
+pub mod search;
 pub mod sign_in;
 pub mod space_glow;
 pub mod speaker_test;

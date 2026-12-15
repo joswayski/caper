@@ -560,6 +560,14 @@ impl Api {
     /// `GET /api/feedback[?before=<cursor>]`: the Caper team's inbox, newest
     /// first. Everyone else gets 404.
     /// `archived` lists only archived threads' reports.
+    pub fn search(
+        &self,
+        token: &str,
+        query: &crate::search::SearchQuery,
+    ) -> Result<crate::search::SearchPage, ApiError> {
+        self.request(Method::GET, &query.path(), Some(token), None, None)
+    }
+
     pub fn feedback(
         &self,
         token: &str,

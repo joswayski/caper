@@ -30,10 +30,13 @@ pub enum Target {
     Person(String),
     /// A line of the keyboard shortcuts sheet (Ctrl+/): opening closes it.
     Shortcut,
+    /// A message hit returned by hybrid search (Ctrl+F), holding its channel ID.
+    Message(String),
 }
 
 /// The keyboard shortcuts sheet's lines: what each does, and its keys.
 const SHORTCUTS: &[(&str, &str)] = &[
+    ("Search messages, media, and files", "Ctrl+F"),
     ("Quick switcher", "Ctrl+K"),
     (
         "Previous or next conversation",
@@ -88,12 +91,17 @@ pub struct Browse {
     pub switcher: bool,
     /// The keyboard shortcuts sheet: the switcher's list of `SHORTCUTS`.
     pub help: bool,
+    /// Hybrid message/media/file search (Ctrl+F); rows are supplied by the API.
+    pub search: bool,
 }
 
 impl Browse {
     /// The rows the search shows, as web filters them: its text without a
     /// leading `#` (people type the name as it is shown), in the name.
     pub fn shown(&self, query: &str) -> Vec<&Row> {
+        if self.search {
+            return self.rows.iter().collect();
+        }
         if self.switcher {
             let ranked = caper_client::switcher::rank(
                 self.rows.iter().map(|r| {
@@ -138,6 +146,11 @@ impl Dialog {
     /// Whether this is the keyboard shortcuts sheet.
     pub fn shortcut_help(&self) -> bool {
         self.switcher() && self.browse.as_ref().is_some_and(|b| b.help)
+    }
+
+    /// Whether this is hybrid message/media search (Ctrl+F).
+    pub fn is_search(&self) -> bool {
+        self.kind == Kind::Browse && self.browse.as_ref().is_some_and(|b| b.search)
     }
 
     /// Whether this is the quick switcher (or the shortcuts sheet, which
@@ -210,6 +223,13 @@ impl Dialog {
 
     /// The note when no row is shown.
     pub fn browse_empty(&self) -> &'static str {
+        if self.is_search() {
+            return if self.draft().trim().is_empty() {
+                "Type to search messages, photos, voice notes, and files."
+            } else {
+                "No matches."
+            };
+        }
         if self.switcher() {
             return if self.draft().trim().is_empty() {
                 "Nothing to switch to yet."
@@ -396,6 +416,7 @@ impl Dialog {
                 Target::Direct | Target::Person(_) => "@",
                 Target::Space => "\u{25C6}",
                 Target::Shortcut => "\u{2328}",
+                Target::Message(_) => "\u{1F50D}",
             };
             if mark.is_empty() {
                 let cy = y + h / 2.0;
@@ -485,7 +506,11 @@ impl Dialog {
 impl App {
     /// Ctrl+K: the quick switcher; again closes it.
     pub fn open_switcher(&mut self) {
-        if self.dialog.as_ref().is_some_and(|d| d.switcher()) {
+        if self
+            .dialog
+            .as_ref()
+            .is_some_and(|d| d.switcher() && !d.is_search() && !d.shortcut_help())
+        {
             return self.dismiss_dialog();
         }
         let Some(live) = self.live.as_mut() else {
@@ -494,6 +519,48 @@ impl App {
         live.load_switcher_spaces();
         let switcher = live.switcher();
         self.open_dialog(Dialog::browse(switcher));
+    }
+
+    /// Ctrl+F: hybrid message, media, and file search; again closes it.
+    pub fn open_search(&mut self) {
+        if self.dialog.as_ref().is_some_and(|d| d.is_search()) {
+            return self.dismiss_dialog();
+        }
+        let space = self
+            .live
+            .as_ref()
+            .and_then(|l| l.space.clone())
+            .unwrap_or_default();
+        let space_name = self
+            .live
+            .as_ref()
+            .and_then(|l| l.detail.as_ref().map(|d| d.space.name.clone()))
+            .unwrap_or_default();
+        self.open_dialog(Dialog::browse(Browse {
+            space,
+            space_name,
+            rows: Vec::new(),
+            owner: false,
+            switcher: true,
+            help: false,
+            search: true,
+        }));
+    }
+
+    /// Search results arrived from the worker: refresh the open Ctrl+F dialog.
+    pub fn search_changed(&mut self) {
+        let Some(rows) = self.live.as_ref().map(|l| l.search_rows()) else {
+            return;
+        };
+        let Some(dialog) = self.dialog.as_mut().filter(|d| d.is_search()) else {
+            return;
+        };
+        if let Some(browse) = dialog.browse.as_mut() {
+            browse.rows = rows;
+        }
+        dialog.selected = 0;
+        self.dirty.overlay = true;
+        self.need = true;
     }
 
     /// Other spaces' channels arrived: the open switcher lists them too,
@@ -505,7 +572,7 @@ impl App {
         let Some(dialog) = self
             .dialog
             .as_mut()
-            .filter(|d| d.switcher() && !d.shortcut_help())
+            .filter(|d| d.switcher() && !d.shortcut_help() && !d.is_search())
         else {
             return;
         };
@@ -552,6 +619,7 @@ impl App {
             owner: false,
             switcher: true,
             help: true,
+            search: false,
         }));
     }
 
@@ -618,6 +686,7 @@ mod tests {
             owner: false,
             switcher: false,
             help: false,
+            search: false,
         };
         let names = |q: &str| {
             browse

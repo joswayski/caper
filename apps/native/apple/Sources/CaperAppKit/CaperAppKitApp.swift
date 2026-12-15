@@ -211,6 +211,7 @@ final class CaperAppKitApp: NSObject, NSApplicationDelegate, NSMenuItemValidatio
     @objc private func zoomOut(_ sender: Any?) { rootController?.zoomBy(-1) }
     @objc private func resetZoom(_ sender: Any?) { rootController?.zoomBy(0) }
     @objc private func quickSwitcher(_ sender: Any?) { workspace?.toggleQuickSwitcher() }
+    @objc private func openSearch(_ sender: Any?) { workspace?.toggleSearch() }
     @objc private func shortcutHelp(_ sender: Any?) { workspace?.toggleShortcutHelp() }
     @objc private func previousConversation(_ sender: Any?) { workspace?.stepConversation(forward: false, unreadOnly: false) }
     @objc private func nextConversation(_ sender: Any?) { workspace?.stepConversation(forward: true, unreadOnly: false) }
@@ -286,6 +287,7 @@ final class CaperAppKitApp: NSObject, NSApplicationDelegate, NSMenuItemValidatio
         let goMenu = NSMenu(title: "Go")
         let up = String(UnicodeScalar(NSUpArrowFunctionKey)!), down = String(UnicodeScalar(NSDownArrowFunctionKey)!)
         for (title, action, key, modifiers): (String, Selector, String, NSEvent.ModifierFlags) in [
+            ("Search…", #selector(openSearch(_:)), "f", [.command]),
             ("Quick Switcher…", #selector(quickSwitcher(_:)), "k", [.command]),
             ("Previous Conversation", #selector(previousConversation(_:)), up, [.option]),
             ("Next Conversation", #selector(nextConversation(_:)), down, [.option]),

@@ -49,6 +49,7 @@ const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
     (
         "Navigation",
         &[
+            ("Search messages, media, and files", "Ctrl+F"),
             ("Quick switcher", "Ctrl+K"),
             ("Previous or next conversation", "Alt+↑ / Alt+↓"),
             (
@@ -295,6 +296,11 @@ impl App {
             gdk::Key::k if control && !alt && !shift => {
                 let app = self.clone();
                 glib::idle_add_local_once(move || app.open_switcher());
+                true
+            }
+            gdk::Key::f if control && !alt => {
+                let app = self.clone();
+                glib::idle_add_local_once(move || app.open_search());
                 true
             }
             gdk::Key::slash | gdk::Key::question if control && !alt => {
