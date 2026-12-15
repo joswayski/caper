@@ -342,7 +342,6 @@ uniform float uTiles[${MAX_TILES}];
 uniform int uCount;
 const float VEIN_THICK = ${VEIN_THICK.toFixed(1)};
 const float NAV_MARGIN = ${NAV_MARGIN.toFixed(1)};
-const float OFFSCREEN_TAIL_MAX = 145.0;
 
 float soft(float x) { float p = 1. / uScale; return sqrt(x * x + p * p) - p; }
 float ss(float e0, float e1, float x) { float t = clamp((x - e0) / (e1 - e0), 0., 1.); return t * t * (3. - 2. * t); }
@@ -413,7 +412,6 @@ void main() {
   float spOff = max(offTop, offBot);
   bool spOffBot = offBot > offTop;
   float spOffFrac = ss(0.0, uHalf * 2.0, spOff);
-  float spFar = ss(uHalf * 0.5, uHalf * 4.5, spOff);
   float spBodyVis = 1.0 - ss(uHalf * 1.35, uHalf * 2.45, spOff);
   float spGone = 1.0 - spBodyVis;
   float spVanish = (NAV_MARGIN + 8.0) * spGone * spGone * spGone;
@@ -430,7 +428,6 @@ void main() {
   float rowOff = max(rOffTop, rOffBot);
   bool rowOffBot = rOffBot > rOffTop;
   float rowOffFrac = ss(0.0, 44.0, rowOff);
-  float rowFar = ss(12.0, 96.0, rowOff);
   float rowBodyVis = 1.0 - ss(22.0, 52.0, rowOff);
   float activeOffFrac = max(spOffFrac, rowOffFrac);
   float rowBelowFoot = hasFooter ? ss(railBot - 14.0, railBot + 4.0, yC) * (1.0 - spOffFrac) : 0.0;
@@ -485,22 +482,20 @@ void main() {
         float yMidC = yC - dir * turn;
 
         // Space end: strictly bounded inside [uRailTop + 2, railBot - 2] (never crosses rail footer)
-        // and smoothly retracts into a tapered directional comet tail.
+        // and tapers smoothly all the way into the rail viewport edge.
         float spEdgeY = spOffBot ? (railBot - 2.0) : (uRailTop + 2.0);
         float spTailDir = spOffBot ? 1.0 : -1.0;
         float spAvail = max(0.0, (spEdgeY - yMidC) * spTailDir);
-        float spDesiredLen = mix(spAvail, min(spAvail, OFFSCREEN_TAIL_MAX), spFar);
         float yClampedMidS = spOffBot ? min(yMidS, spEdgeY) : max(yMidS, spEdgeY);
-        float yVeinA = spOffFrac > 0.001 ? mix(yClampedMidS, yMidC + spTailDir * spDesiredLen, spOffFrac) : yMidS;
+        float yVeinA = spOffFrac > 0.001 ? mix(yClampedMidS, yMidC + spTailDir * spAvail, spOffFrac) : yMidS;
         float spRoom = spOffFrac > 0.001 ? mix(1.0, ss(4.0, 28.0, spAvail), spOffFrac) : 1.0;
 
         // Channel end: strictly bounded inside [uHeaderH + 2, uStageH - 2].
         float rowEdgeY = rowOffBot ? (uStageH - 2.0) : (uHeaderH + 2.0);
         float rowTailDir = rowOffBot ? 1.0 : -1.0;
         float rowAvail = max(0.0, (rowEdgeY - yMidS) * rowTailDir);
-        float rowDesiredLen = mix(rowAvail, min(rowAvail, OFFSCREEN_TAIL_MAX), rowFar);
         float yClampedMidC = rowOffBot ? min(yMidC, rowEdgeY) : max(yMidC, rowEdgeY);
-        float yVeinB = rowOffFrac > 0.001 ? mix(yClampedMidC, yMidS + rowTailDir * rowDesiredLen, rowOffFrac) : yMidC;
+        float yVeinB = rowOffFrac > 0.001 ? mix(yClampedMidC, yMidS + rowTailDir * rowAvail, rowOffFrac) : yMidC;
         float rowRoom = rowOffFrac > 0.001 ? mix(1.0, ss(4.0, 28.0, rowAvail), rowOffFrac) : 1.0;
 
         if (spOffFrac > 0.001 && rowBodyVis > 0.01) {
@@ -513,8 +508,8 @@ void main() {
         }
         alongMax = max(spAlong * spOffFrac, rowAlong * rowOffFrac);
 
-        float spW = mix(1.0, 0.72 * pow(max(0.0, 1.0 - ss(0.0, 0.90, spAlong)), 1.45), spOffFrac);
-        float rowW = mix(1.0, 0.72 * pow(max(0.0, 1.0 - ss(0.0, 0.90, rowAlong)), 1.45), rowOffFrac);
+        float spW = mix(1.0, 0.85 * pow(max(0.0, 1.0 - ss(0.28, 1.0, spAlong)), 1.05), spOffFrac);
+        float rowW = mix(1.0, 0.85 * pow(max(0.0, 1.0 - ss(0.28, 1.0, rowAlong)), 1.05), rowOffFrac);
         float conduitThick = mix(VEIN_THICK, 10.0, gooSoft) * bridgeVis * spW * rowW * spRoom * rowRoom;
 
         float elbowTuck = ss(0.05, 0.65, spOffFrac);
@@ -543,19 +538,19 @@ void main() {
 
         float spFade = 1.0;
         if (spOffFrac > 0.001) {
-          float tCurve = 1.0 - ss(0.04, 0.88, spAlong);
+          float tCurve = 1.0 - ss(0.38, 1.0, spAlong);
           float edgeFeather = spOffBot
-            ? (1.0 - ss(railBot - 22.0, railBot - 1.0, p.y))
-            : ss(uRailTop + 1.0, uRailTop + 22.0, p.y);
-          spFade = mix(1.0, tCurve * tCurve, spOffFrac) * edgeFeather * spRoom;
+            ? (1.0 - ss(railBot - 34.0, railBot - 1.0, p.y))
+            : ss(uRailTop + 1.0, uRailTop + 34.0, p.y);
+          spFade = mix(1.0, pow(max(0.0, tCurve), 1.20), spOffFrac) * edgeFeather * spRoom;
         }
         float rowFade = 1.0;
         if (rowOffFrac > 0.001) {
-          float tCurve = 1.0 - ss(0.04, 0.88, rowAlong);
+          float tCurve = 1.0 - ss(0.38, 1.0, rowAlong);
           float edgeFeather = rowOffBot
-            ? (1.0 - ss(uStageH - 22.0, uStageH - 1.0, p.y))
-            : ss(uHeaderH + 1.0, uHeaderH + 22.0, p.y);
-          rowFade = mix(1.0, tCurve * tCurve, rowOffFrac) * edgeFeather * rowRoom;
+            ? (1.0 - ss(uStageH - 34.0, uStageH - 1.0, p.y))
+            : ss(uHeaderH + 1.0, uHeaderH + 34.0, p.y);
+          rowFade = mix(1.0, pow(max(0.0, tCurve), 1.20), rowOffFrac) * edgeFeather * rowRoom;
         }
         tailFade = spFade * rowFade;
       } else {

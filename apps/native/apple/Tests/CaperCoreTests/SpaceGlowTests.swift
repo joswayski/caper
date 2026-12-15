@@ -267,14 +267,17 @@ final class SpaceGlowTests: XCTestCase {
         XCTAssertEqual(SpaceGlow.shadeNav(underFooter, 59.5, 520, 0.5)[3], 0)
         XCTAssertEqual(SpaceGlow.shadeNav(underFooter, 78, 500, 0.5)[3], 0)
         XCTAssertGreaterThan(SpaceGlow.shadeNav(underFooter, 168, 140, 0.5)[3], 0.85)
-        // Off-screen space retracts into a tapered comet tail that fades smoothly to zero above railBottom.
+        // Off-screen space draws a tapered comet tail reaching smoothly into railBottom and hitting zero at the edge.
         let nearRow = SpaceGlow.shadeNav(underFooter, 59.5, 175, 0.5)[3]
-        let midTail = SpaceGlow.shadeNav(underFooter, 59.5, 250, 0.5)[3]
-        let aboveFooter = SpaceGlow.shadeNav(underFooter, 59.5, 466, 0.5)[3]
+        let midTail = SpaceGlow.shadeNav(underFooter, 59.5, 310, 0.5)[3]
+        let lowerTail = SpaceGlow.shadeNav(underFooter, 59.5, 420, 0.5)[3]
+        let atFooter = SpaceGlow.shadeNav(underFooter, 59.5, 469, 0.5)[3]
         XCTAssertGreaterThan(nearRow, 0.4)
         XCTAssertGreaterThan(nearRow, midTail)
-        XCTAssertGreaterThan(midTail, aboveFooter)
-        XCTAssertLessThan(aboveFooter, 0.05)
+        XCTAssertGreaterThan(midTail, lowerTail)
+        XCTAssertGreaterThan(lowerTail, 0.05)
+        XCTAssertGreaterThan(lowerTail, atFooter)
+        XCTAssertLessThan(atFooter, 0.01)
         // Outer haze drops to zero before NAV_MARGIN and at the outer edge (no hard box cutoff).
         XCTAssertLessThan(SpaceGlow.shadeNav(underFooter, 168, 140 + 16 + 24, 0.5)[3], 1e-4)
         XCTAssertLessThan(SpaceGlow.shadeNav(underFooter, underFooter.totalWidth - 0.1, 140, 0.5)[3], 1e-3)
@@ -282,7 +285,7 @@ final class SpaceGlowTests: XCTestCase {
             let band = SpaceGlow.navBand(underFooter, xStart: x0, xEnd: x1)
             XCTAssertNotNil(band)
             if let (_, bot) = band {
-                XCTAssertGreaterThan(bot, 200)
+                XCTAssertGreaterThanOrEqual(bot, 450)
                 XCTAssertLessThanOrEqual(bot, 500)
             }
         }

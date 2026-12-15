@@ -1104,10 +1104,6 @@ impl DeformedBody {
     }
 }
 
-/// Maximum length (in points) of the tapered directional comet tail once a space
-/// or channel has scrolled far off-screen.
-const OFFSCREEN_TAIL_MAX: f32 = 145.0;
-
 struct NavScene<'a> {
     f: &'a NavFrame<'a>,
     pixel: f32,
@@ -1223,7 +1219,6 @@ impl<'a> NavScene<'a> {
         let sp_off = off_top.max(off_bot);
         let sp_off_bot = off_bot > off_top;
         let sp_off_frac = smoothstep(0.0, f.tile_half * 2.0, sp_off);
-        let sp_far = smoothstep(f.tile_half * 0.5, f.tile_half * 4.5, sp_off);
         let sp_body_vis = 1.0 - smoothstep(f.tile_half * 1.35, f.tile_half * 2.45, sp_off);
         let sp_vanish = {
             let gone = 1.0 - sp_body_vis;
@@ -1235,7 +1230,6 @@ impl<'a> NavScene<'a> {
         let row_off = r_off_top.max(r_off_bot);
         let row_off_bot = r_off_bot > r_off_top;
         let row_off_frac = smoothstep(0.0, 44.0, row_off);
-        let row_far = smoothstep(12.0, 96.0, row_off);
         let row_body_vis = 1.0 - smoothstep(22.0, 52.0, row_off);
         let row_vanish_total = row_vanish(row_pres * row_body_vis);
 
@@ -1303,7 +1297,7 @@ impl<'a> NavScene<'a> {
         let y_mid_c = y_c - dir * turn;
 
         // Space end: strictly bounded inside [rail_top + 2, rail_bottom - 2] so an off-screen
-        // space never leaks past the pinned rail footer; retracts into a tapered comet tail.
+        // space never leaks past the pinned rail footer; tapers smoothly into the viewport edge.
         let sp_edge_y = if sp_off_bot {
             rail_bottom - 2.0
         } else {
@@ -1311,7 +1305,6 @@ impl<'a> NavScene<'a> {
         };
         let sp_tail_dir = if sp_off_bot { 1.0 } else { -1.0 };
         let sp_avail = ((sp_edge_y - y_mid_c) * sp_tail_dir).max(0.0);
-        let sp_desired_len = mix(sp_avail, sp_avail.min(OFFSCREEN_TAIL_MAX), sp_far);
         let y_clamped_mid_s = if sp_off_bot {
             y_mid_s.min(sp_edge_y)
         } else {
@@ -1320,7 +1313,7 @@ impl<'a> NavScene<'a> {
         let y_vein_a = if sp_off_frac > 0.001 {
             mix(
                 y_clamped_mid_s,
-                y_mid_c + sp_tail_dir * sp_desired_len,
+                y_mid_c + sp_tail_dir * sp_avail,
                 sp_off_frac,
             )
         } else {
@@ -1340,7 +1333,6 @@ impl<'a> NavScene<'a> {
         };
         let row_tail_dir = if row_off_bot { 1.0 } else { -1.0 };
         let row_avail = ((row_edge_y - y_mid_s) * row_tail_dir).max(0.0);
-        let row_desired_len = mix(row_avail, row_avail.min(OFFSCREEN_TAIL_MAX), row_far);
         let y_clamped_mid_c = if row_off_bot {
             y_mid_c.min(row_edge_y)
         } else {
@@ -1349,7 +1341,7 @@ impl<'a> NavScene<'a> {
         let y_vein_b = if row_off_frac > 0.001 {
             mix(
                 y_clamped_mid_c,
-                y_mid_s + row_tail_dir * row_desired_len,
+                y_mid_s + row_tail_dir * row_avail,
                 row_off_frac,
             )
         } else {
@@ -1573,39 +1565,39 @@ impl<'a> NavScene<'a> {
 
         let sp_w = mix(
             1.0,
-            0.72 * (1.0 - smoothstep(0.0, 0.90, line.sp_along))
+            0.85 * (1.0 - smoothstep(0.28, 1.0, line.sp_along))
                 .max(0.0)
-                .powf(1.45),
+                .powf(1.05),
             self.sp_off_frac,
         );
         let row_w = mix(
             1.0,
-            0.72 * (1.0 - smoothstep(0.0, 0.90, line.row_along))
+            0.85 * (1.0 - smoothstep(0.28, 1.0, line.row_along))
                 .max(0.0)
-                .powf(1.45),
+                .powf(1.05),
             self.row_off_frac,
         );
         line.conduit_thick = self.conduit_thick * sp_w * row_w;
 
         let sp_fade = if self.sp_off_frac > 0.001 {
-            let t_curve = 1.0 - smoothstep(0.04, 0.88, line.sp_along);
+            let t_curve = 1.0 - smoothstep(0.38, 1.0, line.sp_along);
             let edge_feather = if self.sp_off_bot {
-                1.0 - smoothstep(self.rail_bottom - 22.0, self.rail_bottom - 1.0, py)
+                1.0 - smoothstep(self.rail_bottom - 34.0, self.rail_bottom - 1.0, py)
             } else {
-                smoothstep(self.rail_top + 1.0, self.rail_top + 22.0, py)
+                smoothstep(self.rail_top + 1.0, self.rail_top + 34.0, py)
             };
-            mix(1.0, t_curve * t_curve, self.sp_off_frac) * edge_feather * self.sp_room
+            mix(1.0, t_curve.max(0.0).powf(1.20), self.sp_off_frac) * edge_feather * self.sp_room
         } else {
             1.0
         };
         let row_fade = if self.row_off_frac > 0.001 {
-            let t_curve = 1.0 - smoothstep(0.04, 0.88, line.row_along);
+            let t_curve = 1.0 - smoothstep(0.38, 1.0, line.row_along);
             let edge_feather = if self.row_off_bot {
-                1.0 - smoothstep(self.f.stage_height - 22.0, self.f.stage_height - 1.0, py)
+                1.0 - smoothstep(self.f.stage_height - 34.0, self.f.stage_height - 1.0, py)
             } else {
-                smoothstep(self.f.header_height + 1.0, self.f.header_height + 22.0, py)
+                smoothstep(self.f.header_height + 1.0, self.f.header_height + 34.0, py)
             };
-            mix(1.0, t_curve * t_curve, self.row_off_frac) * edge_feather * self.row_room
+            mix(1.0, t_curve.max(0.0).powf(1.20), self.row_off_frac) * edge_feather * self.row_room
         } else {
             1.0
         };
@@ -1907,12 +1899,15 @@ pub fn nav_band(frame: &NavFrame, x_start: f32, x_end: f32) -> Option<(f32, f32)
     if scene.sp_pres > 0.005 && scene.sp_body_vis > 0.005 {
         let ry = scene.space_body.half_h + scene.space_body.bulge + NAV_MARGIN;
         let rx = scene.space_body.half_w + scene.space_body.bulge + NAV_MARGIN;
-        include(
-            scene.space_body.by - ry,
-            scene.space_body.by + ry,
-            scene.space_body.cx - rx,
-            scene.space_body.cx + rx,
-        );
+        let y0 = scene.space_body.by - ry;
+        let y1 = if scene.has_footer {
+            (scene.space_body.by + ry).min(scene.rail_bottom)
+        } else {
+            scene.space_body.by + ry
+        };
+        if y0 < y1 {
+            include(y0, y1, scene.space_body.cx - rx, scene.space_body.cx + rx);
+        }
     }
     if scene.row_pres > 0.005 && scene.row_body_vis > 0.005 {
         let ry = scene.row_body.half_h + scene.row_body.bulge + NAV_MARGIN;
@@ -2402,31 +2397,31 @@ mod tests {
 
     #[test]
     fn nav_offscreen_fade_is_gradual_and_monotonic() {
-        // Scrolling the active space progressively above the viewport retracts the conduit
-        // into a sleek tapered comet tail that fades smoothly and monotonically to zero.
+        // Scrolling the active space above the viewport turns the conduit into an edge-reaching
+        // tapered comet tail that fades smoothly and monotonically into the top rail edge.
         let sample = |space_y: f32, py: f32| {
             shade_nav(&nav_frame(space_y, 260.0, 1.0, 1.0), 59.5, py, 0.5)[3]
         };
-        let a_in = sample(20.0, 60.0);
-        let a_just_off = sample(-25.0, 60.0);
-        let a_far = sample(-200.0, 60.0);
+        let a_in = sample(20.0, 45.0);
+        let a_just_off = sample(-25.0, 45.0);
+        let a_far = sample(-200.0, 45.0);
         assert!(
-            a_in > a_just_off && a_just_off > a_far && a_far < 0.01,
+            a_in > a_just_off && a_just_off > a_far && a_far > 0.05,
             "{a_in} {a_just_off} {a_far}"
         );
-        // Far off-screen: the comet tail tapers monotonically from the channel elbow upward
-        // and reaches zero well before the top rail edge.
+        // Far off-screen: the comet tail reaches toward the top rail edge, tapering monotonically
+        // from the channel elbow and dissolving cleanly to zero at the edge.
         let near_row = sample(-200.0, 230.0);
-        let mid_tail = sample(-200.0, 175.0);
-        let past_tip = sample(-200.0, 95.0);
-        let near_edge = sample(-200.0, 10.0);
+        let mid_tail = sample(-200.0, 130.0);
+        let near_tip = sample(-200.0, 40.0);
+        let at_edge = sample(-200.0, 2.0);
         assert!(
             near_row > 0.45
                 && near_row > mid_tail
-                && mid_tail > past_tip
-                && past_tip < 0.05
-                && near_edge < 0.01,
-            "{near_row} {mid_tail} {past_tip} {near_edge}"
+                && mid_tail > near_tip
+                && near_tip > 0.05
+                && at_edge < 0.01,
+            "{near_row} {mid_tail} {near_tip} {at_edge}"
         );
         // Outer haze hits zero inside NAV_MARGIN (no rectangular box cliff) and at outer edges.
         let f = nav_frame(27.0, 140.0, 1.0, 1.0);
@@ -2456,22 +2451,25 @@ mod tests {
         assert_eq!(shade_nav(&under_footer, 59.5, 520.0, 0.5)[3], 0.0);
         assert_eq!(shade_nav(&under_footer, 78.0, 500.0, 0.5)[3], 0.0);
         let a_near_row = shade_nav(&under_footer, 59.5, 175.0, 0.5)[3];
-        let a_mid = shade_nav(&under_footer, 59.5, 250.0, 0.5)[3];
-        let a_above_footer = shade_nav(&under_footer, 59.5, 466.0, 0.5)[3];
+        let a_mid = shade_nav(&under_footer, 59.5, 310.0, 0.5)[3];
+        let a_lower = shade_nav(&under_footer, 59.5, 420.0, 0.5)[3];
+        let a_at_footer = shade_nav(&under_footer, 59.5, 469.0, 0.5)[3];
         assert!(
             a_near_row > 0.4
                 && a_near_row > a_mid
-                && a_mid > a_above_footer
-                && a_above_footer < 0.05,
-            "expected monotonic taper ending above rail_bottom: {a_near_row} {a_mid} {a_above_footer}"
+                && a_mid > a_lower
+                && a_lower > 0.05
+                && a_lower > a_at_footer
+                && a_at_footer < 0.01,
+            "expected monotonic taper reaching rail_bottom and fading cleanly to zero: {a_near_row} {a_mid} {a_lower} {a_at_footer}"
         );
         // Active channel near the top stays fully lit.
         assert!(shade_nav(&under_footer, 170.0, 140.0, 0.5)[3] > 0.85);
-        // Rail and sidebar bands stay cleanly bounded above the footer.
+        // Rail and sidebar bands reach rail_bottom without spanning the footer.
         for (x0, x1) in [(0.0, 60.0), (60.0, 290.0)] {
             let (_, b_bot) = nav_band(&under_footer, x0, x1).expect("expected band");
             assert!(
-                b_bot > 200.0 && b_bot <= 500.0,
+                (450.0..=500.0).contains(&b_bot),
                 "unexpected band for {x0}..{x1}: {b_bot}"
             );
         }
