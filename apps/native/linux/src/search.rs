@@ -64,7 +64,7 @@ impl App {
         let debounce_source: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
 
         let window = gtk::Window::builder()
-            .transient_for(&self.window)
+            .transient_for(&self.ui.window)
             .modal(true)
             .decorated(false)
             .default_width(640)
