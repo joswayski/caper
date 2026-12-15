@@ -5,6 +5,7 @@
 //! `audio-preferences-v1`. A child of `app`.
 
 use super::{App, clear};
+use crate::images::Icon;
 use crate::ui::label;
 use caper_client::voice::{MicrophoneState, VoiceOperation};
 use caper_client::voice_note::{self, StrataMeter, StrataSeed, StrataTheme};
@@ -27,7 +28,6 @@ pub(super) struct AudioDialog {
     speaker_error: gtk::Label,
     device_error: gtk::Label,
     refresh: gtk::Button,
-    title: gtk::Label,
     elapsed: gtk::Label,
     strength: gtk::Scale,
     strength_value: gtk::Label,
@@ -40,13 +40,17 @@ pub(super) struct AudioDialog {
     mode_box: gtk::Box,
     natural_button: gtk::Button,
     enhanced_button: gtk::Button,
-    silent_error: gtk::Label,
     sample_mode: Rc<Cell<bool>>,
+    scrubbing: Rc<Cell<Option<f32>>>,
     strata: Rc<RefCell<StrataMeter>>,
     /// Set while the panel itself moves a control, so its handler skips.
     syncing: Rc<Cell<bool>>,
     /// Animation timer, armed only while recording, playing, or testing speakers.
     meter_timer: RefCell<Option<glib::SourceId>>,
+    /// Last rendered button face keys so 30 fps ticks don't rebuild widget children.
+    speaker_face: RefCell<String>,
+    mic_face: RefCell<String>,
+    play_face: RefCell<String>,
 }
 
 struct Picker {
@@ -131,11 +135,39 @@ impl App {
         scale
     }
 
+    fn set_audio_button(
+        &self,
+        button: &gtk::Button,
+        cache: &RefCell<String>,
+        icon: Option<(Icon, &str, i32)>,
+        text: &str,
+    ) {
+        let key = format!(
+            "{}|{text}",
+            icon.map(|(i, c, s)| format!("{i:?}:{c}:{s}"))
+                .unwrap_or_default()
+        );
+        if *cache.borrow() == key {
+            return;
+        }
+        *cache.borrow_mut() = key;
+        if let Some((icon, color, size)) = icon {
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            row.set_halign(gtk::Align::Center);
+            row.append(&self.images.icon_image(icon, color, size));
+            row.append(&gtk::Label::new(Some(text)));
+            button.set_child(Some(&row));
+        } else {
+            button.set_label(text);
+        }
+    }
+
     /// Builds the unified Voice & audio panel for embedding in Settings.
     pub(super) fn build_audio_panel(self: &Rc<Self>, window: &gtk::Window) -> gtk::Box {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 14);
         let syncing = Rc::new(Cell::new(false));
         let sample_mode = Rc::new(Cell::new(false));
+        let scrubbing: Rc<Cell<Option<f32>>> = Rc::new(Cell::new(None));
         let strata = Rc::new(RefCell::new(StrataMeter::new(StrataTheme::Prismatic)));
 
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -153,6 +185,7 @@ impl App {
         let mut pickers = Vec::new();
         let mut gains = Vec::new();
         let speaker_test = gtk::Button::with_label("Test speakers");
+        speaker_test.set_valign(gtk::Align::Start);
         let speaker_error = label(
             "Couldn’t play test audio. Check your output device and try again.",
             &["error", "small"],
@@ -188,11 +221,6 @@ impl App {
                 self.voice.borrow().preferences.master_percent
             }));
             card.append(&gain);
-            if !input {
-                speaker_test.set_halign(gtk::Align::Start);
-                card.append(&speaker_test);
-                card.append(&speaker_error);
-            }
             columns.append(&card);
             let weak = Rc::downgrade(self);
             let guard = syncing.clone();
@@ -258,7 +286,7 @@ impl App {
         device_error.set_xalign(0.0);
         root.append(&device_error);
 
-        // Unified Microphone check studio card.
+        // Unified Sound check card (Speaker test + Microphone check + Voice enhancement).
         let studio = gtk::Box::new(gtk::Orientation::Vertical, 12);
         studio.add_css_class("audio-panel");
         studio.add_css_class("audio-studio");
@@ -266,24 +294,34 @@ impl App {
         let studio_head = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         let studio_copy = gtk::Box::new(gtk::Orientation::Vertical, 2);
         studio_copy.set_hexpand(true);
-        let title = label("Microphone check", &["strong"]);
+        let title = label("Sound check", &["strong"]);
         title.set_xalign(0.0);
         studio_copy.append(&title);
         let subtitle = label(
-            "Only you can hear this. Compare Natural and Enhanced audio.",
+            "Only you can hear this. Test your speakers or compare Natural and Enhanced mic audio.",
             &["muted", "small"],
         );
         subtitle.set_wrap(true);
         subtitle.set_xalign(0.0);
         studio_copy.append(&subtitle);
         studio_head.append(&studio_copy);
+        studio_head.append(&speaker_test);
+        studio.append(&studio_head);
+        studio.append(&speaker_error);
 
+        studio.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+
+        let mic_head = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        let mic_label = label("Microphone check", &["small", "strong"]);
+        mic_label.set_hexpand(true);
+        mic_label.set_xalign(0.0);
+        mic_head.append(&mic_label);
         let elapsed = label("", &["muted", "small"]);
         elapsed.set_valign(gtk::Align::Center);
         elapsed.set_xalign(1.0);
         elapsed.set_width_request(84);
-        studio_head.append(&elapsed);
-        studio.append(&studio_head);
+        mic_head.append(&elapsed);
+        studio.append(&mic_head);
 
         // One unified Multi-strata waveform stage (live + scrubbable playback).
         let wave_overlay = gtk::Overlay::new();
@@ -302,12 +340,21 @@ impl App {
         {
             let weak = Rc::downgrade(self);
             let mode_ref = sample_mode.clone();
+            let scrub_ref = scrubbing.clone();
             let strata_ref = strata.clone();
             wave.set_draw_func(move |_, cr, width, height| {
                 let Some(app) = weak.upgrade() else {
                     return;
                 };
                 let voice = app.voice.borrow();
+                let draw_resting = || {
+                    let mid = f64::from(height) / 2.0;
+                    cr.set_source_rgba(0.55, 0.62, 0.68, 0.25);
+                    cr.set_line_width(1.5);
+                    cr.move_to(12.0, mid);
+                    cr.line_to(f64::from(width) - 12.0, mid);
+                    let _ = cr.stroke();
+                };
                 match &voice.microphone {
                     MicrophoneState::Recording(_) => {
                         let reduced =
@@ -316,9 +363,13 @@ impl App {
                         let (frac, t) = meter.step(Instant::now(), reduced);
                         super::recording::draw_strata_cairo(cr, width, height, &meter, frac, t);
                     }
-                    MicrophoneState::Ready(_)
-                    | MicrophoneState::Playing { .. }
-                    | MicrophoneState::Processing(_) => {
+                    MicrophoneState::Ready(rec)
+                    | MicrophoneState::Playing { recorded: rec, .. }
+                    | MicrophoneState::Processing(rec) => {
+                        if rec.silent {
+                            draw_resting();
+                            return;
+                        }
                         let enhanced = mode_ref.get();
                         let peaks = if enhanced && !voice.enhanced_waveform.is_empty() {
                             &voice.enhanced_waveform
@@ -328,46 +379,112 @@ impl App {
                             &voice.enhanced_waveform
                         };
                         let seed = StrataSeed::from_waveform(peaks);
-                        let progress =
-                            if matches!(voice.microphone, MicrophoneState::Playing { .. }) {
+                        let scrub = scrub_ref.get();
+                        let playing = matches!(voice.microphone, MicrophoneState::Playing { .. });
+                        let show_playhead = scrub.is_some() || playing;
+                        let progress = scrub.unwrap_or_else(|| {
+                            if playing {
                                 voice.mic_playback_progress()
                             } else {
                                 0.0
-                            };
+                            }
+                        });
                         super::recording::draw_preview_cairo(
-                            cr, width, height, peaks, progress, &seed,
+                            cr,
+                            width,
+                            height,
+                            peaks,
+                            progress,
+                            &seed,
+                            show_playhead,
                         );
                     }
                     MicrophoneState::Idle
                     | MicrophoneState::Preparing
                     | MicrophoneState::Finishing => {
-                        let mid = f64::from(height) / 2.0;
-                        cr.set_source_rgba(0.55, 0.62, 0.68, 0.25);
-                        cr.set_line_width(1.5);
-                        cr.move_to(12.0, mid);
-                        cr.line_to(f64::from(width) - 12.0, mid);
-                        let _ = cr.stroke();
+                        draw_resting();
                     }
                 }
             });
         }
         {
-            let seek_at = {
-                let weak = Rc::downgrade(self);
-                let mode_ref = sample_mode.clone();
+            let frac_at = {
                 let wave_ref = wave.downgrade();
-                Rc::new(move |x: f64| {
+                Rc::new(move |x: f64| -> Option<f32> {
+                    let area = wave_ref.upgrade()?;
+                    let w = f64::from(area.width());
+                    if w <= 0.0 {
+                        return None;
+                    }
+                    Some((x / w).clamp(0.0, 0.99) as f32)
+                })
+            };
+            let drag = gtk::GestureDrag::new();
+            let origin = Rc::new(Cell::new(0.0f64));
+            {
+                let weak = Rc::downgrade(self);
+                let scrub_ref = scrubbing.clone();
+                let origin_begin = origin.clone();
+                let frac_begin = frac_at.clone();
+                drag.connect_drag_begin(move |_, x, _| {
+                    origin_begin.set(x);
                     let Some(app) = weak.upgrade() else {
                         return;
                     };
-                    let Some(area) = wave_ref.upgrade() else {
+                    let Some(frac) = frac_begin(x) else {
                         return;
                     };
-                    let w = f64::from(area.width());
-                    if w <= 0.0 {
+                    let can_scrub = {
+                        let mut voice = app.voice.borrow_mut();
+                        let ok = match voice.microphone {
+                            MicrophoneState::Ready(rec)
+                            | MicrophoneState::Playing { recorded: rec, .. }
+                            | MicrophoneState::Processing(rec) => !rec.silent,
+                            _ => false,
+                        };
+                        if ok && matches!(voice.microphone, MicrophoneState::Playing { .. }) {
+                            voice.pause_mic_playback_for_scrub(frac);
+                        }
+                        ok
+                    };
+                    if can_scrub {
+                        scrub_ref.set(Some(frac));
+                        app.render_audio();
+                    }
+                });
+            }
+            {
+                let weak = Rc::downgrade(self);
+                let scrub_ref = scrubbing.clone();
+                let origin_update = origin.clone();
+                let frac_update = frac_at.clone();
+                drag.connect_drag_update(move |_, dx, _| {
+                    if scrub_ref.get().is_none() {
                         return;
                     }
-                    let frac = (x / w).clamp(0.0, 0.99) as f32;
+                    let Some(app) = weak.upgrade() else {
+                        return;
+                    };
+                    if let Some(frac) = frac_update(origin_update.get() + dx) {
+                        scrub_ref.set(Some(frac));
+                        app.render_audio();
+                    }
+                });
+            }
+            {
+                let weak = Rc::downgrade(self);
+                let mode_ref = sample_mode.clone();
+                let scrub_ref = scrubbing.clone();
+                let origin_end = origin.clone();
+                let frac_end = frac_at.clone();
+                drag.connect_drag_end(move |_, dx, _| {
+                    let Some(prev) = scrub_ref.take() else {
+                        return;
+                    };
+                    let Some(app) = weak.upgrade() else {
+                        return;
+                    };
+                    let frac = frac_end(origin_end.get() + dx).unwrap_or(prev);
                     {
                         let mut voice = app.voice.borrow_mut();
                         if matches!(
@@ -380,20 +497,8 @@ impl App {
                         }
                     }
                     app.render_audio();
-                })
-            };
-            let drag = gtk::GestureDrag::new();
-            let origin = Rc::new(Cell::new(0.0f64));
-            let origin_begin = origin.clone();
-            let seek_begin = seek_at.clone();
-            drag.connect_drag_begin(move |_, x, _| {
-                origin_begin.set(x);
-                seek_begin(x);
-            });
-            let origin_update = origin.clone();
-            drag.connect_drag_update(move |_, dx, _| {
-                seek_at(origin_update.get() + dx);
-            });
+                });
+            }
             wave.add_controller(drag);
         }
 
@@ -414,7 +519,7 @@ impl App {
         controls_spacer.set_hexpand(true);
         controls_bar.append(&controls_spacer);
 
-        let controls_hint = label("Only you can hear this", &["muted", "small"]);
+        let controls_hint = label("Up to 30s", &["muted", "small"]);
         controls_hint.set_valign(gtk::Align::Center);
         controls_bar.append(&controls_hint);
 
@@ -427,15 +532,6 @@ impl App {
         mode_box.append(&enhanced_button);
         controls_bar.append(&mode_box);
         studio.append(&controls_bar);
-
-        let silent_error = label(
-            "No audio detected. Check your microphone and try again.",
-            &["error", "small"],
-        );
-        silent_error.set_wrap(true);
-        silent_error.set_xalign(0.0);
-        silent_error.set_visible(false);
-        studio.append(&silent_error);
 
         let microphone_error = label("", &["error", "small"]);
         microphone_error.set_wrap(true);
@@ -452,6 +548,13 @@ impl App {
         let strength_value = label("", &["small", "strong", "accent"]);
         top.append(&strength_value);
         studio.append(&top);
+        let enhance_desc = label(
+            "Cuts low rumble, evens out volume, and boosts vocal clarity.",
+            &["muted", "small"],
+        );
+        enhance_desc.set_wrap(true);
+        enhance_desc.set_xalign(0.0);
+        studio.append(&enhance_desc);
         let strength = slider(0.0, 100.0);
         strength.set_draw_value(false);
         strength.set_value(f64::from(
@@ -489,9 +592,11 @@ impl App {
         });
         let weak = Rc::downgrade(self);
         let mode_ref = sample_mode.clone();
+        let scrub_ref = scrubbing.clone();
         let strata_ref = strata.clone();
         microphone_button.connect_clicked(move |_| {
             if let Some(app) = weak.upgrade() {
+                scrub_ref.set(None);
                 {
                     let mut voice = app.voice.borrow_mut();
                     if matches!(voice.microphone, MicrophoneState::Recording(_)) {
@@ -576,7 +681,6 @@ impl App {
                 speaker_error,
                 device_error,
                 refresh,
-                title,
                 elapsed,
                 strength,
                 strength_value,
@@ -589,11 +693,14 @@ impl App {
                 mode_box,
                 natural_button,
                 enhanced_button,
-                silent_error,
                 sample_mode,
+                scrubbing,
                 strata,
                 syncing,
                 meter_timer: RefCell::default(),
+                speaker_face: RefCell::default(),
+                mic_face: RefCell::default(),
+                play_face: RefCell::default(),
             });
             self.render_audio();
         }
@@ -768,15 +875,25 @@ impl App {
         let device_error = voice.device_error.clone().unwrap_or_default();
         dialog.device_error.set_label(&device_error);
         dialog.device_error.set_visible(!device_error.is_empty());
-        dialog.speaker_test.set_label(if voice.speaker_testing {
-            "Stop speaker test"
-        } else {
-            "Test speakers"
-        });
+        self.set_audio_button(
+            &dialog.speaker_test,
+            &dialog.speaker_face,
+            Some(if voice.speaker_testing {
+                (Icon::Square, "#77a659", 11)
+            } else {
+                (Icon::Volume, "#f4f4f6", 14)
+            }),
+            if voice.speaker_testing {
+                "Stop test"
+            } else {
+                "Test speakers"
+            },
+        );
         dialog.speaker_error.set_visible(voice.speaker_failed);
 
         let state = voice.microphone.clone();
-        let progress = voice.mic_playback_progress();
+        let scrub = dialog.scrubbing.get();
+        let progress = scrub.unwrap_or_else(|| voice.mic_playback_progress());
         let format_clock = |secs: f32| {
             let whole = secs.max(0.0).round() as u32;
             format!("{}:{:02}", whole / 60, whole % 60)
@@ -785,7 +902,6 @@ impl App {
             MicrophoneState::Recording(started) => Some(started),
             _ => None,
         };
-        dialog.title.set_label("Microphone check");
         let (recorded, playing) = match state {
             MicrophoneState::Ready(recorded) | MicrophoneState::Processing(recorded) => {
                 (Some(recorded), false)
@@ -793,17 +909,25 @@ impl App {
             MicrophoneState::Playing { recorded, .. } => (Some(recorded), true),
             _ => (None, false),
         };
+        let has_playable = recorded.is_some_and(|r| !r.silent);
+        let is_silent = recorded.is_some_and(|r| r.silent);
         let elapsed_str = match &state {
             MicrophoneState::Recording(started) => {
                 format!("{:.1}s", started.elapsed().as_secs_f32().min(30.0))
             }
             MicrophoneState::Finishing => "Finishing…".into(),
-            MicrophoneState::Playing { recorded, .. } => format!(
-                "{} / {}",
-                format_clock(recorded.seconds * progress),
-                format_clock(recorded.seconds)
-            ),
-            MicrophoneState::Ready(recorded) | MicrophoneState::Processing(recorded) => {
+            _ if has_playable && (playing || scrub.is_some()) => recorded
+                .map(|r| {
+                    format!(
+                        "{} / {}",
+                        format_clock(r.seconds * progress),
+                        format_clock(r.seconds)
+                    )
+                })
+                .unwrap_or_default(),
+            MicrophoneState::Ready(recorded) | MicrophoneState::Processing(recorded)
+                if !recorded.silent =>
+            {
                 format_clock(recorded.seconds)
             }
             _ => String::new(),
@@ -814,17 +938,27 @@ impl App {
             MicrophoneState::Recording(_) | MicrophoneState::Finishing
         ));
 
-        let has_clip = recorded.is_some();
-        let (text, busy) = match state {
-            MicrophoneState::Recording(_) => ("Stop recording", false),
-            MicrophoneState::Preparing => ("Connecting…", true),
-            MicrophoneState::Finishing => ("Finishing…", true),
-            _ if has_clip => ("Record again", false),
-            _ => ("Mic test", false),
+        let (text, busy, mic_icon) = match state {
+            MicrophoneState::Recording(_) => {
+                ("Stop recording", false, Some((Icon::Square, "#f4f4f6", 11)))
+            }
+            MicrophoneState::Preparing => ("Connecting…", true, None),
+            MicrophoneState::Finishing => ("Finishing…", true, None),
+            _ if has_playable => (
+                "Record again",
+                false,
+                Some((Icon::RotateCcw, "#f4f4f6", 13)),
+            ),
+            _ if is_silent => (
+                "Record again",
+                false,
+                Some((Icon::RotateCcw, "#090a0c", 13)),
+            ),
+            _ => ("Mic test", false, Some((Icon::Mic, "#090a0c", 14))),
         };
-        dialog.microphone_button.set_label(text);
+        self.set_audio_button(&dialog.microphone_button, &dialog.mic_face, mic_icon, text);
         dialog.microphone_button.set_sensitive(!busy);
-        if has_clip {
+        if has_playable {
             dialog.microphone_button.remove_css_class("primary");
             dialog.microphone_button.remove_css_class("danger");
         } else if recording.is_some() {
@@ -839,13 +973,21 @@ impl App {
             MicrophoneState::Preparing => "Connecting to microphone…",
             MicrophoneState::Finishing => "Finishing recording…",
             MicrophoneState::Idle => "Press Mic test and speak a few words",
+            _ if is_silent => "No audio detected. Check your microphone and try again.",
             _ => "",
         };
         dialog.wave_hint.set_label(hint);
         dialog.wave_hint.set_visible(!hint.is_empty());
+        if is_silent {
+            dialog.wave_hint.add_css_class("error");
+            dialog.wave_hint.remove_css_class("muted");
+        } else {
+            dialog.wave_hint.remove_css_class("error");
+            dialog.wave_hint.add_css_class("muted");
+        }
         dialog
             .wave
-            .set_cursor_from_name(has_clip.then_some("pointer"));
+            .set_cursor_from_name(has_playable.then_some("pointer"));
 
         let microphone_error = voice.microphone_error.clone().unwrap_or_default();
         dialog.microphone_error.set_label(&microphone_error);
@@ -853,20 +995,23 @@ impl App {
             .microphone_error
             .set_visible(!microphone_error.is_empty());
 
-        dialog.play_button.set_visible(has_clip);
-        dialog.mode_box.set_visible(has_clip);
-        dialog.controls_hint.set_visible(!has_clip);
-        if !has_clip {
-            dialog.controls_hint.set_label(if recording.is_some() {
-                "Up to 30s"
-            } else {
-                "Only you can hear this"
-            });
+        dialog.play_button.set_visible(has_playable);
+        dialog.mode_box.set_visible(has_playable);
+        dialog.controls_hint.set_visible(!has_playable);
+        if !has_playable {
+            dialog.controls_hint.set_label("Up to 30s");
         }
-        if let Some(recorded) = recorded {
-            dialog
-                .play_button
-                .set_label(if playing { "Stop" } else { "Play" });
+        if has_playable {
+            self.set_audio_button(
+                &dialog.play_button,
+                &dialog.play_face,
+                Some(if playing {
+                    (Icon::Square, "#090a0c", 11)
+                } else {
+                    (Icon::PlayFilled, "#090a0c", 13)
+                }),
+                if playing { "Stop" } else { "Play" },
+            );
             dialog.play_button.set_sensitive(true);
             let mode = dialog.sample_mode.get();
             if !mode {
@@ -878,9 +1023,6 @@ impl App {
             }
             dialog.enhanced_button.set_label("Enhanced");
             dialog.enhanced_button.set_sensitive(true);
-            dialog.silent_error.set_visible(recorded.silent);
-        } else {
-            dialog.silent_error.set_visible(false);
         }
 
         dialog.wave.queue_draw();

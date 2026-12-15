@@ -4,6 +4,25 @@ import Observation
 import AudioToolbox
 #endif
 
+/// Perceptual output volume curve shared by speaker test and local mic playback:
+/// quadratic taper across 0–100% so low settings feel gradual, linear boost across 100–200%.
+enum AudioVolume {
+    /// Reference trim (-6 dB) for `speaker-test.wav`, which is mastered near 0 dBFS.
+    static let speakerTestTrim: Double = 0.5
+
+    static func outputScalar(for percent: Int) -> Double {
+        let clamped = Double(min(200, max(0, percent)))
+        if clamped <= 0 { return 0 }
+        let ratio = clamped / 100.0
+        return clamped <= 100.0 ? ratio * ratio : ratio
+    }
+
+    static func outputDecibels(for percent: Int, trim: Double = 1.0) -> Float {
+        let linear = outputScalar(for: percent) * trim
+        return linear <= 0 ? -96 : Float(20 * log10(linear))
+    }
+}
+
 /// Web's speaker test (pages/MicPlayback.tsx `SpeakerTest`): loops its test
 /// sound on the selected output at the speaker volume until stopped.
 @MainActor @Observable
@@ -53,11 +72,11 @@ final class SpeakerTest {
         playing = true
     }
 
-    /// Speaker volume 0–200%, applied like local recording playback.
+    /// Speaker volume 0–200%, with perceptual taper and -6 dB reference trim.
     func setGain(_ value: Int) {
         let gain = min(200, max(0, value))
         player?.volume = gain == 0 ? 0 : 1
-        volume?.globalGain = gain == 0 ? -96 : Float(20 * log10(Double(gain) / 100))
+        volume?.globalGain = AudioVolume.outputDecibels(for: gain, trim: AudioVolume.speakerTestTrim)
     }
 
     func stop() {

@@ -6,10 +6,22 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+
+/** Perceptual output volume curve: quadratic taper across 0–100%, linear boost across 100–200%. */
+internal fun outputVolumeScalar(percent: Int): Double {
+    val clamped = percent.coerceIn(0, 200)
+    if (clamped <= 0) return 0.0
+    val ratio = clamped / 100.0
+    return if (clamped <= 100) ratio * ratio else ratio
+}
+
+/** Reference trim (-6 dB) for speaker-test.wav, which is mastered near 0 dBFS. */
+internal const val SPEAKER_TEST_TRIM = 0.5
 
 internal class WavPcm(val channels: Int, val sampleRate: Int, val samples: ShortArray)
 
@@ -74,8 +86,10 @@ internal object SpeakerTest {
                 while (offset < clip.samples.size) {
                     currentCoroutineContext().ensureActive()
                     val count = (clip.samples.size - offset).coerceAtMost(chunk.size)
-                    val gain = volume().coerceIn(0, 200)
-                    for (index in 0 until count) chunk[index] = (clip.samples[offset + index] * gain / 100).coerceIn(-32768, 32767).toShort()
+                    val gain = outputVolumeScalar(volume()) * SPEAKER_TEST_TRIM
+                    for (index in 0 until count) {
+                        chunk[index] = (clip.samples[offset + index] * gain).roundToInt().coerceIn(-32768, 32767).toShort()
+                    }
                     val written = track.write(chunk, 0, count, AudioTrack.WRITE_BLOCKING)
                     check(written > 0) { "Audio output unavailable." }
                     offset += written

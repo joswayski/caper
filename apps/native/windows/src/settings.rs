@@ -685,6 +685,8 @@ pub struct Settings {
     pub has_back: bool,
     /// Currently selected Voice studio comparison track: false = Natural, true = Enhanced.
     pub sample_mode: bool,
+    /// Active drag-scrub fraction on the waveform canvas (suppresses playback snap-back).
+    pub scrub: Option<f32>,
     /// Live Multi-strata waveform engine shared with chat voice messages.
     pub strata: RefCell<caper_client::voice_note::StrataMeter>,
     items: Vec<Item>,
@@ -727,6 +729,7 @@ impl Settings {
             tab: Tab::Account,
             has_back: false,
             sample_mode: false,
+            scrub: None,
             strata: RefCell::new(caper_client::voice_note::StrataMeter::new(
                 caper_client::voice_note::StrataTheme::Prismatic,
             )),
@@ -803,7 +806,7 @@ impl Settings {
                 audio.is_some_and(|a| !matches!(a.mic, Mic::Preparing | Mic::Finishing))
             }
             SPart::SamplePlay | SPart::Sample(_) => audio.is_some_and(|a| {
-                a.recorded.is_some()
+                a.recorded.is_some_and(|(_, silent)| !silent)
                     && !matches!(a.mic, Mic::Preparing | Mic::Recording | Mic::Finishing)
             }),
             SPart::ClickerUpgrade(k) => self.clicker.as_ref().is_some_and(|c| {
@@ -1057,7 +1060,9 @@ impl Settings {
         let mut b = Builder {
             g,
             inner,
-            y: 0.0,
+            // Top breathing room below the dialog header hairline so top controls
+            // (such as Voice & audio's "Refresh devices" button) never touch it.
+            y: 14.0,
             items: Vec::new(),
             separators: Vec::new(),
             frames: Vec::new(),
@@ -2319,7 +2324,7 @@ impl Settings {
                             .snap
                             .audio
                             .as_ref()
-                            .map(|a| (a.mic, a.recorded.is_some()))
+                            .map(|a| (a.mic, a.recorded.is_some_and(|(_, silent)| !silent)))
                         {
                             Some((Mic::Recording, _)) => Tone::Danger,
                             Some((_, true)) => Tone::Secondary,
@@ -2329,7 +2334,35 @@ impl Settings {
                     }
                     _ => (item.text.as_str(), Tone::Secondary),
                 };
-                if let Some(icon) = part.icon() {
+                let button_icon = match part {
+                    SPart::SamplePlay => Some(
+                        if self
+                            .snap
+                            .audio
+                            .as_ref()
+                            .is_some_and(|a| matches!(a.mic, Mic::Playing(_)))
+                        {
+                            Icon::Square
+                        } else {
+                            Icon::PlayFilled
+                        },
+                    ),
+                    SPart::SpeakerTest => Some(
+                        if self.snap.audio.as_ref().is_some_and(|a| a.speaker_testing) {
+                            Icon::Square
+                        } else {
+                            Icon::Volume
+                        },
+                    ),
+                    SPart::MicTest => match self.snap.audio.as_ref().map(|a| (a.mic, a.recorded)) {
+                        Some((Mic::Recording, _)) => Some(Icon::Square),
+                        Some((Mic::Preparing | Mic::Finishing, _)) => None,
+                        Some((_, Some(_))) => Some(Icon::Retry),
+                        _ => Some(Icon::Mic),
+                    },
+                    _ => part.icon(),
+                };
+                if let Some(icon) = button_icon {
                     crate::overlay::draw_icon_button(g, dc, icon, label, r, tone, state)?;
                 } else {
                     crate::overlay::draw_button(g, dc, label, r, tone, state)?;
@@ -3636,7 +3669,9 @@ impl App {
                 }
                 if s.pressed == Some(SPart::Meter) {
                     if let Some(frac) = s.meter_scrub_at(x) {
-                        self.audio_seek(frac);
+                        s.scrub = Some(frac);
+                        self.dirty.settings = true;
+                        self.need = true;
                     }
                     return done;
                 }
@@ -3729,7 +3764,8 @@ impl App {
                     self.need = true;
                     return done;
                 }
-                // Clicking or dragging the unified waveform seeks recorded playback.
+                // Clicking or dragging the unified waveform pauses playback while
+                // dragging and seeks cleanly on release with zero snap-back.
                 if part.is_none()
                     && s.can_scrub_meter()
                     && let Some((mx, my, mw, mh)) = s.part_rect(SPart::Meter)
@@ -3737,8 +3773,9 @@ impl App {
                     && let Some(frac) = s.meter_scrub_at(x)
                 {
                     s.pressed = Some(SPart::Meter);
+                    s.scrub = Some(frac);
                     unsafe { SetCapture(self.hwnd) };
-                    self.audio_seek(frac);
+                    self.audio_scrub_start(frac);
                     return done;
                 }
                 if part.is_none() && !s.on_card(x, y) {
@@ -3761,8 +3798,13 @@ impl App {
                     return done;
                 }
                 if pressed == Some(SPart::Meter) {
+                    let frac = s.meter_scrub_at(x).or(s.scrub);
+                    s.scrub = None;
                     unsafe {
                         let _ = ReleaseCapture();
+                    }
+                    if let Some(frac) = frac {
+                        self.audio_seek(frac);
                     }
                     return done;
                 }
@@ -3809,6 +3851,9 @@ impl App {
             }
             WM_CAPTURECHANGED | WM_CANCELMODE if s.pressed == Some(SPart::Meter) => {
                 s.pressed = None;
+                s.scrub = None;
+                self.dirty.settings = true;
+                self.need = true;
                 done
             }
             WM_CAPTURECHANGED | WM_CANCELMODE if s.pressed == Some(SPart::AboutMascot) => {

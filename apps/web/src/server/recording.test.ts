@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "vitest";
-import { MAX_RECORDING_SECONDS, recordReceivedAudio } from "../media/recording.ts";
+import { MAX_RECORDING_SECONDS, perceptualOutputGain, recordReceivedAudio } from "../media/recording.ts";
 
 function install(t: TestContext, key: string, value: unknown) {
   const descriptor = Object.getOwnPropertyDescriptor(globalThis, key);
@@ -13,6 +13,17 @@ function install(t: TestContext, key: string, value: unknown) {
 
 test("received recordings have a 30-second maximum", () => {
   assert.equal(MAX_RECORDING_SECONDS, 30);
+});
+
+test("output volume uses a quadratic taper below 100% and linear boost above", () => {
+  assert.equal(perceptualOutputGain(0), 0);
+  assert.ok(Math.abs(perceptualOutputGain(20) - 0.04) < 1e-6);
+  assert.ok(Math.abs(perceptualOutputGain(50) - 0.25) < 1e-6);
+  assert.equal(perceptualOutputGain(100), 1);
+  assert.equal(perceptualOutputGain(150), 1.5);
+  assert.equal(perceptualOutputGain(200), 2);
+  assert.equal(perceptualOutputGain(300), 2);
+  assert.equal(perceptualOutputGain(-10), 0);
 });
 
 test("received recording keeps browser timestamps and finishes without stopping borrowed audio", async (t) => {

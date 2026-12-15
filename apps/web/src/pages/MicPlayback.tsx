@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Mic, Play, RotateCcw, Square, Volume2 } from "lucide-react";
+import { Mic, Play, RotateCcw, Volume2 } from "lucide-react";
 import Slider from "../components/Slider";
 import { createStrataSeedFromWaveform, drawPreviewWaveform, StrataWave } from "../chat/strata";
 import { DEFAULT_VOICE_PROCESSING_STRENGTH } from "../media/voice-processing";
 import {
   decodeRecordedAudio,
   MAX_RECORDING_SECONDS,
+  perceptualOutputGain,
   recordReceivedAudio,
   renderVoiceComparison,
+  SPEAKER_TEST_REFERENCE_GAIN,
   type DecodedRecording,
   type ReceivedRecording,
 } from "../media/recording";
@@ -22,6 +24,15 @@ interface Clip {
   duration: number;
 }
 
+/** Solid rounded stop glyph matching desktop & mobile media controls. */
+function StopIcon({ size = 12 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">
+      <rect x="1.5" y="1.5" width="9" height="9" rx="2.6" />
+    </svg>
+  );
+}
+
 function formatSeconds(seconds: number) {
   const whole = Math.max(0, Math.round(seconds));
   const mins = Math.floor(whole / 60);
@@ -29,10 +40,13 @@ function formatSeconds(seconds: number) {
   return `${mins}:${secs.toString().padStart(2, "0")}`;
 }
 
+const audioGraphs = new WeakMap<HTMLAudioElement, { context: SinkAudioContext; gain: GainNode }>();
+
 function HiddenAudioPlayer({
   url,
   output,
   volume,
+  referenceGain = 1,
   playing,
   loop = false,
   seekTo,
@@ -43,6 +57,7 @@ function HiddenAudioPlayer({
   url: string;
   output: string;
   volume: number;
+  referenceGain?: number;
   playing: boolean;
   loop?: boolean;
   seekTo?: { fraction: number; seq: number };
@@ -55,6 +70,8 @@ function HiddenAudioPlayer({
   const gainRef = useRef<GainNode | null>(null);
   const pendingSeekRef = useRef<number | null>(null);
   const loadedUrlRef = useRef<string | null>(null);
+  const playingRef = useRef(playing);
+  playingRef.current = playing;
   const onTimeUpdateRef = useRef(onTimeUpdate);
   onTimeUpdateRef.current = onTimeUpdate;
 
@@ -68,25 +85,36 @@ function HiddenAudioPlayer({
   useEffect(() => {
     const element = ref.current;
     if (!element || !("setSinkId" in AudioContext.prototype)) return;
-    const context = new AudioContext() as SinkAudioContext;
-    const source = context.createMediaElementSource(element);
-    const gain = context.createGain();
-    source.connect(gain).connect(context.destination);
-    contextRef.current = context;
-    gainRef.current = gain;
+    let graph = audioGraphs.get(element);
+    if (!graph || graph.context.state === "closed") {
+      const context = new AudioContext() as SinkAudioContext;
+      const source = context.createMediaElementSource(element);
+      const gain = context.createGain();
+      source.connect(gain).connect(context.destination);
+      graph = { context, gain };
+      audioGraphs.set(element, graph);
+    }
+    const active = graph;
+    active.gain.gain.value = perceptualOutputGain(volume) * referenceGain;
+    contextRef.current = active.context;
+    gainRef.current = active.gain;
     return () => {
-      source.disconnect();
-      gain.disconnect();
       contextRef.current = null;
       gainRef.current = null;
-      void context.close();
+      queueMicrotask(() => {
+        if (!element.isConnected && audioGraphs.get(element) === active) {
+          audioGraphs.delete(element);
+          void active.context.close();
+        }
+      });
     };
   }, []);
 
   useEffect(() => {
-    if (gainRef.current) gainRef.current.gain.value = volume / 100;
-    else if (ref.current) ref.current.volume = Math.min(volume / 100, 1);
-  }, [volume, url]);
+    const gainValue = perceptualOutputGain(volume) * referenceGain;
+    if (gainRef.current) gainRef.current.gain.value = gainValue;
+    else if (ref.current) ref.current.volume = Math.max(0, Math.min(gainValue, 1));
+  }, [volume, referenceGain, url]);
 
   const applySeek = (element: HTMLAudioElement, fraction: number) => {
     if (loadedUrlRef.current === url && Number.isFinite(element.duration) && element.duration > 0) {
@@ -110,8 +138,17 @@ function HiddenAudioPlayer({
     let frame = 0;
     const tick = () => {
       const el = ref.current;
-      if (el && !el.paused && Number.isFinite(el.duration) && el.duration > 0) {
-        onTimeUpdateRef.current?.(el.currentTime, el.duration);
+      if (
+        el &&
+        !el.paused &&
+        !el.seeking &&
+        pendingSeekRef.current === null &&
+        Number.isFinite(el.duration) &&
+        el.duration > 0
+      ) {
+        const latency = contextRef.current?.outputLatency ?? 0;
+        const heard = Math.max(0, Math.min(el.duration, el.currentTime - latency));
+        onTimeUpdateRef.current?.(heard, el.duration);
       }
       frame = requestAnimationFrame(tick);
     };
@@ -143,6 +180,11 @@ function HiddenAudioPlayer({
         return;
       }
       if (!current) return;
+      // Wait for metadata before starting when a seek target is pending on a newly
+      // switched source so playback starts at the sought spot instead of blipping at 0:00.
+      if (pendingSeekRef.current !== null && loadedUrlRef.current !== url) {
+        return;
+      }
       void element.play().catch((error: unknown) => {
         const blocked = error instanceof DOMException && ["NotAllowedError", "AbortError"].includes(error.name);
         if (current && !blocked) onDeviceError();
@@ -164,14 +206,22 @@ function HiddenAudioPlayer({
         loadedUrlRef.current = url;
         if (pendingSeekRef.current !== null) {
           applySeek(event.currentTarget, pendingSeekRef.current);
+          if (playingRef.current) {
+            void event.currentTarget.play().catch((error: unknown) => {
+              const blocked = error instanceof DOMException && ["NotAllowedError", "AbortError"].includes(error.name);
+              if (!blocked) onDeviceError();
+            });
+          }
         }
       }}
       onEnded={onEnded}
       onError={onDeviceError}
       onTimeUpdate={(event) => {
         const el = event.currentTarget;
-        if (Number.isFinite(el.duration) && el.duration > 0) {
-          onTimeUpdate?.(el.currentTime, el.duration);
+        if (!el.seeking && pendingSeekRef.current === null && Number.isFinite(el.duration) && el.duration > 0) {
+          const latency = contextRef.current?.outputLatency ?? 0;
+          const heard = Math.max(0, Math.min(el.duration, el.currentTime - latency));
+          onTimeUpdate?.(heard, el.duration);
         }
       }}
     />
@@ -192,7 +242,7 @@ export function SpeakerTest({ output, volume }: { output: string; volume: number
           setPlaying(!playing);
         }}
       >
-        {playing ? <Square size={14} aria-hidden="true" /> : <Volume2 size={14} aria-hidden="true" />}
+        {playing ? <StopIcon size={11} /> : <Volume2 size={14} aria-hidden="true" />}
         <span>{playing ? "Stop test" : "Test speakers"}</span>
       </button>
       {playing && (
@@ -200,6 +250,7 @@ export function SpeakerTest({ output, volume }: { output: string; volume: number
           url="/audio/speaker-test.wav"
           output={output}
           volume={volume}
+          referenceGain={SPEAKER_TEST_REFERENCE_GAIN}
           playing
           loop
           onDeviceError={() => {
@@ -224,18 +275,25 @@ function UnifiedStrataCanvas({
   stream,
   peaks,
   progress,
+  showPlayhead,
   canScrub,
-  onScrub,
+  onScrubStart,
+  onScrubMove,
+  onScrubEnd,
 }: {
   recording: boolean;
   stream?: MediaStream;
   peaks?: number[];
   progress: number;
+  showPlayhead: boolean;
   canScrub: boolean;
-  onScrub?(fraction: number): void;
+  onScrubStart?(fraction: number): void;
+  onScrubMove?(fraction: number): void;
+  onScrubEnd?(fraction: number): void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const draggingRef = useRef(false);
+  const lastFractionRef = useRef(0);
 
   const seed = useMemo(() => {
     if (!peaks || peaks.length === 0) return createStrataSeedFromWaveform(null);
@@ -329,7 +387,7 @@ function UnifiedStrataCanvas({
       ctx.scale(dpr, dpr);
       ctx.clearRect(0, 0, w, h);
       if (peaks && peaks.length > 0) {
-        drawPreviewWaveform(ctx, w, h, peaks, progress, seed);
+        drawPreviewWaveform(ctx, w, h, peaks, progress, seed, showPlayhead);
       } else {
         // Calm resting baseline matching the strata center axis.
         const mid = h / 2;
@@ -353,12 +411,12 @@ function UnifiedStrataCanvas({
     const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(render) : undefined;
     observer?.observe(canvas);
     return () => observer?.disconnect();
-  }, [recording, peaks, progress, seed]);
+  }, [recording, peaks, progress, seed, showPlayhead]);
 
   const fractionFromEvent = (event: React.PointerEvent<HTMLCanvasElement>) => {
     const rect = event.currentTarget.getBoundingClientRect();
     if (rect.width <= 0) return 0;
-    return Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+    return Math.max(0, Math.min(0.99, (event.clientX - rect.left) / rect.width));
   };
 
   return (
@@ -373,22 +431,31 @@ function UnifiedStrataCanvas({
             : "Microphone waveform idle"
       }
       onPointerDown={(event) => {
-        if (!canScrub || !onScrub) return;
+        if (!canScrub) return;
         draggingRef.current = true;
         event.currentTarget.setPointerCapture(event.pointerId);
-        onScrub(fractionFromEvent(event));
+        const fraction = fractionFromEvent(event);
+        lastFractionRef.current = fraction;
+        onScrubStart?.(fraction);
       }}
       onPointerMove={(event) => {
-        if (!draggingRef.current || !canScrub || !onScrub) return;
-        onScrub(fractionFromEvent(event));
+        if (!draggingRef.current || !canScrub) return;
+        const fraction = fractionFromEvent(event);
+        lastFractionRef.current = fraction;
+        onScrubMove?.(fraction);
       }}
       onPointerUp={(event) => {
         if (!draggingRef.current) return;
         draggingRef.current = false;
         event.currentTarget.releasePointerCapture(event.pointerId);
+        const fraction = fractionFromEvent(event);
+        lastFractionRef.current = fraction;
+        onScrubEnd?.(fraction);
       }}
       onPointerCancel={() => {
+        if (!draggingRef.current) return;
         draggingRef.current = false;
+        onScrubEnd?.(lastFractionRef.current);
       }}
     />
   );
@@ -423,6 +490,7 @@ export default function MicPlayback({
   const [clips, setClips] = useState<{ natural?: Clip; enhanced?: Clip }>({});
   const [mode, setMode] = useState<SampleMode>("natural");
   const [playing, setPlaying] = useState(false);
+  const [scrubbing, setScrubbing] = useState(false);
   const [progress, setProgress] = useState(0);
   const [seekTo, setSeekTo] = useState<{ fraction: number; seq: number }>();
   const [autoChainPending, setAutoChainPending] = useState(false);
@@ -442,6 +510,7 @@ export default function MicPlayback({
     setDecodedRecording(undefined);
     setClips({});
     setPlaying(false);
+    setScrubbing(false);
     setProgress(0);
     setAutoChainPending(false);
     setError(undefined);
@@ -461,6 +530,7 @@ export default function MicPlayback({
     setClips({});
     setMode("natural");
     setPlaying(false);
+    setScrubbing(false);
     setProgress(0);
     setAutoChainPending(true);
     setError(undefined);
@@ -476,10 +546,10 @@ export default function MicPlayback({
           if (generation.current !== current) return;
           sessionRef.current = undefined;
           setRecording(false);
-          const url = URL.createObjectURL(blob);
-          urlsRef.current.natural = url;
           const decoded = await decodeRecordedAudio(blob);
           if (generation.current !== current) return;
+          const url = URL.createObjectURL(decoded.naturalWave);
+          urlsRef.current.natural = url;
           setFinishing(false);
           setClips({
             natural: {
@@ -543,6 +613,11 @@ export default function MicPlayback({
 
   useEffect(() => {
     if (!decodedRecording) return;
+    if (!decodedRecording.hasSignal) {
+      setPlaying(false);
+      setAutoChainPending(false);
+      return;
+    }
     const current = ++generation.current;
     const firstReady = !urlsRef.current.enhanced;
     setError(undefined);
@@ -561,9 +636,15 @@ export default function MicPlayback({
               enhanced: { url, silent: !hasSignal, peaks: processedPeaks, duration },
             }));
             if (previous) URL.revokeObjectURL(previous);
+            if (!hasSignal) {
+              setPlaying(false);
+              setAutoChainPending(false);
+              return;
+            }
             if (firstReady) {
               setMode("natural");
               setProgress(0);
+              setSeekTo({ fraction: 0, seq: Date.now() });
               setPlaying(true);
             } else {
               // Re-processed from cached AudioBuffer after adjusting Voice enhancement.
@@ -595,9 +676,12 @@ export default function MicPlayback({
 
   const activeClip = mode === "enhanced" ? (clips.enhanced ?? clips.natural) : (clips.natural ?? clips.enhanced);
   const hasClip = Boolean(clips.natural || clips.enhanced);
+  const isSilent = Boolean(activeClip?.silent);
+  const hasPlayableClip = hasClip && !isSilent;
   const duration = activeClip?.duration || elapsed;
 
   const switchMode = (next: SampleMode) => {
+    if (!hasPlayableClip) return;
     if (next === "enhanced" && !clips.enhanced) return;
     if (next === "natural" && !clips.natural) return;
     setAutoChainPending(false);
@@ -612,9 +696,16 @@ export default function MicPlayback({
     <section className="mic-test-card" aria-labelledby="mic-test-heading">
       <div className="mic-test-heading">
         <div>
-          <h4 id="mic-test-heading">Microphone check</h4>
-          <p className="mic-test-copy">Only you can hear this. Compare Natural and Enhanced audio.</p>
+          <h4 id="mic-test-heading">Sound check</h4>
+          <p className="mic-test-copy">
+            Only you can hear this. Test your speakers or compare Natural and Enhanced mic audio.
+          </p>
         </div>
+        <SpeakerTest output={output} volume={volume} />
+      </div>
+
+      <div className="mic-check-subheader">
+        <span className="mic-check-label">Microphone check</span>
         <div className="mic-test-clock-slot">
           {recording && !finishing ? (
             <p className="recording-clock" role="status">
@@ -625,40 +716,60 @@ export default function MicPlayback({
             <span className="mic-clock-readout" role="status">
               Finishing…
             </span>
-          ) : hasClip ? (
+          ) : hasPlayableClip ? (
             <span className="mic-clock-readout">
-              {playing ? `${formatSeconds(progress * duration)} / ${formatSeconds(duration)}` : formatSeconds(duration)}
+              {playing || scrubbing
+                ? `${formatSeconds(progress * duration)} / ${formatSeconds(duration)}`
+                : formatSeconds(duration)}
             </span>
           ) : null}
         </div>
       </div>
 
-      <div className={`mic-studio-stage${recording && !finishing ? " is-recording" : ""}${hasClip ? " has-clip" : ""}`}>
+      <div
+        className={`mic-studio-stage${recording && !finishing ? " is-recording" : ""}${hasPlayableClip ? " has-clip" : ""}`}
+      >
         <UnifiedStrataCanvas
           recording={recording && !finishing}
           stream={stream}
-          peaks={hasClip ? activeClip?.peaks : undefined}
-          progress={playing ? progress : progress > 0 && progress < 1 ? progress : 0}
-          canScrub={!recording && !finishing && Boolean(activeClip)}
-          onScrub={(fraction) => {
+          peaks={hasPlayableClip ? activeClip?.peaks : undefined}
+          progress={playing || scrubbing ? progress : progress > 0 && progress < 1 ? progress : 0}
+          showPlayhead={hasPlayableClip && (playing || scrubbing)}
+          canScrub={!recording && !finishing && hasPlayableClip}
+          onScrubStart={(fraction) => {
+            setAutoChainPending(false);
+            setScrubbing(true);
+            setPlaying(false);
+            setProgress(fraction);
+          }}
+          onScrubMove={(fraction) => {
+            setProgress(fraction);
+          }}
+          onScrubEnd={(fraction) => {
+            setScrubbing(false);
             setProgress(fraction);
             setSeekTo({ fraction, seq: Date.now() });
-            if (!playing) setPlaying(true);
+            setPlaying(true);
           }}
         />
-        {!recording && !hasClip && (
-          <span className="mic-studio-placeholder">
+        {!recording && !hasPlayableClip && (
+          <span
+            className={`mic-studio-placeholder${isSilent ? " is-error" : ""}`}
+            role={isSilent ? "alert" : undefined}
+          >
             {preparing
               ? "Connecting to microphone…"
               : finishing
                 ? "Finishing recording…"
-                : "Press Mic test and speak a few words"}
+                : isSilent
+                  ? "No audio detected. Check your microphone and try again."
+                  : "Press Mic test and speak a few words"}
           </span>
         )}
       </div>
 
-      <div className="mic-studio-bar" aria-label={hasClip ? "Recorded samples" : undefined}>
-        {hasClip && !recording ? (
+      <div className="mic-studio-bar" aria-label={hasPlayableClip ? "Recorded samples" : undefined}>
+        {hasPlayableClip && !recording ? (
           <>
             <div className="mic-playback-transport">
               <button
@@ -679,7 +790,7 @@ export default function MicPlayback({
                   }
                 }}
               >
-                {playing ? <Square size={13} aria-hidden="true" /> : <Play size={14} aria-hidden="true" />}
+                {playing ? <StopIcon size={13} /> : <Play size={14} fill="currentColor" aria-hidden="true" />}
               </button>
               <button
                 type="button"
@@ -727,8 +838,13 @@ export default function MicPlayback({
                 <span>Finishing…</span>
               ) : recording ? (
                 <>
-                  <Square size={13} aria-hidden="true" />
+                  <StopIcon size={11} />
                   <span>Stop recording</span>
+                </>
+              ) : isSilent ? (
+                <>
+                  <RotateCcw size={13} aria-hidden="true" />
+                  <span>Record again</span>
                 </>
               ) : (
                 <>
@@ -742,15 +858,17 @@ export default function MicPlayback({
         )}
       </div>
 
-      {activeClip && (
+      {hasPlayableClip && activeClip && (
         <HiddenAudioPlayer
           url={activeClip.url}
           output={output}
           volume={volume}
-          playing={playing}
+          playing={playing && !scrubbing}
           seekTo={seekTo}
           onTimeUpdate={(currentTime, total) => {
-            setProgress(total > 0 ? Math.min(1, currentTime / total) : 0);
+            if (!scrubbing) {
+              setProgress(total > 0 ? Math.min(1, currentTime / total) : 0);
+            }
           }}
           onEnded={() => {
             if (autoChainPending && mode === "natural" && clips.enhanced) {
@@ -772,11 +890,6 @@ export default function MicPlayback({
         />
       )}
 
-      {activeClip?.silent && (
-        <p className="call-error" role="alert">
-          No audio detected. Check your microphone and try again.
-        </p>
-      )}
       {error && (
         <p className="call-error" role="alert">
           {error}
@@ -793,6 +906,7 @@ export default function MicPlayback({
           <span>Voice enhancement</span>
           <output>{processingStrength}%</output>
         </div>
+        <p className="voice-processing-copy">Cuts low rumble, evens out volume, and boosts vocal clarity.</p>
         <Slider
           label="Voice processing"
           value={processingStrength}

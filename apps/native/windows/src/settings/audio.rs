@@ -342,34 +342,6 @@ impl Builder<'_> {
             (SPart::SpeakerVolume, "Output volume")
         };
         self.slider_in(part, label, card_x, card_w);
-
-        if !input {
-            self.y += 4.0;
-            let test = if s.speaker_testing {
-                "Stop speaker test"
-            } else {
-                "Test speakers"
-            };
-            let bw = (self
-                .width("Test speakers", Style::Label)?
-                .max(self.width("Stop speaker test", Style::Label)?)
-                + 24.0)
-                .min(card_w);
-            self.push(
-                SPart::SpeakerTest,
-                (card_x, self.y, bw, super::BUTTON_H),
-                test,
-            );
-            self.y += super::BUTTON_H + 2.0;
-            if s.speaker_failed {
-                let err =
-                    "Couldn\u{2019}t play test audio. Check your output device and try again.";
-                let eh = self.measure(err, Style::Error, card_w)?;
-                self.y += 4.0;
-                self.place(err, Style::Error, (card_x, self.y, card_w, eh));
-                self.y += eh;
-            }
-        }
         self.y += CARD_PAD;
         self.frames
             .push(((x, top, w, self.y - top), crate::theme::border()));
@@ -406,12 +378,25 @@ impl Builder<'_> {
         self.y += CARD_PAD;
 
         let recording = s.mic == Mic::Recording;
-        let heading = "Microphone check";
-        let subtitle = "Only you can hear this. Compare Natural and Enhanced audio.";
+        let has_playable = s.recorded.is_some_and(|(_, silent)| !silent);
+        let is_silent = s.recorded.is_some_and(|(_, silent)| silent);
 
-        // Fixed title width reserves room for the live status/clock drawn directly
-        // in `draw_meter` so 30 fps clock ticks never wrap text or trigger relayout.
-        let title_w = (cw - CLOCK_W - 12.0).max(120.0);
+        // Unified Sound check header: title + subtitle on the left, Test speakers on the right.
+        let speaker_label = if s.speaker_testing {
+            "Stop test"
+        } else {
+            "Test speakers"
+        };
+        let speaker_w = (self
+            .width("Test speakers", Style::Label)?
+            .max(self.width("Stop test", Style::Label)?)
+            + crate::overlay::BUTTON_ICON_W
+            + 24.0)
+            .min(cw);
+        let heading = "Sound check";
+        let subtitle =
+            "Only you can hear this. Test your speakers or compare Natural and Enhanced mic audio.";
+        let title_w = (cw - speaker_w - 12.0).max(120.0);
         let hh = self.measure(heading, Style::Title, title_w)?;
         let sh = self.measure(subtitle, Style::Detail, title_w)?;
         self.place(heading, Style::Title, (cx, self.y, title_w, hh));
@@ -420,12 +405,34 @@ impl Builder<'_> {
             Style::Detail,
             (cx, self.y + hh + 3.0, title_w, sh),
         );
-        self.y += hh + 3.0 + sh + 12.0;
+        self.push(
+            SPart::SpeakerTest,
+            (cx + cw - speaker_w, self.y, speaker_w, super::BUTTON_H),
+            speaker_label,
+        );
+        self.y += (hh + 3.0 + sh).max(super::BUTTON_H) + 8.0;
+        if s.speaker_failed {
+            let err = "Couldn\u{2019}t play test audio. Check your output device and try again.";
+            let eh = self.measure(err, Style::Error, cw)?;
+            self.place(err, Style::Error, (cx, self.y, cw, eh));
+            self.y += eh + 8.0;
+        }
 
-        // Unified Multi-strata waveform stage (live while recording, scrubbable once recorded).
+        // Sub-header for Microphone check with reserved clock slot on the right.
+        self.y += 4.0;
+        let mic_title_w = (cw - CLOCK_W - 12.0).max(120.0);
+        let mh = self.measure("Microphone check", Style::Label, mic_title_w)?;
+        self.place(
+            "Microphone check",
+            Style::Label,
+            (cx, self.y, mic_title_w, mh),
+        );
+        self.y += mh + 10.0;
+
+        // Unified Multi-strata waveform stage (live while recording, scrubbable once audible).
         let meter_label = if recording {
             "Live microphone waveform"
-        } else if s.recorded.is_some() {
+        } else if has_playable {
             "Recorded audio waveform"
         } else {
             "Microphone waveform idle"
@@ -441,10 +448,15 @@ impl Builder<'_> {
 
         // Fixed-height controls bar: ALWAYS present across idle, recording, and
         // recorded states so pressing Mic test / Stop recording causes zero layout shift.
-        if let Some((_, silent)) = s.recorded {
+        if has_playable {
             let playing = matches!(s.mic, Mic::Playing(_));
             let play_label = if playing { "Stop" } else { "Play" };
-            let play_w = 72.0;
+            let play_w = (self
+                .width("Play", Style::Label)?
+                .max(self.width("Stop", Style::Label)?)
+                + crate::overlay::BUTTON_ICON_W
+                + 24.0)
+                .max(82.0);
             self.items.push(Item {
                 part: SPart::SamplePlay,
                 rect: (cx, self.y, play_w, CONTROLS_H),
@@ -453,7 +465,8 @@ impl Builder<'_> {
                 face: None,
             });
             let again_label = "Record again";
-            let again_w = self.width(again_label, Style::Label)? + 22.0;
+            let again_w =
+                self.width(again_label, Style::Label)? + crate::overlay::BUTTON_ICON_W + 22.0;
             self.items.push(Item {
                 part: SPart::MicTest,
                 rect: (cx + play_w + 8.0, self.y, again_w, CONTROLS_H),
@@ -481,30 +494,25 @@ impl Builder<'_> {
                 face: None,
             });
             self.y += CONTROLS_H + 10.0;
-
-            if silent {
-                let warn = "No audio detected. Check your microphone and try again.";
-                let wh = self.measure(warn, Style::Error, cw)?;
-                self.place(warn, Style::Error, (cx, self.y, cw, wh));
-                self.y += wh + 8.0;
-            }
         } else {
             let action_label = match s.mic {
                 Mic::Recording => "Stop recording",
                 Mic::Preparing => "Connecting\u{2026}",
                 Mic::Finishing => "Finishing\u{2026}",
+                _ if is_silent => "Record again",
                 _ => "Mic test",
             };
             let mut action_w = 0.0_f32;
             for label in [
                 "Mic test",
                 "Stop recording",
+                "Record again",
                 "Connecting\u{2026}",
                 "Finishing\u{2026}",
             ] {
                 action_w = action_w.max(self.width(label, Style::Label)?);
             }
-            let action_w = action_w + 28.0;
+            let action_w = action_w + crate::overlay::BUTTON_ICON_W + 28.0;
             self.items.push(Item {
                 part: SPart::MicTest,
                 rect: (cx, self.y, action_w, CONTROLS_H),
@@ -512,11 +520,7 @@ impl Builder<'_> {
                 style: Style::Label,
                 face: None,
             });
-            let hint = if recording {
-                "Up to 30s"
-            } else {
-                "Press Mic test and speak a few words"
-            };
+            let hint = "Up to 30s";
             let hw = self.width(hint, Style::Detail)?;
             let hh_hint = self.measure(hint, Style::Detail, (cw - action_w - 12.0).max(60.0))?;
             if action_w + 12.0 + hw <= cw {
@@ -552,7 +556,11 @@ impl Builder<'_> {
             Style::Detail,
             (cx + cw - enh_w, self.y, enh_w, h),
         );
-        self.y += h + CARD_PAD;
+        self.y += h + 6.0;
+        let desc = "Cuts low rumble, evens out volume, and boosts vocal clarity.";
+        let dh = self.measure(desc, Style::Detail, cw)?;
+        self.place(desc, Style::Detail, (cx, self.y, cw, dh));
+        self.y += dh + CARD_PAD;
 
         self.frames.push((
             (0.0, card_top, self.inner, self.y - card_top),
@@ -677,7 +685,7 @@ impl Settings {
     /// True when the waveform canvas can be clicked or dragged to seek.
     pub(super) fn can_scrub_meter(&self) -> bool {
         self.snap.audio.as_ref().is_some_and(|a| {
-            a.recorded.is_some()
+            a.recorded.is_some_and(|(_, silent)| !silent)
                 && !matches!(a.mic, Mic::Preparing | Mic::Recording | Mic::Finishing)
         })
     }
@@ -704,26 +712,32 @@ impl Settings {
         let Some(a) = &self.snap.audio else {
             return Ok(());
         };
+        let has_playable = a.recorded.is_some_and(|(_, silent)| !silent);
+        let is_silent = a.recorded.is_some_and(|(_, silent)| silent);
+        let active_progress = self.scrub.unwrap_or(a.playback_progress);
+        let show_playhead = self.scrub.is_some() || matches!(a.mic, Mic::Playing(_));
         // Live right-aligned clock / playback position readout in the reserved
-        // header corner directly above the waveform well.
+        // sub-header corner directly above the waveform well.
         let readout = match a.mic {
             Mic::Recording => a.elapsed.clone(),
             Mic::Finishing => Some("Finishing\u{2026}".into()),
-            Mic::Playing(_) => a.recorded.map(|(total, _)| {
+            _ if has_playable && show_playhead => a.recorded.map(|(total, _)| {
                 format!(
                     "{} / {}",
-                    format_clock(total * a.playback_progress),
+                    format_clock(total * active_progress),
                     format_clock(total)
                 )
             }),
-            Mic::Ready | Mic::Processing => a.recorded.map(|(total, _)| format_clock(total)),
+            Mic::Ready | Mic::Processing if has_playable => {
+                a.recorded.map(|(total, _)| format_clock(total))
+            }
             _ => None,
         };
         if let Some(clock) = readout {
             let l = g.layout(&gfx::wide(&clock), &g.formats.direct_note, CLOCK_W)?;
             let m = gfx::metrics(&l);
             let cx = x + w - m.widthIncludingTrailingWhitespace;
-            let cy = y - m.height - 14.0;
+            let cy = y - m.height - 10.0;
             let brush = if a.mic == Mic::Recording {
                 &g.brushes.terracotta_bright
             } else {
@@ -769,7 +783,7 @@ impl Settings {
             let mut meter = self.strata.borrow_mut();
             let (frac, t) = meter.step(Instant::now(), reduced);
             crate::recording::draw_strata_wave(g, dc, wave_rect, &meter, frac, t)?;
-        } else if a.recorded.is_some() {
+        } else if has_playable {
             let peaks = if self.sample_mode && !a.enhanced_waveform.is_empty() {
                 &a.enhanced_waveform
             } else if !a.natural_waveform.is_empty() {
@@ -778,14 +792,18 @@ impl Settings {
                 &a.enhanced_waveform
             };
             let seed = StrataSeed::from_waveform(peaks);
-            let progress = if matches!(a.mic, Mic::Playing(_)) {
-                a.playback_progress
-            } else {
-                0.0
-            };
-            crate::recording::draw_preview_strata(g, dc, wave_rect, peaks, progress, &seed)?;
+            let progress = if show_playhead { active_progress } else { 0.0 };
+            crate::recording::draw_preview_strata(
+                g,
+                dc,
+                wave_rect,
+                peaks,
+                progress,
+                &seed,
+                show_playhead,
+            )?;
         } else {
-            // Calm resting baseline + hint text.
+            // Calm resting baseline + hint (or silent-recording error).
             let mid_y = y + h / 2.0;
             let axis = unsafe {
                 dc.CreateSolidColorBrush(&gfx::color(crate::theme::text_muted(), 0.25), None)?
@@ -799,16 +817,22 @@ impl Settings {
             let hint = match a.mic {
                 Mic::Preparing => "Connecting to microphone\u{2026}",
                 Mic::Finishing => "Finishing recording\u{2026}",
+                _ if is_silent => "No audio detected. Check your microphone and try again.",
                 _ => "Press Mic test and speak a few words",
             };
             let l = g.layout(&gfx::wide(hint), &g.formats.direct_note, w - 24.0)?;
             let m = gfx::metrics(&l);
+            let brush = if is_silent {
+                &g.brushes.error
+            } else {
+                &g.brushes.muted
+            };
             text::draw(
                 dc,
                 &l,
                 x + (w - m.widthIncludingTrailingWhitespace) / 2.0,
                 y + (h - m.height) / 2.0,
-                &g.brushes.muted,
+                brush,
             );
         }
         Ok(())
@@ -900,7 +924,9 @@ impl App {
                 && let (Some(dst), Some(src)) = (&mut s.snap.audio, &snap.audio)
             {
                 dst.elapsed = src.elapsed.clone();
-                dst.playback_progress = src.playback_progress;
+                if s.scrub.is_none() {
+                    dst.playback_progress = src.playback_progress;
+                }
             }
             self.dirty.settings = true;
             self.need = true;
@@ -988,6 +1014,17 @@ impl App {
             _ => {}
         }
         self.settings_changed();
+    }
+
+    /// Pauses playback when the user starts dragging the waveform scrubber.
+    pub(super) fn audio_scrub_start(&mut self, fraction: f32) {
+        if let Some(live) = &mut self.live
+            && matches!(live.voice.microphone, MicrophoneState::Playing { .. })
+        {
+            live.voice.pause_mic_playback_for_scrub(fraction);
+        }
+        self.dirty.settings = true;
+        self.need = true;
     }
 
     /// Scrubs the unified waveform canvas at `fraction` (`0.0..=1.0`).

@@ -317,6 +317,7 @@ export function drawPreviewWaveform(
   peaks: readonly number[],
   progress: number,
   seed: StrataSeed = createStrataSeed("prismatic"),
+  showPlayhead = false,
 ) {
   if (width <= 0 || height <= 0) return;
   ctx.clearRect(0, 0, width, height);
@@ -431,13 +432,13 @@ export function drawPreviewWaveform(
     }
   };
 
-  if (clampedProgress <= 0.002) {
+  if (clampedProgress <= 0.002 && !showPlayhead) {
     // At rest (0:00): show the full vivid prismatic waveform so it looks vibrant immediately.
     paintStrata(0.92);
     return;
   }
 
-  const splitX = clampedProgress * width;
+  const splitX = Math.max(1, Math.min(width - 1, clampedProgress * width));
 
   // Unplayed region (right of playhead): softly dimmed prismatic, never flat gray.
   ctx.save();
@@ -448,15 +449,17 @@ export function drawPreviewWaveform(
   ctx.restore();
 
   // Played region (left of playhead): full luminous prismatic.
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(0, 0, splitX, height);
-  ctx.clip();
-  paintStrata(1.0);
-  ctx.restore();
+  if (splitX > 0) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, splitX, height);
+    ctx.clip();
+    paintStrata(1.0);
+    ctx.restore();
+  }
 
   // Crisp chalk playhead marker while playing or scrubbed.
-  if (clampedProgress < 0.998) {
+  if (showPlayhead || clampedProgress < 0.998) {
     ctx.save();
     ctx.strokeStyle = "rgba(244, 244, 246, 0.88)";
     ctx.lineWidth = 1.5;

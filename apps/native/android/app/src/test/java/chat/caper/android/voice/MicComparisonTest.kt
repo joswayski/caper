@@ -18,7 +18,8 @@ class MicComparisonTest {
         assertEquals(3, recording.frames)
         assertArrayEquals(shortArrayOf(0, 0, 0), recording.playbackSamples(false, 0))
         assertArrayEquals(shortArrayOf(3000, -6000, 30000), recording.playbackSamples(false, 200))
-        assertArrayEquals(shortArrayOf(125, -300, 1800), recording.playbackSamples(true, 50))
+        // Perceptual curve: 50% maps to 0.25 linear gain (-12 dB).
+        assertArrayEquals(shortArrayOf(63, -150, 900), recording.playbackSamples(true, 50))
     }
 
     @Test fun `failed model gives silent enhanced comparison rather than raw replay`() {

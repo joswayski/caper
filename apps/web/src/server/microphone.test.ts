@@ -1287,7 +1287,11 @@ test("a compiling DPDFNet model does not hold Join: the track stays silent until
   assert.equal(raw.getSettings().noiseSuppression, true, "browser suppression stands by in case DPDFNet fails");
   assert.equal(microphone.track, context.processed);
   assert.deepEqual(context.source.connections, [context.gain]);
-  assert.deepEqual(context.gain.connections, [], "silence, not room noise, until DPDFNet is ready");
+  assert.deepEqual(
+    context.gain.connections,
+    [context.naturalDestination],
+    "published voice path stays silent until DPDFNet is ready, while local mic monitor receives audio",
+  );
   assert.equal(node.connections.length, 0, "the model is not in the path yet");
   assert.equal(workers.length, 1, "the prepared worker is taken, not duplicated");
 

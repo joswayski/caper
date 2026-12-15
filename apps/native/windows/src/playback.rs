@@ -383,7 +383,7 @@ pub fn waveform(
         .and_then(voice_note::decode_base64)
         .unwrap_or_default();
     let seed = voice_note::StrataSeed::from_waveform(&decoded);
-    crate::recording::draw_preview_strata(g, dc, r, &decoded, played, &seed)
+    crate::recording::draw_preview_strata(g, dc, r, &decoded, played, &seed, false)
 }
 
 /// The player id of a recording staged in the composer: stable while it

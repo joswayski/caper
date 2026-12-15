@@ -158,6 +158,8 @@ icons! {
     ArrowUp => r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg>"##,
     // Filled stop square for inline dictation and voice-note stop buttons.
     Square => r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="#ffffff" stroke="none"><rect width="12" height="12" x="6" y="6" rx="2.5"/></svg>"##,
+    // Filled play triangle for audio check playback controls.
+    PlayFilled => r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="#ffffff" stroke="none"><polygon points="6 4 20 12 6 20 6 4"/></svg>"##,
 }
 
 /// Menu items' icons stroke in the sidebar's muted grey, as menu buttons'.

@@ -479,8 +479,11 @@ export async function captureMicrophone(
       const loadingNode = node;
       // The published track stays silent until DPDFNet is ready: the browser's
       // suppression lets too much room noise through to open a call with. It
-      // stays requested as the fallback if DPDFNet cannot start.
+      // stays requested as the fallback if DPDFNet cannot start. Feed the local
+      // monitor destination (`naturalDestination`) so mic testing works right
+      // away instead of recording zero frames while the model compiles.
       source.connect(gain);
+      gain.connect(naturalDestination);
       connectVoicePath(voiceProcessingStrength);
       microphone.status = `${engineName} loading · microphone silent until ready`;
       microphone.startup.interim = true;

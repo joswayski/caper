@@ -636,7 +636,7 @@ fn draw_wave(cr: &cairo::Context, width: i32, height: i32, peaks: Option<&str>, 
         .and_then(voice_note::decode_base64)
         .unwrap_or_default();
     let seed = voice_note::StrataSeed::from_waveform(&decoded);
-    crate::app::recording::draw_preview_cairo(cr, width, height, &decoded, played, &seed);
+    crate::app::recording::draw_preview_cairo(cr, width, height, &decoded, played, &seed, false);
 }
 
 /// "Transcribing…" while pending; the text in three lines until "View

@@ -1,8 +1,10 @@
 package chat.caper.android
 
 import android.Manifest
+import android.content.pm.PackageManager
 import android.media.AudioDeviceInfo
 import android.os.Build
+import androidx.core.content.ContextCompat
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -386,6 +388,7 @@ private fun formatAudioClock(seconds: Float): String {
     var playingEnhanced by remember { mutableStateOf<Boolean?>(null) }
     var playbackModeEnhanced by remember { mutableStateOf(false) }
     var playbackProgress by remember { mutableFloatStateOf(0f) }
+    var scrubFraction by remember { mutableStateOf<Float?>(null) }
     var elapsed by remember { mutableFloatStateOf(0f) }
     var timeout by remember { mutableStateOf<Job?>(null) }
     var testError by remember { mutableStateOf<String?>(null) }
@@ -394,8 +397,9 @@ private fun formatAudioClock(seconds: Float): String {
     val strataMeter = remember { VoiceStrataMeter(VoiceStrataTheme.PRISMATIC) }
     var waveFrameTick by remember { mutableLongStateOf(0L) }
 
-    val naturalWave = remember(recording) { recording?.waveformLevels(false) }
-    val enhancedWave = remember(recording) { recording?.waveformLevels(true) }
+    val recordingHasSignal = remember(recording) { recording?.hasSignal() == true }
+    val naturalWave = remember(recording, recordingHasSignal) { if (recordingHasSignal) recording?.waveformLevels(false) else null }
+    val enhancedWave = remember(recording, recordingHasSignal) { if (recordingHasSignal) recording?.waveformLevels(true) else null }
     val activeWave = if (playbackModeEnhanced) enhancedWave else naturalWave
     val previewSeed = remember(activeWave) { VoiceStrataSeed.fromWaveform(activeWave) }
 
@@ -408,14 +412,16 @@ private fun formatAudioClock(seconds: Float): String {
     }
 
     fun playClip(clip: MicComparison, enhanced: Boolean, startFraction: Float = 0f, thenEnhanced: Boolean = false) {
+        if (!clip.hasSignal()) return
         stopPlayback()
         playbackModeEnhanced = enhanced
+        playbackProgress = startFraction.coerceIn(0f, 0.99f)
         val ticket = generation
         val next = cleanupScope.launch(start = CoroutineStart.LAZY) {
             if (!dialogActive || ticket != generation || recording !== clip) return@launch
             playingEnhanced = enhanced
             var completed = false
-            try { clip.play(enhanced, outputVolume, startFraction); completed = true }
+            try { clip.play(enhanced, { currentOutputVolume }, startFraction); completed = true }
             catch (error: CancellationException) { throw error }
             catch (_: Throwable) { deviceError = true }
             finally {
@@ -438,6 +444,7 @@ private fun formatAudioClock(seconds: Float): String {
         timeout?.cancel(); timeout = null
         testing = false
         finishing = false
+        scrubFraction = null
         prejoin?.let { local ->
             local.stopNow()
             cleanupScope.launch { local.finish() }
@@ -452,7 +459,10 @@ private fun formatAudioClock(seconds: Float): String {
     fun finished(result: MicComparison?) {
         recording = result
         playbackModeEnhanced = false
-        if (result != null && result.frames > 0) playClip(result, false, startFraction = 0f, thenEnhanced = true)
+        scrubFraction = null
+        if (result != null && result.frames > 0 && result.hasSignal()) {
+            playClip(result, false, startFraction = 0f, thenEnhanced = true)
+        }
     }
 
     fun stopTest() {
@@ -482,28 +492,26 @@ private fun formatAudioClock(seconds: Float): String {
         timeout = cleanupScope.launch { delay(MAX_RECORDING_SECONDS * 1_000L); if (ticket == generation) stopTest() }
     }
 
-    val microphonePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (!dialogActive || permissionGeneration != generation) Unit
-        else if (!granted) {
+    fun beginRecordingAfterPermission() {
+        testError = null
+        deviceError = false
+        scrubFraction = null
+        stopPlayback()
+        recording = null
+        val ticket = generation
+        val existing = binding
+        val call = if (existing != null) existing.takeIf { VoiceCallService.restartMicComparison(it) } else VoiceCallService.beginMicComparison()
+        if (call != null) {
+            binding = call
             finishing = false
-            testError = "Microphone permission is required to test audio."
+            testing = true
+            armTimeout()
+        } else if (existing != null || !VoiceCallService.canPreparePrejoinMicTest()) {
+            finishing = false
+            testError = "Wait for the current call to connect or leave it before testing the microphone."
         } else {
-            testError = null
-            deviceError = false
-            stopPlayback()
-            recording = null
-            val ticket = generation
-            val existing = binding
-            val call = if (existing != null) existing.takeIf { VoiceCallService.restartMicComparison(it) } else VoiceCallService.beginMicComparison()
-            if (call != null) {
-                binding = call
-                finishing = false
-                testing = true
-                armTimeout()
-            } else if (existing != null || !VoiceCallService.canPreparePrejoinMicTest()) {
-                finishing = false
-                testError = "Wait for the current call to connect or leave it before testing the microphone."
-            } else cleanupScope.launch {
+            finishing = true
+            cleanupScope.launch {
                 try {
                     val local = PrejoinMicTest.prepare(context)
                     if (!dialogActive || ticket != generation || !VoiceCallService.canPreparePrejoinMicTest()) {
@@ -524,6 +532,16 @@ private fun formatAudioClock(seconds: Float): String {
         }
     }
 
+    val microphonePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (!dialogActive || permissionGeneration != generation) Unit
+        else if (!granted) {
+            finishing = false
+            testError = "Microphone permission is required to test audio."
+        } else {
+            beginRecordingAfterPermission()
+        }
+    }
+
     LaunchedEffect(testing, playingEnhanced) {
         if (testing) {
             strataMeter.reset(VoiceStrataTheme.PRISMATIC)
@@ -540,7 +558,9 @@ private fun formatAudioClock(seconds: Float): String {
             }
         } else if (playingEnhanced != null) {
             while (isActive && playingEnhanced != null) {
-                playbackProgress = recording?.playbackProgress ?: 0f
+                if (scrubFraction == null) {
+                    playbackProgress = recording?.livePlaybackProgress() ?: 0f
+                }
                 waveFrameTick = android.os.SystemClock.elapsedRealtime()
                 delay(33)
             }
@@ -577,73 +597,67 @@ private fun formatAudioClock(seconds: Float): String {
             VolumeRow("Speaker volume", outputVolume)
             DefaultSlider(
                 outputVolume.toFloat(),
-                { outputVolume = it.toInt(); stopPlayback(); VoiceCallService.setOutputVolume(context, outputVolume, persist = false) },
+                { outputVolume = it.toInt(); VoiceCallService.setOutputVolume(context, outputVolume, persist = false) },
                 modifier = Modifier.semantics { contentDescription = "Output volume" },
                 valueRange = 0f..200f,
                 defaultValue = 100f,
                 onValueChangeFinished = { VoiceCallService.setOutputVolume(context, outputVolume, persist = true) },
             )
-            OutlinedButton(
-                { speakerError = false; speakerPlaying = !speakerPlaying },
-                shape = MaterialTheme.shapes.small,
-                colors = neutralOutlinedButtonColors(),
-                modifier = Modifier.semantics { stateDescription = if (speakerPlaying) "On" else "Off" },
-            ) {
-                Text(if (speakerPlaying) "Stop speaker test" else "Test speakers")
-            }
-            if (speakerError) Text("Couldn’t play test audio. Check your output device and try again.", color = ErrorText, fontSize = 11.sp)
         }
     }
 
-    // Unified microphone check studio
+    // Unified Sound check card (Speaker test + Microphone check + Voice enhancement)
+    val clip = recording
+    val hasPlayable = !testing && clip != null && clip.frames > 0 && recordingHasSignal
+    val isSilent = !testing && clip != null && !recordingHasSignal
+    val showPlayhead = scrubFraction != null || playingEnhanced != null
+    val displayProgress = scrubFraction ?: if (playingEnhanced != null) playbackProgress else 0f
+
     Surface(color = SurfaceRaised, shape = CardShape, border = BorderStroke(1.dp, Border)) {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("Test your microphone", Modifier.weight(1f), fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                if (testing) {
-                    AudioTestElapsedBadge(elapsed)
-                } else {
-                    recording?.takeIf { it.frames > 0 }?.let { clip ->
-                        val total = formatAudioClock(clip.durationSeconds)
-                        val label = if (playingEnhanced != null) {
-                            "${formatAudioClock(playbackProgress * clip.durationSeconds)} / $total"
-                        } else {
-                            total
-                        }
-                        Text(
-                            label,
-                            color = TextMuted,
-                            fontSize = 11.sp,
-                            style = TabularNumbers,
-                        )
-                    }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Sound check", Modifier.weight(1f), fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                OutlinedButton(
+                    { speakerError = false; speakerPlaying = !speakerPlaying },
+                    shape = MaterialTheme.shapes.small,
+                    colors = neutralOutlinedButtonColors(),
+                    modifier = Modifier.semantics { stateDescription = if (speakerPlaying) "On" else "Off" },
+                ) {
+                    Icon(
+                        painterResource(if (speakerPlaying) R.drawable.media_stop else R.drawable.lucide_volume_2),
+                        null,
+                        Modifier.size(14.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (speakerPlaying) "Stop test" else "Test speakers")
                 }
             }
-            Text("Record a short clip to compare natural and enhanced audio on the same waveform.", color = TextMuted, fontSize = 12.sp)
+            Text("Only you can hear this. Test your speakers or compare Natural and Enhanced mic audio.", color = TextMuted, fontSize = 12.sp)
+            if (speakerError) Text("Couldn’t play test audio. Check your output device and try again.", color = ErrorText, fontSize = 11.sp)
 
-            Column {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Voice enhancement", fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                    Text("$strength%", color = TextMuted, fontSize = 11.sp, style = TabularNumbers)
-                }
-                DefaultSlider(
-                    strength.toFloat(),
-                    { strength = it.toInt(); VoiceCallService.setProcessingStrength(context, strength, persist = false); prejoin?.processingStrength(strength) },
-                    modifier = Modifier.semantics { contentDescription = "Voice processing" },
-                    enabled = !testing,
-                    valueRange = 0f..100f,
-                    defaultValue = 25f,
-                    onValueChangeFinished = { VoiceCallService.setProcessingStrength(context, strength, persist = true) },
-                )
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Natural", color = TextMuted, fontSize = 10.sp)
-                    Text("Enhanced", color = TextMuted, fontSize = 10.sp)
+            HorizontalDivider(color = Border)
+
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Microphone check", Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = TextMuted)
+                if (testing) {
+                    AudioTestElapsedBadge(elapsed)
+                } else if (hasPlayable && clip != null) {
+                    val total = formatAudioClock(clip.durationSeconds)
+                    val label = if (showPlayhead) {
+                        "${formatAudioClock(displayProgress * clip.durationSeconds)} / $total"
+                    } else {
+                        total
+                    }
+                    Text(
+                        label,
+                        color = TextMuted,
+                        fontSize = 11.sp,
+                        style = TabularNumbers,
+                    )
                 }
             }
 
             // Unified Multi-strata waveform canvas (live while recording, scrubbable preview when recorded)
-            val clip = recording
-            val canSeek = !testing && clip != null && clip.frames > 0
             val borderCol = Border
             Box(
                 Modifier
@@ -652,32 +666,39 @@ private fun formatAudioClock(seconds: Float): String {
                     .clip(MaterialTheme.shapes.small)
                     .background(SurfaceComposer)
                     .border(1.dp, borderCol, MaterialTheme.shapes.small)
-                    .pointerInput(canSeek, clip, playbackModeEnhanced) {
-                        if (!canSeek || clip == null) return@pointerInput
+                    .pointerInput(hasPlayable, clip, playbackModeEnhanced) {
+                        if (!hasPlayable || clip == null) return@pointerInput
                         val padPx = 8.dp.toPx()
                         detectTapGestures { offset ->
                             val usable = (size.width - padPx * 2f).coerceAtLeast(1f)
                             val frac = ((offset.x - padPx) / usable).coerceIn(0f, 0.99f)
+                            scrubFraction = null
                             playClip(clip, playbackModeEnhanced, startFraction = frac)
                         }
                     }
-                    .pointerInput(canSeek, clip, playbackModeEnhanced) {
-                        if (!canSeek || clip == null) return@pointerInput
+                    .pointerInput(hasPlayable, clip, playbackModeEnhanced) {
+                        if (!hasPlayable || clip == null) return@pointerInput
                         val padPx = 8.dp.toPx()
                         var dragFrac = 0f
                         detectHorizontalDragGestures(
                             onDragStart = { offset ->
                                 val usable = (size.width - padPx * 2f).coerceAtLeast(1f)
                                 dragFrac = ((offset.x - padPx) / usable).coerceIn(0f, 0.99f)
-                                playbackProgress = dragFrac
+                                if (playingEnhanced != null) stopPlayback()
+                                scrubFraction = dragFrac
                             },
                             onHorizontalDrag = { change, _ ->
                                 change.consume()
                                 val usable = (size.width - padPx * 2f).coerceAtLeast(1f)
                                 dragFrac = ((change.position.x - padPx) / usable).coerceIn(0f, 0.99f)
-                                playbackProgress = dragFrac
+                                scrubFraction = dragFrac
                             },
                             onDragEnd = {
+                                scrubFraction = null
+                                playClip(clip, playbackModeEnhanced, startFraction = dragFrac)
+                            },
+                            onDragCancel = {
+                                scrubFraction = null
                                 playClip(clip, playbackModeEnhanced, startFraction = dragFrac)
                             },
                         )
@@ -685,7 +706,7 @@ private fun formatAudioClock(seconds: Float): String {
                     .semantics {
                         contentDescription = when {
                             testing -> "Received microphone level"
-                            canSeek -> "Recorded audio waveform"
+                            hasPlayable -> "Recorded audio waveform"
                             else -> "Microphone level inactive"
                         }
                     },
@@ -694,8 +715,8 @@ private fun formatAudioClock(seconds: Float): String {
                     val tick = waveFrameTick
                     if (testing) {
                         drawStrataWave(strataMeter, scrollFraction = 0.0, phaseShift = (tick % 100_000L) / 420.0)
-                    } else if (activeWave != null && activeWave.isNotEmpty()) {
-                        drawPreviewStrataWave(previewSeed, activeWave, playbackProgress)
+                    } else if (hasPlayable && activeWave != null && activeWave.isNotEmpty()) {
+                        drawPreviewStrataWave(previewSeed, activeWave, displayProgress, showPlayhead = showPlayhead)
                     } else {
                         val y = size.height * 0.5f
                         drawLine(
@@ -707,12 +728,24 @@ private fun formatAudioClock(seconds: Float): String {
                         )
                     }
                 }
+                if (isSilent) {
+                    Text(
+                        "No audio detected. Check your microphone and try again.",
+                        color = ErrorText,
+                        fontSize = 11.sp,
+                        modifier = Modifier.align(Alignment.Center).padding(horizontal = 12.dp),
+                    )
+                }
             }
 
             val testable = voice.phase == VoiceState.Phase.IDLE || voice.phase == VoiceState.Phase.FAILED || voice.phase == VoiceState.Phase.CONNECTED
             Button(
                 {
-                    if (testing) stopTest() else {
+                    if (testing) {
+                        stopTest()
+                    } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                        beginRecordingAfterPermission()
+                    } else {
                         finishing = true
                         permissionGeneration = generation
                         microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
@@ -723,12 +756,22 @@ private fun formatAudioClock(seconds: Float): String {
                 shape = MaterialTheme.shapes.small,
                 colors = primaryButtonColors(),
             ) {
+                val micIcon = when {
+                    testing -> R.drawable.media_stop
+                    finishing -> null
+                    recording != null -> R.drawable.lucide_rotate_ccw
+                    else -> R.drawable.lucide_mic
+                }
+                if (micIcon != null) {
+                    Icon(painterResource(micIcon), null, Modifier.size(14.dp))
+                    Spacer(Modifier.width(6.dp))
+                }
                 Text(
                     when {
                         testing -> "Stop recording"
-                        finishing -> "Preparing…"
+                        finishing -> "Connecting…"
                         recording != null -> "Record again"
-                        else -> "Test microphone"
+                        else -> "Mic test"
                     },
                     maxLines = 1,
                 )
@@ -737,11 +780,7 @@ private fun formatAudioClock(seconds: Float): String {
             testError?.let { Text(it, color = ErrorText, fontSize = 11.sp) }
             if (deviceError) Text("Audio output unavailable. Choose another device.", color = ErrorText, fontSize = 11.sp)
 
-            if (clip != null && !testing) {
-                val silent = remember(clip) { !clip.hasSignal() }
-                if (silent) {
-                    Text("No audio detected. Check your microphone and try again.", color = ErrorText, fontSize = 11.sp)
-                }
+            if (hasPlayable && clip != null) {
                 Row(
                     Modifier.fillMaxWidth().semantics { contentDescription = "Recorded samples" },
                     verticalAlignment = Alignment.CenterVertically,
@@ -750,6 +789,7 @@ private fun formatAudioClock(seconds: Float): String {
                     val isPlaying = playingEnhanced != null
                     OutlinedButton(
                         {
+                            scrubFraction = null
                             if (isPlaying) stopPlayback()
                             else playClip(clip, playbackModeEnhanced, startFraction = 0f)
                         },
@@ -764,7 +804,7 @@ private fun formatAudioClock(seconds: Float): String {
                         Icon(
                             painterResource(if (isPlaying) R.drawable.media_stop else R.drawable.media_play),
                             null,
-                            Modifier.size(15.dp),
+                            Modifier.size(14.dp),
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(if (isPlaying) "Stop" else "Play")
@@ -804,6 +844,29 @@ private fun formatAudioClock(seconds: Float): String {
                             }
                         }
                     }
+                }
+            }
+
+            HorizontalDivider(color = Border)
+
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Voice enhancement", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Text("$strength%", color = TextMuted, fontSize = 11.sp, style = TabularNumbers)
+                }
+                Text("Cuts low rumble, evens out volume, and boosts vocal clarity.", color = TextMuted, fontSize = 11.sp)
+                DefaultSlider(
+                    strength.toFloat(),
+                    { strength = it.toInt(); VoiceCallService.setProcessingStrength(context, strength, persist = false); prejoin?.processingStrength(strength) },
+                    modifier = Modifier.semantics { contentDescription = "Voice processing" },
+                    enabled = !testing,
+                    valueRange = 0f..100f,
+                    defaultValue = 25f,
+                    onValueChangeFinished = { VoiceCallService.setProcessingStrength(context, strength, persist = true) },
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Natural", color = TextMuted, fontSize = 10.sp)
+                    Text("Enhanced", color = TextMuted, fontSize = 10.sp)
                 }
             }
         }

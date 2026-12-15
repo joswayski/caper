@@ -381,6 +381,21 @@ private final class AppKitKitButtonCell: NSButtonCell {
                                                name: CaperThemeStore.didChangeNotification, object: nil)
         refresh()
     }
+
+    func setIcon(_ symbol: String?) {
+        if let symbol {
+            image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 12, weight: .semibold))
+            imagePosition = .imageLeading
+            imageHugsTitle = true
+        } else {
+            image = nil
+            imagePosition = .noImage
+        }
+        refresh()
+        invalidateIntrinsicContentSize()
+    }
+
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     @objc private func handleThemeChange() { refresh() }
 

@@ -386,6 +386,7 @@ pub(crate) fn draw_preview_strata(
     peaks: &[u8],
     progress: f32,
     seed: &StrataSeed,
+    show_playhead: bool,
 ) -> Result<()> {
     let width = r.right - r.left;
     let height = r.bottom - r.top;
@@ -521,25 +522,27 @@ pub(crate) fn draw_preview_strata(
         Ok(())
     };
 
-    if clamped <= 0.002 {
+    if clamped <= 0.002 && !show_playhead {
         unsafe { dc.PushAxisAlignedClip(&r, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
         let res = paint_strata(0.92);
         unsafe { dc.PopAxisAlignedClip() };
         return res;
     }
 
-    let split_x = r.left + clamped * width;
+    let split_x = (r.left + clamped * width).clamp(r.left + 1.0, r.right - 1.0);
     let right_clip = rect(split_x, r.top, r.right, r.bottom);
     unsafe { dc.PushAxisAlignedClip(&right_clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
     paint_strata(0.42)?;
     unsafe { dc.PopAxisAlignedClip() };
 
-    let left_clip = rect(r.left, r.top, split_x, r.bottom);
-    unsafe { dc.PushAxisAlignedClip(&left_clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
-    paint_strata(1.0)?;
-    unsafe { dc.PopAxisAlignedClip() };
+    if split_x > r.left {
+        let left_clip = rect(r.left, r.top, split_x, r.bottom);
+        unsafe { dc.PushAxisAlignedClip(&left_clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
+        paint_strata(1.0)?;
+        unsafe { dc.PopAxisAlignedClip() };
+    }
 
-    if clamped < 0.998 {
+    if show_playhead || clamped < 0.998 {
         let head = unsafe { dc.CreateSolidColorBrush(&gfx::color(0xF4F4F6, 0.88), None)? };
         unsafe {
             dc.DrawLine(
@@ -1410,7 +1413,7 @@ impl App {
                     .and_then(|v| v.waveform.as_deref())
                     .and_then(voice_note::decode_base64)
                     .unwrap_or_default();
-                draw_preview_strata(g, dc, bars_rect, &peaks, progress, &v.seed)?;
+                draw_preview_strata(g, dc, bars_rect, &peaks, progress, &v.seed, playing)?;
                 // [↑ Send]
                 if let Some(s_rect) = at(RPart::Send) {
                     let fill = if self.rec_hover == Some(RPart::Send) {
