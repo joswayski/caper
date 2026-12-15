@@ -21,7 +21,7 @@ import {
   title,
 } from "./blocks.mjs";
 import { decodeEntities, parseHead } from "./meta.mjs";
-import { contentType, discard, FetchRefused, readText, safeFetch, USER_AGENT } from "./safe-fetch.mjs";
+import { contentType, discard, fetchableUrl, FetchRefused, readText, safeFetch, USER_AGENT } from "./safe-fetch.mjs";
 
 const BROWSER_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36";
@@ -502,11 +502,13 @@ export function genericBlocks(page, html) {
   const card = first("twitter:card");
   const width = dimension(first("og:image:width"));
   const height = dimension(first("og:image:height"));
-  const videoUrl = httpsUrl(first("og:video:secure_url", "og:video:url", "og:video", "twitter:player:stream"), page);
+  const rawVideo = first("og:video:secure_url", "og:video:url", "og:video", "twitter:player:stream");
+  const parsedVideo = rawVideo ? fetchableUrl(rawVideo, page) : null;
+  const videoUrl = parsedVideo?.protocol === "https:" ? parsedVideo.href : null;
   const videoType = (first("og:video:type", "twitter:player:stream:content_type") ?? "").split(";")[0].trim();
   const playable =
-    videoUrl?.startsWith("https:") &&
-    (VIDEO_TYPES.has(videoType) || (!videoType && /\.(mp4|webm)(\?|$)/i.test(new URL(videoUrl).pathname)));
+    Boolean(videoUrl) &&
+    (VIDEO_TYPES.has(videoType) || (!videoType && /\.(mp4|webm)(\?|$)/i.test(parsedVideo.pathname)));
   if (!heading && !description && !imageUrls.length && !playable) return null;
   const blocks = [title(heading, page.href), text(description, LIMITS.description)];
   if (playable) {

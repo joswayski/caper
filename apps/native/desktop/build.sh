@@ -140,7 +140,7 @@ Maintainer: Caper <noreply@caper.chat>
 Depends: libc6 (>= 2.39), libgcc-s1, libstdc++6, libdbus-1-3, libgtk-4-1 (>= 4.8), libpulse0, libasound2t64 | libasound2, libwebkit2gtk-4.1-0
 Recommends: gnome-keyring, xdg-desktop-portal, gstreamer1.0-libav, gstreamer1.0-plugins-bad
 Description: Native Caper conversation client
- A browser-free client for Caper spaces, text, and experimental voice.
+ A browser-free client for Caper spaces, text, and voice.
 EOF
 dpkg-deb --root-owner-group --build "$deb" "$native/dist/Caper-linux-x64.deb"
 printf 'Built:\n  %s\n  %s\n' "$native/dist/Caper-linux-x64.tar.gz" "$native/dist/Caper-linux-x64.deb"

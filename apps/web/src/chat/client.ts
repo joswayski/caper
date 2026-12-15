@@ -966,6 +966,25 @@ export class ChatClient {
     return text;
   }
 
+  /** Explicit user dismissal for a transiently failed send so the composer is never trapped. */
+  dismissPending(): string | undefined {
+    if (this.sending || !this.state.pendingSend || !this.state.sendError) return;
+    const text = this.state.pendingSend.text;
+    if (this.state.sendRejected || this.state.sendUploadFailed) {
+      for (const attachment of this.state.pendingSend.attachments ?? []) void cancelUpload(attachment.id);
+      this.releaseUploads(true);
+    } else {
+      this.releaseUploads(false);
+    }
+    this.update({
+      pendingSend: undefined,
+      sendError: undefined,
+      sendRejected: undefined,
+      sendUploadFailed: undefined,
+    });
+    return text;
+  }
+
   private releaseUploads(cancel = false) {
     for (const upload of this.pendingUploads) upload.release(cancel);
     this.pendingUploads = [];

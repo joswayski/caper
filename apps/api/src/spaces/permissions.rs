@@ -153,6 +153,16 @@ mod tests {
             1i64 << entry["bit"].as_i64().unwrap()
         };
         for (key, value) in [
+            ("VIEW_CHANNEL", 1),
+            ("SEND_MESSAGES", SEND_MESSAGES),
+            ("ATTACH_FILES", ATTACH_FILES),
+            ("ADD_REACTIONS", ADD_REACTIONS),
+            ("MENTION_EVERYONE", MENTION_EVERYONE),
+            ("PIN_MESSAGES", PIN_MESSAGES),
+            ("MANAGE_MESSAGES", MANAGE_MESSAGES),
+            ("CONNECT", CONNECT),
+            ("SPEAK", SPEAK),
+            ("STREAM", STREAM),
             ("ADMINISTRATOR", ADMINISTRATOR),
             ("MANAGE_SPACE", MANAGE_SPACE),
             ("MANAGE_ROLES", MANAGE_ROLES),

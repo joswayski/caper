@@ -507,20 +507,43 @@ async fn set_join_channel(
         permissions::MANAGE_SPACE,
     )
     .await?;
-    let channel: Option<i64> = match &input.channel_id {
+    let old_join: Option<String> = sqlx::query_scalar(
+        "SELECT c.external_id FROM public.spaces s LEFT JOIN public.channels c ON c.id=s.join_channel_id AND c.deleted_at IS NULL WHERE s.id=$1",
+    )
+    .bind(space_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(database_error)?;
+    let channel: Option<(i64, String)> = match &input.channel_id {
         Some(channel) => Some(
-            sqlx::query_scalar("SELECT id FROM public.channels WHERE external_id=$1 AND space_id=$2 AND deleted_at IS NULL AND NOT private")
-                .bind(channel).bind(space_id).fetch_optional(&mut *tx).await.map_err(database_error)?
+            sqlx::query_as("SELECT id, name FROM public.channels WHERE external_id=$1 AND space_id=$2 AND deleted_at IS NULL AND NOT private AND public.can_view_channel(id,$3)")
+                .bind(channel).bind(space_id).bind(principal.user.id).fetch_optional(&mut *tx).await.map_err(database_error)?
                 .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "join messages need a public channel"))?,
         ),
         None => None,
     };
     sqlx::query("UPDATE public.spaces SET join_channel_id=$2 WHERE id=$1")
         .bind(space_id)
-        .bind(channel)
+        .bind(channel.as_ref().map(|(id, _)| *id))
         .execute(&mut *tx)
         .await
         .map_err(database_error)?;
+    if old_join != input.channel_id {
+        let target_id = input.channel_id.as_deref().unwrap_or(&space);
+        let target_name = channel
+            .as_ref()
+            .map(|(_, name)| format!("#{name}"))
+            .unwrap_or_else(|| "None".to_owned());
+        roles::audit(
+            &mut tx,
+            space_id,
+            principal.user.id,
+            "space.join_channel",
+            (target_id, &target_name),
+            json!([{"key":"channelId","old":old_join,"new":input.channel_id}]),
+        )
+        .await?;
+    }
     tx.commit().await.map_err(database_error)?;
     crate::profiles::detail_changed(&state, space_id);
     Ok(Json(json!({ "channelId": input.channel_id })))
@@ -1267,8 +1290,8 @@ async fn update_channel(
         permissions::MANAGE_CHANNELS,
     )
     .await?;
-    let (old_name, was_private): (String, bool) = sqlx::query_as("SELECT name,private FROM public.channels WHERE external_id=$1 AND space_id=$2 AND deleted_at IS NULL FOR UPDATE")
-        .bind(&channel).bind(space_id).fetch_optional(&mut *tx).await.map_err(database_error)?.ok_or_else(not_found)?;
+    let (old_name, was_private): (String, bool) = sqlx::query_as("SELECT name,private FROM public.channels WHERE external_id=$1 AND space_id=$2 AND deleted_at IS NULL AND public.can_view_channel(id,$3) FOR UPDATE")
+        .bind(&channel).bind(space_id).bind(principal.user.id).fetch_optional(&mut *tx).await.map_err(database_error)?.ok_or_else(not_found)?;
     sqlx::query("UPDATE public.channels SET name=$3,private=$4 WHERE external_id=$1 AND space_id=$2 AND deleted_at IS NULL")
         .bind(&channel).bind(space_id).bind(name).bind(input.private).execute(&mut *tx).await.map_err(|error| constraint_or_database(error,"channel name already exists"))?;
     let mut changes = Vec::new();
@@ -1434,8 +1457,8 @@ async fn set_channel_category(
         Some(category) => Some(space_category(&mut tx, space_id, category).await?),
         None => None,
     };
-    let changed = sqlx::query("UPDATE public.channels SET category_id=$3 WHERE external_id=$1 AND space_id=$2 AND deleted_at IS NULL")
-        .bind(&channel).bind(space_id).bind(category).execute(&mut *tx).await.map_err(database_error)?;
+    let changed = sqlx::query("UPDATE public.channels SET category_id=$3 WHERE external_id=$1 AND space_id=$2 AND deleted_at IS NULL AND public.can_view_channel(id,$4)")
+        .bind(&channel).bind(space_id).bind(category).bind(principal.user.id).execute(&mut *tx).await.map_err(database_error)?;
     if changed.rows_affected() != 1 {
         return Err(not_found());
     }
@@ -1457,8 +1480,8 @@ async fn delete_channel(
         permissions::MANAGE_CHANNELS,
     )
     .await?;
-    let deleted: String = sqlx::query_scalar("UPDATE public.channels SET deleted_at=now() WHERE external_id=$1 AND space_id=$2 AND deleted_at IS NULL RETURNING name")
-        .bind(&channel).bind(space_id).fetch_optional(&mut *tx).await.map_err(database_error)?.ok_or_else(not_found)?;
+    let deleted: String = sqlx::query_scalar("UPDATE public.channels SET deleted_at=now() WHERE external_id=$1 AND space_id=$2 AND deleted_at IS NULL AND public.can_view_channel(id,$3) RETURNING name")
+        .bind(&channel).bind(space_id).bind(principal.user.id).fetch_optional(&mut *tx).await.map_err(database_error)?.ok_or_else(not_found)?;
     roles::audit(
         &mut tx,
         space_id,
@@ -2097,12 +2120,14 @@ async fn channel_for_update(
     tx: &mut Transaction<'_, Postgres>,
     space: i64,
     channel: &str,
+    user: i64,
 ) -> Result<i64, ApiError> {
-    sqlx::query_scalar("SELECT id FROM public.channels WHERE external_id=$1 AND space_id=$2 AND deleted_at IS NULL FOR UPDATE")
-        .bind(channel).bind(space).fetch_optional(&mut **tx).await.map_err(database_error)?.ok_or_else(not_found)
+    sqlx::query_scalar("SELECT id FROM public.channels WHERE external_id=$1 AND space_id=$2 AND deleted_at IS NULL AND public.can_view_channel(id,$3) FOR UPDATE")
+        .bind(channel).bind(space).bind(user).fetch_optional(&mut **tx).await.map_err(database_error)?.ok_or_else(not_found)
 }
 
-/// The space and channel ids when `user` holds any of `permissions` in the space.
+/// The space and channel ids when `user` holds any of `permissions` in the space
+/// and can view the channel.
 async fn permitted_channel(
     pool: &PgPool,
     space: &str,
@@ -2110,7 +2135,7 @@ async fn permitted_channel(
     user: i64,
     permissions: i64,
 ) -> Result<(i64, i64), ApiError> {
-    sqlx::query_as("SELECT s.id,c.id FROM public.spaces s JOIN public.channels c ON c.space_id=s.id WHERE s.external_id=$1 AND c.external_id=$2 AND s.deleted_at IS NULL AND c.deleted_at IS NULL AND NOT s.demo AND public.space_permissions(s.id,$3)&$4<>0")
+    sqlx::query_as("SELECT s.id,c.id FROM public.spaces s JOIN public.channels c ON c.space_id=s.id WHERE s.external_id=$1 AND c.external_id=$2 AND s.deleted_at IS NULL AND c.deleted_at IS NULL AND NOT s.demo AND public.space_permissions(s.id,$3)&$4<>0 AND public.can_view_channel(c.id,$3)")
         .bind(space).bind(channel).bind(user).bind(permissions).fetch_optional(pool).await.map_err(database_error)?.ok_or_else(not_found)
 }
 

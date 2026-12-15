@@ -3,7 +3,13 @@
 //! arbitrary documents/archives. Keep colour, orientation and playback timing.
 use super::{MAX_CLEANED_BYTES, R2, disposition, sniff, unavailable};
 use crate::ApiError;
-use std::{path::Path, process::Stdio, time::Duration};
+use std::{
+    collections::HashSet,
+    path::Path,
+    process::Stdio,
+    sync::{Mutex, OnceLock},
+    time::Duration,
+};
 use tokio::{
     fs,
     io::{AsyncReadExt, AsyncWriteExt, BufWriter},
@@ -12,8 +18,36 @@ use tokio::{
 };
 use tokio_util::io::ReaderStream;
 
-// A single streamed job bounds scratch disk and subprocess memory per API pod.
-pub(super) static JOBS: Semaphore = Semaphore::const_new(1);
+/// Uploads at or under this size use the fast completion lane so a large video
+/// remux does not block avatars, emoji, voice notes, photos, or documents.
+pub(super) const FAST_LIMIT_BYTES: i64 = 10 * 1024 * 1024;
+pub(super) static FAST_JOBS: Semaphore = Semaphore::const_new(6);
+pub(super) static HEAVY_JOBS: Semaphore = Semaphore::const_new(2);
+static IN_FLIGHT: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+
+/// Ensures at most one completion runs at a time for a given asset ID.
+pub(super) struct AssetLock(String);
+
+impl AssetLock {
+    pub(super) fn try_acquire(asset: &str) -> Option<Self> {
+        let map = IN_FLIGHT.get_or_init(Default::default);
+        let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.insert(asset.to_owned()) {
+            Some(Self(asset.to_owned()))
+        } else {
+            None
+        }
+    }
+}
+
+impl Drop for AssetLock {
+    fn drop(&mut self) {
+        if let Some(map) = IN_FLIGHT.get() {
+            let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+            guard.remove(&self.0);
+        }
+    }
+}
 const DEADLINE: Duration = Duration::from_secs(120);
 /// A pessimistic rate for moving one file through download, cleaning and
 /// upload, so large files get time to finish instead of always timing out.

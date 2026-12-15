@@ -1314,10 +1314,15 @@ async fn parts(
     let urls: Vec<Value> = numbers
         .into_iter()
         .map(|number| {
+            let expected_bytes = if number == count {
+                byte_size - (count - 1) * part_bytes
+            } else {
+                part_bytes
+            };
             json!({
                 "number": number,
                 "method": "PUT",
-                "url": assets.r2.part_url(&key, &upload_id, number, UPLOAD_URL_SECONDS),
+                "url": assets.r2.part_url(&key, &upload_id, number, expected_bytes, UPLOAD_URL_SECONDS),
                 "headers": {},
             })
         })
@@ -1362,12 +1367,6 @@ async fn complete_inner(
     options: CompletionOptions,
 ) -> Result<Json<Value>, ApiError> {
     let assets = enabled(&state)?;
-    // Bound work before acquiring database connections. Existing clients retry
-    // 409; no client can skip this step or race a second publish for one asset.
-    let _job = tokio::time::timeout(Duration::from_secs(5), privacy::JOBS.acquire())
-        .await
-        .map_err(|_| ApiError::new(StatusCode::CONFLICT, "upload processing; try again shortly"))?
-        .map_err(|_| unavailable())?;
     let initial: Row = sqlx::query_as(&format!(
         "SELECT {COLUMNS} FROM public.assets WHERE external_id=$1 AND owner_id=$2 AND deleted_at IS NULL"
     ))
@@ -1378,6 +1377,33 @@ async fn complete_inner(
     .map_err(database_error)?
     .ok_or_else(not_found)?;
     let purpose = Purpose::from_column(&initial.purpose);
+    if initial.uploaded_at.is_some() {
+        return completed(&state, assets, &initial, principal.user.id).await;
+    }
+    let _asset_lock = privacy::AssetLock::try_acquire(&asset).ok_or_else(|| {
+        ApiError::new(StatusCode::CONFLICT, "upload processing; try again shortly")
+    })?;
+    // Separate fast lane (small files, avatars, emoji, voice notes, R2 copies)
+    // from heavy media remuxes so a 5 GiB video never head-of-line blocks others.
+    let lane = if initial.byte_size <= privacy::FAST_LIMIT_BYTES {
+        &privacy::FAST_JOBS
+    } else {
+        &privacy::HEAVY_JOBS
+    };
+    let _job = tokio::time::timeout(Duration::from_secs(5), lane.acquire())
+        .await
+        .map_err(|_| ApiError::new(StatusCode::CONFLICT, "upload processing; try again shortly"))?
+        .map_err(|_| unavailable())?;
+    // Re-read after acquiring the per-asset lock in case an earlier caller just finished.
+    let initial: Row = sqlx::query_as(&format!(
+        "SELECT {COLUMNS} FROM public.assets WHERE external_id=$1 AND owner_id=$2 AND deleted_at IS NULL"
+    ))
+    .bind(&asset)
+    .bind(principal.user.id)
+    .fetch_optional(&assets.pool)
+    .await
+    .map_err(database_error)?
+    .ok_or_else(not_found)?;
     if initial.uploaded_at.is_some() {
         return completed(&state, assets, &initial, principal.user.id).await;
     }
@@ -2585,7 +2611,7 @@ pub(crate) async fn purge(assets: &Assets) -> Result<usize, ()> {
         // removed emoji keeps its image for the reactions that used it).
         "UPDATE public.assets SET deleted_at=now()
          WHERE deleted_at IS NULL AND message_id IS NULL
-           AND ((uploaded_at IS NULL AND COALESCE(upload_active_at, created_at) < now() - interval '1 hour')
+           AND ((uploaded_at IS NULL AND (COALESCE(upload_active_at, created_at) < now() - interval '1 hour' OR created_at < now() - interval '24 hours'))
              OR (purpose='attachment' AND uploaded_at < now() - interval '24 hours' AND NOT {DRAFTED})
              OR (purpose='emoji' AND uploaded_at < now() - interval '24 hours'
                  AND NOT EXISTS(SELECT 1 FROM public.space_emojis e WHERE e.asset_id=assets.external_id)))"

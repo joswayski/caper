@@ -4040,16 +4040,30 @@ export default function Spaces({
   };
   const acceptCall = () => {
     if (!ringing) return;
-    declined.current.add(ringing.notificationId);
+    const call = ringing;
+    declined.current.add(call.notificationId);
     setRinging(undefined);
-    const conversation = directs.find((item) => item.id === ringing.conversationId);
-    if (!conversation) {
-      // A conversation this page doesn't know yet loads fresh.
-      window.location.assign(`/spaces?dm=${ringing.conversationId}`);
+    const conversation = directs.find((item) => item.id === call.conversationId);
+    if (conversation) {
+      openDirect(conversation);
+      setAnswer({ id: conversation.id, at: Date.now() });
       return;
     }
-    openDirect(conversation);
-    setAnswer({ id: conversation.id, at: Date.now() });
+    // Refresh directs in place instead of reloading the whole page (which would drop answer intent).
+    void listDirectConversations()
+      .then((fresh) => {
+        setDirects(fresh.conversations);
+        const found = fresh.conversations.find((item) => item.id === call.conversationId);
+        if (found) {
+          openDirect(found);
+          setAnswer({ id: found.id, at: Date.now() });
+        } else {
+          window.location.assign(`/spaces?dm=${call.conversationId}`);
+        }
+      })
+      .catch(() => {
+        window.location.assign(`/spaces?dm=${call.conversationId}`);
+      });
   };
 
   // A clicked notification opens its conversation in place, like the sidebar
@@ -4247,26 +4261,50 @@ export default function Spaces({
 
   const readDirect = (seq: string) => {
     const conversation = directView?.conversation;
-    if (!conversation) return;
+    const accountId = account?.id;
+    if (!accountId || !conversation) return;
     const latest = directs.find((item) => item.id === conversation.id);
     if (latest && BigInt(latest.readSeq) >= BigInt(seq)) return;
-    void readDirectConversation(conversation.id, seq)
-      .then(() => {
-        // Reading along at the live end changes no count: skip the snapshot.
-        if (readChangesUnread()) unreadChanged();
-        setDirects((current) =>
-          current.map((item) =>
-            item.id === conversation.id
-              ? {
-                  ...item,
-                  readSeq: BigInt(item.readSeq) > BigInt(seq) ? item.readSeq : seq,
-                  lastSeq: BigInt(item.lastSeq) > BigInt(seq) ? item.lastSeq : seq,
-                }
-              : item,
-          ),
-        );
-      })
-      .catch(() => undefined);
+    const key = `dm:${conversation.id}`;
+    if (BigInt(channelReads.current.get(key) ?? "0") >= BigInt(seq)) return;
+    const pending = channelReadsPending.current.get(key);
+    if (pending) {
+      if (BigInt(seq) > BigInt(pending.seq)) pending.seq = seq;
+      return;
+    }
+    const acknowledge = (ackSeq: string) => {
+      channelReadAt.current.set(key, performance.now());
+      void readDirectConversation(conversation.id, ackSeq)
+        .then(() => {
+          if (unreadAccount.current !== accountId) return;
+          const previous = channelReads.current.get(key) ?? "0";
+          channelReads.current.set(key, BigInt(previous) > BigInt(ackSeq) ? previous : ackSeq);
+          // Reading along at the live end changes no count: skip the snapshot.
+          if (readChangesUnread()) unreadChanged();
+          setDirects((current) =>
+            current.map((item) =>
+              item.id === conversation.id
+                ? {
+                    ...item,
+                    readSeq: BigInt(item.readSeq) > BigInt(ackSeq) ? item.readSeq : ackSeq,
+                    lastSeq: BigInt(item.lastSeq) > BigInt(ackSeq) ? item.lastSeq : ackSeq,
+                  }
+                : item,
+            ),
+          );
+        })
+        .catch(() => undefined);
+    };
+    const wait = (channelReadAt.current.get(key) ?? -Infinity) + 1_000 - performance.now();
+    if (wait <= 0) return acknowledge(seq);
+    const read = {
+      seq,
+      timer: setTimeout(() => {
+        channelReadsPending.current.delete(key);
+        if (unreadAccount.current === accountId) acknowledge(read.seq);
+      }, wait),
+    };
+    channelReadsPending.current.set(key, read);
   };
 
   const readSpaceChannel = (seq: string) => {

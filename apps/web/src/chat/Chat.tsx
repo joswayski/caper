@@ -1016,11 +1016,17 @@ function Chat({
       cancelled = true;
     };
   }, [accountId, channelId, trackChannelVisit]);
+  const atBottomRef = useRef(true);
+  const readNowRef = useRef<() => void>(() => {});
   useEffect(() => {
     const read = () => {
+      const scroller = scrollerRef.current;
+      const nearBottom =
+        !scroller || scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 80 || atBottomRef.current;
       if (
         visitReady &&
         readActive &&
+        nearBottom &&
         !(markedUnread && !markedUnread.rootId && markedUnread.channelId === channelId) &&
         state.phase === "ready" &&
         !state.hasNewer &&
@@ -1031,15 +1037,36 @@ function Chat({
       )
         readCallback.current?.(readCursor);
     };
+    readNowRef.current = read;
     read();
     document.addEventListener("visibilitychange", read);
     window.addEventListener("focus", read);
+    // Clear local "marked unread" state when the user presses Escape to mark read.
+    const onEscape = (event: KeyboardEvent) => {
+      if (
+        event.key === "Escape" &&
+        !event.defaultPrevented &&
+        !event.isComposing &&
+        !event.altKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.shiftKey &&
+        markedUnread &&
+        !markedUnread.rootId &&
+        markedUnread.channelId === channelId &&
+        !document.querySelector("dialog[open], details[open], [popover]:popover-open, [role='listbox']")
+      ) {
+        setMarkedUnread(undefined);
+      }
+    };
+    window.addEventListener("keydown", onEscape);
     // Retry a failed acknowledgement even if no new message arrives.
     const timer = setInterval(read, 15_000);
     return () => {
       clearInterval(timer);
       document.removeEventListener("visibilitychange", read);
       window.removeEventListener("focus", read);
+      window.removeEventListener("keydown", onEscape);
     };
   }, [state.phase, state.hasNewer, readCursor, channelId, readActive, visitReady, markedUnread]);
 
@@ -2347,6 +2374,9 @@ function Chat({
     discardRejected: () => {
       clientRef.current?.discardRejected();
     },
+    dismissPending: () => {
+      clientRef.current?.dismissPending();
+    },
     retrySend: () => composerRef.current?.submit(),
   });
   const rejectedEditBlocked = state.sendRejected ? hasDraft : undefined;
@@ -3025,6 +3055,10 @@ function Chat({
                   increaseViewportBy={INCREASE_VIEWPORT_BY}
                   followOutput={allowFollow.current ? "auto" : false}
                   atBottomThreshold={80}
+                  atBottomStateChange={(atBottom) => {
+                    atBottomRef.current = atBottom;
+                    if (atBottom) readNowRef.current();
+                  }}
                   totalListHeightChanged={virtuosoTotalListHeightChanged}
                   startReached={virtuosoStartReached}
                   // Fetch the next page while the reader still has rows above them,

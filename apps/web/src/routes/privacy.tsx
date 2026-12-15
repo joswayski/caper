@@ -56,8 +56,9 @@ function Privacy() {
               <b className="text-content">Your spaces and channels</b>: what you create, join, and who you invite.
             </li>
             <li>
-              <b className="text-content">A notification token for your phone</b>, if you allow notifications on iPhone
-              or Android. It lets us send you message alerts, and we stop using it when you log out on that phone.
+              <b className="text-content">A notification token or push subscription for your device</b>, if you allow
+              notifications on iPhone, Mac, Android, or in a browser (Web Push). It lets us send you message alerts, and
+              we stop using it when you log out on that device.
             </li>
             <li>
               <b className="text-content">Your country</b>, as reported by our network provider from your connection,
@@ -108,7 +109,8 @@ function Privacy() {
             <li>KLIPY serves GIFs and stickers when you open the picker.</li>
             <li>Axiom stores service logs.</li>
             <li>
-              Apple and Google deliver phone notifications, which include the sender and a short preview of the message.
+              Apple, Google, Mozilla, and Microsoft deliver push notifications (APNs on iPhone/Mac, FCM on Android, and
+              Web Push in browsers), which include the sender and a short preview of the message.
             </li>
           </ul>
         </Section>

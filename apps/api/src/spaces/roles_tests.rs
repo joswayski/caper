@@ -295,6 +295,7 @@ async fn roles_hierarchy_overwrites_and_audit() {
     assert!(channel_bits(&seen, "news").is_some());
 
     // The audit log lists changes, newest first, to those allowed to read it.
+    // Non-administrators do not see channel entries for channels they cannot view.
     let log = |who: &Principal| {
         audit_log(
             State(state.clone()),
@@ -304,15 +305,15 @@ async fn roles_hierarchy_overwrites_and_audit() {
         )
     };
     assert_eq!(log(member).await.unwrap_err().status, StatusCode::NOT_FOUND);
-    let Json(entries) = log(moderator).await.unwrap();
-    let actions: Vec<&str> = entries["entries"]
+    let Json(owner_entries) = log(owner).await.unwrap();
+    let owner_actions: Vec<&str> = owner_entries["entries"]
         .as_array()
         .unwrap()
         .iter()
         .map(|e| e["action"].as_str().unwrap())
         .collect();
     assert_eq!(
-        actions,
+        owner_actions,
         [
             "channel.overwrite",
             "channel.overwrite",
@@ -327,10 +328,45 @@ async fn roles_hierarchy_overwrites_and_audit() {
             "role.create",
         ]
     );
-    assert_eq!(entries["entries"][5]["actor"]["username"], "lead");
+    assert_eq!(owner_entries["entries"][5]["actor"]["username"], "lead");
     assert_eq!(
-        entries["entries"][5]["changes"],
+        owner_entries["entries"][5]["changes"],
         json!([{"key":"name","old":"Moderator","new":"Mods"}])
+    );
+    let Json(mod_entries) = log(moderator).await.unwrap();
+    let mod_actions: Vec<&str> = mod_entries["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["action"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        mod_actions,
+        [
+            "role.update",
+            "member.roles",
+            "member.roles",
+            "role.order",
+            "role.create",
+            "role.create",
+        ]
+    );
+    // A non-administrator with Manage roles cannot target hidden channels or
+    // apply member overwrites to someone ranked at or above them.
+    assert_eq!(
+        overwrite(lead, "member", &lead.user.external_id, 1, 0)
+            .await
+            .unwrap_err()
+            .status,
+        StatusCode::NOT_FOUND
+    );
+    let _ = overwrite(owner, "member", &lead.user.external_id, 1, 0)
+        .await
+        .unwrap();
+    hierarchy(
+        overwrite(lead, "member", &owner.user.external_id, 0, 2)
+            .await
+            .unwrap_err(),
     );
 
     // Deleting a role removes it from members and its overwrites.

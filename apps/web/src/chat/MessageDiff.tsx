@@ -1,27 +1,10 @@
 import { useMemo } from "react";
-import { preloadHighlighter } from "@pierre/diffs";
-import { MultiFileDiff } from "@pierre/diffs/react";
+import { historyDiffHighlights } from "./history-diff.ts";
 import type { MessageVersion } from "./types.ts";
 
-// Prepare before mounting: StrictMode can otherwise hydrate an empty first-pass pre.
-export const ready = preloadHighlighter({ themes: ["pierre-dark"], langs: ["text"] });
-
-const options = {
-  theme: "pierre-dark",
-  themeType: "dark",
-  diffStyle: "split",
-  overflow: "wrap",
-  expandUnchanged: true,
-  disableFileHeader: true,
-  disableLineNumbers: true,
-  lineDiffType: "word",
-  maxLineDiffLength: 8_000,
-  diffIndicators: "classic",
-  unsafeCSS: "[data-no-newline], [data-gutter-buffer='metadata'] { display: none; }",
-} as const;
+export const ready = Promise.resolve();
 
 export default function MessageDiff({
-  messageId,
   before,
   after,
 }: {
@@ -29,26 +12,36 @@ export default function MessageDiff({
   before: MessageVersion;
   after: MessageVersion;
 }) {
-  const files = useMemo(
-    () => ({
-      oldFile: {
-        name: "message.txt",
-        contents: before.content.text,
-        lang: "text" as const,
-        cacheKey: `${messageId}:${before.revision}`,
-      },
-      newFile: {
-        name: "message.txt",
-        contents: after.content.text,
-        lang: "text" as const,
-        cacheKey: `${messageId}:${after.revision}`,
-      },
-    }),
-    [messageId, before, after],
+  const diff = useMemo(
+    () => historyDiffHighlights(before.content.text, after.content.text),
+    [before.content.text, after.content.text],
   );
   return (
     <div className="chat-code-diff">
-      <MultiFileDiff {...files} options={options} />
+      <div className="chat-diff-split">
+        <pre className="chat-diff-pane" aria-label="Before">
+          {diff.old.map(([text, changed], index) =>
+            changed ? (
+              <del key={index} className="chat-diff-del">
+                {text}
+              </del>
+            ) : (
+              <span key={index}>{text}</span>
+            ),
+          )}
+        </pre>
+        <pre className="chat-diff-pane" aria-label="After">
+          {diff.new.map(([text, changed], index) =>
+            changed ? (
+              <ins key={index} className="chat-diff-ins">
+                {text}
+              </ins>
+            ) : (
+              <span key={index}>{text}</span>
+            ),
+          )}
+        </pre>
+      </div>
       <div className="sr-only">
         <p>Before: {before.content.text}</p>
         <p>After: {after.content.text}</p>

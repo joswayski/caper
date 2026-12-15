@@ -1119,7 +1119,7 @@ the channel and checks access, inside the write's transaction:
 - Speak: `publish`, and a `join` that carries `publish`. Without it a muted
   join still works. Mic-test monitors are never heard by others, so they need
   no Speak.
-- Stream: nothing yet, since Caper has no screen sharing.
+- Stream: sharing a screen (`share` and `share-confirm`) in a space voice call; watching a shared screen needs only Connect.
 
 DMs and group DMs have no bits. The feedback team, taking part in a space
 channel only through a report there, is not limited by bits either.
@@ -3806,7 +3806,7 @@ References:
 [expiry behavior](https://developers.cloudflare.com/realtime/turn/faq/), and
 [WebRTC configuration semantics](https://w3c.github.io/webrtc-pc/#set-the-configuration).
 
-Do not remove the 12-person limit and call this a large-room system: all-to-all
+Do not scale past the 25-person limit and call this a large-room system: all-to-all
 audio needs active-speaker/subscription limits and load tests. Changing Valkey
 endpoints or losing its data loses live calls; API replacement does not. A crash
 after Cloudflare creates a resource but before it is recorded can leave a resource
@@ -3913,7 +3913,8 @@ Cloudflare resources: Realtime SFU app `caper-voice-mvp`
 | `NOTIFICATIONS_WEBHOOK_URL` | Optional server-only HTTPS URL for best-effort application notifications (`user.created`). URLs with credentials, query strings or fragments are rejected. Redirects are never followed. |
 | `CAPER_API_ORIGIN` | Web-only. Origin the web server uses for server-rendered account and invite lookups (`http://caper-api:3001` in-cluster, `http://api:3001` in Compose); the only place the server sends a visitor's session cookie. Unset outside development, the homepage renders a placeholder and invite pages show unavailable. Lookups time out after three seconds; responses are private, no-store. |
 | `NOTIFICATIONS_ENABLED` | `true` starts phone-push workers in the API role (requires `CHAT_ENABLED`). Default off: `GET /api/push/config` lists no platform. |
-| `PUSH_PLATFORMS` | Comma-separated `apns`, `apnsSandbox`, `fcm`. A platform is advertised only when listed and its credentials load. |
+| `PUSH_PLATFORMS` | Comma-separated `apns`, `apnsSandbox`, `fcm`, `webPush`. A platform is advertised only when listed and its credentials load. |
+| `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Web Push VAPID private key (raw 32-byte base64url) and `mailto:` / `https:` subject for `webPush`. |
 | `APNS_TEAM_ID`, `APNS_TOPIC` | Apple team ID; topic defaults to `chat.caper.ios`. |
 | `APNS_MACOS_TOPIC` | The Mac app's topic for devices registered with that `appId`; defaults to `chat.caper.macos`. |
 | `APNS_KEY_ID`, `APNS_PRIVATE_KEY` | Production APNs auth key (`.p8` PEM; real newlines or `\n` escapes) for `apns`. |
@@ -3947,7 +3948,7 @@ Secret `caper-api-cloudflare`). The API keeps one desired replica with
 grace, port 3001 and `/api/media` routing. The web Deployment, Service, Ingress,
 PDB and container are named `caper-web`, with two replicas.
 
-`api-image.yml` runs only when `apps/api`, workspace Cargo files or that workflow
+`api-image.yml` runs only when `apps/api`, `shared/messages/**`, `shared/permissions/**`, workspace Cargo files or that workflow
 change. `aws-image.yml` (web) runs only when the website Docker context,
 `apps/web`, `shared`, npm workspace manifests or that workflow change. Ship rolls
 out the web only after the API build for the same range has rolled out. New

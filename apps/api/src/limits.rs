@@ -46,6 +46,10 @@ fn values_for(
             embeds::MAX_PER_MESSAGE as i64,
         ),
         (
+            "messages.linkPreviewsPerMinute",
+            i64::from(embeds::PREVIEWS_PER_MINUTE),
+        ),
+        (
             "messages.distinctReactionsPerMessage",
             chat::MAX_REACTION_KINDS,
         ),
@@ -106,6 +110,7 @@ fn values_for(
             "files.dictationMaxSeconds",
             (dictation::MAX_SECONDS - 10) as i64,
         ),
+        ("files.dictationsPerHour", i64::from(dictation::PER_HOUR)),
         ("files.uploadsPerMinute", assets::CREATES_PER_MINUTE),
         ("files.pendingUploads", assets::MAX_PENDING),
         // Voice calls & screen sharing
@@ -187,6 +192,7 @@ fn values_for(
             emojis::NAME_MAX as i64,
         ),
         ("profiles.customEmojiUploadsPerDay", emojis::PER_DAY),
+        ("profiles.customEmojisPerSpace", emojis::PER_SPACE),
         (
             "profiles.typingStatusEmojis",
             typing_status::EMOJI_MAX as i64,

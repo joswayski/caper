@@ -176,6 +176,9 @@ export class AppGateway {
       window.addEventListener("input", this.activity, { passive: true });
       window.addEventListener("online", this.online);
     }
+    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+      document.addEventListener("visibilitychange", this.visible);
+    }
   }
 
   subscribe(request: SubscriptionRequest, callbacks: SubscriptionCallbacks): GatewaySubscription {
@@ -541,7 +544,7 @@ export class AppGateway {
       if (!pending) return;
       if (frame.status >= 200 && frame.status < 300) this.finishCommand(frame.id, frame.body);
       else {
-        const detail = errorBody(frame.body, `Couldn’t connect to the call (${frame.status}).`);
+        const detail = errorBody(frame.body, "Request failed. Try again.");
         const isPending = frame.status === 409 && detail.code === "command_pending";
         const isGatewayDraining = frame.status === 503 && detail.code === "gateway_draining";
         const isApiDraining = frame.status === 503 && detail.code === "api_draining" && pending.retries < 3;
@@ -597,9 +600,9 @@ export class AppGateway {
         state.position = checkpoint;
       }
     } else if (subscription.request.kind === "notifications") {
+      if (value.type !== "ready" && value.type !== "notification.created") return;
       const raw = value.type === "ready" ? value.cursor : value.seq;
-      if (typeof raw !== "string" || !["ready", "notification.created"].includes(String(value.type)))
-        throw new Error("Invalid notification event.");
+      if (typeof raw !== "string") throw new Error("Invalid notification event.");
       const next = sequence(raw);
       state.position = next > (state.position ?? -1n) ? next : state.position;
       if (value.type === "ready") state.notificationReady = true;
@@ -789,6 +792,28 @@ export class AppGateway {
     this.reconnectTimer = undefined;
     this.reconnects = 0;
     this.scheduleReconnect(false);
+  };
+
+  private readonly visible = () => {
+    if (typeof document === "undefined" || document.visibilityState !== "visible") return;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = undefined;
+      this.reconnects = 0;
+      this.open(!!this.active);
+      return;
+    }
+    // Probe a potentially half-open socket right after sleep or mobile backgrounding
+    // instead of waiting up to 30 seconds for the normal heartbeat watchdog.
+    if (this.active?.hello && this.active.socket.readyState === WebSocket.OPEN) {
+      this.send(this.active, { type: "heartbeat" });
+      if (!this.active.watchdog) {
+        const stream = this.active;
+        stream.watchdog = setTimeout(() => {
+          if (stream === this.active) this.failed(stream);
+        }, 4_000);
+      }
+    }
   };
 
   private finishCommand(id: string, value?: unknown, error?: unknown) {

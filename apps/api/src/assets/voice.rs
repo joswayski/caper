@@ -282,8 +282,14 @@ pub(crate) async fn speech_audio(audio: &[u8]) -> Result<Vec<u8>, ()> {
         file.write_all(audio).await.map_err(|_| ())?;
         file.flush().await.map_err(|_| ())?;
         drop(file);
-        let mut child = Command::new("ffmpeg")
+        let mut child = Command::new("prlimit")
             .args([
+                "--as=536870912",
+                "--data=134217728",
+                "--cpu=60",
+                &format!("--fsize={MAX_SPEECH_FLAC_BYTES}"),
+                "--",
+                "ffmpeg",
                 "-nostdin",
                 "-hide_banner",
                 "-loglevel",

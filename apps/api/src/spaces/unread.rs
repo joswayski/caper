@@ -79,11 +79,9 @@ pub(super) async fn list(
             .await
             .map_err(database_error)
     };
-    let (rows, feedback_waiting, badge_count) = tokio::try_join!(
-        unread_fut,
-        crate::feedback::waiting_count(pool, principal.user.id),
-        badge_fut,
-    )?;
+    let rows = unread_fut.await?;
+    let feedback_waiting = crate::feedback::waiting_count(pool, principal.user.id).await?;
+    let badge_count = badge_fut.await?;
     let mut spaces: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     for (space, channel, seq, read_seq, unread_count, mention_count) in rows {
         spaces

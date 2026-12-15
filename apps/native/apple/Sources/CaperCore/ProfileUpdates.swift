@@ -55,7 +55,7 @@ public enum ProfileFeedEvent: Equatable, Sendable {
         case "scheduled.updated":
             guard let scheduled: ScheduledMessage = decode(event["scheduled"]), !scheduled.id.isEmpty else { return nil }
             return .scheduledUpdated(scheduled)
-        case "ready":
+        case "ready", "resync_required":
             return .ready
         default:
             return nil

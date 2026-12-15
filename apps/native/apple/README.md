@@ -5,7 +5,7 @@ The shipping macOS app is the AppKit client (`CaperMacAppKit`, below); the shipp
 ## Features
 
 - Email sign-in and onboarding with no Guest/General fallback. Sessions restore through the origin-namespaced Keychain; logout returns to sign-in.
-- The caper.chat shell at desktop and narrow widths: space rail, channel sidebar, responsive member panel, Browse navigation, Inrond 40 typography and the web color/spacing tokens.
+- The caper.chat shell at desktop and narrow widths: space rail, channel sidebar, responsive member panel, Browse navigation, Figtree/Nunito typography and the web color/spacing tokens.
 - Space management follows the viewer's permission bits from the API (`docs/media.md`, "Space permissions"; `SpacePermissions.swift` mirrors `shared/permissions/permissions.json`): rename spaces and create/rename/delete channels (Manage space, Manage channels), add/remove existing accounts by username, private channels and grants. Only the owner deletes the space, and the owner can't leave or be removed.
 - Roles: Space settings lists roles highest first (create from a template or blank, name, color, permission toggles grouped Space and Channels, delete, reorder), member menus and Space settings assign roles, and member lists color names by the highest colored role. Channel settings has Permissions (deny / inherit / allow per channel bit for `@everyone`, roles and members, and Make read-only); Space settings has an Audit log for View audit log. A channel's bits hide the composer (a muted line instead), attach, reactions and pins, allow deleting others' messages, and gate joining, speaking and screen sharing in voice. The `profiles` feed's `space.permissions` reloads the space and the spaces list.
 - Channel categories: people with Manage channels create, rename and delete categories (a name and an optional emoji from the reaction picker) and pick a channel's category when creating it or in Channel settings. The sidebar lists uncategorized channels under Channels, then each category under its own collapsible heading; members see only categories holding channels they joined. Collapsed categories are remembered on the device.
@@ -35,7 +35,7 @@ The shipping macOS app is the AppKit client (`CaperMacAppKit`, below); the shipp
 
 ## Fonts and licenses
 
-`prepare.sh` copies the committed Inrond 40 Regular/Medium/Bold/Black TTFs and their SIL OFL license (as `Inrond-OFL.txt`) from [`shared/fonts`](../../../shared/fonts/README.md) into the ignored `Resources/Fonts/`. Both app archives also contain, from `Resources/`:
+`prepare.sh` copies the committed Figtree and Nunito TTFs and their SIL OFL licenses from [`shared/fonts`](../../../shared/fonts/README.md) into the ignored `Resources/Fonts/`. Both app archives also contain, from `Resources/`:
 
 - `WebRTC-LICENSE.txt`;
 - `libwebp-LICENSE.txt` (libwebp 1.6.0 via `SDWebImage/libwebp-Xcode`, BSD-3-Clause plus the WebM patent grant);
@@ -131,4 +131,4 @@ Join and audio preferences are available in normal builds. Joining requests micr
 
 - **Screen sharing** (`docs/media.md`, "Screen sharing"): the call card's share button on the Mac opens the ScreenCaptureKit picker (`ScreenCapture.swift`) and publishes the picture as a `screen` track at the join response's caps, without computer sound; "Still sharing your screen?" appears after the check period and stops the share when unanswered. Everyone in the call sees who is sharing; a Watch card above the call's conversation pulls that share (`screen` and `screenAudio`) only while it is open, with full screen and Stop watching. The share button needs the channel's Stream bit (DM calls always allow it); Stop stays available if it is lost mid-share. iPhone and iPad watch only. The peer factories carry WebRTC's default video encoders and decoders for this.
 
-There is no PushKit/CallKit incoming-call behavior because the server has no incoming-call signaling.
+Incoming DM calls ring in-app and via standard APNs alerts; there is no PushKit/CallKit lock-screen call UI yet.

@@ -216,8 +216,11 @@ function setup(
         return new Response(new Uint8Array([0, 97, 115, 109]));
       }),
   );
+  const realCompile = WebAssembly.compile.bind(WebAssembly);
   const compile = options.compile ?? (async () => ({}) as WebAssembly.Module);
-  vi.spyOn(WebAssembly, "compile").mockImplementation(compile);
+  vi.spyOn(WebAssembly, "compile").mockImplementation(async (bytes) =>
+    bytes.byteLength > 1024 ? realCompile(bytes) : compile(bytes),
+  );
   t.onTestFinished(() => restore.reverse().forEach((fn) => fn()));
   return { raw, stream, fetches, install };
 }

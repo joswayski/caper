@@ -5,11 +5,17 @@ import { NoiseAssets } from "../media/noise-assets.ts";
 function setup() {
   const requests: string[] = [];
   const module = {} as WebAssembly.Module;
+  // Warm Node/undici's lazy llhttp WASM before spying on WebAssembly.compile.
+  void new Response(new Uint8Array([0]));
   vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
     requests.push(String(url));
     return new Response(new Uint8Array([1, 2, 3]));
   });
-  const compile = vi.spyOn(WebAssembly, "compile").mockImplementation(async () => module);
+  const realCompile = WebAssembly.compile.bind(WebAssembly);
+  const compile = vi.spyOn(WebAssembly, "compile").mockImplementation(async (bytes) => {
+    if (bytes.byteLength > 1024) return realCompile(bytes);
+    return module;
+  });
   return { assets: new NoiseAssets(), requests, compile, module };
 }
 

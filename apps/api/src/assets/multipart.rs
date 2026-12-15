@@ -175,16 +175,25 @@ impl R2 {
             .ok_or_else(unavailable)
     }
 
-    /// A presigned `PUT` for one part. Parts carry no signed headers, so
-    /// browsers send them as plain bodies.
-    pub(super) fn part_url(&self, key: &str, upload_id: &str, number: i64, expires: u64) -> String {
+    /// A presigned `PUT` for one part. `content-length` is signed to match the
+    /// reserved part size so staged parts cannot exceed the declared quota;
+    /// browsers send `Content-Length` automatically from the body.
+    pub(super) fn part_url(
+        &self,
+        key: &str,
+        upload_id: &str,
+        number: i64,
+        content_length: i64,
+        expires: u64,
+    ) -> String {
         let number = number.to_string();
+        let length = content_length.to_string();
         self.signer().presign(
             "PUT",
             &self.object(key),
             expires,
             &[("partNumber", &number), ("uploadId", upload_id)],
-            &[],
+            &[("content-length", &length)],
         )
     }
 
@@ -437,7 +446,13 @@ mod s3 {
             .await
             .unwrap();
         for (number, bytes) in [(1, &part), (2, &tail)] {
-            let url = r2.part_url("staging/original/s3test", &id, number, 60);
+            let url = r2.part_url(
+                "staging/original/s3test",
+                &id,
+                number,
+                bytes.len() as i64,
+                60,
+            );
             let response = r2.http.put(url).body(bytes.clone()).send().await.unwrap();
             assert!(
                 response.status().is_success(),

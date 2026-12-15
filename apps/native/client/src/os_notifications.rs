@@ -445,7 +445,7 @@ pub fn watch(
             // second for the whole sign-in, and a connection a server
             // heartbeat proved healthy starts again from the shortest wait.
             attempt = if proven { 1 } else { attempt.saturating_add(1) };
-            let delay = Duration::from_millis((250_u64 << attempt.min(4)).min(5_000));
+            let delay = crate::gateway::backoff_delay(attempt);
             // Parked rather than polled, so an offline wait sleeps until it
             // ends or `stop` unparks it.
             let deadline = Instant::now() + delay;

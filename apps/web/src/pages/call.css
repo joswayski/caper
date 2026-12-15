@@ -2445,11 +2445,9 @@
   border-radius: 50%;
   flex: none;
   background: var(--voice-session-green);
-  box-shadow: 0 0 8px var(--voice-session-green);
 }
 .live-call:not([data-phase="connected"]) .live-dot {
   background: #d8a64f;
-  box-shadow: 0 0 8px #d8a64f;
   animation: live-dot-pulse 1.35s cubic-bezier(0.4, 0, 0.6, 1) infinite;
 }
 @keyframes live-dot-pulse {
@@ -2813,9 +2811,9 @@
   cursor: pointer;
 }
 .live-join.live-switch {
-  border-color: #3a4744;
+  border-color: var(--border-strong);
   color: var(--text);
-  background: #2a3532;
+  background: var(--surface-raised);
 }
 .live-join[aria-disabled="true"] {
   border-color: var(--border);
@@ -2831,7 +2829,7 @@
     background: var(--action-hover);
   }
   .live-join.live-switch:not([aria-disabled="true"]):hover {
-    background: #34413e;
+    background: var(--surface-hover);
   }
 }
 .live-join:not([aria-disabled="true"]):not(.live-switch):active {
@@ -2994,7 +2992,7 @@
 /* Phones: the conversation stands alone, so a strip under its header carries
    your call (tap for Browse, or mute in place) or this channel's live room. */
 .voice-strip {
-  --live-face-gap: #1a2622;
+  --live-face-gap: var(--surface-raised);
   --live-ring: var(--voice-session-green);
   flex: none;
   min-height: 56px;
@@ -3002,8 +3000,8 @@
   align-items: center;
   gap: 6px;
   padding: 0 10px 0 6px;
-  border-bottom: 1px solid #26352f;
-  background: #1a2622;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-raised);
   animation: live-arrive var(--motion-base) var(--ease-out);
 }
 .voice-strip-open {
@@ -3084,7 +3082,7 @@ button.voice-strip-open {
   height: 44px;
   flex: none;
   border-radius: var(--radius);
-  background: #24342b;
+  background: var(--surface-hover);
 }
 .voice-strip .voice-icon-button.active {
   color: var(--error-text);

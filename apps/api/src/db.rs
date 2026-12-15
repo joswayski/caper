@@ -8,7 +8,7 @@ use std::{str::FromStr, time::Duration};
 const IDLE_PING_AFTER: Duration = Duration::from_secs(30);
 /// Runtime pool size per process unless `DATABASE_MAX_CONNECTIONS` overrides
 /// it. Every API and gateway pod holds its own pool, so replicas multiply it.
-const DEFAULT_MAX_CONNECTIONS: u32 = 5;
+const DEFAULT_MAX_CONNECTIONS: u32 = 10;
 const MAX_CONNECTIONS_LIMIT: u32 = 100;
 
 /// Migrates through the direct connection, then connects using the application role.
@@ -326,8 +326,8 @@ mod tests {
 
     #[test]
     fn pool_size_defaults_to_five_and_rejects_invalid_overrides() {
-        assert_eq!(max_connections_from(None), Ok(5));
-        assert_eq!(max_connections_from(Some(" ")), Ok(5));
+        assert_eq!(max_connections_from(None), Ok(10));
+        assert_eq!(max_connections_from(Some(" ")), Ok(10));
         assert_eq!(max_connections_from(Some("12")), Ok(12));
         assert_eq!(max_connections_from(Some(" 100 ")), Ok(100));
         for invalid in ["0", "101", "-1", "1.5", "many"] {

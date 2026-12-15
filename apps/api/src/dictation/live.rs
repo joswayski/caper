@@ -206,15 +206,44 @@ struct Transcribed {
 
 /// Maximum queued/in-flight transcription tasks per live dictation session.
 const MAX_QUEUED_TASKS: usize = 32;
+/// Maximum total AI transcription requests (final + interim) per live session.
+const MAX_TRANSCRIPTIONS: usize = 160;
+/// How often a long-lived live dictation socket rechecks session revocation.
+const SESSION_CHECK_INTERVAL: Duration = Duration::from_secs(60);
 
-pub(super) async fn serve(mut socket: WebSocket, ai: Ai, pool: PgPool) {
+async fn session_active(pool: &PgPool, user_id: i64, token_hash: &[u8]) -> bool {
+    if token_hash.is_empty() {
+        return true;
+    }
+    sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (
+             SELECT 1 FROM public.account_sessions a JOIN public.users u ON u.id = a.user_id
+             WHERE a.token_hash = $1 AND a.user_id = $2 AND a.revoked_at IS NULL AND a.expires_at > now()
+               AND u.deleted_at IS NULL)",
+    )
+    .bind(token_hash)
+    .bind(user_id)
+    .fetch_one(pool)
+    .await
+    .unwrap_or(false)
+}
+
+pub(super) async fn serve(
+    mut socket: WebSocket,
+    ai: Ai,
+    pool: PgPool,
+    user_id: i64,
+    token_hash: Vec<u8>,
+) {
     let mut tasks = JoinSet::<Transcribed>::new();
     let limit = Arc::new(Semaphore::new(4));
-    let transcribe =
+    let mut transcriptions_started = 0usize;
+    let mut transcribe =
         |tasks: &mut JoinSet<Transcribed>, phrase: usize, interim: bool, samples: &[i16]| -> bool {
-            if tasks.len() >= MAX_QUEUED_TASKS {
+            if tasks.len() >= MAX_QUEUED_TASKS || transcriptions_started >= MAX_TRANSCRIPTIONS {
                 return false;
             }
+            transcriptions_started += 1;
             let (ai, pool, limit) = (ai.clone(), pool.clone(), limit.clone());
             let audio = wav(samples);
             tasks.spawn(async move {
@@ -240,6 +269,7 @@ pub(super) async fn serve(mut socket: WebSocket, ai: Ai, pool: PgPool) {
     let mut finishing: Option<Instant> = None;
     let started = Instant::now();
     let session_deadline = started + Duration::from_secs(MAX_SECONDS + 120);
+    let mut next_session_check = started + SESSION_CHECK_INTERVAL;
     loop {
         if finishing.is_some() && phrases.iter().all(|p| p.text.is_some() || p.failed) {
             let message = if phrases.iter().any(|p| p.failed) {
@@ -250,6 +280,13 @@ pub(super) async fn serve(mut socket: WebSocket, ai: Ai, pool: PgPool) {
             let _ = socket.send(Message::text(message.to_string())).await;
             let _ = socket.send(Message::Close(None)).await;
             return;
+        }
+        if Instant::now() >= next_session_check {
+            if !session_active(&pool, user_id, &token_hash).await {
+                let _ = socket.send(Message::Close(None)).await;
+                return;
+            }
+            next_session_check = Instant::now() + SESSION_CHECK_INTERVAL;
         }
         let deadline = finishing
             .map_or(Instant::now() + IDLE, |at| at + FINISH)

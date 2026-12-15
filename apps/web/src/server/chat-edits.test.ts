@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
-import { parseDiffFromFile } from "@pierre/diffs";
+import { historyDiffHighlights } from "../chat/history-diff.ts";
 import { lastEditableMessage } from "../chat/edits.ts";
 import { ChatTimeline } from "../chat/timeline.ts";
 import { isChatEditEvent, isChatMessage, type ChatEditEvent, type ChatMessage } from "../chat/types.ts";
@@ -8,16 +8,14 @@ import { isChatEditEvent, isChatMessage, type ChatEditEvent, type ChatMessage } 
 test("code diffs retain full before/after Unicode text and separate changes around unchanged lines", () => {
   const before = "Meet Friday 🙂\nKeep this unchanged\nAt 9";
   const after = "Meet Saturday 🚀\nKeep this unchanged\nAt 11";
-  const diff = parseDiffFromFile({ name: "message.txt", contents: before }, { name: "message.txt", contents: after });
-  assert.equal(diff.deletionLines.join(""), before);
-  assert.equal(diff.additionLines.join(""), after);
-  const chunks = diff.hunks.flatMap((hunk) => hunk.hunkContent);
-  assert.equal(chunks.filter((chunk) => chunk.type === "change").length, 2);
-  assert.ok(
-    chunks.some(
-      (chunk) => chunk.type === "context" && diff.additionLines[chunk.additionLineIndex] === "Keep this unchanged\n",
-    ),
+  const diff = historyDiffHighlights(before, after);
+  assert.equal(diff.old.map(([text]) => text).join(""), before);
+  assert.equal(diff.new.map(([text]) => text).join(""), after);
+  assert.deepEqual(
+    diff.old.filter(([, changed]) => changed).map(([text]) => text),
+    ["Friday", "🙂", "9"],
   );
+  assert.ok(diff.new.some(([text, changed]) => !changed && text.includes("Keep this unchanged\n")));
 });
 
 const root: ChatMessage = {

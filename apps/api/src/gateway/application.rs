@@ -1332,7 +1332,9 @@ async fn profile_subscription(
         tokio::select! {
             received = events.recv() => match received {
                 Ok(update) => pre_signed_event(out, &sub.id, update).await?,
-                Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    raw_event(out, &sub.id, json!({"type":"resync_required"})).await?;
+                }
                 Err(broadcast::error::RecvError::Closed) => return Ok(()),
             },
             () = Identity::wait_revoked(&mut auth) => return Err(unauthorized()),
@@ -1398,7 +1400,10 @@ async fn notification_subscription(
             .await
             .map_err(|_| chat::unavailable())?;
             if rows.is_empty() {
-                return Err(chat::unavailable());
+                // Rows in (after, head] were pruned or suppressed; advance to head
+                // so the live subscription recovers cleanly instead of disconnecting.
+                after = head;
+                break;
             }
             for (id, payload) in rows {
                 if let Some(payload) = payload {

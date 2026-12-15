@@ -131,12 +131,13 @@ pub(super) async fn add_channel_member(
         permissions::MANAGE_ROLES,
     )
     .await?;
-    let id = channel_for_update(&mut tx, space_id, &channel).await?;
-    let private: bool = sqlx::query_scalar("SELECT private FROM public.channels WHERE id=$1")
-        .bind(id)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(database_error)?;
+    let id = channel_for_update(&mut tx, space_id, &channel, principal.user.id).await?;
+    let (private, channel_name): (bool, String) =
+        sqlx::query_as("SELECT private, name FROM public.channels WHERE id=$1")
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(database_error)?;
     if !private {
         return Err(conflict("public channels are self-joined"));
     }
@@ -192,6 +193,15 @@ pub(super) async fn add_channel_member(
     .await
     .map_err(database_error)?;
     let admin = crate::feedback::team_member(&mut tx, Some(member.0)).await?;
+    roles::audit(
+        &mut tx,
+        space_id,
+        principal.user.id,
+        "channel.member.invite",
+        (&channel, &format!("#{channel_name} · {}", member.4)),
+        json!([{"key":"member","old":null,"new":member.1}]),
+    )
+    .await?;
     tx.commit().await.map_err(database_error)?;
     crate::profiles::detail_changed(&state, space_id);
     crate::push::announce(state.chat.as_ref(), notified);
@@ -223,17 +233,28 @@ pub(super) async fn remove_channel_member(
         permissions::MANAGE_ROLES,
     )
     .await?;
-    let id = channel_for_update(&mut tx, space_id, &channel).await?;
-    let target: i64 = sqlx::query_scalar(
-        "SELECT id FROM public.users WHERE external_id=$1 AND deleted_at IS NULL FOR UPDATE",
+    let id = channel_for_update(&mut tx, space_id, &channel, principal.user.id).await?;
+    let channel_name: String = sqlx::query_scalar("SELECT name FROM public.channels WHERE id=$1")
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(database_error)?;
+    let (target, target_name, target_rank, actor_rank): (i64, String, i32, i32) = sqlx::query_as(
+        "SELECT u.id, u.display_name, public.space_rank($2, u.id), public.space_rank($2, $3)
+         FROM public.users u WHERE u.external_id=$1 AND u.deleted_at IS NULL FOR UPDATE",
     )
-    .bind(user)
+    .bind(&user)
+    .bind(space_id)
+    .bind(principal.user.id)
     .fetch_optional(&mut *tx)
     .await
     .map_err(database_error)?
     .ok_or_else(not_found)?;
     if target == principal.user.id {
         return Err(conflict("owner cannot be removed"));
+    }
+    if target_rank >= actor_rank {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "role hierarchy"));
     }
     let changed =
         sqlx::query("UPDATE public.channel_members SET deleted_at=now() WHERE channel_id=$1 AND user_id=$2 AND deleted_at IS NULL")
@@ -257,6 +278,15 @@ pub(super) async fn remove_channel_member(
         sqlx::query("INSERT INTO public.channel_invitations(channel_id,user_id,status) VALUES($1,$2,'revoked') ON CONFLICT(channel_id,user_id) DO UPDATE SET status='revoked',updated_at=now()")
             .bind(id).bind(target).execute(&mut *tx).await.map_err(database_error)?;
     }
+    roles::audit(
+        &mut tx,
+        space_id,
+        principal.user.id,
+        "channel.member.remove",
+        (&channel, &format!("#{channel_name} · {target_name}")),
+        json!([{"key":"member","old":user,"new":null}]),
+    )
+    .await?;
     tx.commit().await.map_err(database_error)?;
     crate::profiles::detail_changed(&state, space_id);
     Ok(StatusCode::NO_CONTENT)

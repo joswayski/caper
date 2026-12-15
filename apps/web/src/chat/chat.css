@@ -1667,7 +1667,7 @@ button.chat-reply-source {
 @media (hover: hover) {
   .chat-quick-reactions button:hover:not([aria-pressed="true"]) {
     color: var(--text);
-    background: rgb(255 255 255 / 6%);
+    background: var(--surface-hover);
   }
 }
 .chat-copy-actions {
@@ -1708,7 +1708,7 @@ button.chat-reply-source {
 }
 @media (hover: hover) {
   .chat-copy-actions button:hover:not(:disabled) {
-    background: rgb(255 255 255 / 6%);
+    background: var(--surface-hover);
   }
   .chat-quick-reactions button:not([aria-pressed="true"]):hover {
     background: var(--surface-raised);
@@ -3023,7 +3023,7 @@ button.chat-mention-card-avatar {
     color: var(--text);
   }
   .chat-emoji-suggestions button:hover:not([aria-selected="true"]) {
-    background: rgb(255 255 255 / 6%);
+    background: var(--surface-hover);
   }
 }
 .chat-emoji-suggestions img {
@@ -6699,11 +6699,46 @@ a.chat-draft-preview {
   border-top: 1px solid var(--border);
 }
 .chat-code-diff {
-  --diffs-font-family: ui-monospace, monospace;
-  --diffs-font-size: 13px;
-  --diffs-line-height: 1.6;
-  --diffs-deletion-color-override: var(--terracotta);
-  --diffs-addition-color-override: var(--caper);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.chat-diff-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
+.chat-diff-pane {
+  margin: 0;
+  padding: 12px 14px;
+  min-width: 0;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+}
+.chat-diff-pane + .chat-diff-pane {
+  border-left: 1px solid var(--border);
+}
+.chat-diff-del {
+  background: color-mix(in srgb, var(--terracotta) 26%, transparent);
+  border-radius: 3px;
+  text-decoration: none;
+}
+.chat-diff-ins {
+  background: color-mix(in srgb, var(--caper) 26%, transparent);
+  border-radius: 3px;
+  text-decoration: none;
+}
+@media (max-width: 640px) {
+  .chat-diff-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .chat-diff-pane + .chat-diff-pane {
+    border-left: 0;
+    border-top: 1px solid var(--border);
+  }
 }
 @media (max-width: 760px) {
   .chat-edit-dialog {
@@ -7009,7 +7044,7 @@ a.chat-draft-preview {
   }
 }
 
-/* Caper admins, in the pin gold with a soft glow; outranks the generic header tag. */
+/* Caper admins, in the pin gold; outranks the generic header tag. */
 .chat-admin-badge,
 .chat-message header .chat-admin-badge {
   /* Letter spacing trails the last letter; a shorter end pad centres the word. */
@@ -7017,12 +7052,10 @@ a.chat-draft-preview {
   border: 1px solid rgb(228 199 106 / 55%);
   border-radius: var(--radius-small);
   background: rgb(228 199 106 / 10%);
-  box-shadow: 0 0 8px rgb(228 199 106 / 30%);
   color: var(--pin-gold);
   font-size: 0.58rem;
   font-weight: 700;
   letter-spacing: 0.04em;
-  text-shadow: 0 0 6px rgb(228 199 106 / 55%);
   text-transform: uppercase;
 }
 .chat-message .chat-feedback-note {

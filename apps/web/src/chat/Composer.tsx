@@ -361,7 +361,7 @@ const Composer = memo(function Composer({
   const submit = async (overrideText?: string) => {
     if (!identityReady || sending || sendRejected || pendingSend?.threadRootId) return;
     setValidationError(undefined);
-    const submitted = overrideText ?? pendingSend?.text ?? draft;
+    const submitted = overrideText ?? (draft.trim() ? draft : (pendingSend?.text ?? draft));
     try {
       await onSend(submitted, {
         suppressEmbeds: preview.removed(submitted),

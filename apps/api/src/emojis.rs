@@ -32,6 +32,8 @@ pub(crate) const MAX_BYTES: i64 = 256 * 1024;
 pub(crate) const MAX_EDGE: u32 = 256;
 /// Emoji uploads per person per day, apart from picture changes.
 pub(crate) const PER_DAY: i64 = 200;
+/// Active custom emoji allowed per space.
+pub(crate) const PER_SPACE: i64 = 100;
 /// How a reaction refers to a custom emoji: `custom:{id}`.
 pub(crate) const PREFIX: &str = "custom:";
 const ID_LENGTH: usize = 12;
@@ -45,8 +47,11 @@ pub(crate) const REACTION_JOIN: &str = "LEFT JOIN public.space_emojis e ON r.emo
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
-        .route("/api/emojis", get(usable_emojis))
-        .route("/api/spaces/{space}/emojis", get(space_emojis).post(create))
+        .route("/api/emojis", get(usable_emojis_signed))
+        .route(
+            "/api/spaces/{space}/emojis",
+            get(space_emojis_signed).post(create),
+        )
         .route(
             "/api/spaces/{space}/emojis/{emoji}",
             patch(rename).delete(remove),
@@ -190,6 +195,29 @@ async fn usable_emojis(
     Ok(Json(json!({ "spaces": spaces })))
 }
 
+async fn usable_emojis_signed(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+) -> Result<axum::response::Response, ApiError> {
+    let Json(body) = usable_emojis(State(state.clone()), Extension(principal)).await?;
+    Ok(crate::pictures::signed_json(
+        body,
+        state.chat.as_ref().and_then(|chat| chat.cdn.as_deref()),
+    ))
+}
+
+async fn space_emojis_signed(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    Path(space): Path<String>,
+) -> Result<axum::response::Response, ApiError> {
+    let Json(body) = space_emojis(State(state.clone()), Extension(principal), Path(space)).await?;
+    Ok(crate::pictures::signed_json(
+        body,
+        state.chat.as_ref().and_then(|chat| chat.cdn.as_deref()),
+    ))
+}
+
 /// A space's emoji with who added them, and what you may do, for its settings.
 async fn space_emojis(
     State(state): State<AppState>,
@@ -198,15 +226,17 @@ async fn space_emojis(
 ) -> Result<Json<Value>, ApiError> {
     let pool = pool(&state)?;
     let (space_id, held): (i64, i64) = sqlx::query_as(
-        "SELECT id, public.space_permissions(id,$2) FROM public.spaces
-         WHERE external_id=$1 AND deleted_at IS NULL AND NOT demo",
+        "SELECT s.id, public.space_permissions(s.id,$2) FROM public.spaces s
+         WHERE s.external_id=$1 AND s.deleted_at IS NULL AND NOT s.demo
+           AND (s.owner_id=$2 OR EXISTS(
+               SELECT 1 FROM public.space_members m
+               WHERE m.space_id=s.id AND m.user_id=$2 AND m.deleted_at IS NULL))",
     )
     .bind(&space)
     .bind(principal.user.id)
     .fetch_optional(pool)
     .await
     .map_err(database_error)?
-    .filter(|(_, held)| *held != 0)
     .ok_or_else(crate::spaces::not_found)?;
     let emojis: Vec<Value> = sqlx::query_scalar(&format!(
         "SELECT {COLUMNS} FROM public.space_emojis e JOIN public.spaces s ON s.id=e.space_id
@@ -281,11 +311,25 @@ async fn create(
     if name_used(&mut tx, space_id, &name, None).await? {
         return Err(name_taken());
     }
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM public.space_emojis WHERE space_id=$1 AND deleted_at IS NULL",
+    )
+    .bind(space_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(database_error)?;
+    if count >= PER_SPACE {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "emoji limit reached for this space",
+        ));
+    }
+    let external_id = random_id(ID_LENGTH);
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO public.space_emojis (external_id,space_id,asset_id,name,created_by)
          VALUES ($1,$2,$3,$4,$5) RETURNING id",
     )
-    .bind(random_id(ID_LENGTH))
+    .bind(&external_id)
     .bind(space_id)
     .bind(&input.asset)
     .bind(&name)
@@ -293,6 +337,15 @@ async fn create(
     .fetch_one(&mut *tx)
     .await
     .map_err(database_error)?;
+    crate::spaces::roles::audit(
+        &mut tx,
+        space_id,
+        user,
+        "emoji.create",
+        (&external_id, &name),
+        json!([]),
+    )
+    .await?;
     let emoji = emoji_json(&mut tx, id).await?;
     tx.commit().await.map_err(database_error)?;
     Ok((StatusCode::CREATED, Json(emoji)))
@@ -387,12 +440,23 @@ async fn remove(
     Path((space, emoji)): Path<(String, String)>,
 ) -> Result<StatusCode, ApiError> {
     let mut tx = pool(&state)?.begin().await.map_err(database_error)?;
-    let (_, id) = editable(&mut tx, &space, &emoji, principal.user.id).await?;
-    sqlx::query("UPDATE public.space_emojis SET deleted_at=now() WHERE id=$1")
-        .bind(id)
-        .execute(&mut *tx)
-        .await
-        .map_err(database_error)?;
+    let (space_id, id) = editable(&mut tx, &space, &emoji, principal.user.id).await?;
+    let name: String = sqlx::query_scalar(
+        "UPDATE public.space_emojis SET deleted_at=now() WHERE id=$1 RETURNING name",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(database_error)?;
+    crate::spaces::roles::audit(
+        &mut tx,
+        space_id,
+        principal.user.id,
+        "emoji.delete",
+        (&emoji, &name),
+        json!([]),
+    )
+    .await?;
     tx.commit().await.map_err(database_error)?;
     Ok(StatusCode::NO_CONTENT)
 }

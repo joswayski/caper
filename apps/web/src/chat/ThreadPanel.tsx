@@ -469,8 +469,10 @@ export default function ThreadPanel({
         !document.querySelector(
           ".chat-reaction-picker, .chat-message-actions, .chat-reactors, .chat-mention-card, .chat-forward-dialog, dialog[open], details[open], [popover]:popover-open",
         )
-      )
+      ) {
+        event.preventDefault();
         onClose();
+      }
     };
     document.addEventListener("keydown", escape);
     return () => {
@@ -845,7 +847,18 @@ export default function ThreadPanel({
         {...keyboardDismiss}
         onScroll={(event) => {
           const element = event.currentTarget;
-          follow.current = element.scrollHeight - element.scrollTop - element.clientHeight < 80;
+          const atBottom = element.scrollHeight - element.scrollTop - element.clientHeight < 80;
+          follow.current = atBottom;
+          if (
+            !atBottom &&
+            element.scrollTop < 160 &&
+            state.thread?.hasMore &&
+            !state.thread.loadingOlder &&
+            !state.thread.loading
+          ) {
+            olderAnchor.current = { height: element.scrollHeight, top: element.scrollTop };
+            void client?.loadOlderThread();
+          }
         }}
       >
         <div className="chat-motion-clip">
@@ -968,9 +981,14 @@ export default function ThreadPanel({
                     </button>
                   </>
                 ) : (
-                  <button type="button" onClick={() => void submit()}>
-                    Retry send
-                  </button>
+                  <>
+                    <button type="button" onClick={() => void submit()}>
+                      Retry send
+                    </button>
+                    <button type="button" onClick={() => client?.dismissPending()}>
+                      Dismiss
+                    </button>
+                  </>
                 )}
               </p>
             )}

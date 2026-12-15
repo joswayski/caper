@@ -133,6 +133,7 @@ export interface RowActions {
   /** A rejected pending send: back into the composer, or away. */
   editRejected(): void;
   discardRejected(): void;
+  dismissPending(): void;
   retrySend(): void;
 }
 
@@ -676,10 +677,10 @@ function MessageRowView({
             if (
               !("content" in message) ||
               message.deletedAt ||
-              !isTouchLayout() ||
-              (event.target as HTMLElement).closest("button, a")
+              (event.target as HTMLElement).closest("button, a, input, textarea")
             )
               return;
+            if (!isTouchLayout() && window.getSelection()?.toString().trim()) return;
             event.preventDefault();
             actions.cancelPress();
             actions.suppressNextClick();
@@ -765,7 +766,7 @@ function MessageRowView({
                         actions={actions}
                       />
                     ) : (
-                      message.text
+                      <MessageText text={message.text} mentionNames={mentionNames} actions={actions} />
                     )}
                     {/* Compact rows have no header, so the marker follows the text. */}
                     {grouped && edited && <> {edited}</>}
@@ -874,9 +875,14 @@ function MessageRowView({
                     </button>
                   </>
                 ) : (
-                  <button type="button" onClick={actions.retrySend}>
-                    {sendUploadFailed ? "Retry" : "Retry send"}
-                  </button>
+                  <>
+                    <button type="button" onClick={actions.retrySend}>
+                      {sendUploadFailed ? "Retry" : "Retry send"}
+                    </button>
+                    <button type="button" onClick={actions.dismissPending}>
+                      Dismiss
+                    </button>
+                  </>
                 )}
               </div>
             )}

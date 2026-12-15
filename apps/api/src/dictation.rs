@@ -26,8 +26,10 @@ const BODY_LIMIT: usize = 8 * 1024 * 1024;
 pub(crate) const MAX_SECONDS: u64 = 610;
 const TASK: &str = "dictate";
 /// Dictations an account may make in an hour, shared across API replicas.
-const PER_HOUR: i32 = 120;
+pub(crate) const PER_HOUR: i32 = 120;
 pub(crate) const MAX_TEXT_CHARS: usize = 4_000;
+/// Concurrent dictation requests or live sessions allowed per account on a pod.
+const MAX_PER_USER: usize = 2;
 
 /// Its own body limit: the app's 256 KiB is far too small for audio. Merge
 /// after the app-wide limit so that limit doesn't wrap this route as well.
@@ -46,6 +48,39 @@ pub(crate) fn routes(state: AppState) -> Router<AppState> {
 
 /// Pod-wide concurrent dictation requests / live sessions; saturated pods return 503.
 static CONCURRENCY: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(32);
+static USER_CONCURRENCY: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<i64, usize>>,
+> = std::sync::OnceLock::new();
+
+struct UserSlot(i64);
+
+impl UserSlot {
+    fn acquire(user: i64) -> Option<Self> {
+        let map = USER_CONCURRENCY.get_or_init(Default::default);
+        let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+        let count = guard.entry(user).or_insert(0);
+        if *count >= MAX_PER_USER {
+            return None;
+        }
+        *count += 1;
+        Some(Self(user))
+    }
+}
+
+impl Drop for UserSlot {
+    fn drop(&mut self) {
+        if let Some(map) = USER_CONCURRENCY.get() {
+            let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(count) = guard.get_mut(&self.0) {
+                if *count <= 1 {
+                    guard.remove(&self.0);
+                } else {
+                    *count -= 1;
+                }
+            }
+        }
+    }
+}
 
 fn busy() -> ApiError {
     ApiError::new(
@@ -68,6 +103,7 @@ async fn dictate(
     if audio.is_empty() {
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "empty recording"));
     }
+    let _user_slot = UserSlot::acquire(principal.user.id).ok_or_else(busy)?;
     let _permit = CONCURRENCY.try_acquire().map_err(|_| busy())?;
     rate_limit(pool, principal.user.id).await?;
     Ok(Json(json!({ "text": transcribe(pool, ai, &audio).await? })))
@@ -92,14 +128,17 @@ async fn live_dictation(
             "dictation unavailable",
         ));
     };
+    let user_slot = UserSlot::acquire(principal.user.id).ok_or_else(busy)?;
     let permit = CONCURRENCY.try_acquire().map_err(|_| busy())?;
     rate_limit(&pool, principal.user.id).await?;
+    let token_hash = principal.token_hash.clone();
     Ok(socket
         .max_message_size(live::MAX_FRAME_BYTES)
         .max_frame_size(live::MAX_FRAME_BYTES)
         .on_upgrade(move |socket| async move {
+            let _user_slot = user_slot;
             let _permit = permit;
-            live::serve(socket, ai, pool).await;
+            live::serve(socket, ai, pool, principal.user.id, token_hash).await;
         }))
 }
 

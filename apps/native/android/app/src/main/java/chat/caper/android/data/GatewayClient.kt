@@ -490,7 +490,11 @@ class GatewayClient(
     }
     private fun scheduleCandidate() { if (reconnect?.isActive == true) return; val wait = nextBackoffLocked(); reconnect = scope.launch { delay(wait); synchronized(this@GatewayClient) { reconnect = null }; open(true) } }
     private fun scheduleActive() { if (reconnect?.isActive == true) return; val wait = nextBackoffLocked(); reconnect = scope.launch { delay(wait); synchronized(this@GatewayClient) { reconnect = null }; open(false) } }
-    private fun nextBackoffLocked() = (250L shl attempts.coerceAtMost(4)).coerceAtMost(5_000).also { attempts++ }
+    private fun nextBackoffLocked(): Long {
+        val base = (250L shl attempts.coerceAtMost(7)).coerceAtMost(30_000)
+        attempts++
+        return (base * (0.75 + kotlin.random.Random.nextDouble() * 0.5)).toLong()
+    }
 
     override fun close() {
         val notifyMediaDisconnected = synchronized(this) {

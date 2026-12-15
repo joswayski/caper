@@ -104,7 +104,7 @@ Firewall prompt; Caper does not change firewall rules. The unsigned executable
 can show **Publisher: Unknown**. See the
 [Windows audio and firewall runbook](../../../docs/media.md#windows-microphone-access-and-firewall-prompts).
 
-Screen sharing in voice calls captures video only (no computer sound yet); see
+Screen sharing in voice calls captures video and computer/application sound (WASAPI process loopback on Windows 10 20348+/11 and PulseAudio/PipeWire monitor streams on Linux); see
 [Screen sharing](../../../docs/media.md#screen-sharing).
 
 Not supported: camera, notifications after quit, and

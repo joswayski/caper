@@ -103,7 +103,14 @@ export function watchLiveUpdates(
   const subscription = appGateway().subscribe(
     { kind: "profiles" },
     {
-      event: (value) => applyLiveUpdate(value, onSpace, onPermissions),
+      event: (value) => {
+        if ((value as { type?: unknown } | null)?.type === "resync_required") {
+          void reloadDrafts();
+          void reloadScheduled();
+          return;
+        }
+        applyLiveUpdate(value, onSpace, onPermissions);
+      },
       status: (online) => {
         if (!online) return;
         void reloadDrafts();

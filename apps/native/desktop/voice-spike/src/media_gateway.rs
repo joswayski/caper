@@ -347,7 +347,11 @@ fn run(
             }
         }
         attempt = attempt.saturating_add(1);
-        let delay = Duration::from_millis((250_u64 << attempt.min(4)).min(5_000));
+        let base_ms = (250_u64 << attempt.min(7)).min(30_000);
+        let jitter = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| u64::from(d.subsec_nanos()) % 500);
+        let delay = Duration::from_millis(base_ms * (750 + jitter) / 1000);
         // Parked rather than polled, so an offline wait sleeps until it ends
         // or `stop` unparks it.
         let deadline = Instant::now() + delay;

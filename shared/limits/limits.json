@@ -40,6 +40,14 @@
           "note": "The first five links in a message get previews."
         },
         {
+          "key": "messages.linkPreviewsPerMinute",
+          "label": "Composer link previews",
+          "value": 30,
+          "unit": "per_minute",
+          "scope": "Per account",
+          "note": "Live link previews fetched while typing in the composer."
+        },
+        {
           "key": "messages.distinctReactionsPerMessage",
           "label": "Distinct reactions",
           "value": 50,
@@ -209,6 +217,14 @@
           "unit": "seconds",
           "scope": "Per recording",
           "note": "Your words go into the message box and the audio is deleted. Up to 4,000 characters of text."
+        },
+        {
+          "key": "files.dictationsPerHour",
+          "label": "Dictation rate",
+          "value": 120,
+          "unit": "per_hour",
+          "scope": "Per account",
+          "note": "Dictation recordings or live dictation sessions per hour."
         },
         {
           "key": "files.uploadsPerMinute",
@@ -499,6 +515,14 @@
           "unit": "per_day",
           "scope": "Per account",
           "note": "Tracked separately from profile picture and space icon uploads."
+        },
+        {
+          "key": "profiles.customEmojisPerSpace",
+          "label": "Custom emoji per space",
+          "value": 100,
+          "unit": "emoji",
+          "scope": "Per space",
+          "note": "Active custom emoji a single space can hold."
         },
         {
           "key": "profiles.typingStatusEmojis",

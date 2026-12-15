@@ -3,8 +3,8 @@
 //! space, checks Manage roles and the role hierarchy, records an audit entry,
 //! and tells the space's members to reload their permissions.
 use super::{
-    channel_for_update, conflict, database_error, not_found, permissions, permitted_channel,
-    permitted_space, pool, require_space,
+    channel_for_update, conflict, database_error, not_found, permissions, permitted_channel, pool,
+    require_space,
 };
 use crate::{ApiError, AppState, auth::Principal, auth::random_id};
 use axum::{
@@ -184,7 +184,7 @@ async fn role_for_update(
     .ok_or_else(not_found)
 }
 
-pub(super) async fn audit(
+pub(crate) async fn audit(
     tx: &mut Transaction<'_, Postgres>,
     space: i64,
     actor: i64,
@@ -697,7 +697,7 @@ async fn set_overwrite(
 ) -> Result<Response, ApiError> {
     let mut tx = pool(state)?.begin().await.map_err(database_error)?;
     let (space_id, held, rank) = managing(&mut tx, space, principal.user.id).await?;
-    let channel_id = channel_for_update(&mut tx, space_id, channel).await?;
+    let channel_id = channel_for_update(&mut tx, space_id, channel, principal.user.id).await?;
     let channel_name: String = sqlx::query_scalar("SELECT name FROM public.channels WHERE id=$1")
         .bind(channel_id)
         .fetch_one(&mut *tx)
@@ -712,8 +712,8 @@ async fn set_overwrite(
             ("role_id", role.0, role.2)
         }
         "member" => {
-            let (user, name): (i64, String) = sqlx::query_as(
-                "SELECT u.id,u.display_name FROM public.users u
+            let (user, name, target_rank): (i64, String, i32) = sqlx::query_as(
+                "SELECT u.id,u.display_name,public.space_rank($1,u.id) FROM public.users u
                  JOIN public.space_members sm ON sm.user_id=u.id AND sm.space_id=$1 AND sm.deleted_at IS NULL
                  WHERE u.external_id=$2 AND u.deleted_at IS NULL",
             )
@@ -723,6 +723,9 @@ async fn set_overwrite(
             .await
             .map_err(database_error)?
             .ok_or_else(not_found)?;
+            if user != principal.user.id && target_rank >= rank {
+                return Err(hierarchy());
+            }
             ("user_id", user, name)
         }
         _ => return Err(not_found()),
@@ -804,8 +807,18 @@ pub(super) async fn audit_log(
     Query(query): Query<AuditQuery>,
 ) -> Result<Json<Value>, ApiError> {
     let pool = pool(&state)?;
-    let space_id =
-        permitted_space(pool, &space, principal.user.id, permissions::VIEW_AUDIT_LOG).await?;
+    let (space_id, held): (i64, i64) = sqlx::query_as(
+        "SELECT id, public.space_permissions(id,$2) FROM public.spaces
+         WHERE external_id=$1 AND deleted_at IS NULL AND NOT demo",
+    )
+    .bind(&space)
+    .bind(principal.user.id)
+    .fetch_optional(pool)
+    .await
+    .map_err(database_error)?
+    .filter(|(_, held)| held & permissions::VIEW_AUDIT_LOG != 0)
+    .ok_or_else(not_found)?;
+    let is_admin = held & permissions::ADMINISTRATOR != 0;
     let before = match query.before.as_deref() {
         Some(value) => Some(
             value
@@ -828,12 +841,16 @@ pub(super) async fn audit_log(
     let rows: Vec<Entry> = sqlx::query_as(
         "SELECT a.id,a.action,u.external_id,u.username,u.display_name,a.target_id,a.target_name,a.changes,a.created_at
          FROM public.space_audit_log a JOIN public.users u ON u.id=a.actor_id
+         LEFT JOIN public.channels c ON a.action LIKE 'channel.%' AND c.space_id=a.space_id AND c.external_id=a.target_id
          WHERE a.space_id=$1 AND ($2::bigint IS NULL OR a.id<$2)
+           AND ($4 OR c.id IS NULL OR public.can_view_channel(c.id,$5))
          ORDER BY a.id DESC LIMIT $3",
     )
     .bind(space_id)
     .bind(before)
     .bind(AUDIT_PAGE)
+    .bind(is_admin)
+    .bind(principal.user.id)
     .fetch_all(pool)
     .await
     .map_err(database_error)?;

@@ -86,8 +86,7 @@ against the parity fixture (`scripts/native-parity-fixture.mjs`).
   and updates, kept on the device per account and deleted from it at logout.
   Their text also syncs between the account's devices; see
   [draft sync](../../docs/media.md#draft-sync).
-- Native channel voice in default builds. There are no incoming direct calls,
-  so no CallKit/Telecom/push ringing.
+- Native channel and DM voice in default builds, with in-app and push incoming-call ringing for DMs (no CallKit/PushKit or Android Telecom integration yet).
 
 ## Keyboard navigation
 
@@ -288,7 +287,7 @@ trusts only the public keys compiled into it.
 
 ## Comparing native screens with the web
 
-The web UI is the visual reference. Every client uses the committed Inrond 40
+The web UI is the visual reference. Every client uses the committed Figtree and Nunito
 fonts in [shared/fonts](../../shared/fonts/README.md).
 
 The parity fixture is a disposable, loopback-only fake API. After `npm ci`, run

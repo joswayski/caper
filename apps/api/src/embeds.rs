@@ -33,9 +33,13 @@ const MAX_STRING: usize = 4096;
 /// Unfurls in flight across all messages; the rest wait their turn.
 const CONCURRENCY: usize = 16;
 /// Composer previews per account per minute.
-const PREVIEWS_PER_MINUTE: u32 = 30;
+pub(crate) const PREVIEWS_PER_MINUTE: u32 = 30;
 const PREVIEW_WINDOW: Duration = Duration::from_secs(60);
 const MAX_PREVIEW_KEYS: usize = 4096;
+/// Maximum queued background unfurl jobs per pod.
+const MAX_QUEUED_JOBS: usize = 256;
+
+static SPAWN_LIMIT: Semaphore = Semaphore::const_new(MAX_QUEUED_JOBS);
 
 pub(crate) struct Embeds {
     client: reqwest::Client,
@@ -188,7 +192,7 @@ fn valid(embed: &Value, url: &str) -> bool {
             Value::Object(fields) => {
                 depth < 6
                     && fields.iter().all(|(key, value)| {
-                        let link = matches!(key.as_str(), "url" | "icon" | "poster");
+                        let link = matches!(key.as_str(), "url" | "icon" | "poster" | "play");
                         (!link
                             || value.as_str().is_some_and(|value| {
                                 value.starts_with("https://") || value.starts_with("http://")
@@ -295,8 +299,16 @@ pub(crate) fn spawn(chat: &Chat, jobs: Vec<Job>) {
         return;
     };
     for job in jobs {
+        let Ok(permit) = SPAWN_LIMIT.try_acquire() else {
+            tracing::warn!(
+                event_name = "embeds_queue_full",
+                "dropping background link preview job because queue is saturated"
+            );
+            break;
+        };
         let (chat, embeds) = (chat.clone(), embeds.clone());
         tokio::spawn(async move {
+            let _permit = permit;
             let cards =
                 futures_util::future::join_all(job.links.iter().map(|url| embeds.unfurl(url)))
                     .await

@@ -387,6 +387,13 @@ export default {
     if (!media || (request.method !== "GET" && request.method !== "HEAD")) return respond(404, { error: "not found" });
     const path = `${media[2]}${url.search}`;
     if (!(await verifyPath(env.EMBED_MEDIA_SECRET, path, media[1]))) return respond(404, { error: "not found" });
+    const expParam = url.searchParams.get("exp");
+    if (expParam !== null) {
+      const exp = Number(expParam);
+      if (!Number.isFinite(exp) || exp <= Math.floor(Date.now() / 1000)) {
+        return respond(403, { error: "expired" });
+      }
+    }
     if (media[2] === "/i") {
       const target = url.searchParams.get("u");
       return target ? proxyImage(target, request, ctx) : respond(404, { error: "not found" });

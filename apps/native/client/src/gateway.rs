@@ -223,6 +223,7 @@ pub fn profiles_event(frame: &Value) -> Option<ProfileEvent> {
                 .filter(|item| !item.id.is_empty() && !item.channel_id.is_empty())
                 .map(ProfileEvent::Scheduled)
         }
+        "resync_required" => Some(ProfileEvent::Ready),
         _ => None,
     }
 }
@@ -480,7 +481,7 @@ fn run(
             }
         }
         attempt = attempt.saturating_add(1);
-        let delay = Duration::from_millis((250_u64 << attempt.min(4)).min(5_000));
+        let delay = backoff_delay(attempt);
         // Parked rather than polled, so an offline wait sleeps until it ends
         // or `stop` unparks it.
         let deadline = Instant::now() + delay;
@@ -491,6 +492,16 @@ fn run(
             thread::park_timeout(left);
         }
     }
+}
+
+/// Exponential reconnect backoff up to 30 seconds with ±25% jitter so offline
+/// clients do not spin in lockstep or stampede a restarting gateway.
+pub(crate) fn backoff_delay(attempt: u32) -> Duration {
+    let base_ms = (250_u64 << attempt.min(7)).min(30_000);
+    let jitter = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::from(d.subsec_nanos()) % 500);
+    Duration::from_millis(base_ms * (750 + jitter) / 1000)
 }
 
 #[allow(clippy::too_many_arguments)]

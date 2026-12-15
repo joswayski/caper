@@ -35,8 +35,16 @@ on:
       - shared/design.css
       - shared/emoji/**
       - shared/fonts/**
+      - shared/invites/**
+      - shared/klipy/**
+      - shared/media/**
       - shared/messages/**
+      - shared/names/**
+      - shared/permissions/**
+      - shared/pictures/**
+      - shared/shortcuts/**
       - shared/sounds/**
+      - shared/themes/**
       - scripts/generate-favicons.mjs
       - scripts/native-emoji.mjs
       - scripts/native_artifacts.py

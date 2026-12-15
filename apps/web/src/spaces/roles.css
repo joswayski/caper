@@ -202,10 +202,8 @@
 .permission-group h4 {
   margin: 0 0 4px;
   color: var(--text-muted);
-  font-size: 0.68rem;
+  font-size: 0.76rem;
   font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
 }
 .permission-row {
   display: flex;
@@ -301,10 +299,8 @@
 .member-roles h4 {
   margin: 0 0 4px;
   color: var(--text-muted);
-  font-size: 0.68rem;
+  font-size: 0.76rem;
   font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
 }
 .member-roles label {
   display: flex;

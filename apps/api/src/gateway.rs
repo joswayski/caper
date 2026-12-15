@@ -35,7 +35,7 @@ pub(crate) mod testing;
 pub const HANDOFF_WINDOW: Duration = Duration::from_secs(20);
 pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(35);
 const SEND_TIMEOUT: Duration = Duration::from_secs(3);
-const REPLAY_LIMIT: i64 = 2000;
+pub(crate) const REPLAY_LIMIT: i64 = 2000;
 
 #[derive(Clone)]
 pub struct Gateway {

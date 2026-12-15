@@ -242,6 +242,17 @@ impl AuthVerifier {
             i64::from_be_bytes(global_lock_hash[..8].try_into().expect("hash length")),
         ];
         lock_ids.sort_unstable();
+        // Single-use codes are pruned after a week, outside the global send
+        // lock so table cleanup never serializes concurrent sign-ins.
+        // Expired and revoked sessions are kept as sign-in history.
+        sqlx::query(
+            "DELETE FROM public.auth_email_challenges
+             WHERE created_at < now() - interval '7 days'",
+        )
+        .execute(pool)
+        .await
+        .map_err(database_unavailable)?;
+
         let mut transaction = pool.begin().await.map_err(database_unavailable)?;
         for lock_id in lock_ids {
             sqlx::query("SELECT pg_advisory_xact_lock($1)")
@@ -250,15 +261,6 @@ impl AuthVerifier {
                 .await
                 .map_err(database_unavailable)?;
         }
-        // Single-use codes are pruned after a week. Expired and revoked
-        // sessions are kept as sign-in history.
-        sqlx::query(
-            "DELETE FROM public.auth_email_challenges
-             WHERE created_at < now() - interval '7 days'",
-        )
-        .execute(&mut *transaction)
-        .await
-        .map_err(database_unavailable)?;
 
         let cooldown_secs = CODE_COOLDOWN.num_seconds();
         // One round trip while every sign-in request waits on the global lock.

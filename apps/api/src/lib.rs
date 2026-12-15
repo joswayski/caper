@@ -1803,6 +1803,20 @@ async fn ready(State(s): State<AppState>) -> Result<StatusCode, ApiError> {
             "API is draining",
         ));
     }
+    if let Some(pool) = &s.database {
+        let db_ok = tokio::time::timeout(
+            Duration::from_secs(2),
+            sqlx::query_scalar::<_, i32>("SELECT 1").fetch_one(pool),
+        )
+        .await
+        .is_ok_and(|res| res.is_ok());
+        if !db_ok {
+            return Err(ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "database unavailable",
+            ));
+        }
+    }
     s.read(|_| Ok(StatusCode::NO_CONTENT)).await
 }
 fn ensure_enabled(s: &AppState) -> Result<(), ApiError> {
@@ -4806,6 +4820,39 @@ pub fn spawn_cleanup(s: AppState) {
             };
         }
     });
+    // Prune published channel_events well past the gateway replay window so
+    // the outbox table and its JSONB indexes stay bounded.
+    if let Some(pool) = s.database.clone() {
+        let mut shutdown = s.shutting_down.subscribe();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(60 * 60));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            while !*shutdown.borrow() {
+                tokio::select! {
+                    _ = shutdown.changed() => break,
+                    _ = tick.tick() => {},
+                }
+                if *shutdown.borrow() {
+                    break;
+                }
+                let _ = sqlx::query(
+                    "DELETE FROM public.channel_events
+                     WHERE ctid IN (
+                         SELECT e.ctid
+                         FROM public.channel_events e
+                         JOIN public.channels c ON c.id = e.channel_id
+                         WHERE e.published_at IS NOT NULL
+                           AND e.published_at < now() - interval '7 days'
+                           AND e.seq <= c.last_seq - $1
+                         LIMIT 1000
+                     )",
+                )
+                .bind(gateway::REPLAY_LIMIT)
+                .execute(&pool)
+                .await;
+            }
+        });
+    }
     // Provider cleanup must not delay lease/capability expiry.
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(5));

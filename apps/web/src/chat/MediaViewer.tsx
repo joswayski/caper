@@ -175,7 +175,23 @@ function ViewerItem({
       );
     };
     element.addEventListener("wheel", wheel, { passive: false });
-    return () => element.removeEventListener("wheel", wheel);
+    const keyZoom = (event: globalThis.KeyboardEvent) => {
+      if (event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return;
+      if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
+      if (event.key === "0") {
+        event.preventDefault();
+        setView({ scale: 1, x: 0, y: 0 });
+      } else if (event.key === "+" || event.key === "=" || event.key === "-") {
+        event.preventDefault();
+        const factor = event.key === "-" ? 1 / 1.25 : 1.25;
+        setView((current) => zoomAt(current, { x: 0, y: 0 }, current.scale * factor, size, box));
+      }
+    };
+    window.addEventListener("keydown", keyZoom);
+    return () => {
+      element.removeEventListener("wheel", wheel);
+      window.removeEventListener("keydown", keyZoom);
+    };
   }, [image, size?.width, size?.height, box?.width, box?.height]);
 
   const speeds = () => ({ x: new Velocity(), y: new Velocity() });

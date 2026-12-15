@@ -119,7 +119,13 @@ class ProfileFeedClient(
                 NOTIFICATIONS_SUBSCRIPTION -> { s.notifications = true; publishLive() }
             }
             "event" -> when (frame["id"]?.jsonPrimitive?.content) {
-                PROFILES_SUBSCRIPTION -> frame["event"]?.jsonObject?.let { profileEvent(it, json) }?.let(onProfile)
+                PROFILES_SUBSCRIPTION -> frame["event"]?.jsonObject?.let { ev ->
+                    if ((ev["type"] as? JsonPrimitive)?.content == "resync_required") {
+                        onProfilesReady()
+                    } else {
+                        profileEvent(ev, json)?.let(onProfile)
+                    }
+                }
                 // A handoff's two sockets may both deliver it; the refresh it starts coalesces.
                 NOTIFICATIONS_SUBSCRIPTION -> onNotification(frame["event"]?.let { it as? JsonObject }?.notificationFields().orEmpty())
             }
@@ -152,7 +158,8 @@ class ProfileFeedClient(
         candidate?.let { active = it; candidate = null; publishLive(); return }
         publishLive()
         if (closed || reconnect?.isActive == true) return
-        val wait = (250L shl attempts.coerceAtMost(4)).coerceAtMost(5_000); attempts++
+        val base = (250L shl attempts.coerceAtMost(7)).coerceAtMost(30_000); attempts++
+        val wait = (base * (0.75 + kotlin.random.Random.nextDouble() * 0.5)).toLong()
         reconnect = scope.launch { delay(wait); synchronized(this@ProfileFeedClient) { reconnect = null }; open(false) }
     }
 

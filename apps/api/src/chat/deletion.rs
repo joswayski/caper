@@ -257,6 +257,26 @@ pub(super) async fn persist_delete(
         .bind(channel_id).bind(seq)
         .bind(json!({"type":"message.edited","schemaVersion":1,"channelId":channel,"seq":seq.to_string(),"message":payload}))
         .execute(&mut *tx).await.map_err(database_error)?;
+    if !own {
+        let space_id: Option<i64> =
+            sqlx::query_scalar("SELECT space_id FROM public.channels WHERE id=$1")
+                .bind(channel_id)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(database_error)?;
+        if let Some(space_id) = space_id {
+            let target_name = current_name.unwrap_or("message");
+            crate::spaces::roles::audit(
+                &mut tx,
+                space_id,
+                deleter,
+                "channel.message.delete",
+                (channel, target_name),
+                json!([{"key":"messageId","old":message,"new":null}]),
+            )
+            .await?;
+        }
+    }
     let mut last = seq;
     if pinned {
         // Unpinned in its own event, so pin lists drop it like any unpin.
