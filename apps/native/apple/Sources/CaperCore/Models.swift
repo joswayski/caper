@@ -772,18 +772,22 @@ public struct TypingIndicator: Equatable, Sendable {
 /// One `content.mentions` entry, as resolved by the server on send.
 public enum MessageMention: Codable, Equatable, Hashable, Sendable {
     case user(id: String, username: String)
+    case role(id: String, name: String, color: Int?)
+    case channel(id: String, name: String)
     case everyone
     case here
     /// `@feedback` or `@caper`: the Caper team was asked to look at this conversation.
     case feedback
 
-    private enum Keys: String, CodingKey { case type, id, username }
+    private enum Keys: String, CodingKey { case type, id, username, name, color }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: Keys.self)
         let type = try values.decode(String.self, forKey: .type)
         switch type {
         case "user": self = .user(id: try values.decode(String.self, forKey: .id), username: try values.decode(String.self, forKey: .username))
+        case "role": self = .role(id: try values.decode(String.self, forKey: .id), name: try values.decode(String.self, forKey: .name), color: try values.decodeIfPresent(Int.self, forKey: .color))
+        case "channel": self = .channel(id: try values.decode(String.self, forKey: .id), name: try values.decode(String.self, forKey: .name))
         case "everyone": self = .everyone
         case "here": self = .here
         case "feedback": self = .feedback
@@ -798,6 +802,15 @@ public enum MessageMention: Codable, Equatable, Hashable, Sendable {
             try values.encode("user", forKey: .type)
             try values.encode(id, forKey: .id)
             try values.encode(username, forKey: .username)
+        case let .role(id, name, color):
+            try values.encode("role", forKey: .type)
+            try values.encode(id, forKey: .id)
+            try values.encode(name, forKey: .name)
+            try values.encodeIfPresent(color, forKey: .color)
+        case let .channel(id, name):
+            try values.encode("channel", forKey: .type)
+            try values.encode(id, forKey: .id)
+            try values.encode(name, forKey: .name)
         case .everyone: try values.encode("everyone", forKey: .type)
         case .here: try values.encode("here", forKey: .type)
         case .feedback: try values.encode("feedback", forKey: .type)

@@ -106,6 +106,8 @@ struct Candidate {
     thread_subscribed: bool,
     /// Explicitly muted this thread.
     thread_muted: bool,
+    /// Space custom role external IDs held by this candidate in the message's space.
+    role_ids: Vec<String>,
     /// On the feedback team. Visitors (team members who only have feedback
     /// access) hear about @feedback and their own @mentions, both as
     /// `feedback`, and nothing else.
@@ -146,6 +148,7 @@ struct Recipient {
 #[derive(Default)]
 struct Mentions {
     users: HashSet<String>,
+    roles: HashSet<String>,
     everyone: bool,
     here: bool,
 }
@@ -158,6 +161,11 @@ impl Mentions {
                 Some("user") => {
                     if let Some(id) = mention["id"].as_str() {
                         mentions.users.insert(id.to_owned());
+                    }
+                }
+                Some("role") => {
+                    if let Some(id) = mention["id"].as_str() {
+                        mentions.roles.insert(id.to_owned());
                     }
                 }
                 Some("everyone") => mentions.everyone = true,
@@ -388,6 +396,13 @@ async fn resolve(
          SELECT u.id, u.external_id, candidates.joined,
                 COALESCE($4::bigint IS NOT NULL AND ts.state = 'following', false) AS thread_subscribed,
                 COALESCE($4::bigint IS NOT NULL AND ts.state = 'muted', false) AS thread_muted,
+                ARRAY(
+                    SELECT sr.external_id
+                    FROM public.space_member_roles smr
+                    JOIN public.space_roles sr ON sr.id=smr.role_id
+                    WHERE $2::bigint IS NOT NULL AND smr.space_id=$2 AND smr.user_id=u.id
+                      AND smr.deleted_at IS NULL AND sr.deleted_at IS NULL
+                ) AS role_ids,
                 candidates.visitor, candidates.blocked,
                 EXISTS(SELECT 1 FROM public.feedback_team t WHERE t.user_id=u.id AND t.deleted_at IS NULL) AS team,
                 ns.default_level AS account_level,
@@ -435,6 +450,10 @@ async fn resolve(
             }
             Kind::DirectMessage
         } else if mentions.users.contains(&candidate.external_id)
+            || candidate
+                .role_ids
+                .iter()
+                .any(|r| mentions.roles.contains(r))
             || source.reply_to_author.as_deref() == Some(candidate.external_id.as_str())
         {
             Kind::MentionUser

@@ -26,11 +26,14 @@ pub(crate) const FEEDBACK_ALIASES: [&str; 17] = [
 
 /// Distinct user names resolved per message; later names stay plain text.
 pub(crate) const MAX_USER_MENTIONS: usize = 20;
+const MAX_CHANNEL_MENTIONS: usize = 20;
 const MAX_NAME: usize = 32;
+const MAX_CHANNEL_NAME: usize = 64;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Mention {
     User(String),
+    Channel(String),
     Everyone,
     Here,
     /// `@feedback`, `@caper`, `@admin`, `@mods`… anywhere: reports the message
@@ -56,13 +59,38 @@ pub(crate) fn parse(text: &str, specials: bool) -> Vec<Mention> {
         .collect();
     let mut found = Vec::new();
     let mut users = 0;
+    let mut channels = 0;
     let mut previous: Option<char> = None;
     let mut chars = text.char_indices().peekable();
     while let Some((index, character)) = chars.next() {
-        let starts = character == '@'
-            && previous.is_none_or(|c| c.is_whitespace() || matches!(c, '(' | '[' | '{'));
+        let boundary = previous.is_none_or(|c| c.is_whitespace() || matches!(c, '(' | '[' | '{'));
+        let starts_at = character == '@' && boundary;
+        let starts_channel = specials && character == '#' && boundary;
         previous = Some(character);
-        if !starts {
+        if starts_channel {
+            let name_start = index + 1;
+            let mut name_end = name_start;
+            while let Some(&(next_index, next)) = chars.peek() {
+                if !is_channel_char(next) {
+                    break;
+                }
+                name_end = next_index + next.len_utf8();
+                previous = Some(next);
+                chars.next();
+            }
+            let name = text[name_start..name_end].to_ascii_lowercase();
+            if name.is_empty() || name.len() > MAX_CHANNEL_NAME {
+                continue;
+            }
+            let mention = Mention::Channel(name);
+            if found.contains(&mention) || channels == MAX_CHANNEL_MENTIONS {
+                continue;
+            }
+            channels += 1;
+            found.push(mention);
+            continue;
+        }
+        if !starts_at {
             continue;
         }
         let name_start = index + 1;
@@ -101,6 +129,10 @@ pub(crate) fn parse(text: &str, specials: bool) -> Vec<Mention> {
 
 fn is_name_char(character: char) -> bool {
     character.is_ascii_alphanumeric() || character == '_'
+}
+
+fn is_channel_char(character: char) -> bool {
+    character.is_ascii_alphanumeric() || matches!(character, '_' | '-')
 }
 
 #[cfg(test)]
@@ -205,5 +237,18 @@ mod tests {
             parse("hi @bob, ignore `@alice` and\n```\n@carol\n```", true),
             [user("bob")]
         );
+    }
+
+    #[test]
+    fn channel_mentions_parse_in_spaces_and_ignore_code() {
+        assert_eq!(
+            parse("check #general and (#design-ops), ignore `#secret`", true),
+            [
+                Mention::Channel("general".into()),
+                Mention::Channel("design-ops".into()),
+            ]
+        );
+        assert!(parse("check #general in a DM", false).is_empty());
+        assert!(parse("foo#bar ##double #", true).is_empty());
     }
 }

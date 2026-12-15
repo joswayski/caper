@@ -158,10 +158,23 @@ export interface MentionedUser {
   username: string;
 }
 
+export interface MentionedRole {
+  id: string;
+  name: string;
+  color?: number | null;
+}
+
+export interface MentionedChannel {
+  id: string;
+  name: string;
+}
+
 export interface MentionSegment {
   text: string;
   mention: boolean;
   user?: MentionedUser;
+  role?: MentionedRole;
+  channel?: MentionedChannel;
 }
 
 /** Preview complete names from this conversation; sending still resolves them on the server. */
@@ -178,39 +191,76 @@ export function draftMentionSegments(
   ]);
 }
 
+const channelNameCharacter = /^[A-Za-z0-9_-]$/;
+const MAX_CHANNEL_NAME = 64;
+
 /** Splits message text into plain runs and mentions the server resolved. */
 export function mentionSegments(text: string, mentions: ChatMention[] | undefined): MentionSegment[] {
-  if (!text.includes("@")) {
+  if (!text.includes("@") && !text.includes("#")) {
     return text || !Array.isArray(mentions) || !mentions.length ? [{ text, mention: false }] : [];
   }
-  const resolved = new Map<string, MentionedUser | undefined>();
+  const resolved = new Map<string, { user?: MentionedUser; role?: MentionedRole }>();
+  const resolvedChannels = new Map<string, MentionedChannel>();
   for (const mention of mentionList(mentions)) {
     if (mention.type === "user" && typeof mention.username === "string" && typeof mention.id === "string") {
-      resolved.set(mention.username.toLowerCase(), { id: mention.id, username: mention.username });
-    } else if (mention.type === "everyone" || mention.type === "here") resolved.set(mention.type, undefined);
-    else if (mention.type === "feedback") for (const alias of feedbackAliases) resolved.set(alias, undefined);
+      resolved.set(mention.username.toLowerCase(), { user: { id: mention.id, username: mention.username } });
+    } else if (mention.type === "role" && typeof mention.name === "string" && typeof mention.id === "string") {
+      const role: MentionedRole = {
+        id: mention.id,
+        name: mention.name,
+        color: typeof mention.color === "number" ? mention.color : undefined,
+      };
+      const lower = mention.name.toLowerCase();
+      if (!resolved.has(lower)) resolved.set(lower, { role });
+      const slug = lower.replace(/ /g, "_");
+      if (!resolved.has(slug)) resolved.set(slug, { role });
+    } else if (mention.type === "channel" && typeof mention.name === "string" && typeof mention.id === "string") {
+      resolvedChannels.set(mention.name.toLowerCase(), { id: mention.id, name: mention.name });
+    } else if (mention.type === "everyone" || mention.type === "here") resolved.set(mention.type, {});
+    else if (mention.type === "feedback") for (const alias of feedbackAliases) resolved.set(alias, {});
   }
-  if (!resolved.size) return [{ text, mention: false }];
+  if (!resolved.size && !resolvedChannels.size) return [{ text, mention: false }];
   const segments: MentionSegment[] = [];
   let plainStart = 0;
   let index = 0;
   while (index < text.length) {
-    if (text[index] !== "@" || (index > 0 && !startBoundary.test(text[index - 1]))) {
-      index++;
+    const ch = text[index];
+    const atBoundary = index === 0 || startBoundary.test(text[index - 1]);
+    if (ch === "@" && atBoundary && resolved.size) {
+      let end = index + 1;
+      while (end < text.length && nameCharacter.test(text[end])) end++;
+      const name = text.slice(index + 1, end).toLowerCase();
+      if (name.length <= MAX_NAME && resolved.has(name)) {
+        if (index > plainStart) segments.push({ text: text.slice(plainStart, index), mention: false });
+        const hit = resolved.get(name)!;
+        segments.push({
+          text: text.slice(index, end),
+          mention: true,
+          ...(hit.user ? { user: hit.user } : {}),
+          ...(hit.role ? { role: hit.role } : {}),
+        });
+        plainStart = end;
+      }
+      index = Math.max(end, index + 1);
       continue;
     }
-    let end = index + 1;
-    while (end < text.length && nameCharacter.test(text[end])) end++;
-    const name = text.slice(index + 1, end).toLowerCase();
-    if (name.length <= MAX_NAME && resolved.has(name)) {
-      if (index > plainStart) segments.push({ text: text.slice(plainStart, index), mention: false });
-      const user = resolved.get(name);
-      segments.push(
-        user ? { text: text.slice(index, end), mention: true, user } : { text: text.slice(index, end), mention: true },
-      );
-      plainStart = end;
+    if (ch === "#" && atBoundary && resolvedChannels.size) {
+      let end = index + 1;
+      while (end < text.length && channelNameCharacter.test(text[end])) end++;
+      const name = text.slice(index + 1, end).toLowerCase();
+      if (name.length > 0 && name.length <= MAX_CHANNEL_NAME && resolvedChannels.has(name)) {
+        if (index > plainStart) segments.push({ text: text.slice(plainStart, index), mention: false });
+        segments.push({
+          text: text.slice(index, end),
+          mention: true,
+          channel: resolvedChannels.get(name)!,
+        });
+        plainStart = end;
+      }
+      index = Math.max(end, index + 1);
+      continue;
     }
-    index = Math.max(end, index + 1);
+    index++;
   }
   if (plainStart < text.length) segments.push({ text: text.slice(plainStart), mention: false });
   return segments;

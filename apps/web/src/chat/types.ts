@@ -106,10 +106,12 @@ export interface ChatAttachmentProgressEvent {
 /** Server-resolved `@mentions`; clients ignore unknown types. */
 export type ChatMention =
   | { type: "user"; id: string; username: string }
+  | { type: "role"; id: string; name: string; color?: number | null }
+  | { type: "channel"; id: string; name: string }
   | { type: "everyone" }
   | { type: "here" }
   | { type: "feedback" }
-  | { type: string; id?: string; username?: string };
+  | { type: string; id?: string; username?: string; name?: string; color?: number | null };
 
 export interface ChatPinEvent {
   type: "message.pin";

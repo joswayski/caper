@@ -1556,7 +1556,7 @@ pub(crate) async fn send_as(
         // Every client then marks it "Caper team has been notified".
         found.push(Mention::Feedback);
     }
-    let content = with_mentions(&mut *tx, content, &found).await?;
+    let content = with_mentions(&mut *tx, content, &found, space_id, user_id).await?;
     let seq = head + 1;
     let id = random_id(15);
     let mut payload = json!({"id":id,"channelId":channel,"seq":seq.to_string(),"author":{"id":author_id,"name":name,"isGuest":user_id.is_none(),"avatarId":avatar_id},"content":content,"createdAt":Utc::now().to_rfc3339(),"clientMessageId":client_id});
@@ -1739,12 +1739,14 @@ async fn with_mentions(
     connection: &mut sqlx::PgConnection,
     mut content: Value,
     found: &[Mention],
+    space_id: Option<i64>,
+    sender_user_id: Option<i64>,
 ) -> Result<Value, ApiError> {
     let names: Vec<&str> = found
         .iter()
         .filter_map(|mention| match mention {
             Mention::User(name) => Some(name.as_str()),
-            Mention::Everyone | Mention::Here | Mention::Feedback => None,
+            Mention::Channel(_) | Mention::Everyone | Mention::Here | Mention::Feedback => None,
         })
         .collect();
     let accounts: Vec<(String, String)> = if names.is_empty() {
@@ -1758,6 +1760,54 @@ async fn with_mentions(
         .await
         .map_err(database_error)?
     };
+    let unmatched_names: Vec<&str> = names
+        .iter()
+        .copied()
+        .filter(|name| !accounts.iter().any(|(username, _)| username == name))
+        .collect();
+    let roles: Vec<(String, String, Option<i32>)> =
+        if let (Some(space), false) = (space_id, unmatched_names.is_empty()) {
+            sqlx::query_as(
+                "SELECT external_id, name, color
+                 FROM public.space_roles
+                 WHERE space_id=$1 AND deleted_at IS NULL AND NOT everyone
+                   AND (LOWER(name)=ANY($2) OR LOWER(REPLACE(name, ' ', '_'))=ANY($2))
+                 ORDER BY position DESC, id ASC",
+            )
+            .bind(space)
+            .bind(&unmatched_names)
+            .fetch_all(&mut *connection)
+            .await
+            .map_err(database_error)?
+        } else {
+            Vec::new()
+        };
+    let channel_names: Vec<&str> = found
+        .iter()
+        .filter_map(|mention| match mention {
+            Mention::Channel(name) => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    let channels: Vec<(String, String)> =
+        if let (Some(space), false) = (space_id, channel_names.is_empty()) {
+            sqlx::query_as(
+                "SELECT external_id, name
+                 FROM public.channels
+                 WHERE space_id=$1 AND deleted_at IS NULL AND LOWER(name)=ANY($2)
+                   AND (($3::bigint IS NULL AND NOT private)
+                        OR ($3::bigint IS NOT NULL AND public.can_view_channel(id, $3)))
+                 ORDER BY id ASC",
+            )
+            .bind(space)
+            .bind(&channel_names)
+            .bind(sender_user_id)
+            .fetch_all(&mut *connection)
+            .await
+            .map_err(database_error)?
+        } else {
+            Vec::new()
+        };
     let entries: Vec<Value> = found
         .iter()
         .filter_map(|mention| match mention {
@@ -1767,7 +1817,26 @@ async fn with_mentions(
             Mention::User(name) => accounts
                 .iter()
                 .find(|(username, _)| username == name)
-                .map(|(username, id)| json!({"type":"user","id":id,"username":username})),
+                .map(|(username, id)| json!({"type":"user","id":id,"username":username}))
+                .or_else(|| {
+                    roles
+                        .iter()
+                        .find(|(_, role_name, _)| {
+                            let lower = role_name.to_ascii_lowercase();
+                            lower == *name || lower.replace(' ', "_") == *name
+                        })
+                        .map(|(id, role_name, color)| {
+                            let mut entry = json!({"type":"role","id":id,"name":role_name});
+                            if let Some(color) = color {
+                                entry["color"] = json!(color);
+                            }
+                            entry
+                        })
+                }),
+            Mention::Channel(name) => channels
+                .iter()
+                .find(|(_, ch_name)| ch_name.eq_ignore_ascii_case(name))
+                .map(|(id, ch_name)| json!({"type":"channel","id":id,"name":ch_name})),
         })
         .collect();
     if !entries.is_empty() {

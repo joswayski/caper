@@ -320,8 +320,42 @@ enum MentionAutocomplete {
             case .here: return name == "here"
             case .feedback: return isFeedbackAlias(name)
             case let .user(_, username): return username.lowercased() == name
+            case let .role(_, roleName, _):
+                let lower = roleName.lowercased()
+                return lower == name || lower.replacingOccurrences(of: " ", with: "_") == name
+            case .channel: return false
             }
         }
+    }
+
+    private static func channelTokens(in text: String) -> [MentionToken] {
+        let scalars = text.unicodeScalars
+        var found: [MentionToken] = []
+        var previous: Unicode.Scalar? = nil
+        var i = scalars.startIndex
+        while i < scalars.endIndex {
+            let scalar = scalars[i]
+            let atBoundary = previous.map { CharacterSet.whitespacesAndNewlines.contains($0) || $0 == "(" || $0 == "[" || $0 == "{" } ?? true
+            let start = i
+            i = scalars.index(after: i)
+            previous = scalar
+            guard scalar == "#", atBoundary else { continue }
+            var end = i
+            var len = 0
+            while end < scalars.endIndex {
+                let c = scalars[end]
+                let ok = (c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || (c >= "0" && c <= "9") || c == "_" || c == "-"
+                if !ok { break }
+                previous = c
+                end = scalars.index(after: end)
+                len += 1
+            }
+            if len >= 1 && len <= 64 {
+                found.append(MentionToken(range: start..<end, name: string(scalars[i..<end]).lowercased()))
+            }
+            i = end
+        }
+        return found
     }
 
     /// The message asked the Caper team (shows "Caper team notified").
@@ -334,17 +368,31 @@ enum MentionAutocomplete {
     static func segments(in text: String, mentions: [MessageMention]) -> [MentionSegment] {
         guard !mentions.isEmpty else { return text.isEmpty ? [] : [MentionSegment(text: text, highlighted: false)] }
         let scalars = text.unicodeScalars
+        var matched: [(range: Range<String.Index>, user: MentionPill?)] = tokens(in: text)
+            .filter { isHighlighted(name: $0.name, mentions: mentions) }
+            .map { token in
+                let feedback = isFeedbackAlias(token.name) && mentions.contains(.feedback)
+                return (token.range, feedback ? nil : user(named: token.name, in: mentions))
+            }
+        let channelNames = Set(mentions.compactMap { mention -> String? in
+            if case let .channel(_, name) = mention { return name.lowercased() }
+            return nil
+        })
+        if !channelNames.isEmpty {
+            for token in channelTokens(in: text) where channelNames.contains(token.name) {
+                matched.append((token.range, nil))
+            }
+            matched.sort { $0.range.lowerBound < $1.range.lowerBound }
+        }
         var segments: [MentionSegment] = []
         var cursor = scalars.startIndex
-        for token in tokens(in: text) where isHighlighted(name: token.name, mentions: mentions) {
-            if cursor < token.range.lowerBound {
-                segments.append(MentionSegment(text: string(scalars[cursor..<token.range.lowerBound]), highlighted: false))
+        for item in matched {
+            guard item.range.lowerBound >= cursor else { continue }
+            if cursor < item.range.lowerBound {
+                segments.append(MentionSegment(text: string(scalars[cursor..<item.range.lowerBound]), highlighted: false))
             }
-            // Team-name pills open no profile card.
-            let feedback = isFeedbackAlias(token.name) && mentions.contains(.feedback)
-            segments.append(MentionSegment(text: string(scalars[token.range]), highlighted: true,
-                                           user: feedback ? nil : user(named: token.name, in: mentions)))
-            cursor = token.range.upperBound
+            segments.append(MentionSegment(text: string(scalars[item.range]), highlighted: true, user: item.user))
+            cursor = item.range.upperBound
         }
         if cursor < scalars.endIndex {
             segments.append(MentionSegment(text: string(scalars[cursor..<scalars.endIndex]), highlighted: false))
@@ -377,7 +425,7 @@ enum MentionAutocomplete {
             switch mention {
             case let .user(id, _): return id == currentUserID
             case .everyone, .here: return message.author.id != currentUserID
-            case .feedback: return false
+            case .feedback, .role, .channel: return false
             }
         }
     }

@@ -28,8 +28,38 @@ fn resolved<'a>(name: &str, mentions: &'a [Mention]) -> Option<&'a Mention> {
             .username
             .as_deref()
             .is_some_and(|username| username.eq_ignore_ascii_case(name)),
+        "role" => entry.username.as_deref().is_some_and(|role_name| {
+            let lower = role_name.to_ascii_lowercase();
+            lower == name || lower.replace(' ', "_") == name
+        }),
         _ => false,
     })
+}
+
+fn channel_tokens(text: &str) -> Vec<(Range<usize>, String)> {
+    let mut found = Vec::new();
+    let mut previous = None;
+    let mut chars = text.char_indices().peekable();
+    while let Some((index, character)) = chars.next() {
+        let starts = character == '#' && starts_token(previous);
+        previous = Some(character);
+        if !starts {
+            continue;
+        }
+        let mut end = index + 1;
+        while let Some(&(next_index, next)) = chars.peek() {
+            if !(next.is_ascii_alphanumeric() || matches!(next, '_' | '-')) {
+                break;
+            }
+            end = next_index + next.len_utf8();
+            previous = Some(next);
+            chars.next();
+        }
+        if (1..=64).contains(&(end - index - 1)) {
+            found.push((index..end, text[index + 1..end].to_ascii_lowercase()));
+        }
+    }
+    found
 }
 
 /// The tokens in `text` to draw as mention pills: byte ranges and the entry
@@ -38,10 +68,25 @@ pub fn highlights<'a>(text: &str, mentions: &'a [Mention]) -> Vec<(Range<usize>,
     if mentions.is_empty() {
         return Vec::new();
     }
-    tokens(text)
+    let mut spans: Vec<(Range<usize>, &'a Mention)> = tokens(text)
         .into_iter()
         .filter_map(|(range, name)| resolved(&name, mentions).map(|entry| (range, entry)))
-        .collect()
+        .collect();
+    if mentions.iter().any(|entry| entry.kind == "channel") {
+        for (range, name) in channel_tokens(text) {
+            if let Some(entry) = mentions.iter().find(|entry| {
+                entry.kind == "channel"
+                    && entry
+                        .username
+                        .as_deref()
+                        .is_some_and(|ch| ch.eq_ignore_ascii_case(&name))
+            }) {
+                spans.push((range, entry));
+            }
+        }
+        spans.sort_by_key(|(range, _)| range.start);
+    }
+    spans
 }
 
 /// The message asked the Caper team: show "Caper team notified" under it.

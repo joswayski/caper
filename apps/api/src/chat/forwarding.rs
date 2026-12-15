@@ -253,7 +253,7 @@ pub(crate) async fn forward_as(
     without_everyone(&mut found, bits);
     // A note can't report anything, so its @feedback stays plain text.
     found.retain(|mention| *mention != Mention::Feedback);
-    let content = with_mentions(tx, content, &found).await?;
+    let content = with_mentions(tx, content, &found, destination_space_id, user).await?;
     let seq = head + 1;
     let payload = json!({"id":random_id(15),"channelId":channel,"seq":seq.to_string(),"author":{"id":author_id,"name":name,"isGuest":false,"avatarId":avatar_id},"content":content,"createdAt":Utc::now().to_rfc3339(),"clientMessageId":input.client_message_id,"forward":forward,"forwardSeq":seq.to_string()});
     let message_id: i64 = sqlx::query_scalar("INSERT INTO public.messages(external_id,channel_id,session_id,client_message_id,request_hash,channel_seq,payload,forward_source_id,scheduled) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id")

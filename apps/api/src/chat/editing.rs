@@ -276,7 +276,17 @@ async fn persist_edit_with(
     } else {
         found.retain(|mention| *mention != Mention::Feedback);
     }
-    let mut content = with_mentions(&mut tx, content, &found).await?;
+    let space_id: Option<i64> = if direct {
+        None
+    } else {
+        sqlx::query_scalar("SELECT space_id FROM public.channels WHERE id=$1")
+            .bind(channel_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(database_error)?
+            .flatten()
+    };
+    let mut content = with_mentions(&mut tx, content, &found, space_id, Some(owner)).await?;
     crate::embeds::carry_over(&payload["content"], &mut content);
     let now = Utc::now();
     payload["content"] = content;

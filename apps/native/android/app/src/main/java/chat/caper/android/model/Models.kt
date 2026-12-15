@@ -383,7 +383,13 @@ fun groupWith(conversations: List<DirectConversation>, accountIds: Collection<St
  * `feedback` (the message asked the Caper team to look: `@feedback`/`@caper`).
  * Other types decode too and are ignored where mentions are used.
  */
-@Serializable data class MessageMention(val type: String, val id: String? = null, val username: String? = null)
+@Serializable data class MessageMention(
+    val type: String,
+    val id: String? = null,
+    val username: String? = null,
+    val name: String? = null,
+    val color: Int? = null,
+)
 @Serializable data class ChatContent(
     val version: Int,
     val type: String,
@@ -518,6 +524,8 @@ object MentionListSerializer : JsonTransformingSerializer<List<MessageMention>>(
                 put("type", JsonPrimitive(type))
                 fields.string("id")?.let { put("id", JsonPrimitive(it)) }
                 fields.string("username")?.let { put("username", JsonPrimitive(it)) }
+                fields.string("name")?.let { put("name", JsonPrimitive(it)) }
+                (fields["color"] as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toIntOrNull()?.let { put("color", JsonPrimitive(it)) }
             })
         })
 

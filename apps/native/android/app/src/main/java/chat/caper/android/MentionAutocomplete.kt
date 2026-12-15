@@ -324,17 +324,43 @@ internal fun highlightedMentions(text: String, mentions: List<MessageMention>): 
     val here = mentions.any { it.type == "here" }
     val feedback = mentions.any { it.type == "feedback" }
     val users = mentions.filter { it.type == "user" }.mapNotNull { it.username?.lowercase(Locale.ROOT) }.toSet()
-    return mentionSpans(formatted.text).filter { span ->
+    val roles = mentions.filter { it.type == "role" }.mapNotNull { it.name?.lowercase(Locale.ROOT) }
+        .flatMap { listOf(it, it.replace(' ', '_')) }.toSet()
+    val channels = mentions.filter { it.type == "channel" }.mapNotNull { it.name?.lowercase(Locale.ROOT) }.toSet()
+    val atSpans = mentionSpans(formatted.text).filter { span ->
         if (codeRanges.any { span.start <= it.last && span.end > it.first }) return@filter false
         when (span.name) {
             "everyone" -> everyone
             "here" -> here
             in FEEDBACK_NAMES -> feedback
-            else -> span.name in users
+            else -> span.name in users || span.name in roles
         }
-    }.map { span ->
-        span.copy(start = formatted.sourceIndices[span.start], end = formatted.sourceIndices[span.end - 1] + 1)
     }
+    val channelSpans = if (channels.isEmpty()) emptyList() else buildList {
+        val visible = formatted.text
+        var i = 0
+        while (i < visible.length) {
+            val atBoundary = i == 0 || visible[i - 1].startsMention()
+            if (visible[i] == '#' && atBoundary) {
+                var end = i + 1
+                while (end < visible.length && (visible[end].isMentionNameChar() || visible[end] == '-')) end++
+                val slug = visible.substring(i + 1, end).lowercase(Locale.ROOT)
+                if (slug.isNotEmpty() && slug.length <= 64 && slug in channels &&
+                    codeRanges.none { i <= it.last && end > it.first }
+                ) {
+                    add(MentionSpan(i, end, slug))
+                }
+                i = maxOf(end, i + 1)
+            } else {
+                i++
+            }
+        }
+    }
+    return (atSpans + channelSpans)
+        .sortedBy { it.start }
+        .map { span ->
+            span.copy(start = formatted.sourceIndices[span.start], end = formatted.sourceIndices[span.end - 1] + 1)
+        }
 }
 
 /** The `user` entry behind a highlighted pill; null for `@everyone`/`@here` and team names, which open nothing. */

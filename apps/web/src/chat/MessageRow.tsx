@@ -176,20 +176,28 @@ export const MessageText = memo(function MessageText({
       );
       if (!segment.mention) return content;
       const user = segment.user;
-      if (!user || !actions)
+      if (!user || !actions) {
+        const roleColor =
+          actions && segment.role?.color != null ? `#${segment.role.color.toString(16).padStart(6, "0")}` : undefined;
         return (
           <span
             key={start}
             className={actions ? "chat-mention" : "chat-mention chat-mention-quiet"}
+            style={roleColor ? { color: roleColor, backgroundColor: `${roleColor}26` } : undefined}
             title={
-              feedbackAliases.some((alias) => segment.text.slice(1).toLowerCase() === alias)
-                ? "Asks the Caper team to look at this conversation"
-                : undefined
+              segment.channel
+                ? `#${segment.channel.name}`
+                : segment.role
+                  ? `Role: ${segment.role.name}`
+                  : feedbackAliases.some((alias) => segment.text.slice(1).toLowerCase() === alias)
+                    ? "Asks the Caper team to look at this conversation"
+                    : undefined
             }
           >
             {content}
           </span>
         );
+      }
       return (
         <button
           type="button"
