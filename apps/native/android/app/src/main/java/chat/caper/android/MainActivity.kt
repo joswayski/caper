@@ -1294,6 +1294,13 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
                             { viewModel.setSpaceNotifications(space.id, it) }, closeMenu,
                             saving = spaceKey(space.id) in state.notificationSaving,
                             before = {
+                                if (state.unreadSpaces.any { it.id == space.id && it.channels.isNotEmpty() }) {
+                                    DropdownMenuItem(
+                                        text = { Text("Mark as read") },
+                                        onClick = { closeMenu(); viewModel.markSpaceRead(space.id) },
+                                        leadingIcon = { MenuItemIcon(R.drawable.lucide_check) },
+                                    )
+                                }
                                 DropdownMenuItem(
                                     text = { Text("Browse channels") },
                                     onClick = { openThen(space.id) { browse() } },
@@ -1660,6 +1667,13 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
                             { viewModel.setSpaceNotifications(detail.space.id, it) }, closeSpaceMenu,
                             saving = spaceKey(detail.space.id) in state.notificationSaving,
                             before = {
+                                if (state.unreadSpaces.any { it.id == detail.space.id && it.channels.isNotEmpty() }) {
+                                    DropdownMenuItem(
+                                        text = { Text("Mark as read") },
+                                        onClick = { closeSpaceMenu(); viewModel.markSpaceRead(detail.space.id) },
+                                        leadingIcon = { MenuItemIcon(R.drawable.lucide_check) },
+                                    )
+                                }
                                 DropdownMenuItem(
                                     text = { Text(if (browsing) "Joined channels" else "Browse channels") },
                                     onClick = {
@@ -2634,6 +2648,23 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                             }
                         }
                         Text("Thread · $conversation", Modifier.weight(1f).semantics { heading() }, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (state.account != null && thread.subscriptionState != null) {
+                            val following = thread.isFollowing
+                            LabelTooltip(if (following) "Mute thread" else "Follow thread") {
+                                IconButton(
+                                    onClick = viewModel::toggleThreadSubscription,
+                                    modifier = Modifier.size(44.dp),
+                                    enabled = !thread.subscriptionSaving,
+                                ) {
+                                    Icon(
+                                        painterResource(if (following) R.drawable.lucide_bell else R.drawable.lucide_bell_off),
+                                        if (following) "Mute thread" else "Follow thread",
+                                        Modifier.size(18.dp),
+                                        tint = TextMuted,
+                                    )
+                                }
+                            }
+                        }
                     }
                     HorizontalDivider(color = Border)
                     thread.error?.let { Text(it, Modifier.padding(12.dp), color = ErrorText); TextButton({ viewModel.loadThread(older = thread.failedOlder, newer = thread.failedNewer) }, shape = MaterialTheme.shapes.small) { Text("Retry") } }

@@ -555,6 +555,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/api/spaces/order", put(order_spaces))
         .route("/api/spaces/unread", get(unread::list))
         .route("/api/spaces/voice-activity", get(voice_activity::list))
+        .route("/api/spaces/{space}/read", post(unread::read_space))
         .route(
             "/api/spaces/{space}/channels/{channel}/read",
             post(unread::read),

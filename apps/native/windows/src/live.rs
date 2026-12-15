@@ -964,6 +964,17 @@ pub struct Thread {
     /// An explicit target; older pages load until it can be shown without
     /// leaving a gap between that reply and the latest history.
     focus: Option<String>,
+    /// Thread notification state (`(state, participating)`), when loaded.
+    subscription: Option<(String, bool)>,
+    subscription_saving: bool,
+}
+
+impl Thread {
+    pub fn is_following(&self) -> Option<bool> {
+        self.subscription.as_ref().map(|(state, participating)| {
+            state == "following" || (state == "default" && *participating)
+        })
+    }
 }
 
 /// What the top of the history offers, as in the egui client.
@@ -4653,8 +4664,50 @@ impl Live {
             error: None,
             retry_older: false,
             focus: None,
+            subscription: None,
+            subscription_saving: false,
         });
+        if let (Some(token), Some(channel)) = (self.token.clone(), self.channel.clone()) {
+            self.worker.send(Command::LoadThreadSubscription {
+                generation: self.generation,
+                token,
+                channel,
+                root: root.to_owned(),
+            });
+        }
         self.load_thread(false);
+    }
+
+    pub fn thread_following(&self) -> Option<bool> {
+        self.token
+            .as_ref()
+            .and_then(|_| self.thread.as_ref())
+            .and_then(Thread::is_following)
+    }
+
+    pub fn toggle_thread_subscription(&mut self) {
+        let (Some(token), Some(channel)) = (self.token.clone(), self.channel.clone()) else {
+            return;
+        };
+        let generation = self.generation;
+        let Some(t) = self.thread.as_mut() else {
+            return;
+        };
+        if t.subscription_saving {
+            return;
+        }
+        let Some(following) = t.is_following() else {
+            return;
+        };
+        let next = if following { "muted" } else { "following" };
+        t.subscription_saving = true;
+        self.worker.send(Command::SetThreadSubscription {
+            generation,
+            token,
+            channel,
+            root: t.root.clone(),
+            state: next.to_owned(),
+        });
     }
 
     /// Opens an exact root/reply, including one older than the latest page.
@@ -8240,6 +8293,36 @@ impl Live {
                     *read = seq;
                 }
             }
+            Event::SpaceRead {
+                epoch,
+                space,
+                result: Ok(channels),
+            } if epoch == self.account_epoch => {
+                self.unread_revision += 1;
+                self.unread_spaces.retain(|entry| entry.id != space);
+                for (channel, seq) in channels {
+                    let n = core::sequence(&seq).unwrap_or(0);
+                    let read = self.reads.entry(channel).or_insert_with(|| "0".into());
+                    if n > core::sequence(read).unwrap_or(0) {
+                        *read = seq;
+                    }
+                }
+                out.push(Update::Badges);
+            }
+            Event::ThreadSubscription {
+                generation,
+                channel,
+                root,
+                result,
+            } if generation == current && self.channel.as_deref() == Some(channel.as_str()) => {
+                if let Some(t) = self.thread.as_mut().filter(|t| t.root == root) {
+                    t.subscription_saving = false;
+                    if let Ok(sub) = result {
+                        t.subscription = Some(sub);
+                    }
+                    out.push(Update::Thread);
+                }
+            }
             Event::Reacted {
                 generation,
                 channel,
@@ -9228,6 +9311,28 @@ impl Live {
 }
 
 impl Live {
+    pub fn space_has_unread(&self, space: &str) -> bool {
+        self.unread_spaces
+            .iter()
+            .any(|entry| entry.id == space && !entry.channels.is_empty())
+    }
+
+    pub fn mark_space_read(&mut self, space: &str) {
+        let Some(token) = self.token.clone() else {
+            return;
+        };
+        if space.is_empty() {
+            return;
+        }
+        self.unread_revision += 1;
+        self.unread_spaces.retain(|entry| entry.id != space);
+        self.worker.send(core_worker::Command::ReadSpace {
+            epoch: self.account_epoch,
+            token,
+            space: space.to_owned(),
+        });
+    }
+
     /// A fresh DM list; a read acknowledged here is never undone by an
     /// older list.
     fn set_directs(&mut self, mut directs: Vec<core::DirectConversation>, out: &mut Vec<Update>) {

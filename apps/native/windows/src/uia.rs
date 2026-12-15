@@ -1670,6 +1670,7 @@ fn runtime_id(id: Id) -> [i32; 3] {
         Id::Thread => (21, 0),
         Id::ThreadPart(p) => match p {
             TPart::Close => (22, 0),
+            TPart::Sub => (22, 20),
             TPart::Older => (22, 1),
             TPart::Broadcast => (22, 2),
             TPart::Field => (22, 3),
@@ -3916,6 +3917,7 @@ pub fn tip_at(a: &App, x: f32, y: f32) -> Option<(String, (f32, f32, f32, f32))>
         )
         | Id::ThreadPart(
             TPart::Close
+            | TPart::Sub
             | TPart::Add(_)
             | TPart::Tool(..)
             | TPart::Upload(_)

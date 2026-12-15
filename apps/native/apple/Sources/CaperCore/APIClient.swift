@@ -345,6 +345,33 @@ public actor APIClient {
         _ = try Sequence.compare(seq, "0")
         let _: Empty = try await request("api/spaces/\(try pathID(spaceID))/channels/\(try pathID(channelID))/read", method: "POST", body: ReadInput(seq: seq, markUnread: markUnread ? true : nil))
     }
+    public struct SpaceReadChannel: Codable, Sendable {
+        public let id: String
+        public let seq: String
+    }
+    public struct SpaceReadResponse: Codable, Sendable {
+        public let channels: [SpaceReadChannel]
+    }
+    public func markSpaceRead(spaceID: String) async throws -> [SpaceReadChannel] {
+        let response: SpaceReadResponse = try await request("api/spaces/\(try pathID(spaceID))/read", method: "POST")
+        return response.channels
+    }
+    public struct ThreadSubscription: Codable, Sendable, Equatable {
+        public let state: String
+        public let participating: Bool
+        public var isFollowing: Bool { state == "following" || (state == "default" && participating) }
+    }
+    private struct ThreadSubscriptionInput: Encodable { let state: String }
+    public func threadSubscription(channelID: String, rootID: String) async throws -> ThreadSubscription {
+        try await request("api/chat/channels/\(try pathID(channelID))/messages/\(try messagePathID(rootID))/thread/subscription")
+    }
+    public func setThreadSubscription(channelID: String, rootID: String, state: String) async throws -> ThreadSubscription {
+        try await request(
+            "api/chat/channels/\(try pathID(channelID))/messages/\(try messagePathID(rootID))/thread/subscription",
+            method: "PUT",
+            body: ThreadSubscriptionInput(state: state)
+        )
+    }
     /// A message link's original and its space (nil for a DM), or nil when
     /// this account can't see it: the API answers no access and no message alike.
     public func messageLink(_ link: MessageLinkTarget) async throws -> ForwardSource? {

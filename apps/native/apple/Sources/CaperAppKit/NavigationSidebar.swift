@@ -1071,12 +1071,18 @@ import CaperCore
                 action()
             }
         }
-        var items: [NSMenuItem] = [NavigationMenuItem(browsing && target == nil ? "Exit Browse channels" : "Browse channels",
-                                                       symbol: browsing && target == nil ? "xmark" : "magnifyingglass") { [weak self] in
+        var items: [NSMenuItem] = []
+        if space.demo != true, model.account != nil, model.hasUnread(in: space.id) {
+            items.append(NavigationMenuItem("Mark as read", symbol: "checkmark") { [weak self] in
+                self?.model.markSpaceRead(space.id)
+            })
+        }
+        items.append(NavigationMenuItem(browsing && target == nil ? "Exit Browse channels" : "Browse channels",
+                                        symbol: browsing && target == nil ? "xmark" : "magnifyingglass") { [weak self] in
             run {
                 guard let self else { return }; self.setBrowsing(target == nil ? !self.browsing : true)
             }
-        }]
+        })
         if space.demo != true, let account = model.account {
             items += [.separator()] + NavigationMenus.space(model, id: space.id) + [.separator()]
             if model.can(Permission.createInvites, in: space) {

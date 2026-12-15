@@ -267,12 +267,14 @@ pub(crate) enum Change {
 pub(crate) struct PlannedFile {
     pub id: String,
     pub spoiler: bool,
+    pub source_slot: usize,
     pub change: Change,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Plan {
     pub files: Vec<PlannedFile>,
+    pub removed: Vec<String>,
 }
 
 impl Plan {
@@ -292,7 +294,7 @@ impl Plan {
             .collect()
     }
 
-    /// Replaced files: they stay stored and linked, visible to the author only.
+    /// Replaced or removed files: they stay stored and linked, visible to the author only.
     pub(crate) fn retired(&self) -> Vec<String> {
         self.files
             .iter()
@@ -300,6 +302,7 @@ impl Plan {
                 Change::Keep => None,
                 Change::Restore { retire } | Change::Upload { retire, .. } => Some(retire.clone()),
             })
+            .chain(self.removed.iter().cloned())
             .collect()
     }
 
@@ -315,22 +318,29 @@ impl Plan {
     }
 }
 
-/// Matches each entry to the file in the same slot. The list keeps the
-/// message's length and order: a file is kept (same id), replaced by a new
-/// upload, or (when it was itself a replacement) replaced by the slot's
-/// first-sent file again.
+/// Matches each entry to its slot in `current`, preserving relative order.
+/// A file may be kept (same id), replaced by a new upload, restored to the
+/// slot's first-sent file, or omitted to remove and retire it.
 pub(crate) fn plan(current: &[CurrentFile], changes: &[AttachmentChange]) -> Result<Plan, Refusal> {
-    // Removing files would allow leaving a current file out here, retiring it
-    // like a replaced one, while still requiring text or at least one file.
-    if changes.len() != current.len() {
+    if changes.len() > current.len() {
         return Err(Refusal::Mismatch);
     }
     let mut files = Vec::with_capacity(changes.len());
-    for (now, change) in current.iter().zip(changes) {
+    let mut removed = Vec::new();
+    let mut slot = 0usize;
+    for change in changes {
+        let target_id = change.replaces.as_deref().unwrap_or(change.id.as_str());
+        let Some(offset) = current[slot..].iter().position(|now| now.id == target_id) else {
+            return Err(Refusal::Mismatch);
+        };
+        for skipped in &current[slot..slot + offset] {
+            removed.push(skipped.id.clone());
+        }
+        let matched_slot = slot + offset;
+        let now = &current[matched_slot];
+        slot = matched_slot + 1;
         let planned = match &change.replaces {
-            None if change.id == now.id => Change::Keep,
-            None => return Err(Refusal::Mismatch),
-            Some(replaced) if *replaced != now.id => return Err(Refusal::Mismatch),
+            None => Change::Keep,
             Some(_) => {
                 if !matches!(now.kind.as_str(), "image" | "video") {
                     return Err(Refusal::NotEditable);
@@ -361,10 +371,14 @@ pub(crate) fn plan(current: &[CurrentFile], changes: &[AttachmentChange]) -> Res
         files.push(PlannedFile {
             id: change.id.clone(),
             spoiler: change.spoiler,
+            source_slot: matched_slot,
             change: planned,
         });
     }
-    Ok(Plan { files })
+    for skipped in &current[slot..] {
+        removed.push(skipped.id.clone());
+    }
+    Ok(Plan { files, removed })
 }
 
 #[cfg(test)]

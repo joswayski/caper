@@ -610,7 +610,7 @@ impl App {
     pub(super) fn install_admin_actions(self: &Rc<Self>) {
         let group = gio::SimpleActionGroup::new();
         type Run = fn(&Rc<App>, String);
-        let actions: [(&str, Run); 9] = [
+        let actions: [(&str, Run); 10] = [
             ("create-space", |app, _| app.open_create_space()),
             ("join", |app, _| app.open_join_invite()),
             ("manage-space", |app, _| app.open_manage_space()),
@@ -618,6 +618,7 @@ impl App {
                 app.open_invite_people(Some(channel).filter(|id| !id.is_empty()))
             }),
             ("browse", |app, _| app.open_browse()),
+            ("mark-space-read", |app, space| app.mark_space_read(&space)),
             ("copy-icon-link", |app, _| {
                 let url = app.state.borrow().detail.as_ref().and_then(|detail| {
                     detail
@@ -685,6 +686,10 @@ impl App {
             let Some((action, space)) = value.split_once('|') else {
                 return;
             };
+            if action == "mark-space-read" {
+                app.mark_space_read(space);
+                return;
+            }
             let current = app
                 .state
                 .borrow()
@@ -830,6 +835,15 @@ impl App {
             };
             let menu = gio::Menu::new();
             let top = gio::Menu::new();
+            if state.space_has_unread(&detail.space.id) {
+                let mark = gio::MenuItem::new(Some("Mark as read"), None);
+                mark.set_action_and_target_value(
+                    Some("admin.mark-space-read"),
+                    Some(&detail.space.id.to_variant()),
+                );
+                crate::images::set_menu_icon(&mark, Icon::Check);
+                top.append_item(&mark);
+            }
             top.append_item(&item("Browse channels", "admin.browse", Icon::Search));
             if state.can(permissions::CREATE_INVITES) {
                 top.append_item(&item("Invite people…", "admin.invite", Icon::UserPlus));
@@ -896,6 +910,9 @@ impl App {
             };
             let menu = gio::Menu::new();
             let top = gio::Menu::new();
+            if state.space_has_unread(&space.id) {
+                top.append_item(&item("Mark as read", "mark-space-read", Icon::Check));
+            }
             top.append_item(&item("Browse channels", "browse", Icon::Search));
             if can(permissions::CREATE_INVITES) {
                 top.append_item(&item("Invite people…", "invite", Icon::UserPlus));

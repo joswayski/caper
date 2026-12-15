@@ -87,6 +87,8 @@ pub enum MenuItem {
     /// The menu's last item: "Leave space" (true, in red) or "Leave
     /// channel", opening its confirmation.
     Leave(bool),
+    /// The space menu's bulk read item, shown when the space has unread channels.
+    MarkSpaceRead,
     /// The space menu's first item: "Browse channels".
     Browse,
     /// "Invite people…", for the open space's owner (the space's menu
@@ -123,6 +125,7 @@ impl MenuItem {
             Self::Note(text, _) => text.clone(),
             Self::Leave(true) => "Leave space".into(),
             Self::Leave(false) => "Leave channel".into(),
+            Self::MarkSpaceRead => "Mark as read".into(),
             Self::Browse => "Browse channels".into(),
             Self::Invite => "Invite people\u{2026}".into(),
             Self::CopyIconLink => "Copy space icon link".into(),
@@ -144,6 +147,7 @@ impl MenuItem {
                 | Self::Voice(..)
                 | Self::Level(..)
                 | Self::Leave(_)
+                | Self::MarkSpaceRead
                 | Self::Browse
                 | Self::Invite
                 | Self::CopyIconLink
@@ -162,6 +166,7 @@ impl MenuItem {
                 || matches!(
                     self,
                     Self::Leave(_)
+                        | Self::MarkSpaceRead
                         | Self::Browse
                         | Self::Invite
                         | Self::CopyIconLink
@@ -191,6 +196,7 @@ impl MenuItem {
             Self::MuteHeading(_) | Self::Toggle(true) => Icon::BellOff,
             Self::HideMuted(_) => Icon::EyeOff,
             Self::Leave(_) | Self::LeaveGroup => Icon::LogOut,
+            Self::MarkSpaceRead => Icon::Check,
             Self::Browse => Icon::Search,
             Self::Invite => Icon::UserPlus,
             Self::CopyIconLink => Icon::Link,
@@ -1280,9 +1286,15 @@ impl App {
             else {
                 return (false, Vec::new());
             };
-            items.insert(0, MenuItem::Browse);
+            let mut pos = 0;
+            if live.space_has_unread(id) {
+                items.insert(pos, MenuItem::MarkSpaceRead);
+                pos += 1;
+            }
+            items.insert(pos, MenuItem::Browse);
+            pos += 1;
             if invite {
-                items.insert(1, MenuItem::Invite);
+                items.insert(pos, MenuItem::Invite);
             }
             if live.listed_can(id, caper_client::permissions::SETTINGS) == Some(true) {
                 items.push(MenuItem::SpaceSettings);
@@ -1293,16 +1305,23 @@ impl App {
             }
             return (enabled, items);
         }
-        // The space's opens with Browse channels and ends with leaving it,
-        // as egui's (an owner can't leave a space).
-        if let Scope::Space(_) = &m.scope {
-            items.insert(0, MenuItem::Browse);
+        // The space's opens with Mark as read (when unread) / Browse channels
+        // and ends with leaving it, as egui's (an owner can't leave a space).
+        if let Scope::Space(id) = &m.scope {
+            let mut pos = 0;
+            if live.space_has_unread(id) {
+                items.insert(pos, MenuItem::MarkSpaceRead);
+                pos += 1;
+            }
+            items.insert(pos, MenuItem::Browse);
+            pos += 1;
             let invite = live.can_invite(&m.scope);
             if invite {
-                items.insert(1, MenuItem::Invite);
+                items.insert(pos, MenuItem::Invite);
+                pos += 1;
             }
             if live.space_icon_url(&m.scope).is_some() {
-                items.insert(1 + usize::from(invite), MenuItem::CopyIconLink);
+                items.insert(pos, MenuItem::CopyIconLink);
             }
         }
         if matches!(m.scope, Scope::Channel { .. }) && live.can_invite(&m.scope) {
@@ -1576,6 +1595,15 @@ impl App {
             self.dm_menu_changed();
             self.select_space(i);
             return self.run_rail_action();
+        }
+        if *item == MenuItem::MarkSpaceRead {
+            self.dm_menu = None;
+            self.dm_menu_changed();
+            if let (Scope::Space(space), Some(live)) = (&scope, self.live.as_mut()) {
+                live.mark_space_read(space);
+                self.invalidate_all();
+            }
+            return;
         }
         if *item == MenuItem::Browse {
             self.dm_menu = None;

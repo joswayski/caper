@@ -82,6 +82,8 @@ fn copy_selection<'a>(
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Part {
     Close,
+    /// Follow / Mute thread toggle button in the thread header.
+    Sub,
     Row(usize),
     Tool(usize, Tool),
     /// A thread row's reaction chip, and its Add reaction after them.
@@ -167,6 +169,8 @@ pub struct Pane {
     pub box_h: f32,
     /// Whether the box holds Send a GIF (KLIPY answered for this account).
     pub gif: bool,
+    /// Thread follow/mute state: `Some(true)` following, `Some(false)` muted, `None` hidden.
+    pub following: Option<bool>,
     destination: String,
     title: IDWriteTextLayout,
     sub: IDWriteTextLayout,
@@ -231,6 +235,7 @@ impl Pane {
             hover: None,
             box_h: BOX_MIN,
             gif: false,
+            following: None,
             destination,
             title,
             sub,
@@ -483,6 +488,24 @@ impl Pane {
             (crate::icon_motion::Surface::Thread, kind, 0),
             lit,
         );
+        if let Some(following) = self.following {
+            let (sx, sy, sw, sh) = sub_local(w, narrow);
+            let sub_lit = self.hover == Some(Part::Sub);
+            if sub_lit {
+                fill_round(dc, rect(sx, sy, sx + sw, sy + sh), RADIUS, &g.brushes.hover);
+            }
+            crate::icons::draw(
+                dc,
+                if following { Icon::Bell } else { Icon::BellOff },
+                rect(sx + 8.0, sy + 8.0, sx + sw - 8.0, sy + sh - 8.0),
+                if sub_lit {
+                    crate::theme::text()
+                } else {
+                    crate::theme::text_muted()
+                },
+                1.0,
+            );
+        }
         // The history, clipped under the heading, runs on to the pane's
         // bottom under the composer.
         unsafe {
@@ -734,6 +757,19 @@ fn close_local(width: f32, narrow: bool) -> Rect {
         (8.0, 5.0, 44.0, 44.0)
     } else {
         (width - PAD - CLOSE, (HEADER_H - CLOSE) / 2.0, CLOSE, CLOSE)
+    }
+}
+
+fn sub_local(width: f32, narrow: bool) -> Rect {
+    if narrow {
+        (width - PAD - CLOSE, (HEADER_H - CLOSE) / 2.0, CLOSE, CLOSE)
+    } else {
+        (
+            width - PAD - CLOSE * 2.0 - 4.0,
+            (HEADER_H - CLOSE) / 2.0,
+            CLOSE,
+            CLOSE,
+        )
     }
 }
 
@@ -1099,6 +1135,11 @@ impl App {
                 let (x, y, w, h) = close_local(t.width, self.is_narrow());
                 Some((x0 + x, y, w, h))
             }
+            Part::Sub => {
+                t.following?;
+                let (x, y, w, h) = sub_local(t.width, self.is_narrow());
+                Some((x0 + x, y, w, h))
+            }
             Part::JumpLabel => self.thread_jump_label_rect(),
             Part::Jump => self.thread_jump_button_rect(),
             Part::Row(i) => {
@@ -1237,6 +1278,9 @@ impl App {
             return Vec::new();
         };
         let mut out = vec![Part::Close];
+        if t.following.is_some() {
+            out.push(Part::Sub);
+        }
         let s = t.sections();
         let mut rows: Vec<usize> = s.root.map(|(i, _)| i).into_iter().collect();
         if let Some((first, _)) = s.replies {
@@ -1455,6 +1499,13 @@ impl App {
                     "Close thread".into()
                 }
             }
+            Part::Sub => {
+                if t.following == Some(true) {
+                    "Mute thread".into()
+                } else {
+                    "Follow thread".into()
+                }
+            }
             Part::Tool(_, tool) => tool.label(),
             Part::Older => {
                 let head = t.head();
@@ -1655,6 +1706,7 @@ impl App {
             .filter(|p| !opened && !p.loading)
             .map(|p| p.c.messages.iter().map(|m| m.id.clone()).collect());
         if let Some(p) = &mut self.thread {
+            p.following = self.live.as_ref().and_then(|live| live.thread_following());
             p.set(&self.g, view, state, vh, watching)?;
         }
         // Others' replies landing after the newest one shown before are
@@ -2169,6 +2221,12 @@ impl App {
                 }
             }
             Part::Close => self.dismiss_thread(),
+            Part::Sub => {
+                if let Some(live) = self.live.as_mut() {
+                    live.toggle_thread_subscription();
+                    self.need = true;
+                }
+            }
             Part::CancelReply => self.cancel_thread_reply(),
             Part::ReplyItem(idx) => {
                 if let Some(action) = self

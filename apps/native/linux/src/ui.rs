@@ -1365,6 +1365,7 @@ pub struct Ui {
     pub screen_shares: gtk::Box,
     pub drop: crate::file_drop::Overlay,
     pub thread_drop: crate::file_drop::Overlay,
+    pub thread_sub: gtk::Button,
     pub thread_close: gtk::Button,
     /// A narrow thread's way back, as desktop: "Back to channel", or "Back
     /// to conversation" in a DM (GTK 4.8 can't rename one button).
@@ -2190,6 +2191,12 @@ impl Ui {
         thread_place.set_ellipsize(pango::EllipsizeMode::End);
         thread_heading.append(&thread_title);
         thread_heading.append(&thread_place);
+        let thread_sub: gtk::Button = crate::app::named("GtkButton", "Follow thread");
+        thread_sub.set_tooltip_text(Some("Follow thread"));
+        thread_sub.set_child(Some(&images.icon_image(Icon::Bell, "#b9bcbe", 18)));
+        thread_sub.set_valign(gtk::Align::Center);
+        thread_sub.add_css_class("flat");
+        thread_sub.set_visible(false);
         let thread_close: gtk::Button = crate::app::named("GtkButton", "Close thread");
         thread_close.set_tooltip_text(Some("Close thread"));
         thread_close.set_child(Some(&images.icon_image(Icon::Close, "#b9bcbe", 18)));
@@ -2206,6 +2213,7 @@ impl Ui {
             button
         });
         thread_header.append(&thread_heading);
+        thread_header.append(&thread_sub);
         thread_header.append(&thread_close);
         thread_panel.append(&thread_header);
         let thread_list = List::new("Thread", images, thread_rows, 0);
@@ -2453,6 +2461,7 @@ impl Ui {
             screen_shares,
             drop,
             thread_drop,
+            thread_sub,
             thread_close,
             thread_back,
             thread_list,

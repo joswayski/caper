@@ -1318,7 +1318,13 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
             }
         }
         browse.accessibilityIdentifier = "browse-channels"
-        var items: [UIMenuElement] = [browse]
+        var items: [UIMenuElement] = []
+        if space.demo != true, model.account != nil, model.hasUnread(in: space.id) {
+            items.append(UIAction(title: "Mark as read", image: UIImage(systemName: "checkmark")) { [weak self] _ in
+                self?.model.markSpaceRead(space.id)
+            })
+        }
+        items.append(browse)
         guard space.demo != true, let account = model.account else { return items }
         model.refreshNotificationSettingsIfStale()
         items.append(UIMenu(options: .displayInline, children: NotificationMenus.space(model, spaceID: space.id)))

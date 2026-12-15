@@ -241,6 +241,42 @@ export async function loadChatHistory(
   return history;
 }
 
+export type ThreadSubscriptionState = "following" | "muted" | "default";
+
+export async function getThreadSubscription(
+  channelId: string,
+  rootId: string,
+  signal?: AbortSignal,
+): Promise<{ state: ThreadSubscriptionState; participating: boolean }> {
+  const response = await fetch(
+    `/api/chat/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(rootId)}/thread/subscription`,
+    {
+      cache: "no-store",
+      signal: AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(10_000)]),
+    },
+  );
+  if (!response.ok) throw await apiError(response, "Couldn’t load thread notification state.");
+  return (await response.json()) as { state: ThreadSubscriptionState; participating: boolean };
+}
+
+export async function setThreadSubscription(
+  channelId: string,
+  rootId: string,
+  state: ThreadSubscriptionState,
+): Promise<{ state: ThreadSubscriptionState; participating: boolean }> {
+  const response = await fetch(
+    `/api/chat/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(rootId)}/thread/subscription`,
+    {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ state }),
+      signal: AbortSignal.timeout(10_000),
+    },
+  );
+  if (!response.ok) throw await apiError(response, "Couldn’t update thread notifications.");
+  return (await response.json()) as { state: ThreadSubscriptionState; participating: boolean };
+}
+
 export async function loadMessageVersions(
   channelId: string,
   messageId: string,

@@ -166,3 +166,74 @@ pub(super) async fn read(
     crate::profiles::read_changed(&state, principal.user.id, Some(space), channel, seq, None);
     Ok(StatusCode::NO_CONTENT)
 }
+
+/// Bulk "Mark space read": advances `channel_reads` to `last_seq` for every
+/// readable channel in `space` in one transaction + one badge sync.
+pub(super) async fn read_space(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    Path(space): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = pool(&state)?.begin().await.map_err(database_error)?;
+    let space_id: Option<i64> = sqlx::query_scalar(
+        "SELECT s.id FROM public.spaces s
+         WHERE s.external_id=$1 AND s.deleted_at IS NULL AND NOT s.demo
+           AND EXISTS(SELECT 1 FROM public.space_members sm
+                      WHERE sm.space_id=s.id AND sm.user_id=$2 AND sm.deleted_at IS NULL)",
+    )
+    .bind(&space)
+    .bind(principal.user.id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(database_error)?;
+    let space_id = space_id.ok_or_else(not_found)?;
+    let targets: Vec<(i64, String, i64)> = sqlx::query_as(
+        "SELECT c.id, c.external_id, c.last_seq
+         FROM public.channels c
+         LEFT JOIN public.channel_reads r ON r.channel_id=c.id AND r.user_id=$2
+         WHERE c.space_id=$1 AND c.deleted_at IS NULL
+           AND c.last_seq > COALESCE(r.seq, 0)
+           AND public.can_view_channel(c.id, $2)
+         ORDER BY c.id",
+    )
+    .bind(space_id)
+    .bind(principal.user.id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(database_error)?;
+    if !targets.is_empty() {
+        let ids: Vec<i64> = targets.iter().map(|(id, _, _)| *id).collect();
+        let seqs: Vec<i64> = targets.iter().map(|(_, _, seq)| *seq).collect();
+        sqlx::query(
+            "INSERT INTO public.channel_reads(channel_id, user_id, seq)
+             SELECT u.channel_id, $2, u.seq FROM unnest($1::bigint[], $3::bigint[]) AS u(channel_id, seq)
+             ON CONFLICT (channel_id, user_id)
+             DO UPDATE SET seq = GREATEST(channel_reads.seq, EXCLUDED.seq)",
+        )
+        .bind(&ids)
+        .bind(principal.user.id)
+        .bind(&seqs)
+        .execute(&mut *tx)
+        .await
+        .map_err(database_error)?;
+    }
+    tx.commit().await.map_err(database_error)?;
+    if !targets.is_empty() {
+        crate::push::badge::request(pool(&state)?, principal.user.id).await;
+        for (_, channel, seq) in &targets {
+            crate::profiles::read_changed(
+                &state,
+                principal.user.id,
+                Some(space.clone()),
+                channel.clone(),
+                *seq,
+                None,
+            );
+        }
+    }
+    Ok(Json(json!({
+        "channels": targets.into_iter().map(|(_, id, seq)| {
+            json!({ "id": id, "seq": seq.to_string() })
+        }).collect::<Vec<_>>()
+    })))
+}

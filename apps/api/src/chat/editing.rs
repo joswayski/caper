@@ -22,7 +22,7 @@ pub(super) async fn edit(
     Path((channel, message)): Path<(String, String)>,
     headers: HeaderMap,
     Json(input): Json<EditInput>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<axum::response::Response, ApiError> {
     let chat = enabled(&state)?;
     let result = persist_edit_with(
         &chat.pool,
@@ -35,10 +35,13 @@ pub(super) async fn edit(
     )
     .await?;
     chat.wake.notify_one();
-    Ok(Json(assets::sign_attachments(
-        crate::chat::with_pictures(&chat.pool, result).await,
+    Ok(crate::pictures::signed_json(
+        assets::sign_attachments(
+            crate::chat::with_pictures(&chat.pool, result).await,
+            chat.cdn.as_deref(),
+        ),
         chat.cdn.as_deref(),
-    )))
+    ))
 }
 
 /// Membership changes lock space before channel. Check access in a fresh
@@ -163,12 +166,19 @@ async fn persist_edit_with(
             "call records can't be edited",
         ));
     }
-    // A text-only edit keeps the message's files as they are. Files can be
-    // replaced or spoilered, never removed, so whether there are any holds.
-    // A GIF stays too: editing changes only its caption.
+    // A text-only edit keeps the message's files as they are. When `files` is
+    // provided, omitted attachments are removed/retired while still requiring
+    // non-empty text, at least one remaining file, or a GIF.
     let shown = payload["content"].get("attachments").cloned();
     let gif = payload["content"].get("gif").cloned();
-    let mut content = prepare_content(text, shown.is_some() || gif.is_some())?;
+    let has_attachments = match files {
+        Some(changes) => !changes.is_empty(),
+        None => shown
+            .as_ref()
+            .and_then(Value::as_array)
+            .is_some_and(|list| !list.is_empty()),
+    };
+    let mut content = prepare_content(text, has_attachments || gif.is_some())?;
     if let Some(attachments) = &shown {
         content["attachments"] = attachments.clone();
     }
@@ -239,10 +249,18 @@ async fn persist_edit_with(
         .bind(message_id).bind(&payload["content"]).bind(payload["createdAt"].as_str())
         .execute(&mut *tx).await.map_err(database_error)?;
     if let Some(plan) = &plan {
-        permissions::require(bits, permissions::ATTACH_FILES)?;
-        content["attachments"] = Value::Array(
-            edited_files(&mut tx, plan, shown.as_ref(), message_id, channel_id, owner).await?,
-        );
+        if !plan.uploads().is_empty() {
+            permissions::require(bits, permissions::ATTACH_FILES)?;
+        }
+        let next_files =
+            edited_files(&mut tx, plan, shown.as_ref(), message_id, channel_id, owner).await?;
+        if next_files.is_empty() {
+            if let Some(object) = content.as_object_mut() {
+                object.remove("attachments");
+            }
+        } else {
+            content["attachments"] = Value::Array(next_files);
+        }
     }
     // Edited text is re-resolved like a new message, so added or removed
     // `@mentions` follow the latest revision.
@@ -340,8 +358,8 @@ async fn edited_files(
         .map_or(&[][..], Vec::as_slice);
     plan.files
         .iter()
-        .zip(shown)
-        .map(|(file, now)| {
+        .map(|file| {
+            let now = shown.get(file.source_slot).ok_or_else(unavailable)?;
             let mut described = match &file.change {
                 Change::Keep => now.clone(),
                 Change::Restore { .. } => restores.next().ok_or_else(unavailable)?,

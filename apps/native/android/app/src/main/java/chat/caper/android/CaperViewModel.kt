@@ -2341,6 +2341,22 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun markSpaceRead(space: String) {
+        val token = accountToken ?: return
+        if (space.isEmpty()) return
+        val account = accountGeneration
+        ++unreadRevision
+        mutable.value = mutable.value.copy(unreadSpaces = mutable.value.unreadSpaces.filter { it.id != space })
+        viewModelScope.launch {
+            runCatching { api.markSpaceRead(token, space) }.onSuccess { response ->
+                if (account != accountGeneration) return@onSuccess
+                for (ch in response.channels) {
+                    channelReads[ch.id] = maxOf((channelReads[ch.id] ?: "0").toBigInteger(), ch.seq.toBigInteger()).toString()
+                }
+            }
+        }
+    }
+
     /**
      * Web's membership reconcile, every 15 seconds and on returning to the app: invitations, and spaces or channels
      * changed elsewhere, appear without a restart. A change made here meanwhile wins over the older snapshot, and a
@@ -3504,7 +3520,50 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         val cached = threadPages[root]
         mutable.value = mutable.value.copy(thread = cached ?: ThreadUi(root), composerFocusRequest = null)
         mutable.value.selectedChannel?.id?.let { renewDraftUploads(it) }
+        loadThreadSubscription(root)
         if (cached == null) loadThread()
+    }
+
+    private fun loadThreadSubscription(root: String) {
+        val token = accountToken ?: return
+        val channel = mutable.value.selectedChannel?.id ?: return
+        val channelRequest = generation
+        viewModelScope.launch {
+            runCatching { api.threadSubscription(token, channel, root) }.onSuccess { sub ->
+                if (channelRequest != generation || mutable.value.thread?.rootId != root) return@onSuccess
+                val cur = mutable.value.thread ?: return@onSuccess
+                mutable.value = mutable.value.copy(thread = cur.copy(
+                    subscriptionState = sub.state,
+                    subscriptionParticipating = sub.participating,
+                    subscriptionSaving = false,
+                ))
+            }
+        }
+    }
+
+    fun toggleThreadSubscription() {
+        val token = accountToken ?: return
+        val channel = mutable.value.selectedChannel?.id ?: return
+        val thread = mutable.value.thread ?: return
+        if (thread.subscriptionState == null || thread.subscriptionSaving) return
+        val next = if (thread.isFollowing) "muted" else "following"
+        val channelRequest = generation
+        mutable.value = mutable.value.copy(thread = thread.copy(subscriptionSaving = true))
+        viewModelScope.launch {
+            runCatching { api.setThreadSubscription(token, channel, thread.rootId, next) }.onSuccess { sub ->
+                if (channelRequest != generation || mutable.value.thread?.rootId != thread.rootId) return@onSuccess
+                val cur = mutable.value.thread ?: return@onSuccess
+                mutable.value = mutable.value.copy(thread = cur.copy(
+                    subscriptionState = sub.state,
+                    subscriptionParticipating = sub.participating,
+                    subscriptionSaving = false,
+                ))
+            }.onFailure {
+                if (channelRequest != generation || mutable.value.thread?.rootId != thread.rootId) return@onFailure
+                val cur = mutable.value.thread ?: return@onFailure
+                mutable.value = mutable.value.copy(thread = cur.copy(subscriptionSaving = false))
+            }
+        }
     }
 
     fun loadThread(older: Boolean = false, newer: Boolean = false) {

@@ -240,11 +240,13 @@ fn plans_keep_replace_restore_and_toggle_spoilers_slot_by_slot() {
             PlannedFile {
                 id: "A".into(),
                 spoiler: true,
+                source_slot: 0,
                 change: Change::Keep
             },
             PlannedFile {
                 id: "N1".into(),
                 spoiler: false,
+                source_slot: 1,
                 change: Change::Upload {
                     retire: "B".into(),
                     source: "B".into(),
@@ -255,6 +257,7 @@ fn plans_keep_replace_restore_and_toggle_spoilers_slot_by_slot() {
             PlannedFile {
                 id: "V".into(),
                 spoiler: true,
+                source_slot: 2,
                 change: Change::Restore {
                     retire: "N0".into()
                 }
@@ -288,6 +291,16 @@ fn plans_keep_replace_restore_and_toggle_spoilers_slot_by_slot() {
     let toggled = super::plan(&current[..1], &[change("A", true, None, None)]).unwrap();
     assert!(toggled.changes(&current[..1]));
     assert!(toggled.retired().is_empty() && toggled.uploads().is_empty());
+    // Omitting files retires them while preserving remaining files' slots.
+    let removed = super::plan(&current, &[change("A", false, None, None)]).unwrap();
+    assert_eq!(removed.files.len(), 1);
+    assert_eq!(removed.files[0].source_slot, 0);
+    assert_eq!(removed.retired(), ["B", "N0"]);
+    assert!(removed.changes(&current));
+
+    let removed_first = super::plan(&current, &[change("N0", true, None, None)]).unwrap();
+    assert_eq!(removed_first.files[0].source_slot, 2);
+    assert_eq!(removed_first.retired(), ["A", "B"]);
 }
 
 #[test]
@@ -295,8 +308,7 @@ fn plans_refuse_lists_that_do_not_match_the_message() {
     let edit = Some(untouched());
     let current = [file("A", "image", None), file("B", "image", None)];
     for (changes, refusal) in [
-        // Files cannot be removed or added after sending.
-        (vec![change("A", false, None, None)], Refusal::Mismatch),
+        // Files cannot be added after sending.
         (
             vec![
                 change("A", false, None, None),

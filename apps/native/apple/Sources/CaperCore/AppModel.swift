@@ -2641,6 +2641,27 @@ public final class AppModel {
         return true
     }
 
+    public func hasUnread(in spaceID: String) -> Bool {
+        unreadSpaces.contains { $0.id == spaceID && !$0.channels.isEmpty }
+    }
+
+    public func markSpaceRead(_ spaceID: String) {
+        guard account != nil, !spaceID.isEmpty else { return }
+        let attempt = generation
+        unreadRevision += 1
+        unreadSpaces.removeAll { $0.id == spaceID }
+        Task {
+            if let channels = try? await api.markSpaceRead(spaceID: spaceID), generation == attempt {
+                for ch in channels {
+                    if (try? Sequence.compare(ch.seq, channelReads[ch.id] ?? "0")) == .orderedDescending {
+                        channelReads[ch.id] = ch.seq
+                    }
+                }
+                scheduleUnreadRefresh(directMessages: false)
+            }
+        }
+    }
+
     public func configurePush(available: Bool, enabled: Bool) {
         pushAvailable = available; pushEnabled = available && enabled
     }
@@ -5019,6 +5040,8 @@ public final class ChatModel {
     public var hasMore = false
     public var hasNewer = false
     public var loadingNewer = false
+    public var threadSubscription: APIClient.ThreadSubscription?
+    public var threadSubscriptionSaving = false
     public var focusedMessageID: String?
     public var focusRevision = 0
     /// When the latest jump landed: its highlight fades from here (`JumpHighlight`).
@@ -6015,7 +6038,34 @@ public final class ChatModel {
         threadAfter = cached?.after; threadHasNewer = cached?.hasNewer ?? false
         threadWindowStart = cached?.windowStart; threadWindowEnd = cached?.windowEnd
         threadLoading = false
+        threadSubscription = nil
+        threadSubscriptionSaving = false
+        if let channelID {
+            let gen = generation
+            Task { [weak self] in
+                guard let self else { return }
+                if let sub = try? await self.api.threadSubscription(channelID: channelID, rootID: rootID),
+                   self.generation == gen, self.threadRootID == rootID {
+                    self.threadSubscription = sub
+                }
+            }
+        }
         if cached == nil { await loadThread(around: around) }
+    }
+
+    public func toggleThreadSubscription() {
+        guard let rootID = threadRootID, let channelID, let current = threadSubscription, !threadSubscriptionSaving else { return }
+        let next = current.isFollowing ? "muted" : "following"
+        let gen = generation
+        threadSubscriptionSaving = true
+        Task { [weak self] in
+            guard let self else { return }
+            defer { if self.generation == gen, self.threadRootID == rootID { self.threadSubscriptionSaving = false } }
+            if let updated = try? await self.api.setThreadSubscription(channelID: channelID, rootID: rootID, state: next),
+               self.generation == gen, self.threadRootID == rootID {
+                self.threadSubscription = updated
+            }
+        }
     }
 
     public func loadThread(older: Bool = false, newer: Bool = false, around: String? = nil) async {

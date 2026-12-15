@@ -1,9 +1,16 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowLeft, Send, X } from "lucide-react";
+import { ArrowLeft, Bell, BellOff, Send, X } from "lucide-react";
 import AttachmentPicker from "./AttachmentPicker.tsx";
 import SquishyCaper from "../components/SquishyCaper";
 import MessageSkeleton from "./MessageSkeleton.tsx";
-import type { ChatClient, ChatViewState, PendingChatMessage } from "./client.ts";
+import {
+  getThreadSubscription,
+  setThreadSubscription,
+  type ChatClient,
+  type ChatViewState,
+  type PendingChatMessage,
+  type ThreadSubscriptionState,
+} from "./client.ts";
 import { DraftAttachments } from "./Attachments.tsx";
 import {
   editLastKey,
@@ -662,6 +669,32 @@ export default function ThreadPanel({
     returnFocus: composer,
     onSendText: (text) => void submit(text),
   });
+  const [threadSub, setThreadSub] = useState<{ state: ThreadSubscriptionState; participating: boolean }>();
+  const [threadSubSaving, setThreadSubSaving] = useState(false);
+  const subChannelId = state.channelId;
+  const subRootId = state.thread?.rootId;
+  useEffect(() => {
+    setThreadSub(undefined);
+    if (!accountId || !subChannelId || !subRootId) return;
+    const controller = new AbortController();
+    void getThreadSubscription(subChannelId, subRootId, controller.signal)
+      .then((value) => {
+        if (!controller.signal.aborted) setThreadSub(value);
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [accountId, subChannelId, subRootId]);
+  const threadFollowing =
+    threadSub?.state === "following" || (threadSub?.state === "default" && threadSub.participating);
+  const toggleThreadSubscription = () => {
+    if (!subChannelId || !subRootId || threadSubSaving) return;
+    const next: ThreadSubscriptionState = threadFollowing ? "muted" : "following";
+    setThreadSubSaving(true);
+    void setThreadSubscription(subChannelId, subRootId, next)
+      .then((value) => setThreadSub(value))
+      .catch(() => undefined)
+      .finally(() => setThreadSubSaving(false));
+  };
   queued.submit.current = () => void submit();
   if (!state.thread) return null;
   return (
@@ -833,6 +866,19 @@ export default function ThreadPanel({
           <h2 id="chat-thread-heading">Thread</h2>
           <span>{direct ? `with ${channelName}` : `in #${channelName}`}</span>
         </div>
+        {accountId && threadSub && (
+          <button
+            type="button"
+            className="chat-thread-sub"
+            disabled={threadSubSaving}
+            onClick={toggleThreadSubscription}
+            aria-pressed={threadFollowing}
+            aria-label={threadFollowing ? "Mute thread" : "Follow thread"}
+            title={threadFollowing ? "Following thread (click to mute)" : "Follow thread"}
+          >
+            {threadFollowing ? <Bell size={18} /> : <BellOff size={18} />}
+          </button>
+        )}
         <button
           type="button"
           className="chat-thread-close"

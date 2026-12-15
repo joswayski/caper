@@ -402,6 +402,12 @@ export async function readChannel(spaceId: string, channelId: string, seq: strin
   });
 }
 
+export function readSpace(spaceId: string) {
+  return request<{ channels: { id: string; seq: string }[] }>(`/api/spaces/${pathId(spaceId)}/read`, {
+    method: "POST",
+  });
+}
+
 export function acceptDirectRequest(id: string) {
   return request<PairConversation>(`/api/dms/${pathId(id)}/accept`, { method: "POST" });
 }

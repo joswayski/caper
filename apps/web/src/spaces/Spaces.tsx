@@ -152,6 +152,7 @@ import {
   startingUnreadSpaces,
   listSpaceVoiceActivity,
   readChannel,
+  readSpace,
   directStatus,
   directTitle,
   directUnread,
@@ -5761,8 +5762,34 @@ export default function Spaces({
     const isOwner = !!account && space.ownerId === account.id;
     const bits = spaceBits(space, account?.id);
     const override = overrideFor(notifications, { spaceId: space.id });
+    const hasUnread = unreadSpaces.some((entry) => entry.id === space.id && entry.channels.length > 0);
     return (
       <div className="space-actions">
+        {hasUnread && (
+          <button
+            type="button"
+            onClick={() => {
+              setRailMenu(undefined);
+              if (spaceMenu.current?.open) closeMenu(spaceMenu.current);
+              const accountId = account?.id;
+              if (!accountId) return;
+              void readSpace(space.id)
+                .then(({ channels }) => {
+                  if (unreadAccount.current !== accountId) return;
+                  for (const ch of channels) {
+                    const prev = channelReads.current.get(ch.id) ?? "0";
+                    channelReads.current.set(ch.id, BigInt(prev) > BigInt(ch.seq) ? prev : ch.seq);
+                  }
+                  setUnreadSpaces((current) => current.filter((entry) => entry.id !== space.id));
+                  unreadChanged();
+                })
+                .catch(() => setNotice("Couldn’t mark the space as read. Try again."));
+            }}
+          >
+            <Check aria-hidden="true" />
+            Mark as read
+          </button>
+        )}
         <button type="button" onClick={() => run("browse")}>
           <Search aria-hidden="true" />
           Browse channels

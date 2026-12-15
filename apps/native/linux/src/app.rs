@@ -263,6 +263,17 @@ struct Thread {
     focus: Option<String>,
     /// The message the reply box quotes.
     reply: Option<Box<MessageReply>>,
+    /// Thread notification state (`(state, participating)`) once loaded.
+    subscription: Option<(String, bool)>,
+    subscription_saving: bool,
+}
+
+impl Thread {
+    fn is_following(&self) -> Option<bool> {
+        self.subscription.as_ref().map(|(state, participating)| {
+            state == "following" || (state == "default" && *participating)
+        })
+    }
 }
 
 struct Typer {
@@ -537,6 +548,18 @@ impl State {
 
     /// The server stored a channel's read: its badge clears, rebuilding
     /// the sidebar only when it showed one.
+    pub(super) fn space_has_unread(&self, space: &str) -> bool {
+        self.unread
+            .get(space)
+            .is_some_and(|channels| channels.values().any(|&counts| counts != (0, 0)))
+    }
+
+    fn space_read(&mut self, space: &str) {
+        if self.unread.remove(space).is_some() {
+            self.layout += 1;
+        }
+    }
+
     fn channel_read(&mut self, space: &str, channel: &str) {
         if let Some(entry) = self
             .unread
@@ -1425,6 +1448,9 @@ impl App {
             let app = self.clone();
             button.connect_clicked(move |_| app.close_thread());
         }
+        let app = self.clone();
+        ui.thread_sub
+            .connect_clicked(move |_| app.toggle_thread_subscription());
 
         let app = self.clone();
         ui.channels.connect_row_activated(move |_, row| {
@@ -3747,6 +3773,54 @@ impl App {
         }
     }
 
+    fn toggle_thread_subscription(&self) {
+        let mut state = self.state.borrow_mut();
+        let (Some(token), Some(channel)) = (state.token.clone(), state.channel.clone()) else {
+            return;
+        };
+        let generation = state.generation;
+        let Some(thread) = state.thread.as_mut() else {
+            return;
+        };
+        if thread.subscription_saving {
+            return;
+        }
+        let Some(following) = thread.is_following() else {
+            return;
+        };
+        let next = if following { "muted" } else { "following" };
+        thread.subscription_saving = true;
+        let root = thread.root.clone();
+        self.worker.send(Command::SetThreadSubscription {
+            generation,
+            token,
+            channel,
+            root,
+            state: next.to_owned(),
+        });
+        drop(state);
+        self.render();
+    }
+
+    /// Marks every readable unread channel in `space` read in one request.
+    pub(super) fn mark_space_read(&self, space: &str) {
+        let mut state = self.state.borrow_mut();
+        let Some(token) = state.token.clone() else {
+            return;
+        };
+        if space.is_empty() {
+            return;
+        }
+        state.space_read(space);
+        self.worker.send(Command::ReadSpace {
+            epoch: state.epoch,
+            token,
+            space: space.to_owned(),
+        });
+        drop(state);
+        self.render();
+    }
+
     /// Marks the open conversation read through its newest message.
     fn mark_read(&self, state: &mut State) {
         // Reading a request must not look like engaging with it.
@@ -5088,7 +5162,17 @@ impl App {
                 has_more: false,
                 focus,
                 reply: None,
+                subscription: None,
+                subscription_saving: false,
             });
+            if let Some(token) = state.token.clone() {
+                self.worker.send(Command::LoadThreadSubscription {
+                    generation: state.generation,
+                    token,
+                    channel: channel.clone(),
+                    root: root.clone(),
+                });
+            }
             self.worker.send(Command::LoadThread {
                 generation: state.generation,
                 request: state.request,
@@ -6207,6 +6291,35 @@ impl App {
                 result: Ok(()),
                 ..
             } if epoch == state.epoch => state.channel_read(&space, &channel),
+            Event::SpaceRead {
+                epoch,
+                space,
+                result: Ok(channels),
+            } if epoch == state.epoch => {
+                state.space_read(&space);
+                for (channel, seq) in channels {
+                    let through = seq.parse::<u64>().unwrap_or(0);
+                    let entry = state.read_through.entry(channel).or_insert(0);
+                    if through > *entry {
+                        *entry = through;
+                    }
+                }
+            }
+            Event::ThreadSubscription {
+                generation,
+                channel,
+                root,
+                result,
+            } if generation == state.generation
+                && state.channel.as_deref() == Some(channel.as_str()) =>
+            {
+                if let Some(thread) = state.thread.as_mut().filter(|t| t.root == root) {
+                    thread.subscription_saving = false;
+                    if let Ok(sub) = result {
+                        thread.subscription = Some(sub);
+                    }
+                }
+            }
             Event::NavigationPrepared {
                 generation,
                 navigation,
@@ -7697,6 +7810,33 @@ impl App {
         }
         let narrow = self.is_narrow();
         ui.thread_close.set_visible(!narrow);
+        if let Some(following) = state
+            .thread
+            .as_ref()
+            .filter(|_| state.account.is_some())
+            .and_then(Thread::is_following)
+        {
+            let saving = state
+                .thread
+                .as_ref()
+                .is_some_and(|thread| thread.subscription_saving);
+            let muted_color = crate::settings::active_theme().text.muted;
+            ui.thread_sub.set_visible(true);
+            ui.thread_sub.set_sensitive(!saving);
+            ui.thread_sub.set_child(Some(&self.images.icon_image(
+                if following { Icon::Bell } else { Icon::BellOff },
+                &muted_color,
+                18,
+            )));
+            let label = if following {
+                "Mute thread"
+            } else {
+                "Follow thread"
+            };
+            ui.thread_sub.set_tooltip_text(Some(label));
+        } else {
+            ui.thread_sub.set_visible(false);
+        }
         ui.thread_back[0].set_visible(narrow && !direct);
         ui.thread_back[1].set_visible(narrow && direct);
         ui.thread_place.set_label(&format!(

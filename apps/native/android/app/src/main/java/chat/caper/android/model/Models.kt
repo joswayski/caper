@@ -669,7 +669,10 @@ object MentionListSerializer : JsonTransformingSerializer<List<MessageMention>>(
 /** [failedOlder]/[failedNewer]: which page [error] is about, so Retry repeats that page (web). */
 data class ThreadUi(val rootId: String, val loading: Boolean = true, val hasMore: Boolean = false, val before: String? = null, val error: String? = null,
     val hasNewer: Boolean = false, val after: String? = null, val windowStart: String? = null, val windowEnd: String? = null,
-    val failedOlder: Boolean = false, val failedNewer: Boolean = false)
+    val failedOlder: Boolean = false, val failedNewer: Boolean = false,
+    val subscriptionState: String? = null, val subscriptionParticipating: Boolean = false, val subscriptionSaving: Boolean = false) {
+    val isFollowing: Boolean get() = subscriptionState == "following" || (subscriptionState == "default" && subscriptionParticipating)
+}
 @Serializable data class ChatHistory(
     val messages: List<ChatMessage>,
     val cursor: String,

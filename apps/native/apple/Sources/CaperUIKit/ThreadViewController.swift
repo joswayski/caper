@@ -13,6 +13,9 @@ final class ThreadViewController: UIViewController, UICollectionViewDelegate {
     /// The replies' first page is loading: the edge row shows the skeleton.
     private var firstLoad = false
     private let subtitle = UIKitStyle.label(size: 11, color: UIKitStyle.muted)
+    private lazy var subscriptionButton = IconButton(icon: "bell", label: "Follow thread", size: 18) { [weak self] in
+        self?.chat.toggleThreadSubscription()
+    }
     private let status = UIKitStyle.label(size: 12, color: UIKitStyle.muted)
     private let composer = ComposerView()
     /// While the attach drawer is docked, the message box sits on its edge
@@ -102,7 +105,10 @@ final class ThreadViewController: UIViewController, UICollectionViewDelegate {
         let rule = UIView()
         rule.backgroundColor = UIKitStyle.border
         rule.translatesAutoresizingMaskIntoConstraints = false
-        [back, titles, rule].forEach(header.addSubview)
+        subscriptionButton.tintColor = UIKitStyle.muted
+        subscriptionButton.isHidden = true
+        subscriptionButton.accessibilityIdentifier = "thread-subscription"
+        [back, titles, subscriptionButton, rule].forEach(header.addSubview)
         view.addSubview(header)
 
         let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .estimated(64))
@@ -262,8 +268,10 @@ final class ThreadViewController: UIViewController, UICollectionViewDelegate {
             back.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 13),
             back.centerYAnchor.constraint(equalTo: header.centerYAnchor),
             titles.leadingAnchor.constraint(equalTo: back.trailingAnchor, constant: 5),
-            titles.trailingAnchor.constraint(lessThanOrEqualTo: header.trailingAnchor, constant: -18),
+            titles.trailingAnchor.constraint(lessThanOrEqualTo: subscriptionButton.leadingAnchor, constant: -8),
             titles.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+            subscriptionButton.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -10),
+            subscriptionButton.centerYAnchor.constraint(equalTo: header.centerYAnchor),
             rule.leadingAnchor.constraint(equalTo: header.leadingAnchor),
             rule.trailingAnchor.constraint(equalTo: header.trailingAnchor),
             rule.bottomAnchor.constraint(equalTo: header.bottomAnchor),
@@ -361,6 +369,16 @@ final class ThreadViewController: UIViewController, UICollectionViewDelegate {
             return
         }
         subtitle.text = direct ? "with \(chat.channelName)" : "in #\(chat.channelName)"
+        if model.account != nil, let sub = chat.threadSubscription {
+            let following = sub.isFollowing
+            subscriptionButton.isHidden = false
+            subscriptionButton.isEnabled = !chat.threadSubscriptionSaving
+            subscriptionButton.setImage(UIKitStyle.icon(following ? "bell" : "bell-off")?.resized(to: 18), for: .normal)
+            subscriptionButton.accessibilityLabel = following ? "Mute thread" : "Follow thread"
+            subscriptionButton.tip = subscriptionButton.accessibilityLabel
+        } else {
+            subscriptionButton.isHidden = true
+        }
         let viewer = chat.currentAuthor?.id ?? model.account?.id
         let root = chat.displayedMessages.first { $0.id == rootID }
         let replies = chat.displayedThreadMessages.filter { $0.id != rootID }

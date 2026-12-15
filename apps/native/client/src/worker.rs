@@ -257,6 +257,24 @@ pub enum Command {
         channel: String,
         seq: String,
     },
+    ReadSpace {
+        epoch: u64,
+        token: String,
+        space: String,
+    },
+    LoadThreadSubscription {
+        generation: u64,
+        token: String,
+        channel: String,
+        root: String,
+    },
+    SetThreadSubscription {
+        generation: u64,
+        token: String,
+        channel: String,
+        root: String,
+        state: String,
+    },
     /// Mark unread: moves the read position back to `seq`.
     MarkUnread {
         epoch: u64,
@@ -1108,6 +1126,17 @@ pub enum Event {
         channel: String,
         seq: String,
         result: Result<(), String>,
+    },
+    SpaceRead {
+        epoch: u64,
+        space: String,
+        result: Result<Vec<(String, String)>, String>,
+    },
+    ThreadSubscription {
+        generation: u64,
+        channel: String,
+        root: String,
+        result: Result<(String, bool), String>,
     },
     MarkedUnread {
         epoch: u64,
@@ -2149,6 +2178,7 @@ fn manage<H: Host>(
                     Command::ReadDirect { .. }
                         | Command::ReadActivity { .. }
                         | Command::ReadChannel { .. }
+                        | Command::ReadSpace { .. }
                         | Command::MarkUnread { .. }
                         | Command::ThreadUnread { read: Some(_), .. }
                         | Command::Account { .. }
@@ -2918,6 +2948,44 @@ fn execute(api: &Api, command: Command, events: &Sender<Event>, host: &impl Host
             space,
             channel,
             seq,
+        },
+        Command::ReadSpace {
+            epoch,
+            token,
+            space,
+        } => Event::SpaceRead {
+            epoch,
+            result: api
+                .read_space(&token, &space)
+                .map_err(|error| error.to_string()),
+            space,
+        },
+        Command::LoadThreadSubscription {
+            generation,
+            token,
+            channel,
+            root,
+        } => Event::ThreadSubscription {
+            generation,
+            result: api
+                .thread_subscription(&token, &channel, &root)
+                .map_err(|error| error.to_string()),
+            channel,
+            root,
+        },
+        Command::SetThreadSubscription {
+            generation,
+            token,
+            channel,
+            root,
+            state,
+        } => Event::ThreadSubscription {
+            generation,
+            result: api
+                .set_thread_subscription(&token, &channel, &root, &state)
+                .map_err(|error| error.to_string()),
+            channel,
+            root,
         },
         Command::MarkUnread {
             epoch,

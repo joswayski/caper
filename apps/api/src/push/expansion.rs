@@ -86,6 +86,7 @@ struct Source {
     channel_id: i64,
     space_id: Option<i64>,
     author: Option<i64>,
+    thread_root_id: Option<i64>,
     thread_reply: bool,
     mentions: Option<Value>,
     reply_to_author: Option<String>,
@@ -101,6 +102,10 @@ struct Candidate {
     /// Joined the channel (always true for DMs). Joining is consent to
     /// receive, so only joined readers hear about ordinary messages.
     joined: bool,
+    /// Explicitly following this thread, or participating in it without muting it.
+    thread_subscribed: bool,
+    /// Explicitly muted this thread.
+    thread_muted: bool,
     /// On the feedback team. Visitors (team members who only have feedback
     /// access) hear about @feedback and their own @mentions, both as
     /// `feedback`, and nothing else.
@@ -216,7 +221,7 @@ pub(super) async fn expand(
     // Edits never enqueue. Guests, demo spaces, deleted conversations and
     // messages older than a day (a stopped worker) notify nobody.
     let source: Option<Source> = sqlx::query_as(
-        "SELECT m.channel_id, c.space_id, cs.user_id AS author, (m.thread_root_id IS NOT NULL AND NOT m.broadcast) AS thread_reply,
+        "SELECT m.channel_id, c.space_id, cs.user_id AS author, m.thread_root_id, (m.thread_root_id IS NOT NULL AND NOT m.broadcast) AS thread_reply,
                 -- A forward's note shows its mentions but never notifies them.
                 CASE WHEN m.forward_source_id IS NULL THEN m.payload->'content'->'mentions' END AS mentions,
                 CASE WHEN m.forward_source_id IS NULL THEN m.payload->'replyTo'->'author'->>'id' END AS reply_to_author,
@@ -380,7 +385,14 @@ async fn resolve(
          candidates AS (
              SELECT id, joined, false AS visitor, blocked FROM members
              UNION ALL SELECT id, joined, true AS visitor, blocked FROM visitors)
-         SELECT u.id, u.external_id, candidates.joined, candidates.visitor, candidates.blocked,
+         SELECT u.id, u.external_id, candidates.joined,
+                ($4::bigint IS NOT NULL AND COALESCE(ts.state, 'default') <> 'muted' AND (
+                    ts.state = 'following'
+                    OR EXISTS(SELECT 1 FROM public.messages p JOIN public.chat_sessions ps ON ps.id=p.session_id
+                              WHERE (p.id=$4 OR p.thread_root_id=$4) AND ps.user_id=u.id)
+                )) AS thread_subscribed,
+                ($4::bigint IS NOT NULL AND ts.state = 'muted') AS thread_muted,
+                candidates.visitor, candidates.blocked,
                 EXISTS(SELECT 1 FROM public.feedback_team t WHERE t.user_id=u.id AND t.deleted_at IS NULL) AS team,
                 ns.default_level AS account_level,
                 COALESCE(ns.paused_until > now(), false) AS paused,
@@ -388,6 +400,7 @@ async fn resolve(
                 co.level AS channel_level, COALESCE(co.muted_until > now(), false) AS channel_muted,
                 so.level AS space_level, COALESCE(so.muted_until > now(), false) AS space_muted
          FROM candidates JOIN public.users u ON u.id=candidates.id
+         LEFT JOIN public.thread_subscriptions ts ON ts.thread_root_id=$4 AND ts.user_id=u.id
          LEFT JOIN public.notification_settings ns ON ns.user_id=u.id
          LEFT JOIN public.notification_overrides co ON co.user_id=u.id AND co.channel_id=$1
          LEFT JOIN public.notification_overrides so ON so.user_id=u.id AND so.space_id=$2
@@ -396,6 +409,7 @@ async fn resolve(
     .bind(source.channel_id)
     .bind(source.space_id)
     .bind(source.author)
+    .bind(source.thread_root_id)
     .fetch_all(&workers.pool)
     .await
     .map_err(|_| ())?;
@@ -417,15 +431,25 @@ async fn resolve(
             }
             Kind::Feedback
         } else if source.space_id.is_none() {
+            if source.thread_reply
+                && candidate.thread_muted
+                && !mentions.users.contains(&candidate.external_id)
+            {
+                continue;
+            }
             Kind::DirectMessage
         } else if mentions.users.contains(&candidate.external_id)
             || source.reply_to_author.as_deref() == Some(candidate.external_id.as_str())
         {
             Kind::MentionUser
-        } else if !candidate.joined || source.thread_reply {
-            // Readers who haven't joined, and thread replies, notify only
-            // the people they @mention.
+        } else if !candidate.joined {
             continue;
+        } else if source.thread_reply {
+            if candidate.thread_subscribed {
+                Kind::ChannelMessage
+            } else {
+                continue;
+            }
         } else if mentions.everyone {
             Kind::MentionEveryone
         } else if mentions.here && notifies(Kind::MentionEveryone, &preferences) {

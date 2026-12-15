@@ -183,6 +183,26 @@ class CaperApi(
         require(canonicalSeq.matches(seq)) { "Invalid read sequence." }
         request<Unit>("/api/spaces/${space.pathId()}/channels/${channel.pathId()}/read", "POST", token, readBody(seq, markUnread))
     }
+    @kotlinx.serialization.Serializable data class SpaceReadChannel(val id: String, val seq: String)
+    @kotlinx.serialization.Serializable data class SpaceReadResponse(val channels: List<SpaceReadChannel> = emptyList())
+    suspend fun markSpaceRead(token: String, space: String): SpaceReadResponse =
+        request("/api/spaces/${space.pathId()}/read", "POST", token)
+    @kotlinx.serialization.Serializable data class ThreadSubscription(val state: String, val participating: Boolean = false) {
+        val isFollowing: Boolean get() = state == "following" || (state == "default" && participating)
+    }
+    suspend fun threadSubscription(token: String, channel: String, root: String): ThreadSubscription {
+        require(messageId.matches(root)) { "Invalid message ID." }
+        return get("/api/chat/channels/${channel.pathId()}/messages/$root/thread/subscription", token)
+    }
+    suspend fun setThreadSubscription(token: String, channel: String, root: String, state: String): ThreadSubscription {
+        require(messageId.matches(root)) { "Invalid message ID." }
+        return request(
+            "/api/chat/channels/${channel.pathId()}/messages/$root/thread/subscription",
+            "PUT",
+            token,
+            buildJsonObject { put("state", state) }.toString(),
+        )
+    }
     private fun readBody(seq: String, markUnread: Boolean) =
         buildJsonObject { put("seq", seq); if (markUnread) put("markUnread", true) }.toString()
     /** A message link's original and its space, or null when this account can't see it (the API's 404). */

@@ -168,6 +168,9 @@ import CaperCore
     private var replyDraft: AppKitAttachmentSurface?
     private var linkPreview: AppKitAttachmentSurface?
     private lazy var back = NativeButton("Back to channel") { [weak self] in self?.closeThread() }
+    private lazy var threadSubButton: NativeButton = NativeButton("") { [weak self] in
+        self?.model.chat.toggleThreadSubscription()
+    }
     private lazy var broadcast: NativeButton = NativeButton("") { [weak self] in
         guard let self else { return }; self.model.chat.threadBroadcast = self.broadcast.state == .on
     }
@@ -278,7 +281,7 @@ import CaperCore
         if inThread { view.addSubview(stage) }
         else { [navigation, stage, members, threadDivider, membersResize, sidebarResize].forEach { view.addSubview($0) } }
         if inThread { view.setAccessibilityIdentifier("thread-pane") }
-        [timeline, emptyState, backdrop, typingBackdrop, jumpToLatest, header, headerMenuButton, browse, callButton, pinsButton, membersToggle, closeVisit, groupSettings, back, broadcast, typingDots, status, retry, editRejected, attachmentScroll, composerField, attach, composerScroll, emoji, gif, voiceComposer.button, voiceComposer.bar, send, counter, join, directBar, suggestions, formatToolbar].forEach { stage.addSubview($0) }
+        [timeline, emptyState, backdrop, typingBackdrop, jumpToLatest, header, headerMenuButton, browse, callButton, pinsButton, membersToggle, closeVisit, groupSettings, back, threadSubButton, broadcast, typingDots, status, retry, editRejected, attachmentScroll, composerField, attach, composerScroll, emoji, gif, voiceComposer.button, voiceComposer.bar, send, counter, join, directBar, suggestions, formatToolbar].forEach { stage.addSubview($0) }
         stage.addSubview(schedule, positioned: .below, relativeTo: send)
         stage.addSubview(scheduledBar, positioned: .below, relativeTo: suggestions)
         stage.addSubview(scheduledList, positioned: .below, relativeTo: suggestions)
@@ -317,6 +320,9 @@ import CaperCore
         if inThread { timeline.setAccessibilityIdentifier("thread-timeline"); timeline.setAccessibilityLabel("Thread replies") }
         back.isHidden = !inThread; back.font = NativeStyle.font(11, bold: true)
         back.setAccessibilityIdentifier("close-thread")
+        threadSubButton.isHidden = true
+        threadSubButton.imagePosition = .imageOnly
+        threadSubButton.setAccessibilityIdentifier("thread-subscription")
         broadcast.isHidden = !inThread; broadcast.setButtonType(.switch)
         broadcast.font = NativeStyle.font(11); broadcast.layer?.backgroundColor = NSColor.clear.cgColor
         broadcast.setAccessibilityIdentifier("thread-broadcast")
@@ -524,6 +530,16 @@ import CaperCore
             }
             self.back.title = self.model.selectedDirectMessageID == nil ? "Back to channel" : "Back to conversation"
             self.back.setAccessibilityLabel(self.back.title)
+            if self.inThread, self.model.account != nil, let sub = chat.threadSubscription {
+                let following = sub.isFollowing
+                self.threadSubButton.isHidden = false
+                self.threadSubButton.isEnabled = !chat.threadSubscriptionSaving
+                self.threadSubButton.image = NSImage(systemSymbolName: following ? "bell" : "bell.slash", accessibilityDescription: nil)
+                self.threadSubButton.toolTip = following ? "Mute thread" : "Follow thread"
+                self.threadSubButton.setAccessibilityLabel(following ? "Mute thread" : "Follow thread")
+            } else {
+                self.threadSubButton.isHidden = true
+            }
             if !self.inThread, !self.voicePreviewChecked, self.model.detail != nil {
                 self.voicePreviewChecked = true
                 // The runtime guard permits explicitly labelled loopback fixtures only.
@@ -792,6 +808,8 @@ import CaperCore
         back.image = compactBack ? NSImage(systemSymbolName: "chevron.left", accessibilityDescription: nil) : nil
         back.imagePosition = compactBack ? .imageOnly : .noImage
         back.frame = NSRect(x: center - (compactBack ? 48 : 170), y: 10, width: compactBack ? 28 : 150, height: 28)
+        let subW: CGFloat = (inThread && !threadSubButton.isHidden) ? 32 : 0
+        threadSubButton.frame = NSRect(x: back.frame.minX - 6 - subW, y: 10, width: subW, height: 28)
         browse.isHidden = !narrow || inThread
         browse.frame = NSRect(x: 12, y: 8, width: 32, height: 32)
         membersToggle.frame = NSRect(x: center - 48, y: 8, width: 32, height: 32)
@@ -807,7 +825,7 @@ import CaperCore
             : callButton.imagePosition == .imageOnly ? 32 : ceil(callButton.fittingSize.width) + 16
         callButton.frame = NSRect(x: pinsButton.frame.minX - 8 - callWidth, y: 8, width: callWidth, height: 32)
         let headerLeft: CGFloat = browse.isHidden ? 20 : 52
-        let headerRight: CGFloat = (inThread ? (compactBack ? 56 : 175) : trailingAction ? 100 : 60) + (callWidth > 0 ? callWidth + 8 : 0)
+        let headerRight: CGFloat = (inThread ? (compactBack ? 56 : 175) + (subW > 0 ? subW + 8 : 0) : trailingAction ? 100 : 60) + (callWidth > 0 ? callWidth + 8 : 0)
         let headerAvailable = max(0, center - headerLeft - headerRight)
         header.frame = NSRect(x: headerLeft, y: 14, width: headerAvailable, height: 26)
         let menuWidth = min(headerAvailable + 16, ceil(headerMenuButton.fittingSize.width))

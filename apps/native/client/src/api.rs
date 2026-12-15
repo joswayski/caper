@@ -948,6 +948,79 @@ impl Api {
         .map(|_| ())
     }
 
+    pub fn read_space(&self, token: &str, space: &str) -> Result<Vec<(String, String)>, ApiError> {
+        #[derive(serde::Deserialize)]
+        struct ChannelSeq {
+            id: String,
+            seq: String,
+        }
+        #[derive(serde::Deserialize)]
+        struct Response {
+            #[serde(default)]
+            channels: Vec<ChannelSeq>,
+        }
+        let body = checked(self.raw(
+            Method::POST,
+            &format!("api/spaces/{space}/read"),
+            Some(token),
+            None,
+            None,
+        )?)?;
+        let response: Response = parse_json(&body)?;
+        Ok(response
+            .channels
+            .into_iter()
+            .map(|ch| (ch.id, ch.seq))
+            .collect())
+    }
+
+    pub fn thread_subscription(
+        &self,
+        token: &str,
+        channel: &str,
+        root: &str,
+    ) -> Result<(String, bool), ApiError> {
+        #[derive(serde::Deserialize)]
+        struct Response {
+            state: String,
+            #[serde(default)]
+            participating: bool,
+        }
+        let body = checked(self.raw(
+            Method::GET,
+            &format!("api/chat/channels/{channel}/messages/{root}/thread/subscription"),
+            Some(token),
+            None,
+            None,
+        )?)?;
+        let response: Response = parse_json(&body)?;
+        Ok((response.state, response.participating))
+    }
+
+    pub fn set_thread_subscription(
+        &self,
+        token: &str,
+        channel: &str,
+        root: &str,
+        state: &str,
+    ) -> Result<(String, bool), ApiError> {
+        #[derive(serde::Deserialize)]
+        struct Response {
+            state: String,
+            #[serde(default)]
+            participating: bool,
+        }
+        let body = checked(self.raw(
+            Method::PUT,
+            &format!("api/chat/channels/{channel}/messages/{root}/thread/subscription"),
+            Some(token),
+            None,
+            Some(json!({ "state": state })),
+        )?)?;
+        let response: Response = parse_json(&body)?;
+        Ok((response.state, response.participating))
+    }
+
     /// Mark unread: moves the read position back to `seq` (just before the
     /// message) in a channel, DM or thread, unlike the reads above, which only
     /// advance.

@@ -8,6 +8,10 @@ pub(super) fn routes() -> Router<AppState> {
             "/api/chat/channels/{channel}/messages/{root}/thread/read",
             put(read),
         )
+        .route(
+            "/api/chat/channels/{channel}/messages/{root}/thread/subscription",
+            get(get_subscription).put(set_subscription),
+        )
 }
 
 async fn user(pool: &PgPool, headers: &HeaderMap) -> Result<i64, ApiError> {
@@ -43,9 +47,15 @@ async fn list(
            SELECT DISTINCT COALESCE(m.thread_root_id,m.id) AS id
            FROM public.chat_sessions s JOIN public.messages m ON m.session_id=s.id AND m.channel_id=$1
            WHERE s.user_id=$2
+           UNION
+           SELECT ts.thread_root_id AS id
+           FROM public.thread_subscriptions ts
+           JOIN public.messages root ON root.id=ts.thread_root_id AND root.channel_id=$1
+           WHERE ts.user_id=$2 AND ts.state='following'
          )
          SELECT root.external_id,latest.seq FROM roots
          JOIN public.messages root ON root.id=roots.id
+         LEFT JOIN public.thread_subscriptions ts ON ts.thread_root_id=root.id AND ts.user_id=$2
          LEFT JOIN public.thread_reads r ON r.thread_root_id=root.id AND r.user_id=$2
          JOIN LATERAL (
            SELECT reply.channel_seq AS seq
@@ -59,6 +69,7 @@ async fn list(
            ORDER BY reply.channel_seq DESC LIMIT 1
          ) latest ON true
          WHERE root.channel_id=$1 AND root.thread_root_id IS NULL
+           AND COALESCE(ts.state, 'default') <> 'muted'
          ORDER BY root.external_id",
     )
     .bind(channel)
@@ -132,4 +143,100 @@ async fn read(
     crate::push::badge::request(pool, user).await;
     crate::profiles::read_changed(&state, user, None, channel, seq, Some(root));
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct SubscriptionInput {
+    state: String,
+}
+
+async fn get_subscription(
+    State(state): State<AppState>,
+    Path((channel, root)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let pool = &enabled(&state)?.pool;
+    let user = user(pool, &headers).await?;
+    let channel_id = crate::spaces::channel_access(pool, &channel, Some(user))
+        .await
+        .map_err(|error| match error.status {
+            StatusCode::NOT_FOUND => ApiError::new(StatusCode::NOT_FOUND, "channel not found"),
+            _ => error,
+        })?
+        .id;
+    let row: Option<(Option<String>, bool)> = sqlx::query_as(
+        "SELECT ts.state,
+                (EXISTS(SELECT 1 FROM public.messages p JOIN public.chat_sessions ps ON ps.id=p.session_id
+                        WHERE (p.id=root.id OR p.thread_root_id=root.id) AND ps.user_id=$3)) AS participating
+         FROM public.messages root
+         LEFT JOIN public.thread_subscriptions ts ON ts.thread_root_id=root.id AND ts.user_id=$3
+         WHERE root.channel_id=$1 AND root.external_id=$2 AND root.thread_root_id IS NULL",
+    )
+    .bind(channel_id)
+    .bind(&root)
+    .bind(user)
+    .fetch_optional(pool)
+    .await
+    .map_err(database_error)?;
+    let Some((saved, participating)) = row else {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "thread not found"));
+    };
+    let effective = saved.unwrap_or_else(|| "default".into());
+    Ok(Json(json!({
+        "state": effective,
+        "participating": participating,
+    })))
+}
+
+async fn set_subscription(
+    State(state): State<AppState>,
+    Path((channel, root)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(input): Json<SubscriptionInput>,
+) -> Result<Json<Value>, ApiError> {
+    if !matches!(input.state.as_str(), "following" | "muted" | "default") {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "state must be following, muted, or default",
+        ));
+    }
+    let pool = &enabled(&state)?.pool;
+    let user = user(pool, &headers).await?;
+    let mut tx = pool.begin().await.map_err(database_error)?;
+    let (channel_id, _, _) = editing::locked_channel(&mut tx, &channel, Some(user), false).await?;
+    let row: Option<(i64, bool)> = sqlx::query_as(
+        "SELECT root.id,
+                (EXISTS(SELECT 1 FROM public.messages p JOIN public.chat_sessions ps ON ps.id=p.session_id
+                        WHERE (p.id=root.id OR p.thread_root_id=root.id) AND ps.user_id=$3)) AS participating
+         FROM public.messages root
+         WHERE root.channel_id=$1 AND root.external_id=$2 AND root.thread_root_id IS NULL",
+    )
+    .bind(channel_id)
+    .bind(&root)
+    .bind(user)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(database_error)?;
+    let Some((root_id, participating)) = row else {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "thread not found"));
+    };
+    sqlx::query(
+        "INSERT INTO public.thread_subscriptions(thread_root_id, user_id, state, updated_at)
+         VALUES($1, $2, $3, now())
+         ON CONFLICT (thread_root_id, user_id)
+         DO UPDATE SET state = EXCLUDED.state, updated_at = now()",
+    )
+    .bind(root_id)
+    .bind(user)
+    .bind(&input.state)
+    .execute(&mut *tx)
+    .await
+    .map_err(database_error)?;
+    tx.commit().await.map_err(database_error)?;
+    crate::push::badge::request(pool, user).await;
+    Ok(Json(json!({
+        "state": input.state,
+        "participating": participating,
+    })))
 }
