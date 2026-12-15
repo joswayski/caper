@@ -1840,6 +1840,14 @@ const SYSTEM_INPUT_EVERY: Duration = Duration::from_secs(10);
 /// The least time between two read acknowledgements for one channel.
 const CHANNEL_READ_SPACING: Duration = Duration::from_secs(1);
 
+/// What an open gateway connection was started with (token, watched
+/// presence, media watch): a channel switch with the same key reuses it.
+type GatewayKey = (
+    Option<String>,
+    Option<(String, Vec<String>)>,
+    gateway::MediaWatch,
+);
+
 fn manage<H: Host>(
     api: Api,
     host: H,
@@ -1848,11 +1856,7 @@ fn manage<H: Host>(
     visible: Arc<VisibleLease>,
 ) {
     let mut gateway: Option<gateway::GatewayControl> = None;
-    let mut gateway_key: Option<(
-        Option<String>,
-        Option<(String, Vec<String>)>,
-        gateway::MediaWatch,
-    )> = None;
+    let mut gateway_key: Option<GatewayKey> = None;
     // `WatchPresence`'s members, and the space the open gateway watches.
     let mut extra_presence: Option<(String, Vec<String>)> = None;
     let mut presence_space: Option<String> = None;
