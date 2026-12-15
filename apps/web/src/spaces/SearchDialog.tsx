@@ -1,43 +1,46 @@
-import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { FileText, Mic, Search, SlidersHorizontal, X } from "lucide-react";
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ChevronDown, Clock, FileText, Hash, Mic, Search, SlidersHorizontal, User, X } from "lucide-react";
+import { gifOf } from "../chat/klipy";
 import { useBackdropDismiss } from "../components/dialogBackdrop";
 import { dialogKeyDown } from "../components/dialogKeyboard";
 import type { Channel, Member } from "./client";
 import {
+  applySearchSuggestion,
+  clearSearchHistory,
   countActiveFilters,
+  deleteSearchHistoryItem,
+  describeHistoryFilters,
   EMPTY_SEARCH_FILTERS,
+  fetchSearchHistory,
+  getSearchSuggestions,
+  isoDateDaysAgo,
+  normalizeFilters,
+  readCachedSearchHistory,
+  recordSearchHistory,
+  SEARCH_HAS_OPTIONS,
   searchMessages,
+  writeCachedSearchHistory,
   type SearchAuthorType,
   type SearchFilters,
   type SearchHasFilter,
+  type SearchHistoryItem,
   type SearchHit,
   type SearchScope,
   type SearchSort,
+  type SearchSuggestion,
 } from "./search";
 import { keyLabel } from "./shortcuts";
 import "./search.css";
 
 interface SearchDialogProps {
   currentSpace?: { id: string; name: string };
+  currentChannel?: { id: string; name: string };
   inDirect?: boolean;
   channels: Channel[];
   members: Member[];
   onClose: () => void;
   onOpenHit: (hit: SearchHit) => void;
 }
-
-const HAS_OPTIONS: { value: SearchHasFilter; label: string }[] = [
-  { value: "image", label: "Image" },
-  { value: "video", label: "Video" },
-  { value: "voice", label: "Voice note" },
-  { value: "audio", label: "Audio" },
-  { value: "file", label: "File / PDF" },
-  { value: "gif", label: "GIF" },
-  { value: "link", label: "Link" },
-  { value: "embed", label: "Embed" },
-  { value: "reaction", label: "Reaction" },
-  { value: "pin", label: "Pinned" },
-];
 
 const MATCH_KIND_LABELS: Record<string, string> = {
   image: "Photo match",
@@ -47,18 +50,32 @@ const MATCH_KIND_LABELS: Record<string, string> = {
   embed_image: "Link image",
 };
 
-function gifPreview(gif: unknown): { url: string; title: string } | null {
-  if (!gif || typeof gif !== "object") return null;
-  const g = gif as Record<string, unknown>;
-  const url =
-    typeof g.previewUrl === "string" && g.previewUrl ? g.previewUrl : typeof g.url === "string" && g.url ? g.url : null;
+function gifThumbnail(content: { gif?: unknown }): { url: string; title: string } | null {
+  const gif = gifOf(content);
+  if (!gif) return null;
+  const url = gif.still ?? gif.webp ?? gif.gif;
   if (!url) return null;
-  return { url, title: typeof g.title === "string" && g.title ? g.title : "GIF" };
+  return { url, title: gif.title || "GIF" };
 }
 
-function isoDateDaysAgo(days: number): string {
-  const date = new Date(Date.now() - days * 86_400_000);
-  return date.toISOString().slice(0, 10);
+function embedThumbnail(embeds: unknown): { url: string; title: string } | null {
+  if (!Array.isArray(embeds)) return null;
+  for (const raw of embeds) {
+    if (!raw || typeof raw !== "object") continue;
+    const e = raw as Record<string, unknown>;
+    const image = e.image as Record<string, unknown> | undefined;
+    const thumb = e.thumbnail as Record<string, unknown> | undefined;
+    const url =
+      (typeof image?.url === "string" && image.url) ||
+      (typeof thumb?.url === "string" && thumb.url) ||
+      (typeof e.imageUrl === "string" && e.imageUrl) ||
+      (typeof e.thumbnailUrl === "string" && e.thumbnailUrl) ||
+      null;
+    if (url) {
+      return { url, title: typeof e.title === "string" && e.title ? e.title : "Link preview" };
+    }
+  }
+  return null;
 }
 
 function formatHitTime(iso: string): string {
@@ -87,7 +104,287 @@ function renderHighlighted(text: string, query: string) {
   );
 }
 
-export function SearchDialog({ currentSpace, inDirect, channels, members, onClose, onOpenHit }: SearchDialogProps) {
+interface FilterMemberPickerProps {
+  id: string;
+  label: string;
+  description: string;
+  placeholder: string;
+  members: Member[];
+  selected: string[];
+  value: string;
+  onValueChange: (next: string) => void;
+  onAdd: (username: string) => void;
+  onRemove: (username: string) => void;
+}
+
+function FilterMemberPicker({
+  id,
+  label,
+  description,
+  placeholder,
+  members,
+  selected,
+  value,
+  onValueChange,
+  onAdd,
+  onRemove,
+}: FilterMemberPickerProps) {
+  const [open, setOpen] = useState(false);
+  const [highlight, setHighlight] = useState(0);
+
+  const options = useMemo(() => {
+    const needle = value.trim().replace(/^@/, "").toLowerCase();
+    return members
+      .filter((m) => !selected.includes(m.username))
+      .filter((m) => {
+        if (!needle) return true;
+        return m.username.toLowerCase().includes(needle) || m.displayName.toLowerCase().includes(needle);
+      })
+      .slice(0, 8);
+  }, [members, selected, value]);
+
+  const activeIdx = Math.min(highlight, Math.max(0, options.length - 1));
+
+  return (
+    <div className="search-filter-group">
+      <div className="search-filter-group-head">
+        <label htmlFor={id}>{label}</label>
+        <span>{description}</span>
+      </div>
+      <div className="search-combobox">
+        <input
+          id={id}
+          className="search-filter-input"
+          type="text"
+          autoComplete="off"
+          placeholder={placeholder}
+          value={value}
+          onFocus={() => {
+            setOpen(true);
+            setHighlight(0);
+          }}
+          onBlur={() => setOpen(false)}
+          onChange={(e) => {
+            onValueChange(e.target.value);
+            setOpen(true);
+            setHighlight(0);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "ArrowDown" && options.length > 0) {
+              e.preventDefault();
+              setOpen(true);
+              setHighlight((i) => (i + 1) % options.length);
+            } else if (e.key === "ArrowUp" && options.length > 0) {
+              e.preventDefault();
+              setOpen(true);
+              setHighlight((i) => (i - 1 + options.length) % options.length);
+            } else if (e.key === "Enter") {
+              e.preventDefault();
+              if (open && options[activeIdx]) {
+                onAdd(options[activeIdx].username);
+                onValueChange("");
+              } else if (value.trim()) {
+                onAdd(value);
+                onValueChange("");
+              }
+            } else if (e.key === "Escape" && open) {
+              e.stopPropagation();
+              setOpen(false);
+            }
+          }}
+        />
+        {members.length > 0 && <ChevronDown className="search-combobox-chevron" size={15} aria-hidden="true" />}
+        {open && options.length > 0 && (
+          <ul className="search-combobox-menu" role="listbox" aria-label={label}>
+            {options.map((m, idx) => (
+              <li
+                key={m.id}
+                role="option"
+                aria-selected={idx === activeIdx}
+                className="search-combobox-option"
+                onMouseMove={() => idx !== activeIdx && setHighlight(idx)}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  onAdd(m.username);
+                  onValueChange("");
+                }}
+              >
+                <span className="search-combobox-option-main">
+                  <User size={14} aria-hidden="true" />
+                  <span>{m.displayName}</span>
+                </span>
+                <span className="search-combobox-option-detail">@{m.username}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+      {selected.length > 0 && (
+        <div className="search-has-grid">
+          {selected.map((u) => (
+            <span key={u} className="search-chip">
+              @{u}
+              <button type="button" aria-label={`Remove ${u}`} onClick={() => onRemove(u)}>
+                <X size={12} />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+interface FilterChannelPickerProps {
+  id: string;
+  channels: Channel[];
+  currentChannel?: { id: string; name: string };
+  selected: string[];
+  onToggle: (channelName: string) => void;
+  onAdd: (channelName: string) => void;
+  onRemove: (channelName: string) => void;
+}
+
+function FilterChannelPicker({
+  id,
+  channels,
+  currentChannel,
+  selected,
+  onToggle,
+  onAdd,
+  onRemove,
+}: FilterChannelPickerProps) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [highlight, setHighlight] = useState(0);
+
+  const options = useMemo(() => {
+    const needle = query.trim().replace(/^#/, "").toLowerCase();
+    const currentLower = currentChannel?.name.toLowerCase();
+    const list = channels
+      .filter((ch) => !selected.includes(ch.name))
+      .filter((ch) => !needle || ch.name.toLowerCase().includes(needle));
+    list.sort((a, b) => {
+      const aCur = a.name.toLowerCase() === currentLower ? 0 : 1;
+      const bCur = b.name.toLowerCase() === currentLower ? 0 : 1;
+      return aCur - bCur;
+    });
+    return list.slice(0, 10);
+  }, [channels, currentChannel?.name, selected, query]);
+
+  const activeIdx = Math.min(highlight, Math.max(0, options.length - 1));
+  const currentSelected = !!currentChannel && selected.includes(currentChannel.name);
+
+  return (
+    <div className="search-filter-group">
+      <div className="search-filter-group-head-row">
+        <div className="search-filter-group-head">
+          <label htmlFor={id}>In</label>
+          <span>Sent in any of the selected channels</span>
+        </div>
+        {currentChannel && (
+          <button
+            type="button"
+            className="search-has-pill"
+            aria-pressed={currentSelected}
+            onClick={() => onToggle(currentChannel.name)}
+          >
+            This channel (#{currentChannel.name})
+          </button>
+        )}
+      </div>
+      <div className="search-combobox">
+        <input
+          id={id}
+          className="search-filter-input"
+          type="text"
+          autoComplete="off"
+          placeholder={currentChannel ? `Filter channels (current: #${currentChannel.name})` : "Pick a channel…"}
+          value={query}
+          onFocus={() => {
+            setOpen(true);
+            setHighlight(0);
+          }}
+          onBlur={() => setOpen(false)}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setOpen(true);
+            setHighlight(0);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "ArrowDown" && options.length > 0) {
+              e.preventDefault();
+              setOpen(true);
+              setHighlight((i) => (i + 1) % options.length);
+            } else if (e.key === "ArrowUp" && options.length > 0) {
+              e.preventDefault();
+              setOpen(true);
+              setHighlight((i) => (i - 1 + options.length) % options.length);
+            } else if (e.key === "Enter") {
+              e.preventDefault();
+              if (open && options[activeIdx]) {
+                onAdd(options[activeIdx].name);
+                setQuery("");
+              }
+            } else if (e.key === "Escape" && open) {
+              e.stopPropagation();
+              setOpen(false);
+            }
+          }}
+        />
+        <ChevronDown className="search-combobox-chevron" size={15} aria-hidden="true" />
+        {open && options.length > 0 && (
+          <ul className="search-combobox-menu" role="listbox" aria-label="Channels">
+            {options.map((ch, idx) => (
+              <li
+                key={ch.id}
+                role="option"
+                aria-selected={idx === activeIdx}
+                className="search-combobox-option"
+                onMouseMove={() => idx !== activeIdx && setHighlight(idx)}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  onAdd(ch.name);
+                  setQuery("");
+                }}
+              >
+                <span className="search-combobox-option-main">
+                  <Hash size={14} aria-hidden="true" />
+                  <span>{ch.name}</span>
+                </span>
+                {currentChannel && ch.id === currentChannel.id && (
+                  <span className="search-combobox-option-detail">Current</span>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+      {selected.length > 0 && (
+        <div className="search-has-grid">
+          {selected.map((ch) => (
+            <span key={ch} className="search-chip">
+              #{ch}
+              <button type="button" aria-label={`Remove channel ${ch}`} onClick={() => onRemove(ch)}>
+                <X size={12} />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function SearchDialog({
+  currentSpace,
+  currentChannel,
+  inDirect,
+  channels,
+  members,
+  onClose,
+  onOpenHit,
+}: SearchDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const listId = useId();
@@ -98,11 +395,19 @@ export function SearchDialog({ currentSpace, inDirect, channels, members, onClos
   const [sort, setSort] = useState<SearchSort>("relevant");
   const [sortTouched, setSortTouched] = useState(false);
   const [query, setQuery] = useState("");
+  const [cursorPos, setCursorPos] = useState(0);
+  const [typeaheadDismissed, setTypeaheadDismissed] = useState(false);
+  const [suggestionIndex, setSuggestionIndex] = useState(0);
+
   const [filters, setFilters] = useState<SearchFilters>(EMPTY_SEARCH_FILTERS);
   const [draftFilters, setDraftFilters] = useState<SearchFilters>(EMPTY_SEARCH_FILTERS);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [fromInput, setFromInput] = useState("");
   const [mentionInput, setMentionInput] = useState("");
+
+  const [history, setHistory] = useState<SearchHistoryItem[]>(() =>
+    readCachedSearchHistory(initialScope, currentSpace?.id),
+  );
 
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [hasMore, setHasMore] = useState(false);
@@ -112,9 +417,26 @@ export function SearchDialog({ currentSpace, inDirect, channels, members, onClos
   const [error, setError] = useState<string | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
 
+  const lastSavedKey = useRef("");
+
   const activeFilterCount = useMemo(() => countActiveFilters(filters), [filters]);
   const hasSearchCriteria = query.trim().length > 0 || activeFilterCount > 0;
   const effectiveSort: SearchSort = sortTouched ? sort : query.trim() ? "relevant" : "newest";
+
+  const suggestionGroup = useMemo(() => {
+    if (typeaheadDismissed || filtersOpen) return null;
+    return getSearchSuggestions({
+      query,
+      cursor: cursorPos,
+      members,
+      channels: scope === "direct" ? [] : channels,
+      currentChannelName: scope === "space" ? currentChannel?.name : undefined,
+    });
+  }, [typeaheadDismissed, filtersOpen, query, cursorPos, members, channels, scope, currentChannel?.name]);
+
+  const activeSuggestionIdx = suggestionGroup
+    ? Math.min(suggestionIndex, Math.max(0, suggestionGroup.items.length - 1))
+    : 0;
 
   useLayoutEffect(() => {
     const dialog = dialogRef.current!;
@@ -127,6 +449,46 @@ export function SearchDialog({ currentSpace, inDirect, channels, members, onClos
     };
   }, []);
 
+  // Load recent searches from cache + Postgres when scope changes.
+  useEffect(() => {
+    const cached = readCachedSearchHistory(scope, currentSpace?.id);
+    if (cached.length > 0) setHistory(cached);
+    const controller = new AbortController();
+    void fetchSearchHistory(scope, currentSpace?.id, controller.signal).then((items) => {
+      if (!controller.signal.aborted) setHistory(items);
+    });
+    return () => controller.abort();
+  }, [scope, currentSpace?.id]);
+
+  const persistCurrentSearch = useCallback(
+    (override?: { query?: string; filters?: SearchFilters; scope?: SearchScope; sort?: SearchSort }) => {
+      const q = (override?.query ?? query).trim();
+      const f = override?.filters ?? filters;
+      const sc = override?.scope ?? scope;
+      const so = override?.sort ?? effectiveSort;
+      if (q.length < 2 && countActiveFilters(f) === 0) return;
+      const key = `${sc}:${currentSpace?.id ?? ""}:${q.toLowerCase()}:${JSON.stringify(f)}`;
+      if (lastSavedKey.current === key) return;
+      lastSavedKey.current = key;
+      void recordSearchHistory({
+        scope: sc,
+        spaceId: sc === "space" ? currentSpace?.id : undefined,
+        query: q,
+        filters: f,
+        sort: so,
+      }).then((saved) => {
+        if (!saved) return;
+        setHistory((prev) => {
+          const next = [saved, ...prev.filter((item) => item.id !== saved.id)].slice(0, 12);
+          writeCachedSearchHistory(sc, currentSpace?.id, next);
+          return next;
+        });
+      });
+    },
+    [query, filters, scope, effectiveSort, currentSpace?.id],
+  );
+
+  // Execute search on input/filter/sort change.
   useEffect(() => {
     if (!hasSearchCriteria) {
       setHits([]);
@@ -172,6 +534,16 @@ export function SearchDialog({ currentSpace, inDirect, channels, members, onClos
     };
   }, [query, scope, currentSpace?.id, filters, effectiveSort, hasSearchCriteria]);
 
+  // Save finished queries to Postgres history once the user pauses typing for 1.2s.
+  useEffect(() => {
+    if (!hasSearchCriteria) return;
+    if (query.trim().length < 2 && activeFilterCount === 0) return;
+    const timer = window.setTimeout(() => {
+      persistCurrentSearch();
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [hasSearchCriteria, query, activeFilterCount, persistCurrentSearch]);
+
   const loadMore = async () => {
     if (!hasMore || nextOffset === null || loadingMore) return;
     setLoadingMore(true);
@@ -195,6 +567,32 @@ export function SearchDialog({ currentSpace, inDirect, channels, members, onClos
     }
   };
 
+  const acceptSuggestion = (item: SearchSuggestion) => {
+    if (!suggestionGroup) return;
+    const { nextQuery, nextCursor } = applySearchSuggestion(query, suggestionGroup, item);
+    setQuery(nextQuery);
+    setCursorPos(nextCursor);
+    setSuggestionIndex(0);
+    setTypeaheadDismissed(false);
+    requestAnimationFrame(() => {
+      inputRef.current?.focus();
+      inputRef.current?.setSelectionRange(nextCursor, nextCursor);
+    });
+  };
+
+  const insertQuickToken = (token: string) => {
+    const needsSpace = query.length > 0 && !/\s$/.test(query);
+    const nextQuery = `${query}${needsSpace ? " " : ""}${token}`;
+    setQuery(nextQuery);
+    setCursorPos(nextQuery.length);
+    setTypeaheadDismissed(false);
+    setSuggestionIndex(0);
+    requestAnimationFrame(() => {
+      inputRef.current?.focus();
+      inputRef.current?.setSelectionRange(nextQuery.length, nextQuery.length);
+    });
+  };
+
   const openFilters = () => {
     if (!filtersOpen) {
       setDraftFilters(filters);
@@ -216,6 +614,7 @@ export function SearchDialog({ currentSpace, inDirect, channels, members, onClos
     }
     setFilters(next);
     setFiltersOpen(false);
+    persistCurrentSearch({ filters: next });
     inputRef.current?.focus();
   };
 
@@ -242,13 +641,60 @@ export function SearchDialog({ currentSpace, inDirect, channels, members, onClos
     }));
   };
 
+  const toggleCurrentChannelQuick = () => {
+    if (!currentChannel) return;
+    setFilters((prev) => {
+      const active = prev.inChannels.includes(currentChannel.name);
+      return {
+        ...prev,
+        inChannels: active
+          ? prev.inChannels.filter((c) => c !== currentChannel.name)
+          : [...prev.inChannels, currentChannel.name],
+      };
+    });
+  };
+
+  const applyHistoryItem = (item: SearchHistoryItem) => {
+    const nextFilters = normalizeFilters(item.filters);
+    const nextScope: SearchScope = item.scope === "space" && !currentSpace ? "all" : item.scope;
+    setScope(nextScope);
+    setFilters(nextFilters);
+    setDraftFilters(nextFilters);
+    setQuery(item.query);
+    setCursorPos(item.query.length);
+    setTypeaheadDismissed(true);
+    if (item.sort) {
+      setSort(item.sort);
+      setSortTouched(true);
+    }
+    setFiltersOpen(false);
+    requestAnimationFrame(() => inputRef.current?.focus());
+  };
+
+  const removeHistoryItem = (id: string) => {
+    setHistory((prev) => {
+      const next = prev.filter((item) => item.id !== id);
+      writeCachedSearchHistory(scope, currentSpace?.id, next);
+      return next;
+    });
+    void deleteSearchHistoryItem(id);
+  };
+
+  const clearAllHistory = () => {
+    setHistory([]);
+    writeCachedSearchHistory(scope, currentSpace?.id, []);
+    void clearSearchHistory(scope === "space" ? currentSpace?.id : undefined);
+  };
+
   const chooseHit = (hit: SearchHit | undefined) => {
     if (!hit) return;
+    persistCurrentSearch();
     onClose();
     onOpenHit(hit);
   };
 
   const currentIndex = Math.min(activeIndex, Math.max(0, hits.length - 1));
+  const currentChannelActive = !!currentChannel && filters.inChannels.includes(currentChannel.name);
 
   return (
     <dialog
@@ -264,54 +710,130 @@ export function SearchDialog({ currentSpace, inDirect, channels, members, onClos
       {...backdrop}
     >
       <div className="search-header">
-        <div className="search-input-wrap">
-          <Search aria-hidden="true" />
-          <label className="sr-only" htmlFor={`${listId}-input`}>
-            Search messages, photos, transcripts, and files
-          </label>
-          <input
-            id={`${listId}-input`}
-            ref={inputRef}
-            type="text"
-            autoComplete="off"
-            spellCheck={false}
-            placeholder={
-              scope === "space" && currentSpace
-                ? `Search ${currentSpace.name} — words, photos, voice notes, files`
-                : scope === "direct"
-                  ? "Search direct messages — words, photos, voice notes, files"
-                  : "Search all spaces & DMs — words, photos, voice notes, files"
-            }
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.nativeEvent.isComposing) return;
-              if (event.key === "ArrowDown" && hits.length > 0) {
-                event.preventDefault();
-                setActiveIndex((i) => (i + 1) % hits.length);
-              } else if (event.key === "ArrowUp" && hits.length > 0) {
-                event.preventDefault();
-                setActiveIndex((i) => (i - 1 + hits.length) % hits.length);
-              } else if (event.key === "Enter" && !filtersOpen && hits.length > 0) {
-                event.preventDefault();
-                chooseHit(hits[currentIndex]);
+        <div className="search-input-anchor">
+          <div className="search-input-wrap">
+            <Search aria-hidden="true" />
+            <label className="sr-only" htmlFor={`${listId}-input`}>
+              Search messages, photos, transcripts, and files
+            </label>
+            <input
+              id={`${listId}-input`}
+              ref={inputRef}
+              type="text"
+              autoComplete="off"
+              spellCheck={false}
+              placeholder={
+                scope === "space" && currentSpace
+                  ? `Search ${currentSpace.name} — try from:, in:, has:image`
+                  : scope === "direct"
+                    ? "Search direct messages — words, photos, voice notes, files"
+                    : "Search all spaces & DMs — words, photos, voice notes, files"
               }
-            }}
-          />
-          {query && (
-            <button
-              type="button"
-              className="search-clear-btn"
-              aria-label="Clear search"
-              onClick={() => {
-                setQuery("");
-                inputRef.current?.focus();
+              value={query}
+              onChange={(event) => {
+                setQuery(event.target.value);
+                setCursorPos(event.target.selectionStart ?? event.target.value.length);
+                setTypeaheadDismissed(false);
+                setSuggestionIndex(0);
               }}
-            >
-              <X size={15} aria-hidden="true" />
-            </button>
+              onClick={(event) => {
+                const target = event.currentTarget;
+                setCursorPos(target.selectionStart ?? target.value.length);
+              }}
+              onKeyUp={(event) => {
+                if (
+                  event.key === "ArrowLeft" ||
+                  event.key === "ArrowRight" ||
+                  event.key === "Home" ||
+                  event.key === "End"
+                ) {
+                  const target = event.currentTarget;
+                  setCursorPos(target.selectionStart ?? target.value.length);
+                }
+              }}
+              onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing) return;
+                if (suggestionGroup && suggestionGroup.items.length > 0) {
+                  if (event.key === "ArrowDown") {
+                    event.preventDefault();
+                    setSuggestionIndex((i) => (i + 1) % suggestionGroup.items.length);
+                    return;
+                  }
+                  if (event.key === "ArrowUp") {
+                    event.preventDefault();
+                    setSuggestionIndex((i) => (i - 1 + suggestionGroup.items.length) % suggestionGroup.items.length);
+                    return;
+                  }
+                  if (event.key === "Tab" || event.key === "Enter") {
+                    event.preventDefault();
+                    const picked = suggestionGroup.items[activeSuggestionIdx];
+                    if (picked) acceptSuggestion(picked);
+                    return;
+                  }
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setTypeaheadDismissed(true);
+                    return;
+                  }
+                }
+                if (event.key === "ArrowDown" && hits.length > 0) {
+                  event.preventDefault();
+                  setActiveIndex((i) => (i + 1) % hits.length);
+                } else if (event.key === "ArrowUp" && hits.length > 0) {
+                  event.preventDefault();
+                  setActiveIndex((i) => (i - 1 + hits.length) % hits.length);
+                } else if (event.key === "Enter" && !filtersOpen) {
+                  if (hits.length > 0) {
+                    event.preventDefault();
+                    chooseHit(hits[currentIndex]);
+                  } else if (hasSearchCriteria) {
+                    persistCurrentSearch();
+                  }
+                }
+              }}
+            />
+            {query && (
+              <button
+                type="button"
+                className="search-clear-btn"
+                aria-label="Clear search"
+                onClick={() => {
+                  setQuery("");
+                  setCursorPos(0);
+                  setTypeaheadDismissed(false);
+                  inputRef.current?.focus();
+                }}
+              >
+                <X size={15} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+
+          {suggestionGroup && suggestionGroup.items.length > 0 && (
+            <div className="search-typeahead" role="listbox" aria-label={suggestionGroup.heading}>
+              <div className="search-typeahead-head">{suggestionGroup.heading}</div>
+              {suggestionGroup.items.map((item, idx) => (
+                <button
+                  key={item.key}
+                  type="button"
+                  role="option"
+                  aria-selected={idx === activeSuggestionIdx}
+                  className="search-typeahead-item"
+                  onMouseMove={() => idx !== activeSuggestionIdx && setSuggestionIndex(idx)}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    acceptSuggestion(item);
+                  }}
+                >
+                  <span className="search-typeahead-label">{item.label}</span>
+                  {item.detail && <span className="search-typeahead-detail">{item.detail}</span>}
+                </button>
+              ))}
+            </div>
           )}
         </div>
+
         <button
           type="button"
           className="search-filter-toggle"
@@ -320,7 +842,7 @@ export function SearchDialog({ currentSpace, inDirect, channels, members, onClos
           onClick={openFilters}
         >
           <SlidersHorizontal size={15} aria-hidden="true" />
-          Filters
+          <span>Filters</span>
           {activeFilterCount > 0 && <span className="search-filter-count">{activeFilterCount}</span>}
         </button>
         <button type="button" className="search-close-btn" aria-label="Close search" onClick={onClose}>
@@ -329,18 +851,32 @@ export function SearchDialog({ currentSpace, inDirect, channels, members, onClos
       </div>
 
       <div className="search-controls">
-        <div className="search-segmented" role="group" aria-label="Search scope">
-          {currentSpace && (
-            <button type="button" aria-pressed={scope === "space"} onClick={() => setScope("space")}>
-              {currentSpace.name}
+        <div className="search-controls-left">
+          <div className="search-segmented" role="group" aria-label="Search scope">
+            {currentSpace && (
+              <button type="button" aria-pressed={scope === "space"} onClick={() => setScope("space")}>
+                {currentSpace.name}
+              </button>
+            )}
+            <button type="button" aria-pressed={scope === "all"} onClick={() => setScope("all")}>
+              All spaces &amp; DMs
+            </button>
+            <button type="button" aria-pressed={scope === "direct"} onClick={() => setScope("direct")}>
+              Direct messages
+            </button>
+          </div>
+
+          {scope === "space" && currentChannel && (
+            <button
+              type="button"
+              className="search-channel-quick"
+              aria-pressed={currentChannelActive}
+              onClick={toggleCurrentChannelQuick}
+            >
+              <Hash size={13} aria-hidden="true" />
+              {currentChannel.name}
             </button>
           )}
-          <button type="button" aria-pressed={scope === "all"} onClick={() => setScope("all")}>
-            All spaces &amp; DMs
-          </button>
-          <button type="button" aria-pressed={scope === "direct"} onClick={() => setScope("direct")}>
-            Direct messages
-          </button>
         </div>
 
         <div className="search-segmented" role="group" aria-label="Sort results">
@@ -364,7 +900,7 @@ export function SearchDialog({ currentSpace, inDirect, channels, members, onClos
         <div className="search-active-chips">
           {filters.from.map((u) => (
             <span key={`from-${u}`} className="search-chip">
-              from:{u}
+              from:@{u}
               <button
                 type="button"
                 aria-label={`Remove from ${u}`}
@@ -400,7 +936,7 @@ export function SearchDialog({ currentSpace, inDirect, channels, members, onClos
           ))}
           {filters.mentions.map((u) => (
             <span key={`mentions-${u}`} className="search-chip">
-              mentions:{u}
+              mentions:@{u}
               <button
                 type="button"
                 aria-label={`Remove mentions ${u}`}
@@ -458,7 +994,7 @@ export function SearchDialog({ currentSpace, inDirect, channels, members, onClos
               </button>
             </span>
           )}
-          <button type="button" className="search-link-btn" onClick={clearAllFilters}>
+          <button type="button" className="search-ghost-btn" onClick={clearAllFilters}>
             Clear all
           </button>
         </div>
@@ -466,103 +1002,34 @@ export function SearchDialog({ currentSpace, inDirect, channels, members, onClos
 
       {filtersOpen && (
         <div className="search-filters-panel">
-          <div className="search-filter-group">
-            <div className="search-filter-group-head">
-              <label htmlFor={`${listId}-from`}>From</label>
-              <span>Sent by any of the selected users (@username or name)</span>
-            </div>
-            <div className="search-filter-row">
-              <input
-                id={`${listId}-from`}
-                className="search-filter-input"
-                type="text"
-                placeholder="ex. joswayski"
-                value={fromInput}
-                onChange={(e) => setFromInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    addUnique("from", fromInput);
-                    setFromInput("");
-                  }
-                }}
-              />
-              {members.length > 0 && (
-                <select
-                  className="search-filter-select"
-                  aria-label="Pick a member for From"
-                  value=""
-                  onChange={(e) => {
-                    if (e.target.value) addUnique("from", e.target.value);
-                  }}
-                >
-                  <option value="">Pick a member…</option>
-                  {members.map((m) => (
-                    <option key={m.id} value={m.username}>
-                      {m.displayName} (@{m.username})
-                    </option>
-                  ))}
-                </select>
-              )}
-            </div>
-            {draftFilters.from.length > 0 && (
-              <div className="search-has-grid">
-                {draftFilters.from.map((u) => (
-                  <span key={u} className="search-chip">
-                    @{u}
-                    <button
-                      type="button"
-                      aria-label={`Remove ${u}`}
-                      onClick={() => setDraftFilters((f) => ({ ...f, from: f.from.filter((x) => x !== u) }))}
-                    >
-                      <X size={12} />
-                    </button>
-                  </span>
-                ))}
-              </div>
-            )}
-          </div>
+          <FilterMemberPicker
+            id={`${listId}-from`}
+            label="From"
+            description="Sent by any of the selected users"
+            placeholder="Search members or type @username"
+            members={members}
+            selected={draftFilters.from}
+            value={fromInput}
+            onValueChange={setFromInput}
+            onAdd={(u) => addUnique("from", u)}
+            onRemove={(u) => setDraftFilters((f) => ({ ...f, from: f.from.filter((x) => x !== u) }))}
+          />
 
           {channels.length > 0 && scope !== "direct" && (
-            <div className="search-filter-group">
-              <div className="search-filter-group-head">
-                <label htmlFor={`${listId}-in`}>In</label>
-                <span>Sent in any of the selected channels</span>
-              </div>
-              <select
-                id={`${listId}-in`}
-                className="search-filter-select"
-                value=""
-                onChange={(e) => {
-                  if (e.target.value) addUnique("inChannels", e.target.value);
-                }}
-              >
-                <option value="">Pick a channel…</option>
-                {channels.map((ch) => (
-                  <option key={ch.id} value={ch.name}>
-                    #{ch.name}
-                  </option>
-                ))}
-              </select>
-              {draftFilters.inChannels.length > 0 && (
-                <div className="search-has-grid">
-                  {draftFilters.inChannels.map((ch) => (
-                    <span key={ch} className="search-chip">
-                      #{ch}
-                      <button
-                        type="button"
-                        aria-label={`Remove channel ${ch}`}
-                        onClick={() =>
-                          setDraftFilters((f) => ({ ...f, inChannels: f.inChannels.filter((x) => x !== ch) }))
-                        }
-                      >
-                        <X size={12} />
-                      </button>
-                    </span>
-                  ))}
-                </div>
-              )}
-            </div>
+            <FilterChannelPicker
+              id={`${listId}-in`}
+              channels={channels}
+              currentChannel={currentChannel}
+              selected={draftFilters.inChannels}
+              onToggle={(ch) =>
+                setDraftFilters((f) => ({
+                  ...f,
+                  inChannels: f.inChannels.includes(ch) ? f.inChannels.filter((x) => x !== ch) : [...f.inChannels, ch],
+                }))
+              }
+              onAdd={(ch) => addUnique("inChannels", ch)}
+              onRemove={(ch) => setDraftFilters((f) => ({ ...f, inChannels: f.inChannels.filter((x) => x !== ch) }))}
+            />
           )}
 
           <div className="search-filter-group">
@@ -571,7 +1038,7 @@ export function SearchDialog({ currentSpace, inDirect, channels, members, onClos
               <span>Includes any of the selected types of data</span>
             </div>
             <div className="search-has-grid">
-              {HAS_OPTIONS.map((opt) => (
+              {SEARCH_HAS_OPTIONS.map((opt) => (
                 <button
                   key={opt.value}
                   type="button"
@@ -585,62 +1052,18 @@ export function SearchDialog({ currentSpace, inDirect, channels, members, onClos
             </div>
           </div>
 
-          <div className="search-filter-group">
-            <div className="search-filter-group-head">
-              <label htmlFor={`${listId}-mentions`}>Mentions</label>
-              <span>Mentions any of the selected users</span>
-            </div>
-            <div className="search-filter-row">
-              <input
-                id={`${listId}-mentions`}
-                className="search-filter-input"
-                type="text"
-                placeholder="ex. joswayski"
-                value={mentionInput}
-                onChange={(e) => setMentionInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    addUnique("mentions", mentionInput);
-                    setMentionInput("");
-                  }
-                }}
-              />
-              {members.length > 0 && (
-                <select
-                  className="search-filter-select"
-                  aria-label="Pick a member for Mentions"
-                  value=""
-                  onChange={(e) => {
-                    if (e.target.value) addUnique("mentions", e.target.value);
-                  }}
-                >
-                  <option value="">Pick a member…</option>
-                  {members.map((m) => (
-                    <option key={m.id} value={m.username}>
-                      {m.displayName} (@{m.username})
-                    </option>
-                  ))}
-                </select>
-              )}
-            </div>
-            {draftFilters.mentions.length > 0 && (
-              <div className="search-has-grid">
-                {draftFilters.mentions.map((u) => (
-                  <span key={u} className="search-chip">
-                    @{u}
-                    <button
-                      type="button"
-                      aria-label={`Remove mention ${u}`}
-                      onClick={() => setDraftFilters((f) => ({ ...f, mentions: f.mentions.filter((x) => x !== u) }))}
-                    >
-                      <X size={12} />
-                    </button>
-                  </span>
-                ))}
-              </div>
-            )}
-          </div>
+          <FilterMemberPicker
+            id={`${listId}-mentions`}
+            label="Mentions"
+            description="Mentions any of the selected users"
+            placeholder="Search members or type @username"
+            members={members}
+            selected={draftFilters.mentions}
+            value={mentionInput}
+            onValueChange={setMentionInput}
+            onAdd={(u) => addUnique("mentions", u)}
+            onRemove={(u) => setDraftFilters((f) => ({ ...f, mentions: f.mentions.filter((x) => x !== u) }))}
+          />
 
           <div className="search-filter-group">
             <div className="search-filter-group-head">
@@ -687,51 +1110,67 @@ export function SearchDialog({ currentSpace, inDirect, channels, members, onClos
           <div className="search-filter-row">
             <div className="search-filter-group" style={{ flex: 1 }}>
               <div className="search-filter-group-head">
-                <label htmlFor={`${listId}-author-type`}>Author Type</label>
+                <strong>Author Type</strong>
                 <span>Sent by a specific kind of author</span>
               </div>
-              <select
-                id={`${listId}-author-type`}
-                className="search-filter-select"
-                value={draftFilters.authorType}
-                onChange={(e) =>
-                  setDraftFilters((f) => ({ ...f, authorType: e.target.value as SearchAuthorType | "" }))
-                }
-              >
-                <option value="">Any author</option>
-                <option value="user">Member</option>
-                <option value="guest">Guest</option>
-                <option value="bot">Bot</option>
-              </select>
+              <div className="search-has-grid" role="group" aria-label="Author type">
+                {(
+                  [
+                    { value: "", label: "Any" },
+                    { value: "user", label: "Member" },
+                    { value: "guest", label: "Guest" },
+                    { value: "bot", label: "Bot" },
+                  ] as { value: SearchAuthorType | ""; label: string }[]
+                ).map((opt) => (
+                  <button
+                    key={opt.value || "any"}
+                    type="button"
+                    className="search-has-pill"
+                    aria-pressed={draftFilters.authorType === opt.value}
+                    onClick={() => setDraftFilters((f) => ({ ...f, authorType: opt.value }))}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
             </div>
 
             <div className="search-filter-group" style={{ flex: 1 }}>
               <div className="search-filter-group-head">
-                <label htmlFor={`${listId}-pinned`}>Pinned</label>
+                <strong>Pinned</strong>
                 <span>Whether the message is pinned</span>
               </div>
-              <select
-                id={`${listId}-pinned`}
-                className="search-filter-select"
-                value={draftFilters.pinned}
-                onChange={(e) => setDraftFilters((f) => ({ ...f, pinned: e.target.value as "" | "true" | "false" }))}
-              >
-                <option value="">Any</option>
-                <option value="true">Pinned only</option>
-                <option value="false">Not pinned</option>
-              </select>
+              <div className="search-has-grid" role="group" aria-label="Pinned filter">
+                {(
+                  [
+                    { value: "", label: "Any" },
+                    { value: "true", label: "Pinned" },
+                    { value: "false", label: "Not pinned" },
+                  ] as { value: "" | "true" | "false"; label: string }[]
+                ).map((opt) => (
+                  <button
+                    key={opt.value || "any"}
+                    type="button"
+                    className="search-has-pill"
+                    aria-pressed={draftFilters.pinned === opt.value}
+                    onClick={() => setDraftFilters((f) => ({ ...f, pinned: opt.value }))}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
 
           <div className="search-filters-footer">
-            <button type="button" className="search-link-btn" onClick={clearAllFilters}>
+            <button type="button" className="search-ghost-btn" onClick={clearAllFilters}>
               Clear Filters
             </button>
             <div className="search-filters-actions">
-              <button type="button" className="secondary" onClick={() => setFiltersOpen(false)}>
+              <button type="button" className="search-btn-secondary" onClick={() => setFiltersOpen(false)}>
                 Cancel
               </button>
-              <button type="button" className="primary" onClick={applyDraftFilters}>
+              <button type="button" className="search-btn-primary" onClick={applyDraftFilters}>
                 Apply Filters
               </button>
             </div>
@@ -741,15 +1180,76 @@ export function SearchDialog({ currentSpace, inDirect, channels, members, onClos
 
       <div className="search-body">
         {!hasSearchCriteria ? (
-          <div className="search-state">
-            <strong>Search messages, photos, voice notes, and files</strong>
-            Try a phrase, describe a photo (like &ldquo;red car&rdquo;), or filter by person, channel, or type.
-            <div className="search-tips">
-              {["has:image", "has:voice", "has:file", "is:pinned"].map((example) => (
-                <button key={example} type="button" onClick={() => setQuery(example)}>
-                  {example}
+          <div className="search-empty">
+            {history.length > 0 && (
+              <section className="search-history" aria-label="Recent searches">
+                <div className="search-history-head">
+                  <strong>Recent searches</strong>
+                  <button type="button" className="search-ghost-btn" onClick={clearAllHistory}>
+                    Clear
+                  </button>
+                </div>
+                <ul className="search-history-list">
+                  {history.map((item) => {
+                    const tokens = describeHistoryFilters(item.filters);
+                    return (
+                      <li key={item.id} className="search-history-row">
+                        <button type="button" className="search-history-btn" onClick={() => applyHistoryItem(item)}>
+                          <Clock size={14} aria-hidden="true" />
+                          <span className="search-history-text">{item.query || tokens.join(" ")}</span>
+                          {item.query && tokens.length > 0 && (
+                            <span className="search-history-tokens">{tokens.join(" ")}</span>
+                          )}
+                          {item.scope === "all" && scope !== "all" && (
+                            <span className="search-history-scope">All spaces</span>
+                          )}
+                          {item.scope === "direct" && scope !== "direct" && (
+                            <span className="search-history-scope">DMs</span>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          className="search-history-remove"
+                          aria-label={`Remove recent search ${item.query || tokens.join(" ")}`}
+                          onClick={() => removeHistoryItem(item.id)}
+                        >
+                          <X size={13} aria-hidden="true" />
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
+            )}
+
+            <div className="search-state">
+              <strong>Search messages, photos, voice notes, and files</strong>
+              Try a phrase, describe a photo (like &ldquo;red car&rdquo;), or type a filter:
+              <div className="search-tips">
+                <button type="button" onClick={() => insertQuickToken("from:")}>
+                  from:
                 </button>
-              ))}
+                {scope !== "direct" && (
+                  <button
+                    type="button"
+                    onClick={() => insertQuickToken(currentChannel ? `in:#${currentChannel.name} ` : "in:")}
+                  >
+                    {currentChannel ? `in:#${currentChannel.name}` : "in:"}
+                  </button>
+                )}
+                <button type="button" onClick={() => insertQuickToken("has:image ")}>
+                  has:image
+                </button>
+                <button type="button" onClick={() => insertQuickToken("has:voice ")}>
+                  has:voice
+                </button>
+                <button type="button" onClick={() => insertQuickToken("has:file ")}>
+                  has:file
+                </button>
+                <button type="button" onClick={() => insertQuickToken("is:pinned ")}>
+                  is:pinned
+                </button>
+              </div>
             </div>
           </div>
         ) : loading && hits.length === 0 ? (
@@ -773,9 +1273,18 @@ export function SearchDialog({ currentSpace, inDirect, channels, members, onClos
                 const attachments = msg.content.attachments ?? [];
                 const visualAttachments = attachments.filter((a) => a.kind === "image" || a.kind === "video");
                 const fileAttachments = attachments.filter((a) => a.kind === "file" || a.kind === "audio");
-                const gif = gifPreview(msg.content.gif);
+                const gif = gifThumbnail(msg.content);
+                const embedThumb = visualAttachments.length === 0 && !gif ? embedThumbnail(msg.content.embeds) : null;
                 const matchLabel = MATCH_KIND_LABELS[hit.matchKind];
                 const textToShow = hit.snippet || msg.content.text;
+
+                const showSpaceName =
+                  !!hit.spaceName && (scope === "all" || !currentSpace || hit.spaceId !== currentSpace.id);
+                const whereLabel = hit.spaceName
+                  ? showSpaceName
+                    ? `${hit.spaceName} / #${hit.channelName}`
+                    : `#${hit.channelName}`
+                  : hit.channelName;
 
                 return (
                   <li
@@ -790,7 +1299,7 @@ export function SearchDialog({ currentSpace, inDirect, channels, members, onClos
                       <span className="search-hit-where">
                         <span className="search-hit-author">{msg.author.name}</span>
                         <span>in</span>
-                        <span>{hit.spaceName ? `${hit.spaceName} / #${hit.channelName}` : hit.channelName}</span>
+                        <span className="search-hit-channel">{whereLabel}</span>
                         {matchLabel && <span className="search-hit-badge">{matchLabel}</span>}
                       </span>
                       <time dateTime={msg.createdAt}>{formatHitTime(msg.createdAt)}</time>
@@ -798,7 +1307,7 @@ export function SearchDialog({ currentSpace, inDirect, channels, members, onClos
 
                     {textToShow && <p className="search-hit-snippet">{renderHighlighted(textToShow, query)}</p>}
 
-                    {(visualAttachments.length > 0 || fileAttachments.length > 0 || gif) && (
+                    {(visualAttachments.length > 0 || fileAttachments.length > 0 || gif || embedThumb) && (
                       <div className="search-hit-media">
                         {visualAttachments.slice(0, 4).map((att) => {
                           const src = att.previewUrl ?? att.url;
@@ -816,6 +1325,11 @@ export function SearchDialog({ currentSpace, inDirect, channels, members, onClos
                         {gif && (
                           <div className="search-hit-thumb">
                             <img src={gif.url} alt={gif.title} loading="lazy" />
+                          </div>
+                        )}
+                        {embedThumb && (
+                          <div className="search-hit-thumb">
+                            <img src={embedThumb.url} alt={embedThumb.title} loading="lazy" />
                           </div>
                         )}
                         {fileAttachments.slice(0, 3).map((att) => (
@@ -840,7 +1354,12 @@ export function SearchDialog({ currentSpace, inDirect, channels, members, onClos
             </ul>
             {hasMore && (
               <div className="search-load-more">
-                <button type="button" className="secondary" disabled={loadingMore} onClick={() => void loadMore()}>
+                <button
+                  type="button"
+                  className="search-btn-secondary"
+                  disabled={loadingMore}
+                  onClick={() => void loadMore()}
+                >
                   {loadingMore ? "Loading…" : "Load more"}
                 </button>
               </div>
@@ -851,10 +1370,9 @@ export function SearchDialog({ currentSpace, inDirect, channels, members, onClos
 
       <div className="search-footer" aria-hidden="true">
         <span>
-          <kbd>↑</kbd> <kbd>↓</kbd> navigate · <kbd>{keyLabel(["enter"])[0]}</kbd> jump to message · <kbd>Esc</kbd>{" "}
-          close
+          <kbd>↑</kbd> <kbd>↓</kbd> navigate · <kbd>{keyLabel(["enter"])[0]}</kbd> select · <kbd>Esc</kbd> close
         </span>
-        <span>Supports from:@user, in:#channel, has:image, has:voice</span>
+        <span>Type from:, in:, mentions:, has: for suggestions</span>
       </div>
     </dialog>
   );

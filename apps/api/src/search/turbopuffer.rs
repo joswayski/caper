@@ -14,9 +14,30 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 
 /// Maximum cosine distance accepted for a vector-only match when no keyword
-/// matched. Cosine distance = 1 - cosine_similarity, so 0.46 corresponds to
-/// similarity >= 0.54 (cuts out unrelated photos when searching for e.g. "car").
-pub(crate) const MAX_SEMANTIC_DISTANCE: f64 = 0.46;
+/// matched (cosine distance = 1 - cosine_similarity).
+///
+/// Cross-modal text-to-image embeddings naturally have slightly larger cosine
+/// distances than text-to-text embeddings, so visual attachments get a wider
+/// window (`0.48`, similarity >= 0.52) while text messages require a tighter
+/// match (`0.34`, similarity >= 0.66) to avoid pulling in unrelated short chat
+/// messages like "Based" or "lol".
+pub(crate) const MAX_TEXT_SEMANTIC_DISTANCE: f64 = 0.34;
+pub(crate) const MAX_SHORT_TEXT_SEMANTIC_DISTANCE: f64 = 0.26;
+pub(crate) const MAX_VISUAL_SEMANTIC_DISTANCE: f64 = 0.48;
+
+fn semantic_distance_limit(doc_kind: Option<&str>, text: Option<&str>) -> f64 {
+    match doc_kind.unwrap_or("message") {
+        "image" | "video" | "embed_image" => MAX_VISUAL_SEMANTIC_DISTANCE,
+        "message" => {
+            if text.map(|t| t.trim().chars().count()).unwrap_or(0) < 8 {
+                MAX_SHORT_TEXT_SEMANTIC_DISTANCE
+            } else {
+                MAX_TEXT_SEMANTIC_DISTANCE
+            }
+        }
+        _ => MAX_TEXT_SEMANTIC_DISTANCE,
+    }
+}
 
 #[derive(Clone)]
 pub(crate) struct TurbopufferClient {
@@ -343,7 +364,11 @@ impl TurbopufferClient {
                 let rows = self.post_single_query(namespace, &body).await?;
                 let filtered: Vec<QueryRow> = rows
                     .into_iter()
-                    .filter(|r| r.dist.is_some_and(|d| d <= MAX_SEMANTIC_DISTANCE))
+                    .filter(|r| {
+                        let limit =
+                            semantic_distance_limit(r.doc_kind.as_deref(), r.text.as_deref());
+                        r.dist.is_some_and(|d| d <= limit)
+                    })
                     .collect();
                 Ok(dedupe_single(filtered, MatchSource::Semantic))
             }
@@ -571,7 +596,8 @@ fn fuse_hybrid(bm25_rows: &[QueryRow], ann_rows: &[QueryRow]) -> Vec<RawHit> {
         let dist = row.dist.unwrap_or(1.0);
         // Require a genuine semantic match unless BM25 already matched the row.
         let already_bm25 = by_message.contains_key(&message_id);
-        if !already_bm25 && dist > MAX_SEMANTIC_DISTANCE {
+        let max_dist = semantic_distance_limit(row.doc_kind.as_deref(), row.text.as_deref());
+        if !already_bm25 && dist > max_dist {
             continue;
         }
         let rank = seen_ann.len();
@@ -664,6 +690,15 @@ mod tests {
                                         "asset_id": "ast_car",
                                         "text": "IMG_1024.jpg",
                                         "created_at": 1700000005000_i64
+                                    },
+                                    {
+                                        "$dist": 0.41,
+                                        "message_id": 250,
+                                        "channel_id": 10,
+                                        "space_id": 7,
+                                        "doc_kind": "message",
+                                        "text": "Based",
+                                        "created_at": 1700000007000_i64
                                     },
                                     {
                                         "$dist": 0.89,

@@ -438,14 +438,16 @@ impl App {
                     row_box.set_margin_start(8);
                     row_box.set_margin_end(8);
 
+                    let current_space_id = self
+                        .state
+                        .borrow()
+                        .detail
+                        .as_ref()
+                        .map(|d| d.space.id.clone());
+                    let loc = hit.location_label_for(current_space_id.as_deref());
                     let meta = match hit.match_badge() {
-                        Some(badge) => format!(
-                            "{} in {} · {}",
-                            hit.message.author.name,
-                            hit.location_label(),
-                            badge
-                        ),
-                        None => format!("{} in {}", hit.message.author.name, hit.location_label()),
+                        Some(badge) => format!("{} in {} · {}", hit.message.author.name, loc, badge),
+                        None => format!("{} in {}", hit.message.author.name, loc),
                     };
                     let meta_lbl = label(&meta, &["dim"]);
                     meta_lbl.set_halign(gtk::Align::Start);

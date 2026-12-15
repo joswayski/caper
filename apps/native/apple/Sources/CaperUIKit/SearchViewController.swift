@@ -240,8 +240,9 @@ final class SearchViewController: UIViewController, UISearchBarDelegate, UITable
         }
         let hit = hits[indexPath.row]
         let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
-        let meta = hit.matchBadge.map { "\(hit.message.author.name) in \(hit.locationLabel) · \($0)" }
-            ?? "\(hit.message.author.name) in \(hit.locationLabel)"
+        let loc = hit.locationLabel(inSpace: scope == .space ? model.selectedSpaceID : nil)
+        let meta = hit.matchBadge.map { "\(hit.message.author.name) in \(loc) · \($0)" }
+            ?? "\(hit.message.author.name) in \(loc)"
         cell.textLabel?.text = meta
         cell.textLabel?.font = .preferredFont(forTextStyle: .caption1)
         cell.textLabel?.textColor = .secondaryLabel

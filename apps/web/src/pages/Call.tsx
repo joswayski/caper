@@ -1,4 +1,4 @@
-import { primaryModifier } from "../spaces/shortcuts";
+import { keyLabel, primaryModifier } from "../spaces/shortcuts";
 import {
   Fragment,
   lazy,
@@ -31,6 +31,7 @@ import {
   PhoneOff,
   ScreenShare,
   ScreenShareOff,
+  Search,
   Settings,
   User,
   Users,
@@ -725,6 +726,8 @@ interface CallProps {
   channelActions?: ReactNode;
   /** Extra items for the phone header menu, where wide-header actions move. */
   headerMenuItems?: ReactNode;
+  /** Opens message/media search from the channel header bar. */
+  onOpenSearch?: () => void;
   /** Opens a group DM's settings from the wide header; phones use `headerMenuItems`. */
   onGroupSettings?: () => void;
   membersPanel?: (onClose: () => void) => ReactNode;
@@ -803,6 +806,7 @@ export default function Call({
   onMarkUnread,
   channelActions,
   headerMenuItems,
+  onOpenSearch,
   onGroupSettings,
   voiceChannels,
   spaceRail,
@@ -2857,6 +2861,23 @@ export default function Call({
         )}
         {channelJoined && channelActions}
         {callButton}
+        {onOpenSearch && (
+          <Tooltip content={`Search (${keyLabel(["mod", "f"]).join("+")})`}>
+            <button
+              type="button"
+              className="channel-search-trigger"
+              aria-label="Search messages, media, and files"
+              aria-haspopup="dialog"
+              onClick={onOpenSearch}
+            >
+              <Search aria-hidden="true" />
+              <span className="channel-search-trigger-label">
+                {channel?.direct ? "Search DMs" : space?.name ? `Search ${space.name}` : "Search"}
+              </span>
+              <kbd aria-hidden="true">{keyLabel(["mod", "f"]).join("")}</kbd>
+            </button>
+          </Tooltip>
+        )}
         {onGroupSettings && (
           <Tooltip content="Group settings">
             <button
@@ -2886,7 +2907,19 @@ export default function Call({
         )}
       </div>
     ),
-    [audioPanel, actionError, channelJoined, channelActions, callButton, onGroupSettings, membersPanel, membersVisible],
+    [
+      audioPanel,
+      actionError,
+      channelJoined,
+      channelActions,
+      callButton,
+      onOpenSearch,
+      channel?.direct,
+      space?.name,
+      onGroupSettings,
+      membersPanel,
+      membersVisible,
+    ],
   );
   let navigation: ReactNode;
   if (typeof channelNavigation === "function") navigation = channelNavigation(voiceFor, liveNow);

@@ -192,7 +192,7 @@ internal fun SearchDialog(
                         val meta = buildString {
                             append(hit.message.author.name)
                             append(" in ")
-                            append(hit.locationLabel)
+                            append(hit.locationLabel(if (scope == SearchScope.SPACE) currentSpace?.id else null))
                             hit.matchBadge?.let { append(" · "); append(it) }
                         }
                         val snippet = hit.snippet?.takeIf { it.isNotBlank() } ?: hit.message.content.text

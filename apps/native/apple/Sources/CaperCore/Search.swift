@@ -109,7 +109,14 @@ public struct SearchHit: Codable, Equatable, Identifiable, Sendable {
     public var id: String { "\(channelId)-\(message.id)" }
 
     public var locationLabel: String {
+        locationLabel(inSpace: nil)
+    }
+
+    public func locationLabel(inSpace currentSpaceId: String?) -> String {
         if let spaceName, !spaceName.isEmpty {
+            if let currentSpaceId, spaceId == currentSpaceId {
+                return "#\(channelName)"
+            }
             return "\(spaceName) / #\(channelName)"
         }
         return channelName
@@ -133,4 +140,17 @@ public struct SearchPage: Codable, Equatable, Sendable {
     public let nextOffset: Int?
     public let engine: String
     public let sort: String
+}
+
+public struct SearchHistoryItem: Codable, Equatable, Identifiable, Sendable {
+    public let id: String
+    public let scope: String
+    public let spaceId: String?
+    public let query: String
+    public let sort: String
+    public let lastUsedAt: String
+}
+
+public struct SearchHistoryPage: Codable, Equatable, Sendable {
+    public let items: [SearchHistoryItem]
 }

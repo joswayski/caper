@@ -279,6 +279,8 @@ async fn grant_runtime_access(pool: &PgPool, runtime_role: &str) -> Result<(), S
         format!(
             "GRANT SELECT, INSERT, UPDATE, DELETE ON public.search_jobs, public.search_space_state, public.search_backfill_state TO {role}"
         ),
+        format!("GRANT SELECT, INSERT, UPDATE ON public.search_history TO {role}"),
+        format!("GRANT USAGE ON SEQUENCE public.search_history_id_seq TO {role}"),
         // Caper loader squishes accumulate in place per client and per account.
         format!(
             "GRANT SELECT, INSERT, UPDATE ON public.caper_squish_totals, public.user_caper_squishes TO {role}"

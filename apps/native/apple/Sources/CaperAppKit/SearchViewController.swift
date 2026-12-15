@@ -263,8 +263,9 @@ final class SearchViewController: NSViewController, NSSearchFieldDelegate, NSTab
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let hit = hits[row]
         let cell = NSView()
-        let metaText = hit.matchBadge.map { "\(hit.message.author.name) in \(hit.locationLabel) · \($0)" }
-            ?? "\(hit.message.author.name) in \(hit.locationLabel)"
+        let loc = hit.locationLabel(inSpace: scope == .space ? model.selectedSpaceID : nil)
+        let metaText = hit.matchBadge.map { "\(hit.message.author.name) in \(loc) · \($0)" }
+            ?? "\(hit.message.author.name) in \(loc)"
         let meta = NSTextField(labelWithString: metaText)
         meta.font = .systemFont(ofSize: 11, weight: .medium)
         meta.textColor = .secondaryLabelColor

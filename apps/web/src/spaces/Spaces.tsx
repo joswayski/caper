@@ -5422,16 +5422,6 @@ export default function Spaces({
           <button
             className="space-rail-utility"
             type="button"
-            title="Search messages, media, and files"
-            aria-label="Search messages, media, and files"
-            aria-haspopup="dialog"
-            onClick={() => setSearchOpen(true)}
-          >
-            <Search aria-hidden="true" />
-          </button>
-          <button
-            className="space-rail-utility"
-            type="button"
             title={
               doNotDisturb.on
                 ? `Notifications · Do Not Disturb (${doNotDisturb.until})`
@@ -6476,6 +6466,7 @@ export default function Spaces({
           else choose(spaceId ?? detail.space.id, channelId);
         }}
         headerMenuItems={visitView ? undefined : directMenuItems}
+        onOpenSearch={account && !embedded && !visitView ? () => setSearchOpen(true) : undefined}
         onGroupSettings={!visitView && currentGroup ? () => setGroupSettings(currentGroup) : undefined}
         channelActions={
           visitView ? undefined : currentDirect ? (
@@ -6731,6 +6722,7 @@ export default function Spaces({
       {searchOpen && account && (
         <SearchDialog
           currentSpace={detail ? { id: detail.space.id, name: detail.space.name } : undefined}
+          currentChannel={!directView && channel ? { id: channel.id, name: channel.name } : undefined}
           inDirect={!!directView}
           channels={detail?.channels ?? []}
           members={detail?.members ?? []}

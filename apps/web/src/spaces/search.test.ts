@@ -1,5 +1,23 @@
 import { describe, expect, it } from "vitest";
-import { buildSearchUrl, countActiveFilters, EMPTY_SEARCH_FILTERS } from "./search";
+import {
+  applySearchSuggestion,
+  buildSearchUrl,
+  countActiveFilters,
+  describeHistoryFilters,
+  EMPTY_SEARCH_FILTERS,
+  getSearchSuggestions,
+} from "./search";
+
+const MEMBERS = [
+  { id: "u1", username: "joswayski", displayName: "Jose Valerio" },
+  { id: "u2", username: "drbackwood", displayName: "Dr. Backwood" },
+];
+
+const CHANNELS = [
+  { id: "c1", name: "announcements" },
+  { id: "c2", name: "general" },
+  { id: "c3", name: "no-joe-will-go" },
+];
 
 describe("search helpers", () => {
   it("builds space-scoped URLs with filters and sort", () => {
@@ -48,5 +66,61 @@ describe("search helpers", () => {
         after: "2026-12-01",
       }),
     ).toBe(5);
+  });
+
+  it("suggests members inline for from: and @ shorthands", () => {
+    const group = getSearchSuggestions({
+      query: "truth from:jos",
+      cursor: "truth from:jos".length,
+      members: MEMBERS,
+      channels: CHANNELS,
+    });
+    expect(group?.heading).toBe("From user");
+    expect(group?.items.map((i) => i.insertText)).toEqual(["from:@joswayski "]);
+
+    const applied = applySearchSuggestion("truth from:jos", group!, group!.items[0]!);
+    expect(applied.nextQuery).toBe("truth from:@joswayski ");
+  });
+
+  it("pins the current channel first when typing in:", () => {
+    const group = getSearchSuggestions({
+      query: "in:",
+      cursor: 3,
+      members: MEMBERS,
+      channels: CHANNELS,
+      currentChannelName: "general",
+    });
+    expect(group?.items[0]?.label).toBe("#general");
+    expect(group?.items[0]?.detail).toBe("Current channel");
+    expect(group?.items[0]?.insertText).toBe("in:#general ");
+  });
+
+  it("suggests has: options and does not trigger on plain prose", () => {
+    const plain = getSearchSuggestions({
+      query: "check in with me",
+      cursor: 8,
+      members: MEMBERS,
+      channels: CHANNELS,
+    });
+    expect(plain).toBeNull();
+
+    const hasGroup = getSearchSuggestions({
+      query: "has:vo",
+      cursor: 6,
+      members: MEMBERS,
+      channels: CHANNELS,
+    });
+    expect(hasGroup?.items.map((i) => i.insertText)).toEqual(["has:voice "]);
+  });
+
+  it("describes saved history filters as readable tokens", () => {
+    expect(
+      describeHistoryFilters({
+        from: ["joswayski"],
+        inChannels: ["general"],
+        has: ["image"],
+        pinned: "true",
+      }),
+    ).toEqual(["from:@joswayski", "in:#general", "has:image", "is:pinned"]);
   });
 });

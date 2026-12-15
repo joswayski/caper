@@ -74,7 +74,13 @@ internal data class SearchHit(
     val score: Double = 0.0,
 ) {
     val locationLabel: String
-        get() = if (!spaceName.isNullOrBlank()) "$spaceName / #$channelName" else channelName
+        get() = locationLabel(null)
+
+    fun locationLabel(currentSpaceId: String?): String = when {
+        spaceName.isNullOrBlank() -> channelName
+        currentSpaceId != null && spaceId == currentSpaceId -> "#$channelName"
+        else -> "$spaceName / #$channelName"
+    }
 
     val matchBadge: String?
         get() = when (matchKind) {
@@ -94,4 +100,19 @@ internal data class SearchPage(
     val nextOffset: Int? = null,
     val engine: String = "",
     val sort: String = "relevant",
+)
+
+@Serializable
+internal data class SearchHistoryItem(
+    val id: String,
+    val scope: String,
+    val spaceId: String? = null,
+    val query: String = "",
+    val sort: String = "relevant",
+    val lastUsedAt: String = "",
+)
+
+@Serializable
+internal data class SearchHistoryPage(
+    val items: List<SearchHistoryItem> = emptyList(),
 )

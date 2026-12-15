@@ -18,7 +18,7 @@ use axum::{
     Extension, Json, Router,
     extract::{Path, Query, State},
     http::StatusCode,
-    routing::get,
+    routing::{delete, get},
 };
 use chrono::{DateTime, Utc};
 use futures_util::stream::{self, StreamExt};
@@ -124,6 +124,16 @@ pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/search", get(search_global))
         .route("/api/search/status", get(search_status))
+        .route(
+            "/api/search/history",
+            get(list_search_history)
+                .post(record_search_history)
+                .delete(clear_search_history),
+        )
+        .route(
+            "/api/search/history/{id}",
+            delete(delete_search_history_item),
+        )
         .route("/api/spaces/{space}/search", get(search_space))
         .route("/api/direct/search", get(search_direct))
 }
@@ -1017,4 +1027,359 @@ async fn hydrate_hits(
         }));
     }
     Ok(out)
+}
+
+const MAX_HISTORY_ITEMS: i64 = 12;
+const MAX_STORED_HISTORY_PER_USER: i64 = 30;
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct HistoryListParams {
+    space_id: Option<String>,
+    scope: Option<String>,
+    limit: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RecordHistoryBody {
+    scope: Option<String>,
+    space_id: Option<String>,
+    #[serde(default)]
+    query: String,
+    #[serde(default)]
+    filters: Value,
+    sort: Option<String>,
+}
+
+type HistoryRow = (
+    i64,
+    String,
+    Option<String>,
+    String,
+    Value,
+    String,
+    DateTime<Utc>,
+);
+
+fn normalize_history_scope(raw: Option<&str>) -> &'static str {
+    match raw.map(str::trim).unwrap_or("space") {
+        "all" | "global" => "all",
+        "direct" | "dm" | "dms" => "direct",
+        _ => "space",
+    }
+}
+
+fn normalize_history_sort(raw: Option<&str>) -> &'static str {
+    match raw.map(str::trim).unwrap_or("relevant") {
+        "newest" => "newest",
+        "oldest" => "oldest",
+        _ => "relevant",
+    }
+}
+
+fn normalize_history_filters(value: Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut out = serde_json::Map::new();
+            for (k, v) in map {
+                let keep = match &v {
+                    Value::Null => false,
+                    Value::String(s) => !s.trim().is_empty(),
+                    Value::Array(a) => !a.is_empty(),
+                    _ => true,
+                };
+                if keep {
+                    out.insert(k, v);
+                }
+            }
+            Value::Object(out)
+        }
+        _ => json!({}),
+    }
+}
+
+async fn resolve_member_space_id(
+    pool: &PgPool,
+    user_id: i64,
+    space_ext_id: Option<&str>,
+) -> Result<Option<i64>, ApiError> {
+    let Some(ext) = space_ext_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let id: Option<i64> = sqlx::query_scalar(
+        "SELECT s.id
+         FROM public.spaces s
+         JOIN public.space_members sm ON sm.space_id = s.id AND sm.user_id = $2
+          AND sm.deleted_at IS NULL
+         WHERE s.external_id = $1 AND s.deleted_at IS NULL",
+    )
+    .bind(ext)
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "search unavailable"))?;
+    Ok(id)
+}
+
+async fn list_search_history(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    Query(params): Query<HistoryListParams>,
+) -> Result<Json<Value>, ApiError> {
+    let search = state
+        .search
+        .as_ref()
+        .ok_or_else(|| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "search unavailable"))?;
+    let limit = params.limit.unwrap_or(MAX_HISTORY_ITEMS).clamp(1, 25);
+    let space_id =
+        resolve_member_space_id(&search.pool, principal.user.id, params.space_id.as_deref())
+            .await?;
+    let scope_filter = params
+        .scope
+        .as_deref()
+        .map(|s| normalize_history_scope(Some(s)));
+
+    let rows: Vec<HistoryRow> = if let Some(sid) = space_id {
+        sqlx::query_as(
+            "SELECT h.id, h.scope, s.external_id, h.query_text, h.filters, h.sort, h.last_used_at
+             FROM public.search_history h
+             LEFT JOIN public.spaces s ON s.id = h.space_id AND s.deleted_at IS NULL
+             WHERE h.user_id = $1
+               AND h.deleted_at IS NULL
+               AND (h.space_id = $2 OR h.space_id IS NULL)
+             ORDER BY (h.space_id = $2) DESC, h.last_used_at DESC, h.id DESC
+             LIMIT $3",
+        )
+        .bind(principal.user.id)
+        .bind(sid)
+        .bind(limit)
+        .fetch_all(&search.pool)
+        .await
+    } else if let Some(scope) = scope_filter {
+        sqlx::query_as(
+            "SELECT h.id, h.scope, s.external_id, h.query_text, h.filters, h.sort, h.last_used_at
+             FROM public.search_history h
+             LEFT JOIN public.spaces s ON s.id = h.space_id AND s.deleted_at IS NULL
+             WHERE h.user_id = $1
+               AND h.deleted_at IS NULL
+               AND h.scope = $2
+             ORDER BY h.last_used_at DESC, h.id DESC
+             LIMIT $3",
+        )
+        .bind(principal.user.id)
+        .bind(scope)
+        .bind(limit)
+        .fetch_all(&search.pool)
+        .await
+    } else {
+        sqlx::query_as(
+            "SELECT h.id, h.scope, s.external_id, h.query_text, h.filters, h.sort, h.last_used_at
+             FROM public.search_history h
+             LEFT JOIN public.spaces s ON s.id = h.space_id AND s.deleted_at IS NULL
+             WHERE h.user_id = $1
+               AND h.deleted_at IS NULL
+             ORDER BY h.last_used_at DESC, h.id DESC
+             LIMIT $2",
+        )
+        .bind(principal.user.id)
+        .bind(limit)
+        .fetch_all(&search.pool)
+        .await
+    }
+    .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "search unavailable"))?;
+
+    let items: Vec<Value> = rows
+        .into_iter()
+        .map(
+            |(id, scope, space_ext, query, filters, sort, last_used_at)| {
+                json!({
+                    "id": id.to_string(),
+                    "scope": scope,
+                    "spaceId": space_ext,
+                    "query": query,
+                    "filters": filters,
+                    "sort": sort,
+                    "lastUsedAt": last_used_at.to_rfc3339(),
+                })
+            },
+        )
+        .collect();
+
+    Ok(Json(json!({ "items": items })))
+}
+
+async fn record_search_history(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    Json(body): Json<RecordHistoryBody>,
+) -> Result<Json<Value>, ApiError> {
+    let search = state
+        .search
+        .as_ref()
+        .ok_or_else(|| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "search unavailable"))?;
+    let query = body.query.trim().to_owned();
+    if query.chars().count() > MAX_QUERY_CHARS {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "search query is too long",
+        ));
+    }
+    let filters = normalize_history_filters(body.filters);
+    let has_filters = filters.as_object().is_some_and(|m| !m.is_empty());
+    if query.is_empty() && !has_filters {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "enter a search query or filter",
+        ));
+    }
+    let scope = normalize_history_scope(body.scope.as_deref());
+    let sort = normalize_history_sort(body.sort.as_deref());
+    let space_id = if scope == "space" {
+        resolve_member_space_id(&search.pool, principal.user.id, body.space_id.as_deref()).await?
+    } else {
+        None
+    };
+
+    let existing: Option<i64> = sqlx::query_scalar(
+        "SELECT id
+         FROM public.search_history
+         WHERE user_id = $1
+           AND deleted_at IS NULL
+           AND scope = $2
+           AND space_id IS NOT DISTINCT FROM $3
+           AND lower(query_text) = lower($4)
+           AND filters = $5
+         ORDER BY last_used_at DESC
+         LIMIT 1",
+    )
+    .bind(principal.user.id)
+    .bind(scope)
+    .bind(space_id)
+    .bind(&query)
+    .bind(&filters)
+    .fetch_optional(&search.pool)
+    .await
+    .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "search unavailable"))?;
+
+    let (id, last_used_at): (i64, DateTime<Utc>) = if let Some(existing_id) = existing {
+        sqlx::query_as(
+            "UPDATE public.search_history
+             SET query_text = $2, sort = $3, last_used_at = now()
+             WHERE id = $1
+             RETURNING id, last_used_at",
+        )
+        .bind(existing_id)
+        .bind(&query)
+        .bind(sort)
+        .fetch_one(&search.pool)
+        .await
+        .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "search unavailable"))?
+    } else {
+        let inserted: (i64, DateTime<Utc>) = sqlx::query_as(
+            "INSERT INTO public.search_history (user_id, space_id, scope, query_text, filters, sort)
+             VALUES ($1, $2, $3, $4, $5, $6)
+             RETURNING id, last_used_at",
+        )
+        .bind(principal.user.id)
+        .bind(space_id)
+        .bind(scope)
+        .bind(&query)
+        .bind(&filters)
+        .bind(sort)
+        .fetch_one(&search.pool)
+        .await
+        .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "search unavailable"))?;
+
+        // Soft-archive entries beyond the newest 30 per account.
+        let _ = sqlx::query(
+            "UPDATE public.search_history
+             SET deleted_at = now()
+             WHERE user_id = $1
+               AND deleted_at IS NULL
+               AND id NOT IN (
+                   SELECT id FROM public.search_history
+                   WHERE user_id = $1 AND deleted_at IS NULL
+                   ORDER BY last_used_at DESC, id DESC
+                   LIMIT $2
+               )",
+        )
+        .bind(principal.user.id)
+        .bind(MAX_STORED_HISTORY_PER_USER)
+        .execute(&search.pool)
+        .await;
+
+        inserted
+    };
+
+    Ok(Json(json!({
+        "id": id.to_string(),
+        "scope": scope,
+        "spaceId": if space_id.is_some() { body.space_id } else { None },
+        "query": query,
+        "filters": filters,
+        "sort": sort,
+        "lastUsedAt": last_used_at.to_rfc3339(),
+    })))
+}
+
+async fn delete_search_history_item(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    Path(id_raw): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let search = state
+        .search
+        .as_ref()
+        .ok_or_else(|| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "search unavailable"))?;
+    let id: i64 = id_raw
+        .parse()
+        .map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "invalid history id"))?;
+    sqlx::query(
+        "UPDATE public.search_history
+         SET deleted_at = now()
+         WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL",
+    )
+    .bind(id)
+    .bind(principal.user.id)
+    .execute(&search.pool)
+    .await
+    .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "search unavailable"))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn clear_search_history(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    Query(params): Query<HistoryListParams>,
+) -> Result<StatusCode, ApiError> {
+    let search = state
+        .search
+        .as_ref()
+        .ok_or_else(|| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "search unavailable"))?;
+    let space_id =
+        resolve_member_space_id(&search.pool, principal.user.id, params.space_id.as_deref())
+            .await?;
+    if let Some(sid) = space_id {
+        sqlx::query(
+            "UPDATE public.search_history
+             SET deleted_at = now()
+             WHERE user_id = $1 AND space_id = $2 AND deleted_at IS NULL",
+        )
+        .bind(principal.user.id)
+        .bind(sid)
+        .execute(&search.pool)
+        .await
+    } else {
+        sqlx::query(
+            "UPDATE public.search_history
+             SET deleted_at = now()
+             WHERE user_id = $1 AND deleted_at IS NULL",
+        )
+        .bind(principal.user.id)
+        .execute(&search.pool)
+        .await
+    }
+    .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "search unavailable"))?;
+    Ok(StatusCode::NO_CONTENT)
 }

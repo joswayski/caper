@@ -5731,6 +5731,11 @@ impl Live {
     }
 
     pub fn search_rows(&self) -> Vec<crate::browse::Row> {
+        let current_space_id = if self.direct.is_some() {
+            None
+        } else {
+            self.space.as_deref()
+        };
         self.search_hits
             .iter()
             .map(|hit| {
@@ -5739,15 +5744,10 @@ impl Live {
                     .as_deref()
                     .filter(|s| !s.is_empty())
                     .unwrap_or(hit.message.content.text.as_str());
+                let loc = hit.location_label_for(current_space_id);
                 let detail = match hit.match_badge() {
-                    Some(badge) => {
-                        format!(
-                            "{} in {} · {badge}",
-                            hit.message.author.name,
-                            hit.location_label()
-                        )
-                    }
-                    None => format!("{} in {}", hit.message.author.name, hit.location_label()),
+                    Some(badge) => format!("{} in {loc} · {badge}", hit.message.author.name),
+                    None => format!("{} in {loc}", hit.message.author.name),
                 };
                 crate::browse::Row {
                     id: hit.message.id.clone(),

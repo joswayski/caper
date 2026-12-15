@@ -163,11 +163,40 @@ impl SearchHit {
     }
 
     pub fn location_label(&self) -> String {
+        self.location_label_for(None)
+    }
+
+    pub fn location_label_for(&self, current_space_id: Option<&str>) -> String {
         match self.space_name.as_deref() {
-            Some(space) => format!("{space} / #{}", self.channel_name),
-            None => self.channel_name.clone(),
+            Some(space) if !space.is_empty() => {
+                if current_space_id.is_some() && self.space_id.as_deref() == current_space_id {
+                    format!("#{}", self.channel_name)
+                } else {
+                    format!("{space} / #{}", self.channel_name)
+                }
+            }
+            _ => self.channel_name.clone(),
         }
     }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchHistoryItem {
+    pub id: String,
+    pub scope: String,
+    pub space_id: Option<String>,
+    pub query: String,
+    #[serde(default)]
+    pub sort: String,
+    pub last_used_at: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchHistoryPage {
+    #[serde(default)]
+    pub items: Vec<SearchHistoryItem>,
 }
 
 #[cfg(test)]
