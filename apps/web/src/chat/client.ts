@@ -411,6 +411,7 @@ export class ChatClient {
   private readonly reactionRequests = new Map<string, Promise<void>>();
   private readonly pinIntents = new Map<string, { pin: ChatMessage["pin"]; message?: ChatMessage }>();
   private readonly editIntents = new Map<string, { text: string; expectedRevision: number }>();
+  private readonly deleteIntents = new Set<string>();
   private historyAnchorGeneration = 0;
   private contextWindow?: { start: bigint; end?: bigint };
   private readonly threadPages = new Map<string, ThreadViewState>();
@@ -1620,24 +1621,31 @@ export class ChatClient {
       session = this.session;
     if (this.controller.signal.aborted || !channelId || !session)
       throw new Error("Not connected to chat. Reconnect, then delete again.");
-    const response = await fetch(
-      `/api/chat/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}`,
-      {
-        method: "DELETE",
-        headers: { "x-caper-chat-token": session.token },
-        signal: AbortSignal.any([this.controller.signal, AbortSignal.timeout(10_000)]),
-      },
-    );
-    if (!response.ok) {
-      this.maybeRecoverSession(response, session);
-      throw await apiError(response, "Couldn’t delete the message. Try again.");
-    }
-    const message: unknown = await response.json();
-    if (!isChatMessage(message) || !message.deletedAt || message.channelId !== channelId || message.id !== messageId)
-      throw new Error("Couldn’t delete the message. Try again.");
-    if (generation !== this.generation || this.controller.signal.aborted || session !== this.session) return;
-    this.timeline.mergeEdit(message);
+    this.deleteIntents.add(messageId);
     this.update({ messages: this.timeline.messages, pinnedMessages: this.timeline.pinnedMessages });
+    try {
+      const response = await fetch(
+        `/api/chat/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}`,
+        {
+          method: "DELETE",
+          headers: { "x-caper-chat-token": session.token },
+          signal: AbortSignal.any([this.controller.signal, AbortSignal.timeout(10_000)]),
+        },
+      );
+      if (!response.ok) {
+        this.maybeRecoverSession(response, session);
+        throw await apiError(response, "Couldn’t delete the message. Try again.");
+      }
+      const message: unknown = await response.json();
+      if (!isChatMessage(message) || !message.deletedAt || message.channelId !== channelId || message.id !== messageId)
+        throw new Error("Couldn’t delete the message. Try again.");
+      if (generation !== this.generation || this.controller.signal.aborted || session !== this.session) return;
+      this.timeline.mergeEdit(message);
+    } finally {
+      this.deleteIntents.delete(messageId);
+      if (generation === this.generation && !this.controller.signal.aborted)
+        this.update({ messages: this.timeline.messages, pinnedMessages: this.timeline.pinnedMessages });
+    }
   }
 
   async reloadMessage(messageId: string): Promise<ChatMessage> {
@@ -1690,9 +1698,10 @@ export class ChatClient {
     for (const request of this.threadRequests.values()) request.controller.abort();
     this.threadRequests.clear();
     this.threadPages.clear();
-    const hadMutations = this.pinIntents.size || this.editIntents.size;
+    const hadMutations = this.pinIntents.size || this.editIntents.size || this.deleteIntents.size;
     this.pinIntents.clear();
     this.editIntents.clear();
+    this.deleteIntents.clear();
     if (hadMutations) this.update({ messages: this.timeline.messages });
     this.loadingHistory = true;
     const previous = this.state.phase === "ready" ? this.snapshotHistory() : undefined;
@@ -1907,8 +1916,19 @@ export class ChatClient {
     if (change.author && !change.author.isGuest)
       change = { ...change, messages: change.messages ?? this.timeline.messages };
     if (change.messages) change = { ...change, pinnedMessages: this.timeline.pinnedMessages };
-    if (change.messages && (this.pinIntents.size || this.editIntents.size || this.reactionIntents.size)) {
+    if (
+      change.messages &&
+      (this.pinIntents.size || this.editIntents.size || this.deleteIntents.size || this.reactionIntents.size)
+    ) {
       const project = (message: ChatMessage): ChatMessage => {
+        if (this.deleteIntents.has(message.id) && !message.deletedAt) {
+          return {
+            ...message,
+            deletedAt: new Date().toISOString(),
+            pin: undefined,
+            content: { version: 1, type: "text", text: "" },
+          };
+        }
         const pin = this.pinIntents.get(message.id);
         const edit = this.editIntents.get(message.id);
         if (pin || (edit && (message.revision ?? 1) <= edit.expectedRevision))

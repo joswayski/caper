@@ -8133,8 +8133,20 @@ impl Live {
             } if epoch == self.account_epoch => match result {
                 Ok(()) => {
                     // Unread counts, the inbox and the badge follow the server.
-                    if let caper_client::api::UnreadTarget::Channel { channel, .. } = &target {
-                        self.reads.remove(channel);
+                    match &target {
+                        caper_client::api::UnreadTarget::Channel { channel, .. } => {
+                            self.reads.remove(channel);
+                        }
+                        caper_client::api::UnreadTarget::Direct { conversation } => {
+                            // Clear our cached read position before `refresh_membership()`
+                            // returns so `set_directs` does not clamp the server's newly
+                            // lowered `read_seq` back up to the old value.
+                            if let Some(d) = self.directs.iter_mut().find(|d| d.id == *conversation)
+                            {
+                                d.read_seq = "0".into();
+                            }
+                        }
+                        caper_client::api::UnreadTarget::Thread { .. } => {}
                     }
                     self.refresh_unread();
                     if matches!(target, caper_client::api::UnreadTarget::Direct { .. }) {
@@ -8403,6 +8415,34 @@ impl Live {
                 let old = self.seq();
                 let applied = self.timeline_mut().apply_edit(*update);
                 self.publish(old, applied, &id, out);
+            }
+            Event::Gateway(gateway::GatewayEvent::Forward {
+                generation,
+                channel,
+                update,
+            }) if generation == current && self.channel.as_deref() == Some(channel.as_str()) => {
+                let id = update.message.id.clone();
+                let old = self.seq();
+                let applied = self.timeline_mut().apply_forward(*update);
+                self.publish(old, applied, &id, out);
+            }
+            Event::Gateway(gateway::GatewayEvent::Resync {
+                generation,
+                channel,
+            }) if generation == current && self.channel.as_deref() == Some(channel.as_str()) => {
+                self.reload();
+                out.append(&mut self.queued);
+            }
+            Event::Gateway(gateway::GatewayEvent::AccessDenied {
+                generation,
+                channel,
+                detail,
+            }) if generation == current && self.channel.as_deref() == Some(channel.as_str()) => {
+                self.chat_token = None;
+                self.gateway_online = false;
+                self.typing.clear();
+                out.push(Update::Typing);
+                out.push(Update::Connection(Some(detail)));
             }
             Event::Gateway(gateway::GatewayEvent::VoiceRoster {
                 generation,

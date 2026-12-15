@@ -88,6 +88,7 @@ struct Source {
     author: Option<i64>,
     thread_reply: bool,
     mentions: Option<Value>,
+    reply_to_author: Option<String>,
     sendable: bool,
     /// `@feedback`, or a new message in the Caper DM.
     reported: bool,
@@ -218,6 +219,7 @@ pub(super) async fn expand(
         "SELECT m.channel_id, c.space_id, cs.user_id AS author, (m.thread_root_id IS NOT NULL AND NOT m.broadcast) AS thread_reply,
                 -- A forward's note shows its mentions but never notifies them.
                 CASE WHEN m.forward_source_id IS NULL THEN m.payload->'content'->'mentions' END AS mentions,
+                CASE WHEN m.forward_source_id IS NULL THEN m.payload->'replyTo'->'author'->>'id' END AS reply_to_author,
                 (c.deleted_at IS NULL AND (c.space_id IS NULL OR (s.deleted_at IS NULL AND NOT s.demo))
                  AND m.deleted_at IS NULL AND m.created_at > now() - interval '24 hours') AS sendable,
                 EXISTS(SELECT 1 FROM public.feedback_reports r WHERE r.message_id=m.id) AS reported
@@ -416,7 +418,9 @@ async fn resolve(
             Kind::Feedback
         } else if source.space_id.is_none() {
             Kind::DirectMessage
-        } else if mentions.users.contains(&candidate.external_id) {
+        } else if mentions.users.contains(&candidate.external_id)
+            || source.reply_to_author.as_deref() == Some(candidate.external_id.as_str())
+        {
             Kind::MentionUser
         } else if !candidate.joined || source.thread_reply {
             // Readers who haven't joined, and thread replies, notify only

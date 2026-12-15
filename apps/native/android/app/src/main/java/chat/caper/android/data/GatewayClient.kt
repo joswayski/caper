@@ -298,58 +298,54 @@ class GatewayClient(
         callbacks.forEach { it() }
     }
 
+    private class ReplayGapException(message: String) : IllegalStateException(message)
+
+    private fun advanceSequence(s: Stream, next: String): Boolean {
+        val n = next.toBigIntegerOrNull() ?: error("Invalid sequence")
+        val local = s.chatPosition.toBigIntegerOrNull() ?: error("Invalid cursor")
+        if (n == local + BigInteger.ONE) s.chatPosition = next
+        else if (n > local) throw ReplayGapException("Non-contiguous replay")
+        val applied = cursor.toBigIntegerOrNull() ?: error("Invalid cursor")
+        if (n == applied + BigInteger.ONE) return true
+        if (n > applied) throw ReplayGapException("Logical delivery gap")
+        return false
+    }
+
     private fun receiveEventLocked(s: Stream, id: String, event: JsonObject, callbacks: MutableList<() -> Unit>) {
-        if (id == subscriptionId) when (event["type"]?.jsonPrimitive?.content) {
+        if (id == subscriptionId) try { when (event["type"]?.jsonPrimitive?.content) {
             "message.created" -> {
                 val next = event["seq"]?.jsonPrimitive?.content ?: return
-                val n = next.toBigIntegerOrNull() ?: error("Invalid sequence")
-                val local = s.chatPosition.toBigIntegerOrNull() ?: error("Invalid cursor")
-                if (n == local + BigInteger.ONE) s.chatPosition = next else if (n > local) error("Non-contiguous replay")
-                val applied = cursor.toBigIntegerOrNull() ?: error("Invalid cursor")
-                if (n == applied + BigInteger.ONE) {
+                if (advanceSequence(s, next)) {
                     val message = json.decodeFromJsonElement(ChatMessage.serializer(), event.getValue("message")).validated(channelId)
                     require(message.seq == next); cursor = next; callbacks.add { onMessage(message) }
-                } else if (n > applied) error("Logical delivery gap")
+                }
                 maybePromoteLocked(s, callbacks)
             }
             "message.reactions" -> {
                 val update = json.decodeFromJsonElement(ReactionUpdate.serializer(), event).validated(channelId)
-                val next = update.seq
-                val n = next.toBigIntegerOrNull() ?: error("Invalid sequence")
-                val local = s.chatPosition.toBigIntegerOrNull() ?: error("Invalid cursor")
-                if (n == local + BigInteger.ONE) s.chatPosition = next else if (n > local) error("Non-contiguous replay")
-                val applied = cursor.toBigIntegerOrNull() ?: error("Invalid cursor")
-                if (n == applied + BigInteger.ONE) {
-                    cursor = next
+                if (advanceSequence(s, update.seq)) {
+                    cursor = update.seq
                     callbacks.add { onReaction(update) }
-                } else if (n > applied) error("Logical delivery gap")
+                }
                 maybePromoteLocked(s, callbacks)
             }
             "message.attachments" -> {
                 val next = attachmentsSequence(event, channelId)
-                val n = next.toBigIntegerOrNull() ?: error("Invalid sequence")
-                val local = s.chatPosition.toBigIntegerOrNull() ?: error("Invalid cursor")
-                if (n == local + BigInteger.ONE) s.chatPosition = next else if (n > local) error("Non-contiguous replay")
-                val applied = cursor.toBigIntegerOrNull() ?: error("Invalid cursor")
-                if (n == applied + BigInteger.ONE) {
+                if (advanceSequence(s, next)) {
                     val update = json.decodeFromJsonElement(AttachmentsUpdate.serializer(), event).validated(channelId)
                     cursor = next
                     callbacks.add { onAttachments(update) }
-                } else if (n > applied) error("Logical delivery gap")
+                }
                 maybePromoteLocked(s, callbacks)
             }
             // A DM call record's final state, sequenced exactly like `message.attachments`.
             "message.call" -> {
                 val next = callSequence(event, channelId)
-                val n = next.toBigIntegerOrNull() ?: error("Invalid sequence")
-                val local = s.chatPosition.toBigIntegerOrNull() ?: error("Invalid cursor")
-                if (n == local + BigInteger.ONE) s.chatPosition = next else if (n > local) error("Non-contiguous replay")
-                val applied = cursor.toBigIntegerOrNull() ?: error("Invalid cursor")
-                if (n == applied + BigInteger.ONE) {
+                if (advanceSequence(s, next)) {
                     val update = json.decodeFromJsonElement(MessageCallUpdate.serializer(), event).validated(channelId)
                     cursor = next
                     callbacks.add { onCall(update) }
-                } else if (n > applied) error("Logical delivery gap")
+                }
                 maybePromoteLocked(s, callbacks)
             }
             // Ephemeral and unsequenced like typing; a malformed one is dropped, never fatal.
@@ -358,37 +354,21 @@ class GatewayClient(
             "message.embeds" -> embedsUpdate(event, channelId)?.let { update -> callbacks.add { onEmbeds(update) } }
             "message.pin" -> {
                 val update = json.decodeFromJsonElement(PinUpdate.serializer(), event).validated(channelId)
-                val next = update.seq
-                val n = next.toBigIntegerOrNull() ?: error("Invalid sequence")
-                val local = s.chatPosition.toBigIntegerOrNull() ?: error("Invalid cursor")
-                if (n == local + BigInteger.ONE) s.chatPosition = next else if (n > local) error("Non-contiguous replay")
-                val applied = cursor.toBigIntegerOrNull() ?: error("Invalid cursor")
-                if (n == applied + BigInteger.ONE) {
-                    cursor = next; callbacks.add { onPin(update) }
-                } else if (n > applied) error("Logical delivery gap")
+                if (advanceSequence(s, update.seq)) {
+                    cursor = update.seq; callbacks.add { onPin(update) }
+                }
                 maybePromoteLocked(s, callbacks)
             }
             "message.forward" -> {
                 val update = json.decodeFromJsonElement(ForwardUpdate.serializer(), event).validated(channelId)
-                val next = update.seq
-                val n = next.toBigInteger()
-                val local = s.chatPosition.toBigInteger()
-                if (n == local + BigInteger.ONE) s.chatPosition = next else if (n > local) error("Non-contiguous replay")
-                val applied = cursor.toBigInteger()
-                if (n == applied + BigInteger.ONE) { cursor = next; callbacks.add { onForward(update) } }
-                else if (n > applied) error("Logical delivery gap")
+                if (advanceSequence(s, update.seq)) { cursor = update.seq; callbacks.add { onForward(update) } }
                 maybePromoteLocked(s, callbacks)
             }
             "message.edited" -> {
                 val update = json.decodeFromJsonElement(EditUpdate.serializer(), event).validated(channelId)
-                val next = update.seq
-                val n = BigInteger(next)
-                val local = BigInteger(s.chatPosition)
-                if (n == local + BigInteger.ONE) s.chatPosition = next else if (n > local) error("Non-contiguous replay")
-                val applied = BigInteger(cursor)
-                if (n == applied + BigInteger.ONE) {
-                    cursor = next; callbacks.add { onEdit(update) }
-                } else if (n > applied) error("Logical delivery gap")
+                if (advanceSequence(s, update.seq)) {
+                    cursor = update.seq; callbacks.add { onEdit(update) }
+                }
                 maybePromoteLocked(s, callbacks)
             }
             "typing.updated" -> if (s === active) {
@@ -403,6 +383,9 @@ class GatewayClient(
             "ready" -> { val checkpoint = event["cursor"]?.jsonPrimitive?.content ?: return; require(checkpoint == s.chatPosition); s.chatReady = true; maybePromoteLocked(s, callbacks) }
             // The cursor is too old to replay: stop this stream and reload history. Access is unchanged.
             "resync_required" -> if (s === active) { failLocked(s, true, revoked = false, callbacks = callbacks); callbacks.add(onResync) } else failLocked(s, false, callbacks = callbacks)
+        } } catch (_: ReplayGapException) {
+            if (s === active) { failLocked(s, true, revoked = false, callbacks = callbacks); callbacks.add(onResync) }
+            else failLocked(s, false, callbacks = callbacks)
         } else if (id == PROFILES_SUBSCRIPTION) {
             // No replay and idempotent: only the live stream applies them, so a handoff can't reorder them.
             if (s === active) profileEvent(event, json)?.let { ev -> callbacks.add { onProfile(ev) } }

@@ -399,6 +399,7 @@ function Chat({
   directPeerId,
   directPeer,
   directGroup,
+  initialDirectUnread,
   team = false,
   onReadCursor,
   onMarkUnread,
@@ -451,6 +452,7 @@ function Chat({
   };
   /** A group DM's members, for its header picture and empty state. */
   directGroup?: { members: (AvatarPerson & { id: string; displayName: string })[] };
+  initialDirectUnread?: { readSeq: string; lastSeq: string };
   /** A DM with the Caper account, which the feedback team answers. */
   team?: boolean;
   onReadCursor?: (seq: string) => void;
@@ -1006,6 +1008,34 @@ function Chat({
     channelId: string;
     entry?: UnreadSpace["channels"][number];
   }>();
+  const [directVisitUnread, setDirectVisitUnread] = useState<{
+    accountId: string;
+    channelId: string;
+    entry?: UnreadSpace["channels"][number];
+  }>();
+  useEffect(() => {
+    if (!direct || !accountId || !channelId || !initialDirectUnread) {
+      setDirectVisitUnread(undefined);
+      return;
+    }
+    const read = BigInt(initialDirectUnread.readSeq || "0");
+    const last = BigInt(initialDirectUnread.lastSeq || "0");
+    setDirectVisitUnread({
+      accountId,
+      channelId,
+      entry:
+        last > read
+          ? {
+              id: channelId,
+              readSeq: initialDirectUnread.readSeq,
+              lastSeq: initialDirectUnread.lastSeq,
+              unreadCount: 1,
+              mentionCount: 0,
+            }
+          : undefined,
+    });
+    // Capture once per DM visit before live acknowledgements advance readSeq.
+  }, [accountId, channelId, direct]);
   const visitReady =
     !trackChannelVisit || (unreadVisit?.accountId === accountId && unreadVisit?.channelId === channelId);
   useEffect(() => {
@@ -1033,8 +1063,9 @@ function Chat({
   useEffect(() => {
     const read = () => {
       const scroller = scrollerRef.current;
-      const nearBottom =
-        !scroller || scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 80 || atBottomRef.current;
+      const nearBottom = scroller
+        ? scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 80
+        : atBottomRef.current;
       if (
         visitReady &&
         readActive &&
@@ -1836,13 +1867,17 @@ function Chat({
   const markedHere = markedUnread?.channelId === channelId ? markedUnread : undefined;
   // Scans the whole history; typing, presence and send state re-render Chat
   // far more often than any of these change.
-  const visitEntry = unreadVisit?.entry;
+  const visitEntry = direct
+    ? directVisitUnread && directVisitUnread.accountId === accountId && directVisitUnread.channelId === channelId
+      ? directVisitUnread.entry
+      : undefined
+    : unreadVisit?.entry;
   const visitNewMessagesId = useMemo(
     () =>
-      trackChannelVisit && visitReady
+      (trackChannelVisit && visitReady) || (direct && !!visitEntry)
         ? channelNewMessagesId(channelHistory, visitEntry, state.hasMore, viewerId, blockedIds)
         : undefined,
-    [trackChannelVisit, visitReady, channelHistory, visitEntry, state.hasMore, viewerId, blockedIds],
+    [trackChannelVisit, visitReady, direct, channelHistory, visitEntry, state.hasMore, viewerId, blockedIds],
   );
   const newMessagesId = markedHere && !markedHere.rootId ? markedHere.messageId : visitNewMessagesId;
   const threadNewMessagesId =
@@ -1878,10 +1913,23 @@ function Chat({
     if (scrollTarget === "latest" && state.hasNewer) return;
     if (scrollIndex === -1) return;
     const frame = requestAnimationFrame(() => {
+      const targetId = scrollTarget;
       listRef.current?.scrollToIndex({
         index: scrollIndex,
-        align: scrollTarget === "latest" ? "end" : "center",
+        align: targetId === "latest" ? "end" : "center",
       });
+      if (targetId !== "latest" && typeof scrollIndex === "number") {
+        // Move focus onto the landed message so keyboard and screen-reader users
+        // arrive directly at the jumped pin, reply, or notification target.
+        requestAnimationFrame(() => {
+          const target = messages[scrollIndex];
+          if (!target) return;
+          const article = scrollerRef.current?.querySelector<HTMLElement>(
+            `article[data-message-id="${CSS.escape(target.clientMessageId)}"]`,
+          );
+          article?.focus({ preventScroll: true });
+        });
+      }
       setScrollTarget(undefined);
     });
     return () => cancelAnimationFrame(frame);
@@ -3123,6 +3171,43 @@ function Chat({
                         index: "LAST",
                         align: "end",
                       });
+                      return;
+                    }
+                    if (event.target === event.currentTarget && event.key === "Home") {
+                      event.preventDefault();
+                      listRef.current?.scrollToIndex({
+                        index: 0,
+                        align: "start",
+                      });
+                      return;
+                    }
+                    if (
+                      (event.key === "ArrowUp" || event.key === "ArrowDown") &&
+                      !event.altKey &&
+                      !event.ctrlKey &&
+                      !event.metaKey &&
+                      !(event.target as HTMLElement).closest("input, textarea, [contenteditable='true']")
+                    ) {
+                      const scrollerEl = scrollerRef.current;
+                      if (!scrollerEl) return;
+                      const articles = Array.from(scrollerEl.querySelectorAll<HTMLElement>("article[tabindex='-1']"));
+                      if (!articles.length) return;
+                      const activeArticle = (event.target as HTMLElement).closest<HTMLElement>(
+                        "article[tabindex='-1']",
+                      );
+                      const currentIdx = activeArticle ? articles.indexOf(activeArticle) : -1;
+                      const nextIdx =
+                        currentIdx === -1
+                          ? event.key === "ArrowUp"
+                            ? articles.length - 1
+                            : 0
+                          : event.key === "ArrowUp"
+                            ? Math.max(0, currentIdx - 1)
+                            : Math.min(articles.length - 1, currentIdx + 1);
+                      if (articles[nextIdx] && articles[nextIdx] !== activeArticle) {
+                        event.preventDefault();
+                        articles[nextIdx].focus();
+                      }
                     }
                   }}
                   itemContent={virtuosoItemContent}

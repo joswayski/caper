@@ -65,6 +65,38 @@ pub(super) async fn persist_delete(
 ) -> Result<Value, ApiError> {
     let mut tx = pool.begin().await.map_err(database_error)?;
     let (_, _, name, user, avatar, _) = authorize_sender(&mut tx, token).await?;
+    // When this message has live forwards in other channels, acquire all
+    // involved spaces and channels in canonical ascending ID order BEFORE
+    // locking the source channel so concurrent deletes across mutually
+    // forwarded channels can never deadlock on `channels` / `channel_events`.
+    let lock_channels: Vec<i64> = sqlx::query_scalar(
+        "WITH target AS (
+             SELECT m.id, m.channel_id FROM public.messages m
+             JOIN public.channels c ON c.id = m.channel_id
+             WHERE c.external_id = $1 AND m.external_id = $2
+         )
+         SELECT DISTINCT cid FROM (
+             SELECT channel_id AS cid FROM target
+             UNION ALL
+             SELECT f.channel_id AS cid FROM public.messages f
+             JOIN target t ON f.forward_source_id = t.id
+             WHERE f.deleted_at IS NULL
+         ) all_channels
+         ORDER BY cid",
+    )
+    .bind(channel)
+    .bind(message)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(database_error)?;
+    if lock_channels.len() > 1 {
+        forwarding::lock_spaces(&mut tx, &lock_channels).await?;
+        sqlx::query("SELECT id FROM public.channels WHERE id = ANY($1) ORDER BY id FOR UPDATE")
+            .bind(&lock_channels)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(database_error)?;
+    }
     // Unlike edits, a block never stops people removing their own messages.
     let (channel_id, head, _, bits) =
         locked_channel_permissions(&mut tx, channel, user, true).await?;

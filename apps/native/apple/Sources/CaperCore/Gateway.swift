@@ -400,7 +400,12 @@ public actor Gateway {
             }
             if let eventType = event["type"] as? String, ["message.created", "message.reactions", "message.attachments", "message.pin", "message.edited", "message.forward", "message.call"].contains(eventType) {
                 guard let next = sequence(event["seq"]) else { throw URLError(.cannotParseResponse) }
-                if let position = streamState.position, next > position &+ 1 { throw URLError(.cannotParseResponse) }
+                if let position = streamState.position, next > position &+ 1 {
+                    if stream === active {
+                        await logical.handler(["type": "resync_required"])
+                    }
+                    throw URLError(.cannotParseResponse)
+                }
                 streamState.position = max(streamState.position ?? 0, next)
                 if next <= (logical.appliedPosition ?? 0) { stream.subscriptions[id] = streamState; await maybePromote(stream); return }
                 logical.appliedPosition = next

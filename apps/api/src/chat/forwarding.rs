@@ -97,7 +97,10 @@ async fn send_forward(
 
 // Match membership mutations' space -> channel order. Opposite-direction
 // forwards lock the spaces and channels canonically rather than source first.
-async fn lock_spaces(tx: &mut Transaction<'_, Postgres>, channels: &[i64]) -> Result<(), ApiError> {
+pub(super) async fn lock_spaces(
+    tx: &mut Transaction<'_, Postgres>,
+    channels: &[i64],
+) -> Result<(), ApiError> {
     sqlx::query("SELECT id FROM public.spaces WHERE id IN(SELECT space_id FROM public.channels WHERE id=ANY($1)) ORDER BY id FOR SHARE")
         .bind(channels).fetch_all(&mut **tx).await.map_err(database_error)?;
     Ok(())

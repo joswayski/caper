@@ -7339,6 +7339,8 @@ impl App {
                     }
                     // A reply can answer a report.
                     self.sent_in_visit(state);
+                    // Flush any voice message waiting behind this send.
+                    self.send_voice_messages(state);
                 }
                 // Their message ends their typing.
                 state.typers.remove(&message.author.id);

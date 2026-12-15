@@ -719,6 +719,7 @@ interface CallProps {
   stage?: ReactNode;
   /** The space being viewed when `stage` replaces its conversation. */
   space?: { id: string; name: string; demo?: boolean };
+  initialDirectUnread?: { readSeq: string; lastSeq: string };
   onReadCursor?: (seq: string) => void;
   onMarkUnread?: (seq: string) => Promise<void>;
   channelActions?: ReactNode;
@@ -797,6 +798,7 @@ export default function Call({
   channel,
   stage,
   space,
+  initialDirectUnread,
   onReadCursor,
   onMarkUnread,
   channelActions,
@@ -3264,6 +3266,7 @@ export default function Call({
               directPeer={channel?.directPeer}
               directGroup={channel?.directGroup}
               team={!!channel?.team}
+              initialDirectUnread={initialDirectUnread}
               onReadCursor={onReadCursor}
               onMarkUnread={onMarkUnread}
               readActive={engaged && !browsing && chatReadActive}

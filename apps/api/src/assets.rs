@@ -2241,7 +2241,7 @@ pub(crate) fn has_reply_references(payloads: &[Value]) -> bool {
 pub(crate) async fn load_reply_attachments<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     payloads: &[Value],
-) -> Result<Vec<(String, String, Value)>, sqlx::Error> {
+) -> Result<Vec<(String, String, Value, bool)>, sqlx::Error> {
     let ids: Vec<String> = payloads
         .iter()
         .filter_map(|payload| {
@@ -2254,7 +2254,7 @@ pub(crate) async fn load_reply_attachments<'e>(
         return Ok(Vec::new());
     }
     sqlx::query_as(
-        "SELECT m.external_id,c.external_id,m.payload->'content' FROM public.messages m
+        "SELECT m.external_id,c.external_id,m.payload->'content',m.forward_source_id IS NOT NULL FROM public.messages m
          JOIN public.channels c ON c.id=m.channel_id
          WHERE m.external_id=ANY($1) AND m.deleted_at IS NULL",
     )
@@ -2264,7 +2264,10 @@ pub(crate) async fn load_reply_attachments<'e>(
 }
 
 /// Applies reply source contents loaded by [`load_reply_attachments`].
-pub(crate) fn apply_reply_attachments(payloads: &mut [Value], sources: &[(String, String, Value)]) {
+pub(crate) fn apply_reply_attachments(
+    payloads: &mut [Value],
+    sources: &[(String, String, Value, bool)],
+) {
     for payload in payloads {
         let message = if payload.get("message").is_some() {
             &mut payload["message"]
@@ -2273,21 +2276,48 @@ pub(crate) fn apply_reply_attachments(payloads: &mut [Value], sources: &[(String
         };
         let source = sources
             .iter()
-            .find(|(id, channel, _)| {
+            .find(|(id, channel, _, _)| {
                 message["replyTo"]["id"].as_str() == Some(id)
                     && message["channelId"].as_str() == Some(channel)
                     && message["replyTo"]["deleted"] != true
             })
-            .map(|(_, _, content)| content);
+            .map(|(_, _, content, is_forward)| (content, *is_forward));
         if let Some(reference) = message.get_mut("replyTo").and_then(Value::as_object_mut) {
+            if let Some((content, is_forward)) = source {
+                let raw = content["text"].as_str().unwrap_or_default();
+                let live_text = if raw.is_empty() && is_forward {
+                    "Forwarded message"
+                } else if let Some(gif) = content.get("gif").filter(|_| raw.is_empty()) {
+                    crate::klipy::label(gif)
+                } else {
+                    raw
+                };
+                let preview = live_text.chars().take(200).collect::<String>();
+                reference.insert("text".into(), json!(preview));
+                if live_text.chars().count() > 200 {
+                    reference.insert("fullText".into(), json!(live_text));
+                } else {
+                    reference.remove("fullText");
+                }
+                reference.insert(
+                    "hasAttachments".into(),
+                    json!(
+                        content["attachments"]
+                            .as_array()
+                            .is_some_and(|files| !files.is_empty())
+                    ),
+                );
+            }
             for key in ["attachments", "mentions", "gif", "event"] {
                 reference.remove(key);
-                if let Some(value) = source.and_then(|content| content.get(key)) {
+                if let Some((content, _)) = source
+                    && let Some(value) = content.get(key)
+                {
                     reference.insert(key.into(), value.clone());
                 }
             }
             reference.remove("embeds");
-            if let Some(content) = source
+            if let Some((content, _)) = source
                 && content["suppressEmbeds"] != true
                 && let Some(embeds) = content.get("embeds")
             {

@@ -503,8 +503,9 @@
 .chat-motion-clip {
   overflow: clip;
 }
-/* Live follow must not flash the platform's overlay scrollbar on every post.
-   Keep overflow scrolling and the timeline's keyboard controls available. */
+/* Live follow must not flash the platform's overlay scrollbar on every post,
+   but desktop mouse users get a quiet thin scrollbar while hovering the
+   timeline so they can see scroll position and drag through long history. */
 .chat-scroller,
 .chat-thread-messages {
   scrollbar-width: none;
@@ -512,6 +513,31 @@
 .chat-scroller::-webkit-scrollbar,
 .chat-thread-messages::-webkit-scrollbar {
   display: none;
+}
+@media (hover: hover) and (pointer: fine) {
+  .chat-scroller,
+  .chat-thread-messages {
+    scrollbar-width: thin;
+    scrollbar-color: transparent transparent;
+  }
+  .chat-scroller:hover,
+  .chat-thread-messages:hover {
+    scrollbar-color: var(--border) transparent;
+  }
+  .chat-scroller::-webkit-scrollbar,
+  .chat-thread-messages::-webkit-scrollbar {
+    display: block;
+    width: 6px;
+  }
+  .chat-scroller::-webkit-scrollbar-thumb,
+  .chat-thread-messages::-webkit-scrollbar-thumb {
+    border-radius: 999px;
+    background: transparent;
+  }
+  .chat-scroller:hover::-webkit-scrollbar-thumb,
+  .chat-thread-messages:hover::-webkit-scrollbar-thumb {
+    background: var(--border);
+  }
 }
 /* Other scrolling chat surfaces use the app's thin, quiet scrollbar (call.css,
    live-window.css) instead of a full-width bar inside rounded corners. */
@@ -1424,6 +1450,13 @@ button.chat-reply-source {
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
+}
+@media (pointer: coarse), (max-width: 760px) {
+  .chat-message-tools > button,
+  .chat-pinned-message > .chat-message-actions-trigger {
+    width: 36px;
+    height: 36px;
+  }
 }
 .chat-pinned-message > .chat-message-actions-trigger {
   position: absolute;

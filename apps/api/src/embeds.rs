@@ -89,10 +89,10 @@ impl Embeds {
         }
     }
 
-    /// The Worker's card for one link, or None when it has none, is
-    /// unreachable or answers with something that is not a valid card.
-    pub(crate) async fn unfurl(&self, url: &str) -> Option<Value> {
-        let _permit = self.permits.acquire().await.ok()?;
+    /// The Worker's card for one link, distinguishing a transient error from a
+    /// permanent "no preview" answer so background unfurls can retry safely.
+    async fn try_unfurl(&self, url: &str) -> Result<Option<Value>, ()> {
+        let _permit = self.permits.acquire().await.map_err(|_| ())?;
         let mut response = self
             .client
             .post(&self.endpoint)
@@ -100,19 +100,27 @@ impl Embeds {
             .json(&json!({ "url": url }))
             .send()
             .await
-            .ok()?;
+            .map_err(|_| ())?;
+        if response.status().is_server_error() || response.status() == StatusCode::TOO_MANY_REQUESTS
+        {
+            return Err(());
+        }
         if !response.status().is_success() {
-            return None;
+            return Ok(None);
         }
         let mut body = Vec::new();
-        while let Some(chunk) = response.chunk().await.ok()? {
+        while let Some(chunk) = response.chunk().await.map_err(|_| ())? {
             body.extend_from_slice(&chunk);
             if body.len() > MAX_RESPONSE_BYTES {
-                return None;
+                return Ok(None);
             }
         }
-        let mut body: Value = serde_json::from_slice(&body).ok()?;
-        let mut embed = body.get_mut("embed")?.take();
+        let Ok(mut body) = serde_json::from_slice::<Value>(&body) else {
+            return Ok(None);
+        };
+        let Some(mut embed) = body.get_mut("embed").map(Value::take) else {
+            return Ok(None);
+        };
         // The Worker answers for the link as a URL parser writes it
         // (`https://example.com/`, lowercase host, no fragment); the card is
         // stored for the link as posted.
@@ -123,7 +131,27 @@ impl Embeds {
         if normalised.is_some_and(|parsed| embed["url"] == parsed.as_str()) {
             embed["url"] = url.into();
         }
-        valid(&embed, url).then_some(embed)
+        Ok(valid(&embed, url).then_some(embed))
+    }
+
+    /// The Worker's card for one link, or None when it has none, is
+    /// unreachable or answers with something that is not a valid card.
+    pub(crate) async fn unfurl(&self, url: &str) -> Option<Value> {
+        self.try_unfurl(url).await.ok().flatten()
+    }
+
+    /// Background unfurl with bounded retries on transient network / 5xx errors.
+    async fn unfurl_with_retry(&self, url: &str) -> Option<Value> {
+        for (attempt, delay_ms) in [500u64, 2_000, 0].into_iter().enumerate() {
+            match self.try_unfurl(url).await {
+                Ok(card) => return card,
+                Err(()) if attempt < 2 => {
+                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                }
+                Err(()) => return None,
+            }
+        }
+        None
     }
 
     fn allow_preview(&self, user: i64) -> bool {
@@ -320,12 +348,13 @@ pub(crate) fn spawn(chat: &Chat, jobs: Vec<Job>) {
         let (chat, embeds) = (chat.clone(), embeds.clone());
         tokio::spawn(async move {
             let _permit = permit;
-            let cards =
-                futures_util::future::join_all(job.links.iter().map(|url| embeds.unfurl(url)))
-                    .await
-                    .into_iter()
-                    .flatten()
-                    .collect();
+            let cards = futures_util::future::join_all(
+                job.links.iter().map(|url| embeds.unfurl_with_retry(url)),
+            )
+            .await
+            .into_iter()
+            .flatten()
+            .collect();
             if let Err(error) = apply(&chat, &job, cards).await {
                 tracing::warn!(event_name = "embeds_apply_failed", %error, "link previews not stored");
             }
@@ -431,13 +460,47 @@ async fn preview(
     let Some(url) = url else {
         return Ok(Json(json!({ "embed": null })));
     };
-    if !embeds.allow_preview(principal.user.id) {
+    let allowed = if let Some(chat) = state.chat.as_ref() {
+        match allow_preview_shared(chat, principal.user.id).await {
+            Some(allowed) => allowed,
+            None => embeds.allow_preview(principal.user.id),
+        }
+    } else {
+        embeds.allow_preview(principal.user.id)
+    };
+    if !allowed {
         return Err(ApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
             "previewing too quickly; try again shortly",
         ));
     }
     Ok(Json(json!({ "embed": embeds.unfurl(&url).await })))
+}
+
+async fn allow_preview_shared(chat: &Chat, user: i64) -> Option<bool> {
+    let key = format!("caper:embed_preview:{user}");
+    let mut generation = None;
+    let result = tokio::time::timeout(Duration::from_millis(500), async {
+        let (conn_gen, mut conn) = chat.broker_connection().await?;
+        generation = Some(conn_gen);
+        let count: i64 = redis::cmd("INCR").arg(&key).query_async(&mut conn).await?;
+        if count == 1 {
+            let _: Result<(), _> = redis::cmd("EXPIRE")
+                .arg(&key)
+                .arg(PREVIEW_WINDOW.as_secs() as i64)
+                .query_async(&mut conn)
+                .await;
+        }
+        Ok::<_, redis::RedisError>(count <= PREVIEWS_PER_MINUTE as i64)
+    })
+    .await;
+    match result {
+        Ok(Ok(allowed)) => Some(allowed),
+        _ => {
+            chat.discard_broker_connection(generation).await;
+            None
+        }
+    }
 }
 
 pub(crate) fn routes() -> Router<AppState> {

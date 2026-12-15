@@ -41,15 +41,14 @@ mod tests;
 
 #[derive(Clone)]
 pub(super) struct ChannelEvent {
-    ephemeral: bool,
     is_embeds: bool,
     seq: Option<i64>,
     /// Pre-signed (attachments + pictures) JSON for the `event` field, shared
     /// across all subscribers on this pod.
     json: Arc<str>,
     /// For a durable event, the access check all of this pod's subscribers
-    /// share. Whichever receives the event first runs it; `None` if it failed.
-    access: Arc<tokio::sync::OnceCell<Option<SharedCheck>>>,
+    /// share. Whichever receives the event first runs it; `Err(())` if it failed.
+    access: SharedCell,
 }
 
 /// A subscribed account: its session hash and user.
@@ -64,6 +63,10 @@ struct SharedCheck {
 
 pub(super) struct ChannelFeed {
     events: broadcast::Sender<ChannelEvent>,
+    /// Separate broadcast channel for high-frequency ephemeral frames (typing,
+    /// upload progress, embeds) so typing storms can never evict durable events
+    /// and force unnecessary Postgres replays.
+    ephemeral_events: broadcast::Sender<ChannelEvent>,
     head: watch::Sender<i64>,
     registered: watch::Sender<bool>,
     /// Accounts subscribed on this pod, with how many subscriptions each
@@ -72,9 +75,15 @@ pub(super) struct ChannelFeed {
     /// The shared check typing and upload progress reuse for a second, and
     /// when it started.
     ephemeral: Mutex<Option<(tokio::time::Instant, SharedCell)>>,
+    /// The shared check idle 10s periodic rechecks reuse across all subscribers
+    /// on this pod, collapsing N individual queries into 1 batched query.
+    periodic: Mutex<Option<(tokio::time::Instant, SharedCell)>>,
 }
 
-type SharedCell = Arc<tokio::sync::OnceCell<Option<SharedCheck>>>;
+type SharedCell = Arc<tokio::sync::OnceCell<Result<SharedCheck, ()>>>;
+
+/// Reuse a shared periodic access batch across subscribers waking within 5s.
+const PERIODIC_RECHECK: Duration = Duration::from_secs(5);
 
 impl ChannelFeed {
     /// A shared check for ephemeral events: one query a second for all of
@@ -83,6 +92,20 @@ impl ChannelFeed {
         let mut current = self.ephemeral.lock().unwrap();
         match &*current {
             Some((at, cell)) if at.elapsed() < EPHEMERAL_RECHECK => cell.clone(),
+            _ => {
+                let cell = SharedCell::default();
+                *current = Some((tokio::time::Instant::now(), cell.clone()));
+                cell
+            }
+        }
+    }
+
+    /// A shared check for idle 10s rechecks: collapses all idle subscribers on
+    /// this pod into one batched `subscribers_channel_access_info` query.
+    fn periodic_check(&self) -> SharedCell {
+        let mut current = self.periodic.lock().unwrap();
+        match &*current {
+            Some((at, cell)) if at.elapsed() < PERIODIC_RECHECK => cell.clone(),
             _ => {
                 let cell = SharedCell::default();
                 *current = Some((tokio::time::Instant::now(), cell.clone()));
@@ -122,7 +145,8 @@ impl Enrolled<'_> {
     /// started.
     async fn check_durable(
         &self,
-        check: &tokio::sync::OnceCell<Option<SharedCheck>>,
+        check: &tokio::sync::OnceCell<Result<SharedCheck, ()>>,
+        max_age: Duration,
         state: &Gateway,
         identity: &Identity,
         channel: &str,
@@ -145,24 +169,32 @@ impl Enrolled<'_> {
                     &subscribers,
                 )
                 .await
-                .ok()?;
-                Some(SharedCheck {
+                .map_err(|_| ())?;
+                Ok(SharedCheck {
                     at,
                     results: subscribers.into_iter().zip(results).collect(),
                 })
             })
             .await;
-        // Every subscription enrolls before it can receive an event, so its
-        // account is always among the results.
-        if let Some(shared) = shared
-            && arrived.saturating_duration_since(shared.at) < EPHEMERAL_RECHECK
-            && let Some((session, access)) = shared.results.get(&self.key)
-        {
-            return standing(*session, access.clone()).map(|access| (access, shared.at));
+        match shared {
+            // Never fall back to N individual DB queries when the shared batch
+            // query itself failed: propagate 503 directly to prevent a herd.
+            Err(()) => Err(chat::unavailable()),
+            Ok(shared) if arrived.saturating_duration_since(shared.at) < max_age => {
+                if let Some((session, access)) = shared.results.get(&self.key) {
+                    standing(*session, access.clone()).map(|access| (access, shared.at))
+                } else {
+                    let at = tokio::time::Instant::now();
+                    let access = identity.check_channel(state, channel).await?;
+                    Ok((access, at))
+                }
+            }
+            Ok(_) => {
+                let at = tokio::time::Instant::now();
+                let access = identity.check_channel(state, channel).await?;
+                Ok((access, at))
+            }
         }
-        let at = tokio::time::Instant::now();
-        let access = identity.check_channel(state, channel).await?;
-        Ok((access, at))
     }
 }
 
@@ -368,22 +400,28 @@ impl Application {
     }
 
     pub(super) fn channel(&self, id: &str) -> Arc<ChannelFeed> {
+        let mut inserted = false;
         let feed = self
             .channels
             .lock()
             .unwrap()
             .entry(id.into())
             .or_insert_with(|| {
+                inserted = true;
                 Arc::new(ChannelFeed {
                     events: broadcast::channel(256).0,
+                    ephemeral_events: broadcast::channel(128).0,
                     head: watch::channel(-1).0,
                     registered: watch::channel(false).0,
                     subscribers: Mutex::default(),
                     ephemeral: Mutex::default(),
+                    periodic: Mutex::default(),
                 })
             })
             .clone();
-        self.interests.notify_one();
+        if inserted || !*feed.registered.borrow() {
+            self.interests.notify_one();
+        }
         feed
     }
 
@@ -586,10 +624,12 @@ impl Application {
         else {
             return;
         };
-        if feed.events.receiver_count() == 0 {
+        let ephemeral = chat::ephemeral(&event);
+        if (ephemeral && feed.ephemeral_events.receiver_count() == 0)
+            || (!ephemeral && feed.events.receiver_count() == 0)
+        {
             return;
         }
-        let ephemeral = chat::ephemeral(&event);
         let is_embeds = event["type"] == "message.embeds";
         let seq = if ephemeral {
             None
@@ -600,13 +640,17 @@ impl Application {
             event = crate::assets::sign_attachments(event, signer);
         }
         event = crate::pictures::sign_frame(event, signer);
-        let _ = feed.events.send(ChannelEvent {
-            ephemeral,
+        let item = ChannelEvent {
             is_embeds,
             seq,
             json: event.to_string().into(),
             access: Arc::default(),
-        });
+        };
+        if ephemeral {
+            let _ = feed.ephemeral_events.send(item);
+        } else {
+            let _ = feed.events.send(item);
+        }
     }
 
     pub(super) fn start(self: &Arc<Self>, chat: Chat) {
@@ -1139,9 +1183,23 @@ async fn serve(socket: WebSocket, state: Gateway, mut identity: Identity) {
                     Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
                     _ => break,
                 };
-                if budget == 0 { break; }
+                if budget == 0 {
+                    let _ = send_raw(
+                        &out,
+                        json!({"type":"error","status":429,"error":"too many gateway frames"}),
+                    )
+                    .await;
+                    break;
+                }
                 budget -= 1;
-                let Ok(frame) = serde_json::from_str::<Frame>(&text) else { break; };
+                let Ok(frame) = serde_json::from_str::<Frame>(&text) else {
+                    let _ = send_raw(
+                        &out,
+                        json!({"type":"error","status":400,"error":"invalid gateway frame"}),
+                    )
+                    .await;
+                    break;
+                };
                 let heartbeat = matches!(frame, Frame::Heartbeat { .. });
                 match frame {
                     Frame::Heartbeat { activity_age_ms } | Frame::Activity { activity_age_ms } => {
@@ -1173,6 +1231,11 @@ async fn serve(socket: WebSocket, state: Gateway, mut identity: Identity) {
                             subscriptions.contains_key(&subscription.id),
                             &subscription.id,
                         ) {
+                            let _ = send_raw(
+                                &out,
+                                json!({"type":"error","id":subscription.id,"status":429,"error":"subscription limit reached"}),
+                            )
+                            .await;
                             break;
                         }
                         if let Some(task) = subscriptions.remove(&subscription.id) { task.abort(); }
@@ -1193,7 +1256,14 @@ async fn serve(socket: WebSocket, state: Gateway, mut identity: Identity) {
                         }));
                     }
                     Frame::Command(command) => {
-                        if commands.len() >= 8 { break; }
+                        if commands.len() >= 8 {
+                            let _ = send_raw(
+                                &out,
+                                json!({"type":"error","id":command.id,"status":429,"error":"too many concurrent commands"}),
+                            )
+                            .await;
+                            break;
+                        }
                         let state = state.clone(); let identity = identity.clone(); let out = out.clone();
                         let inflight = state.track_inflight();
                         commands.spawn(async move {
@@ -1531,14 +1601,15 @@ async fn chat_subscription(
     // the in-memory broadcast receiver before checking access (no Valkey/map
     // side effect on denial) so `access.last_seq` is captured after subscribe
     // and we avoid a redundant second `check_channel` round trip.
-    let (feed, mut events, mut heads, access, mut checked) =
+    let (feed, mut events, mut ephemeral_events, mut heads, access, mut checked) =
         if let Some(feed) = state.application.ready_channel(channel) {
             let events = feed.events.subscribe();
+            let ephemeral_events = feed.ephemeral_events.subscribe();
             let heads = feed.head.subscribe();
             let access = identity.check_channel(state, channel).await?;
             let checked = tokio::time::Instant::now();
             if *feed.registered.borrow() {
-                (feed, events, heads, access, checked)
+                (feed, events, ephemeral_events, heads, access, checked)
             } else {
                 let mut registered = feed.registered.subscribe();
                 tokio::time::timeout(Duration::from_secs(5), registered.wait_for(|ready| *ready))
@@ -1546,12 +1617,20 @@ async fn chat_subscription(
                     .map_err(|_| chat::unavailable())?
                     .map_err(|_| chat::unavailable())?;
                 let access = identity.check_channel(state, channel).await?;
-                (feed, events, heads, access, tokio::time::Instant::now())
+                (
+                    feed,
+                    events,
+                    ephemeral_events,
+                    heads,
+                    access,
+                    tokio::time::Instant::now(),
+                )
             }
         } else {
             identity.check_channel(state, channel).await?;
             let feed = state.application.channel(channel);
             let events = feed.events.subscribe();
+            let ephemeral_events = feed.ephemeral_events.subscribe();
             let heads = feed.head.subscribe();
             let mut registered = feed.registered.subscribe();
             tokio::time::timeout(Duration::from_secs(5), registered.wait_for(|ready| *ready))
@@ -1559,7 +1638,14 @@ async fn chat_subscription(
                 .map_err(|_| chat::unavailable())?
                 .map_err(|_| chat::unavailable())?;
             let access = identity.check_channel(state, channel).await?;
-            (feed, events, heads, access, tokio::time::Instant::now())
+            (
+                feed,
+                events,
+                ephemeral_events,
+                heads,
+                access,
+                tokio::time::Instant::now(),
+            )
         };
     let enrolled = feed.enroll(identity);
     let mut check = delayed_interval(Duration::from_secs(10));
@@ -1571,37 +1657,16 @@ async fn chat_subscription(
             incoming = events.recv() => match incoming {
                 Ok(payload) => {
                     // Durable events always recheck access, in one query for
-                    // all of this pod's subscribers. Typing and upload progress
-                    // can arrive many times a second per subscriber, so they
-                    // reuse a shared check from the last second.
-                    let access = if !payload.ephemeral {
-                        let (access, at) = enrolled
-                            .check_durable(&payload.access, state, identity, channel)
-                            .await?;
-                        checked = at;
-                        Some(access)
-                    } else if checked.elapsed() >= EPHEMERAL_RECHECK {
-                        let (access, at) = enrolled
-                            .check_durable(&feed.ephemeral_check(), state, identity, channel)
-                            .await?;
-                        checked = at;
-                        Some(access)
-                    } else {
-                        None
-                    };
-                    if payload.ephemeral {
-                        if sub.embeds || !payload.is_embeds {
-                            pre_signed_event(out, &sub.id, payload.json).await?;
-                        }
-                    } else if let Some(seq) = payload.seq {
+                    // all of this pod's subscribers.
+                    let (access, at) = enrolled
+                        .check_durable(&payload.access, EPHEMERAL_RECHECK, state, identity, channel)
+                        .await?;
+                    checked = at;
+                    if let Some(seq) = payload.seq {
                         if seq == after + 1 {
                             pre_signed_event(out, &sub.id, payload.json).await?;
                             after = seq;
                         } else if seq > after {
-                            let access = match access {
-                                Some(access) => access,
-                                None => identity.check_channel(state, channel).await?,
-                            };
                             replay(state, identity, sub, access, out, &mut after).await?;
                         }
                     }
@@ -1610,6 +1675,28 @@ async fn chat_subscription(
                     let access = identity.check_channel(state, channel).await?;
                     checked = tokio::time::Instant::now();
                     replay(state, identity, sub, access, out, &mut after).await?;
+                }
+                Err(_) => return Err(chat::unavailable()),
+            },
+            incoming = ephemeral_events.recv() => match incoming {
+                Ok(payload) => {
+                    // Typing and upload progress can arrive many times a second
+                    // per subscriber, so they reuse a shared check from the last
+                    // second and live on their own broadcast channel so bursts
+                    // never evict durable events.
+                    if checked.elapsed() >= EPHEMERAL_RECHECK {
+                        let (_, at) = enrolled
+                            .check_durable(&feed.ephemeral_check(), EPHEMERAL_RECHECK, state, identity, channel)
+                            .await?;
+                        checked = at;
+                    }
+                    if sub.embeds || !payload.is_embeds {
+                        pre_signed_event(out, &sub.id, payload.json).await?;
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    // Dropping old ephemeral frames (typing/progress) never
+                    // requires a durable Postgres replay.
                 }
                 Err(_) => return Err(chat::unavailable()),
             },
@@ -1622,8 +1709,10 @@ async fn chat_subscription(
                 }
             }
             _ = check.tick() => {
-                identity.check_channel(state, channel).await?;
-                checked = tokio::time::Instant::now();
+                let (_, at) = enrolled
+                    .check_durable(&feed.periodic_check(), PERIODIC_RECHECK, state, identity, channel)
+                    .await?;
+                checked = at;
             }
             () = Identity::wait_revoked(&mut auth) => return Err(unauthorized()),
         }

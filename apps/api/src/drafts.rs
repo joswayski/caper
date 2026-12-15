@@ -197,11 +197,16 @@ async fn save(
     let pool = pool(&state)?;
     let user = principal.user.id;
     let not_found = || ApiError::new(StatusCode::NOT_FOUND, "conversation not found");
-    let target: Option<(i64, Option<i64>)> = sqlx::query_as(&format!(
-        "SELECT c.id, root.id FROM public.channels c
+    let clearing =
+        input.text.is_empty() && input.attachment_ids.as_ref().is_some_and(Vec::is_empty);
+    let target: Option<(i64, Option<i64>, bool)> = sqlx::query_as(&format!(
+        "SELECT c.id, root.id,
+                (c.space_id IS NULL OR (public.channel_permissions(c.id, $1) & {}) <> 0) AS can_send
+         FROM public.channels c
          LEFT JOIN public.messages root ON root.channel_id=c.id AND root.external_id=$3
            AND root.thread_root_id IS NULL AND root.deleted_at IS NULL
-         WHERE c.external_id=$2 AND {READABLE} AND ($3::text IS NULL OR root.id IS NOT NULL)"
+         WHERE c.external_id=$2 AND {READABLE} AND ($3::text IS NULL OR root.id IS NOT NULL)",
+        crate::spaces::permissions::SEND_MESSAGES
     ))
     .bind(user)
     .bind(&input.channel_id)
@@ -209,7 +214,13 @@ async fn save(
     .fetch_optional(pool)
     .await
     .map_err(database_error)?;
-    let (channel, root) = target.ok_or_else(not_found)?;
+    let (channel, root, can_send) = target.ok_or_else(not_found)?;
+    if !clearing && !can_send {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "missing permission to send messages in this channel",
+        ));
+    }
     // Only files still staged here are kept, in the order asked.
     let staged_input: Option<Vec<(String, Value)>> = match &input.attachment_ids {
         Some(ids) => {

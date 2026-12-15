@@ -24,7 +24,6 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use std::{
-    collections::HashSet,
     sync::{Arc, LazyLock},
     time::Duration,
 };
@@ -123,7 +122,9 @@ impl Chat {
         }
     }
 
-    async fn broker_connection(&self) -> redis::RedisResult<(u64, MultiplexedConnection)> {
+    pub(crate) async fn broker_connection(
+        &self,
+    ) -> redis::RedisResult<(u64, MultiplexedConnection)> {
         let mut cached = self.connection.lock().await;
         if let Some(connection) = cached.1.as_ref() {
             return Ok((cached.0, connection.clone()));
@@ -142,7 +143,7 @@ impl Chat {
     }
 
     /// Never replays the failed command; only the next caller reconnects.
-    async fn discard_broker_connection(&self, generation: Option<u64>) {
+    pub(crate) async fn discard_broker_connection(&self, generation: Option<u64>) {
         let mut cached = self.connection.lock().await;
         if generation.is_some_and(|conn_gen| cached.0 == conn_gen) {
             cached.1 = None;
@@ -295,11 +296,11 @@ async fn thread_history(
     Path((channel, root)): Path<(String, String)>,
     Query(query): Query<HistoryQuery>,
     headers: HeaderMap,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<axum::response::Response, ApiError> {
     let chat = enabled(&state)?;
     query.validate()?;
     let user = request_user(&chat.pool, &headers).await?;
-    Ok(Json(
+    Ok(crate::pictures::signed_json(
         signed_conversation_window(
             &chat.pool,
             &channel,
@@ -309,6 +310,7 @@ async fn thread_history(
             chat.cdn.as_deref(),
         )
         .await?,
+        chat.cdn.as_deref(),
     ))
 }
 
@@ -588,7 +590,7 @@ async fn signed_conversation_window(
     // Older pages only extend the timeline; every client keeps the pins from
     // the first page and live events, so skip rebuilding them per scroll.
     let mut pins: Vec<Value> = Vec::new();
-    if before.is_none() {
+    if before.is_none() && after.is_none() {
         let rows: Vec<(Value, Option<i16>, Option<String>)> = sqlx::query_as("SELECT m.payload,u.avatar_id,u.display_name FROM public.messages m JOIN public.chat_sessions cs ON cs.id=m.session_id LEFT JOIN public.users u ON u.id=cs.user_id AND u.deleted_at IS NULL WHERE m.channel_id=$1 AND jsonb_typeof(m.payload->'pin')='object' ORDER BY (m.payload->>'pinSeq')::bigint DESC LIMIT 100")
             .bind(channel_id).fetch_all(&mut *tx).await.map_err(database_error)?;
         pins = rows
@@ -863,7 +865,7 @@ async fn set_pin(
     Path((channel, message)): Path<(String, String)>,
     headers: HeaderMap,
     Json(input): Json<PinInput>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<axum::response::Response, ApiError> {
     let chat = enabled(&state)?;
     let event = persist_pin(
         &chat.pool,
@@ -875,10 +877,10 @@ async fn set_pin(
     .await?;
     chat.wake.notify_one();
     // The pinned message leaves like any other: current pictures, fresh URLs.
-    Ok(Json(assets::sign_attachments(
-        with_pictures(&chat.pool, event).await,
+    Ok(crate::pictures::signed_json(
+        assets::sign_attachments(with_pictures(&chat.pool, event).await, chat.cdn.as_deref()),
         chat.cdn.as_deref(),
-    )))
+    ))
 }
 
 /// Single pre-publication boundary. Future replacement rules run here before
@@ -909,7 +911,7 @@ async fn send(
     Path(channel): Path<String>,
     headers: HeaderMap,
     Json(input): Json<SendInput>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<axum::response::Response, ApiError> {
     let chat = enabled(&state)?;
     let gif = input.gif.as_ref().map(crate::klipy::prepare).transpose()?;
     let (mut payload, avatar_asset) = send_message_with_gif(
@@ -947,7 +949,10 @@ async fn send(
     } else {
         with_pictures(&chat.pool, payload).await
     };
-    Ok(Json(assets::sign_attachments(payload, chat.cdn.as_deref())))
+    Ok(crate::pictures::signed_json(
+        assets::sign_attachments(payload, chat.cdn.as_deref()),
+        chat.cdn.as_deref(),
+    ))
 }
 
 /// Current pictures for a response that follows a committed change. Best
@@ -1604,12 +1609,27 @@ pub(crate) async fn send_as(
             .await
             .map_err(database_error)?;
     }
-    if let Some(user) = user_id
-        && space_id.is_none()
-    {
-        // Only for its members: a feedback-team visitor keeps no read marker.
-        sqlx::query("INSERT INTO public.direct_reads (channel_id,user_id,seq) SELECT $1,$2,$3 WHERE EXISTS(SELECT 1 FROM public.direct_conversations d WHERE d.channel_id=$1 AND $2 IN (d.low_user_id,d.high_user_id)) OR public.direct_group_member($1,$2) ON CONFLICT (channel_id,user_id) DO UPDATE SET seq=GREATEST(direct_reads.seq,EXCLUDED.seq)")
-                .bind(channel_id).bind(user).bind(seq).execute(&mut *tx).await.map_err(database_error)?;
+    let advances_direct_read = space_id.is_none() && (thread_root.is_none() || broadcast);
+    if let Some(user) = user_id {
+        if let Some((root_id, _)) = &thread_root {
+            // Replying in a thread advances the author's own thread read cursor.
+            sqlx::query(
+                "INSERT INTO public.thread_reads (thread_root_id, user_id, seq) VALUES ($1, $2, $3)
+                 ON CONFLICT (thread_root_id, user_id) DO UPDATE SET seq = GREATEST(thread_reads.seq, EXCLUDED.seq)",
+            )
+            .bind(*root_id)
+            .bind(user)
+            .bind(seq)
+            .execute(&mut *tx)
+            .await
+            .map_err(database_error)?;
+        }
+        if advances_direct_read {
+            // Only for its members: a feedback-team visitor keeps no read marker.
+            // Non-broadcast DM thread replies must not advance the main DM's read cursor.
+            sqlx::query("INSERT INTO public.direct_reads (channel_id,user_id,seq) SELECT $1,$2,$3 WHERE EXISTS(SELECT 1 FROM public.direct_conversations d WHERE d.channel_id=$1 AND $2 IN (d.low_user_id,d.high_user_id)) OR public.direct_group_member($1,$2) ON CONFLICT (channel_id,user_id) DO UPDATE SET seq=GREATEST(direct_reads.seq,EXCLUDED.seq)")
+                    .bind(channel_id).bind(user).bind(seq).execute(&mut *tx).await.map_err(database_error)?;
+        }
     }
     sqlx::query("INSERT INTO public.channel_events (channel_id, seq, payload) VALUES ($1,$2,$3)")
         .bind(channel_id).bind(seq).bind(json!({"type":"message.created","schemaVersion":1,"channelId":channel,"seq":seq.to_string(),"message":payload})).execute(&mut *tx).await.map_err(database_error)?;
@@ -1619,8 +1639,9 @@ pub(crate) async fn send_as(
         .execute(&mut *tx)
         .await
         .map_err(database_error)?;
-    // Sending in a DM read it up to here: the sender's phones follow.
-    let read_by = user_id.filter(|_| space_id.is_none());
+    // Sending in a DM (or broadcasting a DM thread reply) read it up to here:
+    // the sender's phones follow.
+    let read_by = user_id.filter(|_| advances_direct_read);
     Ok((payload, true, read_by))
 }
 
@@ -2042,9 +2063,24 @@ async fn persist_pin(
     Ok(event)
 }
 
+/// How many published events per channel to keep beyond `REPLAY_LIMIT` before
+/// the background pruner reclaims old operational replay rows.
+const CHANNEL_EVENTS_RETAIN_WINDOW: i64 = 5_000;
+const CHANNEL_EVENTS_PRUNE_BATCH: i64 = 2_000;
+const CHANNEL_EVENTS_PRUNE_INTERVAL: Duration = Duration::from_secs(15 * 60);
+
 /// API replicas claim disjoint outbox batches. Broker arrival order is not an
 /// ordering authority: gateways merge/replay the committed channel sequences.
 pub(crate) fn spawn_publisher(chat: Chat) {
+    let pruner_pool = chat.pool.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(CHANNEL_EVENTS_PRUNE_INTERVAL);
+        interval.tick().await;
+        loop {
+            interval.tick().await;
+            prune_published_events(&pruner_pool).await;
+        }
+    });
     tokio::spawn(async move {
         loop {
             match publish_pending(&chat).await {
@@ -2059,43 +2095,101 @@ pub(crate) fn spawn_publisher(chat: Chat) {
         }
     });
 }
+
+/// Reclaims old operational replay rows from `channel_events` that are both
+/// older than 24 hours and well behind `REPLAY_LIMIT` (`2000`) from the
+/// channel head, so the outbox table and its expression indexes stay bounded.
+async fn prune_published_events(pool: &PgPool) {
+    for _ in 0..8 {
+        let deleted = sqlx::query(
+            "DELETE FROM public.channel_events e
+             USING (
+                 SELECT e.channel_id, e.seq
+                 FROM public.channel_events e
+                 JOIN public.channels c ON c.id = e.channel_id
+                 WHERE e.published_at IS NOT NULL
+                   AND e.published_at < now() - interval '24 hours'
+                   AND e.seq <= c.last_seq - $1
+                 ORDER BY e.published_at ASC
+                 LIMIT $2
+             ) old
+             WHERE e.channel_id = old.channel_id AND e.seq = old.seq",
+        )
+        .bind(CHANNEL_EVENTS_RETAIN_WINDOW)
+        .bind(CHANNEL_EVENTS_PRUNE_BATCH)
+        .execute(pool)
+        .await;
+        match deleted {
+            Ok(result) if result.rows_affected() < CHANNEL_EVENTS_PRUNE_BATCH as u64 => break,
+            Ok(_) => continue,
+            Err(error) => {
+                tracing::warn!(
+                    event_name = "chat_outbox_prune_failed",
+                    %error,
+                    "failed to prune old channel_events rows"
+                );
+                break;
+            }
+        }
+    }
+}
+
 async fn publish_pending(chat: &Chat) -> Result<bool, ()> {
-    // Claim a batch and project it into forward destinations. When forwarding
-    // acquired destination locks or wrote projections, commit before the broker
-    // round trip so destination channel locks are never held across the network;
-    // otherwise reuse the single transaction directly.
-    let mut tx = chat.pool.begin().await.map_err(|_| ())?;
-    let mut rows: Vec<PendingEvent> = sqlx::query_as("SELECT e.channel_id,e.seq,e.payload,u.avatar_id,u.display_name FROM public.channel_events e LEFT JOIN public.messages m ON m.channel_id=e.channel_id AND m.external_id=e.payload->'message'->>'id' LEFT JOIN public.chat_sessions cs ON cs.id=m.session_id LEFT JOIN public.users u ON u.id=cs.user_id AND u.deleted_at IS NULL WHERE e.published_at IS NULL ORDER BY e.channel_id,e.seq LIMIT 64 FOR UPDATE OF e SKIP LOCKED")
-        .fetch_all(&mut *tx).await.map_err(|_| ())?;
-    if rows.is_empty() {
+    // Project forwards first WITHOUT holding `FOR UPDATE` on `channel_events`,
+    // preserving the global `spaces -> channels -> channel_events` lock order
+    // so deletions and forward projections can never deadlock.
+    let preview: Vec<PendingEvent> = sqlx::query_as(
+        "SELECT e.channel_id,e.seq,e.payload,u.avatar_id,u.display_name
+         FROM public.channel_events e
+         LEFT JOIN public.messages m ON m.channel_id=e.channel_id AND m.external_id=e.payload->'message'->>'id'
+         LEFT JOIN public.chat_sessions cs ON cs.id=m.session_id
+         LEFT JOIN public.users u ON u.id=cs.user_id AND u.deleted_at IS NULL
+         WHERE e.published_at IS NULL
+         ORDER BY e.channel_id,e.seq
+         LIMIT 64",
+    )
+    .fetch_all(&chat.pool)
+    .await
+    .map_err(|_| ())?;
+    if preview.is_empty() {
         return Ok(false);
     }
-    let projected = forwarding::project_events(&mut tx, &rows)
-        .await
-        .map_err(|_| ())?;
-    if projected {
-        tx.commit().await.map_err(|_| ())?;
-        // Reclaim exactly the projected rows that are still unpublished, so no
-        // event is published before its projection. Rows another replica claimed
-        // meanwhile are skipped; it projected them too.
-        tx = chat.pool.begin().await.map_err(|_| ())?;
-        let (channels, seqs): (Vec<i64>, Vec<i64>) = rows.iter().map(|row| (row.0, row.1)).unzip();
-        let reclaimed: HashSet<(i64, i64)> = sqlx::query_as::<_, (i64, i64)>(
-            "SELECT e.channel_id,e.seq FROM public.channel_events e
-             JOIN unnest($1::bigint[], $2::bigint[]) AS p(channel_id, seq) ON e.channel_id=p.channel_id AND e.seq=p.seq
-             WHERE e.published_at IS NULL FOR UPDATE OF e SKIP LOCKED",
-        )
-        .bind(&channels)
-        .bind(&seqs)
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(|_| ())?
-        .into_iter()
-        .collect();
-        rows.retain(|row| reclaimed.contains(&(row.0, row.1)));
-        if rows.is_empty() {
-            return Ok(true);
+    {
+        let mut project_tx = chat.pool.begin().await.map_err(|_| ())?;
+        if forwarding::project_events(&mut project_tx, &preview)
+            .await
+            .map_err(|_| ())?
+        {
+            project_tx.commit().await.map_err(|_| ())?;
         }
+    }
+    // Claim the exact unpublished rows, enrich them, and mark `published_at`
+    // in a short transaction that commits BEFORE the Valkey network round trip
+    // so DB connections and row locks are never held across broker I/O.
+    // Gateways also batch-poll `channels.last_seq` every 2s as an authoritative
+    // catchup backstop if the broker publish fails or drops.
+    let (preview_channels, preview_seqs): (Vec<i64>, Vec<i64>) =
+        preview.iter().map(|row| (row.0, row.1)).unzip();
+    let mut tx = chat.pool.begin().await.map_err(|_| ())?;
+    let rows: Vec<PendingEvent> = sqlx::query_as(
+        "SELECT e.channel_id,e.seq,e.payload,u.avatar_id,u.display_name
+         FROM public.channel_events e
+         JOIN unnest($1::bigint[], $2::bigint[]) AS p(channel_id, seq)
+           ON e.channel_id=p.channel_id AND e.seq=p.seq
+         LEFT JOIN public.messages m ON m.channel_id=e.channel_id AND m.external_id=e.payload->'message'->>'id'
+         LEFT JOIN public.chat_sessions cs ON cs.id=m.session_id
+         LEFT JOIN public.users u ON u.id=cs.user_id AND u.deleted_at IS NULL
+         WHERE e.published_at IS NULL
+         ORDER BY e.channel_id,e.seq
+         FOR UPDATE OF e SKIP LOCKED",
+    )
+    .bind(&preview_channels)
+    .bind(&preview_seqs)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|_| ())?;
+    if rows.is_empty() {
+        return Ok(true);
     }
     let count = rows.len();
     let mut publishes = redis::pipe();
@@ -2129,8 +2223,13 @@ async fn publish_pending(chat: &Chat) -> Result<bool, ()> {
             .arg(event.to_string())
             .ignore();
     }
-    // One pipelined round trip in claim order, then one UPDATE. Any failure
-    // rolls the whole claim back, exactly as a failure mid-loop did before.
+    sqlx::query("UPDATE public.channel_events e SET published_at = now() FROM unnest($1::bigint[], $2::bigint[]) AS p(channel_id, seq) WHERE e.channel_id = p.channel_id AND e.seq = p.seq")
+        .bind(&channels)
+        .bind(&seqs)
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| ())?;
+    tx.commit().await.map_err(|_| ())?;
     let mut generation = None;
     let published = tokio::time::timeout(BROKER_TIMEOUT, async {
         let (conn_gen, mut connection) = chat.broker_connection().await?;
@@ -2140,16 +2239,12 @@ async fn publish_pending(chat: &Chat) -> Result<bool, ()> {
     .await;
     if !matches!(published, Ok(Ok(()))) {
         chat.discard_broker_connection(generation).await;
-        return Err(());
+        tracing::warn!(
+            event_name = "chat_broker_publish_degraded",
+            count,
+            "outbox batch committed; broker publish failed (gateways will replay via head poll)"
+        );
     }
-    sqlx::query("UPDATE public.channel_events e SET published_at = now() FROM unnest($1::bigint[], $2::bigint[]) AS p(channel_id, seq) WHERE e.channel_id = p.channel_id AND e.seq = p.seq")
-        .bind(&channels)
-        .bind(&seqs)
-        .execute(&mut *tx)
-        .await
-        .map_err(|_| ())?;
-    // A crash here re-publishes, deliberately. Receivers deduplicate by sequence.
-    tx.commit().await.map_err(|_| ())?;
     crate::embeds::spawn(chat, jobs);
     tracing::info!(
         event_name = "chat_published",

@@ -73,6 +73,7 @@ JOIN public.users u ON u.id=author.user_id AND u.deleted_at IS NULL
 LEFT JOIN public.thread_reads tr ON tr.thread_root_id=m.thread_root_id AND tr.user_id=$1
 CROSS JOIN LATERAL (SELECT COALESCE(m.forward_source_id IS NULL AND (
     m.payload->'content'->'mentions' @> jsonb_build_array(jsonb_build_object('type','user','id',(SELECT external_id FROM public.users WHERE id=$1)))
+    OR m.payload->'replyTo'->'author'->>'id'=(SELECT external_id FROM public.users WHERE id=$1)
     OR (v.joined AND (m.thread_root_id IS NULL OR m.broadcast) AND (
         m.payload->'content'->'mentions' @> '[{"type":"everyone"}]'::jsonb
         OR m.payload->'content'->'mentions' @> '[{"type":"here"}]'::jsonb))),false) AS mentioned) mention

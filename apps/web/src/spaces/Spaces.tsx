@@ -6483,6 +6483,11 @@ export default function Spaces({
                 : undefined
         }
         // Visitors keep no read state in conversations they haven't joined.
+        initialDirectUnread={
+          directView && !visitView
+            ? { readSeq: directView.conversation.readSeq, lastSeq: directView.conversation.lastSeq }
+            : undefined
+        }
         onReadCursor={visitView ? undefined : directView ? readDirect : readSpaceChannel}
         onMarkUnread={visitView ? undefined : directView ? markDirectUnread : markChannelUnread}
         mentionMembers={

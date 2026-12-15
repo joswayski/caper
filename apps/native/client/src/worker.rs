@@ -1884,16 +1884,36 @@ fn manage<H: Host>(
                     }
                 }
             }
+            Ok(Command::ReadDirect { token, id, seq }) => {
+                let key = format!("dm:{id}");
+                let read = Command::ReadDirect { token, id, seq };
+                match channel_reads.get_mut(&key) {
+                    Some((sent, held)) if sent.elapsed() < CHANNEL_READ_SPACING => {
+                        *held = Some(read);
+                        continue;
+                    }
+                    _ => {
+                        channel_reads.insert(key, (Instant::now(), None));
+                        read
+                    }
+                }
+            }
             Ok(command) => {
                 // Mark unread moves the position back; a held read must not
                 // move it forward again.
-                if let Command::MarkUnread {
-                    target: crate::api::UnreadTarget::Channel { channel, .. },
-                    ..
-                } = &command
-                    && let Some((_, held)) = channel_reads.get_mut(channel)
-                {
-                    *held = None;
+                if let Command::MarkUnread { target, .. } = &command {
+                    let key = match target {
+                        crate::api::UnreadTarget::Channel { channel, .. } => Some(channel.clone()),
+                        crate::api::UnreadTarget::Direct { conversation } => {
+                            Some(format!("dm:{conversation}"))
+                        }
+                        crate::api::UnreadTarget::Thread { .. } => None,
+                    };
+                    if let Some(key) = key
+                        && let Some((_, held)) = channel_reads.get_mut(&key)
+                    {
+                        *held = None;
+                    }
                 }
                 command
             }

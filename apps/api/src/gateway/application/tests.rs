@@ -143,12 +143,30 @@ async fn local_fanout_does_not_wake_unrelated_channels() {
     let right = app.channel("right");
     let mut a = left.events.subscribe();
     let mut b = right.events.subscribe();
+    let mut a_ephemeral = left.ephemeral_events.subscribe();
+    let mut b_ephemeral = right.ephemeral_events.subscribe();
     let payload = json!({"type":"typing.updated","channelId":"right"});
     app.dispatch(payload.clone(), None);
-    let received = b.recv().await.unwrap();
+    let received = b_ephemeral.recv().await.unwrap();
     assert_eq!(
         serde_json::from_str::<Value>(&received.json).unwrap(),
         payload
+    );
+    assert!(matches!(
+        a_ephemeral.try_recv(),
+        Err(broadcast::error::TryRecvError::Empty)
+    ));
+    // Ephemeral traffic must never land on or evict the durable channel.
+    assert!(matches!(
+        b.try_recv(),
+        Err(broadcast::error::TryRecvError::Empty)
+    ));
+    let durable = json!({"type":"message.created","channelId":"right","seq":"1"});
+    app.dispatch(durable.clone(), None);
+    let received = b.recv().await.unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&received.json).unwrap(),
+        durable
     );
     assert!(matches!(
         a.try_recv(),

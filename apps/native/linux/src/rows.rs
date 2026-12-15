@@ -252,12 +252,18 @@ impl LinkCard {
             original,
         } = self
         else {
-            let pill = gtk::Label::builder()
-                .label("\u{1f512} Message you can\u{2019}t view")
-                .xalign(0.0)
-                .halign(gtk::Align::Start)
-                .css_classes(["link-card-locked", "muted", "small"])
-                .build();
+            let pill = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            pill.set_halign(gtk::Align::Start);
+            pill.add_css_class("link-card-locked");
+            let muted = crate::settings::active_theme().text.muted;
+            pill.append(&images.icon_image(Icon::Lock, &muted, 13));
+            pill.append(
+                &gtk::Label::builder()
+                    .label("Message you can\u{2019}t view")
+                    .xalign(0.0)
+                    .css_classes(["muted", "small"])
+                    .build(),
+            );
             return pill.upcast();
         };
         let card = gtk::Box::new(gtk::Orientation::Vertical, 4);
