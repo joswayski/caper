@@ -319,7 +319,7 @@ impl App {
         bar.unblock.set_visible(blocked);
         if let Some(peer) = request.and_then(|direct| direct.peer.as_ref()) {
             bar.text.set_markup(&format!(
-                "<b>{}</b> (@{}) wants to message you. You don't share a space.",
+                "<b>{}</b> (@{}) wants to message you.",
                 glib::markup_escape_text(&peer.display_name),
                 glib::markup_escape_text(&peer.username),
             ));

@@ -105,7 +105,7 @@ import kotlinx.coroutines.launch
     Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(buildAnnotatedString {
             withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = Text)) { append(peer.displayName) }
-            append(" (@${peer.username}) wants to message you. You don't share a space.")
+            append(" (@${peer.username}) wants to message you.")
         }, color = TextMuted, fontSize = 13.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Button({ working = true; error = null; viewModel.acceptRequest(request) { failed(it) } }, Modifier.heightIn(min = 48.dp), enabled = !working, shape = MaterialTheme.shapes.small, colors = primaryButtonColors()) { Text("Accept") }

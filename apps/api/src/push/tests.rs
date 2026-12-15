@@ -1024,7 +1024,21 @@ async fn direct(h: &Harness, from: &Person, username: &str) -> String {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{conversation}");
-    conversation["id"].as_str().unwrap().to_owned()
+    let id = conversation["id"].as_str().unwrap().to_owned();
+    // Every new DM is a request. People who share a space here stand for
+    // people who already talk, so the recipient has accepted it.
+    sqlx::query(
+        "UPDATE public.direct_conversations d SET accepted_at=now() FROM public.channels c
+         WHERE c.id=d.channel_id AND c.external_id=$1 AND d.accepted_at IS NULL
+           AND EXISTS(SELECT 1 FROM public.space_members a JOIN public.space_members b ON b.space_id=a.space_id
+                      WHERE a.user_id=d.low_user_id AND b.user_id=d.high_user_id
+                        AND a.deleted_at IS NULL AND b.deleted_at IS NULL)",
+    )
+    .bind(&id)
+    .execute(&h.workers.pool)
+    .await
+    .unwrap();
+    id
 }
 
 async fn expand(h: &Harness) {
@@ -3158,7 +3172,8 @@ async fn new_message_requests_notify_once_and_recheck_consent(pool: PgPool) {
                 .fetch_optional(&pool)
                 .await
                 .unwrap();
-        if matches!(case, "off" | "paused" | "shared" | "notes") {
+        // Sharing a space no longer skips the request, so "shared" alerts too.
+        if matches!(case, "off" | "paused" | "notes") {
             assert!(
                 notification.is_none(),
                 "{case} must not create request alerts"
@@ -3277,7 +3292,8 @@ async fn new_message_requests_notify_once_and_recheck_consent(pool: PgPool) {
             continue;
         } else {
             match case {
-                "accepted" => assert_eq!(
+                // A request from someone in your space is answered like any other.
+                "accepted" | "shared" => assert_eq!(
                     call(
                         &h.app,
                         "POST",

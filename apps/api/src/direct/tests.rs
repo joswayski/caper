@@ -711,12 +711,17 @@ async fn message_requests_blocks_and_privacy(pool: PgPool) {
     }
     assert_eq!(open("target0", "carol").await.0, StatusCode::OK);
 
-    // People who share a space skip the request.
+    // Sharing a space doesn't skip the request; the recipient's reply accepts it.
     let (code, shared) = open("alice", "carol").await;
     assert_eq!(code, StatusCode::OK);
-    assert_eq!(shared["status"], "accepted");
+    assert_eq!(shared["status"], "outgoing");
     assert!(shared["peer"]["avatarId"].is_number());
     let shared = shared["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        status("carol", shared.clone()).await.as_deref(),
+        Some("incoming")
+    );
+    assert_eq!(send("carol", shared.clone()).await.0, StatusCode::OK);
     assert_eq!(
         send("incomplete", shared.clone()).await.0,
         StatusCode::UNAUTHORIZED
@@ -919,10 +924,11 @@ async fn message_requests_blocks_and_privacy(pool: PgPool) {
         .execute(&pool)
         .await
         .unwrap();
+    // Sharing a space lets alice ask, but it's still a request.
     let (code, body) = open("alice", "dave").await;
     assert_eq!(
         (code, body["status"].as_str()),
-        (StatusCode::OK, Some("accepted"))
+        (StatusCode::OK, Some("outgoing"))
     );
     let alice_dave = body["id"].as_str().unwrap().to_owned();
     request(
@@ -1704,6 +1710,26 @@ async fn groups_admit_known_people_reuse_matching_members_and_end_access_on_leav
     accept_request(&mut pool.acquire().await.unwrap(), &cy_dm, users["cy"])
         .await
         .unwrap();
+    // Sharing a space isn't enough to add someone: they accepted a DM too.
+    for (from, name) in [
+        ("owner", "ann"),
+        ("owner", "bo"),
+        ("ann", "bo"),
+        ("owner", "x1"),
+        ("owner", "x2"),
+        ("owner", "x3"),
+        ("owner", "x4"),
+        ("owner", "x5"),
+        ("owner", "x6"),
+        ("owner", "x7"),
+    ] {
+        let dm = create_conversation(&pool, None, users[from], name)
+            .await
+            .unwrap();
+        accept_request(&mut pool.acquire().await.unwrap(), &dm, users[name])
+            .await
+            .unwrap();
+    }
     sqlx::query("INSERT INTO user_blocks (blocker_id,blocked_id) VALUES ($1,$2)")
         .bind(users["blocker"])
         .bind(users["owner"])
@@ -2003,7 +2029,7 @@ async fn call_records_start_answer_and_end_once(pool: PgPool) {
 #[ignore = "requires disposable Postgres DATABASE_URL"]
 async fn review_account_reaches_only_the_caper_team(pool: PgPool) {
     let mut users = std::collections::HashMap::new();
-    for name in ["review", "admin", "bob", "carol"] {
+    for name in ["review", "ana", "grok", "bob", "carol", "dave"] {
         let id: i64 = sqlx::query_scalar(
             "INSERT INTO users (external_id,username,display_name) VALUES ($1,$2,$2) RETURNING id",
         )
@@ -2014,11 +2040,11 @@ async fn review_account_reaches_only_the_caper_team(pool: PgPool) {
         .unwrap();
         users.insert(name, id);
     }
-    // A shared space accepts DMs automatically, as the official space does.
+    // Everyone shares a space, as everyone can share the official one.
     let space: i64 = sqlx::query_scalar(
         "INSERT INTO spaces (external_id,name,owner_id) VALUES ('official','Caper',$1) RETURNING id",
     )
-    .bind(users["admin"])
+    .bind(users["ana"])
     .fetch_one(&pool)
     .await
     .unwrap();
@@ -2031,12 +2057,22 @@ async fn review_account_reaches_only_the_caper_team(pool: PgPool) {
             .unwrap();
     }
     sqlx::query("INSERT INTO feedback_team (user_id) VALUES ($1)")
-        .bind(users["admin"])
+        .bind(users["ana"])
         .execute(&pool)
         .await
         .unwrap();
-    // Conversations the review account started before it was flagged.
+    // Conversations the review account started, and had accepted, before it
+    // was flagged.
     let spam = create_conversation(&pool, None, users["review"], "bob")
+        .await
+        .unwrap();
+    accept_request(&mut pool.acquire().await.unwrap(), &spam, users["bob"])
+        .await
+        .unwrap();
+    let carol = create_conversation(&pool, None, users["review"], "carol")
+        .await
+        .unwrap();
+    accept_request(&mut pool.acquire().await.unwrap(), &carol, users["carol"])
         .await
         .unwrap();
     let (group, _) = groups::create_group(
@@ -2087,8 +2123,8 @@ async fn review_account_reaches_only_the_caper_team(pool: PgPool) {
     // Neither side can start a new conversation. The reviewer is told why;
     // everyone else gets the usual refusal.
     for (from, to, code) in [
-        ("review", "carol", "dm_review_account"),
-        ("carol", "review", "dm_not_accepted"),
+        ("review", "dave", "dm_review_account"),
+        ("dave", "review", "dm_not_accepted"),
     ] {
         let error = create_conversation(&pool, None, users[from], to)
             .await
@@ -2099,7 +2135,7 @@ async fn review_account_reaches_only_the_caper_team(pool: PgPool) {
             "{from} -> {to}"
         );
     }
-    for (owner, target) in [("review", "carol"), ("carol", "review")] {
+    for (owner, target) in [("review", "dave"), ("dave", "review")] {
         let code = if owner == "review" {
             "dm_review_account"
         } else {
@@ -2126,24 +2162,49 @@ async fn review_account_reaches_only_the_caper_team(pool: PgPool) {
         assert_eq!(send(dm, users[user]).await, Err(Some(code)), "{user}");
         assert!(!call(dm, users[user]).await, "{user} called");
     }
-    // The Caper team, through admins or the team alias, stays reachable.
-    let admin = create_conversation(&pool, None, users["review"], "admin")
-        .await
-        .unwrap();
-    let admin = channel(admin).await;
-    assert_eq!(send(admin, users["review"]).await, Ok(()));
-    assert_eq!(send(admin, users["admin"]).await, Ok(()));
-    assert!(call(admin, users["review"]).await);
-    assert!(
-        groups::create_group(&pool, users["review"], &[users["admin"]], None, true)
+    // Admins and the owner's @grok stay reachable once they accept.
+    for name in ["ana", "grok"] {
+        let dm = create_conversation(&pool, None, users["review"], name)
             .await
-            .is_ok()
+            .unwrap();
+        let dm = channel(dm).await;
+        assert_eq!(send(dm, users["review"]).await, Ok(()));
+        assert!(!call(dm, users["review"]).await, "{name} has not accepted");
+        assert_eq!(send(dm, users[name]).await, Ok(()));
+        assert!(call(dm, users["review"]).await, "{name}");
+    }
+    assert!(
+        groups::create_group(
+            &pool,
+            users["review"],
+            &[users["ana"], users["grok"]],
+            None,
+            true
+        )
+        .await
+        .is_ok()
     );
-    // Everyone else is unaffected.
+    // Everyone else can still reach each other, through a request even when
+    // they share a space: no call rings until it is accepted.
     let bob_carol = create_conversation(&pool, None, users["bob"], "carol")
         .await
         .unwrap();
     let bob_carol = channel(bob_carol).await;
     assert_eq!(send(bob_carol, users["bob"]).await, Ok(()));
-    assert!(call(bob_carol, users["carol"]).await);
+    assert!(!call(bob_carol, users["bob"]).await);
+    assert_eq!(
+        groups::create_group(
+            &pool,
+            users["bob"],
+            &[users["carol"], users["dave"]],
+            None,
+            true
+        )
+        .await
+        .unwrap_err()
+        .code,
+        Some("group_not_allowed")
+    );
+    assert_eq!(send(bob_carol, users["carol"]).await, Ok(()));
+    assert!(call(bob_carol, users["bob"]).await);
 }

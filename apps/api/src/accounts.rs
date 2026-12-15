@@ -69,6 +69,7 @@ impl Default for ReservedUsernames {
                 "caperchat",
                 "aaron",
                 "joswayski",
+                "grok",
                 // Special @mentions; an account with these names could never be mentioned.
                 "everyone",
                 "here",

@@ -100,7 +100,7 @@ final class MessageRequestsTests: XCTestCase {
         let body = try JSONSerialization.jsonObject(with: JSONEncoder().encode(PrivacySettings(directMessages: .nobody))) as? [String: String]
         XCTAssertEqual(body, ["directMessages": "nobody"], "PUT sends exactly one field")
         XCTAssertEqual(DirectMessagePrivacy.allCases.map(\.title), ["Anyone", "People in my spaces", "No one new"])
-        XCTAssertEqual(DirectMessagePrivacy.anyone.detail, "People outside your spaces will send a message request first.")
+        XCTAssertEqual(DirectMessagePrivacy.anyone.detail, "New conversations start as message requests.")
         XCTAssertEqual(DirectMessagePrivacy.nobody.detail, "Existing conversations stay open.")
         XCTAssertNil(DirectMessagePrivacy.spaces.detail)
         XCTAssertEqual(PrivacySettings.deleteAccountURL.absoluteString, "https://caper.chat/privacy#delete-account")
@@ -151,7 +151,7 @@ final class MessageRequestsTests: XCTestCase {
     func testCopyAndErrorMapping() {
         let peer = DirectMessagePeer(id: "stranger0001", username: "jordan", displayName: "Jordan", avatarId: 412)
         let prompt = MessageRequests.prompt(for: peer)
-        XCTAssertEqual(prompt.name + prompt.detail, "Jordan (@jordan) wants to message you. You don't share a space.")
+        XCTAssertEqual(prompt.name + prompt.detail, "Jordan (@jordan) wants to message you.")
         XCTAssertEqual(MessageRequests.waitingNotice(for: peer), "Waiting for @jordan to accept. They'll see your messages when they do.")
         XCTAssertEqual(MessageRequests.blockedNotice(for: peer), "You blocked @jordan.")
         XCTAssertEqual(DirectMessageErrors.message(code: "dm_not_accepted"), "This person isn't accepting direct messages.")

@@ -6,7 +6,7 @@ import { getDirectPrivacy, setDirectPrivacy, type DirectPrivacy } from "../space
 import "./privacy.css";
 
 const choices: Array<{ value: DirectPrivacy; label: string; hint?: string }> = [
-  { value: "anyone", label: "Anyone", hint: "People outside your spaces will send a message request first." },
+  { value: "anyone", label: "Anyone", hint: "New conversations start as message requests." },
   { value: "spaces", label: "People in my spaces" },
   { value: "nobody", label: "No one new", hint: "Existing conversations stay open." },
 ];

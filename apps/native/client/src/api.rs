@@ -2648,7 +2648,7 @@ fn checked(response: Response) -> Result<Response, ApiError> {
         Some("dm_not_accepted") => "This person isn't accepting direct messages.".into(),
         Some("dm_blocked") => "You blocked this person. Unblock them to message them.".into(),
         Some("dm_review_account") => {
-            "This review account can only message @caper, not other people.".into()
+            "This review account can only message the Caper team. Please message @grok.".into()
         }
         // Only for display: callers branch on `status` and `code`, never this text.
         _ => body
@@ -3617,7 +3617,7 @@ mod tests {
             (
                 "POST /api/dms/groups",
                 "403 Forbidden",
-                r#"{"error":"you can add people you share a space or a DM with","code":"group_not_allowed"}"#,
+                r#"{"error":"you can add people you already have a DM with","code":"group_not_allowed"}"#,
             ),
             (
                 "PATCH /api/dms/grp0000000001/group",
@@ -3718,7 +3718,7 @@ mod tests {
         assert_eq!(refused.code.as_deref(), Some("group_not_allowed"));
         assert_eq!(
             refused.message,
-            "You can add people you share a space or a DM with."
+            "You can add people you already have a DM with."
         );
         api.rename_group("account", "grp0000000001", Some("  "))
             .unwrap();

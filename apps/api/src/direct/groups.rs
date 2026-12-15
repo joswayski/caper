@@ -1,6 +1,6 @@
 //! Group DMs: one account-level conversation for up to ten people.
 //!
-//! Any member adds people they share a space or an accepted DM with (there are
+//! Any member adds people they have an accepted DM with (there are
 //! no group message requests), renames the group and leaves. Only the owner,
 //! who started it, removes others; when the owner leaves, the longest-standing
 //! member takes over. Starting a group with exactly the people of an existing
@@ -37,7 +37,7 @@ pub(super) fn routes() -> Router<AppState> {
 fn not_allowed() -> ApiError {
     ApiError::new(
         StatusCode::FORBIDDEN,
-        "you can add people you share a space or a DM with",
+        "you can add people you already have a DM with",
     )
     .with_code("group_not_allowed")
 }
@@ -144,9 +144,7 @@ async fn admit(connection: &mut PgConnection, user: i64, targets: &[i64]) -> Res
                     EXISTS(SELECT 1 FROM public.user_blocks WHERE blocker_id=t.target AND blocked_id=$1 AND deleted_at IS NULL),
                     NOT public.direct_contact_allowed($1,t.target),
                     (SELECT review_account FROM public.users WHERE id=$1),
-                    EXISTS(SELECT 1 FROM public.space_members a JOIN public.space_members b ON b.space_id=a.space_id JOIN public.spaces s ON s.id=a.space_id
-                           WHERE a.user_id=$1 AND b.user_id=t.target AND a.deleted_at IS NULL AND b.deleted_at IS NULL AND s.deleted_at IS NULL AND NOT s.demo)
-                    OR EXISTS(SELECT 1 FROM public.direct_conversations d JOIN public.channels c ON c.id=d.channel_id AND c.deleted_at IS NULL
+                    EXISTS(SELECT 1 FROM public.direct_conversations d JOIN public.channels c ON c.id=d.channel_id AND c.deleted_at IS NULL
                            WHERE d.low_user_id=LEAST($1::bigint,t.target) AND d.high_user_id=GREATEST($1::bigint,t.target) AND d.accepted_at IS NOT NULL),
                     u.dm_policy
              FROM unnest($2::bigint[]) WITH ORDINALITY AS t(target, ord)

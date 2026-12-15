@@ -2588,7 +2588,7 @@ export async function startFixture({
         const known = accounts.filter((account) => account.id !== user.id && names.includes(account.username));
         if (known.length !== names.filter((name) => name !== user.username).length)
           return json(response, 403, {
-            error: "you can add people you share a space or a DM with",
+            error: "you can add people you already have a DM with",
             code: "group_not_allowed",
           });
         if (known.length < 2) return reject(response, 400, "add at least two people to start a group");

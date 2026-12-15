@@ -1552,7 +1552,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         replaceGroup(updated); done()
     }
 
-    /** Any member adds people they share a space or a DM with, up to [GROUP_MEMBER_LIMIT]. */
+    /** Any member adds people they have an accepted DM with, up to [GROUP_MEMBER_LIMIT]. */
     fun addGroupMember(conversation: DirectConversation, username: String, done: () -> Unit, failed: (String) -> Unit) = accountRequest(failed) { token, request ->
         val updated = api.addGroupMembers(token, conversation.id, listOf(username))
         if (request != accountGeneration) return@accountRequest

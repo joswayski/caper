@@ -6,7 +6,7 @@ public enum DirectMessageStatus: String, Codable, Sendable {
     case accepted
     /// You started it and they have not accepted; they see it as a request.
     case outgoing
-    /// A request to you from someone you share no space with.
+    /// A request to you from someone you have no accepted DM with.
     case incoming
 }
 
@@ -40,7 +40,7 @@ public enum DirectMessagePrivacy: String, Codable, CaseIterable, Identifiable, S
     }
     public var detail: String? {
         switch self {
-        case .anyone: return "People outside your spaces will send a message request first."
+        case .anyone: return "New conversations start as message requests."
         case .spaces: return nil
         case .nobody: return "Existing conversations stay open."
         }
@@ -91,7 +91,7 @@ public struct BlockTarget: Equatable, Identifiable, Sendable {
 enum DirectMessageErrors {
     static let notAccepted = "This person isn't accepting direct messages."
     static let blocked = "You blocked this person. Unblock them to message them."
-    static let reviewAccount = "This review account can only message @caper, not other people."
+    static let reviewAccount = "This review account can only message the Caper team. Please message @grok."
 
     /// The client's wording for the DM privacy and block error codes.
     static func message(code: String?) -> String? {
@@ -127,7 +127,7 @@ enum MessageRequests {
     }
 
     static func prompt(for peer: DirectMessagePeer) -> (name: String, detail: String) {
-        (peer.displayName, " (@\(peer.username)) wants to message you. You don't share a space.")
+        (peer.displayName, " (@\(peer.username)) wants to message you.")
     }
 
     static func waitingNotice(for peer: DirectMessagePeer) -> String {

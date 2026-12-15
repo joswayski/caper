@@ -79,13 +79,13 @@ internal const val DM_REVIEW_ACCOUNT = "dm_review_account"
 internal fun directMessageError(code: String?): String? = when (code) {
     DM_NOT_ACCEPTED -> "This person isn't accepting direct messages."
     DM_BLOCKED -> "You blocked this person. Unblock them to message them."
-    DM_REVIEW_ACCOUNT -> "This review account can only message @caper, not other people."
+    DM_REVIEW_ACCOUNT -> "This review account can only message the Caper team. Please message @grok."
     else -> null
 }
 
 /** The DM privacy choices, in display order: value, label, optional explanation. */
 internal val directPrivacyOptions = listOf(
-    Triple("anyone", "Anyone", "People outside your spaces will send a message request first."),
+    Triple("anyone", "Anyone", "New conversations start as message requests."),
     Triple("spaces", "People in my spaces", null),
     Triple("nobody", "No one new", "Existing conversations stay open."),
 )

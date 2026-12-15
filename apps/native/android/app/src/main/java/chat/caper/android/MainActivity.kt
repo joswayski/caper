@@ -6483,7 +6483,7 @@ private val mascotVectors = android.util.LruCache<Int, ImageVector>(64)
                 }
             }
         }
-        Text("You can add people you share a space or a DM with.", color = TextMuted, fontSize = 11.sp)
+        Text("You can add people you already have a DM with.", color = TextMuted, fontSize = 11.sp)
         error?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = ErrorText, fontSize = 12.sp) }
         group.members.forEach { member ->
             key(member.id) {

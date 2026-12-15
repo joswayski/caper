@@ -8453,7 +8453,7 @@ struct MessageRequestsList: View {
                     Spacer()
                 }
                 Text("Message requests").font(CaperTheme.font(15, weight: .bold)).padding(.bottom, 4)
-                Text("From people you don't share a space with. Accept to reply.")
+                Text("People who want to message you. Accept to reply.")
                     .font(CaperTheme.font(11)).foregroundStyle(CaperTheme.muted).padding(.bottom, 8)
                     .fixedSize(horizontal: false, vertical: true)
             }

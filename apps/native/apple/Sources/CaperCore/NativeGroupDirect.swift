@@ -18,7 +18,7 @@ public enum GroupDirect {
     public static let startNew = "Start a new group"
     public static let settingsTitle = "Group settings"
     public static let nameGuidance = "Leave it empty to show members’ names. Everyone in the group sees it."
-    public static let addGuidance = "You can add people you share a space or a DM with."
+    public static let addGuidance = "You can add people you already have a DM with."
     public static let leaveDetail = "You’ll stop getting its messages and it leaves your list. Your messages stay, and anyone in the group can add you back."
 
     public static func leaveTitle(_ conversation: DirectMessageConversation?) -> String {

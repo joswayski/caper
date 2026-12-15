@@ -771,7 +771,7 @@ impl Bar {
     pub fn text(&self) -> String {
         match self.kind {
             BarKind::Request => format!(
-                "{} (@{}) wants to message you. You don't share a space.",
+                "{} (@{}) wants to message you.",
                 self.name, self.username
             ),
             BarKind::Blocked => format!("You blocked @{}.", self.username),

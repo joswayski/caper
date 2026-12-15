@@ -45,7 +45,7 @@ fn not_accepting() -> ApiError {
 fn review_account_limited() -> ApiError {
     ApiError::new(
         StatusCode::FORBIDDEN,
-        "This review account can only message @caper, not other people.",
+        "This review account can only message the Caper team. Please message @grok.",
     )
     .with_code("dm_review_account")
 }
@@ -346,13 +346,14 @@ async fn create_conversation(
             });
         }
         // The Caper account takes every conversation; the team answers.
+        // Anyone else gets a request, even from someone in their spaces.
         if team {
             true
         } else {
             if they_blocked || policy == "nobody" || (policy == "spaces" && !shared) {
                 return Err(not_accepting());
             }
-            shared
+            false
         }
     };
     // Only conversations this account started count, so strangers' requests
@@ -391,7 +392,7 @@ async fn create_conversation(
 /// Username lookups an account may make starting DMs in an hour, shared across
 /// API replicas and counting failed lookups. Opening an existing conversation
 /// from the list doesn't come through here.
-const LOOKUPS_PER_HOUR: i32 = 60;
+const LOOKUPS_PER_HOUR: i32 = 300;
 
 async fn lookup_rate_limit(pool: &PgPool, user: i64) -> Result<(), ApiError> {
     lookup_rate_limit_n(pool, user, 1).await

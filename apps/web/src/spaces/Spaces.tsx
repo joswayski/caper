@@ -1835,7 +1835,7 @@ function ManageChannelDialog({
 /**
  * Starts a DM with one person, or a group with several. Chosen people become
  * pills inside the field, ahead of the text you type next. Anyone can be found
- * by exact username for a DM; groups take people you share a space or DM with,
+ * by exact username for a DM; groups take people you have an accepted DM with,
  * and the server refuses anyone else.
  */
 function StartDirectDialog({
@@ -2155,7 +2155,7 @@ function GroupSettingsDialog({
           </button>
           {matches.list}
         </form>
-        <p className="channel-name-guidance">You can add people you share a space or a DM with.</p>
+        <p className="channel-name-guidance">You can add people you already have a DM with.</p>
         {error && (
           <p className="space-form-error" role="alert">
             {error}
@@ -2336,8 +2336,7 @@ function RequestBar({
   return (
     <div className="direct-request-bar" role="group" aria-label="Message request">
       <p>
-        <strong>{conversation.peer.displayName}</strong> (@{conversation.peer.username}) wants to message you. You don’t
-        share a space.
+        <strong>{conversation.peer.displayName}</strong> (@{conversation.peer.username}) wants to message you.
       </p>
       <div>
         <button type="button" className="primary" disabled={!!pending} onClick={() => run("accept", onAccept)}>

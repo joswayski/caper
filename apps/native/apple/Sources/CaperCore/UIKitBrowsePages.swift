@@ -82,7 +82,7 @@ import Observation
         var content: [UIView] = [back, UIKitMessageDialog.label(isFeedback
             ? (archived ? FeedbackInbox.archivedTitle : FeedbackInbox.title) : "Message requests", size: 15, bold: true)]
         if !isFeedback || !archived {
-            content.append(UIKitMessageDialog.label(isFeedback ? FeedbackInbox.subtitle : "From people you don't share a space with. Accept to reply.", size: 11))
+            content.append(UIKitMessageDialog.label(isFeedback ? FeedbackInbox.subtitle : "People who want to message you. Accept to reply.", size: 11))
         }
         var next: [String: BrowseInboxButton] = [:]
         if isFeedback {

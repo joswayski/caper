@@ -454,7 +454,7 @@ pub enum DirectStatus {
     Accepted,
     /// You started it; they have not accepted yet.
     Outgoing,
-    /// A request to you from someone you share no space with.
+    /// A request to you from someone you have no accepted DM with.
     Incoming,
 }
 
@@ -492,7 +492,7 @@ pub const GROUP_EMPTY_NOTE: &str = "Only the people in this group can read it.";
 pub const GROUP_NAME_NOTE: &str =
     "Leave it empty to show members’ names. Everyone in the group sees it.";
 /// Under the Group settings username field.
-pub const GROUP_ADD_NOTE: &str = "You can add people you share a space or a DM with.";
+pub const GROUP_ADD_NOTE: &str = "You can add people you already have a DM with.";
 /// The Group settings username field once the group is full.
 pub const GROUP_FULL_PLACEHOLDER: &str = "Groups hold up to 10 people";
 /// In the "Leave <title>?" confirmation.
@@ -607,7 +607,7 @@ pub const DM_PRIVACY: [(&str, &str, Option<&str>); 3] = [
     (
         "anyone",
         "Anyone",
-        Some("People outside your spaces will send a message request first."),
+        Some("New conversations start as message requests."),
     ),
     ("spaces", "People in my spaces", None),
     (

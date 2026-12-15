@@ -3902,8 +3902,8 @@ Cloudflare resources: Realtime SFU app `caper-voice-mvp`
 | `DATABASE_ALLOW_INSECURE` | Local development only; set by Compose for the private `postgres` service. |
 | `AUTH_SECRET` | API-only random secret of at least 32 bytes. Enables account login and HMAC-protects low-entropy codes/IP rate-limit keys. Keep stable across replicas. |
 | `DEBUG_USERS` | Optional comma-separated username allowlist for client diagnostics. Exact case-insensitive matches; blank disables. Restart the API after changes; open tabs pick it up when refocused or when Settings opens. |
-| `RESERVED_USERNAMES` | Optional comma-separated additional usernames that `/api/account/profile` cannot newly assign. `caper`, `capers`, `admin`, `admins`, `administrator`, `administrators`, `mod`, `mods`, `moderator`, `moderators`, `support`, `feedback`, `security`, `staff`, `official`, `system`, `team`, `trust`, `safety`, `caper_support`, `caper_feedback`, `jose`, `caperchat`, `aaron`, `joswayski`, `everyone` and `here` are always reserved. Existing owners may keep a reserved username. Restart all API replicas after changes. |
-| `AUTH_REVIEW_EMAIL`, `AUTH_REVIEW_CODE` | Optional pair for App Store and Google Play reviewers. Set both or neither (startup fails otherwise). Requesting a code for that address emails nothing, and the fixed 6-character code (sign-in alphabet, no `0`, `O`, `1`, `I`, `L`, `U` or `V`) completes the normal single-use challenge with the usual limits. That account (`users.review_account`, flagged at startup and sign-in) can DM, group or call only admins (`feedback_team`) and the team account; it gets 403 `dm_review_account` ("This review account can only message @caper, not other people.") for anyone else, including in DMs it opened earlier, and they get `dm_not_accepted` trying to reach it. Rotate the code if it leaks. |
+| `RESERVED_USERNAMES` | Optional comma-separated additional usernames that `/api/account/profile` cannot newly assign. `caper`, `capers`, `admin`, `admins`, `administrator`, `administrators`, `mod`, `mods`, `moderator`, `moderators`, `support`, `feedback`, `security`, `staff`, `official`, `system`, `team`, `trust`, `safety`, `caper_support`, `caper_feedback`, `jose`, `caperchat`, `aaron`, `joswayski`, `grok`, `everyone` and `here` are always reserved. Existing owners may keep a reserved username. Restart all API replicas after changes. |
+| `AUTH_REVIEW_EMAIL`, `AUTH_REVIEW_CODE` | Optional pair for App Store and Google Play reviewers. Set both or neither (startup fails otherwise). Requesting a code for that address emails nothing, and the fixed 6-character code (sign-in alphabet, no `0`, `O`, `1`, `I`, `L`, `U` or `V`) completes the normal single-use challenge with the usual limits. That account (`users.review_account`, flagged at startup and sign-in) can DM, group or call only admins (`feedback_team`) and the team account; it gets 403 `dm_review_account` ("This review account can only message the Caper team. Please message @grok.") for anyone else, including in DMs it opened earlier, and they get `dm_not_accepted` trying to reach it. Rotate the code if it leaks. |
 | `AUTH_CODE_ATTEMPTS` | Attempts per code; default `3`, allowed `1`–`10` |
 | `AUTH_EMAIL_15M_LIMIT` | Code requests per email from one source in 15 minutes; default `3` |
 | `AUTH_EMAIL_DAILY_LIMIT` | Code requests per email from one source in 24 hours; default `24` |
@@ -5221,7 +5221,7 @@ Lists refresh every 15 seconds; the open conversation receives live messages.
 Unread means the head is beyond the account's read cursor (account-wide, not per
 device). New conversations are limited to 20/minute and 1,000 per initiating
 account (requests others start with you don't count) and require a completed
-profile (403 `complete profile required`). Each account may start at most 60 an
+profile (403 `complete profile required`). Each account may start at most 300 an
 hour by username, counting lookups that find no one or a person not accepting DMs
 (429 `too many conversations; try again later`).
 
@@ -5233,7 +5233,7 @@ first person makes a one-to-one DM, and adding more makes it a group. Starting a
 group with exactly the members of one you're already in offers **Open** it or
 **Start a new group** (the API reopens the most recently active match unless the
 request says `new`). There are no group message requests: you can bring in only
-people you share an active space or an accepted DM with, and nobody who blocked
+people you have an accepted DM with, and nobody who blocked
 you, you blocked, or chose **No one new**. The Caper team account can't be added.
 
 Any member renames the group (an empty name shows the other members' names in
@@ -5342,8 +5342,8 @@ ends it with `message.call`. Its media still answers `no live SFU`.
 
 ### Message requests, blocking and DM privacy
 
-Anyone can start a DM by exact username. People who share an active space get a
-normal conversation. Anyone else's first DM is a **message request**: the sender
+Anyone can start a DM by exact username. Every new DM is a **message request**,
+even between people who share a space (only the Caper team account skips it): the sender
 sees "Waiting for @name to accept" above an enabled composer and can keep writing;
 the recipient sees one **Message requests** row with a count at the top of their DM
 list. A request never adds to unread dots, badges or sounds. Opening one shows its
@@ -5380,8 +5380,8 @@ Unblocking keeps the record (`deleted_at`). The web Edit profile dialog and
 Apple, Settings on Rust desktop), list **Blocked accounts** with **Unblock** and
 hold **Who can start a DM with you**:
 
-- **Anyone** (default): people outside your spaces send a request.
-- **People in my spaces**: only people who share an active space.
+- **Anyone** (default): anyone can send a request.
+- **People in my spaces**: only people who share an active space can send a request.
 - **No one new**: nobody can start a new conversation; existing ones stay open.
 
 The same settings end with **Delete account → How to delete your account**, which

@@ -1805,7 +1805,7 @@ public final class AppModel {
         replaceGroup(updated)
     }
 
-    /// Any member adds people they share a space or an accepted DM with.
+    /// Any member adds people they have an accepted DM with.
     public func addGroupMembers(id: String, usernames: [String]) async throws {
         let attempt = generation
         let updated = try await fetchingProfiles({ try await api.addGroupMembers(id: id, usernames: usernames) }, people: { $0.profiles })
