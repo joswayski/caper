@@ -1104,6 +1104,10 @@ impl DeformedBody {
     }
 }
 
+/// Maximum length (in points) of the tapered directional comet tail once a space
+/// or channel has scrolled far off-screen.
+const OFFSCREEN_TAIL_MAX: f32 = 145.0;
+
 struct NavScene<'a> {
     f: &'a NavFrame<'a>,
     pixel: f32,
@@ -1113,17 +1117,22 @@ struct NavScene<'a> {
     has_footer: bool,
     sp_pres: f32,
     sp_vanish: f32,
+    sp_body_vis: f32,
     row_pres: f32,
-    sp_in_view: f32,
-    row_in_view: f32,
-    sp_off: f32,
+    row_vanish_total: f32,
+    row_body_vis: f32,
+    off_top: f32,
+    off_bot: f32,
     sp_off_frac: f32,
     sp_off_bot: bool,
-    row_off: f32,
+    sp_tail_dir: f32,
+    sp_room: f32,
     row_off_frac: f32,
     row_off_bot: bool,
+    row_tail_dir: f32,
+    row_room: f32,
+    active_off_frac: f32,
     goo_soft: f32,
-    dir: f32,
     row_below_foot: f32,
     space_body: DeformedBody,
     row_body: DeformedBody,
@@ -1134,13 +1143,15 @@ struct NavScene<'a> {
     x_right: f32,
     y_s: f32,
     y_c: f32,
-    y_mid_s: f32,
-    y_mid_c: f32,
+    y_elbow_s: f32,
+    y_elbow_mid_s: f32,
+    y_elbow_c: f32,
+    y_elbow_mid_c: f32,
     y_vein_a: f32,
     y_vein_b: f32,
+    draw_space_bend: bool,
+    draw_row_bend: bool,
     draw_vein: bool,
-    y_s_clamp: f32,
-    y_c_clamp: f32,
     conduit_thick: f32,
     k_join: f32,
     center_x: f32,
@@ -1162,8 +1173,10 @@ struct NavLine {
     row_off: f32,
     sp_along: f32,
     row_along: f32,
+    along_max: f32,
+    tail_fade: f32,
     conduit_thick: f32,
-    foot_fade: f32,
+    rail_view_mask: f32,
     above_row_foot: f32,
     sidebar_mask_y: f32,
     shadows: Vec<(f32, f32)>,
@@ -1200,28 +1213,35 @@ impl<'a> NavScene<'a> {
         let sp_pres = f.space_presence.clamp(0.0, 1.0);
         let row_pres = f.row_presence.clamp(0.0, 1.0);
 
-        // Continuous off-screen visibility ramps; keep the bottom ramp gradual even with a pinned footer.
-        let bot_margin = if has_footer { 95.0 } else { 135.0 };
-        let sp_in_view = smoothstep(rail_top - 135.0, rail_top + 26.0, f.space_y)
-            * (1.0 - smoothstep(rail_bottom - 10.0, rail_bottom + bot_margin, f.space_y));
-        let row_in_view = smoothstep(f.header_height - 125.0, f.header_height + 22.0, f.row_y)
-            * (1.0 - smoothstep(f.stage_height - 22.0, f.stage_height + 125.0, f.row_y));
-        let sp_foot_vis = if has_footer {
-            1.0 - smoothstep(
-                rail_bottom + f.tile_half * 0.5,
-                rail_bottom + f.tile_half + 42.0,
-                f.space_y,
-            )
-        } else {
-            1.0
-        };
+        let y_s = f.space_y;
+        let y_c = f.row_y;
+
+        // Off-screen progression relative to each element's actual scroll viewport:
+        // space tiles live in [rail_top, rail_bottom]; channel/DM rows live in [header_height, stage_height].
+        let off_top = (rail_top + f.tile_half * 0.25 - y_s).max(0.0);
+        let off_bot = (y_s - (rail_bottom - f.tile_half * 0.25)).max(0.0);
+        let sp_off = off_top.max(off_bot);
+        let sp_off_bot = off_bot > off_top;
+        let sp_off_frac = smoothstep(0.0, f.tile_half * 2.0, sp_off);
+        let sp_far = smoothstep(f.tile_half * 0.5, f.tile_half * 4.5, sp_off);
+        let sp_body_vis = 1.0 - smoothstep(f.tile_half * 1.35, f.tile_half * 2.45, sp_off);
         let sp_vanish = {
-            let gone = 1.0 - sp_foot_vis;
+            let gone = 1.0 - sp_body_vis;
             (NAV_MARGIN + 8.0) * gone * gone * gone
         };
+
+        let r_off_top = (f.header_height + 8.0 - y_c).max(0.0);
+        let r_off_bot = (y_c - (f.stage_height - 8.0)).max(0.0);
+        let row_off = r_off_top.max(r_off_bot);
+        let row_off_bot = r_off_bot > r_off_top;
+        let row_off_frac = smoothstep(0.0, 44.0, row_off);
+        let row_far = smoothstep(12.0, 96.0, row_off);
+        let row_body_vis = 1.0 - smoothstep(22.0, 52.0, row_off);
+        let row_vanish_total = row_vanish(row_pres * row_body_vis);
+
+        let active_off_frac = sp_off_frac.max(row_off_frac);
         let row_below_foot = if has_footer {
-            smoothstep(rail_bottom - 14.0, rail_bottom + 4.0, f.row_y)
-                * (1.0 - smoothstep(rail_bottom - 22.0, rail_bottom + 16.0, f.space_y))
+            smoothstep(rail_bottom - 14.0, rail_bottom + 4.0, y_c) * (1.0 - sp_off_frac)
         } else {
             0.0
         };
@@ -1257,71 +1277,126 @@ impl<'a> NavScene<'a> {
         );
 
         let pair_vis = sp_pres * row_pres;
-        let y_s = f.space_y;
-        let y_c = f.row_y;
         let x_left_raw = f.space_x + sp_hw - 4.0;
-        let x_right = f.row_x - r_hw + 5.0;
-        let seam_x = (f.rail_width - 0.5).clamp(x_left_raw.min(x_right), x_left_raw.max(x_right));
-        let x_left = if has_footer {
-            mix(
-                x_left_raw,
-                seam_x,
-                smoothstep(rail_bottom - 22.0, rail_bottom - 2.0, y_s),
-            )
-        } else {
-            x_left_raw
-        };
+        let x_right_raw = f.row_x - r_hw + 5.0;
+        let seam_x =
+            (f.rail_width - 0.5).clamp(x_left_raw.min(x_right_raw), x_left_raw.max(x_right_raw));
         let v_dist = (y_s - y_c).abs();
         let dir = if y_c >= y_s { 1.0 } else { -1.0 };
 
         // Gradual gooeyness ramp over the first 1-3 channels (10..105pt), then smoothly
-        // tightens the corner bends further down (95..230pt) into a crisper, straighter pipe.
+        // tightens the corner bends further down (95..230pt) into a crisper, straighter fiber.
+        // When either end scrolls off-screen, relax the corner turn so the comet filament
+        // sweeps organically out of the visible pill or tile.
         let goo = 1.0 - smoothstep(10.0, 105.0, v_dist);
         let goo_soft = goo * goo * (3.0 - 2.0 * goo);
         let far_tight = smoothstep(95.0, 230.0, v_dist);
         let bridge_vis = smoothstep(0.15, 0.62, pair_vis);
-        let both_vis = sp_in_view * row_in_view;
 
-        let turn = (v_dist * 0.45).min(mix(14.0, 5.5, far_tight));
+        let base_turn = (v_dist * 0.45).min(mix(14.0, 5.5, far_tight));
+        let turn = mix(
+            base_turn,
+            (v_dist * 0.45).max(10.0).min(15.0),
+            active_off_frac,
+        );
         let y_mid_s = y_s + dir * turn;
         let y_mid_c = y_c - dir * turn;
-        let y_s_clamp = y_s.clamp(rail_top + 4.0, f.stage_height - 4.0);
-        let y_c_clamp = y_c.clamp(f.header_height + 4.0, f.stage_height - 4.0);
 
-        let off_top = (rail_top - y_s).max(0.0);
-        let off_bot = (y_s
-            - if has_footer {
-                rail_bottom
-            } else {
-                f.stage_height
-            })
-        .max(0.0);
-        let sp_off = off_top.max(off_bot);
-        let sp_off_frac = smoothstep(0.0, 48.0, sp_off);
-        let row_off_top = (f.header_height - y_c).max(0.0);
-        let row_off_bot = (y_c - f.stage_height).max(0.0);
-        let row_off = row_off_top.max(row_off_bot);
-        let row_off_frac = smoothstep(0.0, 48.0, row_off);
+        // Space end: strictly bounded inside [rail_top + 2, rail_bottom - 2] so an off-screen
+        // space never leaks past the pinned rail footer; retracts into a tapered comet tail.
+        let sp_edge_y = if sp_off_bot {
+            rail_bottom - 2.0
+        } else {
+            rail_top + 2.0
+        };
+        let sp_tail_dir = if sp_off_bot { 1.0 } else { -1.0 };
+        let sp_avail = ((sp_edge_y - y_mid_c) * sp_tail_dir).max(0.0);
+        let sp_desired_len = mix(sp_avail, sp_avail.min(OFFSCREEN_TAIL_MAX), sp_far);
+        let y_clamped_mid_s = if sp_off_bot {
+            y_mid_s.min(sp_edge_y)
+        } else {
+            y_mid_s.max(sp_edge_y)
+        };
+        let y_vein_a = if sp_off_frac > 0.001 {
+            mix(
+                y_clamped_mid_s,
+                y_mid_c + sp_tail_dir * sp_desired_len,
+                sp_off_frac,
+            )
+        } else {
+            y_mid_s
+        };
+        let sp_room = if sp_off_frac > 0.001 {
+            mix(1.0, smoothstep(4.0, 28.0, sp_avail), sp_off_frac)
+        } else {
+            1.0
+        };
 
-        let y_sp_edge = if off_bot > off_top {
-            f.stage_height - 4.0
+        // Channel end: strictly bounded inside [header_height + 2, stage_height - 2].
+        let row_edge_y = if row_off_bot {
+            f.stage_height - 2.0
         } else {
-            rail_top + 4.0
+            f.header_height + 2.0
         };
-        let y_vein_a = if sp_in_view > 0.01 {
-            mix(y_mid_s, y_sp_edge, sp_off_frac)
+        let row_tail_dir = if row_off_bot { 1.0 } else { -1.0 };
+        let row_avail = ((row_edge_y - y_mid_s) * row_tail_dir).max(0.0);
+        let row_desired_len = mix(row_avail, row_avail.min(OFFSCREEN_TAIL_MAX), row_far);
+        let y_clamped_mid_c = if row_off_bot {
+            y_mid_c.min(row_edge_y)
         } else {
-            y_s_clamp
+            y_mid_c.max(row_edge_y)
         };
-        let y_vein_b = if row_in_view > 0.01 {
+        let y_vein_b = if row_off_frac > 0.001 {
+            mix(
+                y_clamped_mid_c,
+                y_mid_s + row_tail_dir * row_desired_len,
+                row_off_frac,
+            )
+        } else {
             y_mid_c
-        } else {
-            y_c_clamp
         };
-        let draw_vein = v_dist > turn * 1.98 || sp_in_view <= 0.01 || row_in_view <= 0.01;
+        let row_room = if row_off_frac > 0.001 {
+            mix(1.0, smoothstep(4.0, 28.0, row_avail), row_off_frac)
+        } else {
+            1.0
+        };
 
-        let conduit_thick = mix(VEIN_THICK, 10.0, goo_soft) * bridge_vis * mix(0.82, 1.0, both_vis);
-        let k_join = mix(mix(7.5, 4.2, far_tight), 13.5, goo) * pair_vis + 0.01;
+        let elbow_tuck = smoothstep(0.05, 0.65, sp_off_frac);
+        let x_left = mix(x_left_raw, seam_x, elbow_tuck);
+        let y_elbow_s = if sp_off_bot {
+            y_s.min(rail_bottom - 3.0)
+        } else {
+            y_s.max(rail_top + 3.0)
+        };
+        let y_elbow_mid_s = if sp_off_bot {
+            y_mid_s.min(rail_bottom - 3.0)
+        } else {
+            y_mid_s.max(rail_top + 3.0)
+        };
+
+        let row_elbow_tuck = smoothstep(0.05, 0.65, row_off_frac);
+        let x_right = mix(x_right_raw, seam_x, row_elbow_tuck);
+        let y_elbow_c = if row_off_bot {
+            y_c.min(f.stage_height - 3.0)
+        } else {
+            y_c.max(f.header_height + 3.0)
+        };
+        let y_elbow_mid_c = if row_off_bot {
+            y_mid_c.min(f.stage_height - 3.0)
+        } else {
+            y_mid_c.max(f.header_height + 3.0)
+        };
+
+        let draw_space_bend = sp_body_vis > 0.01 && elbow_tuck < 0.99 && row_room > 0.01;
+        let draw_row_bend = row_body_vis > 0.01 && row_elbow_tuck < 0.99 && sp_room > 0.01;
+        let draw_vein = (v_dist > turn * 1.98 || active_off_frac > 0.01)
+            && sp_room > 0.01
+            && row_room > 0.01
+            && (y_vein_a - y_vein_b).abs() > 0.5;
+
+        let conduit_thick = mix(VEIN_THICK, 10.0, goo_soft) * bridge_vis * sp_room * row_room;
+        let k_join =
+            mix(mix(7.5, 4.2, far_tight), 13.5, goo) * pair_vis * sp_room * row_room + 0.01;
 
         let blend_center = pair_vis * 0.5;
         let center_x = mix(f.row_x, (f.space_x + f.row_x) * 0.5, blend_center);
@@ -1347,17 +1422,22 @@ impl<'a> NavScene<'a> {
             has_footer,
             sp_pres,
             sp_vanish,
+            sp_body_vis,
             row_pres,
-            sp_in_view,
-            row_in_view,
-            sp_off,
+            row_vanish_total,
+            row_body_vis,
+            off_top,
+            off_bot,
             sp_off_frac,
-            sp_off_bot: off_bot > off_top,
-            row_off,
+            sp_off_bot,
+            sp_tail_dir,
+            sp_room,
             row_off_frac,
-            row_off_bot: row_off_bot > row_off_top,
+            row_off_bot,
+            row_tail_dir,
+            row_room,
+            active_off_frac,
             goo_soft,
-            dir,
             row_below_foot,
             space_body,
             row_body,
@@ -1368,13 +1448,15 @@ impl<'a> NavScene<'a> {
             x_right,
             y_s,
             y_c,
-            y_mid_s,
-            y_mid_c,
+            y_elbow_s,
+            y_elbow_mid_s,
+            y_elbow_c,
+            y_elbow_mid_c,
             y_vein_a,
             y_vein_b,
+            draw_space_bend,
+            draw_row_bend,
             draw_vein,
-            y_s_clamp,
-            y_c_clamp,
             conduit_thick,
             k_join,
             center_x,
@@ -1385,13 +1467,31 @@ impl<'a> NavScene<'a> {
                 * (1.0 - smoothstep(0.3, GLINT_DONE, f.since_select)),
             grain: f.seed * 37.0 + f.since_select * 0.8,
             shadows,
-            space_bend: QuadCurve::new(x_left, y_s, seam_x, y_s, seam_x, y_mid_s),
-            row_bend: QuadCurve::new(seam_x, y_mid_c, seam_x, y_c, x_right, y_c),
+            space_bend: QuadCurve::new(x_left, y_elbow_s, seam_x, y_elbow_s, seam_x, y_elbow_mid_s),
+            row_bend: QuadCurve::new(seam_x, y_elbow_mid_c, seam_x, y_elbow_c, x_right, y_elbow_c),
         }
     }
 
     fn has_bridge(&self) -> bool {
-        self.bridge_vis > 0.005 && (self.sp_in_view > 0.005 || self.row_in_view > 0.005)
+        self.bridge_vis > 0.005 && (self.sp_body_vis > 0.005 || self.row_body_vis > 0.005)
+    }
+
+    fn bridge_y_bounds(&self) -> Option<(f32, f32)> {
+        let mut y0 = f32::INFINITY;
+        let mut y1 = f32::NEG_INFINITY;
+        if self.draw_vein {
+            y0 = y0.min(self.y_vein_a.min(self.y_vein_b));
+            y1 = y1.max(self.y_vein_a.max(self.y_vein_b));
+        }
+        if self.draw_space_bend {
+            y0 = y0.min(self.y_elbow_s.min(self.y_elbow_mid_s));
+            y1 = y1.max(self.y_elbow_s.max(self.y_elbow_mid_s));
+        }
+        if self.draw_row_bend {
+            y0 = y0.min(self.y_elbow_c.min(self.y_elbow_mid_c));
+            y1 = y1.max(self.y_elbow_c.max(self.y_elbow_mid_c));
+        }
+        (y0 <= y1).then_some((y0, y1))
     }
 
     /// Tight active `[x0, x1]` span on scanline `py` intersected with `[clip_x0, clip_x1]`.
@@ -1402,41 +1502,33 @@ impl<'a> NavScene<'a> {
             lo = lo.min(a);
             hi = hi.max(b);
         };
-        if self.sp_pres > 0.005 {
+        if self.sp_pres > 0.005 && self.sp_body_vis > 0.005 {
             let reach_y = self.space_body.half_h + self.space_body.bulge + NAV_MARGIN;
             if (py - self.space_body.by).abs() <= reach_y {
                 let reach_x = self.space_body.half_w + self.space_body.bulge + NAV_MARGIN;
                 include(self.space_body.cx - reach_x, self.space_body.cx + reach_x);
             }
         }
-        if self.row_pres > 0.005 && py >= self.f.header_height - 4.0 {
+        if self.row_pres > 0.005 && self.row_body_vis > 0.005 && py >= self.f.header_height - 4.0 {
             let reach_y = self.row_body.half_h + self.row_body.bulge + NAV_MARGIN;
             if (py - self.row_body.by).abs() <= reach_y {
                 let reach_x = self.row_body.half_w + self.row_body.bulge + NAV_MARGIN;
                 include(self.row_body.cx - reach_x, self.row_body.cx + reach_x);
             }
         }
-        if self.has_bridge() {
+        if self.has_bridge()
+            && let Some((by0, by1)) = self.bridge_y_bounds()
+        {
             let pad = self.conduit_thick + NAV_MARGIN;
-            let v_top = self
-                .y_s_clamp
-                .min(self.y_c_clamp)
-                .min(self.y_vein_a)
-                .min(self.y_vein_b)
-                - pad;
-            let v_bot = self
-                .y_s_clamp
-                .max(self.y_c_clamp)
-                .max(self.y_vein_a)
-                .max(self.y_vein_b)
-                + pad;
-            if py >= v_top && py <= v_bot {
+            if py >= by0 - pad && py <= by1 + pad {
                 let bx0 = self.x_left.min(self.seam_x) - pad;
                 let bx1 = self.x_right.max(self.seam_x) + pad;
-                let near_s = py >= self.y_s.min(self.y_mid_s) - pad
-                    && py <= self.y_s.max(self.y_mid_s) + pad;
-                let near_c = py >= self.y_c.min(self.y_mid_c) - pad
-                    && py <= self.y_c.max(self.y_mid_c) + pad;
+                let near_s = self.draw_space_bend
+                    && py >= self.y_elbow_s.min(self.y_elbow_mid_s) - pad
+                    && py <= self.y_elbow_s.max(self.y_elbow_mid_s) + pad;
+                let near_c = self.draw_row_bend
+                    && py >= self.y_elbow_c.min(self.y_elbow_mid_c) - pad
+                    && py <= self.y_elbow_c.max(self.y_elbow_mid_c) + pad;
                 if near_s || near_c {
                     include(bx0, bx1);
                 } else {
@@ -1464,35 +1556,81 @@ impl<'a> NavScene<'a> {
         line.sidebar_mask_y =
             smoothstep(self.f.header_height - 1.0, self.f.header_height + 4.0, py);
 
-        // Directional wisp taper along the vein when either end is scrolled off-screen.
-        line.sp_along = if self.sp_off_frac > 0.001 && self.row_in_view > 0.01 {
-            let span = (self.y_vein_a - self.y_mid_c).abs().max(1.0);
-            ((py - self.y_mid_c) * (-self.dir) / span).clamp(0.0, 1.0)
+        // Directional comet taper along the vein when either end is scrolled off-screen.
+        line.sp_along = if self.sp_off_frac > 0.001 && self.row_body_vis > 0.01 {
+            let span = (self.y_vein_a - self.y_c).abs().max(1.0);
+            ((py - self.y_c) * self.sp_tail_dir / span).clamp(0.0, 1.0)
         } else {
             0.0
         };
-        line.row_along = if self.row_off_frac > 0.001 && self.sp_in_view > 0.01 {
-            let span = (self.y_vein_b - self.y_mid_s).abs().max(1.0);
-            ((py - self.y_mid_s) * self.dir / span).clamp(0.0, 1.0)
+        line.row_along = if self.row_off_frac > 0.001 && self.sp_body_vis > 0.01 {
+            let span = (self.y_vein_b - self.y_s).abs().max(1.0);
+            ((py - self.y_s) * self.row_tail_dir / span).clamp(0.0, 1.0)
         } else {
             0.0
         };
-        let sp_width_taper = mix(
+        line.along_max = (line.sp_along * self.sp_off_frac).max(line.row_along * self.row_off_frac);
+
+        let sp_w = mix(
             1.0,
-            1.0 - 0.82 * smoothstep(0.08, 0.95, line.sp_along),
+            0.72 * (1.0 - smoothstep(0.0, 0.90, line.sp_along))
+                .max(0.0)
+                .powf(1.45),
             self.sp_off_frac,
         );
-        let row_width_taper = mix(
+        let row_w = mix(
             1.0,
-            1.0 - 0.82 * smoothstep(0.08, 0.95, line.row_along),
+            0.72 * (1.0 - smoothstep(0.0, 0.90, line.row_along))
+                .max(0.0)
+                .powf(1.45),
             self.row_off_frac,
         );
-        line.conduit_thick = self.conduit_thick * sp_width_taper * row_width_taper;
-        line.foot_fade = if self.has_footer {
-            1.0 - smoothstep(self.rail_bottom - 8.0, self.rail_bottom, py)
+        line.conduit_thick = self.conduit_thick * sp_w * row_w;
+
+        let sp_fade = if self.sp_off_frac > 0.001 {
+            let t_curve = 1.0 - smoothstep(0.04, 0.88, line.sp_along);
+            let edge_feather = if self.sp_off_bot {
+                1.0 - smoothstep(self.rail_bottom - 22.0, self.rail_bottom - 1.0, py)
+            } else {
+                smoothstep(self.rail_top + 1.0, self.rail_top + 22.0, py)
+            };
+            mix(1.0, t_curve * t_curve, self.sp_off_frac) * edge_feather * self.sp_room
         } else {
             1.0
         };
+        let row_fade = if self.row_off_frac > 0.001 {
+            let t_curve = 1.0 - smoothstep(0.04, 0.88, line.row_along);
+            let edge_feather = if self.row_off_bot {
+                1.0 - smoothstep(self.f.stage_height - 22.0, self.f.stage_height - 1.0, py)
+            } else {
+                smoothstep(self.f.header_height + 1.0, self.f.header_height + 22.0, py)
+            };
+            mix(1.0, t_curve * t_curve, self.row_off_frac) * edge_feather * self.row_room
+        } else {
+            1.0
+        };
+        line.tail_fade = sp_fade * row_fade;
+
+        let rail_bot_mask = if self.has_footer {
+            1.0 - smoothstep(
+                self.rail_bottom - mix(8.0, 16.0, self.sp_off_frac),
+                self.rail_bottom,
+                py,
+            )
+        } else {
+            mix(
+                1.0,
+                1.0 - smoothstep(self.f.stage_height - 14.0, self.f.stage_height, py),
+                smoothstep(0.0, 12.0, self.off_bot),
+            )
+        };
+        let rail_top_mask = mix(
+            1.0,
+            smoothstep(self.rail_top, self.rail_top + 14.0, py),
+            smoothstep(0.0, 12.0, self.off_top),
+        );
+        line.rail_view_mask = rail_top_mask * rail_bot_mask;
+
         line.above_row_foot = if self.has_footer && self.row_below_foot > 0.0 {
             1.0 - smoothstep(self.y_c - 2.0, self.y_c + 12.0, py)
         } else {
@@ -1537,19 +1675,17 @@ impl<'a> NavScene<'a> {
         }
 
         let d_row = if self.row_pres > 0.005 {
-            self.row_body.sdf(px, py, l.row_off) + row_vanish(self.row_pres)
+            self.row_body.sdf(px, py, l.row_off) + self.row_vanish_total
         } else {
             1e5
         };
 
         let mut d_space = 1e5f32;
         let mut d = d_row;
+        let mut d_path = 1e5f32;
         let mut has_bridge_here = false;
         if self.sp_pres > 0.005 {
             d_space = self.space_body.sdf(px, py, l.sp_off) + self.sp_vanish;
-            if self.has_footer {
-                d_space += (1.0 - l.foot_fade) * (NAV_MARGIN + 8.0);
-            }
             d = d_space;
             if self.pair_vis > 0.005 {
                 if self.has_bridge() {
@@ -1568,14 +1704,19 @@ impl<'a> NavScene<'a> {
                             self.y_vein_b,
                         ));
                     }
-                    if self.row_in_view > 0.01 {
+                    if self.draw_row_bend {
                         d2 = self.row_bend.nearer_squared(px, py, d2);
                     }
-                    if self.sp_in_view > 0.01 {
+                    if self.draw_space_bend {
                         d2 = self.space_bend.nearer_squared(px, py, d2);
                     }
-                    let d_bridge = d2.sqrt() - l.conduit_thick;
-                    let d_with_space = smin(d_space, d_bridge, self.k_join);
+                    d_path = d2.sqrt();
+                    let d_bridge = d_path - l.conduit_thick;
+                    let d_with_space = if self.sp_body_vis > 0.005 {
+                        smin(d_space, d_bridge, self.k_join)
+                    } else {
+                        d_bridge
+                    };
                     d = smin(d_row, d_with_space, self.k_join);
                 } else {
                     d = smin(d_row, d_space, 6.0 * self.pair_vis + 0.01);
@@ -1593,67 +1734,33 @@ impl<'a> NavScene<'a> {
         let t = f.time;
         let n = l.fbm(px * 0.042 + t * 0.14);
 
+        // Unified centerline core: solid luminous filament everywhere along the thin bridge.
+        let near_row = 1.0 - smoothstep(0.5, 10.0, d_row);
+        let near_space = 1.0 - smoothstep(0.5, 10.0, d_space);
+        let outside_bodies =
+            1.0 - (near_row * self.row_body_vis).max(near_space * self.sp_body_vis);
+        let on_path = 1.0 - smoothstep(2.5, 11.0, d_path);
+        let vein_core = if has_bridge_here {
+            on_path * outside_bodies * (1.0 - self.goo_soft)
+        } else {
+            0.0
+        };
+
         let mut bridge_mask = 1.0f32;
-        let mut vein_core = 0.0f32;
-        if has_bridge_here && (self.sp_off_frac > 0.001 || self.row_off_frac > 0.001) {
-            let sp_fade = if self.sp_off_frac > 0.001 {
-                let far_factor = smoothstep(20.0, 460.0, self.sp_off);
-                let fade_start = mix(0.58, 0.16, far_factor);
-                let fade_end = mix(1.06, 0.94, far_factor);
-                let tip_fade = 1.0
-                    - smoothstep(
-                        fade_start,
-                        fade_end,
-                        l.sp_along + (0.5 - n) * 0.12 * smoothstep(0.1, 0.7, l.sp_along),
-                    );
-                let edge_fade = if self.sp_off_bot {
-                    1.0 - smoothstep(f.stage_height - 20.0, f.stage_height - 4.0, py)
-                } else {
-                    smoothstep(self.rail_top + 4.0, self.rail_top + 20.0, py)
-                };
-                let far_dim = mix(1.0, 0.82, far_factor);
-                mix(1.0, tip_fade * edge_fade * far_dim, self.sp_off_frac)
-            } else {
-                1.0
-            };
-            let row_fade = if self.row_off_frac > 0.001 {
-                let far_factor = smoothstep(20.0, 460.0, self.row_off);
-                let fade_start = mix(0.58, 0.16, far_factor);
-                let fade_end = mix(1.06, 0.94, far_factor);
-                let tip_fade = 1.0
-                    - smoothstep(
-                        fade_start,
-                        fade_end,
-                        l.row_along + (0.5 - n) * 0.12 * smoothstep(0.1, 0.7, l.row_along),
-                    );
-                let edge_fade = if self.row_off_bot {
-                    1.0 - smoothstep(f.stage_height - 20.0, f.stage_height - 4.0, py)
-                } else {
-                    smoothstep(f.header_height + 4.0, f.header_height + 20.0, py)
-                };
-                let far_dim = mix(1.0, 0.82, far_factor);
-                mix(1.0, tip_fade * edge_fade * far_dim, self.row_off_frac)
-            } else {
-                1.0
-            };
-            let taper = sp_fade * row_fade;
-            let on_vein = 1.0 - smoothstep(3.0, 24.0, (px - self.seam_x).abs());
-            if on_vein > 0.0 {
-                let near_row = 1.0 - smoothstep(4.0, 18.0, d_row);
-                let near_space = 1.0 - smoothstep(4.0, 18.0, d_space);
-                let outside_bodies =
-                    1.0 - (near_row * self.row_in_view).max(near_space * self.sp_in_view);
-                if taper < 0.999 {
-                    let vein_only = on_vein * outside_bodies;
-                    bridge_mask = mix(1.0, taper, vein_only);
-                }
-                let on_core = 1.0 - smoothstep(1.5, 8.0, (px - self.seam_x).abs());
-                vein_core = on_core
-                    * outside_bodies
-                    * (1.0 - self.goo_soft)
-                    * self.sp_off_frac.max(self.row_off_frac);
-            }
+        if has_bridge_here && self.active_off_frac > 0.001 && l.tail_fade < 0.999 {
+            let on_bridge = 1.0 - smoothstep(4.0, 24.0, d_path);
+            let near_row_body = 1.0 - smoothstep(3.0, 16.0, d_row);
+            let near_space_body = 1.0 - smoothstep(3.0, 16.0, d_space);
+            let protect_bodies = (near_row_body * self.row_body_vis * (1.0 - self.row_off_frac))
+                .max(
+                    near_space_body
+                        * self.sp_body_vis
+                        * l.rail_view_mask
+                        * (1.0 - self.sp_off_frac),
+                );
+            bridge_mask = mix(1.0, l.tail_fade, on_bridge * (1.0 - protect_bodies));
         }
+
         let (qx, qy) = (px - self.center_x, py - self.center_y);
         let angle = (qy * 0.9).atan2(qx * 0.55);
         let m = (0.5 + 0.5 * (angle + t * 0.52).sin() + (n - 0.5) * 0.58).clamp(0.0, 1.0);
@@ -1709,18 +1816,23 @@ impl<'a> NavScene<'a> {
         let (rim, haze) = if d < -8.5 {
             (0.0, 0.0)
         } else {
-            let d_rim = mix(d, d.max(0.0), vein_core * 0.88);
+            let d_rim = mix(d, d.max(0.0), vein_core * 0.92);
             let rim = (-soft(d_rim, self.pixel) / mix(1.2, 1.35, self.is_light)).exp()
                 * mix(0.94, 1.0, self.is_light)
                 * self.breathe
                 * mix(1.0, shadow, 0.5);
             let haze = if d >= 0.0 {
                 let n_soft = smoothstep(0.18, 0.82, n);
-                let haze_reach = mix(15.5, 22.0, n_soft);
+                let haze_taper = mix(
+                    1.0,
+                    1.0 - 0.58 * smoothstep(0.1, 0.9, l.along_max),
+                    on_path * outside_bodies,
+                );
+                let haze_reach = mix(15.5, 22.0, n_soft) * haze_taper;
                 let haze_window = 1.0 - smoothstep(haze_reach * 0.22, haze_reach, d);
                 let haze_edge = smoothstep(0.0, 8.0, px)
                     * (1.0 - smoothstep(f.total_width - 8.0, f.total_width, px));
-                (-d / mix(6.5, 8.5, n_soft)).exp()
+                (-d / (mix(6.5, 8.5, n_soft) * haze_taper)).exp()
                     * haze_window
                     * haze_window
                     * mix(0.65, 1.0, n_soft)
@@ -1750,28 +1862,24 @@ impl<'a> NavScene<'a> {
         let white = glint * rim * mix(0.36, 0.16, self.is_light);
         let alpha = (fill * mix(0.95, 1.0, in_rail) + light + white).clamp(0.0, 1.0);
         let cover = 1.0 - light.min(1.0);
-        let footer_mask = if l.foot_fade < 0.999 {
-            let on_sidebar = smoothstep(f.rail_width - 3.0, f.rail_width + 1.0, px);
+        let rail_mask = if l.rail_view_mask < 0.999 {
+            let on_sidebar = smoothstep(f.rail_width - 2.0, f.rail_width + 2.0, px);
             let keep_row = if self.row_pres > 0.005 {
                 (1.0 - smoothstep(4.0, NAV_MARGIN, d_row)) * on_sidebar
             } else {
                 0.0
             };
             let on_seam = 1.0 - smoothstep(4.0, 15.0, (px - self.seam_x).abs());
-            let sp_below_foot =
-                smoothstep(self.rail_bottom - 14.0, self.rail_bottom + 4.0, self.y_s);
-            let keep_conduit = if has_bridge_here {
-                on_seam
-                    * (self.row_below_foot * l.above_row_foot * on_sidebar).max(sp_below_foot)
-                    * self.pair_vis
+            let keep_down_conduit = if has_bridge_here {
+                on_seam * self.row_below_foot * l.above_row_foot * on_sidebar * self.pair_vis
             } else {
                 0.0
             };
-            mix(l.foot_fade, 1.0, keep_row.max(keep_conduit))
+            mix(l.rail_view_mask, 1.0, keep_row.max(keep_down_conduit))
         } else {
             1.0
         };
-        let mask = sidebar_mask * bridge_mask * footer_mask;
+        let mask = sidebar_mask * bridge_mask * rail_mask;
         if mask < 0.002 {
             return [0.0; 4];
         }
@@ -1796,7 +1904,7 @@ pub fn nav_band(frame: &NavFrame, x_start: f32, x_end: f32) -> Option<(f32, f32)
             bottom = bottom.max(y1);
         }
     };
-    if scene.sp_pres > 0.005 {
+    if scene.sp_pres > 0.005 && scene.sp_body_vis > 0.005 {
         let ry = scene.space_body.half_h + scene.space_body.bulge + NAV_MARGIN;
         let rx = scene.space_body.half_w + scene.space_body.bulge + NAV_MARGIN;
         include(
@@ -1806,7 +1914,7 @@ pub fn nav_band(frame: &NavFrame, x_start: f32, x_end: f32) -> Option<(f32, f32)
             scene.space_body.cx + rx,
         );
     }
-    if scene.row_pres > 0.005 {
+    if scene.row_pres > 0.005 && scene.row_body_vis > 0.005 {
         let ry = scene.row_body.half_h + scene.row_body.bulge + NAV_MARGIN;
         let rx = scene.row_body.half_w + scene.row_body.bulge + NAV_MARGIN;
         include(
@@ -1816,21 +1924,13 @@ pub fn nav_band(frame: &NavFrame, x_start: f32, x_end: f32) -> Option<(f32, f32)
             scene.row_body.cx + rx,
         );
     }
-    if scene.has_bridge() {
+    if scene.has_bridge()
+        && let Some((by0, by1)) = scene.bridge_y_bounds()
+    {
         let pad = scene.conduit_thick + NAV_MARGIN;
         include(
-            scene
-                .y_s_clamp
-                .min(scene.y_c_clamp)
-                .min(scene.y_vein_a)
-                .min(scene.y_vein_b)
-                - pad,
-            scene
-                .y_s_clamp
-                .max(scene.y_c_clamp)
-                .max(scene.y_vein_a)
-                .max(scene.y_vein_b)
-                + pad,
+            by0 - pad,
+            by1 + pad,
             scene.x_left.min(scene.seam_x) - pad,
             scene.x_right.max(scene.seam_x) + pad,
         );
@@ -2302,66 +2402,90 @@ mod tests {
 
     #[test]
     fn nav_offscreen_fade_is_gradual_and_monotonic() {
-        // Scrolling the active space progressively above the viewport keeps the conduit
-        // reaching proportionally toward the top edge while fading gradually and monotonically.
+        // Scrolling the active space progressively above the viewport retracts the conduit
+        // into a sleek tapered comet tail that fades smoothly and monotonically to zero.
         let sample = |space_y: f32, py: f32| {
             shade_nav(&nav_frame(space_y, 260.0, 1.0, 1.0), 59.5, py, 0.5)[3]
         };
-        let a_in = sample(20.0, 30.0);
-        let a_edge = sample(-40.0, 30.0);
-        let a_mid = sample(-140.0, 30.0);
-        let a_far = sample(-320.0, 30.0);
+        let a_in = sample(20.0, 60.0);
+        let a_just_off = sample(-25.0, 60.0);
+        let a_far = sample(-200.0, 60.0);
         assert!(
-            a_in > a_edge && a_edge > a_mid && a_mid > a_far,
-            "{a_in} {a_edge} {a_mid} {a_far}"
+            a_in > a_just_off && a_just_off > a_far && a_far < 0.01,
+            "{a_in} {a_just_off} {a_far}"
         );
-        // Even well off-screen, the conduit still reaches down/up the rail rather than
-        // truncating to a short stub, while fading smoothly along its length toward the edge.
-        let near_row = sample(-200.0, 180.0);
-        let mid_way = sample(-200.0, 80.0);
+        // Far off-screen: the comet tail tapers monotonically from the channel elbow upward
+        // and reaches zero well before the top rail edge.
+        let near_row = sample(-200.0, 230.0);
+        let mid_tail = sample(-200.0, 175.0);
+        let past_tip = sample(-200.0, 95.0);
         let near_edge = sample(-200.0, 10.0);
         assert!(
-            near_row > mid_way && mid_way > 0.15 && mid_way > near_edge,
-            "{near_row} {mid_way} {near_edge}"
+            near_row > 0.45
+                && near_row > mid_tail
+                && mid_tail > past_tip
+                && past_tip < 0.05
+                && near_edge < 0.01,
+            "{near_row} {mid_tail} {past_tip} {near_edge}"
         );
         // Outer haze hits zero inside NAV_MARGIN (no rectangular box cliff) and at outer edges.
         let f = nav_frame(27.0, 140.0, 1.0, 1.0);
         assert!(shade_nav(&f, 170.0, 140.0 + 16.0 + 24.0, 0.5)[3] < 1e-4);
         assert!(shade_nav(&f, f.total_width - 0.1, 140.0, 0.5)[3] < 1e-3);
+        // First space tile resting at top (y = 27) keeps full brightness on its top edge.
+        assert!(shade_nav(&f, 30.0, 7.0, 0.5)[3] > 0.85);
     }
 
     #[test]
     fn nav_rail_footer_blocks_space_bleed_but_keeps_sidebar_rows_below_it() {
         // Pinned Notifications/Feedback footer starts at y = 470 in a 600pt stage.
-        // Active space scrolled beneath the footer (y = 515) with channel near top (y = 140):
-        // the tile lobe must not bleed onto the footer bell icon (x = 30) or into the dock area (x = 78),
-        // while the narrow seam conduit (x = 59.5) continues cleanly down toward the bottom edge.
+        // 1. Space tile peeking at rail_bottom (y = 480) must never bleed below rail_bottom
+        //    on the rail, sidebar, or seam (zero stub next to the Bell icon).
+        let mut peeking = nav_frame(480.0, 140.0, 1.0, 1.0);
+        peeking.rail_bottom = 470.0;
+        assert_eq!(shade_nav(&peeking, 30.0, 472.0, 0.5)[3], 0.0);
+        assert_eq!(shade_nav(&peeking, 59.5, 472.0, 0.5)[3], 0.0);
+        assert_eq!(shade_nav(&peeking, 78.0, 472.0, 0.5)[3], 0.0);
+        // 2. Active space scrolled beneath the footer (y = 515) with channel near top (y = 140):
+        //    the off-screen comet tail tapers smoothly and reaches zero strictly above rail_bottom,
+        //    never crossing into the footer zone.
         let mut under_footer = nav_frame(515.0, 140.0, 1.0, 1.0);
         under_footer.rail_bottom = 470.0;
-        assert_eq!(shade_nav(&under_footer, 30.0, 500.0, 0.5)[3], 0.0);
+        assert_eq!(shade_nav(&under_footer, 30.0, 472.0, 0.5)[3], 0.0);
+        assert_eq!(shade_nav(&under_footer, 59.5, 472.0, 0.5)[3], 0.0);
+        assert_eq!(shade_nav(&under_footer, 59.5, 520.0, 0.5)[3], 0.0);
         assert_eq!(shade_nav(&under_footer, 78.0, 500.0, 0.5)[3], 0.0);
-        let a_near_row = shade_nav(&under_footer, 59.5, 220.0, 0.5)[3];
-        let a_footer = shade_nav(&under_footer, 59.5, 480.0, 0.5)[3];
-        let a_taper = shade_nav(&under_footer, 59.5, 560.0, 0.5)[3];
-        let a_edge = shade_nav(&under_footer, 59.5, 598.0, 0.5)[3];
-        assert!(a_footer > 0.3, "footer seam alpha: {a_footer}");
+        let a_near_row = shade_nav(&under_footer, 59.5, 175.0, 0.5)[3];
+        let a_mid = shade_nav(&under_footer, 59.5, 250.0, 0.5)[3];
+        let a_above_footer = shade_nav(&under_footer, 59.5, 466.0, 0.5)[3];
         assert!(
-            a_near_row > a_footer && a_footer > a_taper && a_taper > 0.1 && a_edge < 0.05,
-            "expected gradual fade to zero before stage edge: {a_near_row} {a_footer} {a_taper} {a_edge}"
+            a_near_row > 0.4
+                && a_near_row > a_mid
+                && a_mid > a_above_footer
+                && a_above_footer < 0.05,
+            "expected monotonic taper ending above rail_bottom: {a_near_row} {a_mid} {a_above_footer}"
         );
         // Active channel near the top stays fully lit.
         assert!(shade_nav(&under_footer, 170.0, 140.0, 0.5)[3] > 0.85);
-        // Rail and sidebar bands reach all the way to the stage bottom (no mid-beam cutoff).
+        // Rail and sidebar bands stay cleanly bounded above the footer.
         for (x0, x1) in [(0.0, 60.0), (60.0, 290.0)] {
             let (_, b_bot) = nav_band(&under_footer, x0, x1).expect("expected band");
             assert!(
-                (590.0..=600.0).contains(&b_bot),
+                b_bot > 200.0 && b_bot <= 500.0,
                 "unexpected band for {x0}..{x1}: {b_bot}"
             );
         }
 
-        // DM row sitting beside the footer (y = 530 > rail_bottom = 470) still glows in full
-        // on the sidebar while the rail footer remains untouched.
+        // 3. Space far off-screen below footer while channel sits below footer (y = 530):
+        //    no backward tail, only the clean channel pill glows.
+        let mut both_past = nav_frame(580.0, 530.0, 1.0, 1.0);
+        both_past.rail_bottom = 470.0;
+        assert!(shade_nav(&both_past, 170.0, 530.0, 0.5)[3] > 0.85);
+        assert_eq!(shade_nav(&both_past, 59.5, 400.0, 0.5)[3], 0.0);
+        assert_eq!(shade_nav(&both_past, 30.0, 530.0, 0.5)[3], 0.0);
+
+        // 4. DM row sitting beside the footer (y = 530 > rail_bottom = 470) still glows in full
+        //    on the sidebar while the rail footer remains untouched.
         let mut dm_beside_footer = nav_frame(100.0, 530.0, 0.0, 1.0);
         dm_beside_footer.rail_bottom = 470.0;
         assert!(shade_nav(&dm_beside_footer, 170.0, 530.0, 0.5)[3] > 0.85);

@@ -342,6 +342,7 @@ uniform float uTiles[${MAX_TILES}];
 uniform int uCount;
 const float VEIN_THICK = ${VEIN_THICK.toFixed(1)};
 const float NAV_MARGIN = ${NAV_MARGIN.toFixed(1)};
+const float OFFSCREEN_TAIL_MAX = 145.0;
 
 float soft(float x) { float p = 1. / uScale; return sqrt(x * x + p * p) - p; }
 float ss(float e0, float e1, float x) { float t = clamp((x - e0) / (e1 - e0), 0., 1.); return t * t * (3. - 2. * t); }
@@ -402,124 +403,161 @@ void main() {
   float spPres = clamp(uSpacePres, 0., 1.);
   float rowPres = clamp(uRowPres, 0., 1.);
 
-  // Continuous off-screen visibility ramps; keep the bottom ramp gradual even with a pinned footer.
-  float botMargin = hasFooter ? 95.0 : 135.0;
-  float spInView = ss(uRailTop - 135., uRailTop + 26., uSpacePos.y)
-    * (1. - ss(railBot - 10., railBot + botMargin, uSpacePos.y));
-  float rowInView = ss(uHeaderH - 125., uHeaderH + 22., uRowPos.y) * (1. - ss(uStageH - 22., uStageH + 125., uRowPos.y));
-  float spFootVis = hasFooter ? (1. - ss(railBot + uHalf * 0.5, railBot + uHalf + 42.0, uSpacePos.y)) : 1.0;
-  float spVanish = (NAV_MARGIN + 8.0) * (1. - spFootVis) * (1. - spFootVis) * (1. - spFootVis);
-  float rowBelowFoot = hasFooter
-    ? ss(railBot - 14.0, railBot + 4.0, uRowPos.y) * (1. - ss(railBot - 22.0, railBot + 16.0, uSpacePos.y))
-    : 0.0;
+  float yS = uSpacePos.y;
+  float yC = uRowPos.y;
+
+  // Off-screen progression relative to each element's actual scroll viewport:
+  // space tiles live in [uRailTop, railBot]; channel/DM rows live in [uHeaderH, uStageH].
+  float offTop = max(0.0, (uRailTop + uHalf * 0.25) - yS);
+  float offBot = max(0.0, yS - (railBot - uHalf * 0.25));
+  float spOff = max(offTop, offBot);
+  bool spOffBot = offBot > offTop;
+  float spOffFrac = ss(0.0, uHalf * 2.0, spOff);
+  float spFar = ss(uHalf * 0.5, uHalf * 4.5, spOff);
+  float spBodyVis = 1.0 - ss(uHalf * 1.35, uHalf * 2.45, spOff);
+  float spGone = 1.0 - spBodyVis;
+  float spVanish = (NAV_MARGIN + 8.0) * spGone * spGone * spGone;
+
+  // Soft viewport clip masks (alpha only, never pushed into SDF so no glowing scar along clip edge).
+  float railBotMask = hasFooter
+    ? (1.0 - ss(railBot - mix(8.0, 16.0, spOffFrac), railBot, p.y))
+    : mix(1.0, 1.0 - ss(uStageH - 14.0, uStageH, p.y), ss(0.0, 12.0, offBot));
+  float railTopMask = mix(1.0, ss(uRailTop, uRailTop + 14.0, p.y), ss(0.0, 12.0, offTop));
+  float railViewMask = railTopMask * railBotMask;
+
+  float rOffTop = max(0.0, (uHeaderH + 8.0) - yC);
+  float rOffBot = max(0.0, yC - (uStageH - 8.0));
+  float rowOff = max(rOffTop, rOffBot);
+  bool rowOffBot = rOffBot > rOffTop;
+  float rowOffFrac = ss(0.0, 44.0, rowOff);
+  float rowFar = ss(12.0, 96.0, rowOff);
+  float rowBodyVis = 1.0 - ss(22.0, 52.0, rowOff);
+  float activeOffFrac = max(spOffFrac, rowOffFrac);
+  float rowBelowFoot = hasFooter ? ss(railBot - 14.0, railBot + 4.0, yC) * (1.0 - spOffFrac) : 0.0;
 
   float dRow = 1e5;
   if (rowPres > 0.005) {
     vec2 rHalf = mix(vec2(8., 8.), uRowHalf, rowPres);
     float rRad = mix(5., uRowRadius, rowPres);
     // A retracting pill keeps sinking inward until its haze is gone, rather than popping off.
-    float rowGone = 1. - rowPres;
+    float rowGone = 1. - rowPres * rowBodyVis;
     dRow = deformedBox(p, uRowPos, rHalf, uRowUpper, uRowLower, uRowRound, uRowLean, rRad, 6.5 * rowPres)
       + (NAV_MARGIN + 8.) * rowGone * rowGone * rowGone;
   }
 
   float dSpace = 1e5;
   float d = dRow;
+  float dPath = 1e5;
   bool hasBridgeHere = false;
-  float spOff = 0.0;
-  float spOffFrac = 0.0;
-  bool spOffBot = false;
-  float rowOff = 0.0;
-  float rowOffFrac = 0.0;
-  bool rowOffBot = false;
   float spAlong = 0.0;
   float rowAlong = 0.0;
+  float alongMax = 0.0;
+  float tailFade = 1.0;
   float gooSoftVal = 0.0;
-  float footFade = hasFooter ? (1. - ss(railBot - 8.0, railBot, p.y)) : 1.0;
   vec2 spHalf = mix(vec2(6., 6.), vec2(uHalf + 2.5), spPres);
   float xLeftRaw = uSpacePos.x + spHalf.x - 4.;
-  float xRight = uRowPos.x - mix(8., uRowHalf.x, rowPres) + 5.;
-  float seamX = clamp(uRailW - 0.5, min(xLeftRaw, xRight), max(xLeftRaw, xRight));
-  float xLeft = hasFooter ? mix(xLeftRaw, seamX, ss(railBot - 22.0, railBot - 2.0, uSpacePos.y)) : xLeftRaw;
+  float xRightRaw = uRowPos.x - mix(8., uRowHalf.x, rowPres) + 5.;
+  float seamX = clamp(uRailW - 0.5, min(xLeftRaw, xRightRaw), max(xLeftRaw, xRightRaw));
 
   if (spPres > 0.005) {
     float spRad = mix(5., uRadius + 2.0, spPres);
     dSpace = deformedBox(p, uSpacePos, spHalf, uSpaceUpper, uSpaceLower, uSpaceRound, uSpaceLean, spRad, 9.0 * spPres) + spVanish;
-    if (hasFooter) dSpace += (1.0 - footFade) * (NAV_MARGIN + 8.0);
     d = dSpace;
 
     float pairVis = spPres * rowPres;
     if (pairVis > 0.005) {
-      float yS = uSpacePos.y;
-      float yC = uRowPos.y;
       float vDist = abs(yS - yC);
       float dir = yC >= yS ? 1.0 : -1.0;
 
       // Gradual taper over channels 1-3 (10..105px), then crisp straightening further down (95..230px).
+      // When either end scrolls off-screen, relax the corner turn so the comet filament sweeps cleanly.
       float goo = 1.0 - ss(10., 105., vDist);
       float gooSoft = goo * goo * (3. - 2. * goo);
       float farTight = ss(95., 230., vDist);
       float bridgeVis = ss(0.15, 0.62, pairVis);
-      float bothVis = spInView * rowInView;
 
-      if (bridgeVis > 0.005 && (spInView > 0.005 || rowInView > 0.005)) {
+      if (bridgeVis > 0.005 && (spBodyVis > 0.005 || rowBodyVis > 0.005)) {
         hasBridgeHere = true;
         gooSoftVal = gooSoft;
-        float ySClamp = clamp(yS, uRailTop + 4., uStageH - 4.);
-        float yCClamp = clamp(yC, uHeaderH + 4., uStageH - 4.);
-        float turn = min(vDist * 0.45, mix(14.0, 5.5, farTight));
+        float baseTurn = min(vDist * 0.45, mix(14.0, 5.5, farTight));
+        float turn = mix(baseTurn, min(max(vDist * 0.45, 10.0), 15.0), activeOffFrac);
         float yMidS = yS + dir * turn;
         float yMidC = yC - dir * turn;
 
-        // When either end scrolls off-screen, keep the conduit reaching all the way toward that
-        // screen edge (including along the seam past the rail footer) while narrowing and
-        // dissolving smoothly before the stage edge proportionally to off-screen distance.
-        float offTop = max(0., uRailTop - yS);
-        float botAnchor = hasFooter ? railBot : uStageH;
-        float offBot = max(0., yS - botAnchor);
-        spOff = max(offTop, offBot);
-        spOffFrac = ss(0., 48., spOff);
-        spOffBot = offBot > offTop;
+        // Space end: strictly bounded inside [uRailTop + 2, railBot - 2] (never crosses rail footer)
+        // and smoothly retracts into a tapered directional comet tail.
+        float spEdgeY = spOffBot ? (railBot - 2.0) : (uRailTop + 2.0);
+        float spTailDir = spOffBot ? 1.0 : -1.0;
+        float spAvail = max(0.0, (spEdgeY - yMidC) * spTailDir);
+        float spDesiredLen = mix(spAvail, min(spAvail, OFFSCREEN_TAIL_MAX), spFar);
+        float yClampedMidS = spOffBot ? min(yMidS, spEdgeY) : max(yMidS, spEdgeY);
+        float yVeinA = spOffFrac > 0.001 ? mix(yClampedMidS, yMidC + spTailDir * spDesiredLen, spOffFrac) : yMidS;
+        float spRoom = spOffFrac > 0.001 ? mix(1.0, ss(4.0, 28.0, spAvail), spOffFrac) : 1.0;
 
-        float rOffTop = max(0., uHeaderH - yC);
-        float rOffBot = max(0., yC - uStageH);
-        rowOff = max(rOffTop, rOffBot);
-        rowOffFrac = ss(0., 48., rowOff);
-        rowOffBot = rOffBot > rOffTop;
+        // Channel end: strictly bounded inside [uHeaderH + 2, uStageH - 2].
+        float rowEdgeY = rowOffBot ? (uStageH - 2.0) : (uHeaderH + 2.0);
+        float rowTailDir = rowOffBot ? 1.0 : -1.0;
+        float rowAvail = max(0.0, (rowEdgeY - yMidS) * rowTailDir);
+        float rowDesiredLen = mix(rowAvail, min(rowAvail, OFFSCREEN_TAIL_MAX), rowFar);
+        float yClampedMidC = rowOffBot ? min(yMidC, rowEdgeY) : max(yMidC, rowEdgeY);
+        float yVeinB = rowOffFrac > 0.001 ? mix(yClampedMidC, yMidS + rowTailDir * rowDesiredLen, rowOffFrac) : yMidC;
+        float rowRoom = rowOffFrac > 0.001 ? mix(1.0, ss(4.0, 28.0, rowAvail), rowOffFrac) : 1.0;
 
-        float ySpEdge = offBot > offTop ? (uStageH - 4.) : (uRailTop + 4.);
-        float yVeinA = spInView > 0.01
-          ? mix(yMidS, ySpEdge, spOffFrac)
-          : ySClamp;
-        float yVeinB = rowInView > 0.01 ? yMidC : yCClamp;
-
-        if (spOffFrac > 0.001 && rowInView > 0.01) {
-          float span = max(abs(yVeinA - yMidC), 1.0);
-          spAlong = clamp((p.y - yMidC) * (-dir) / span, 0.0, 1.0);
+        if (spOffFrac > 0.001 && rowBodyVis > 0.01) {
+          float span = max(abs(yVeinA - yC), 1.0);
+          spAlong = clamp((p.y - yC) * spTailDir / span, 0.0, 1.0);
         }
-        if (rowOffFrac > 0.001 && spInView > 0.01) {
-          float span = max(abs(yVeinB - yMidS), 1.0);
-          rowAlong = clamp((p.y - yMidS) * dir / span, 0.0, 1.0);
+        if (rowOffFrac > 0.001 && spBodyVis > 0.01) {
+          float span = max(abs(yVeinB - yS), 1.0);
+          rowAlong = clamp((p.y - yS) * rowTailDir / span, 0.0, 1.0);
         }
+        alongMax = max(spAlong * spOffFrac, rowAlong * rowOffFrac);
 
-        float spWidthTaper = mix(1.0, 1.0 - 0.82 * ss(0.08, 0.95, spAlong), spOffFrac);
-        float rowWidthTaper = mix(1.0, 1.0 - 0.82 * ss(0.08, 0.95, rowAlong), rowOffFrac);
-        float conduitThick = mix(VEIN_THICK, 10.0, gooSoft) * bridgeVis * mix(0.82, 1.0, bothVis) * spWidthTaper * rowWidthTaper;
+        float spW = mix(1.0, 0.72 * pow(max(0.0, 1.0 - ss(0.0, 0.90, spAlong)), 1.45), spOffFrac);
+        float rowW = mix(1.0, 0.72 * pow(max(0.0, 1.0 - ss(0.0, 0.90, rowAlong)), 1.45), rowOffFrac);
+        float conduitThick = mix(VEIN_THICK, 10.0, gooSoft) * bridgeVis * spW * rowW * spRoom * rowRoom;
 
-        float dPath = 1e5;
-        if (spInView > 0.01) {
-          dPath = min(dPath, sdQuadCurve(p, vec2(xLeft, yS), vec2(seamX, yS), vec2(seamX, yMidS)));
+        float elbowTuck = ss(0.05, 0.65, spOffFrac);
+        float xLeft = mix(xLeftRaw, seamX, elbowTuck);
+        float yElbowS = spOffBot ? min(yS, railBot - 3.0) : max(yS, uRailTop + 3.0);
+        float yElbowMidS = spOffBot ? min(yMidS, railBot - 3.0) : max(yMidS, uRailTop + 3.0);
+
+        float rowElbowTuck = ss(0.05, 0.65, rowOffFrac);
+        float xRight = mix(xRightRaw, seamX, rowElbowTuck);
+        float yElbowC = rowOffBot ? min(yC, uStageH - 3.0) : max(yC, uHeaderH + 3.0);
+        float yElbowMidC = rowOffBot ? min(yMidC, uStageH - 3.0) : max(yMidC, uHeaderH + 3.0);
+
+        if (spBodyVis > 0.01 && elbowTuck < 0.99 && rowRoom > 0.01) {
+          dPath = min(dPath, sdQuadCurve(p, vec2(xLeft, yElbowS), vec2(seamX, yElbowS), vec2(seamX, yElbowMidS)));
         }
-        if (rowInView > 0.01) {
-          dPath = min(dPath, sdQuadCurve(p, vec2(seamX, yMidC), vec2(seamX, yC), vec2(xRight, yC)));
+        if (rowBodyVis > 0.01 && rowElbowTuck < 0.99 && spRoom > 0.01) {
+          dPath = min(dPath, sdQuadCurve(p, vec2(seamX, yElbowMidC), vec2(seamX, yElbowC), vec2(xRight, yElbowC)));
         }
-        if (vDist > turn * 1.98 || spInView <= 0.01 || rowInView <= 0.01) {
+        if ((vDist > turn * 1.98 || activeOffFrac > 0.01) && spRoom > 0.01 && rowRoom > 0.01 && abs(yVeinA - yVeinB) > 0.5) {
           dPath = min(dPath, sdSeg(p, vec2(seamX, yVeinA), vec2(seamX, yVeinB)));
         }
         float dBridge = dPath - conduitThick;
-        float kJoin = mix(mix(7.5, 4.2, farTight), 13.5, goo) * pairVis + 0.01;
-        float dWithSpace = smin(dSpace, dBridge, kJoin);
+        float kJoin = mix(mix(7.5, 4.2, farTight), 13.5, goo) * pairVis * spRoom * rowRoom + 0.01;
+        float dWithSpace = spBodyVis > 0.005 ? smin(dSpace, dBridge, kJoin) : dBridge;
         d = smin(dRow, dWithSpace, kJoin);
+
+        float spFade = 1.0;
+        if (spOffFrac > 0.001) {
+          float tCurve = 1.0 - ss(0.04, 0.88, spAlong);
+          float edgeFeather = spOffBot
+            ? (1.0 - ss(railBot - 22.0, railBot - 1.0, p.y))
+            : ss(uRailTop + 1.0, uRailTop + 22.0, p.y);
+          spFade = mix(1.0, tCurve * tCurve, spOffFrac) * edgeFeather * spRoom;
+        }
+        float rowFade = 1.0;
+        if (rowOffFrac > 0.001) {
+          float tCurve = 1.0 - ss(0.04, 0.88, rowAlong);
+          float edgeFeather = rowOffBot
+            ? (1.0 - ss(uStageH - 22.0, uStageH - 1.0, p.y))
+            : ss(uHeaderH + 1.0, uHeaderH + 22.0, p.y);
+          rowFade = mix(1.0, tCurve * tCurve, rowOffFrac) * edgeFeather * rowRoom;
+        }
+        tailFade = spFade * rowFade;
       } else {
         d = smin(dRow, dSpace, 6.0 * pairVis + 0.01);
       }
@@ -533,46 +571,23 @@ void main() {
   float fill = 1. - ss(-.5, .5, d);
   float n = fbm(vec2(p.x * .042 + uTime * .14, p.y * .042 - uTime * .1));
 
+  // Unified centerline core: solid luminous filament everywhere along the thin bridge.
+  float nearRow = 1. - ss(0.5, 10.0, dRow);
+  float nearSpace = 1. - ss(0.5, 10.0, dSpace);
+  float outsideBodies = 1. - max(nearRow * rowBodyVis, nearSpace * spBodyVis);
+  float onPath = 1. - ss(2.5, 11.0, dPath);
+  float veinCore = hasBridgeHere ? onPath * outsideBodies * (1.0 - gooSoftVal) : 0.0;
+
   float bridgeMask = 1.0;
-  float veinCore = 0.0;
-  if (hasBridgeHere && (spOffFrac > 0.001 || rowOffFrac > 0.001)) {
-    float spFade = 1.0;
-    if (spOffFrac > 0.001) {
-      float farFactor = ss(20.0, 460.0, spOff);
-      float fadeStart = mix(0.58, 0.16, farFactor);
-      float fadeEnd = mix(1.06, 0.94, farFactor);
-      float tipFade = 1.0 - ss(fadeStart, fadeEnd, spAlong + (0.5 - n) * 0.12 * ss(0.1, 0.7, spAlong));
-      float edgeFade = spOffBot
-        ? (1.0 - ss(uStageH - 20.0, uStageH - 4.0, p.y))
-        : ss(uRailTop + 4.0, uRailTop + 20.0, p.y);
-      float farDim = mix(1.0, 0.82, farFactor);
-      spFade = mix(1.0, tipFade * edgeFade * farDim, spOffFrac);
-    }
-    float rowFade = 1.0;
-    if (rowOffFrac > 0.001) {
-      float farFactor = ss(20.0, 460.0, rowOff);
-      float fadeStart = mix(0.58, 0.16, farFactor);
-      float fadeEnd = mix(1.06, 0.94, farFactor);
-      float tipFade = 1.0 - ss(fadeStart, fadeEnd, rowAlong + (0.5 - n) * 0.12 * ss(0.1, 0.7, rowAlong));
-      float edgeFade = rowOffBot
-        ? (1.0 - ss(uStageH - 20.0, uStageH - 4.0, p.y))
-        : ss(uHeaderH + 4.0, uHeaderH + 20.0, p.y);
-      float farDim = mix(1.0, 0.82, farFactor);
-      rowFade = mix(1.0, tipFade * edgeFade * farDim, rowOffFrac);
-    }
-    float taper = spFade * rowFade;
-    float onVein = 1. - ss(3., 24., abs(p.x - seamX));
-    if (onVein > 0.0) {
-      float nearRow = 1. - ss(4., 18., dRow);
-      float nearSpace = 1. - ss(4., 18., dSpace);
-      float outsideBodies = 1. - max(nearRow * rowInView, nearSpace * spInView);
-      if (taper < 0.999) {
-        float veinOnly = onVein * outsideBodies;
-        bridgeMask = mix(1.0, taper, veinOnly);
-      }
-      float onCore = 1. - ss(1.5, 8.0, abs(p.x - seamX));
-      veinCore = onCore * outsideBodies * (1.0 - gooSoftVal) * max(spOffFrac, rowOffFrac);
-    }
+  if (hasBridgeHere && activeOffFrac > 0.001 && tailFade < 0.999) {
+    float onBridge = 1. - ss(4., 24., dPath);
+    float nearRowBody = 1. - ss(3., 16., dRow);
+    float nearSpaceBody = 1. - ss(3., 16., dSpace);
+    float protectBodies = max(
+      nearRowBody * rowBodyVis * (1.0 - rowOffFrac),
+      nearSpaceBody * spBodyVis * railViewMask * (1.0 - spOffFrac)
+    );
+    bridgeMask = mix(1.0, tailFade, onBridge * (1.0 - protectBodies));
   }
 
   vec2 centerRef = mix(uRowPos, (uSpacePos + uRowPos) * 0.5, spPres * rowPres * 0.5);
@@ -608,14 +623,15 @@ void main() {
   float leftGlow = exp(-max(p.x - (uRowPos.x - uRowHalf.x), 0.) / 100.);
   float wash = fill * mix(.122 + .045 * n + .10 * leftGlow, .215 + .11 * n, inRail) * breathe * mix(1.0, 0.85, isLight) * shadow;
 
-  float dRim = mix(d, max(d, 0.), veinCore * 0.88);
+  float dRim = mix(d, max(d, 0.), veinCore * 0.92);
   float rim = exp(-soft(dRim) / mix(1.2, 1.35, isLight)) * mix(.94, 1.0, isLight) * breathe * mix(1., shadow, .5);
   float nSoft = ss(0.18, 0.82, n);
-  float hazeReach = mix(15.5, 22.0, nSoft);
+  float hazeTaper = mix(1.0, 1.0 - 0.58 * ss(0.1, 0.9, alongMax), onPath * outsideBodies);
+  float hazeReach = mix(15.5, 22.0, nSoft) * hazeTaper;
   float hazeWindow = 1.0 - ss(hazeReach * 0.22, hazeReach, d);
   float hazeEdge = ss(0.0, 8.0, p.x) * (1.0 - ss(uTotalW - 8.0, uTotalW, p.x));
   float haze = d >= 0.
-    ? exp(-d / mix(6.5, 8.5, nSoft)) * hazeWindow * hazeWindow * mix(0.65, 1.0, nSoft) * mix(.36, .30, isLight) * breathe * shadow * hazeEdge
+    ? exp(-d / (mix(6.5, 8.5, nSoft) * hazeTaper)) * hazeWindow * hazeWindow * mix(0.65, 1.0, nSoft) * mix(.36, .30, isLight) * breathe * shadow * hazeEdge
     : 0.;
 
   float glintAt = uSeed * 6.2831855 + (uSeed < .5 ? -1. : 1.) * (2.6 + 2. * fract(uSeed * 7.31)) * uSince;
@@ -628,19 +644,18 @@ void main() {
   float white = glint * rim * mix(.36, .16, isLight);
   float alpha = clamp(fill * mix(0.95, 1.0, inRail) + light + white, 0., 1.);
   float cover = 1. - min(light, 1.);
-  float footerMask = 1.0;
-  if (footFade < 0.999) {
-    float onSidebar = ss(uRailW - 3.0, uRailW + 1.0, p.x);
+  float railMask = 1.0;
+  if (railViewMask < 0.999) {
+    float onSidebar = ss(uRailW - 2.0, uRailW + 2.0, p.x);
     float keepRow = rowPres > 0.005 ? (1. - ss(4.0, NAV_MARGIN, dRow)) * onSidebar : 0.0;
     float onSeam = 1. - ss(4.0, 15.0, abs(p.x - seamX));
-    float aboveRowFoot = rowBelowFoot > 0.0 ? (1. - ss(uRowPos.y - 2.0, uRowPos.y + 12.0, p.y)) : 0.0;
-    float spBelowFoot = ss(railBot - 14.0, railBot + 4.0, uSpacePos.y);
-    float keepConduit = hasBridgeHere
-      ? onSeam * max(rowBelowFoot * aboveRowFoot * onSidebar, spBelowFoot) * spPres * rowPres
+    float aboveRowFoot = rowBelowFoot > 0.0 ? (1. - ss(yC - 2.0, yC + 12.0, p.y)) : 0.0;
+    float keepDownConduit = hasBridgeHere
+      ? onSeam * rowBelowFoot * aboveRowFoot * onSidebar * spPres * rowPres
       : 0.0;
-    footerMask = mix(footFade, 1.0, max(keepRow, keepConduit));
+    railMask = mix(railViewMask, 1.0, max(keepRow, keepDownConduit));
   }
-  float mask = sidebarMask * bridgeMask * footerMask;
+  float mask = sidebarMask * bridgeMask * railMask;
   if (mask < 0.002) { gl_FragColor = vec4(0.); return; }
   vec3 rgb = min(baseFill * fill * cover + rimColor * light + white, vec3(alpha));
   gl_FragColor = vec4(rgb, alpha) * mask;
@@ -1127,9 +1142,10 @@ const SpaceGlow = memo(function SpaceGlow({
       }
       if (spacePres.value > 0.005 && rowPres.value > 0.005) {
         const botAnchor = railBottom > 0 && railBottom < stageH - 1 ? railBottom : stageH;
-        if (spaceY.y > botAnchor) maxY = stageH;
+        if (spaceY.y > botAnchor) maxY = Math.max(maxY, botAnchor);
         else if (spaceY.y < railTop) minY = Math.min(minY, railTop);
         if (rowY.y > stageH) maxY = stageH;
+        else if (rowY.y < headerH) minY = Math.min(minY, headerH);
       }
       const clampedMin = Math.max(0, Math.floor(minY / 64) * 64);
       const clampedMax = Math.min(stageH, Math.ceil(maxY / 64) * 64);

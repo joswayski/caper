@@ -242,6 +242,18 @@ final class SpaceGlowTests: XCTestCase {
     }
 
     func testNavFooterBlocksSpaceBleedAndKeepsSidebarRowsBelow() {
+        let peeking = SpaceGlow.NavFrame(
+            railWidth: 60, stageHeight: 600, headerHeight: 50, railTop: -8, railBottom: 470,
+            tileHalf: 22, tileRadius: 13, tiles: [430, 480], spaceX: 30, spaceY: 480,
+            spaceUpper: 480, spaceLower: 480, spaceRound: 0, spaceLean: 0, spacePresence: 1,
+            rowX: 168, rowY: 140, rowHalfW: 96, rowHalfH: 16, rowRadius: 10, rowUpper: 140,
+            rowLower: 140, rowRound: 0, rowLean: 0, rowPresence: 1, sinceSelect: 5, seed: 0.4, time: 1,
+            colors: SpaceGlow.defaultColors, sidebar: sidebar, pillFill: SpaceGlow.Rgb(21, 23, 30) / 255
+        )
+        XCTAssertEqual(SpaceGlow.shadeNav(peeking, 30, 472, 0.5)[3], 0)
+        XCTAssertEqual(SpaceGlow.shadeNav(peeking, 59.5, 472, 0.5)[3], 0)
+        XCTAssertEqual(SpaceGlow.shadeNav(peeking, 78, 472, 0.5)[3], 0)
+
         let underFooter = SpaceGlow.NavFrame(
             railWidth: 60, stageHeight: 600, headerHeight: 50, railTop: -8, railBottom: 470,
             tileHalf: 22, tileRadius: 13, tiles: [440, 515], spaceX: 30, spaceY: 515,
@@ -250,22 +262,19 @@ final class SpaceGlowTests: XCTestCase {
             rowLower: 140, rowRound: 0, rowLean: 0, rowPresence: 1, sinceSelect: 5, seed: 0.4, time: 1,
             colors: SpaceGlow.defaultColors, sidebar: sidebar, pillFill: SpaceGlow.Rgb(21, 23, 30) / 255
         )
-        XCTAssertEqual(SpaceGlow.shadeNav(underFooter, 30, 500, 0.5)[3], 0)
+        XCTAssertEqual(SpaceGlow.shadeNav(underFooter, 30, 472, 0.5)[3], 0)
+        XCTAssertEqual(SpaceGlow.shadeNav(underFooter, 59.5, 472, 0.5)[3], 0)
+        XCTAssertEqual(SpaceGlow.shadeNav(underFooter, 59.5, 520, 0.5)[3], 0)
         XCTAssertEqual(SpaceGlow.shadeNav(underFooter, 78, 500, 0.5)[3], 0)
-        XCTAssertGreaterThan(SpaceGlow.shadeNav(underFooter, 59.5, 480, 0.5)[3], 0.3)
         XCTAssertGreaterThan(SpaceGlow.shadeNav(underFooter, 168, 140, 0.5)[3], 0.85)
-        // Off-screen space reaches proportionally down toward the bottom edge and fades cleanly to zero before it.
-        let nearRow = SpaceGlow.shadeNav(underFooter, 59.5, 220, 0.5)[3]
-        let nearFooter = SpaceGlow.shadeNav(underFooter, 59.5, 480, 0.5)[3]
-        let lowerTaper = SpaceGlow.shadeNav(underFooter, 59.5, 560, 0.5)[3]
-        let atEdge = SpaceGlow.shadeNav(underFooter, 59.5, 598, 0.5)[3]
-        XCTAssertGreaterThan(nearRow, 0.5)
-        XCTAssertGreaterThan(nearFooter, 0.3)
-        XCTAssertGreaterThan(lowerTaper, 0.1)
-        XCTAssertLessThan(atEdge, 0.05)
-        XCTAssertGreaterThan(nearRow, nearFooter)
-        XCTAssertGreaterThan(nearFooter, lowerTaper)
-        XCTAssertGreaterThan(lowerTaper, atEdge)
+        // Off-screen space retracts into a tapered comet tail that fades smoothly to zero above railBottom.
+        let nearRow = SpaceGlow.shadeNav(underFooter, 59.5, 175, 0.5)[3]
+        let midTail = SpaceGlow.shadeNav(underFooter, 59.5, 250, 0.5)[3]
+        let aboveFooter = SpaceGlow.shadeNav(underFooter, 59.5, 466, 0.5)[3]
+        XCTAssertGreaterThan(nearRow, 0.4)
+        XCTAssertGreaterThan(nearRow, midTail)
+        XCTAssertGreaterThan(midTail, aboveFooter)
+        XCTAssertLessThan(aboveFooter, 0.05)
         // Outer haze drops to zero before NAV_MARGIN and at the outer edge (no hard box cutoff).
         XCTAssertLessThan(SpaceGlow.shadeNav(underFooter, 168, 140 + 16 + 24, 0.5)[3], 1e-4)
         XCTAssertLessThan(SpaceGlow.shadeNav(underFooter, underFooter.totalWidth - 0.1, 140, 0.5)[3], 1e-3)
@@ -273,8 +282,8 @@ final class SpaceGlowTests: XCTestCase {
             let band = SpaceGlow.navBand(underFooter, xStart: x0, xEnd: x1)
             XCTAssertNotNil(band)
             if let (_, bot) = band {
-                XCTAssertGreaterThanOrEqual(bot, 590)
-                XCTAssertLessThanOrEqual(bot, 600)
+                XCTAssertGreaterThan(bot, 200)
+                XCTAssertLessThanOrEqual(bot, 500)
             }
         }
 

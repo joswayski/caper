@@ -211,10 +211,23 @@ class SpaceGlowTest {
 
     @Test
     fun navFooterBlocksSpaceBleedAndKeepsSidebarRowsBelow() {
+        // Peeking space tile at railBottom fades via alpha without bleeding into the pinned footer.
+        val peeking = SpaceGlow.NavFrame(
+            railWidth = 60f, totalWidth = 290f, stageHeight = 600f, headerHeight = 56f, railTop = 0f, railBottom = 470f,
+            tileHalf = 24f, tileRadius = 14.4f,
+            tiles = floatArrayOf(410f, 474f), spaceX = 30f, spaceY = 474f, spaceUpper = 474f, spaceLower = 474f,
+            spaceRound = 0f, spaceLean = 0f, spacePresence = 1f, rowX = 180f, rowY = 140f,
+            rowHalfW = 100f, rowHalfH = 22f, rowRadius = 10f, rowUpper = 140f, rowLower = 140f,
+            rowRound = 0f, rowLean = 0f, rowPresence = 1f, sinceSelect = 5f, seed = 0.4f, time = 1f,
+            colors = SpaceGlow.DEFAULT_COLORS, sidebar = sidebar, pillFill = Rgb(21f / 255f, 23f / 255f, 30f / 255f),
+        )
+        assertEquals(0f, SpaceGlow.shadeNav(peeking, 30f, 472f, 0.5f)[3], 1e-4f)
+        assertEquals(0f, SpaceGlow.shadeNav(peeking, 59.5f, 472f, 0.5f)[3], 1e-4f)
+
         val underFooter = SpaceGlow.NavFrame(
             railWidth = 60f, totalWidth = 290f, stageHeight = 600f, headerHeight = 56f, railTop = 0f, railBottom = 470f,
             tileHalf = 24f, tileRadius = 14.4f,
-            tiles = floatArrayOf(440f, 515f), spaceX = 30f, spaceY = 515f, spaceUpper = 515f, spaceLower = 515f,
+            tiles = floatArrayOf(440f, 540f), spaceX = 30f, spaceY = 540f, spaceUpper = 540f, spaceLower = 540f,
             spaceRound = 0f, spaceLean = 0f, spacePresence = 1f, rowX = 180f, rowY = 140f,
             rowHalfW = 100f, rowHalfH = 22f, rowRadius = 10f, rowUpper = 140f, rowLower = 140f,
             rowRound = 0f, rowLean = 0f, rowPresence = 1f, sinceSelect = 5f, seed = 0.4f, time = 1f,
@@ -222,18 +235,16 @@ class SpaceGlowTest {
         )
         assertEquals(0f, SpaceGlow.shadeNav(underFooter, 30f, 500f, 0.5f)[3], 1e-4f)
         assertEquals(0f, SpaceGlow.shadeNav(underFooter, 78f, 500f, 0.5f)[3], 1e-4f)
-        assertTrue(SpaceGlow.shadeNav(underFooter, 59.5f, 480f, 0.5f)[3] > 0.3f)
+        assertEquals(0f, SpaceGlow.shadeNav(underFooter, 59.5f, 472f, 0.5f)[3], 1e-4f)
         assertTrue(SpaceGlow.shadeNav(underFooter, 180f, 140f, 0.5f)[3] > 0.85f)
-        // Off-screen space reaches proportionally down toward the bottom edge and fades cleanly to zero before it.
-        val nearRow = SpaceGlow.shadeNav(underFooter, 59.5f, 220f, 0.5f)[3]
-        val nearFooter = SpaceGlow.shadeNav(underFooter, 59.5f, 480f, 0.5f)[3]
-        val lowerTaper = SpaceGlow.shadeNav(underFooter, 59.5f, 560f, 0.5f)[3]
-        val atEdge = SpaceGlow.shadeNav(underFooter, 59.5f, 598f, 0.5f)[3]
-        assertTrue("expected conduit near row > 0.5, got $nearRow", nearRow > 0.5f)
-        assertTrue("expected conduit near footer > 0.3, got $nearFooter", nearFooter > 0.3f)
-        assertTrue("expected lower taper > 0.1, got $lowerTaper", lowerTaper > 0.1f)
-        assertTrue("expected clean dissolve before edge (< 0.05), got $atEdge", atEdge < 0.05f)
-        assertTrue("expected gradual fade ($nearRow > $nearFooter > $lowerTaper > $atEdge)", nearRow > nearFooter && nearFooter > lowerTaper && lowerTaper > atEdge)
+        // Off-screen space draws a tapered comet tail pointing down that fades cleanly to zero strictly above railBottom.
+        val nearRow = SpaceGlow.shadeNav(underFooter, 59.5f, 175f, 0.5f)[3]
+        val midTail = SpaceGlow.shadeNav(underFooter, 59.5f, 225f, 0.5f)[3]
+        val tipTail = SpaceGlow.shadeNav(underFooter, 59.5f, 285f, 0.5f)[3]
+        val atFooter = SpaceGlow.shadeNav(underFooter, 59.5f, 469f, 0.5f)[3]
+        assertTrue("expected comet base near row > 0.4, got $nearRow", nearRow > 0.4f)
+        assertTrue("expected monotonic taper ($nearRow > $midTail > $tipTail)", nearRow > midTail && midTail > tipTail)
+        assertTrue("expected clean zero at railBottom (< 0.01), got $atFooter", atFooter < 0.01f)
         // Outer haze drops to zero before NAV_MARGIN and at the outer edge (no hard box cutoff).
         assertTrue(SpaceGlow.shadeNav(underFooter, 180f, 140f + 22f + 24f, 0.5f)[3] < 1e-4f)
         assertTrue(SpaceGlow.shadeNav(underFooter, underFooter.totalWidth - 0.1f, 140f, 0.5f)[3] < 1e-3f)
@@ -241,7 +252,7 @@ class SpaceGlowTest {
             val band = SpaceGlow.navBand(underFooter, x0, x1)
             assertNotNull("expected band for $x0..$x1", band)
             val bot = band!!.second
-            assertTrue("expected band to reach stage bottom ($bot)", bot >= 590f && bot <= 600f)
+            assertTrue("expected band to stay above footer ($bot)", bot >= 280f && bot <= 470f)
         }
 
         val dmBesideFooter = SpaceGlow.NavFrame(
