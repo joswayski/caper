@@ -1072,6 +1072,16 @@ async fn publish_typing(
         (author_id, name, user_id, avatar_id, avatar_asset, status)
     };
     let access = channel_participation(&mut *connection, channel, user_id).await?;
+    if let (Some(_), Some(user_id)) = (access.space_id, user_id) {
+        let bits: Option<i64> =
+            sqlx::query_scalar("SELECT NULLIF(public.channel_permissions($1, $2), 0)")
+                .bind(access.id)
+                .bind(user_id)
+                .fetch_one(&mut *connection)
+                .await
+                .map_err(database_error)?;
+        permissions::require(bits, permissions::SEND_MESSAGES)?;
+    }
     if let (None, Some(user_id)) = (access.space_id, user_id) {
         crate::direct::authorize_interaction(&mut connection, access.id, user_id).await?;
     }
@@ -1407,14 +1417,31 @@ pub(crate) async fn send_as(
     } else {
         Sha256::digest(format!("{text}\0{}", attachment_ids.join(",")).as_bytes()).to_vec()
     };
-    let existing: Option<(i64, Vec<u8>, Value)> = sqlx::query_as("SELECT session_id, request_hash, payload FROM public.messages WHERE channel_id = $1 AND client_message_id = $2")
-        .bind(channel_id).bind(client_id).fetch_optional(&mut *tx).await.map_err(database_error)?;
-    if let Some((sender, original, payload)) = existing {
-        return if sender == session_id
+    let existing: Option<(i64, Option<i64>, Vec<u8>, Value)> = sqlx::query_as(
+        "SELECT m.session_id, cs.user_id, m.request_hash, m.payload
+         FROM public.messages m JOIN public.chat_sessions cs ON cs.id = m.session_id
+         WHERE m.channel_id = $1 AND m.client_message_id = $2",
+    )
+    .bind(channel_id)
+    .bind(client_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(database_error)?;
+    if let Some((sender, sender_user, original, payload)) = existing {
+        let same_sender = match (user_id, sender_user) {
+            (Some(current), Some(previous)) => current == previous,
+            (None, None) => sender == session_id,
+            _ => false,
+        };
+        return if same_sender
             && original == hash
             && payload.get("threadRootId").and_then(Value::as_str) == root
             && payload["broadcast"].as_bool().unwrap_or(false) == broadcast
             && payload["replyTo"]["id"].as_str() == reply_to
+            && payload["content"]["suppressEmbeds"]
+                .as_bool()
+                .unwrap_or(false)
+                == suppress_embeds
         {
             Ok((
                 enrich_author(payload, avatar_id, user_id.map(|_| name.as_str())),
@@ -1429,7 +1456,7 @@ pub(crate) async fn send_as(
         };
     }
     let thread_root: Option<(i64, Value)> = if let Some(root) = root {
-        Some(sqlx::query_as("SELECT id,payload FROM public.messages WHERE channel_id=$1 AND external_id=$2 AND thread_root_id IS NULL")
+        Some(sqlx::query_as("SELECT id,payload FROM public.messages WHERE channel_id=$1 AND external_id=$2 AND thread_root_id IS NULL AND deleted_at IS NULL")
             .bind(channel_id).bind(root).fetch_optional(&mut *tx).await.map_err(database_error)?
             .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "thread not found"))?)
     } else {

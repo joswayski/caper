@@ -1173,6 +1173,53 @@ pub(crate) async fn summary(pool: &PgPool, space: i64) -> Result<Value, ApiError
     }))
 }
 
+async fn scrub_channel_forwards(state: &AppState, channels: &[i64]) {
+    if channels.is_empty() {
+        return;
+    }
+    let Ok(pool) = pool(state) else {
+        return;
+    };
+    let Ok(mut tx) = pool.begin().await else {
+        return;
+    };
+    let sources: Vec<String> = match sqlx::query_scalar(
+        "SELECT DISTINCT s.external_id
+         FROM public.messages f
+         JOIN public.messages s ON s.id=f.forward_source_id
+         WHERE s.channel_id=ANY($1) AND f.deleted_at IS NULL",
+    )
+    .bind(channels)
+    .fetch_all(&mut *tx)
+    .await
+    {
+        Ok(sources) => sources,
+        Err(_) => return,
+    };
+    if sources.is_empty() {
+        return;
+    }
+    let _ = sqlx::query(
+        "UPDATE public.channel_events e
+         SET payload=jsonb_set(e.payload,'{message,forward}',jsonb_build_object('message',NULL,'seq','0'))
+         FROM public.messages f
+         JOIN public.messages s ON s.id=f.forward_source_id
+         WHERE s.channel_id=ANY($1) AND e.channel_id=f.channel_id AND e.seq>=f.channel_seq
+           AND e.payload->'message'->>'id'=f.external_id
+           AND jsonb_typeof(e.payload->'message'->'forward')='object'",
+    )
+    .bind(channels)
+    .execute(&mut *tx)
+    .await;
+    if crate::chat::forwarding::project_sources(&mut tx, &sources)
+        .await
+        .is_ok_and(|projected| projected)
+        && tx.commit().await.is_ok()
+    {
+        crate::chat::wake(state, true);
+    }
+}
+
 async fn delete_space(
     State(state): State<AppState>,
     Extension(principal): Extension<Principal>,
@@ -1180,11 +1227,11 @@ async fn delete_space(
 ) -> Result<StatusCode, ApiError> {
     let mut tx = pool(&state)?.begin().await.map_err(database_error)?;
     let id = owner_space(&mut tx, &space, principal.user.id).await?;
-    sqlx::query(
-        "UPDATE public.channels SET deleted_at=now() WHERE space_id=$1 AND deleted_at IS NULL",
+    let deleted_channels: Vec<i64> = sqlx::query_scalar(
+        "UPDATE public.channels SET deleted_at=now() WHERE space_id=$1 AND deleted_at IS NULL RETURNING id",
     )
     .bind(id)
-    .execute(&mut *tx)
+    .fetch_all(&mut *tx)
     .await
     .map_err(database_error)?;
     sqlx::query("UPDATE public.spaces SET deleted_at=now() WHERE id=$1")
@@ -1193,6 +1240,7 @@ async fn delete_space(
         .await
         .map_err(database_error)?;
     tx.commit().await.map_err(database_error)?;
+    scrub_channel_forwards(&state, &deleted_channels).await;
     crate::profiles::detail_changed(&state, id);
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1480,7 +1528,7 @@ async fn delete_channel(
         permissions::MANAGE_CHANNELS,
     )
     .await?;
-    let deleted: String = sqlx::query_scalar("UPDATE public.channels SET deleted_at=now() WHERE external_id=$1 AND space_id=$2 AND deleted_at IS NULL AND public.can_view_channel(id,$3) RETURNING name")
+    let (deleted_id, deleted): (i64, String) = sqlx::query_as("UPDATE public.channels SET deleted_at=now() WHERE external_id=$1 AND space_id=$2 AND deleted_at IS NULL AND public.can_view_channel(id,$3) RETURNING id, name")
         .bind(&channel).bind(space_id).bind(principal.user.id).fetch_optional(&mut *tx).await.map_err(database_error)?.ok_or_else(not_found)?;
     roles::audit(
         &mut tx,
@@ -1492,6 +1540,7 @@ async fn delete_channel(
     )
     .await?;
     tx.commit().await.map_err(database_error)?;
+    scrub_channel_forwards(&state, &[deleted_id]).await;
     crate::profiles::detail_changed(&state, space_id);
     Ok(StatusCode::NO_CONTENT)
 }

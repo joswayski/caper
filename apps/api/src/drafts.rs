@@ -117,6 +117,7 @@ async fn list(
          LEFT JOIN public.messages root ON root.id=d.thread_root_id
          WHERE d.user_id=$1 AND {READABLE}
            AND (d.thread_root_id IS NULL OR root.deleted_at IS NULL)
+           AND (d.text<>'' OR cardinality(d.attachment_ids)>0 OR d.updated_at>now()-interval '30 days')
          ORDER BY d.updated_at DESC LIMIT $2"
     ))
     .bind(principal.user.id)
@@ -171,6 +172,12 @@ async fn save(
     Extension(principal): Extension<Principal>,
     Json(input): Json<SaveInput>,
 ) -> Result<Json<Value>, ApiError> {
+    if input.text.contains('\0') {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "draft contains an unsupported character",
+        ));
+    }
     if input.text.chars().count() > MAX_CHARACTERS {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,

@@ -161,12 +161,12 @@ const SELECT: &str = "SELECT sm.external_id, c.external_id AS channel, sp.extern
         sm.status, sm.failure, m.external_id AS message,
         sm.reply_to,
         (SELECT COALESCE(ru.display_name, r.payload->'author'->>'name') FROM public.messages r
-           JOIN public.chat_sessions rs ON rs.id=r.session_id LEFT JOIN public.users ru ON ru.id=rs.user_id
+           JOIN public.chat_sessions rs ON rs.id=r.session_id LEFT JOIN public.users ru ON ru.id=rs.user_id AND ru.deleted_at IS NULL
          WHERE r.channel_id=sm.channel_id AND r.external_id=sm.reply_to AND r.deleted_at IS NULL) AS reply_author,
         sm.forward_channel, sm.forward_message,
         (SELECT COALESCE(fu.display_name, f.payload->'author'->>'name') FROM public.messages f
-           JOIN public.channels fc ON fc.id=f.channel_id
-           JOIN public.chat_sessions fs ON fs.id=f.session_id LEFT JOIN public.users fu ON fu.id=fs.user_id
+           JOIN public.channels fc ON fc.id=f.channel_id AND fc.deleted_at IS NULL
+           JOIN public.chat_sessions fs ON fs.id=f.session_id LEFT JOIN public.users fu ON fu.id=fs.user_id AND fu.deleted_at IS NULL
          WHERE fc.external_id=sm.forward_channel AND f.external_id=sm.forward_message AND f.deleted_at IS NULL) AS forward_author
     FROM public.scheduled_messages sm
     JOIN public.channels c ON c.id=sm.channel_id
@@ -414,15 +414,21 @@ async fn create(
         .execute(&mut *tx)
         .await
         .map_err(database_error)?;
-    let existing: Option<(String, i64)> = sqlx::query_as(
-        "SELECT external_id, user_id FROM public.scheduled_messages WHERE client_message_id=$1",
+    let existing: Option<(String, i64, String, String, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT sm.external_id, sm.user_id, c.external_id, sm.text, sm.send_at
+         FROM public.scheduled_messages sm JOIN public.channels c ON c.id=sm.channel_id
+         WHERE sm.client_message_id=$1",
     )
     .bind(input.client_message_id)
     .fetch_optional(&mut *tx)
     .await
     .map_err(database_error)?;
-    if let Some((id, owner)) = existing {
-        if owner != user {
+    if let Some((id, owner, existing_channel, existing_text, existing_send_at)) = existing {
+        if owner != user
+            || existing_channel != channel
+            || existing_text != input.text
+            || existing_send_at != input.send_at
+        {
             return Err(ApiError::new(
                 StatusCode::CONFLICT,
                 "retry key already used for a different message",
@@ -576,8 +582,8 @@ async fn change(
             .execute(&mut *tx)
             .await
             .map_err(database_error)?;
-        let channel: Option<String> = sqlx::query_scalar(
-            "SELECT c.external_id FROM public.scheduled_messages sm JOIN public.channels c ON c.id=sm.channel_id
+        let target: Option<(String, String)> = sqlx::query_as(
+            "SELECT c.external_id, sm.status FROM public.scheduled_messages sm JOIN public.channels c ON c.id=sm.channel_id
              WHERE sm.user_id=$1 AND sm.external_id=$2",
         )
         .bind(user)
@@ -585,14 +591,23 @@ async fn change(
         .fetch_optional(&mut *tx)
         .await
         .map_err(database_error)?;
-        check_pace(
-            &mut tx,
-            user,
-            &channel.ok_or_else(not_found)?,
-            at,
-            Some(&id),
-        )
-        .await?;
+        let (channel, current_status) = target.ok_or_else(not_found)?;
+        if current_status == "failed" {
+            let pending: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM public.scheduled_messages WHERE user_id=$1 AND status='pending'",
+            )
+            .bind(user)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(database_error)?;
+            if pending >= MAX_PENDING {
+                return Err(ApiError::new(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "you can have up to 100 scheduled messages",
+                ));
+            }
+        }
+        check_pace(&mut tx, user, &channel, at, Some(&id)).await?;
     }
     if let Some(text) = &input.text {
         let editing: Option<Editing> = sqlx::query_as(

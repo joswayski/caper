@@ -407,11 +407,24 @@ async fn lookup_rate_limit_n(pool: &PgPool, user: i64, count: i32) -> Result<(),
 }
 
 /// Accepts a request addressed to `user`. Returns false when there is none.
+/// Refuses when either party has blocked the other.
 async fn accept_request(
     connection: &mut sqlx::PgConnection,
     conversation: &str,
     user: i64,
 ) -> Result<bool, ApiError> {
+    let channel: Option<i64> = sqlx::query_scalar(
+        "SELECT c.id FROM public.channels c JOIN public.direct_conversations d ON d.channel_id=c.id
+         WHERE c.external_id=$1 AND c.deleted_at IS NULL AND $2 IN (d.low_user_id,d.high_user_id)",
+    )
+    .bind(conversation)
+    .bind(user)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|_| chat::unavailable())?;
+    if let Some(channel_id) = channel {
+        authorize_interaction(&mut *connection, channel_id, user).await?;
+    }
     let result = sqlx::query("UPDATE public.direct_conversations d SET accepted_at=now(),declined_at=NULL FROM public.channels c WHERE c.id=d.channel_id AND c.external_id=$1 AND $2 IN (d.low_user_id,d.high_user_id) AND d.requested_by<>$2 AND d.accepted_at IS NULL")
         .bind(conversation).bind(user).execute(connection).await.map_err(|_|chat::unavailable())?;
     Ok(result.rows_affected() > 0)
@@ -623,7 +636,9 @@ async fn set_block(pool: &PgPool, user: i64, target: &str, blocked: bool) -> Res
         sqlx::query("UPDATE public.user_blocks SET deleted_at=now() WHERE blocker_id=$1 AND blocked_id=$2 AND deleted_at IS NULL")
             .bind(user).bind(target).execute(&mut *tx).await.map_err(|_|chat::unavailable())?;
     }
-    tx.commit().await.map_err(|_| chat::unavailable())
+    tx.commit().await.map_err(|_| chat::unavailable())?;
+    crate::push::badge::request(pool, user).await;
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -681,25 +696,29 @@ async fn read(
     Path(conversation): Path<String>,
     Json(input): Json<ReadInput>,
 ) -> Result<StatusCode, ApiError> {
-    mark_read(
+    if let Some(seq) = mark_read(
         pool(&state)?,
         principal.user.id,
         &conversation,
         chat::cursor(&input.seq)?,
         input.mark_unread,
     )
-    .await?;
+    .await?
+    {
+        crate::profiles::read_changed(&state, principal.user.id, None, conversation, seq, None);
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
 /// Ordinary reads only ever advance; Mark unread sets the position exactly.
+/// Returns `Some(seq)` when the read position changed.
 async fn mark_read(
     pool: &PgPool,
     user: i64,
     conversation: &str,
     seq: i64,
     mark_unread: bool,
-) -> Result<(), ApiError> {
+) -> Result<Option<i64>, ApiError> {
     let mut tx = pool.begin().await.map_err(|_| chat::unavailable())?;
     let target: Option<(i64, i64, Option<i64>)> = sqlx::query_as(
         "SELECT c.id,LEAST($3,c.last_seq),
@@ -722,7 +741,7 @@ async fn mark_read(
         ));
     };
     if !mark_unread && previous.is_some_and(|p| p >= seq) {
-        return Ok(());
+        return Ok(None);
     }
     sqlx::query(
         "INSERT INTO public.direct_reads (channel_id,user_id,seq) VALUES($1,$2,$3)
@@ -743,7 +762,7 @@ async fn mark_read(
     }
     tx.commit().await.map_err(|_| chat::unavailable())?;
     crate::push::badge::request(pool, user).await;
-    Ok(())
+    Ok(Some(seq))
 }
 
 pub(crate) mod calls;

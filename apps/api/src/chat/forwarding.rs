@@ -45,6 +45,7 @@ async fn destinations(
            AND EXISTS(SELECT 1 FROM public.space_members sm WHERE sm.space_id=s.id AND sm.user_id=$1 AND sm.deleted_at IS NULL)
            AND EXISTS(SELECT 1 FROM public.channel_joins cj WHERE cj.channel_id=c.id AND cj.user_id=$1 AND cj.deleted_at IS NULL)
            AND public.can_view_channel(c.id,$1)
+           AND public.channel_permissions(c.id,$1)&$2<>0
          UNION ALL
          SELECT jsonb_build_object('id',c.external_id,'name',u.display_name,'spaceName','Direct messages','direct',true),
            (SELECT max(m.created_at) FROM public.messages m WHERE m.channel_id=c.id), u.display_name
@@ -52,13 +53,20 @@ async fn destinations(
          JOIN public.users u ON u.id=CASE WHEN d.low_user_id=$1 THEN d.high_user_id ELSE d.low_user_id END
          WHERE $1 IN(d.low_user_id,d.high_user_id) AND c.deleted_at IS NULL AND u.deleted_at IS NULL
            AND (d.accepted_at IS NOT NULL OR d.requested_by=$1 OR d.declined_at IS NULL)
+           AND NOT EXISTS(SELECT 1 FROM public.user_blocks b WHERE b.deleted_at IS NULL
+             AND ((b.blocker_id=$1 AND b.blocked_id=u.id) OR (b.blocker_id=u.id AND b.blocked_id=$1)))
          UNION ALL
          SELECT jsonb_build_object('id',c.external_id,'name',public.direct_group_title(c.id,$1),'spaceName','Direct messages','direct',true,'group',true),
            (SELECT max(m.created_at) FROM public.messages m WHERE m.channel_id=c.id), public.direct_group_title(c.id,$1)
          FROM public.direct_groups g JOIN public.channels c ON c.id=g.channel_id
          WHERE c.deleted_at IS NULL AND public.direct_group_member(c.id,$1)
          ) destinations ORDER BY latest DESC NULLS LAST, name",
-    ).bind(user).fetch_all(&chat.pool).await.map_err(database_error)?;
+    )
+    .bind(user)
+    .bind(permissions::SEND_MESSAGES)
+    .fetch_all(&chat.pool)
+    .await
+    .map_err(database_error)?;
     Ok(Json(json!({"destinations":rows})))
 }
 
@@ -460,7 +468,7 @@ pub(super) async fn project_events(
                     targets.push(id.to_owned());
                 }
             }
-            Some("message.reactions") => {
+            Some("message.reactions") | Some("message.attachments") => {
                 if let Some(id) = event["messageId"].as_str() {
                     targets.push(id.to_owned());
                 }
@@ -468,6 +476,15 @@ pub(super) async fn project_events(
             _ => {}
         }
     }
+    project_sources(tx, &targets).await
+}
+
+/// Projects current snapshots (including embeds, transcripts, and deleted-channel
+/// tombstones) for `targets` into every destination channel that forwarded them.
+pub(crate) async fn project_sources(
+    tx: &mut Transaction<'_, Postgres>,
+    targets: &[String],
+) -> Result<bool, ApiError> {
     if targets.is_empty() {
         return Ok(false);
     }
@@ -489,7 +506,7 @@ pub(super) async fn project_events(
          WHERE f.deleted_at IS NULL AND c.deleted_at IS NULL
          ORDER BY f.channel_id, source.external_id",
     )
-    .bind(&targets)
+    .bind(targets)
     .fetch_all(&mut **tx)
     .await
     .map_err(database_error)?;
@@ -545,7 +562,7 @@ pub(super) async fn project_events(
          WHERE f.channel_id=ANY($2)
            AND f.deleted_at IS NULL AND c.deleted_at IS NULL AND (c.space_id IS NULL OR s.deleted_at IS NULL)
          ORDER BY f.channel_id,f.id")
-        .bind(&targets).bind(&destinations).fetch_all(&mut **tx).await.map_err(database_error)?;
+        .bind(targets).bind(&destinations).fetch_all(&mut **tx).await.map_err(database_error)?;
     // Rewrite only forwards whose snapshot changed, in three statements for
     // the whole batch rather than three per forward while holding the locks.
     let mut changed = Vec::new();

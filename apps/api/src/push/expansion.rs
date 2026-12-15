@@ -105,6 +105,8 @@ struct Candidate {
     /// `feedback`, and nothing else.
     team: bool,
     visitor: bool,
+    /// Blocked the author (still counted in space audience size, never notified).
+    blocked: bool,
     account_level: Option<String>,
     paused: bool,
     mobile: String,
@@ -213,7 +215,7 @@ pub(super) async fn expand(
     // Edits never enqueue. Guests, demo spaces, deleted conversations and
     // messages older than a day (a stopped worker) notify nobody.
     let source: Option<Source> = sqlx::query_as(
-        "SELECT m.channel_id, c.space_id, cs.user_id AS author, m.thread_root_id IS NOT NULL AS thread_reply,
+        "SELECT m.channel_id, c.space_id, cs.user_id AS author, (m.thread_root_id IS NOT NULL AND NOT m.broadcast) AS thread_reply,
                 -- A forward's note shows its mentions but never notifies them.
                 CASE WHEN m.forward_source_id IS NULL THEN m.payload->'content'->'mentions' END AS mentions,
                 (c.deleted_at IS NULL AND (c.space_id IS NULL OR (s.deleted_at IS NULL AND NOT s.demo))
@@ -230,33 +232,23 @@ pub(super) async fn expand(
     .await
     .map_err(|_| ())?;
     let presence_required = attempts <= PRESENCE_ATTEMPTS;
-    let (source, recipients) = match source {
+    let (source, recipients, resolved_audience) = match source {
         Some(source) if source.sendable && source.author.is_some() => {
-            let recipients = resolve(workers, &source, presence_required).await?;
-            (Some(source), recipients)
+            let (recipients, resolved_audience) =
+                resolve(workers, &source, presence_required).await?;
+            (Some(source), recipients, resolved_audience)
         }
-        _ => (None, Vec::new()),
+        _ => (None, Vec::new(), 0),
     };
     let devices = devices(workers, &recipients, presence_required).await?;
-    // iPhone titles a channel alert "To you & N others": count the channel's
-    // readers once here, not once per delivery batch. DMs leave it at 0.
+    // iPhone titles a channel alert "To you & N others": computed during
+    // `resolve()` without a second full-space permission scan. DMs leave it at 0.
     let audience: Option<i64> = match &source {
-        Some(source) if !devices.is_empty() => match source.space_id {
-            Some(_) => Some(
-                sqlx::query_scalar(
-                    "SELECT count(*) FROM public.channels c
-                     JOIN public.space_members sm ON sm.space_id=c.space_id AND sm.deleted_at IS NULL
-                     JOIN public.users u ON u.id=sm.user_id AND u.deleted_at IS NULL
-                     WHERE c.id=$1 AND sm.user_id<>$2 AND public.can_view_channel(c.id,sm.user_id)",
-                )
-                .bind(source.channel_id)
-                .bind(source.author)
-                .fetch_one(pool)
-                .await
-                .map_err(|_| ())?,
-            ),
-            None => Some(0),
-        },
+        Some(source) if !devices.is_empty() => Some(if source.space_id.is_some() {
+            resolved_audience
+        } else {
+            0
+        }),
         _ => None,
     };
     let mut tx = pool.begin().await.map_err(|_| ())?;
@@ -333,7 +325,7 @@ async fn resolve(
     workers: &Workers,
     source: &Source,
     presence_required: bool,
-) -> Result<Vec<Recipient>, ()> {
+) -> Result<(Vec<Recipient>, i64), ()> {
     // DMs: the other participant of an accepted conversation (not personal
     // notes) unless either blocked the other; in a group, every other member. Feedback team members visit
     // conversations that asked for them; they are also candidates there. Channels: every reader except
@@ -341,7 +333,7 @@ async fn resolve(
     // hear only about messages that @mention them by name.
     let candidates: Vec<Candidate> = sqlx::query_as(
         "WITH members AS (
-             SELECT u.id, true AS joined FROM public.direct_conversations d
+             SELECT u.id, true AS joined, false AS blocked FROM public.direct_conversations d
              JOIN public.users u ON u.id = CASE WHEN d.low_user_id=$3 THEN d.high_user_id ELSE d.low_user_id END
              WHERE $2::bigint IS NULL AND d.channel_id=$1 AND d.low_user_id<>d.high_user_id
                AND $3 IN (d.low_user_id,d.high_user_id) AND d.accepted_at IS NOT NULL AND u.deleted_at IS NULL
@@ -351,14 +343,14 @@ async fn resolve(
              UNION ALL
              -- The team answering in a DM it visits (the Caper DM, personal
              -- notes, or two people's DM): everyone in it hears, as from a peer.
-             SELECT u.id, true AS joined FROM public.direct_conversations d
+             SELECT u.id, true AS joined, false AS blocked FROM public.direct_conversations d
              JOIN public.users u ON u.id IN (d.low_user_id,d.high_user_id)
              WHERE $2::bigint IS NULL AND d.channel_id=$1 AND NOT $3 IN (d.low_user_id,d.high_user_id)
                AND d.accepted_at IS NOT NULL AND u.deleted_at IS NULL AND NOT u.team_account
              UNION ALL
              -- Group DMs: every other member, from a member or the team
              -- visiting, unless they blocked the author.
-             SELECT u.id, true AS joined FROM public.direct_group_members gm
+             SELECT u.id, true AS joined, false AS blocked FROM public.direct_group_members gm
              JOIN public.users u ON u.id=gm.user_id
              WHERE $2::bigint IS NULL AND gm.channel_id=$1 AND gm.deleted_at IS NULL
                AND u.id<>$3 AND u.deleted_at IS NULL
@@ -367,26 +359,26 @@ async fn resolve(
                    WHERE b.blocker_id=u.id AND b.blocked_id=$3 AND b.deleted_at IS NULL)
              UNION ALL
              SELECT u.id, EXISTS(SELECT 1 FROM public.channel_joins cj
-                 WHERE cj.channel_id=c.id AND cj.user_id=u.id AND cj.deleted_at IS NULL) AS joined
+                 WHERE cj.channel_id=c.id AND cj.user_id=u.id AND cj.deleted_at IS NULL) AS joined,
+                 EXISTS(SELECT 1 FROM public.user_blocks b
+                     WHERE b.blocker_id=u.id AND b.blocked_id=$3 AND b.deleted_at IS NULL) AS blocked
              FROM public.channels c
              JOIN public.spaces s ON s.id=c.space_id
              JOIN public.space_members sm ON sm.space_id=s.id AND sm.deleted_at IS NULL
              JOIN public.users u ON u.id=sm.user_id
              WHERE $2::bigint IS NOT NULL AND c.id=$1 AND u.deleted_at IS NULL AND u.id<>$3
-               AND public.can_view_channel(c.id,u.id)
-               AND NOT EXISTS(SELECT 1 FROM public.user_blocks b
-                   WHERE b.blocker_id=u.id AND b.blocked_id=$3 AND b.deleted_at IS NULL)),
+               AND public.can_view_channel(c.id,u.id)),
          visitors AS (
-             SELECT t.user_id AS id, false AS joined FROM public.feedback_team t
+             SELECT t.user_id AS id, false AS joined, false AS blocked FROM public.feedback_team t
              JOIN public.users u ON u.id=t.user_id
              WHERE t.deleted_at IS NULL AND u.deleted_at IS NULL AND t.user_id<>$3
                AND t.user_id NOT IN (SELECT id FROM members) AND public.feedback_access($1, t.user_id)
                AND NOT EXISTS(SELECT 1 FROM public.user_blocks b
                    WHERE b.blocker_id=u.id AND b.blocked_id=$3 AND b.deleted_at IS NULL)),
          candidates AS (
-             SELECT id, joined, false AS visitor FROM members
-             UNION ALL SELECT id, joined, true AS visitor FROM visitors)
-         SELECT u.id, u.external_id, candidates.joined, candidates.visitor,
+             SELECT id, joined, false AS visitor, blocked FROM members
+             UNION ALL SELECT id, joined, true AS visitor, blocked FROM visitors)
+         SELECT u.id, u.external_id, candidates.joined, candidates.visitor, candidates.blocked,
                 EXISTS(SELECT 1 FROM public.feedback_team t WHERE t.user_id=u.id AND t.deleted_at IS NULL) AS team,
                 ns.default_level AS account_level,
                 COALESCE(ns.paused_until > now(), false) AS paused,
@@ -405,10 +397,14 @@ async fn resolve(
     .fetch_all(&workers.pool)
     .await
     .map_err(|_| ())?;
+    let audience = candidates.iter().filter(|c| !c.visitor).count() as i64;
     let mentions = Mentions::from(source.mentions.as_ref());
     let mut recipients = Vec::new();
     let mut here = Vec::new();
     for candidate in candidates {
+        if candidate.blocked {
+            continue;
+        }
         let preferences = candidate.preferences();
         let kind = if source.reported && candidate.team {
             Kind::Feedback
@@ -458,7 +454,7 @@ async fn resolve(
             }
         }
     }
-    Ok(recipients)
+    Ok((recipients, audience))
 }
 
 fn recipient(candidate: Candidate, kind: Kind) -> Recipient {

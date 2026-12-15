@@ -27,6 +27,13 @@ fn previews_follow_client_link_detection_without_repeats_or_bracketed_links() {
         links("<https://quiet.example/a> but https://loud.example/b"),
         ["https://loud.example/b"]
     );
+    // Links inside inline code or fenced code blocks never get preview cards.
+    assert_eq!(
+        links(
+            "`https://inline.example/a` and\n```\nhttps://block.example/b\n```\nand ```https://single.example/d``` and **https://bold.example/c**"
+        ),
+        ["https://bold.example/c"]
+    );
     assert!(links("mailto:a@b.com javascript:alert(1) example.com").is_empty());
     let many: String = (0..8)
         .map(|i| format!("https://site{i}.example/ "))

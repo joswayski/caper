@@ -934,7 +934,11 @@ impl AppState {
         }
         if let Some(assets) = self.assets.clone() {
             if let Some(ai) = ai {
-                assets::spawn_transcriber(assets.clone(), ai);
+                assets::spawn_transcriber(
+                    assets.clone(),
+                    ai,
+                    self.chat.as_ref().map(|chat| chat.wake.clone()),
+                );
             }
             assets::spawn_purger(assets);
         }

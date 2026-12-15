@@ -18,7 +18,7 @@ pub(super) async fn delete(
     let result = persist_delete(&chat.pool, &channel, &message, sender_token(&headers)?).await?;
     chat.wake.notify_one();
     retract_live(chat, &channel, &message).await;
-    Ok(Json(result))
+    Ok(Json(with_pictures(&chat.pool, result).await))
 }
 
 /// Running clients close the notification they showed for the message.

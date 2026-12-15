@@ -52,6 +52,8 @@ pub(super) async fn list(
               SELECT max(m.channel_seq) AS seq,count(*) AS unread_count,
                      count(*) FILTER (WHERE m.forward_source_id IS NULL AND (
                        m.payload->'content'->'mentions' @> jsonb_build_array(jsonb_build_object('type','user','id',$2::text))
+                       OR m.payload->'content'->'mentions' @> jsonb_build_array(jsonb_build_object('type','everyone'))
+                       OR m.payload->'content'->'mentions' @> jsonb_build_array(jsonb_build_object('type','here'))
                        OR m.payload->'replyTo'->'author'->>'id'=$2::text)) AS mention_count
               FROM public.messages m
               JOIN public.chat_sessions cs ON cs.id=m.session_id
@@ -123,14 +125,14 @@ pub(super) async fn read(
            AND EXISTS(SELECT 1 FROM public.space_members sm WHERE sm.space_id=s.id AND sm.user_id=$3 AND sm.deleted_at IS NULL)
            AND public.can_view_channel(c.id,$3)",
     )
-    .bind(space)
-    .bind(channel)
+    .bind(&space)
+    .bind(&channel)
     .bind(principal.user.id)
     .bind(seq)
     .fetch_optional(&mut *tx)
     .await
     .map_err(database_error)?;
-    let (channel, seq, previous) = target.ok_or_else(not_found)?;
+    let (channel_id, seq, previous) = target.ok_or_else(not_found)?;
     if !input.mark_unread && previous.is_some_and(|p| p >= seq) {
         return Ok(StatusCode::NO_CONTENT);
     }
@@ -140,7 +142,7 @@ pub(super) async fn read(
          ON CONFLICT(channel_id,user_id) DO UPDATE SET seq=CASE WHEN $4 THEN EXCLUDED.seq
            ELSE GREATEST(channel_reads.seq,EXCLUDED.seq) END",
     )
-    .bind(channel)
+    .bind(channel_id)
     .bind(principal.user.id)
     .bind(seq)
     .bind(input.mark_unread)
@@ -151,7 +153,7 @@ pub(super) async fn read(
         crate::push::inbox::marked_unread(
             &mut tx,
             principal.user.id,
-            channel,
+            channel_id,
             None,
             seq,
             previous.unwrap_or(0),
@@ -161,5 +163,6 @@ pub(super) async fn read(
     }
     tx.commit().await.map_err(database_error)?;
     crate::push::badge::request(pool(&state)?, principal.user.id).await;
+    crate::profiles::read_changed(&state, principal.user.id, Some(space), channel, seq, None);
     Ok(StatusCode::NO_CONTENT)
 }

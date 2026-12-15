@@ -252,7 +252,7 @@ fn list_sql(unread: bool, filter: Filter) -> String {
         SELECT COALESCE((SELECT jsonb_agg(item ORDER BY created_at DESC,id DESC) FROM (
           SELECT a.created_at,a.id,jsonb_build_object(
             'id',a.id,'kind',a.kind,'createdAt',a.created_at,'unread',a.is_unread,
-            'actorId',actor.external_id,'actorName',COALESCE(actor.display_name,actor.username,'Caper member'),'avatarId',actor.avatar_id,
+            'actorId',actor.external_id,'actorName',COALESCE(actor.display_name,actor.username,'Caper member'),'avatarId',actor.avatar_id,'avatarAsset',actor.avatar_asset,
             'body',left(COALESCE(m.payload->'content'->>'text',''),280),'emoji',a.emoji,
             'customEmoji',CASE WHEN e.id IS NOT NULL THEN jsonb_build_object('id',e.external_id,'name',e.name,'emojiAsset',e.asset_id) END,
             'spaceId',s.external_id,'spaceName',s.name,

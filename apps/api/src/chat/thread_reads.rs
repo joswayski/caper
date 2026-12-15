@@ -89,7 +89,7 @@ async fn read(
     let user = user(pool, &headers).await?;
     let seq = cursor(&input.seq)?;
     let mut tx = pool.begin().await.map_err(database_error)?;
-    let (channel, _, _) = editing::locked_channel(&mut tx, &channel, Some(user), false).await?;
+    let (channel_id, _, _) = editing::locked_channel(&mut tx, &channel, Some(user), false).await?;
     let target: Option<(i64, i64, Option<i64>)> = sqlx::query_as(
         "SELECT root.id,LEAST($3,COALESCE((SELECT max(reply.channel_seq)
                 FROM public.messages reply WHERE reply.thread_root_id=root.id),0)),
@@ -97,14 +97,14 @@ async fn read(
          FROM public.messages root WHERE root.channel_id=$1 AND root.external_id=$2
            AND root.thread_root_id IS NULL",
     )
-    .bind(channel)
-    .bind(root)
+    .bind(channel_id)
+    .bind(&root)
     .bind(seq)
     .bind(user)
     .fetch_optional(&mut *tx)
     .await
     .map_err(database_error)?;
-    let Some((root, seq, previous)) = target else {
+    let Some((root_id, seq, previous)) = target else {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "thread not found"));
     };
     if !input.mark_unread && previous.is_some_and(|p| p >= seq) {
@@ -116,7 +116,7 @@ async fn read(
          ON CONFLICT(thread_root_id,user_id) DO UPDATE SET seq=CASE WHEN $4 THEN EXCLUDED.seq
            ELSE GREATEST(thread_reads.seq,EXCLUDED.seq) END",
     )
-    .bind(root)
+    .bind(root_id)
     .bind(user)
     .bind(seq)
     .bind(input.mark_unread)
@@ -124,11 +124,12 @@ async fn read(
     .await
     .map_err(database_error)?;
     if input.mark_unread {
-        crate::push::inbox::marked_unread(&mut tx, user, channel, Some(root), seq, 0)
+        crate::push::inbox::marked_unread(&mut tx, user, channel_id, Some(root_id), seq, 0)
             .await
             .map_err(database_error)?;
     }
     tx.commit().await.map_err(database_error)?;
     crate::push::badge::request(pool, user).await;
+    crate::profiles::read_changed(&state, user, None, channel, seq, Some(root));
     Ok(StatusCode::NO_CONTENT)
 }

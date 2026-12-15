@@ -48,6 +48,62 @@ pub(crate) fn own_detail_changed(state: &AppState, space: i64, user: i64) {
     publish_detail(state, space, Some(user));
 }
 
+/// After a committed group DM creation, rename, or membership change: every
+/// affected account refreshes its DM list immediately.
+pub(crate) fn direct_changed(state: &AppState, audience: Vec<i64>, conversation: String) {
+    if audience.is_empty() {
+        return;
+    }
+    let state = state.clone();
+    tokio::spawn(async move {
+        if publish(
+            &state,
+            audience,
+            json!({"type":"direct.updated","conversationId":conversation}),
+        )
+        .await
+        .is_err()
+        {
+            tracing::warn!(
+                event_name = "direct_update_skipped",
+                "direct update was not published"
+            );
+        }
+    });
+}
+
+/// After a committed read-position change in a space channel, DM, or thread:
+/// the account's other open devices clear or restore unreads immediately.
+pub(crate) fn read_changed(
+    state: &AppState,
+    user: i64,
+    space: Option<String>,
+    channel: String,
+    seq: i64,
+    thread_root: Option<String>,
+) {
+    let state = state.clone();
+    tokio::spawn(async move {
+        let mut event = json!({
+            "type": "read.updated",
+            "channelId": channel,
+            "seq": seq.to_string(),
+        });
+        if let Some(space) = space {
+            event["spaceId"] = json!(space);
+        }
+        if let Some(root) = thread_root {
+            event["threadRootId"] = json!(root);
+        }
+        if publish(&state, vec![user], event).await.is_err() {
+            tracing::warn!(
+                event_name = "read_update_skipped",
+                "read update was not published"
+            );
+        }
+    });
+}
+
 fn publish_detail(state: &AppState, space: i64, only: Option<i64>) {
     let state = state.clone();
     tokio::spawn(async move {

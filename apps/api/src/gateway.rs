@@ -174,6 +174,9 @@ impl Gateway {
                                 let removed: Vec<_> = topics.difference(&next).cloned().collect();
                                 let changed = !added.is_empty() || !removed.is_empty();
                                 if !from_tick && !changed {
+                                    // A freshly recreated ChannelFeed for a topic we still hold
+                                    // has `registered = false`; mark it ready immediately.
+                                    state.application.registered(&topics);
                                     continue;
                                 }
                                 let result = tokio::time::timeout(Duration::from_secs(3), async {
@@ -185,8 +188,8 @@ impl Gateway {
                                 if !matches!(result, Ok(Ok(()))) { break; }
                                 if changed {
                                     topics = next;
-                                    state.application.registered(&topics);
                                 }
+                                state.application.registered(&topics);
                             }
                         }
                     }

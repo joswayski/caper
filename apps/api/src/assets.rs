@@ -6,7 +6,6 @@ use crate::{
     auth::Principal,
     auth::random_id,
     pictures::{self, Purpose},
-    spaces::channel_access,
 };
 use axum::{
     Extension, Json, Router,
@@ -1077,7 +1076,33 @@ async fn create(
                 .channel_id
                 .as_deref()
                 .ok_or_else(|| invalid("invalid upload target"))?;
-            let access = channel_access(&assets.pool, channel, Some(principal.user.id)).await?;
+            let access = crate::spaces::channel_participation(
+                &assets.pool,
+                channel,
+                Some(principal.user.id),
+            )
+            .await?;
+            if access.space_id.is_some() {
+                let bits: Option<i64> =
+                    sqlx::query_scalar("SELECT NULLIF(public.channel_permissions($1, $2), 0)")
+                        .bind(access.id)
+                        .bind(principal.user.id)
+                        .fetch_one(&assets.pool)
+                        .await
+                        .map_err(database_error)?;
+                crate::spaces::permissions::require(
+                    bits,
+                    crate::spaces::permissions::SEND_MESSAGES,
+                )?;
+                crate::spaces::permissions::require(
+                    bits,
+                    crate::spaces::permissions::ATTACH_FILES,
+                )?;
+            } else {
+                let mut connection = assets.pool.acquire().await.map_err(database_error)?;
+                crate::direct::authorize_interaction(&mut connection, access.id, principal.user.id)
+                    .await?;
+            }
             (Some(access.id), None)
         }
         Purpose::Avatar | Purpose::SpaceIcon | Purpose::Emoji => {

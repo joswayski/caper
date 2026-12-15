@@ -207,6 +207,7 @@ pub(crate) async fn read(
                    AND public.can_view_channel(ch.id,n.user_id)
                    AND (n.kind IN ('mention.user','feedback') OR EXISTS(SELECT 1 FROM public.channel_joins cj
                      WHERE cj.channel_id=ch.id AND cj.user_id=n.user_id AND cj.deleted_at IS NULL))
+                   AND COALESCE(cr.seq,0)<m.channel_seq
                  END
                  -- The feedback team, visiting where it was asked for.
                  OR (n.kind='feedback' AND (s.id IS NULL OR NOT s.demo)
@@ -232,6 +233,7 @@ pub(crate) async fn read(
          LEFT JOIN public.notification_overrides co ON co.user_id=n.user_id AND co.channel_id=ch.id
          LEFT JOIN public.notification_overrides so ON so.user_id=n.user_id AND so.space_id=ch.space_id
          LEFT JOIN public.direct_reads r ON r.channel_id=n.channel_id AND r.user_id=n.user_id
+         LEFT JOIN public.channel_reads cr ON cr.channel_id=n.channel_id AND cr.user_id=n.user_id
          WHERE n.user_id=$1 AND n.id>$2 AND n.id<=$3 ORDER BY n.id LIMIT 128"
     ).bind(user).bind(after).bind(head).fetch_all(pool).await?;
     let mut messages: Vec<_> = rows

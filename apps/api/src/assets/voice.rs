@@ -108,11 +108,20 @@ pub(super) async fn published(
 }
 
 /// One transcription at a time per pod; jobs are leased, so pods share them.
-pub(crate) fn spawn_transcriber(assets: Assets, ai: Ai) {
+pub(crate) fn spawn_transcriber(
+    assets: Assets,
+    ai: Ai,
+    wake: Option<std::sync::Arc<tokio::sync::Notify>>,
+) {
     tokio::spawn(async move {
         loop {
             match next(&assets, &ai).await {
-                Ok(true) => continue,
+                Ok(true) => {
+                    if let Some(wake) = &wake {
+                        wake.notify_one();
+                    }
+                    continue;
+                }
                 Ok(false) => {}
                 Err(()) => tracing::warn!(
                     event_name = "transcription_retry",

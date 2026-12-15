@@ -157,7 +157,18 @@ impl Embeds {
 /// detects them, in order, without repeats, skipping any written `<like this>`
 /// and links to Caper messages.
 pub(crate) fn links(text: &str) -> Vec<String> {
-    let segments = links::segments(text);
+    // Keep URLs inside inline code and fenced code blocks inert, matching mentions.
+    let plain: String = crate::formatting::runs(text)
+        .into_iter()
+        .map(|run| {
+            if run.code || run.code_block {
+                " ".to_owned()
+            } else {
+                run.text
+            }
+        })
+        .collect();
+    let segments = links::segments(&plain);
     let mut found: Vec<String> = Vec::new();
     for (index, segment) in segments.iter().enumerate() {
         let Some(href) = &segment.href else { continue };
@@ -372,6 +383,17 @@ pub(crate) async fn apply(chat: &Chat, job: &Job, cards: Vec<Value>) -> Result<b
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
+        let mut forward_tx = chat.pool.begin().await?;
+        if crate::chat::forwarding::project_sources(
+            &mut forward_tx,
+            std::slice::from_ref(&job.message),
+        )
+        .await
+        .is_ok_and(|projected| projected)
+            && forward_tx.commit().await.is_ok()
+        {
+            chat.wake.notify_one();
+        }
     } else {
         drop(tx);
     }

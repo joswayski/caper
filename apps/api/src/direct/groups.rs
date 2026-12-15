@@ -201,6 +201,11 @@ async fn create(
         return Err(too_many());
     }
     let (id, reused) = create_group(pool, user, &targets, name, input.new).await?;
+    if !reused {
+        let mut audience = vec![user];
+        audience.extend_from_slice(&targets);
+        crate::profiles::direct_changed(&state, audience, id.clone());
+    }
     let Json(mut group) = conversation(pool, user, &id).await?;
     group["reused"] = json!(reused);
     Ok(Json(group))
@@ -286,23 +291,46 @@ pub(super) async fn create_group(
     Ok((id, false))
 }
 
-/// Locks the group the caller belongs to: `(channel, owner)`.
+/// Locks the group first in its own statement, then checks membership in a
+/// fresh READ COMMITTED snapshot so a concurrent removal cannot slip past
+/// Postgres EvalPlanQual: `(channel, owner)`.
 async fn locked_group(
     connection: &mut PgConnection,
     conversation: &str,
     user: i64,
 ) -> Result<(i64, i64), ApiError> {
-    sqlx::query_as(
+    let group: Option<(i64, i64)> = sqlx::query_as(
         "SELECT g.channel_id,g.owner_id FROM public.direct_groups g JOIN public.channels c ON c.id=g.channel_id
-         WHERE c.external_id=$1 AND c.deleted_at IS NULL AND public.direct_group_member(c.id,$2)
+         WHERE c.external_id=$1 AND c.deleted_at IS NULL
          FOR UPDATE OF g",
     )
     .bind(conversation)
-    .bind(user)
-    .fetch_optional(connection)
+    .fetch_optional(&mut *connection)
     .await
-    .map_err(|_| chat::unavailable())?
-    .ok_or_else(not_found)
+    .map_err(|_| chat::unavailable())?;
+    let (channel, owner) = group.ok_or_else(not_found)?;
+    let member: bool = sqlx::query_scalar("SELECT public.direct_group_member($1,$2)")
+        .bind(channel)
+        .bind(user)
+        .fetch_one(connection)
+        .await
+        .map_err(|_| chat::unavailable())?;
+    if !member {
+        return Err(not_found());
+    }
+    Ok((channel, owner))
+}
+
+async fn group_audience(pool: &PgPool, conversation: &str) -> Vec<i64> {
+    sqlx::query_scalar(
+        "SELECT gm.user_id FROM public.direct_group_members gm
+         JOIN public.channels c ON c.id=gm.channel_id
+         WHERE c.external_id=$1 AND gm.deleted_at IS NULL",
+    )
+    .bind(conversation)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default()
 }
 
 #[derive(Deserialize)]
@@ -329,6 +357,8 @@ async fn rename(
         .await
         .map_err(|_| chat::unavailable())?;
     tx.commit().await.map_err(|_| chat::unavailable())?;
+    let audience = group_audience(pool, &id).await;
+    crate::profiles::direct_changed(&state, audience, id.clone());
     conversation(pool, user, &id).await
 }
 
@@ -349,6 +379,8 @@ async fn add(
     let user = principal.user.id;
     let targets = resolve(pool, user, &input.usernames).await?;
     add_members(pool, user, &id, &targets).await?;
+    let audience = group_audience(pool, &id).await;
+    crate::profiles::direct_changed(&state, audience, id.clone());
     conversation(pool, user, &id).await
 }
 
@@ -406,6 +438,11 @@ async fn remove(
         .map_err(|_| chat::unavailable())?
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "account not found"))?;
     remove_member(pool, principal.user.id, &id, target).await?;
+    let mut audience = group_audience(pool, &id).await;
+    if !audience.contains(&target) {
+        audience.push(target);
+    }
+    crate::profiles::direct_changed(&state, audience, id);
     Ok(StatusCode::NO_CONTENT)
 }
 
