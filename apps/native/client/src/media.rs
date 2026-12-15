@@ -1065,6 +1065,7 @@ mod tests {
             voice: false,
             waveform: None,
             transcript: None,
+            progress: None,
         }
     }
 

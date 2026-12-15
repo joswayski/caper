@@ -448,13 +448,16 @@ fn centered(widget: &impl IsA<gtk::Widget>) {
 }
 
 /// A notice drawn over a tile: removed, failed or still processing.
-fn tile_notice(attachment: &Attachment) -> Option<&'static str> {
+fn tile_notice(attachment: &Attachment) -> Option<std::borrow::Cow<'static, str>> {
     if attachment.unavailable {
-        Some("File removed")
+        Some(std::borrow::Cow::Borrowed("File removed"))
     } else if attachment.status == AttachmentStatus::Failed {
-        Some("Couldn't process this file")
+        Some(std::borrow::Cow::Borrowed("Couldn't process this file"))
     } else if attachment.status == AttachmentStatus::Processing {
-        Some("Processing…")
+        match attachment.progress {
+            Some(percent) => Some(std::borrow::Cow::Owned(format!("Processing {percent}%"))),
+            None => Some(std::borrow::Cow::Borrowed("Processing…")),
+        }
     } else {
         None
     }
@@ -505,7 +508,7 @@ fn tile(
         images.media.bind_tile(&shown, &attachment.id, url, size);
     }
     if let Some(notice) = tile_notice(attachment) {
-        let text = label(notice, &["pill"]);
+        let text = label(&notice, &["pill"]);
         centered(&text);
         overlay.add_overlay(&text);
     } else if video {
@@ -823,7 +826,7 @@ fn file_card(
     let size = caper_client::uploads::format_bytes(attachment.size);
     let detail = match tile_notice(attachment) {
         _ if hidden => "Click to reveal".to_owned(),
-        Some(notice) => notice.to_owned(),
+        Some(notice) => notice.into_owned(),
         None if attachment.voice => match attachment.duration_ms {
             Some(ms) => format!("Voice message · {}", duration(ms)),
             None => "Voice message".to_owned(),

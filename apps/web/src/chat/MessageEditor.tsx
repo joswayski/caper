@@ -20,7 +20,7 @@ export default function MessageEditor({
   message: ChatMessage;
   people?: MentionCandidate[];
   specialMentions?: boolean;
-  onSave: (text: string, expectedRevision: number) => Promise<void>;
+  onSave: (text: string, expectedRevision: number, attachments?: { id: string; spoiler: boolean }[]) => Promise<void>;
   onReload: () => Promise<ChatMessage>;
   onClose: () => void;
 }) {
@@ -28,9 +28,12 @@ export default function MessageEditor({
   const textarea = useRef<ComposerInput>(null);
   const [baseline, setBaseline] = useState(message);
   const [draft, setDraft] = useState(message.content.text);
+  const [removedIds, setRemovedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
-  const hasAttachments = attachmentsOf(baseline).length > 0;
+  const existingAttachments = attachmentsOf(baseline);
+  const keptAttachments = existingAttachments.filter((file) => !removedIds.has(file.id));
+  const hasAttachments = keptAttachments.length > 0;
   const count = Array.from(draft).length;
   // Like the composers: the count appears only as the draft nears the limit.
   const showCount = count >= COUNTER_START;
@@ -60,7 +63,9 @@ export default function MessageEditor({
     setSaving(true);
     setError(undefined);
     try {
-      await onSave(draft, baseline.revision ?? 1);
+      const attachments =
+        removedIds.size > 0 ? keptAttachments.map((file) => ({ id: file.id, spoiler: !!file.spoiler })) : undefined;
+      await onSave(draft, baseline.revision ?? 1, attachments);
       onClose();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Edit could not be saved. Your draft is kept.");
@@ -76,6 +81,7 @@ export default function MessageEditor({
       const latest = await onReload();
       setBaseline(latest);
       setDraft(latest.content.text);
+      setRemovedIds(new Set());
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Couldn’t load the latest version.");
     } finally {
@@ -152,6 +158,32 @@ export default function MessageEditor({
           <small id="chat-edit-count" style={{ color: counterColor(count) }}>
             {count.toLocaleString()} / 4,000
           </small>
+        )}
+        {existingAttachments.length > 0 && (
+          <ul className="chat-edit-attachments" aria-label="Message attachments">
+            {existingAttachments.map((file) => {
+              const removed = removedIds.has(file.id);
+              return (
+                <li key={file.id} data-removed={removed || undefined}>
+                  <span className="chat-edit-attachment-name">{file.name}</span>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() =>
+                      setRemovedIds((prev) => {
+                        const next = new Set(prev);
+                        if (next.has(file.id)) next.delete(file.id);
+                        else next.add(file.id);
+                        return next;
+                      })
+                    }
+                  >
+                    {removed ? "Restore" : "Remove"}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
         )}
         {error && (
           <div role="alert" className="chat-action-error">

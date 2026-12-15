@@ -35,6 +35,7 @@ pub fn profile_picture(source: crate::pictures::Source<'_>, name: &str) -> Optio
         voice: false,
         waveform: None,
         transcript: None,
+        progress: None,
         spoiler: false,
     })
 }
@@ -549,6 +550,7 @@ mod tests {
             voice: false,
             waveform: None,
             transcript: None,
+            progress: None,
         }
     }
 

@@ -1501,6 +1501,9 @@ pub struct Attachment {
     /// Absent or an unknown status: transcription is unavailable here.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub transcript: Option<Transcript>,
+    /// Latest ephemeral `attachment.progress` percent while processing.
+    #[serde(skip)]
+    pub progress: Option<u8>,
 }
 
 /// A voice message's automatic transcript (`transcript.status`).
@@ -1667,6 +1670,7 @@ impl Attachment {
                 .filter(|waveform| !waveform.is_empty())
                 .map(str::to_owned),
             transcript: object.get("transcript").and_then(Transcript::parse),
+            progress: None,
         })
     }
 
@@ -3035,6 +3039,43 @@ impl Timeline {
             self.unseen_attachments.clear();
         }
         Ok(applied)
+    }
+
+    /// Updates ephemeral media-worker progress for a processing attachment.
+    /// Returns the owning message ID when a loaded row changed so the host
+    /// can redraw it.
+    pub fn apply_attachment_progress(
+        &mut self,
+        attachment_id: &str,
+        percent: u8,
+    ) -> Option<String> {
+        let clamped = percent.min(100);
+        let mut changed_message = None;
+        for message in self.messages.values_mut() {
+            for attachment in &mut message.content.attachments {
+                if attachment.id == attachment_id
+                    && attachment.status == AttachmentStatus::Processing
+                    && attachment.progress != Some(clamped)
+                {
+                    attachment.progress = Some(clamped);
+                    changed_message = Some(message.id.clone());
+                }
+            }
+        }
+        for pinned in self
+            .pinned
+            .values_mut()
+            .chain(self.unseen_pins.values_mut())
+        {
+            for attachment in &mut pinned.content.attachments {
+                if attachment.id == attachment_id
+                    && attachment.status == AttachmentStatus::Processing
+                {
+                    attachment.progress = Some(clamped);
+                }
+            }
+        }
+        changed_message
     }
 
     /// A call record's final state, on the loaded message only (a page

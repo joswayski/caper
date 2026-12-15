@@ -6,6 +6,7 @@ import Observation
     let chat: ChatModel
     private(set) var baseline: ChatMessage
     var draft: String
+    private(set) var removedAttachmentIDs: Set<String> = []
     private(set) var busy = false
     private(set) var error: String?
     @ObservationIgnored private var task: Task<Void, Never>?
@@ -14,11 +15,20 @@ import Observation
     init(chat: ChatModel, message: ChatMessage, close: @escaping () -> Void) {
         self.chat = chat; baseline = message; draft = message.content.text; self.close = close
     }
-    var canSave: Bool { !busy && MessageValidation.error(for: draft) == nil && chat.canEdit(baseline) }
+    var existingAttachments: [ChatAttachment] { baseline.content.attachments ?? [] }
+    var keptAttachments: [ChatAttachment] { existingAttachments.filter { !removedAttachmentIDs.contains($0.id) } }
+    func toggleAttachmentRemoval(_ id: String) {
+        if removedAttachmentIDs.contains(id) { removedAttachmentIDs.remove(id) }
+        else { removedAttachmentIDs.insert(id) }
+    }
+    var canSave: Bool { !busy && MessageValidation.error(for: draft, attachmentCount: keptAttachments.count) == nil && chat.canEdit(baseline) }
     func save() {
         guard canSave else { return }
+        let attachments: [EditAttachmentInput]? = removedAttachmentIDs.isEmpty
+            ? nil
+            : keptAttachments.map { EditAttachmentInput(id: $0.id, spoiler: $0.spoiler == true) }
         perform { [self] in
-            try await chat.editMessage(baseline, text: draft)
+            try await chat.editMessage(baseline, text: draft, attachments: attachments)
             try Task.checkCancellation()
             close()
         }
@@ -28,7 +38,7 @@ import Observation
         perform { [self] in
             let latest = try await chat.reloadMessage(baseline)
             try Task.checkCancellation()
-            baseline = latest; draft = latest.content.text
+            baseline = latest; draft = latest.content.text; removedAttachmentIDs = []
         }
     }
     private func perform(_ operation: @escaping @MainActor () async throws -> Void) {

@@ -1236,6 +1236,18 @@ fn name(a: &App, id: Id) -> String {
                 }
                 DPart::Error => d.error.clone().unwrap_or_default(),
                 DPart::Reload => "Discard draft and load latest".into(),
+                DPart::EditAttachment(k) => d
+                    .message
+                    .as_deref()
+                    .and_then(|m| m.content.attachments.get(k))
+                    .map(|a| {
+                        if d.removed_attachments.contains(&a.id) {
+                            format!("Restore {}", a.name)
+                        } else {
+                            format!("Remove {}", a.name)
+                        }
+                    })
+                    .unwrap_or_else(|| "Toggle attachment".into()),
                 DPart::Cancel => d.cancel_label().into(),
                 DPart::Primary => d.primary_label().into(),
                 // web's Dialog names its X "Close {title}".
@@ -2189,6 +2201,7 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
             }
             Id::Dialog(
                 DPart::Reload
+                | DPart::EditAttachment(_)
                 | DPart::Cancel
                 | DPart::Primary
                 | DPart::Close
@@ -2470,6 +2483,7 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
                             DPart::Field
                                 | DPart::Number(_)
                                 | DPart::Reload
+                                | DPart::EditAttachment(_)
                                 | DPart::Cancel
                                 | DPart::Primary,
                         )

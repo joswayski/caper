@@ -567,6 +567,7 @@ pub fn viewer_file(gif: &Gif) -> crate::model::Attachment {
         voice: false,
         waveform: None,
         transcript: None,
+        progress: None,
     }
 }
 

@@ -699,11 +699,33 @@ class CaperApi(
             .writeTimeout(java.time.Duration.ofSeconds(60)).build()
     }
 
-    suspend fun editMessage(token: String?, chatToken: String, channel: String, message: String, text: String, expectedRevision: Int): ChatMessage {
-        require(messageId.matches(message) && expectedRevision > 0 && validEditText(text)) { "Invalid message edit." }
+    suspend fun editMessage(
+        token: String?,
+        chatToken: String,
+        channel: String,
+        message: String,
+        text: String,
+        expectedRevision: Int,
+        attachments: List<ChatAttachment>? = null,
+        keptAttachmentCount: Int = attachments?.size ?: 0,
+    ): ChatMessage {
+        require(messageId.matches(message) && expectedRevision > 0 && validEditText(text, keptAttachmentCount)) { "Invalid message edit." }
         val result: ChatMessage = request(
             "/api/chat/channels/${channel.pathId()}/messages/$message", "PUT", token,
-            buildJsonObject { put("text", text); put("expectedRevision", expectedRevision) }.toString(),
+            buildJsonObject {
+                put("text", text)
+                put("expectedRevision", expectedRevision)
+                if (attachments != null) {
+                    putJsonArray("attachments") {
+                        attachments.forEach { file ->
+                            add(buildJsonObject {
+                                put("id", file.id)
+                                put("spoiler", file.spoiler)
+                            })
+                        }
+                    }
+                }
+            }.toString(),
             mapOf("x-caper-chat-token" to chatToken),
         )
         return checked("Couldn’t save your edit. Try again.") {

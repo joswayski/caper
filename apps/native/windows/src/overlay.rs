@@ -400,6 +400,8 @@ pub enum Part {
     Error,
     /// "Discard draft and load latest", after an edit failed.
     Reload,
+    /// Toggle removing/restoring existing attachment `k` in `Kind::Edit`.
+    EditAttachment(usize),
     Cancel,
     Primary,
     /// The history's parts: its Close button; a comparison column
@@ -631,6 +633,8 @@ pub struct Dialog {
     pub message: Option<Box<core::Message>>,
     /// The edit's draft.
     pub field: Composer,
+    /// Attachment IDs marked for removal in `Kind::Edit`.
+    pub removed_attachments: std::collections::HashSet<String>,
     pub busy: bool,
     pub error: Option<String>,
     /// The request whose reply this dialog waits for.
@@ -761,6 +765,20 @@ impl Dialog {
         Self::new(Kind::Edit, Some(message), field)
     }
 
+    pub fn kept_edit_attachments(&self) -> Vec<(String, bool)> {
+        self.message
+            .as_deref()
+            .map(|m| {
+                m.content
+                    .attachments
+                    .iter()
+                    .filter(|a| !self.removed_attachments.contains(&a.id))
+                    .map(|a| (a.id.clone(), a.spoiler))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     pub fn delete(message: core::Message) -> Self {
         Self::new(Kind::Delete, Some(message), Composer::default())
     }
@@ -796,6 +814,7 @@ impl Dialog {
             kind,
             message: message.map(Box::new),
             field,
+            removed_attachments: std::collections::HashSet::new(),
             busy: false,
             error: None,
             request: 0,
@@ -1223,7 +1242,10 @@ impl Dialog {
             Part::Primary => {
                 !self.busy
                     && match self.kind {
-                        Kind::Edit => caper_client::edits::valid_text(&self.draft()),
+                        Kind::Edit => {
+                            let kept = self.kept_edit_attachments().len();
+                            caper_client::edits::valid_edit(&self.draft(), kept)
+                        }
                         Kind::Delete | Kind::Block | Kind::LeaveSpace | Kind::LeaveChannel => true,
                         Kind::History | Kind::Browse | Kind::Reactions => false,
                         Kind::StartDirect => {
@@ -1288,6 +1310,7 @@ impl Dialog {
             Part::Member(_) | Part::Unsaved | Part::ManageRow(_) | Part::Profile(_) => true,
             Part::Cancel
             | Part::Reload
+            | Part::EditAttachment(_)
             | Part::Field
             | Part::Suggest(_)
             | Part::Channel(_)
@@ -1350,6 +1373,7 @@ impl Dialog {
                     p,
                     Part::Field
                         | Part::Reload
+                        | Part::EditAttachment(_)
                         | Part::Cancel
                         | Part::Primary
                         | Part::Release
@@ -1582,6 +1606,15 @@ impl Dialog {
             y += fh;
             if self.counter().is_some() {
                 y += 4.0 + 16.0;
+            }
+            if let Some(m) = self.message.as_deref()
+                && !m.content.attachments.is_empty()
+            {
+                y += 8.0;
+                for k in 0..m.content.attachments.len() {
+                    parts.push((Part::EditAttachment(k), (0.0, y, inner, 28.0)));
+                    y += 32.0;
+                }
             }
         }
         if self.kind == Kind::StartDirect {
@@ -1913,6 +1946,21 @@ impl Dialog {
                         (x, y, pw, ph),
                         Tone::Secondary,
                     )?,
+                    Part::EditAttachment(k) => {
+                        if let Some(file) = self
+                            .message
+                            .as_deref()
+                            .and_then(|m| m.content.attachments.get(*k))
+                        {
+                            let removed = self.removed_attachments.contains(&file.id);
+                            let label = if removed {
+                                format!("{} (removed) \u{b7} Restore", file.name)
+                            } else {
+                                format!("{} \u{b7} Remove", file.name)
+                            };
+                            self.button(g, dc, *part, &label, (x, y, pw, ph), Tone::Secondary)?;
+                        }
+                    }
                     Part::Cancel => self.button(
                         g,
                         dc,
@@ -3127,13 +3175,28 @@ impl App {
                 d.error = None;
                 live.leave(&leave);
             }
+            Part::EditAttachment(k) if d.kind == Kind::Edit => {
+                if let Some(id) = d
+                    .message
+                    .as_deref()
+                    .and_then(|m| m.content.attachments.get(k))
+                    .map(|a| a.id.clone())
+                {
+                    if !d.removed_attachments.remove(&id) {
+                        d.removed_attachments.insert(id);
+                    }
+                    self.dialog_changed();
+                }
+            }
             Part::Primary | Part::Reload => {
                 let Some(live) = &mut self.live else { return };
                 d.busy = true;
                 d.error = None;
+                let edit_attachments =
+                    (!d.removed_attachments.is_empty()).then(|| d.kept_edit_attachments());
                 d.request = match (d.kind, part, d.message.as_deref()) {
                     (Kind::Edit, Part::Reload, Some(m)) => live.reload_message(m),
-                    (Kind::Edit, _, Some(m)) => live.edit(m, d.draft()),
+                    (Kind::Edit, _, Some(m)) => live.edit(m, d.draft(), edit_attachments),
                     (Kind::Delete, _, Some(m)) => live.delete(m),
                     _ => d.request,
                 };
@@ -3224,6 +3287,7 @@ impl App {
                 d.field.caret = d.field.text.len();
                 d.field.anchor = d.field.caret;
                 d.field.focused = true;
+                d.removed_attachments.clear();
                 d.message = Some(m);
             }
             Ok(_) => return self.close_dialog(),

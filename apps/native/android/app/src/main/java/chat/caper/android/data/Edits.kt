@@ -46,8 +46,9 @@ internal fun cacheEditSnapshot(
     return true
 }
 
-internal fun validEditText(text: String) = text.isNotBlank() && text.codePointCount(0, text.length) <= 4000 &&
-    text.none { it.isISOControl() && it != '\n' && it != '\t' }
+internal fun validEditText(text: String, attachmentCount: Int = 0) =
+    (text.isNotBlank() || attachmentCount > 0) && text.codePointCount(0, text.length) <= 4000 &&
+        text.none { it.isISOControl() && it != '\n' && it != '\t' }
 
 internal fun MessageVersions.validated(messageId: String, before: Int?): MessageVersions {
     require(this.messageId == messageId && versions.size <= 50) { "Invalid message history." }

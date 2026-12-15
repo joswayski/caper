@@ -35,7 +35,11 @@ pub fn last_editable<'a>(
 mod history_diff;
 
 pub fn valid_text(text: &str) -> bool {
-    !text.trim().is_empty()
+    valid_edit(text, 0)
+}
+
+pub fn valid_edit(text: &str, kept_attachments: usize) -> bool {
+    (!text.trim().is_empty() || kept_attachments > 0)
         && text.chars().count() <= 4000
         && !text
             .chars()

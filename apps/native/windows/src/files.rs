@@ -230,8 +230,11 @@ pub fn spoken(a: &Attachment, revealed: &HashSet<String>) -> String {
     }
 }
 
-pub fn processing_label() -> &'static str {
-    "Processing\u{2026}"
+pub fn processing_label(progress: Option<u8>) -> String {
+    match progress {
+        Some(percent) => format!("Processing {percent}%"),
+        None => "Processing\u{2026}".into(),
+    }
 }
 
 /// A file card's second line, as egui words it.
@@ -243,7 +246,7 @@ pub fn detail(a: &Attachment) -> String {
     } else if failed {
         "Couldn't process this file".into()
     } else if processing {
-        processing_label().into()
+        processing_label(a.progress)
     } else if a.kind == AttachmentKind::Audio {
         format!(
             "Audio \u{b7} {}",
@@ -278,7 +281,7 @@ pub fn label(a: &Attachment, revealed: &HashSet<String>) -> String {
     } else if failed {
         format!("{}, Couldn't process this file", a.name)
     } else if processing {
-        format!("{}, {}", a.name, processing_label())
+        format!("{}, {}", a.name, processing_label(a.progress))
     } else if a.kind == AttachmentKind::Video && a.animated {
         format!("Play animation {}", a.name)
     } else if a.kind == AttachmentKind::Video {
@@ -766,7 +769,8 @@ fn tile(
         if shown {
             fill_round(dc, r, radius, &alpha(dc, 0, 140.0 / 255.0)?);
         }
-        centered(g, dc, processing_label(), r, &g.brushes.text)?;
+        let label = processing_label(a.progress);
+        centered(g, dc, &label, r, &g.brushes.text)?;
     } else if !shown && failed_load && !video {
         let text = if a.preview_url.is_none() {
             "Open to view full size"

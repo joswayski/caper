@@ -248,6 +248,7 @@ enum Compose {
     Edit {
         original: Box<Message>,
         request: u64,
+        removed_attachments: HashSet<String>,
     },
 }
 
@@ -330,6 +331,7 @@ struct State {
     loading_older: bool,
     status: String,
     pending: Option<Pending>,
+    queued_sends: std::collections::VecDeque<Pending>,
     send_error: Option<String>,
     /// A draft that failed to send, returned to an empty composer.
     returned_draft: Option<(String, bool)>,
@@ -2327,6 +2329,12 @@ impl App {
             state.files.extend(pending.files);
             if pending.thread.is_none() && state.drafts.get(&pending.outgoing.channel).is_empty() {
                 state.drafts.set(&pending.outgoing.channel, &pending.text);
+            }
+        }
+        for queued in state.queued_sends.drain(..) {
+            state.files.extend(queued.files);
+            if queued.thread.is_none() && state.drafts.get(&queued.outgoing.channel).is_empty() {
+                state.drafts.set(&queued.outgoing.channel, &queued.text);
             }
         }
         // Leaving the conversation (and its thread) saves their drafts now.
@@ -4700,7 +4708,7 @@ impl App {
                     .files
                     .iter()
                     .any(|file| file.channel == channel && file.thread_root_id == root);
-            if text.is_empty() && !files {
+            if text.is_empty() && !files && !editing {
                 return;
             }
             if files {
@@ -4724,11 +4732,26 @@ impl App {
                     return;
                 }
             }
-            if !thread && let Some(Compose::Edit { original, .. }) = &state.compose {
-                if text.is_empty() {
+            if !thread
+                && let Some(Compose::Edit {
+                    original,
+                    removed_attachments,
+                    ..
+                }) = &state.compose
+            {
+                let kept: Vec<(String, bool)> = original
+                    .content
+                    .attachments
+                    .iter()
+                    .filter(|a| !removed_attachments.contains(&a.id))
+                    .map(|a| (a.id.clone(), a.spoiler))
+                    .collect();
+                if !caper_client::edits::valid_edit(text, kept.len()) {
                     return;
                 }
                 let original = original.clone();
+                let removed = removed_attachments.clone();
+                let attachments = (!removed.is_empty()).then_some(kept);
                 state.edit_request += 1;
                 let request = state.edit_request;
                 self.worker.send(Command::EditMessage {
@@ -4738,8 +4761,13 @@ impl App {
                     chat_token,
                     original: original.clone(),
                     text: text.to_owned(),
+                    attachments,
                 });
-                state.compose = Some(Compose::Edit { original, request });
+                state.compose = Some(Compose::Edit {
+                    original,
+                    request,
+                    removed_attachments: removed,
+                });
                 state.send_error = None;
                 state.edit_failed = false;
                 drop(state);
@@ -4755,12 +4783,6 @@ impl App {
                 self.worker
                     .send(pending.outgoing.command(generation, token, chat_token));
                 state.send_error = None;
-                drop(state);
-                self.render();
-                return;
-            }
-            if state.pending.is_some() {
-                state.send_error = Some("Wait for your last message to send first.".into());
                 drop(state);
                 self.render();
                 return;
@@ -4807,9 +4829,7 @@ impl App {
                 suppress_embeds: self.link_preview_of(thread).0.borrow().removed(text),
                 ..caper_client::worker::Outgoing::new(channel, text.to_owned())
             };
-            self.worker
-                .send(outgoing.command(state.generation, state.token.clone(), chat_token));
-            state.pending = Some(Pending {
+            let entry = Pending {
                 client_id: outgoing.client_id.clone(),
                 outgoing,
                 unconfirmed: false,
@@ -4822,7 +4842,16 @@ impl App {
                 files: sent,
                 gif: None,
                 share: None,
-            });
+            };
+            if state.pending.is_some() {
+                // Queue behind the in-flight send so rapid bursts and cross-pane
+                // sends never block each other.
+                state.queued_sends.push_back(entry);
+            } else {
+                self.worker
+                    .send(entry.outgoing.command(generation, token, chat_token));
+                state.pending = Some(entry);
+            }
             if !thread {
                 state.compose = None;
             }
@@ -4837,6 +4866,31 @@ impl App {
         // The sent draft clears on the account's other devices at once.
         self.flush_drafts(&mut self.state.borrow_mut());
         self.render();
+    }
+
+    /// Sends the next queued message in FIFO order once the current in-flight
+    /// send has settled.
+    fn send_next_queued(&self, state: &mut State) {
+        if state.pending.is_some() {
+            return;
+        }
+        let Some(channel) = state.channel.as_deref() else {
+            return;
+        };
+        let Some(chat_token) = state.session.as_ref().map(|session| session.token.clone()) else {
+            return;
+        };
+        while let Some(next) = state.queued_sends.pop_front() {
+            if next.outgoing.channel == channel {
+                self.worker.send(next.outgoing.command(
+                    state.generation,
+                    state.token.clone(),
+                    chat_token,
+                ));
+                state.pending = Some(next);
+                return;
+            }
+        }
     }
 
     /// Schedules bounded automatic retries (`3s`, `10s`, `30s`) for an
@@ -4950,7 +5004,12 @@ impl App {
     fn reload_edit(self: &Rc<Self>) {
         {
             let mut state = self.state.borrow_mut();
-            let Some(Compose::Edit { original, .. }) = state.compose.take() else {
+            let Some(Compose::Edit {
+                original,
+                removed_attachments,
+                ..
+            }) = state.compose.take()
+            else {
                 return;
             };
             state.edit_request += 1;
@@ -4962,7 +5021,11 @@ impl App {
                 channel: original.channel_id.clone(),
                 message: original.id.clone(),
             });
-            state.compose = Some(Compose::Edit { original, request });
+            state.compose = Some(Compose::Edit {
+                original,
+                request,
+                removed_attachments,
+            });
             state.send_error = None;
             state.edit_failed = false;
         }
@@ -4983,6 +5046,7 @@ impl App {
             state.compose = Some(Compose::Edit {
                 original: Box::new(message),
                 request: 0,
+                removed_attachments: HashSet::new(),
             });
             state.edit_failed = false;
             text
@@ -6521,7 +6585,8 @@ impl App {
                         }
                     }
                 }
-                // A voice message waiting its turn goes next.
+                // Send the next queued message (or waiting voice message) in FIFO order.
+                self.send_next_queued(state);
                 self.send_voice_messages(state);
             }
             Event::Reacted {
@@ -6653,7 +6718,7 @@ impl App {
                 state.channel.as_deref(),
             ) =>
             {
-                let ours = matches!(&state.compose, Some(Compose::Edit { original, request: sent })
+                let ours = matches!(&state.compose, Some(Compose::Edit { original, request: sent, .. })
                     if original.id == message && *sent == request);
                 match result {
                     // The latest version replaces the draft, and the next
@@ -6663,6 +6728,7 @@ impl App {
                         state.compose = Some(Compose::Edit {
                             original: snapshot.clone(),
                             request: 0,
+                            removed_attachments: HashSet::new(),
                         });
                         state.send_error = None;
                         // Written by `render`, outside this borrow.
@@ -7454,7 +7520,8 @@ impl App {
                     }
                     // A reply can answer a report.
                     self.sent_in_visit(state);
-                    // Flush any voice message waiting behind this send.
+                    // Flush any queued text/file send or voice message waiting behind this send.
+                    self.send_next_queued(state);
                     self.send_voice_messages(state);
                 }
                 // Their message ends their typing.
@@ -7503,6 +7570,22 @@ impl App {
                 channel,
                 update,
             } if fresh(generation, &channel) => state.timeline.apply_attachments(update),
+            GatewayEvent::AttachmentProgress {
+                generation,
+                channel,
+                attachment,
+                percent,
+            } if fresh(generation, &channel) => {
+                if state
+                    .timeline
+                    .apply_attachment_progress(&attachment, percent)
+                    .is_some()
+                {
+                    Ok(Apply::Applied)
+                } else {
+                    Ok(Apply::Duplicate)
+                }
+            }
             GatewayEvent::Call {
                 generation,
                 channel,
@@ -7933,13 +8016,53 @@ impl App {
                 self.render_reply_shelf(0, &ui.compose_shelf, quote, &ui.window);
                 ui.compose_bar.set_visible(true);
             }
-            Some(Compose::Edit { .. }) => {
+            Some(Compose::Edit {
+                original,
+                removed_attachments,
+                ..
+            }) => {
                 ui.compose_arrow.set_visible(false);
                 ui.compose_label
                     .set_label("Editing message · Enter to save, Escape to cancel");
                 ui.compose_excerpt.set_visible(false);
                 self.reply_shelves.borrow_mut()[0] = None;
-                ui.compose_shelf.set_visible(false);
+                while let Some(child) = ui.compose_shelf.first_child() {
+                    ui.compose_shelf.remove(&child);
+                }
+                if original.content.attachments.is_empty() {
+                    ui.compose_shelf.set_visible(false);
+                } else {
+                    for file in &original.content.attachments {
+                        let removed = removed_attachments.contains(&file.id);
+                        let chip = gtk::Button::with_label(&if removed {
+                            format!("{} (removed) · Restore", file.name)
+                        } else {
+                            format!("{} · Remove", file.name)
+                        });
+                        chip.add_css_class("pill");
+                        let weak = Rc::downgrade(self);
+                        let id = file.id.clone();
+                        chip.connect_clicked(move |_| {
+                            let Some(app) = weak.upgrade() else {
+                                return;
+                            };
+                            {
+                                let mut state = app.state.borrow_mut();
+                                if let Some(Compose::Edit {
+                                    removed_attachments,
+                                    ..
+                                }) = &mut state.compose
+                                    && !removed_attachments.remove(&id)
+                                {
+                                    removed_attachments.insert(id.clone());
+                                }
+                            }
+                            app.render();
+                        });
+                        ui.compose_shelf.append(&chip);
+                    }
+                    ui.compose_shelf.set_visible(true);
+                }
                 ui.compose_bar.set_visible(true);
             }
             None => {

@@ -188,6 +188,7 @@ private struct UIKitMessageDialogBridge: UIViewControllerRepresentable {
     private let state: NativeMessageEdit
     private let context: String
     private var composer: NativeDialogComposer!
+    private let attachmentsStack: UIStackView = { let s = UIStackView(); s.axis = .vertical; s.spacing = 6; return s }()
     private let count = UIKitMessageDialog.label("")
     private let error = UIKitMessageDialog.label("", error: true)
     private var reload: UIButton!
@@ -210,7 +211,7 @@ private struct UIKitMessageDialogBridge: UIViewControllerRepresentable {
         cancel = Self.button("Cancel") { [weak self] in if let self, !self.state.busy { self.close() } }
         save = Self.button("Save changes", primary: true) { [state] in state.save() }
         let actions = UIStackView(arrangedSubviews: [cancel, save]); actions.spacing = 8; actions.distribution = .fillEqually
-        let rows: [UIView] = [Self.label("Previous versions remain visible to people who can read this message."), composer, count, error, reload, actions]
+        let rows: [UIView] = [Self.label("Previous versions remain visible to people who can read this message."), composer, count, attachmentsStack, error, reload, actions]
         rows.forEach { body.addArrangedSubview($0) }
         observe()
     }
@@ -223,6 +224,22 @@ private struct UIKitMessageDialogBridge: UIViewControllerRepresentable {
         let length = state.draft.unicodeScalars.count
         count.text = "\(length.formatted()) / 4,000"; count.isHidden = length < 3000
         count.textColor = ComposerCounter.uiColor(length)
+        for view in attachmentsStack.arrangedSubviews { attachmentsStack.removeArrangedSubview(view); view.removeFromSuperview() }
+        attachmentsStack.isHidden = state.existingAttachments.isEmpty
+        for file in state.existingAttachments {
+            let removed = state.removedAttachmentIDs.contains(file.id)
+            let name = UILabel()
+            name.text = removed ? "\(file.name) (removed)" : file.name
+            name.font = CaperTheme.uiFont(13)
+            name.textColor = UIColor(removed ? CaperTheme.muted : CaperTheme.text)
+            name.lineBreakMode = .byTruncatingMiddle
+            let toggle = Self.button(removed ? "Restore" : "Remove") { [state] in state.toggleAttachmentRemoval(file.id) }
+            toggle.isEnabled = !state.busy
+            toggle.setContentHuggingPriority(.required, for: .horizontal)
+            let row = UIStackView(arrangedSubviews: [name, toggle])
+            row.axis = .horizontal; row.spacing = 8; row.alignment = .center
+            attachmentsStack.addArrangedSubview(row)
+        }
         error.text = state.error; error.isHidden = state.error == nil
         reload.isHidden = state.error == nil; reload.isEnabled = !state.busy
         cancel.isEnabled = !state.busy; save.isEnabled = state.canSave

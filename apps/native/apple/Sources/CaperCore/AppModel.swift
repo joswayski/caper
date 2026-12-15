@@ -5074,9 +5074,9 @@ public final class ChatModel {
     @ObservationIgnored private var sendUploadNetworkFailure = false
     /// Staged files whose upload failed for a network reason; they upload again when the connection returns.
     @ObservationIgnored private var networkFailedUploads: Set<String> = []
-    /// Send was pressed while an earlier message was in flight. This composer's
-    /// draft (as it is then) goes once the earlier one is confirmed or refused.
-    @ObservationIgnored private var queuedSend: (inThread: Bool, channelID: String, generation: Int)?
+    /// Send was pressed while an earlier message was in flight. Each queued
+    /// composer (channel and/or thread) goes in FIFO order once the earlier one settles.
+    @ObservationIgnored private var queuedSends: [(inThread: Bool, channelID: String, generation: Int)] = []
     /// An unconfirmed send retries by itself after each delay while connected,
     /// always as the same command; then it waits for Retry.
     @ObservationIgnored var autoRetryDelays: [Duration] = [.seconds(3), .seconds(10), .seconds(30)]
@@ -5115,8 +5115,8 @@ public final class ChatModel {
         if uploadSubmission != nil || delivery.rejected || !canSendMessages { return false }
         let root = inThread ? threadRootID : nil
         if inThread && root == nil { return false }
-        // While an earlier message is in flight, a new draft queues behind it.
-        if sending { return queuedSend == nil && hasSendableDraft(inThread: inThread) }
+        // While an earlier message is in flight, a new draft queues behind it (channel and thread independently).
+        if sending { return !queuedSends.contains(where: { $0.inThread == inThread }) && hasSendableDraft(inThread: inThread) }
         if let pending = delivery.pending { return pending.threadRootId == root }
         let files = attachmentFiles(inThread: inThread)
         return MessageValidation.error(for: inThread ? threadDraft : draft, attachmentCount: files.count) == nil
@@ -5556,13 +5556,14 @@ public final class ChatModel {
         }
     }
 
-    func editMessage(_ message: ChatMessage, text: String) async throws {
+    func editMessage(_ message: ChatMessage, text: String, attachments: [EditAttachmentInput]? = nil) async throws {
         guard canEdit(message), let session else { throw UserFacingError(message: "Only the author can edit while participating.") }
         guard mutations.edits[message.id] == nil else { throw UserFacingError(message: "This message is already being saved.") }
         let request = generation
         mutations.edits[message.id] = (text, message.revision ?? 1)
         defer { if request == generation { mutations.edits[message.id] = nil } }
-        let result = try await api.editMessage(channelID: message.channelId, messageID: message.id, sessionToken: session.token, text: text, expectedRevision: message.revision ?? 1)
+        let keptCount = attachments?.count ?? message.content.attachments?.count ?? 0
+        let result = try await api.editMessage(channelID: message.channelId, messageID: message.id, sessionToken: session.token, text: text, expectedRevision: message.revision ?? 1, attachments: attachments, keptAttachmentCount: keptCount)
         guard request == generation, canEdit(message) else { throw CancellationError() }
         guard result.author.id == session.author.id else { throw UserFacingError(message: "Couldn’t save your edit. Try again.") }
         if !applyEditSnapshot(result) { requestResync(generation: request, channelID: message.channelId) }
@@ -5647,9 +5648,12 @@ public final class ChatModel {
     /// The draft queued behind a message that is now settled goes, in the
     /// same conversation only.
     private func sendQueuedIfReady() {
-        guard let queued = queuedSend, !sending, delivery.pending == nil else { return }
-        queuedSend = nil
-        guard channelID == queued.channelID, generation == queued.generation else { return }
+        guard !queuedSends.isEmpty, !sending, delivery.pending == nil else { return }
+        let queued = queuedSends.removeFirst()
+        guard channelID == queued.channelID, generation == queued.generation else {
+            queuedSends.removeAll()
+            return
+        }
         Task { await self.send(inThread: queued.inThread) }
     }
 
@@ -5736,7 +5740,7 @@ public final class ChatModel {
         let preservingTimeline = preservingPending && self.channelID == channelID
         generation += 1
         unreadThreads = [:]; unreadThreadChannel = nil; visibleThreadReply = nil
-        queuedSend = nil; autoRetryTask?.cancel(); autoRetryTask = nil; autoRetry = nil; networkFailedUploads = []
+        queuedSends.removeAll(); autoRetryTask?.cancel(); autoRetryTask = nil; autoRetry = nil; networkFailedUploads = []
         threadPages = [:]
         mutations = MessageMutations(); pendingPins = []
         let requestGeneration = generation
@@ -6116,10 +6120,11 @@ public final class ChatModel {
     /// `gif` sends a KLIPY GIF as its own message: no text or files, and the
     /// composer's draft and staged files stay. Retries resend the pending GIF.
     public func send(inThread: Bool = false, retryPending: Bool = false, gif: ChatGif? = nil) async {
-        if sending, !retryPending, gif == nil, uploadSubmission == nil, !delivery.rejected, queuedSend == nil,
+        if sending, !retryPending, gif == nil, uploadSubmission == nil, !delivery.rejected,
+           !queuedSends.contains(where: { $0.inThread == inThread }),
            let channelID, !inThread || threadRootID != nil, hasSendableDraft(inThread: inThread) {
             // Never dropped: it goes, in order, once the message in flight is confirmed.
-            queuedSend = (inThread, channelID, generation)
+            queuedSends.append((inThread, channelID, generation))
             return
         }
         guard !sending, uploadSubmission == nil, !delivery.rejected else { return }
@@ -7367,7 +7372,7 @@ public final class ChatModel {
     private func clearLocal(preservingPending: Bool = false) {
         uploadSubmission = nil
         unreadThreads = [:]; unreadThreadChannel = nil; visibleThreadReply = nil
-        queuedSend = nil; autoRetryTask?.cancel(); autoRetryTask = nil; autoRetry = nil; networkFailedUploads = []
+        queuedSends.removeAll(); autoRetryTask?.cancel(); autoRetryTask = nil; autoRetry = nil; networkFailedUploads = []
         stashDraft()
         typingTask?.cancel(); typingIdleTask?.cancel(); typingExpiryTask?.cancel()
         typingTask = nil; typingIdleTask = nil; typingExpiryTask = nil

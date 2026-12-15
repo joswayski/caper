@@ -1606,7 +1606,12 @@ export class ChatClient {
     return message;
   }
 
-  async editMessage(messageId: string, text: string, expectedRevision: number): Promise<void> {
+  async editMessage(
+    messageId: string,
+    text: string,
+    expectedRevision: number,
+    attachments?: { id: string; spoiler: boolean }[],
+  ): Promise<void> {
     const generation = this.generation,
       channelId = this.state.channelId,
       session = this.session;
@@ -1617,6 +1622,8 @@ export class ChatClient {
     this.editIntents.set(messageId, intent);
     this.update({ messages: this.timeline.messages });
     try {
+      const payload: Record<string, unknown> = { text, expectedRevision };
+      if (attachments !== undefined) payload.attachments = attachments;
       const response = await fetch(
         `/api/chat/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}`,
         {
@@ -1625,7 +1632,7 @@ export class ChatClient {
             "content-type": "application/json",
             "x-caper-chat-token": session.token,
           },
-          body: JSON.stringify({ text, expectedRevision }),
+          body: JSON.stringify(payload),
           signal: AbortSignal.any([this.controller.signal, AbortSignal.timeout(10_000)]),
         },
       );

@@ -4989,7 +4989,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         if (mutable.value.editLastRequest?.id == id) mutable.value = mutable.value.copy(editLastRequest = null)
     }
 
-    suspend fun editMessage(message: ChatMessage, text: String): Unit {
+    suspend fun editMessage(message: ChatMessage, text: String, attachments: List<ChatAttachment>? = null): Unit {
         check(canEdit(message)) { "Only the author can edit while participating." }
         check(message.id !in mutable.value.editIntents) { "This message is already being saved." }
         val request = generation
@@ -4997,8 +4997,9 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         mutable.value = mutable.value.copy(editIntents = mutable.value.editIntents + (message.id to EditIntentUi(text, message.revision)))
         try {
             val capability = chatToken ?: createChatSession(accountGeneration) ?: error("Not connected to chat.")
+            val keptCount = attachments?.size ?: message.content.attachments.size
             val result = try {
-                api.editMessage(accountToken, capability, message.channelId, message.id, text, message.revision)
+                api.editMessage(accountToken, capability, message.channelId, message.id, text, message.revision, attachments, keptCount)
             } catch (error: ApiException) {
                 if (error.status == 401 && chatToken == capability) chatToken = null
                 throw error

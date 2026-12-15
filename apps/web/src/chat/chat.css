@@ -324,6 +324,61 @@
   pointer-events: none;
   transform: translate(-50%, 0);
 }
+.chat-unread-banner {
+  position: absolute;
+  z-index: 3;
+  top: 10px;
+  right: 12px;
+  left: 12px;
+  max-width: 520px;
+  margin-inline: auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 8px 6px 14px;
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-control);
+  background: var(--surface-glass-bg);
+  backdrop-filter: blur(14px);
+  color: var(--text);
+  box-shadow: var(--popover-shadow);
+  font-size: 0.82rem;
+}
+.chat-unread-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.chat-unread-banner button {
+  min-height: 28px;
+  padding: 0 10px;
+  border-radius: var(--radius-item);
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.chat-unread-jump {
+  border: 1px solid var(--btn-primary-border);
+  background: var(--btn-primary-bg);
+  color: var(--on-action);
+}
+.chat-unread-dismiss {
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+}
+@media (hover: hover) {
+  .chat-unread-jump:hover {
+    background: var(--action-hover);
+  }
+  .chat-unread-dismiss:hover {
+    color: var(--text);
+    background: var(--hover);
+  }
+}
+
 /* "You're viewing older messages", floating over the timeline just above the
    composer while the reader is away from the newest message, as in Discord. */
 .chat-jump-latest {
@@ -6614,6 +6669,47 @@ a.chat-draft-preview {
   font: inherit;
   font-size: 0.82rem;
   font-weight: 700;
+  cursor: pointer;
+}
+.chat-edit-attachments {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.chat-edit-attachments li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-item);
+  background: var(--surface);
+  font-size: 0.82rem;
+}
+.chat-edit-attachments li[data-removed] .chat-edit-attachment-name {
+  text-decoration: line-through;
+  color: var(--muted);
+}
+.chat-edit-attachment-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-edit-attachments button {
+  flex: none;
+  min-height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.76rem;
   cursor: pointer;
 }
 .chat-edit-buttons {

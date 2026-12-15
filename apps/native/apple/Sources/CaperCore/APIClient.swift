@@ -70,7 +70,12 @@ private struct AvatarCompletion: Decodable { let account: Account }
 private struct SpaceIconCompletion: Decodable { let space: Space }
 private struct ReactionInput: Encodable { let emoji: String; let active: Bool }
 private struct PinInput: Encodable { let active: Bool }
-private struct EditInput: Encodable { let text: String; let expectedRevision: Int }
+public struct EditAttachmentInput: Encodable, Sendable, Equatable {
+    public let id: String
+    public let spoiler: Bool
+    public init(id: String, spoiler: Bool) { self.id = id; self.spoiler = spoiler }
+}
+private struct EditInput: Encodable { let text: String; let expectedRevision: Int; let attachments: [EditAttachmentInput]? }
 private struct SpaceInput: Encodable { let name: String }
 private struct SpaceOrderInput: Encodable { let spaces: [String] }
 private struct ChannelInput: Encodable {
@@ -962,10 +967,11 @@ public actor APIClient {
         return body.embed
     }
 
-    public func editMessage(channelID: String, messageID: String, sessionToken: String, text: String, expectedRevision: Int) async throws -> ChatMessage {
-        guard expectedRevision > 0, MessageValidation.error(for: text) == nil else { throw APIError(status: 400, message: "Invalid message edit.") }
+    public func editMessage(channelID: String, messageID: String, sessionToken: String, text: String, expectedRevision: Int, attachments: [EditAttachmentInput]? = nil, keptAttachmentCount: Int? = nil) async throws -> ChatMessage {
+        let count = keptAttachmentCount ?? attachments?.count ?? 0
+        guard expectedRevision > 0, MessageValidation.error(for: text, attachmentCount: count) == nil else { throw APIError(status: 400, message: "Invalid message edit.") }
         let message: ChatMessage = try await request("api/chat/channels/\(try pathID(channelID))/messages/\(try messagePathID(messageID))",
-            method: "PUT", body: EditInput(text: text, expectedRevision: expectedRevision), extraHeaders: ["x-caper-chat-token": sessionToken])
+            method: "PUT", body: EditInput(text: text, expectedRevision: expectedRevision, attachments: attachments), extraHeaders: ["x-caper-chat-token": sessionToken])
         return try validateSnapshot(message, channelID: channelID, messageID: messageID, failure: "Couldn’t save your edit. Try again.")
     }
 

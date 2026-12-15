@@ -61,6 +61,7 @@ pub fn image_files(items: &[EmbedImage], name: &str) -> Vec<Attachment> {
             voice: false,
             waveform: None,
             transcript: None,
+            progress: None,
             kind: AttachmentKind::Image,
             // The decoders sniff the real format; this only picks the path.
             content_type: "image/jpeg".into(),
@@ -103,6 +104,7 @@ pub fn video_file(block: &EmbedBlock, name: &str) -> Option<Attachment> {
         voice: false,
         waveform: None,
         transcript: None,
+        progress: None,
         kind: AttachmentKind::Video,
         content_type: if url.to_ascii_lowercase().contains(".webm") {
             "video/webm"

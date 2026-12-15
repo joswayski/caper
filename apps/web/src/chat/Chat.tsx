@@ -565,6 +565,8 @@ function Chat({
   // Mark unread, this visit: the New messages divider sits at that message and
   // the conversation (or thread) stops acknowledging until the reader leaves it.
   const [markedUnread, setMarkedUnread] = useState<{ channelId: string; rootId?: string; messageId: string }>();
+  const [firstVisibleRow, setFirstVisibleRow] = useState(0);
+  const [dismissedUnreadKey, setDismissedUnreadKey] = useState<string>();
   const [scrollTarget, setScrollTarget] = useState<string>();
   const [listWindow, setListWindow] = useState(0);
   const closePins = useCallback(() => {
@@ -613,6 +615,8 @@ function Chat({
     setJumping(undefined);
     setJumpError(undefined);
     setJumpMessage(undefined);
+    setDismissedUnreadKey(undefined);
+    setFirstVisibleRow(0);
     setScrollTarget(undefined);
     setPinning(new Set());
     setPinError(undefined);
@@ -2706,7 +2710,9 @@ function Chat({
   }, [state.olderError, loadOlder]);
   const virtuosoRangeChanged = useCallback(
     ({ startIndex }: { startIndex: number }) => {
-      if (readerScrolled.current && startIndex - firstItemIndex < OLDER_PREFETCH_ROWS && !state.olderError) loadOlder();
+      const localStart = Math.max(0, startIndex - firstItemIndex);
+      setFirstVisibleRow((prev) => (prev === localStart ? prev : localStart));
+      if (readerScrolled.current && localStart < OLDER_PREFETCH_ROWS && !state.olderError) loadOlder();
     },
     [firstItemIndex, state.olderError, loadOlder],
   );
@@ -2938,6 +2944,58 @@ function Chat({
           {headerBelow}
 
           <div className="chat-messages" aria-busy={state.phase === "loading"}>
+            {(() => {
+              if (state.phase !== "ready" || pinsOpen) return null;
+              const unreadIndex = newMessagesId
+                ? messages.findIndex((message) => "id" in message && message.id === newMessagesId)
+                : -1;
+              const unreadOlder =
+                unreadIndex === -1 && !!visitEntry && state.hasMore && (visitEntry.unreadCount ?? 0) > 0;
+              const unreadKey = newMessagesId ?? (unreadOlder ? `older:${visitEntry.readSeq}` : undefined);
+              if (!unreadKey || dismissedUnreadKey === unreadKey) return null;
+              const aboveViewport = unreadIndex >= 0 && firstVisibleRow > unreadIndex;
+              if (!aboveViewport && !unreadOlder) return null;
+              const count = unreadIndex >= 0 ? messages.length - unreadIndex : (visitEntry?.unreadCount ?? 0);
+              const label = count > 0 ? `${count} unread ${count === 1 ? "message" : "messages"}` : "Unread messages";
+              return (
+                <div className="chat-unread-banner" role="region" aria-label="Unread messages">
+                  <span>{label}</span>
+                  <div className="chat-unread-banner-actions">
+                    <button
+                      type="button"
+                      className="chat-unread-jump"
+                      onClick={() => {
+                        if (unreadIndex >= 0) {
+                          setDismissedUnreadKey(unreadKey);
+                          listRef.current?.scrollToIndex({
+                            index: unreadIndex,
+                            align: "start",
+                            behavior: "smooth",
+                          });
+                        } else {
+                          loadOlder();
+                        }
+                      }}
+                    >
+                      {unreadIndex >= 0 ? "Jump to unread" : "Load unread"}
+                    </button>
+                    <button
+                      type="button"
+                      className="chat-unread-dismiss"
+                      onClick={() => {
+                        setDismissedUnreadKey(unreadKey);
+                        setMarkedUnread(undefined);
+                        setUnreadVisit((prev) => (prev ? { ...prev, entry: undefined } : undefined));
+                        setDirectVisitUnread((prev) => (prev ? { ...prev, entry: undefined } : undefined));
+                        readCallback.current?.(readCursor);
+                      }}
+                    >
+                      Mark as read
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
             {pinsOpen && (
               <PinsDialog
                 onClose={closePins}
@@ -3567,7 +3625,9 @@ function Chat({
             message={editMessage}
             people={mentionPeople}
             specialMentions={!direct}
-            onSave={(text, revision) => clientRef.current!.editMessage(editMessage.id, text, revision)}
+            onSave={(text, revision, attachments) =>
+              clientRef.current!.editMessage(editMessage.id, text, revision, attachments)
+            }
             onReload={() => clientRef.current!.reloadMessage(editMessage.id)}
             onClose={() => setEditTarget(undefined)}
           />

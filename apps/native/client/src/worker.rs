@@ -477,6 +477,7 @@ pub enum Command {
         chat_token: String,
         original: Box<Message>,
         text: String,
+        attachments: Option<Vec<(String, bool)>>,
     },
     DeleteMessage {
         generation: u64,
@@ -3478,6 +3479,7 @@ fn execute(api: &Api, command: Command, events: &Sender<Event>, host: &impl Host
             chat_token,
             original,
             text,
+            attachments,
         } => Event::EditSnapshot {
             generation,
             request,
@@ -3485,7 +3487,13 @@ fn execute(api: &Api, command: Command, events: &Sender<Event>, host: &impl Host
             message: original.id.clone(),
             reloaded: false,
             result: api
-                .edit_message(token.as_deref(), &chat_token, &original, &text)
+                .edit_message(
+                    token.as_deref(),
+                    &chat_token,
+                    &original,
+                    &text,
+                    attachments.as_deref(),
+                )
                 .map(Box::new)
                 .map_err(|error| error.to_string()),
         },

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, Bell, BellOff, Send, X } from "lucide-react";
+import { Virtuoso } from "react-virtuoso";
 import AttachmentPicker from "./AttachmentPicker.tsx";
 import SquishyCaper from "../components/SquishyCaper";
 import MessageSkeleton from "./MessageSkeleton.tsx";
@@ -618,11 +619,18 @@ export default function ThreadPanel({
   // At the live end a pending reply joins the keyed replies, so its confirmed
   // row keeps the same element instead of mounting anew and replaying its entrance.
   const pendingInline = !!pending && !state.thread?.hasNewer;
+  const replyRows = useMemo<(ChatMessage | PendingChatMessage)[]>(
+    () => (pending && pendingInline ? [...replies, pending] : replies),
+    [replies, pending, pendingInline],
+  );
+  const virtualizeReplies = replyRows.length > 50 && !!scroller;
   const renderedReplies = useMemo(() => {
-    const rows: (ChatMessage | PendingChatMessage)[] = pending && pendingInline ? [...replies, pending] : replies;
+    if (virtualizeReplies) return null;
     // Replies group with the reply above them; the root never groups.
-    return rows.map((message, index) => renderMessage(index + 1, message, true, rows[index - 1], rows[index + 1]));
-  }, [replies, pending, pendingInline, renderMessage]);
+    return replyRows.map((message, index) =>
+      renderMessage(index + 1, message, true, replyRows[index - 1], replyRows[index + 1]),
+    );
+  }, [virtualizeReplies, replyRows, renderMessage]);
   const threadVoice = attachments?.voice;
   const sending = !!state.pendingSend && !state.sendError;
   const queued = useQueuedSubmit(sending, !!state.pendingSend && !sending);
@@ -963,7 +971,20 @@ export default function ThreadPanel({
               <p className="chat-thread-status">{readOnly ? "No replies yet." : "No replies yet. Start the thread."}</p>
             </div>
           )}
-          {renderedReplies}
+          {virtualizeReplies ? (
+            <Virtuoso
+              customScrollParent={scroller!}
+              data={replyRows}
+              computeItemKey={(_, message) => message.clientMessageId}
+              defaultItemHeight={68}
+              increaseViewportBy={{ top: 400, bottom: 400 }}
+              itemContent={(index, message) =>
+                renderMessage(index + 1, message, true, replyRows[index - 1], replyRows[index + 1])
+              }
+            />
+          ) : (
+            renderedReplies
+          )}
           {state.thread.hasNewer && (
             <button
               type="button"

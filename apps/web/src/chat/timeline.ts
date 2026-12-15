@@ -13,6 +13,8 @@ import { withEmbeds, type ChatEmbedsEvent } from "./embeds.ts";
 import { callOf, laterCall, type ChatCallEvent } from "./calls.ts";
 
 const MAX_PENDING_EVENTS = 256;
+const MAX_RETAINED_MESSAGES = 2000;
+const RETAINED_TRIM_THRESHOLD = 2200;
 type DurableEvent =
   | ChatMessage
   | ChatReactionEvent
@@ -170,6 +172,9 @@ export class ChatTimeline {
       return "buffered";
     }
     this.applyContiguous(next, message);
+    if (this.byId.size > RETAINED_TRIM_THRESHOLD) {
+      this.trimOldest(MAX_RETAINED_MESSAGES);
+    }
     let unloadedEdits = 0;
     for (const id of this.editUpdates.keys()) {
       if (!this.byId.has(id) && !this.pinnedById.has(id) && ++unloadedEdits > MAX_PENDING_EVENTS) return "overflow";
@@ -177,6 +182,18 @@ export class ChatTimeline {
     if (this.unseenReactions.size > MAX_PENDING_EVENTS || this.unseenAttachments.size > MAX_PENDING_EVENTS)
       return "overflow";
     return "applied";
+  }
+
+  /** Drops the oldest retained messages above `max` so multi-day sessions stay bounded. */
+  private trimOldest(max: number) {
+    const ordered = this.messages;
+    const drop = ordered.length - max;
+    if (drop <= 0) return;
+    for (let i = 0; i < drop; i += 1) {
+      this.byId.delete(ordered[i].id);
+    }
+    this.sortedMessages = ordered.slice(drop);
+    this.sortedSeqs = this.sortedSeqs?.slice(drop);
   }
 
   private applyContiguous(next: bigint, message: DurableEvent) {

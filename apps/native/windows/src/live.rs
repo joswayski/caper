@@ -4459,7 +4459,12 @@ impl Live {
 
     /// Saves `text` as the new content of `original`; returns the request
     /// its reply carries. The new text shows at once.
-    pub fn edit(&mut self, original: &core::Message, text: String) -> u64 {
+    pub fn edit(
+        &mut self,
+        original: &core::Message,
+        text: String,
+        attachments: Option<Vec<(String, bool)>>,
+    ) -> u64 {
         self.request += 1;
         let (Some(chat_token), Some(_)) = (&self.chat_token, &self.channel) else {
             return self.request;
@@ -4474,6 +4479,7 @@ impl Live {
             chat_token: chat_token.clone(),
             original: Box::new(original.clone()),
             text,
+            attachments,
         });
         self.republish(&original.id);
         self.request
@@ -8469,6 +8475,20 @@ impl Live {
                 let applied = self.timeline_mut().apply_attachments(update);
                 self.publish(old, applied, &id, out);
             }
+            Event::Gateway(gateway::GatewayEvent::AttachmentProgress {
+                generation,
+                channel,
+                attachment,
+                percent,
+            }) if generation == current && self.channel.as_deref() == Some(channel.as_str()) => {
+                if let Some(id) = self
+                    .timeline_mut()
+                    .apply_attachment_progress(&attachment, percent)
+                {
+                    let old = self.seq();
+                    self.publish(old, Ok(core::Apply::Applied), &id, out);
+                }
+            }
             Event::Gateway(gateway::GatewayEvent::Call {
                 generation,
                 channel,
@@ -10259,6 +10279,7 @@ mod tests {
                     voice: false,
                     waveform: None,
                     transcript: None,
+                    progress: None,
                 };
                 d.upload
                     .apply(caper_client::worker::UploadUpdate::Finished(Ok(attachment)));

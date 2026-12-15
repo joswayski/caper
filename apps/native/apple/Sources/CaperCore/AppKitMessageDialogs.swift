@@ -6,6 +6,7 @@ import SwiftUI
     private let state: NativeMessageEdit
     private let close: () -> Void
     private var composer: NativeDialogComposer!
+    private let attachmentsStack = AppKitKit.stack([], spacing: 6)
     private let count = AppKitKit.label("", size: 12, color: AppKitKit.muted)
     private let error = AppKitKit.label("", size: 12, color: AppKitKit.error)
     private var reload: AppKitKitButton!
@@ -29,7 +30,7 @@ import SwiftUI
         save.keyEquivalent = "\r"; save.keyEquivalentModifierMask = .command
         let space = NSView(); space.setContentHuggingPriority(.init(1), for: .horizontal)
         let actions = NSStackView(views: [space, cancel, save]); actions.orientation = .horizontal; actions.spacing = 8
-        setRows([composer, count, error, reload, actions])
+        setRows([composer, count, attachmentsStack, error, reload, actions])
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
@@ -39,6 +40,19 @@ import SwiftUI
         let length = state.draft.unicodeScalars.count
         count.stringValue = "\(length.formatted()) / 4,000"; count.isHidden = length < 3000
         count.textColor = ComposerCounter.nsColor(length)
+        for view in attachmentsStack.arrangedSubviews { attachmentsStack.removeArrangedSubview(view); view.removeFromSuperview() }
+        attachmentsStack.isHidden = state.existingAttachments.isEmpty
+        for file in state.existingAttachments {
+            let removed = state.removedAttachmentIDs.contains(file.id)
+            let name = AppKitKit.label(removed ? "\(file.name) (removed)" : file.name, size: 12, color: removed ? AppKitKit.muted : AppKitKit.text)
+            name.lineBreakMode = .byTruncatingMiddle
+            name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            let toggle = AppKitKitButton(removed ? "Restore" : "Remove") { [state] in state.toggleAttachmentRemoval(file.id) }
+            toggle.isEnabled = !state.busy
+            let row = NSStackView(views: [name, NSView(), toggle])
+            row.orientation = .horizontal; row.spacing = 8; row.alignment = .centerY
+            attachmentsStack.addArrangedSubview(row)
+        }
         error.stringValue = state.error ?? ""; error.isHidden = state.error == nil
         reload.isHidden = state.error == nil; reload.isEnabled = !state.busy
         cancel.isEnabled = !state.busy; save.isEnabled = state.canSave

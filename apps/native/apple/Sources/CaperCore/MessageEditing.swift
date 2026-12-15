@@ -5,6 +5,7 @@ struct MessageEditorView: View {
     @Bindable var chat: ChatModel
     @State private var baseline: ChatMessage
     @State private var draft: String
+    @State private var removedAttachmentIDs: Set<String> = []
     @State private var busy = false
     @State private var error: String?
     @StateObject private var autocomplete = ComposerAutocompleteController()
@@ -34,19 +35,46 @@ struct MessageEditorView: View {
                     Text("\(draft.unicodeScalars.count.formatted()) / 4,000").font(CaperTheme.font(12))
                         .foregroundStyle(ComposerCounter.tone(draft.unicodeScalars.count))
                 }
+                let existingAttachments = baseline.content.attachments ?? []
+                let keptAttachments = existingAttachments.filter { !removedAttachmentIDs.contains($0.id) }
+                if !existingAttachments.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(existingAttachments, id: \.id) { file in
+                            let removed = removedAttachmentIDs.contains(file.id)
+                            HStack(spacing: 8) {
+                                Text(file.name)
+                                    .font(CaperTheme.font(13))
+                                    .strikethrough(removed)
+                                    .foregroundStyle(removed ? CaperTheme.muted : CaperTheme.text)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Spacer()
+                                Button(removed ? "Restore" : "Remove") {
+                                    if removed { removedAttachmentIDs.remove(file.id) }
+                                    else { removedAttachmentIDs.insert(file.id) }
+                                }.disabled(busy)
+                            }
+                        }
+                    }
+                }
                 if let error {
                     Text(error).foregroundStyle(CaperTheme.error)
                     Button("Discard draft and load latest") { perform {
-                        baseline = try await chat.reloadMessage(baseline); draft = baseline.content.text
+                        baseline = try await chat.reloadMessage(baseline); draft = baseline.content.text; removedAttachmentIDs = []
                     } }.disabled(busy)
                 }
                 HStack {
                     Spacer()
                     Button("Cancel", action: close).buttonStyle(CaperSecondaryButton(minHeight: 42)).disabled(busy).keyboardShortcut(.cancelAction)
                     // The app's primary style (not the system's), wide enough for "Saving…".
-                    Button(busy ? "Saving…" : "Save changes") { perform { try await chat.editMessage(baseline, text: draft); close() } }
+                    Button(busy ? "Saving…" : "Save changes") {
+                        let attachments: [EditAttachmentInput]? = removedAttachmentIDs.isEmpty
+                            ? nil
+                            : keptAttachments.map { EditAttachmentInput(id: $0.id, spoiler: $0.spoiler == true) }
+                        perform { try await chat.editMessage(baseline, text: draft, attachments: attachments); close() }
+                    }
                         .buttonStyle(CaperPrimaryButton()).frame(width: 140)
-                        .disabled(busy || MessageValidation.error(for: draft) != nil || !chat.canEdit(baseline))
+                        .disabled(busy || MessageValidation.error(for: draft, attachmentCount: keptAttachments.count) != nil || !chat.canEdit(baseline))
                         .keyboardShortcut(.return, modifiers: .command)
                 }
             }.padding(20)

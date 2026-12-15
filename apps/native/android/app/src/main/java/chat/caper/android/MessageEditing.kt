@@ -54,15 +54,19 @@ internal fun lastEditableMessage(messages: List<ChatMessage>, authorId: String?,
 @Composable internal fun MessageEditorDialog(message: ChatMessage, viewModel: CaperViewModel, close: () -> Unit) {
     var baseline by remember(message.id) { mutableStateOf(message) }
     var draft by remember(message.id) { mutableStateOf(draftAtEnd(message.content.text)) }
+    var removedIds by remember(message.id) { mutableStateOf(emptySet<String>()) }
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val field = remember { FocusRequester() }
+    val existingAttachments = baseline.content.attachments
+    val keptAttachments = existingAttachments.filterNot { it.id in removedIds }
     fun save() {
-        if (saving || !validEditText(draft.text)) return
+        if (saving || !validEditText(draft.text, keptAttachments.size)) return
         saving = true; error = null
+        val attachmentsArg = if (removedIds.isNotEmpty()) keptAttachments else null
         scope.launch {
-            try { viewModel.editMessage(baseline, draft.text); close() }
+            try { viewModel.editMessage(baseline, draft.text, attachmentsArg); close() }
             catch (failure: CancellationException) { throw failure }
             catch (failure: Exception) { error = friendlyError(failure, "Edit could not be saved. Your draft is kept.") }
             finally { saving = false }
@@ -81,12 +85,36 @@ internal fun lastEditableMessage(messages: List<ChatMessage>, authorId: String?,
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences))
                 val count = draft.text.codePointCount(0, draft.text.length)
                 if (count >= 3000) Text("${"%,d".format(java.util.Locale.US, count)} / 4,000", color = counterTone(count), fontSize = 12.sp, style = TabularNumbers)
+                if (existingAttachments.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        existingAttachments.forEach { file ->
+                            val removed = file.id in removedIds
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    file.name,
+                                    Modifier.weight(1f),
+                                    color = if (removed) TextMuted else Text,
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                    textDecoration = if (removed) androidx.compose.ui.text.style.TextDecoration.LineThrough else null,
+                                )
+                                TextButton(
+                                    onClick = { removedIds = if (removed) removedIds - file.id else removedIds + file.id },
+                                    enabled = !saving,
+                                    shape = MaterialTheme.shapes.small,
+                                    colors = neutralTextButtonColors(),
+                                ) { Text(if (removed) "Restore" else "Remove") }
+                            }
+                        }
+                    }
+                }
                 error?.let { Text(it, color = ErrorText); TextButton(enabled = !saving, onClick = {
                     saving = true; error = null
                     scope.launch {
                         try {
                             baseline = viewModel.reloadMessage(baseline)
                             draft = draftAtEnd(baseline.content.text)
+                            removedIds = emptySet()
                             runCatching { field.requestFocus() }
                         }
                         catch (failure: CancellationException) { throw failure }
@@ -97,7 +125,7 @@ internal fun lastEditableMessage(messages: List<ChatMessage>, authorId: String?,
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(close, enabled = !saving, shape = MaterialTheme.shapes.small, colors = neutralTextButtonColors()) { Text("Cancel") }
                     Spacer(Modifier.width(8.dp))
-                    Button(::save, enabled = !saving && validEditText(draft.text), shape = MaterialTheme.shapes.small, colors = primaryButtonColors()) { PendingLabel("Save changes", "Saving…", saving) }
+                    Button(::save, enabled = !saving && validEditText(draft.text, keptAttachments.size), shape = MaterialTheme.shapes.small, colors = primaryButtonColors()) { PendingLabel("Save changes", "Saving…", saving) }
                 }
             }
         }

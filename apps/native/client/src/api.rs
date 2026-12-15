@@ -2270,7 +2270,17 @@ impl Api {
         chat_token: &str,
         original: &Message,
         text: &str,
+        attachments: Option<&[(String, bool)]>,
     ) -> Result<Message, ApiError> {
+        let mut body = json!({"text":text,"expectedRevision":original.revision});
+        if let Some(items) = attachments {
+            body["attachments"] = json!(
+                items
+                    .iter()
+                    .map(|(id, spoiler)| json!({"id": id, "spoiler": spoiler}))
+                    .collect::<Vec<_>>()
+            );
+        }
         let message: Message = self.request(
             Method::PUT,
             &format!(
@@ -2279,7 +2289,7 @@ impl Api {
             ),
             token,
             Some(chat_token),
-            Some(json!({"text":text,"expectedRevision":original.revision})),
+            Some(body),
         )?;
         Self::edit_snapshot(
             message,
