@@ -20,6 +20,7 @@ import type { FormatStyle } from "./formatting.ts";
 import { Strikethrough } from "../../../../shared/message-icons.ts";
 import { emojiSegments } from "./emoji.ts";
 import { emojiName } from "./reactors.ts";
+import { appleKeyboard } from "../spaces/shortcuts.ts";
 import { draftMentionSegments, type MentionCandidate } from "./mentions.ts";
 import { linkSegments } from "./links.ts";
 import {
@@ -39,6 +40,21 @@ function sameMentionCandidates(a?: MentionCandidate[], b?: MentionCandidate[]) {
     if (a[i].id !== b[i].id || a[i].username !== b[i].username || a[i].displayName !== b[i].displayName) return false;
   }
   return true;
+}
+
+/** Whether the caret sits inside a formatted code block or an unclosed ``` fence. */
+function inCodeBlock(editor: EditorView): boolean {
+  const { state } = editor;
+  const { from, $from } = state.selection;
+  const mark = state.schema.marks.codeBlock;
+  const activeMarks = state.storedMarks ?? $from.marks();
+  if (activeMarks.some((item) => item.type === mark)) return true;
+  const before = state.doc.textBetween(0, from, "\n", "\n");
+  let fences = 0;
+  for (const line of before.split("\n")) {
+    if (line.startsWith("```")) fences++;
+  }
+  return fences % 2 === 1;
 }
 
 /** Source offsets let emoji/mention insertion keep using the stored draft format. */
@@ -389,6 +405,8 @@ export default function MentionTextarea({
     editor.updateState(editor.state.apply(editor.state.tr.setMeta(decorationsKey, true)));
   }, [people, specialMentions, decorationsKey]);
 
+  const hasAutocomplete = props["aria-autocomplete"] === "list";
+
   return (
     <div className="chat-mention-input" data-disabled={disabled || undefined}>
       <div
@@ -396,14 +414,15 @@ export default function MentionTextarea({
         ref={input}
         className={`chat-rich-input ${props.className ?? ""}`}
         role="textbox"
+        aria-expanded={hasAutocomplete ? Boolean(props["aria-controls"]) : undefined}
         aria-multiline="true"
         aria-disabled={disabled || undefined}
         aria-readonly={readOnly || undefined}
-        aria-label={props["aria-label"] ?? placeholder ?? "Message"}
-        aria-keyshortcuts="Control+B Meta+B Control+I Meta+I Control+U Meta+U Control+E Meta+E"
+        aria-label={props["aria-label"] || placeholder || "Message"}
+        aria-keyshortcuts="Control+B Meta+B Control+I Meta+I Control+U Meta+U Control+E Meta+E Control+Shift+X Meta+Shift+X Control+Shift+C Meta+Shift+C Control+Shift+> Meta+Shift+>"
         aria-description={
           props["aria-description"] ??
-          "Select text to format it. Control or Command B for bold, I for italic, U for underline, E for inline code. Formatting cannot split a link."
+          "Select text to format it. Control or Command B for bold, I for italic, U for underline, E for inline code, Shift+X for strikethrough, Shift+C for code block, Shift+> for quote. Formatting cannot split a link."
         }
         aria-describedby={
           name ? [props["aria-describedby"], tooltipId].filter(Boolean).join(" ") : props["aria-describedby"]
@@ -414,14 +433,64 @@ export default function MentionTextarea({
         tabIndex={disabled ? -1 : 0}
         onKeyDownCapture={(event) => {
           close();
+          const editor = view.current;
           if (!event.nativeEvent.isComposing && !event.altKey && (event.metaKey || event.ctrlKey)) {
             const key = event.key.toLowerCase();
-            const style = ({ b: "bold", i: "italic", u: "underline", e: "code" } as const)[
-              key as "b" | "i" | "u" | "e"
-            ];
-            if (style && !event.shiftKey) {
+            if (!event.shiftKey) {
+              const style = ({ b: "bold", i: "italic", u: "underline", e: "code" } as const)[
+                key as "b" | "i" | "u" | "e"
+              ];
+              if (style) {
+                event.preventDefault();
+                format(style);
+                return;
+              }
+            } else {
+              const style =
+                key === "x"
+                  ? "strikethrough"
+                  : key === "c"
+                    ? "codeBlock"
+                    : key === ">" || key === "."
+                      ? "quote"
+                      : undefined;
+              if (style) {
+                event.preventDefault();
+                format(style);
+                return;
+              }
+            }
+          }
+          if (editor && !event.nativeEvent.isComposing && !event.altKey && !event.metaKey && !event.ctrlKey) {
+            if (event.key === "Enter" && !event.shiftKey && inCodeBlock(editor)) {
+              const { from } = editor.state.selection;
+              const before = editor.state.doc.textBetween(0, from, "\n", "\n");
+              const currentLine = before.slice(before.lastIndexOf("\n") + 1);
+              // Closing fence on its own line: let Enter fall through to submit.
+              if (currentLine.trim() !== "```") {
+                event.preventDefault();
+                editor.dispatch(editor.state.tr.insertText("\n"));
+                return;
+              }
+            }
+            if (event.key === "Tab" && inCodeBlock(editor)) {
               event.preventDefault();
-              format(style);
+              const { from, to } = editor.state.selection;
+              if (!event.shiftKey) {
+                editor.dispatch(editor.state.tr.insertText("  ", from, to));
+              } else {
+                const before = editor.state.doc.textBetween(0, from, "\n", "\n");
+                const lineStartOffset = before.lastIndexOf("\n") + 1;
+                const lineStartPos = from - (before.length - lineStartOffset);
+                const leading = editor.state.doc.textBetween(
+                  lineStartPos,
+                  Math.min(lineStartPos + 2, editor.state.doc.content.size),
+                  "\n",
+                  "\n",
+                );
+                const remove = leading.startsWith("  ") ? 2 : leading.startsWith(" ") ? 1 : 0;
+                if (remove > 0) editor.dispatch(editor.state.tr.delete(lineStartPos, lineStartPos + remove));
+              }
               return;
             }
           }
@@ -527,10 +596,10 @@ export default function MentionTextarea({
                     ["bold", "Bold", Bold, "B"],
                     ["italic", "Italic", Italic, "I"],
                     ["underline", "Underline", Underline, "U"],
-                    ["strikethrough", "Strikethrough", Strikethrough, undefined],
+                    ["strikethrough", "Strikethrough", Strikethrough, "Shift+X"],
                     ["code", "Inline code", Code, "E"],
-                    ["quote", "Quote", TextQuote, undefined],
-                    ["codeBlock", "Code block", SquareCode, undefined],
+                    ["quote", "Quote", TextQuote, "Shift+>"],
+                    ["codeBlock", "Code block", SquareCode, "Shift+C"],
                     ["spoiler", "Spoiler", EyeOff, undefined],
                   ] as const
                 ).map(([style, label, Icon, shortcut]) => {
@@ -553,7 +622,7 @@ export default function MentionTextarea({
                           !allowed
                             ? "This selection cannot be formatted without changing its text or link"
                             : shortcut
-                              ? `${label} (${navigator.platform.includes("Mac") ? "⌘" : "Ctrl+"}${shortcut})`
+                              ? `${label} (${appleKeyboard ? "⌘" : "Ctrl+"}${appleKeyboard ? shortcut.replace("Shift+", "⇧") : shortcut})`
                               : label
                         }
                         disabled={!allowed}

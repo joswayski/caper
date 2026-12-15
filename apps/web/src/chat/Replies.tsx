@@ -370,6 +370,116 @@ function ReplyMediaShelf({ reference, hidden }: { reference: ChatReplyReference;
   );
 }
 
+interface RopeEntry {
+  element: HTMLElement;
+  active: boolean;
+  wake(): void;
+  rest(): void;
+  step(dt: number, rawVelocity: number): boolean;
+}
+
+/** Coordinates all mounted reply ropes inside one scroller using a single scroll
+ * listener and a single requestAnimationFrame pass (batching DOM reads first). */
+class RopeCoordinator {
+  private readonly entries = new Set<RopeEntry>();
+  private readonly motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  private frame = 0;
+  private scrollCheck = 0;
+  private previousTime = 0;
+  private previousScroll = 0;
+
+  constructor(private readonly scroller: HTMLElement) {
+    this.previousScroll = scroller.scrollTop;
+    scroller.addEventListener("scroll", this.onScroll, { passive: true });
+    this.motion.addEventListener("change", this.onMotionChange);
+  }
+
+  add(entry: RopeEntry) {
+    this.entries.add(entry);
+    return () => {
+      entry.rest();
+      this.entries.delete(entry);
+      if (this.entries.size === 0) this.destroy();
+    };
+  }
+
+  private readonly onMotionChange = () => {
+    if (!this.motion.matches) return;
+    this.stop();
+    for (const entry of this.entries) entry.rest();
+  };
+
+  private readonly onScroll = () => {
+    if (this.motion.matches) {
+      if (this.frame) {
+        this.stop();
+        for (const entry of this.entries) entry.rest();
+      }
+      return;
+    }
+    this.scrollCheck ||= requestAnimationFrame(this.checkScroll);
+  };
+
+  private readonly checkScroll = () => {
+    this.scrollCheck = 0;
+    const viewport = this.scroller.getBoundingClientRect();
+    const visible: RopeEntry[] = [];
+    const hidden: RopeEntry[] = [];
+    // Batch every layout read before stepping or resetting any SVG attribute.
+    for (const entry of this.entries) {
+      const bounds = entry.element.getBoundingClientRect();
+      if (bounds.bottom + 35 < viewport.top || bounds.top > viewport.bottom) hidden.push(entry);
+      else visible.push(entry);
+    }
+    for (const entry of hidden) entry.rest();
+    for (const entry of visible) entry.wake();
+    if (visible.length && !this.frame) {
+      this.previousScroll = this.scroller.scrollTop;
+      this.previousTime = performance.now();
+      this.frame = requestAnimationFrame(this.step);
+    }
+  };
+
+  private readonly step = (time: number) => {
+    const dt = Math.max(Math.min((time - this.previousTime) / 1000, 0.05), 1 / 240);
+    this.previousTime = time;
+    const position = this.scroller.scrollTop;
+    // Scrolling down moves the content, and so the cups, up the screen.
+    const raw = -(position - this.previousScroll) / dt;
+    this.previousScroll = position;
+    let anyActive = false;
+    for (const entry of this.entries) {
+      if (entry.active && entry.step(dt, raw)) anyActive = true;
+    }
+    this.frame = anyActive ? requestAnimationFrame(this.step) : 0;
+  };
+
+  private stop() {
+    cancelAnimationFrame(this.frame);
+    this.frame = 0;
+    cancelAnimationFrame(this.scrollCheck);
+    this.scrollCheck = 0;
+  }
+
+  private destroy() {
+    this.stop();
+    this.scroller.removeEventListener("scroll", this.onScroll);
+    this.motion.removeEventListener("change", this.onMotionChange);
+    ropeCoordinators.delete(this.scroller);
+  }
+}
+
+const ropeCoordinators = new WeakMap<HTMLElement, RopeCoordinator>();
+
+function registerRope(scroller: HTMLElement, entry: RopeEntry) {
+  let coordinator = ropeCoordinators.get(scroller);
+  if (!coordinator) {
+    coordinator = new RopeCoordinator(scroller);
+    ropeCoordinators.set(scroller, coordinator);
+  }
+  return coordinator.add(entry);
+}
+
 export function ReplyContext({
   motionKey,
   reference,
@@ -457,7 +567,6 @@ export function ReplyContext({
     if (hidden) return;
     const element = root.current!;
     const scroller = element.closest<HTMLElement>(".chat-scroller, .chat-thread-messages, .chat-pins");
-    const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
     // Seeded by the replying message, not its quoted source: even replies to the
     // same original hang, stretch and settle in their own way.
     const feel = ropeFeel(motionKey);
@@ -483,92 +592,64 @@ export function ReplyContext({
       const away = Math.atan2(Math.sin(angle - rest), Math.cos(angle - rest));
       return current + (Math.max(-0.45, Math.min(0.45, away * 0.45)) - current) * 0.25;
     };
-    let frame = 0;
-    let scrollCheck = 0;
-    let previousTime = 0;
-    let previousScroll = scroller?.scrollTop ?? 0;
-    // Content velocity on screen (px/s, smoothed: wheel ticks arrive as steps,
-    // not as motion) and the acceleration the rope feels from it.
     let velocity = 0;
     let quiet = 0;
     const draw = () => {
-      wire.current!.setAttribute("d", ropePath(rope));
-      sourceCup.current!.setAttribute(
+      wire.current?.setAttribute("d", ropePath(rope));
+      sourceCup.current?.setAttribute(
         "transform",
         `translate(${sourceX} ${sourceY}) rotate(${(sourceTurn * 180) / Math.PI})`,
       );
-      targetCup.current!.setAttribute(
+      targetCup.current?.setAttribute(
         "transform",
         `translate(${targetX} ${height}) rotate(${(targetTurn * 180) / Math.PI})`,
       );
     };
-    const stop = () => {
-      cancelAnimationFrame(frame);
-      frame = 0;
-      cancelAnimationFrame(scrollCheck);
-      scrollCheck = 0;
-    };
     const rest = () => {
-      stop();
+      velocity = 0;
+      quiet = 0;
       sourceTurn = targetTurn = 0;
       settleRope(rope, back(targetMouth, 0), back(sourceMouth, 0), avatars);
       draw();
     };
-    const step = (time: number) => {
-      const dt = Math.max(Math.min((time - previousTime) / 1000, 0.05), 1 / 240);
-      previousTime = time;
-      const position = scroller?.scrollTop ?? previousScroll;
-      // Scrolling down moves the content, and so the cups, up the screen.
-      const raw = -(position - previousScroll) / dt;
-      previousScroll = position;
-      const previousVelocity = velocity;
-      velocity += (raw - velocity) * (1 - Math.exp(-dt / 0.12));
-      // Only a change of speed is felt, as real inertia; each thread caps what it
-      // feels below its own weight, so a hard stop gives a small bounce, not a float.
-      const acceleration = (velocity - previousVelocity) / dt;
-      const moved = stepRope(rope, back(targetMouth, targetTurn), back(sourceMouth, sourceTurn), dt, avatars, {
-        x: 0,
-        y: acceleration,
-      });
-      targetTurn = pivot(targetTurn, ropeAngle(rope, false), restTarget);
-      sourceTurn = pivot(sourceTurn, ropeAngle(rope, true), restSource);
-      draw();
-      quiet =
-        moved < 0.003 && Math.abs(velocity) < 1 && Math.abs(sourceTurn) + Math.abs(targetTurn) < 0.002 ? quiet + 1 : 0;
-      frame = quiet > 20 ? 0 : requestAnimationFrame(step);
-    };
-    const checkScroll = () => {
-      scrollCheck = 0;
-      const bounds = element.getBoundingClientRect();
-      const viewport = scroller!.getBoundingClientRect();
-      if (motion.matches || bounds.bottom + 35 < viewport.top || bounds.top > viewport.bottom) {
-        if (frame) rest();
-        return;
-      }
-      quiet = 0;
-      if (!frame) {
-        // Each frame samples the scroll position itself; restart from here.
-        previousScroll = scroller!.scrollTop;
-        velocity = 0;
-        previousTime = performance.now();
-        frame = requestAnimationFrame(step);
-      }
-    };
-    const scroll = () => {
-      if (motion.matches) {
-        if (frame) rest();
-        return;
-      }
-      scrollCheck ||= requestAnimationFrame(checkScroll);
+    const entry: RopeEntry = {
+      element,
+      active: false,
+      wake() {
+        quiet = 0;
+        if (!entry.active) {
+          velocity = 0;
+          entry.active = true;
+        }
+      },
+      rest() {
+        if (entry.active) {
+          entry.active = false;
+          rest();
+        }
+      },
+      step(dt: number, rawVelocity: number) {
+        const previousVelocity = velocity;
+        velocity += (rawVelocity - velocity) * (1 - Math.exp(-dt / 0.12));
+        const acceleration = (velocity - previousVelocity) / dt;
+        const moved = stepRope(rope, back(targetMouth, targetTurn), back(sourceMouth, sourceTurn), dt, avatars, {
+          x: 0,
+          y: acceleration,
+        });
+        targetTurn = pivot(targetTurn, ropeAngle(rope, false), restTarget);
+        sourceTurn = pivot(sourceTurn, ropeAngle(rope, true), restSource);
+        draw();
+        quiet =
+          moved < 0.003 && Math.abs(velocity) < 1 && Math.abs(sourceTurn) + Math.abs(targetTurn) < 0.002
+            ? quiet + 1
+            : 0;
+        if (quiet > 20) entry.active = false;
+        return entry.active;
+      },
     };
     draw();
-    scroller?.addEventListener("scroll", scroll, { passive: true });
-    motion.addEventListener("change", rest);
-    return () => {
-      stop();
-      scroller?.removeEventListener("scroll", scroll);
-      motion.removeEventListener("change", rest);
-    };
+    if (!scroller) return;
+    return registerRope(scroller, entry);
   }, [connection, hidden, motionKey]);
   return (
     <div

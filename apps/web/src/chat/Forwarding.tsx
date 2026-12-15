@@ -145,9 +145,9 @@ export function OriginalMessage({ message, onView }: { message: ChatMessage; onV
         {message.editedAt && <small title={`Edited ${fullTimestamp(message.editedAt)}`}>edited</small>}
       </header>
       {message.content.text && (
-        <p>
+        <div className="chat-message-text">
           <MessageText text={message.content.text} mentions={message.content.mentions} />
-        </p>
+        </div>
       )}
       <MessageGif content={message.content} />
       <MessageAttachments attachments={attachmentsOf(message)} onView={onView} />

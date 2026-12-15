@@ -239,7 +239,27 @@ export default function MessageActions({
                 </button>
               </div>
             )}
-            <div className="chat-copy-actions">
+            <div
+              className="chat-copy-actions"
+              onKeyDown={(event) => {
+                if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+                const buttons = Array.from(
+                  event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"),
+                );
+                if (!buttons.length) return;
+                event.preventDefault();
+                const current = buttons.indexOf(document.activeElement as HTMLButtonElement);
+                const next =
+                  event.key === "Home"
+                    ? 0
+                    : event.key === "End"
+                      ? buttons.length - 1
+                      : event.key === "ArrowDown"
+                        ? (current + 1 + buttons.length) % buttons.length
+                        : (current - 1 + buttons.length) % buttons.length;
+                buttons[next]?.focus();
+              }}
+            >
               {onReplyMessage && (
                 <button type="button" onClick={() => reply(onReplyMessage)}>
                   <Reply size={16} aria-hidden="true" />

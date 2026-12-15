@@ -591,7 +591,17 @@ export class AppGateway {
       ) {
         if (typeof value.seq !== "string") throw new Error("Invalid chat event.");
         const next = sequence(value.seq);
-        if (state.position !== undefined && next > state.position + 1n) throw new Error("Chat event gap.");
+        if (state.position !== undefined && next > state.position + 1n) {
+          // Resync only this chat subscription instead of tearing down the
+          // shared socket (which also carries active voice calls).
+          if (stream === this.candidate) {
+            this.failed(stream);
+            return;
+          }
+          state.position = undefined;
+          subscription.callbacks.event({ type: "resync_required", channelId: subscription.request.channelId });
+          return;
+        }
         if (state.position === undefined || next > state.position) state.position = next;
       } else if (value.type === "ready") {
         if (typeof value.cursor !== "string") throw new Error("Invalid chat checkpoint.");

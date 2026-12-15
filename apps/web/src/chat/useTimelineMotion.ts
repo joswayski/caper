@@ -208,7 +208,7 @@ export function useTimelineMotion(
         near = false;
       } else if (!far) {
         if (wasFar) changed();
-        else if (!scrollFrame) {
+        else if (!scrollFrame && (animations.size || until || watchUntil || pinUntil)) {
           scrollFrame = requestAnimationFrame(() => {
             scrollFrame = 0;
             measure();

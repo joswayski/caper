@@ -502,6 +502,10 @@ export class ChatClient {
     } else void this.createSession();
   }
 
+  get pendingSend() {
+    return this.state.pendingSend;
+  }
+
   stop() {
     this.generation++;
     this.controller.abort();
@@ -512,7 +516,20 @@ export class ChatClient {
     clearTimeout(this.typingExpiryTimer);
     clearTimeout(this.threadUnreadTimer);
     clearTimeout(this.resyncTimer);
+    this.clearOnlineResync?.();
     this.connection?.stop();
+  }
+
+  private clearOnlineResync?: () => void;
+
+  private maybeRecoverSession(response: Response, session: ChatSession) {
+    if (response.status !== 401 || this.controller.signal.aborted) return;
+    try {
+      localStorage.removeItem(SESSION_KEY);
+    } catch {
+      /* Storage is optional. */
+    }
+    this.replaceSession(session);
   }
 
   setTyping(active: boolean) {
@@ -1448,8 +1465,10 @@ export class ChatClient {
           signal: AbortSignal.any([this.controller.signal, AbortSignal.timeout(10_000)]),
         },
       );
-      if (!response.ok)
+      if (!response.ok) {
+        this.maybeRecoverSession(response, session);
         throw await apiError(response, active ? "Message could not be pinned." : "Message could not be unpinned.");
+      }
       const event: unknown = await response.json();
       if (!isChatPinEvent(event) || event.channelId !== channelId || event.message.id !== messageId)
         throw new Error("Couldn’t update the pin. Try again.");
@@ -1499,7 +1518,10 @@ export class ChatClient {
       }),
       signal: AbortSignal.any([this.controller.signal, AbortSignal.timeout(10_000)]),
     });
-    if (!response.ok) throw await apiError(response, "Message could not be scheduled.");
+    if (!response.ok) {
+      this.maybeRecoverSession(response, session);
+      throw await apiError(response, "Message could not be scheduled.");
+    }
     const item = scheduledMessage(await response.json());
     if (!item) throw new Error("The scheduled message was not understood.");
     return item;
@@ -1526,7 +1548,10 @@ export class ChatClient {
     });
     // Without a server error, leave the message empty: the picker words it by status
     // ("Not sent." or "May not have sent.") and explains Retry itself.
-    if (!response.ok) throw new ChatHistoryError(response.status, (await apiError(response, "")).message);
+    if (!response.ok) {
+      this.maybeRecoverSession(response, session);
+      throw new ChatHistoryError(response.status, (await apiError(response, "")).message);
+    }
     const message: unknown = await response.json();
     if (
       !isChatMessage(message) ||
@@ -1567,7 +1592,10 @@ export class ChatClient {
           signal: AbortSignal.any([this.controller.signal, AbortSignal.timeout(10_000)]),
         },
       );
-      if (!response.ok) throw await apiError(response, "Edit could not be saved. Your draft is kept.");
+      if (!response.ok) {
+        this.maybeRecoverSession(response, session);
+        throw await apiError(response, "Edit could not be saved. Your draft is kept.");
+      }
       const message: unknown = await response.json();
       if (
         !isChatMessage(message) ||
@@ -1600,7 +1628,10 @@ export class ChatClient {
         signal: AbortSignal.any([this.controller.signal, AbortSignal.timeout(10_000)]),
       },
     );
-    if (!response.ok) throw await apiError(response, "Couldn’t delete the message. Try again.");
+    if (!response.ok) {
+      this.maybeRecoverSession(response, session);
+      throw await apiError(response, "Couldn’t delete the message. Try again.");
+    }
     const message: unknown = await response.json();
     if (!isChatMessage(message) || !message.deletedAt || message.channelId !== channelId || message.id !== messageId)
       throw new Error("Couldn’t delete the message. Try again.");
@@ -1817,9 +1848,21 @@ export class ChatClient {
         // would bring the conversation back: keep trying, backing off.
         if (previous && !denied) {
           const delay = Math.min(30_000, 2_000 * 2 ** this.resyncFailures++);
-          this.resyncTimer = setTimeout(() => {
-            if (generation === this.generation) void this.loadInitial(undefined, true);
-          }, delay);
+          const retry = () => {
+            clearTimeout(this.resyncTimer);
+            this.clearOnlineResync?.();
+            if (generation === this.generation && !this.controller.signal.aborted)
+              void this.loadInitial(undefined, true);
+          };
+          this.resyncTimer = setTimeout(retry, delay);
+          if (typeof window !== "undefined") {
+            this.clearOnlineResync?.();
+            window.addEventListener("online", retry, { once: true });
+            this.clearOnlineResync = () => {
+              window.removeEventListener("online", retry);
+              this.clearOnlineResync = undefined;
+            };
+          }
         }
       }
     } finally {

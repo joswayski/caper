@@ -757,7 +757,7 @@ function MessageRowView({
                 )}
                 {deleted && <p className="chat-message-deleted">This message was deleted.</p>}
                 {(!("content" in message) || message.content.text) && (
-                  <p>
+                  <div className="chat-message-text">
                     {"content" in message ? (
                       <MessageText
                         text={message.content.text}
@@ -770,7 +770,7 @@ function MessageRowView({
                     )}
                     {/* Compact rows have no header, so the marker follows the text. */}
                     {grouped && edited && <> {edited}</>}
-                  </p>
+                  </div>
                 )}
                 {!deleted && <MessageGif content={"content" in message ? message.content : message} />}
                 <MessageAttachments

@@ -63,11 +63,14 @@ export function CodeBlockView({ block }: { block: Extract<MessageBlock, { kind: 
   const copy = (event: { preventDefault(): void; stopPropagation(): void }) => {
     event.preventDefault();
     event.stopPropagation();
-    void navigator.clipboard?.writeText(block.code).then(() => {
-      setCopied(true);
-      clearTimeout(timer.current);
-      timer.current = setTimeout(() => setCopied(false), 1800);
-    });
+    void navigator.clipboard
+      ?.writeText(block.code)
+      .then(() => {
+        setCopied(true);
+        clearTimeout(timer.current);
+        timer.current = setTimeout(() => setCopied(false), 1800);
+      })
+      .catch(() => undefined);
   };
 
   return (
@@ -83,6 +86,9 @@ export function CodeBlockView({ block }: { block: Extract<MessageBlock, { kind: 
           {copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
           <span>{copied ? "Copied" : "Copy"}</span>
         </button>
+        <span className="sr-only" role="status" aria-live="polite">
+          {copied ? "Code copied" : ""}
+        </span>
       </div>
       <pre className="chat-code-pre">
         <code>

@@ -135,6 +135,15 @@ export const SHORTCUT_GROUPS: { title: string; shortcuts: { label: string; keys:
           ["mod", "E"],
         ],
       },
+      {
+        label: "Strikethrough, code block, quote",
+        keys: [
+          ["mod", "shift", "X"],
+          ["mod", "shift", "C"],
+          ["mod", "shift", ">"],
+        ],
+      },
+      { label: "Save an edited message", keys: [["mod", "enter"]] },
     ],
   },
   {

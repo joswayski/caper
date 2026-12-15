@@ -7,6 +7,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type CSSProperties,
   type ReactElement,
   type ReactNode,
@@ -44,17 +45,25 @@ const MAX_HEIGHT = 300;
 const COMPACT_MAX_WIDTH = 280;
 const COMPACT_MAX_HEIGHT = 220;
 const compactQuery = typeof matchMedia === "function" ? matchMedia("(max-width: 760px)") : undefined;
+const subscribeCompact = (listener: () => void) => {
+  if (!compactQuery) return () => {};
+  compactQuery.addEventListener("change", listener);
+  return () => compactQuery.removeEventListener("change", listener);
+};
+const isCompactViewport = () => compactQuery?.matches ?? false;
+function useCompactViewport() {
+  return useSyncExternalStore(subscribeCompact, isCompactViewport, () => false);
+}
 /** Placeholder for a processing image/video whose dimensions are not known yet. */
 const DEFAULT_FRAME = { width: 240, height: 160 };
 
 /** Display size that reserves layout space before the image loads. */
-function frame(attachment: ChatAttachment) {
+function frame(attachment: ChatAttachment, compact = isCompactViewport()) {
   let { width, height } = attachment;
   if (!width || !height) {
     if (attachment.kind !== "image") return undefined;
     ({ width, height } = DEFAULT_FRAME);
   }
-  const compact = compactQuery?.matches;
   const scale = Math.min(
     1,
     (compact ? COMPACT_MAX_WIDTH : MAX_WIDTH) / width,
@@ -173,6 +182,7 @@ function Processing({
   percent?: number;
   local?: LocalPreview;
 }) {
+  const compact = useCompactViewport();
   const visual = attachment.kind === "image" || attachment.kind === "video" || !!attachment.previewUrl || !!local;
   if (!visual) {
     return (
@@ -190,7 +200,7 @@ function Processing({
       </div>
     );
   }
-  const size = frame(attachment) ?? DEFAULT_FRAME;
+  const size = frame(attachment, compact) ?? DEFAULT_FRAME;
   return (
     <div
       className="chat-media chat-processing"
@@ -379,6 +389,7 @@ export const MessageAttachments = memo(function MessageAttachments({
     onView?.(attachment.id, anchor, attachment.spoiler ? hideSpoiler : undefined);
   // Some originals (e.g. HEIC) cannot be decoded here, even though the server
   // can convert them. Do not keep a broken local copy over a usable result.
+  const compact = useCompactViewport();
   const [failedLocalPreviews, setFailedLocalPreviews] = useState(() => new Set<string>());
   if (!attachments.length) return null;
   const expired = (attachment: ChatAttachment) => {
@@ -387,7 +398,7 @@ export const MessageAttachments = memo(function MessageAttachments({
     onExpired?.([attachment.id]);
   };
   const renderVisibleAttachment = (attachment: ChatAttachment) => {
-    const size = frame(attachment);
+    const size = frame(attachment, compact);
     const view = attachmentView(attachment);
     const local = failedLocalPreviews.has(attachment.id) ? undefined : localPreviews[attachment.id];
     const processing = view === "processing";
@@ -524,7 +535,7 @@ export const MessageAttachments = memo(function MessageAttachments({
   };
   const renderAttachment = (attachment: ChatAttachment) => {
     if (!attachment.spoiler) return renderVisibleAttachment(attachment);
-    const size = frame(attachment) ?? DEFAULT_FRAME;
+    const size = frame(attachment, compact) ?? DEFAULT_FRAME;
     const visual = attachment.kind === "image" || attachment.kind === "video";
     if (revealed.has(attachment.id)) {
       return (

@@ -139,6 +139,7 @@ import { useTimelineKeyboardDismiss } from "./useTimelineKeyboardDismiss.ts";
 import {
   applyServerFiles,
   reportStagedFiles,
+  saveDraft,
   showDraftFiles,
   showStagedFiles,
   stagedFileChanged,
@@ -179,13 +180,14 @@ const FULL_ACCESS: MessageAccess = { send: true, attach: true, react: true, pin:
 const SEND_DENIED = "You don’t have permission to send messages in this channel.";
 
 /** Whether keys at this element belong to something other than the composer:
- * another field, a dialog, or an open menu. */
+ * another field, a dialog, an open menu, or a focused interactive control. */
 function elsewhere(element: Element | null) {
   if (document.querySelector("dialog[open], [aria-modal='true']")) return true;
   if (!element || element === document.body) return false;
   return (
-    element.matches("input, textarea, select, [contenteditable]:not([contenteditable='false'])") ||
-    !!element.closest("dialog, [role='dialog'], [role='menu'], [role='listbox'], details[open]")
+    element.matches(
+      "input, textarea, select, button, a, summary, [role='button'], [role='tab'], [role='menuitem'], [contenteditable]:not([contenteditable='false'])",
+    ) || !!element.closest("dialog, [role='dialog'], [role='menu'], [role='listbox'], details[open], nav, aside")
   );
 }
 
@@ -882,6 +884,7 @@ function Chat({
         setJumpMessage({ id: message.id, at: performance.now() });
         if (!message.threadRootId) {
           // Cancel the previous window's queued follow/measurement corrections.
+          setListReady(false);
           setListWindow((window) => window + 1);
           setScrollTarget(message.id);
         }
@@ -956,36 +959,45 @@ function Chat({
   allowFollow.current = !state.hasNewer && !scrollTarget && !jumping;
   const [composerFrame, setComposerFrame] = useState<HTMLDivElement | null>(null);
   useComposerOverlap(composerFrame, scroller, allowFollow);
-  const latestMessage = state.messages.at(-1);
+  const latestChannelMessage = (state.channelMessages ?? state.messages).at(-1);
+  const announcedBaseline = useRef<{ channelId?: string; initialized: boolean }>({
+    channelId: undefined,
+    initialized: false,
+  });
   const [announcement, setAnnouncement] = useState("");
   useEffect(() => {
+    if (announcedBaseline.current.channelId !== state.channelId) {
+      announcedBaseline.current = { channelId: state.channelId, initialized: false };
+    }
+    if (state.phase !== "ready") return;
+    // Do not read historical messages aloud when first opening or switching channels.
+    if (!announcedBaseline.current.initialized) {
+      announcedBaseline.current.initialized = true;
+      return;
+    }
     // A blocked person's message stays collapsed for screen readers too.
-    if (
-      state.phase === "ready" &&
-      latestMessage &&
-      !blockedAuthor(latestMessage.author, blockedIds, state.author?.id)
-    ) {
-      const attached = attachmentsOf(latestMessage);
+    if (latestChannelMessage && !blockedAuthor(latestChannelMessage.author, blockedIds, state.author?.id)) {
+      const attached = attachmentsOf(latestChannelMessage);
       const files = attached.length;
-      const gif = gifOf(latestMessage.content);
+      const gif = gifOf(latestChannelMessage.content);
       // A GIF or a forward has neither text nor files of its own.
       const said =
-        latestMessage.content.text ||
+        latestChannelMessage.content.text ||
         (files
           ? attached.every(isVoiceAttachment)
             ? "sent a voice message"
             : `sent ${files === 1 ? "a file" : `${files} files`}`
           : gif
             ? `sent ${gif.kind === "sticker" ? "a sticker" : "a GIF"}`
-            : latestMessage.forward
+            : latestChannelMessage.forward
               ? "forwarded a message"
               : "");
-      if (said) setAnnouncement(`${latestMessage.author.name}: ${said}`);
+      if (said) setAnnouncement(`${latestChannelMessage.author.name}: ${said}`);
     }
-  }, [latestMessage?.id, state.phase]);
+  }, [latestChannelMessage?.id, state.phase, state.channelId]);
   // Reaction events advance the conversation stream without adding a message.
   // HTTP reaction snapshots do not advance this committed replay cursor.
-  const readCursor = clientRef.current?.readCursor() ?? initialHistory?.cursor ?? latestMessage?.seq ?? "0";
+  const readCursor = clientRef.current?.readCursor() ?? initialHistory?.cursor ?? state.messages.at(-1)?.seq ?? "0";
   const readCallback = useRef(onReadCursor);
   readCallback.current = onReadCursor;
   const trackChannelVisit = !!accountId && !!channelId && !!onReadCursor && !direct && !visitor;
@@ -1197,6 +1209,11 @@ function Chat({
     clientRef.current = client;
     client.start(initialHistory, initialHistoryError);
     return () => {
+      const pending = client.pendingSend;
+      // Preserve an unconfirmed or failed channel draft when switching away so text is never silently lost.
+      if (pending && !pending.threadRootId && pending.text && draftKey) {
+        saveDraft(draftKey, pending.text);
+      }
       const history = client.snapshotHistory();
       if (history) onHistoryChange?.(history);
       client.stop();
@@ -1230,9 +1247,15 @@ function Chat({
   sentCallback.current = onSent;
   const lastPending = useRef(state.pendingSend);
   useEffect(() => {
-    if (lastPending.current && !state.pendingSend) sentCallback.current?.();
+    if (
+      lastPending.current &&
+      !state.pendingSend &&
+      state.messages.some((message) => message.clientMessageId === lastPending.current?.clientMessageId)
+    ) {
+      sentCallback.current?.();
+    }
     lastPending.current = state.pendingSend;
-  }, [state.pendingSend]);
+  }, [state.pendingSend, state.messages]);
 
   useEffect(() => {
     setShowConnectionStatus(false);
@@ -1454,7 +1477,10 @@ function Chat({
   // or a timeout being as unknown an outcome: three times, further apart, and
   // then it waits for Retry. A refusal never retries.
   const autoRetry = useRef({ id: "", attempts: 0 });
-  const unconfirmed = state.pendingSend && state.sendError && !state.sendRejected ? state.pendingSend : undefined;
+  const unconfirmed =
+    state.pendingSend && state.sendError && !state.sendRejected && !state.sendUploadFailed
+      ? state.pendingSend
+      : undefined;
   useEffect(() => {
     if (!unconfirmed) return;
     if (autoRetry.current.id !== unconfirmed.clientMessageId)
@@ -1462,6 +1488,7 @@ function Chat({
     const delay = SEND_RETRY_DELAYS_MS[autoRetry.current.attempts];
     if (delay === undefined) return;
     const timer = setTimeout(() => {
+      if (typeof navigator !== "undefined" && navigator.onLine === false) return;
       autoRetry.current.attempts++;
       void clientRef.current
         ?.send(unconfirmed.text, { threadRootId: unconfirmed.threadRootId, broadcast: unconfirmed.broadcast })
@@ -2929,7 +2956,7 @@ function Chat({
                           </time>
                         </header>
                         {message.content.text && (
-                          <p>
+                          <div className="chat-message-text">
                             <MessageText
                               text={message.content.text}
                               mentions={message.content.mentions}
@@ -2941,7 +2968,7 @@ function Chat({
                               }
                               actions={rowActions}
                             />
-                          </p>
+                          </div>
                         )}
                         <MessageGif content={message.content} />
                         <MessageAttachments
@@ -3375,6 +3402,7 @@ function Chat({
                 channelName={channelName}
                 draftKey={draftKey}
                 replyDraft={channelReplyDraft}
+                onCancelReply={replyTargets.channel ? () => setReplyTarget("channel", undefined) : undefined}
                 direct={direct}
                 disabled={state.phase !== "ready"}
                 identityReady={identityReady}
@@ -3452,6 +3480,8 @@ function Chat({
           <MessageEditor
             key={editMessage.id}
             message={editMessage}
+            people={mentionPeople}
+            specialMentions={!direct}
             onSave={(text, revision) => clientRef.current!.editMessage(editMessage.id, text, revision)}
             onReload={() => clientRef.current!.reloadMessage(editMessage.id)}
             onClose={() => setEditTarget(undefined)}

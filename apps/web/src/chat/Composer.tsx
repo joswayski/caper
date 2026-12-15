@@ -103,6 +103,8 @@ interface ComposerProps {
   attachments?: ComposerAttachments;
   /** Recessed quote card docked inside the top of the composer shell while replying. */
   replyDraft?: ReactNode;
+  /** Escape while replying dismisses the active reply target before mark-as-read. */
+  onCancelReply?: () => void;
 }
 
 /**
@@ -222,6 +224,7 @@ const Composer = memo(function Composer({
   onEditLast,
   attachments,
   replyDraft,
+  onCancelReply,
   linkPreviews = false,
 }: ComposerProps) {
   const [draft, setDraft] = useState(() => (draftKey ? readDraft(draftKey) : ""));
@@ -496,13 +499,14 @@ const Composer = memo(function Composer({
                 scheduleReason={schedulable ? undefined : "Type a message to schedule"}
               />
             )}
-            <label className="sr-only" htmlFor="chat-message">
+            <span id="chat-message-label" className="sr-only">
               Message {channelName}
-            </label>
+            </span>
             {suggestions.popup}
             <MentionTextarea
               ref={composerRef}
               id="chat-message"
+              aria-labelledby="chat-message-label"
               people={people}
               specialMentions={!direct}
               rows={1}
@@ -534,6 +538,11 @@ const Composer = memo(function Composer({
               }}
               onKeyDown={(event) => {
                 if (suggestions.keyDown(event)) return;
+                if (event.key === "Escape" && !event.nativeEvent.isComposing && onCancelReply) {
+                  event.preventDefault();
+                  onCancelReply();
+                  return;
+                }
                 if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                   event.preventDefault();
                   if (sending) queued.queue();

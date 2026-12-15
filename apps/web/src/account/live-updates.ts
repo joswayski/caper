@@ -13,27 +13,62 @@ import {
 import { clearScheduled, deviceTimeZone, loadScheduled, receiveScheduled } from "../chat/scheduled.ts";
 import { receiveAccountNotificationSettings } from "../spaces/notifications.ts";
 
+export interface ReadUpdate {
+  spaceId?: string;
+  channelId: string;
+  seq: string;
+  threadRootId?: string;
+}
+
+export interface LiveUpdateCallbacks {
+  onPermissions?: (spaceId: string) => void;
+  onDirect?: (conversationId: string) => void;
+  onRead?: (update: ReadUpdate) => void;
+}
+
 /** Routes one `profiles` event: your own profile updates the signed-in account
  * (as a save would); anyone else's joins the live profile store; a space update
  * goes to `onSpace` and a permission change (`space.permissions`) to
- * `onPermissions`; your notification settings (Do Not Disturb included) saved
- * on another device update this tab's, and so do drafts. Unknown or malformed
- * events are ignored. */
+ * `onPermissions`; group DM changes (`direct.updated`) and cross-device read
+ * sync (`read.updated`) update the sidebar immediately; your notification
+ * settings (Do Not Disturb included) saved on another device update this tab's,
+ * and so do drafts. Unknown or malformed events are ignored. */
 export function applyLiveUpdate(
   value: unknown,
   onSpace: (space: SpaceUpdate) => void,
-  onPermissions?: (spaceId: string) => void,
+  onPermissions?: ((spaceId: string) => void) | LiveUpdateCallbacks,
 ) {
+  const callbacks: LiveUpdateCallbacks =
+    typeof onPermissions === "function" ? { onPermissions } : (onPermissions ?? {});
   const event = value as {
     type?: unknown;
     settings?: unknown;
     draft?: unknown;
     scheduled?: unknown;
     spaceId?: unknown;
+    conversationId?: unknown;
+    channelId?: unknown;
+    seq?: unknown;
+    threadRootId?: unknown;
   } | null;
   // Something the space shows its members changed (channels, members, roles, grants): reload it.
   if (event?.type === "space.permissions")
-    return typeof event.spaceId === "string" && event.spaceId ? onPermissions?.(event.spaceId) : undefined;
+    return typeof event.spaceId === "string" && event.spaceId ? callbacks.onPermissions?.(event.spaceId) : undefined;
+  if (event?.type === "direct.updated")
+    return typeof event.conversationId === "string" && event.conversationId
+      ? callbacks.onDirect?.(event.conversationId)
+      : undefined;
+  if (event?.type === "read.updated") {
+    if (typeof event.channelId === "string" && event.channelId && typeof event.seq === "string") {
+      callbacks.onRead?.({
+        spaceId: typeof event.spaceId === "string" && event.spaceId ? event.spaceId : undefined,
+        channelId: event.channelId,
+        seq: event.seq,
+        threadRootId: typeof event.threadRootId === "string" && event.threadRootId ? event.threadRootId : undefined,
+      });
+    }
+    return;
+  }
   if (event?.type === "draft.updated") return receiveServerDraft(event.draft);
   if (event?.type === "scheduled.updated") return receiveScheduled(event.scheduled);
   if (event?.type === "notifications.updated" && event.settings && typeof event.settings === "object")
@@ -67,7 +102,7 @@ function reportTimeZone() {
 export function watchLiveUpdates(
   onSpace: (space: SpaceUpdate) => void,
   accountId: string,
-  onPermissions?: (spaceId: string) => void,
+  onPermissions?: ((spaceId: string) => void) | LiveUpdateCallbacks,
 ) {
   const drafts = connectDraftSync(accountId, { save: putServerDraft });
   let scheduledLoad = 0;

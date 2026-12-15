@@ -3716,13 +3716,31 @@ export default function Spaces({
         });
       },
       accountId,
-      (spaceId) => {
-        // Roles or overwrites changed: fresh bits for this space and the spaces list.
-        navigation.current.forget(spaceId);
-        refreshMembership.current();
+      {
+        onPermissions: (spaceId) => {
+          // Roles or overwrites changed: fresh bits for this space and the spaces list.
+          navigation.current.forget(spaceId);
+          refreshMembership.current();
+        },
+        onDirect: () => {
+          void listDirectConversations().then(
+            (result) => setDirects(result.conversations),
+            () => undefined,
+          );
+        },
+        onRead: (update) => {
+          if (!update.spaceId && !update.threadRootId) {
+            setDirects((current) =>
+              current.map((conversation) =>
+                conversation.id === update.channelId ? { ...conversation, readSeq: update.seq } : conversation,
+              ),
+            );
+          }
+          void refreshUnread();
+        },
       },
     );
-  }, [account?.id]);
+  }, [account?.id, refreshUnread]);
   // The shown detail as the server sent it, for the poll below whose effect
   // tracks only the space id. Not `detail`: applying the saved account and live
   // profiles reorders picture fields, so it never equals a fresh response.
@@ -4558,12 +4576,13 @@ export default function Spaces({
         if (current) setPending(true);
       }, 150);
     }
+    const spaceAbort = new AbortController();
     // A report prepares its own context; only the surrounding space metadata
     // is needed here, never a competing latest-page conversation.
     void (
       selected.visit
-        ? getSpace(selected.spaceId).then((detail) => ({ detail }) as PreparedSpace)
-        : navigation.current.take(selected.spaceId, selected.channelId)
+        ? getSpace(selected.spaceId, spaceAbort.signal).then((detail) => ({ detail }) as PreparedSpace)
+        : navigation.current.take(selected.spaceId, selected.channelId, undefined, spaceAbort.signal)
     )
       .then((next) => {
         clearTimeout(busyTimer);
@@ -4619,6 +4638,7 @@ export default function Spaces({
       });
     return () => {
       current = false;
+      spaceAbort.abort();
       clearTimeout(busyTimer);
     };
   }, [selected, loading, invitation?.id]);

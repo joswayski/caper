@@ -1,17 +1,25 @@
 import { useEffect, useRef, useState } from "react";
 import { dialogKeyDown } from "../components/dialogKeyboard";
+import { appleKeyboard } from "../spaces/shortcuts.ts";
+import { useComposerSuggestions } from "./ComposerSuggestions.tsx";
 import { COUNTER_START, counterColor } from "./counter.ts";
+import EmojiButton from "./EmojiButton.tsx";
 import { focusReturn } from "./focus-return.ts";
-import type { ChatMessage } from "./types.ts";
+import type { MentionCandidate } from "./mentions.ts";
+import { attachmentsOf, type ChatMessage } from "./types.ts";
 import MentionTextarea, { type ComposerInput } from "./MentionTextarea.tsx";
 
 export default function MessageEditor({
   message,
+  people,
+  specialMentions = false,
   onSave,
   onReload,
   onClose,
 }: {
   message: ChatMessage;
+  people?: MentionCandidate[];
+  specialMentions?: boolean;
   onSave: (text: string, expectedRevision: number) => Promise<void>;
   onReload: () => Promise<ChatMessage>;
   onClose: () => void;
@@ -22,9 +30,18 @@ export default function MessageEditor({
   const [draft, setDraft] = useState(message.content.text);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
+  const hasAttachments = attachmentsOf(baseline).length > 0;
   const count = Array.from(draft).length;
   // Like the composers: the count appears only as the draft nears the limit.
   const showCount = count >= COUNTER_START;
+  const suggestions = useComposerSuggestions({
+    id: "chat-edit",
+    draft,
+    input: textarea,
+    people,
+    specialMentions,
+    onTooLong: () => setError("Messages must be 4,000 characters or fewer."),
+  });
   useEffect(() => {
     const restore = focusReturn(message.clientMessageId);
     dialog.current?.showModal();
@@ -37,8 +54,9 @@ export default function MessageEditor({
     }
     return restore;
   }, []);
+  const canSave = !saving && (Boolean(draft.trim()) || hasAttachments) && count <= 4_000;
   const save = async () => {
-    if (saving || !draft.trim() || count > 4_000) return;
+    if (!canSave) return;
     setSaving(true);
     setError(undefined);
     try {
@@ -65,6 +83,13 @@ export default function MessageEditor({
       requestAnimationFrame(() => textarea.current?.focus());
     }
   };
+  const insertEmoji = (emoji: string) => {
+    const input = textarea.current;
+    const start = input?.selectionStart ?? draft.length;
+    if (!input?.replaceText(start, input.selectionEnd, emoji)) {
+      setError("Messages must be 4,000 characters or fewer.");
+    }
+  };
   return (
     <dialog
       ref={dialog}
@@ -84,28 +109,45 @@ export default function MessageEditor({
       >
         <h2 id="chat-edit-heading">Edit message</h2>
         <p className="chat-edit-notice">Previous versions remain visible to people who can read this message.</p>
-        <label htmlFor="chat-edit-text">Message</label>
-        <MentionTextarea
-          ref={textarea}
-          id="chat-edit-text"
-          value={draft}
-          disabled={saving}
-          rows={5}
-          aria-describedby={showCount ? "chat-edit-count" : undefined}
-          aria-invalid={count > 4_000 || undefined}
-          onValueChange={setDraft}
-          onKeyDown={(event) => {
-            if (
-              event.key === "Enter" &&
-              (event.ctrlKey || event.metaKey) &&
-              !event.nativeEvent.isComposing &&
-              event.nativeEvent.keyCode !== 229
-            ) {
-              event.preventDefault();
-              void save();
-            }
-          }}
-        />
+        <div className="chat-edit-label-row">
+          <span id="chat-edit-text-label" className="chat-edit-label" onClick={() => textarea.current?.focus()}>
+            Message
+          </span>
+          <EmojiButton disabled={saving} onSelect={insertEmoji} returnFocus={textarea} />
+        </div>
+        <div className="chat-edit-field">
+          {suggestions.popup}
+          <MentionTextarea
+            ref={textarea}
+            id="chat-edit-text"
+            aria-labelledby="chat-edit-text-label"
+            people={people}
+            specialMentions={specialMentions}
+            value={draft}
+            disabled={saving}
+            rows={5}
+            aria-describedby={showCount ? "chat-edit-count" : undefined}
+            aria-invalid={count > 4_000 || undefined}
+            {...suggestions.textarea}
+            onValueChange={(value, input) => {
+              setDraft(value);
+              suggestions.change(input);
+            }}
+            onBlur={suggestions.blur}
+            onKeyDown={(event) => {
+              if (suggestions.keyDown(event)) return;
+              if (
+                event.key === "Enter" &&
+                (event.ctrlKey || event.metaKey) &&
+                !event.nativeEvent.isComposing &&
+                event.nativeEvent.keyCode !== 229
+              ) {
+                event.preventDefault();
+                void save();
+              }
+            }}
+          />
+        </div>
         {showCount && (
           <small id="chat-edit-count" style={{ color: counterColor(count) }}>
             {count.toLocaleString()} / 4,000
@@ -123,7 +165,12 @@ export default function MessageEditor({
           <button type="button" disabled={saving} onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" className="chat-edit-save" disabled={saving || !draft.trim() || count > 4_000}>
+          <button
+            type="submit"
+            className="chat-edit-save"
+            disabled={!canSave}
+            title={`Save changes (${appleKeyboard ? "⌘Return" : "Ctrl+Enter"})`}
+          >
             {saving ? "Saving…" : "Save changes"}
           </button>
         </div>

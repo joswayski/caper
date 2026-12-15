@@ -449,6 +449,10 @@ export default function ThreadPanel({
       if (window.history.state?.caperThread === key) window.history.back();
     };
   }, [open, mobile, onClose]);
+  const replyToRef = useRef(replyTo);
+  replyToRef.current = replyTo;
+  const onReplyChangeRef = useRef(onReplyChange);
+  onReplyChangeRef.current = onReplyChange;
   useEffect(() => {
     setValidation(undefined);
     endDrop();
@@ -459,8 +463,8 @@ export default function ThreadPanel({
     follow.current = !state.thread?.focusMessageId;
     if (!touchLayout()) composer.current?.focus();
     const escape = (event: KeyboardEvent) => {
-      // Escape closes the innermost layer first: a menu, popover or dialog
-      // over the thread (including sidebar menus and space dialogs) keeps it open.
+      // Escape closes the innermost layer first: an active reply cancels before
+      // closing the thread, and a menu/popover/dialog over the thread keeps it open.
       if (
         event.key === "Escape" &&
         !event.defaultPrevented &&
@@ -471,7 +475,8 @@ export default function ThreadPanel({
         )
       ) {
         event.preventDefault();
-        onClose();
+        if (replyToRef.current) onReplyChangeRef.current(undefined);
+        else onClose();
       }
     };
     document.addEventListener("keydown", escape);
@@ -1056,13 +1061,14 @@ export default function ThreadPanel({
                       voiceNoteReason={attachments.voice?.blockedReason}
                     />
                   )}
-                  <label className="sr-only" htmlFor="chat-thread-reply">
+                  <span id="chat-thread-reply-label" className="sr-only">
                     Reply to thread
-                  </label>
+                  </span>
                   {suggestions.popup}
                   <MentionTextarea
                     ref={composer}
                     id="chat-thread-reply"
+                    aria-labelledby="chat-thread-reply-label"
                     people={mentionPeople}
                     specialMentions={specialMentions}
                     rows={1}
@@ -1089,6 +1095,11 @@ export default function ThreadPanel({
                     }}
                     onKeyDown={(event) => {
                       if (suggestions.keyDown(event)) return;
+                      if (event.key === "Escape" && !event.nativeEvent.isComposing && replyTo) {
+                        event.preventDefault();
+                        onReplyChange(undefined);
+                        return;
+                      }
                       if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                         event.preventDefault();
                         if (sending) queued.queue();

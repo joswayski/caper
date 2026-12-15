@@ -439,15 +439,32 @@ export function createSpaceNavigation() {
     rememberHistory(history: GeneralChatHistory) {
       const key = `${history.space.id}:${history.channel.id}`;
       const view = visited.get(key);
+      if (!view) return;
+      // A jump window stops short of the live end, so its replay cursor cannot
+      // resume live messages on reopen. Drop its cached history just like DMs do.
+      if (history.hasNewer) {
+        visited.set(key, { ...view, history: undefined, historyError: undefined });
+        return;
+      }
       // Update in place so an unmounting channel's cleanup snapshot never
       // overwrites the newly opened channel as the space's last-visited one.
-      if (view) visited.set(key, { ...view, history, historyError: undefined });
+      visited.set(key, { ...view, history, historyError: undefined });
     },
-    take(spaceId: string, channelId?: string, preferredChannelId?: string) {
+    take(spaceId: string, channelId?: string, preferredChannelId?: string, signal?: AbortSignal) {
+      const key = `${spaceId}:${channelId ?? ""}`;
       const result = prepare(spaceId, channelId, preferredChannelId, true);
+      const entry = entries.get(key);
       // Speculation is single use; visited snapshots live separately. Each
       // return still rechecks space/channel access before trusting metadata.
-      entries.delete(`${spaceId}:${channelId ?? ""}`);
+      entries.delete(key);
+      if (signal && entry) {
+        const abort = () => entry.controller.abort();
+        if (signal.aborted) abort();
+        else {
+          signal.addEventListener("abort", abort, { once: true });
+          void result.finally(() => signal.removeEventListener("abort", abort));
+        }
+      }
       return result;
     },
     clear() {

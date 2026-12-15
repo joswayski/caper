@@ -806,7 +806,7 @@ for (const type of ["message.created", "message.reactions", "message.pin", "mess
   });
 }
 
-test("forward updates reject replay gaps before delivering to the consumer", (t) => {
+test("forward updates trigger a chat resync on replay gaps without closing the shared socket", (t) => {
   const f = setup(t);
   const delivered: unknown[] = [];
   const subscription = f.gateway.subscribe(
@@ -821,8 +821,8 @@ test("forward updates reject replay gaps before delivering to the consumer", (t)
     id: subscription.id,
     event: { type: "message.forward", seq: "9007199254740994" },
   });
-  assert.equal(f.sockets[0].closed, true, "forward updates obey the same gap check as messages");
-  assert.deepEqual(delivered, []);
+  assert.equal(f.sockets[0].closed, false, "a single chat gap must not kill the shared socket");
+  assert.deepEqual(delivered, [{ type: "resync_required", channelId: "room" }]);
 });
 
 test("reconnect backoff restarts after a stream stays healthy", (t) => {

@@ -28,6 +28,16 @@ export function VoiceMessage({ attachment, onError }: { attachment: ChatAttachme
   );
 }
 
+/** Playback speeds offered on voice messages; shared across players in this tab. */
+const PLAYBACK_SPEEDS = [1, 1.5, 2] as const;
+let preferredSpeed: (typeof PLAYBACK_SPEEDS)[number] = 1;
+const speedListeners = new Set<() => void>();
+function cyclePreferredSpeed() {
+  const index = PLAYBACK_SPEEDS.indexOf(preferredSpeed);
+  preferredSpeed = PLAYBACK_SPEEDS[(index + 1) % PLAYBACK_SPEEDS.length];
+  for (const listener of speedListeners) listener();
+}
+
 /** The player alone; `compact` is the staged chip's smaller version. */
 export function VoicePlayer({
   attachment,
@@ -40,6 +50,7 @@ export function VoicePlayer({
 }) {
   const audio = useRef<HTMLAudioElement>(null);
   const [playing, setPlaying] = useState(false);
+  const [speed, setSpeed] = useState<(typeof PLAYBACK_SPEEDS)[number]>(() => preferredSpeed);
   const [position, setPosition] = useState(0);
   const positionRef = useRef(0);
   const [mediaDuration, setMediaDuration] = useState<number>();
@@ -133,6 +144,16 @@ export function VoicePlayer({
     };
   }, [playing, duration, paintWave]);
   useEffect(() => {
+    const sync = () => {
+      setSpeed(preferredSpeed);
+      if (audio.current) audio.current.playbackRate = preferredSpeed;
+    };
+    speedListeners.add(sync);
+    return () => {
+      speedListeners.delete(sync);
+    };
+  }, []);
+  useEffect(() => {
     const element = audio.current;
     return () => {
       if (!element) return;
@@ -149,6 +170,7 @@ export function VoicePlayer({
       element.pause();
       return;
     }
+    element.playbackRate = speed;
     claimVoicePlayback(element);
     void element.play().catch(() => setPlaying(false));
   };
@@ -226,12 +248,28 @@ export function VoicePlayer({
       <span ref={timeEl} className="chat-voice-time" aria-hidden="true">
         {time}
       </span>
+      {!compact && (started || speed !== 1) && (
+        <button
+          type="button"
+          className="chat-voice-speed"
+          aria-label={`Playback speed ${speed}x, change speed`}
+          onClick={() => {
+            haptics.tap();
+            cyclePreferredSpeed();
+          }}
+        >
+          {speed}×
+        </button>
+      )}
       <span className="sr-only">Voice message, {spokenDuration(duration)}</span>
       <audio
         ref={audio}
         preload={attachment.durationMs ? "none" : "metadata"}
         src={attachment.url}
-        onPlay={() => setPlaying(true)}
+        onPlay={() => {
+          if (audio.current) audio.current.playbackRate = speed;
+          setPlaying(true);
+        }}
         onPause={() => {
           setPlaying(false);
           if (audio.current) {
