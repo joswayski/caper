@@ -92,6 +92,7 @@ import ChannelSidebar from "../pages/ChannelSidebar";
 import SidebarSections from "./SidebarSections";
 import MemberPresence from "./MemberPresence";
 import SpacesLoading from "./SpacesLoading";
+import { saveStartup } from "./startup";
 import SpaceGlow from "./SpaceGlow";
 import type { PreloadedInbox } from "./NotificationsInbox";
 import { listInbox, type InboxItem } from "./client";
@@ -3400,6 +3401,7 @@ export default function Spaces({
   initialSelection,
   initialView,
   initialSpaceError,
+  stale = false,
   engaged = true,
   onChatOnlineChange,
 }: {
@@ -3410,6 +3412,8 @@ export default function Spaces({
   initialSelection?: SpaceLanding;
   initialView?: PreparedSpace;
   initialSpaceError?: string;
+  /** The initial props are this browser's saved last screen: draw them, then refresh. */
+  stale?: boolean;
   engaged?: boolean;
   onChatOnlineChange?: (online: boolean) => void;
 } = {}) {
@@ -3560,6 +3564,22 @@ export default function Spaces({
   const [railInvitation, setRailInvitation] = useState<Space>();
   const [limits, setLimits] = useState<SpaceLimits | undefined>(initialSpaceList?.limits);
   const [view, setView] = useState<PreparedSpace | undefined>(initialView);
+  // The screen the next visit draws first: the rail and the open channel's latest messages.
+  const startupState = useRef({ account, spaces, invitations, limits, view });
+  startupState.current = { account, spaces, invitations, limits, view };
+  // A saved screen is saved again only once the server confirms whose it is.
+  const [verified, setVerified] = useState(!stale);
+  const persistStartup = useCallback(
+    (shown: PreparedSpace) => {
+      const { account: owner, spaces: rail, invitations: invited, limits: caps } = startupState.current;
+      if (!embedded && verified && owner?.username && caps)
+        saveStartup(owner, { spaces: rail, invitations: invited, limits: caps }, shown);
+    },
+    [embedded, verified],
+  );
+  useEffect(() => {
+    if (view) persistStartup(view);
+  }, [account, spaces, invitations, limits, view, persistStartup]);
   const [directSnapshots, setDirects] = useState<DirectConversation[]>(initialDirects ?? []);
   const directs = useMemo(
     () =>
@@ -4490,14 +4510,17 @@ export default function Spaces({
 
   useEffect(() => {
     let current = true;
-    void (initialAccount ? Promise.resolve(initialAccount) : getAccount())
+    void (initialAccount && !stale ? Promise.resolve(initialAccount) : getAccount())
       .then(async (nextAccount) => {
         if (!current) return;
         if (nextAccount && (!nextAccount.username || !nextAccount.displayName))
           return void window.location.assign(beforeSpaces("/profile", window.location.search));
         if (!nextAccount) return void window.location.replace(beforeSpaces("/login", window.location.search));
-        const result = initialSpaceList ?? (await listSpaces());
+        // A saved screen from another account is never refreshed into this one.
+        if (stale && nextAccount.id !== initialAccount?.id) return void window.location.reload();
+        const result = (!stale && initialSpaceList) || (await listSpaces());
         if (!current) return;
+        setVerified(true);
         setAccount(nextAccount);
         setSpaces(result.spaces);
         setInvitations(result.invitations ?? []);
@@ -4522,7 +4545,8 @@ export default function Spaces({
         }
       })
       .catch((reason) => {
-        if (current) {
+        // Offline, a saved screen stays up; its chat shows the connection state.
+        if (current && !stale) {
           setError(errorMessage(reason));
           setLoading(false);
         }
@@ -4543,7 +4567,8 @@ export default function Spaces({
         else query.delete("channel");
         if (!embedded) window.history.replaceState({}, "", `/spaces?${query}`);
       }
-      return;
+      // A saved screen goes on to fetch the space again, keeping its messages.
+      if (!stale) return;
     }
     if (invitation) {
       setView(undefined);
@@ -6572,6 +6597,8 @@ export default function Spaces({
         onHistoryChange={(history) => {
           navigation.current.rememberHistory(history);
           directCache.current.rememberHistory(history);
+          const shown = startupState.current;
+          if (shown.view?.channelId === history.channel.id) persistStartup({ ...shown.view, history });
         }}
         spaceRail={rail}
         channelNavigation={channelNavigation}

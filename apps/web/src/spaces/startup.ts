@@ -1,0 +1,61 @@
+import type { Account } from "../account/client.ts";
+import type { GeneralChatHistory } from "../chat/types.ts";
+import type { Space, SpaceLimits } from "./client.ts";
+import type { PreparedSpace } from "./navigation.ts";
+
+/**
+ * The last spaces screen this browser showed, so the next visit draws it at
+ * once and refreshes it in the background. One account at a time; signing out
+ * or in as someone else drops it. DMs are never stored.
+ */
+export interface StartupSnapshot {
+  version: 1;
+  account: Account;
+  spaceList: { spaces: Space[]; invitations?: Space[]; limits: SpaceLimits };
+  view: PreparedSpace;
+}
+
+const KEY = "caper:startup";
+/** Enough to fill a tall window; older rows load from the server. */
+const MESSAGE_LIMIT = 60;
+
+export function readStartup(): StartupSnapshot | undefined {
+  try {
+    const value = JSON.parse(localStorage.getItem(KEY) ?? "null") as StartupSnapshot | null;
+    if (value?.version === 1 && value.account?.id && value.spaceList?.spaces && value.view?.detail) return value;
+  } catch {
+    /* Missing, corrupt or unavailable storage loads normally. */
+  }
+  return undefined;
+}
+
+export function saveStartup(account: Account, spaceList: StartupSnapshot["spaceList"], view: PreparedSpace) {
+  const history = view.history;
+  // Only a space channel's latest page: never a DM or a jumped-to middle window.
+  if (!history || history.channel.direct || history.hasNewer || history.channel.id !== view.channelId) return;
+  const trimmed: GeneralChatHistory = {
+    ...history,
+    messages: history.messages.slice(-MESSAGE_LIMIT),
+    hasMore: history.hasMore || history.messages.length > MESSAGE_LIMIT,
+  };
+  const snapshot: StartupSnapshot = {
+    version: 1,
+    account,
+    spaceList,
+    view: { detail: view.detail, channelId: view.channelId, history: trimmed },
+  };
+  try {
+    localStorage.setItem(KEY, JSON.stringify(snapshot));
+  } catch {
+    /* Storage is optional. */
+  }
+}
+
+/** Drops the snapshot unless it belongs to `accountId`. */
+export function forgetStartup(accountId?: string) {
+  try {
+    if (!accountId || readStartup()?.account.id !== accountId) localStorage.removeItem(KEY);
+  } catch {
+    /* Storage is optional. */
+  }
+}

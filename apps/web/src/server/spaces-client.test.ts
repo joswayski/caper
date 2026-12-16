@@ -7,6 +7,7 @@ import {
   rememberSpaceLanding,
   speculateSpaceLanding,
 } from "../spaces/navigation.ts";
+import { forgetStartup, readStartup, saveStartup } from "../spaces/startup.ts";
 import {
   SpacesApiError,
   channelNameError,
@@ -492,4 +493,42 @@ test("a feedback refresh keeps older pages already loaded with Show more", () =>
   assert.deepEqual(ids(refreshedFeedback(loaded, { reports: ["g"].map(report), cursor: null })), ["g"]);
   assert.deepEqual(ids(refreshedFeedback(loaded, { reports: ["z"].map(report), cursor: "p" })), ["z"]);
   assert.deepEqual(ids(refreshedFeedback(undefined, { reports: ["a"].map(report), cursor: "p" })), ["a"]);
+});
+
+test("the saved spaces screen keeps only a channel's latest page, and only for the account that saw it", () => {
+  const storage = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => storage.set(key, value),
+    removeItem: (key: string) => storage.delete(key),
+  });
+  try {
+    const account = { id: "owner1234567", username: "owner", displayName: "Owner" } as never;
+    const spaceList = { spaces: [spaceDetail.space], limits: {} } as never;
+    const messages = Array.from({ length: 80 }, (_, index) => ({ id: `m${index}`, seq: String(index + 1) }));
+    const channel = { ...history("first1234567"), messages } as never;
+    saveStartup(account, spaceList, { detail: spaceDetail as never, channelId: "first1234567", history: channel });
+    const saved = readStartup();
+    assert.equal(saved?.view.history?.messages.length, 60);
+    assert.equal(saved?.view.history?.messages[0]?.id, "m20");
+    assert.equal(saved?.view.history?.hasMore, true);
+
+    // A DM or a jumped-to middle window never replaces it.
+    const dm = directHistory("direct000001") as never;
+    saveStartup(account, spaceList, { detail: spaceDetail as never, channelId: "direct000001", history: dm });
+    const middle = { ...history("first1234567"), hasNewer: true } as never;
+    saveStartup(account, spaceList, { detail: spaceDetail as never, channelId: "first1234567", history: middle });
+    assert.equal(readStartup()?.view.history?.messages.length, 60);
+    assert.ok(![...storage.values()].some((value) => value.includes("direct000001")));
+
+    forgetStartup("owner1234567");
+    assert.ok(readStartup());
+    forgetStartup("someone12345");
+    assert.equal(readStartup(), undefined);
+    saveStartup(account, spaceList, { detail: spaceDetail as never, channelId: "first1234567", history: channel });
+    forgetStartup();
+    assert.equal(readStartup(), undefined);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

@@ -297,6 +297,18 @@
   align-items: center;
   gap: 10px;
   text-align: center;
+  /* A quick load never flashes the loader; a slow one fades it in. */
+  animation: spaces-loading-arrive var(--motion-base, 200ms) var(--ease-out, ease-out) 600ms both;
+}
+@keyframes spaces-loading-arrive {
+  from {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .spaces-loading-center {
+    animation-duration: 1ms;
+  }
 }
 .spaces-loading-center .squishy-caper-wrap {
   gap: 10px;

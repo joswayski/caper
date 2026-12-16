@@ -3,6 +3,7 @@ import { getAccount } from "../account/client";
 import Spaces from "../spaces/Spaces";
 import { beforeSpaces, listDirectConversations, listSpaces, type DirectConversation } from "../spaces/client";
 import SpacesLoading from "../spaces/SpacesLoading";
+import { readStartup } from "../spaces/startup";
 
 export const Route = createFileRoute("/spaces")({
   ssr: false,
@@ -18,6 +19,27 @@ export const Route = createFileRoute("/spaces")({
   loader: {
     staleReloadMode: "blocking",
     handler: async ({ location }) => {
+      // Draw the last spaces screen at once; Spaces refreshes it in place.
+      // Only a plain visit or a link to that same conversation qualifies.
+      const query = new URLSearchParams(location.searchStr);
+      const saved = readStartup();
+      if (
+        saved &&
+        [...query.keys()].every((key) => key === "space" || key === "channel") &&
+        (query.get("space") ?? saved.view.detail.space.id) === saved.view.detail.space.id &&
+        (query.get("channel") ?? saved.view.channelId) === saved.view.channelId
+      ) {
+        void import("../spaces/navigation").then((nav) => nav.preloadWorkspaceState(saved.account.id));
+        return {
+          initialAccount: saved.account,
+          initialSpaceList: saved.spaceList,
+          initialDirects: undefined,
+          initialSelection: { spaceId: saved.view.detail.space.id, channelId: saved.view.channelId },
+          initialView: saved.view,
+          stale: true,
+          entrySearch: location.searchStr,
+        };
+      }
       // Start spaces and DMs with the account read instead of after it, saving a
       // round trip; a signed-out visitor's extra requests are ignored.
       const spaces = listSpaces().catch(() => undefined);
@@ -28,7 +50,7 @@ export const Route = createFileRoute("/spaces")({
       void navigation.then((module) => module.speculateSpaceLanding(new URLSearchParams(location.searchStr)));
       // Read DMs beside the landing conversation so the sidebar arrives whole.
       let initialDirects: DirectConversation[] | undefined;
-      const directs = listDirectConversations().then(
+      void listDirectConversations().then(
         (result) => (initialDirects = result.conversations),
         () => undefined,
       );
@@ -38,23 +60,22 @@ export const Route = createFileRoute("/spaces")({
       if (!account.username || !account.displayName)
         throw redirect({ href: beforeSpaces("/profile", location.searchStr), replace: true });
       const nav = await navigation;
-      const preloadState = nav.preloadWorkspaceState(account.id);
+      // Drafts, composer settings and images fill in after the page appears.
+      void nav.preloadWorkspaceState(account.id);
       const initialSpaceList = await spaces;
       const landing = initialSpaceList
-        ? await nav.prepareSpaceLanding(account.id, initialSpaceList.spaces, new URLSearchParams(location.searchStr))
+        ? await nav.prepareSpaceLanding(account.id, initialSpaceList.spaces, query)
         : undefined;
-      await Promise.all([
-        preloadState,
-        nav.preloadConversationMedia(landing?.initialView?.history?.messages),
-        new Promise<void>((resolve) => {
-          const timer = setTimeout(resolve, 1_000);
-          void directs.finally(() => {
-            clearTimeout(timer);
-            resolve();
-          });
-        }),
-      ]);
-      return { initialAccount: account, initialSpaceList, initialDirects, ...landing, entrySearch: location.searchStr };
+      void nav.preloadConversationMedia(landing?.initialView?.history?.messages);
+      // DMs already returned are used; otherwise the sidebar fetches them.
+      return {
+        initialAccount: account,
+        initialSpaceList,
+        initialDirects,
+        ...landing,
+        stale: false,
+        entrySearch: location.searchStr,
+      };
     },
   },
   component: SpacesPage,
@@ -72,6 +93,7 @@ function SpacesPage() {
             initialAccount: initial.initialAccount,
             initialSpaceList: initial.initialSpaceList,
             initialDirects: initial.initialDirects,
+            stale: initial.stale,
           })}
     />
   );

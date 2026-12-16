@@ -3,6 +3,7 @@ import { withProfile, type Profiles } from "./profiles.ts";
 import { setApplicationBadge, unreadChanged } from "./app-badge";
 import { hasHiddenNameCharacters } from "../names.ts";
 import { forgetDrafts } from "../chat/drafts.ts";
+import { forgetStartup } from "../spaces/startup.ts";
 
 export interface Account extends PersonPicture {
   id: string;
@@ -59,6 +60,8 @@ function rememberAccount<T extends Account | null>(account: T): T {
   const next = account ?? undefined;
   const changed = JSON.stringify(currentAccount) !== JSON.stringify(next);
   if (!changed) return (currentAccount ?? null) as T;
+  // Another account's (or a signed-out) spaces screen must never be drawn.
+  forgetStartup(account?.id);
   if (account === null || (currentAccount && currentAccount.id !== account.id)) {
     setApplicationBadge(0);
     unreadChanged();

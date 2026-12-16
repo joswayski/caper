@@ -1236,6 +1236,23 @@ function Chat({
     };
   }, [channelId]);
 
+  // Leaving the page hands over the latest messages, so the next visit can draw them first.
+  const historyChange = useRef(onHistoryChange);
+  historyChange.current = onHistoryChange;
+  useEffect(() => {
+    const save = (event: Event) => {
+      const leaving = event.type === "pagehide" || document.visibilityState === "hidden";
+      const history = leaving ? clientRef.current?.snapshotHistory() : undefined;
+      if (history) historyChange.current?.(history);
+    };
+    document.addEventListener("visibilitychange", save);
+    window.addEventListener("pagehide", save);
+    return () => {
+      document.removeEventListener("visibilitychange", save);
+      window.removeEventListener("pagehide", save);
+    };
+  }, []);
+
   const handledFocus = useRef<{ client: ChatClient; message: FocusTarget } | undefined>(undefined);
   useEffect(() => {
     if (!focusMessage) {
