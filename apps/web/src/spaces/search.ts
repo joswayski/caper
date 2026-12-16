@@ -13,6 +13,7 @@ export type SearchHasFilter =
   | "link"
   | "embed"
   | "reaction"
+  | "emoji"
   | "pin";
 
 export type SearchAuthorType = "user" | "guest" | "bot";
@@ -43,6 +44,8 @@ export interface SearchRequest {
   q: string;
   scope: SearchScope;
   spaceId?: string;
+  preferSpaceId?: string;
+  preferChannelId?: string;
   filters?: Partial<SearchFilters>;
   sort?: SearchSort;
   limit?: number;
@@ -56,9 +59,10 @@ export interface SearchHit {
   channelId: string;
   channelName: string;
   channelKind: "space" | "dm" | "group_dm";
-  matchKind: "message" | "image" | "video" | "transcript" | "document" | "embed_image" | string;
+  matchKind: "message" | "image" | "video" | "transcript" | "document" | "embed_image" | "emoji" | string;
   matchSource: "keyword" | "semantic" | "hybrid" | "filter" | string;
   matchedAssetId: string | null;
+  matchedAssetUrl?: string | null;
   matchedTimestampSeconds?: number | null;
   snippet: string | null;
   score: number;
@@ -105,12 +109,19 @@ export interface SearchSuggestionChannel {
   name: string;
 }
 
+export interface SearchSuggestionDirect {
+  id: string;
+  label: string;
+  username?: string;
+  isGroup?: boolean;
+}
+
 export interface SearchSuggestion {
   key: string;
   label: string;
   detail?: string;
   insertText: string;
-  kind: "member" | "channel" | "has" | "date" | "option";
+  kind: "member" | "channel" | "dm" | "has" | "date" | "option";
 }
 
 export interface SearchSuggestionGroup {
@@ -130,6 +141,7 @@ export const SEARCH_HAS_OPTIONS: { value: SearchHasFilter; label: string; detail
   { value: "link", label: "Link", detail: "Messages with URLs" },
   { value: "embed", label: "Embed", detail: "Link previews" },
   { value: "reaction", label: "Reaction", detail: "Messages with reactions" },
+  { value: "emoji", label: "Custom emoji", detail: "Messages with custom emojis" },
   { value: "pin", label: "Pinned", detail: "Pinned messages" },
 ];
 
@@ -163,11 +175,27 @@ export function normalizeFilters(raw?: Partial<SearchFilters>): SearchFilters {
   };
 }
 
+export function formatInFilterToken(value: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) return "";
+  const lower = trimmed.toLowerCase();
+  if (lower === "dm" || lower === "dms" || lower === "direct" || lower === "directs") {
+    return "in:dms";
+  }
+  if (trimmed.startsWith("@")) {
+    return `in:${trimmed}`;
+  }
+  if (trimmed.includes(" ")) {
+    return `in:"${trimmed}"`;
+  }
+  return `in:#${trimmed.replace(/^#/, "")}`;
+}
+
 export function describeHistoryFilters(filters: Partial<SearchFilters> | undefined): string[] {
   const f = normalizeFilters(filters);
   const parts: string[] = [];
   for (const u of f.from) parts.push(`from:@${u}`);
-  for (const ch of f.inChannels) parts.push(`in:#${ch}`);
+  for (const ch of f.inChannels) parts.push(formatInFilterToken(ch));
   for (const h of f.has) parts.push(`has:${h}`);
   for (const m of f.mentions) parts.push(`mentions:@${m}`);
   if (f.after) parts.push(`after:${f.after}`);
@@ -188,10 +216,12 @@ export function getSearchSuggestions(opts: {
   cursor: number;
   members: SearchSuggestionMember[];
   channels: SearchSuggestionChannel[];
+  directs?: SearchSuggestionDirect[];
   currentChannelName?: string;
+  currentDirectId?: string;
   nowMs?: number;
 }): SearchSuggestionGroup | null {
-  const { query, members, channels, currentChannelName, nowMs = Date.now() } = opts;
+  const { query, members, channels, directs = [], currentChannelName, currentDirectId, nowMs = Date.now() } = opts;
   const cursor = Math.max(0, Math.min(opts.cursor, query.length));
   const beforeCursor = query.slice(0, cursor);
 
@@ -236,9 +266,16 @@ export function getSearchSuggestions(opts: {
   }
 
   if (prefix === "in" || prefix === "channel") {
-    const partial = val.replace(/^#/, "");
-    const items = matchChannels(channels, partial, currentChannelName);
-    return items.length ? { tokenStart, tokenEnd: cursor, heading: "In channel", items } : null;
+    const dmOnly = rawVal.startsWith("@");
+    const partial = val.replace(/^[#@]/, "");
+    const items = matchChannelsAndDirects(channels, directs, partial, {
+      dmOnly,
+      currentChannelName,
+      currentDirectId,
+    });
+    return items.length
+      ? { tokenStart, tokenEnd: cursor, heading: directs.length > 0 ? "In channel or DM" : "In channel", items }
+      : null;
   }
 
   if (prefix === "has") {
@@ -354,6 +391,70 @@ function matchChannels(
   }));
 }
 
+function matchChannelsAndDirects(
+  channels: SearchSuggestionChannel[],
+  directs: SearchSuggestionDirect[],
+  partial: string,
+  opts: {
+    dmOnly?: boolean;
+    currentChannelName?: string;
+    currentDirectId?: string;
+  },
+): SearchSuggestion[] {
+  const out: SearchSuggestion[] = [];
+  if (!opts.dmOnly) {
+    out.push(...matchChannels(channels, partial, opts.currentChannelName));
+  }
+
+  if (
+    directs.length > 0 &&
+    !opts.dmOnly &&
+    (!partial || "dms".includes(partial) || "direct messages".includes(partial))
+  ) {
+    out.push({
+      key: "in:dms",
+      label: "All DMs",
+      detail: "in:dms",
+      insertText: "in:dms ",
+      kind: "dm",
+    });
+  }
+
+  const matchedDirects = directs.filter((d) => {
+    if (!partial) return true;
+    return d.label.toLowerCase().includes(partial) || (d.username ? d.username.toLowerCase().includes(partial) : false);
+  });
+  matchedDirects.sort((a, b) => {
+    const aCur = a.id === opts.currentDirectId ? 0 : 1;
+    const bCur = b.id === opts.currentDirectId ? 0 : 1;
+    return aCur - bCur;
+  });
+
+  for (const d of matchedDirects.slice(0, 6)) {
+    const insertToken = d.username
+      ? `in:@${d.username} `
+      : d.label.includes(" ")
+        ? `in:"${d.label}" `
+        : `in:${d.label} `;
+    out.push({
+      key: `in:dm:${d.id}`,
+      label: d.label,
+      detail:
+        d.id === opts.currentDirectId
+          ? "Current DM"
+          : d.username
+            ? `@${d.username}`
+            : d.isGroup
+              ? "Group DM"
+              : "Direct message",
+      insertText: insertToken,
+      kind: "dm",
+    });
+  }
+
+  return out.slice(0, 10);
+}
+
 export function applySearchSuggestion(
   query: string,
   group: Pick<SearchSuggestionGroup, "tokenStart" | "tokenEnd">,
@@ -372,6 +473,8 @@ export function buildSearchUrl(req: SearchRequest): string {
   if (req.q.trim()) params.set("q", req.q.trim());
   params.set("scope", req.scope);
   if (req.scope === "space" && req.spaceId) params.set("spaceId", req.spaceId);
+  if (req.preferSpaceId) params.set("preferSpaceId", req.preferSpaceId);
+  if (req.preferChannelId) params.set("preferChannelId", req.preferChannelId);
   if (req.sort) params.set("sort", req.sort);
   if (req.limit) params.set("limit", String(req.limit));
   if (req.offset && req.offset > 0) params.set("offset", String(req.offset));
@@ -487,4 +590,31 @@ export async function clearSearchHistory(spaceId?: string): Promise<void> {
     method: "DELETE",
     credentials: "same-origin",
   }).catch(() => undefined);
+}
+
+export interface CustomEmojiSearchHit {
+  id: string;
+  spaceId: string;
+  name: string;
+  score: number;
+  matchSource: "keyword" | "semantic" | "hybrid" | string;
+}
+
+export async function searchCustomEmojis(
+  query: string,
+  spaceId?: string,
+  signal?: AbortSignal,
+): Promise<CustomEmojiSearchHit[]> {
+  const trimmed = query.trim();
+  if (!trimmed) return [];
+  const params = new URLSearchParams({ q: trimmed, limit: "24" });
+  if (spaceId) params.set("spaceId", spaceId);
+  const response = await fetch(`/api/emojis/search?${params.toString()}`, {
+    credentials: "same-origin",
+    cache: "no-store",
+    signal,
+  });
+  if (!response.ok) return [];
+  const body = (await response.json().catch(() => null)) as { items?: CustomEmojiSearchHit[] } | null;
+  return Array.isArray(body?.items) ? body.items : [];
 }

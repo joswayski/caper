@@ -126,6 +126,7 @@ pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/search", get(search_global))
         .route("/api/search/status", get(search_status))
+        .route("/api/emojis/search", get(search_custom_emojis))
         .route(
             "/api/search/history",
             get(list_search_history)
@@ -147,14 +148,18 @@ struct SearchParams {
     q: String,
     scope: Option<String>,
     space_id: Option<String>,
+    /// Optional soft-bias space external ID when searching globally (`scope=all`).
+    prefer_space_id: Option<String>,
+    /// Optional soft-bias channel/DM external ID when searching globally (`scope=all`).
+    prefer_channel_id: Option<String>,
     /// Comma-separated user IDs, `@usernames`, or names (`from:`).
     from: Option<String>,
-    /// Comma-separated channel external IDs or `#names` (`in:`).
+    /// Comma-separated channel external IDs, `#names`, `dms`, or `@username` (`in:`).
     #[serde(rename = "in")]
     in_channels: Option<String>,
     /// Comma-separated user IDs, `@usernames`, or names (`mentions:`).
     mentions: Option<String>,
-    /// Comma-separated content filters (`image,video,audio,voice,file,gif,link,embed,reaction,pin`).
+    /// Comma-separated content filters (`image,video,audio,voice,file,gif,link,embed,reaction,emoji,pin`).
     has: Option<String>,
     author_type: Option<String>,
     pinned: Option<bool>,
@@ -178,6 +183,7 @@ struct AllowedChannel {
     id: i64,
     external_id: String,
     name: String,
+    peer_username: Option<String>,
     space_id: Option<i64>,
     space_external_id: Option<String>,
     space_name: Option<String>,
@@ -337,19 +343,29 @@ async fn execute_search(
     };
 
     // 1. Resolve every channel the caller is currently permitted to view.
+    //    If the user explicitly typed a DM selector like `in:dms` or `in:@alice`
+    //    while scoped to a space, widen to include DMs so the filter works seamlessly.
+    let effective_scope =
+        if scope == Scope::Space && parsed.in_channels.iter().any(|s| is_dm_in_selector(s)) {
+            Scope::All
+        } else {
+            scope
+        };
+
     let mut channels = resolve_allowed_channels(
         &search.pool,
         principal.user.id,
-        scope,
+        effective_scope,
         params.space_id.as_deref(),
     )
     .await?;
 
     if !parsed.in_channels.is_empty() {
         channels.retain(|ch| {
-            parsed.in_channels.iter().any(|needle| {
-                ch.external_id.eq_ignore_ascii_case(needle) || ch.name.eq_ignore_ascii_case(needle)
-            })
+            parsed
+                .in_channels
+                .iter()
+                .any(|needle| channel_matches_in_selector(ch, needle))
         });
     }
 
@@ -388,7 +404,7 @@ async fn execute_search(
     };
 
     // 3. Execute retrieval (Turbopuffer hybrid when configured, else Postgres fallback).
-    let raw_hits = if let Some(tpuf) = &search.turbopuffer {
+    let mut raw_hits = if let Some(tpuf) = &search.turbopuffer {
         query_turbopuffer(
             search,
             tpuf,
@@ -412,6 +428,26 @@ async fn execute_search(
         )
         .await?
     };
+
+    // Apply soft relevance bias toward the user's current space / channel or DM
+    // when searching globally, so local hits float above distant spaces without
+    // hiding matches from anywhere else.
+    if sort == SortMode::Relevant {
+        let prefer_space = params
+            .prefer_space_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let prefer_channel = params
+            .prefer_channel_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if prefer_space.is_some() || prefer_channel.is_some() {
+            apply_context_bias(&mut raw_hits, &channel_map, prefer_space, prefer_channel);
+            sort_hits(&mut raw_hits, sort);
+        }
+    }
 
     // 4. Paginate & hydrate from Postgres, re-verifying channel access and
     //    `deleted_at IS NULL` so deleted or revoked content can never leak.
@@ -569,6 +605,7 @@ async fn resolve_allowed_channels(
                 id,
                 external_id,
                 name,
+                peer_username: None,
                 space_id: Some(space_id),
                 space_external_id: Some(space_ext),
                 space_name: Some(space_name),
@@ -579,8 +616,8 @@ async fn resolve_allowed_channels(
 
     if matches!(scope, Scope::Direct | Scope::All) {
         // 1:1 DMs
-        let dm_rows: Vec<(i64, String, String)> = sqlx::query_as(
-            "SELECT c.id, c.external_id, COALESCE(other.display_name, other.username, 'Direct message')
+        let dm_rows: Vec<(i64, String, String, Option<String>)> = sqlx::query_as(
+            "SELECT c.id, c.external_id, COALESCE(other.display_name, other.username, 'Direct message'), other.username
              FROM public.direct_conversations dc
              JOIN public.channels c ON c.id = dc.channel_id AND c.deleted_at IS NULL
              LEFT JOIN public.users other ON other.id = CASE
@@ -594,11 +631,12 @@ async fn resolve_allowed_channels(
         .await
         .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "search unavailable"))?;
 
-        for (id, external_id, title) in dm_rows {
+        for (id, external_id, title, peer_username) in dm_rows {
             out.push(AllowedChannel {
                 id,
                 external_id,
                 name: title,
+                peer_username,
                 space_id: None,
                 space_external_id: None,
                 space_name: None,
@@ -623,6 +661,7 @@ async fn resolve_allowed_channels(
                 id,
                 external_id,
                 name: title,
+                peer_username: None,
                 space_id: None,
                 space_external_id: None,
                 space_name: None,
@@ -897,7 +936,8 @@ async fn query_postgres_fallback(
                AND (NOT ('gif' = ANY($9)) OR jsonb_typeof(m.payload->'content'->'gif') = 'object' OR EXISTS (SELECT 1 FROM public.assets a WHERE a.message_id = m.id AND a.deleted_at IS NULL AND a.content_type = 'image/gif'))
                AND (NOT ('embed' = ANY($9)) OR jsonb_array_length(COALESCE(m.payload->'content'->'embeds', '[]'::jsonb)) > 0)
                AND (NOT ('link' = ANY($9)) OR COALESCE(m.payload->'content'->>'text', '') ~ 'https?://')
-               AND (NOT ('reaction' = ANY($9)) OR jsonb_array_length(COALESCE(m.payload->'reactions', '[]'::jsonb)) > 0)
+               AND (NOT ('reaction' = ANY($9)) OR jsonb_array_length(COALESCE(m.payload->'reactions', '[]'::jsonb)) > 0 OR EXISTS (SELECT 1 FROM public.message_reactions r WHERE r.message_id = m.id AND r.deleted_at IS NULL))
+               AND (NOT ('emoji' = ANY($9)) OR EXISTS (SELECT 1 FROM public.message_reactions r WHERE r.message_id = m.id AND r.deleted_at IS NULL AND r.emoji LIKE 'custom:%'))
                AND (NOT ('pin' = ANY($9)) OR jsonb_typeof(m.payload->'pin') = 'object')
            ))
            AND ($10::text[] IS NULL OR (
@@ -931,8 +971,9 @@ async fn query_postgres_fallback(
         .into_iter()
         .enumerate()
         .map(
-            |(i, (message_id, _channel_id, _space_id, text, created_at))| RawHit {
+            |(i, (message_id, channel_id, _space_id, text, created_at))| RawHit {
                 message_id,
+                channel_id,
                 doc_kind: "message".into(),
                 asset_id: None,
                 chunk_index: None,
@@ -1020,6 +1061,15 @@ async fn hydrate_hits(
         } else {
             None
         };
+        let matched_asset_url = if hit.doc_kind == "emoji" {
+            hit.asset_id.as_deref().and_then(|aid| {
+                cdn.map(|signer| {
+                    signer.attachment_url(&assets::original_key(aid), Utc::now().timestamp())
+                })
+            })
+        } else {
+            None
+        };
         out.push(json!({
             "message": message,
             "spaceId": ch.space_external_id,
@@ -1030,6 +1080,7 @@ async fn hydrate_hits(
             "matchKind": hit.doc_kind,
             "matchSource": match_source,
             "matchedAssetId": hit.asset_id,
+            "matchedAssetUrl": matched_asset_url,
             "matchedTimestampSeconds": matched_timestamp_seconds,
             "snippet": snippet,
             "score": hit.score,
@@ -1391,4 +1442,316 @@ async fn clear_search_history(
     }
     .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "search unavailable"))?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+fn is_dm_in_selector(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    trimmed.starts_with('@')
+        || trimmed.eq_ignore_ascii_case("dm")
+        || trimmed.eq_ignore_ascii_case("dms")
+        || trimmed.eq_ignore_ascii_case("direct")
+        || trimmed.eq_ignore_ascii_case("directs")
+}
+
+fn channel_matches_in_selector(ch: &AllowedChannel, raw_needle: &str) -> bool {
+    let trimmed = raw_needle.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let is_dm = ch.kind == "dm" || ch.kind == "group_dm";
+    if trimmed.eq_ignore_ascii_case("dm")
+        || trimmed.eq_ignore_ascii_case("dms")
+        || trimmed.eq_ignore_ascii_case("direct")
+        || trimmed.eq_ignore_ascii_case("directs")
+    {
+        return is_dm;
+    }
+    if let Some(handle) = trimmed.strip_prefix('@') {
+        if !is_dm || handle.is_empty() {
+            return false;
+        }
+        return ch
+            .peer_username
+            .as_deref()
+            .is_some_and(|u| u.eq_ignore_ascii_case(handle))
+            || ch.name.eq_ignore_ascii_case(handle);
+    }
+    let clean = trimmed.trim_start_matches('#');
+    ch.external_id.eq_ignore_ascii_case(clean)
+        || ch.name.eq_ignore_ascii_case(clean)
+        || ch
+            .peer_username
+            .as_deref()
+            .is_some_and(|u| u.eq_ignore_ascii_case(clean))
+}
+
+fn apply_context_bias(
+    hits: &mut [RawHit],
+    channels: &HashMap<i64, AllowedChannel>,
+    prefer_space_id: Option<&str>,
+    prefer_channel_id: Option<&str>,
+) {
+    for hit in hits.iter_mut() {
+        let Some(ch) = channels.get(&hit.channel_id) else {
+            continue;
+        };
+        if let Some(pref_space) = prefer_space_id
+            && ch
+                .space_external_id
+                .as_deref()
+                .is_some_and(|sid| sid == pref_space)
+        {
+            hit.score *= 1.25;
+        }
+        if let Some(pref_channel) = prefer_channel_id
+            && ch.external_id == pref_channel
+        {
+            hit.score *= 1.10;
+        }
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct EmojiSearchParams {
+    #[serde(default)]
+    q: String,
+    space_id: Option<String>,
+    limit: Option<usize>,
+}
+
+type EmojiCandidateRow = (String, String, String, Option<Vec<f32>>);
+
+/// Semantic + shortcode search across all custom emojis usable by the caller.
+/// Powers natural-language emoji picker lookup (e.g. "screaming", "sad frog").
+async fn search_custom_emojis(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    Query(params): Query<EmojiSearchParams>,
+) -> Result<Json<Value>, ApiError> {
+    let search = state
+        .search
+        .as_ref()
+        .ok_or_else(|| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "search unavailable"))?;
+
+    if !search.allow_search(principal.user.id) {
+        return Err(ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "too many searches; slow down a little",
+        ));
+    }
+
+    let q = params.q.trim();
+    if q.is_empty() {
+        return Ok(Json(json!({ "items": [] })));
+    }
+    if q.chars().count() > 120 {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "search query is too long",
+        ));
+    }
+
+    let limit = params.limit.unwrap_or(24).clamp(1, 60);
+
+    let candidates: Vec<EmojiCandidateRow> = sqlx::query_as(
+        "SELECT e.external_id, s.external_id, e.name, e.search_embedding
+         FROM public.space_emojis e
+         JOIN public.spaces s ON s.id = e.space_id AND s.deleted_at IS NULL AND NOT s.demo
+         JOIN public.space_members sm ON sm.space_id = s.id AND sm.user_id = $1 AND sm.deleted_at IS NULL
+         WHERE e.deleted_at IS NULL
+         ORDER BY e.id ASC
+         LIMIT 1000",
+    )
+    .bind(principal.user.id)
+    .fetch_all(&search.pool)
+    .await
+    .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "search unavailable"))?;
+
+    if candidates.is_empty() {
+        return Ok(Json(json!({ "items": [] })));
+    }
+
+    let has_any_embeddings = candidates.iter().any(|(_, _, _, emb)| emb.is_some());
+    let query_vec = if has_any_embeddings
+        && q.chars().count() >= 2
+        && let Some(embedder) = &search.embedder
+    {
+        let (vec, calls) = embedder
+            .embed_text(q, true, json!({"kind": "emoji_search"}))
+            .await;
+        assets::record_calls(&search.pool, None, "embed_emoji_query", &calls).await;
+        vec
+    } else {
+        None
+    };
+
+    const MIN_EMOJI_SIMILARITY: f64 = 0.36;
+    let needle = q.to_ascii_lowercase().replace(['_', '-'], " ");
+    let preferred_space = params
+        .space_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let mut scored: Vec<(f64, String, String, String, &'static str)> = Vec::new();
+    for (id, space_ext, name, emb) in candidates {
+        let norm_name = name.to_ascii_lowercase().replace(['_', '-'], " ");
+        let lex = if norm_name == needle || name.eq_ignore_ascii_case(q) {
+            Some(1.0)
+        } else if norm_name.starts_with(&needle) {
+            Some(0.9)
+        } else if norm_name.contains(&needle) {
+            Some(0.8)
+        } else {
+            None
+        };
+
+        let sem = query_vec
+            .as_deref()
+            .zip(emb.as_deref())
+            .map(|(a, b)| cosine_similarity(a, b))
+            .filter(|&sim| sim >= MIN_EMOJI_SIMILARITY);
+
+        let (mut score, source) = match (lex, sem) {
+            (Some(l), Some(s)) => (l + s * 0.5, "hybrid"),
+            (Some(l), None) => (l, "keyword"),
+            (None, Some(s)) => (s, "semantic"),
+            (None, None) => continue,
+        };
+
+        if preferred_space.is_some_and(|pref| pref == space_ext) {
+            score *= 1.08;
+        }
+        scored.push((score, id, space_ext, name, source));
+    }
+
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.3.cmp(&b.3)));
+    scored.truncate(limit);
+
+    let items: Vec<Value> = scored
+        .into_iter()
+        .map(|(score, id, space_id, name, match_source)| {
+            json!({
+                "id": id,
+                "spaceId": space_id,
+                "name": name,
+                "score": score,
+                "matchSource": match_source,
+            })
+        })
+        .collect();
+
+    Ok(Json(json!({ "items": items })))
+}
+
+fn cosine_similarity(a: &[f32], b: &[f32]) -> f64 {
+    if a.is_empty() || a.len() != b.len() {
+        return 0.0;
+    }
+    let mut dot = 0.0_f64;
+    let mut na = 0.0_f64;
+    let mut nb = 0.0_f64;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        let xf = f64::from(x);
+        let yf = f64::from(y);
+        dot += xf * yf;
+        na += xf * xf;
+        nb += yf * yf;
+    }
+    let denom = na.sqrt() * nb.sqrt();
+    if denom == 0.0 { 0.0 } else { dot / denom }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_channels() -> Vec<AllowedChannel> {
+        vec![
+            AllowedChannel {
+                id: 1,
+                external_id: "ch_gen".into(),
+                name: "general".into(),
+                peer_username: None,
+                space_id: Some(10),
+                space_external_id: Some("sp_a".into()),
+                space_name: Some("Alpha".into()),
+                kind: "space",
+            },
+            AllowedChannel {
+                id: 2,
+                external_id: "dm_alice".into(),
+                name: "Alice Smith".into(),
+                peer_username: Some("alice".into()),
+                space_id: None,
+                space_external_id: None,
+                space_name: None,
+                kind: "dm",
+            },
+            AllowedChannel {
+                id: 3,
+                external_id: "dm_group".into(),
+                name: "Weekend crew".into(),
+                peer_username: None,
+                space_id: None,
+                space_external_id: None,
+                space_name: None,
+                kind: "group_dm",
+            },
+        ]
+    }
+
+    #[test]
+    fn in_selector_matches_space_channels_and_dms() {
+        let chs = sample_channels();
+        assert!(channel_matches_in_selector(&chs[0], "#general"));
+        assert!(!channel_matches_in_selector(&chs[0], "dms"));
+        assert!(channel_matches_in_selector(&chs[1], "dms"));
+        assert!(channel_matches_in_selector(&chs[2], "dms"));
+        assert!(channel_matches_in_selector(&chs[1], "@alice"));
+        assert!(!channel_matches_in_selector(&chs[0], "@alice"));
+        assert!(channel_matches_in_selector(&chs[1], "Alice Smith"));
+        assert!(channel_matches_in_selector(&chs[2], "Weekend crew"));
+    }
+
+    #[test]
+    fn context_bias_boosts_current_space_and_channel() {
+        let chs = sample_channels();
+        let map: HashMap<i64, AllowedChannel> = chs.into_iter().map(|c| (c.id, c)).collect();
+        let mut hits = vec![
+            RawHit {
+                message_id: 1,
+                channel_id: 2,
+                doc_kind: "message".into(),
+                asset_id: None,
+                chunk_index: None,
+                text: "other".into(),
+                created_at: 100,
+                score: 1.0,
+                matched_by: MatchSource::Keyword,
+            },
+            RawHit {
+                message_id: 2,
+                channel_id: 1,
+                doc_kind: "message".into(),
+                asset_id: None,
+                chunk_index: None,
+                text: "local".into(),
+                created_at: 90,
+                score: 0.9,
+                matched_by: MatchSource::Keyword,
+            },
+        ];
+        apply_context_bias(&mut hits, &map, Some("sp_a"), Some("ch_gen"));
+        sort_hits(&mut hits, SortMode::Relevant);
+        assert_eq!(hits[0].message_id, 2);
+        assert!(hits[0].score > hits[1].score);
+    }
+
+    #[test]
+    fn cosine_similarity_handles_orthogonal_and_identical_vectors() {
+        assert!((cosine_similarity(&[1.0, 0.0], &[1.0, 0.0]) - 1.0).abs() < 1e-6);
+        assert!(cosine_similarity(&[1.0, 0.0], &[0.0, 1.0]).abs() < 1e-6);
+    }
 }

@@ -16,6 +16,8 @@ public struct SearchQuery: Sendable, Equatable {
     public var q: String
     public var scope: SearchScope
     public var spaceId: String?
+    public var preferSpaceId: String?
+    public var preferChannelId: String?
     public var from: [String]
     public var inChannels: [String]
     public var mentions: [String]
@@ -32,6 +34,8 @@ public struct SearchQuery: Sendable, Equatable {
         q: String = "",
         scope: SearchScope = .all,
         spaceId: String? = nil,
+        preferSpaceId: String? = nil,
+        preferChannelId: String? = nil,
         from: [String] = [],
         inChannels: [String] = [],
         mentions: [String] = [],
@@ -47,6 +51,8 @@ public struct SearchQuery: Sendable, Equatable {
         self.q = q
         self.scope = scope
         self.spaceId = spaceId
+        self.preferSpaceId = preferSpaceId
+        self.preferChannelId = preferChannelId
         self.from = from
         self.inChannels = inChannels
         self.mentions = mentions
@@ -69,6 +75,12 @@ public struct SearchQuery: Sendable, Equatable {
         items.append(URLQueryItem(name: "scope", value: scope.rawValue))
         if scope == .space, let spaceId, !spaceId.isEmpty {
             items.append(URLQueryItem(name: "spaceId", value: spaceId))
+        }
+        if let preferSpaceId, !preferSpaceId.isEmpty {
+            items.append(URLQueryItem(name: "preferSpaceId", value: preferSpaceId))
+        }
+        if let preferChannelId, !preferChannelId.isEmpty {
+            items.append(URLQueryItem(name: "preferChannelId", value: preferChannelId))
         }
         if !from.isEmpty { items.append(URLQueryItem(name: "from", value: from.joined(separator: ","))) }
         if !inChannels.isEmpty { items.append(URLQueryItem(name: "in", value: inChannels.joined(separator: ","))) }
@@ -103,6 +115,7 @@ public struct SearchHit: Codable, Equatable, Identifiable, Sendable {
     public let matchKind: String
     public let matchSource: String
     public let matchedAssetId: String?
+    public let matchedAssetUrl: String?
     public let matchedTimestampSeconds: Int?
     public let snippet: String?
     public let score: Double
@@ -144,6 +157,8 @@ public struct SearchHit: Codable, Equatable, Identifiable, Sendable {
             return "Document match"
         case "embed_image":
             return "Link image"
+        case "emoji":
+            return "Emoji match"
         default:
             return nil
         }

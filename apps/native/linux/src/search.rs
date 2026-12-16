@@ -14,6 +14,7 @@ const HAS_CHIPS: &[(&str, &str)] = &[
     ("image", "Image"),
     ("voice", "Voice"),
     ("video", "Video"),
+    ("emoji", "Emoji"),
     ("file", "File"),
     ("link", "Link"),
     ("pin", "Pinned"),
@@ -46,18 +47,10 @@ impl App {
             .detail
             .as_ref()
             .map(|d| (d.space.id.clone(), d.space.name.clone()));
-        let in_direct = state.direct.is_some();
+        let current_channel_id = state.direct.clone().or_else(|| state.channel.clone());
         drop(state);
 
-        let initial_scope = if in_direct {
-            SearchScope::Direct
-        } else if current_space.is_some() {
-            SearchScope::Space
-        } else {
-            SearchScope::All
-        };
-
-        let scope = Rc::new(Cell::new(initial_scope));
+        let scope = Rc::new(Cell::new(SearchScope::All));
         let sort = Rc::new(Cell::new(SearchSort::Relevant));
         let sort_touched = Rc::new(Cell::new(false));
         let has_tags: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
@@ -81,28 +74,21 @@ impl App {
 
         let entry = gtk::SearchEntry::new();
         entry.set_placeholder_text(Some(
-            "Search messages, photos (\"red car\"), voice notes, files — or from:@user, in:#channel, has:image",
+            "Search everywhere — words, photos, videos, voice notes, emoji — or from:@user, in:#channel, in:dms, has:emoji",
         ));
         entry.set_hexpand(true);
         root.append(&entry);
 
-        // Scope + sort controls row
+        // Optional narrow pills (off by default = global search biased to current space/DM) + sort
         let controls = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let scope_box = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         let mut scope_buttons: Vec<(SearchScope, gtk::ToggleButton)> = Vec::new();
         if let Some((_, ref space_name)) = current_space {
-            let btn = gtk::ToggleButton::with_label(space_name);
-            btn.set_active(initial_scope == SearchScope::Space);
+            let btn = gtk::ToggleButton::with_label(&format!("Only in {space_name}"));
             scope_box.append(&btn);
             scope_buttons.push((SearchScope::Space, btn));
         }
-        let all_btn = gtk::ToggleButton::with_label("All spaces & DMs");
-        all_btn.set_active(initial_scope == SearchScope::All);
-        scope_box.append(&all_btn);
-        scope_buttons.push((SearchScope::All, all_btn));
-
         let dm_btn = gtk::ToggleButton::with_label("DMs");
-        dm_btn.set_active(initial_scope == SearchScope::Direct);
         scope_box.append(&dm_btn);
         scope_buttons.push((SearchScope::Direct, dm_btn));
         controls.append(&scope_box);
@@ -162,6 +148,7 @@ impl App {
         let sort_touched_for_run = sort_touched.clone();
         let has_for_run = has_tags.clone();
         let space_id_for_run = current_space.as_ref().map(|(id, _)| id.clone());
+        let channel_id_for_run = current_channel_id;
         let status_for_run = status.clone();
         let list_for_run = list.clone();
         let load_more_for_run = load_more.clone();
@@ -218,11 +205,22 @@ impl App {
             if !append {
                 status_for_run.set_text("Searching…");
             }
+            let current_scope = scope_for_run.get();
             let query = SearchQuery {
                 q: text,
-                scope: Some(scope_for_run.get()),
-                space_id: if scope_for_run.get() == SearchScope::Space {
+                scope: Some(current_scope),
+                space_id: if current_scope == SearchScope::Space {
                     space_id_for_run.clone()
+                } else {
+                    None
+                },
+                prefer_space_id: if current_scope == SearchScope::All {
+                    space_id_for_run.clone()
+                } else {
+                    None
+                },
+                prefer_channel_id: if current_scope == SearchScope::All {
+                    channel_id_for_run.clone()
                 } else {
                     None
                 },
@@ -259,7 +257,7 @@ impl App {
             });
         }
 
-        // Scope buttons
+        // Optional narrow toggle buttons (unselecting returns to global search)
         let scope_buttons_rc = Rc::new(scope_buttons);
         for (target_scope, btn) in scope_buttons_rc.iter() {
             let s = *target_scope;
@@ -269,7 +267,8 @@ impl App {
             btn.connect_toggled(move |b| {
                 if !b.is_active() {
                     if scope_cell.get() == s {
-                        b.set_active(true);
+                        scope_cell.set(SearchScope::All);
+                        run(false);
                     }
                     return;
                 }

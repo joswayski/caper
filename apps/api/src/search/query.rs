@@ -19,7 +19,7 @@ pub(crate) struct ParsedQuery {
     /// Usernames, `@usernames`, external IDs, or display names for `mentions:`.
     pub mentions: Vec<String>,
     /// Normalized `has:` tags: image, video, audio, voice, file, gif, link,
-    /// embed, reaction, pin.
+    /// embed, reaction, emoji, pin.
     pub has: Vec<String>,
     /// Author types: `user`, `guest`, `bot`.
     pub author_types: Vec<String>,
@@ -142,7 +142,8 @@ pub(crate) fn normalize_has(raw: &str) -> Option<&'static str> {
         "gif" | "gifs" => Some("gif"),
         "link" | "links" | "url" | "urls" => Some("link"),
         "embed" | "embeds" => Some("embed"),
-        "reaction" | "reactions" | "emoji" => Some("reaction"),
+        "reaction" | "reactions" => Some("reaction"),
+        "emoji" | "emojis" | "custom-emoji" | "custom_emoji" | "customemoji" => Some("emoji"),
         "pin" | "pinned" => Some("pin"),
         _ => None,
     }
@@ -292,5 +293,13 @@ mod tests {
             parsed.before.unwrap().format("%Y-%m-%d").to_string(),
             "2026-12-31"
         );
+    }
+
+    #[test]
+    fn parses_emoji_filter_and_dm_in_selectors() {
+        let parsed = parse_inline(r#"in:dms in:@alice has:emoji has:reaction "screaming""#);
+        assert_eq!(parsed.in_channels, vec!["dms", "@alice"]);
+        assert_eq!(parsed.has, vec!["emoji", "reaction"]);
+        assert_eq!(parsed.text, r#""screaming""#);
     }
 }

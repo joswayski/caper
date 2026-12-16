@@ -27,7 +27,7 @@ pub(crate) const MAX_VISUAL_SEMANTIC_DISTANCE: f64 = 0.62;
 
 fn semantic_distance_limit(doc_kind: Option<&str>, text: Option<&str>) -> f64 {
     match doc_kind.unwrap_or("message") {
-        "image" | "video" | "embed_image" => MAX_VISUAL_SEMANTIC_DISTANCE,
+        "image" | "video" | "embed_image" | "emoji" => MAX_VISUAL_SEMANTIC_DISTANCE,
         "message" => {
             if text.map(|t| t.trim().chars().count()).unwrap_or(0) < 8 {
                 MAX_SHORT_TEXT_SEMANTIC_DISTANCE
@@ -76,6 +76,7 @@ pub(crate) struct SearchRow {
 #[derive(Clone, Debug)]
 pub(crate) struct RawHit {
     pub message_id: i64,
+    pub channel_id: i64,
     pub doc_kind: String,
     pub asset_id: Option<String>,
     pub chunk_index: Option<i64>,
@@ -114,6 +115,7 @@ struct QueryRow {
     #[serde(rename = "$dist")]
     dist: Option<f64>,
     message_id: Option<i64>,
+    channel_id: Option<i64>,
     doc_kind: Option<String>,
     asset_id: Option<String>,
     chunk_index: Option<i64>,
@@ -528,6 +530,7 @@ fn dedupe_single(rows: Vec<QueryRow>, source: MatchSource) -> Vec<RawHit> {
         };
         let hit = RawHit {
             message_id,
+            channel_id: row.channel_id.unwrap_or_default(),
             doc_kind: row.doc_kind.unwrap_or_else(|| "message".into()),
             asset_id: row.asset_id,
             chunk_index: row.chunk_index,
@@ -582,6 +585,7 @@ fn fuse_hybrid(bm25_rows: &[QueryRow], ann_rows: &[QueryRow]) -> Vec<RawHit> {
             message_id,
             RawHit {
                 message_id,
+                channel_id: row.channel_id.unwrap_or_default(),
                 doc_kind: row.doc_kind.clone().unwrap_or_else(|| "message".into()),
                 asset_id: row.asset_id.clone(),
                 chunk_index: row.chunk_index,
@@ -627,6 +631,7 @@ fn fuse_hybrid(bm25_rows: &[QueryRow], ann_rows: &[QueryRow]) -> Vec<RawHit> {
             })
             .or_insert_with(|| RawHit {
                 message_id,
+                channel_id: row.channel_id.unwrap_or_default(),
                 doc_kind: row_kind,
                 asset_id: row.asset_id.clone(),
                 chunk_index: row.chunk_index,

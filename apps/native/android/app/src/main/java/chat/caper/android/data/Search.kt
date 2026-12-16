@@ -21,6 +21,8 @@ data class SearchQuery(
     val q: String = "",
     val scope: SearchScope = SearchScope.ALL,
     val spaceId: String? = null,
+    val preferSpaceId: String? = null,
+    val preferChannelId: String? = null,
     val from: List<String> = emptyList(),
     val inChannels: List<String> = emptyList(),
     val mentions: List<String> = emptyList(),
@@ -40,6 +42,12 @@ data class SearchQuery(
         params += "scope" to scope.wire
         if (scope == SearchScope.SPACE && !spaceId.isNullOrBlank()) {
             params += "spaceId" to spaceId
+        }
+        if (!preferSpaceId.isNullOrBlank()) {
+            params += "preferSpaceId" to preferSpaceId
+        }
+        if (!preferChannelId.isNullOrBlank()) {
+            params += "preferChannelId" to preferChannelId
         }
         if (from.isNotEmpty()) params += "from" to from.joinToString(",")
         if (inChannels.isNotEmpty()) params += "in" to inChannels.joinToString(",")
@@ -70,6 +78,7 @@ data class SearchHit(
     val matchKind: String = "message",
     val matchSource: String = "keyword",
     val matchedAssetId: String? = null,
+    val matchedAssetUrl: String? = null,
     val matchedTimestampSeconds: Long? = null,
     val snippet: String? = null,
     val score: Double = 0.0,
@@ -101,6 +110,7 @@ data class SearchHit(
             "transcript" -> "Transcript"
             "document" -> "Document match"
             "embed_image" -> "Link image"
+            "emoji" -> "Emoji match"
             else -> null
         }
 }

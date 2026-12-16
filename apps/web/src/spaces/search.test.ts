@@ -132,4 +132,52 @@ describe("search helpers", () => {
     expect(formatMatchTimestamp(135)).toBe("2:15");
     expect(formatMatchTimestamp(3665)).toBe("1:01:05");
   });
+
+  it("includes global bias params, has:emoji, and DM suggestions for in:", () => {
+    const url = buildSearchUrl({
+      q: "screaming",
+      scope: "all",
+      preferSpaceId: "sp_1",
+      preferChannelId: "ch_2",
+      filters: { has: ["emoji"], inChannels: ["dms", "@alice"] },
+    });
+    const parsed = new URL(url, "https://caper.chat");
+    expect(parsed.searchParams.get("scope")).toBe("all");
+    expect(parsed.searchParams.get("preferSpaceId")).toBe("sp_1");
+    expect(parsed.searchParams.get("preferChannelId")).toBe("ch_2");
+    expect(parsed.searchParams.get("has")).toBe("emoji");
+    expect(parsed.searchParams.get("in")).toBe("dms,@alice");
+
+    const dmGroup = getSearchSuggestions({
+      query: "in:",
+      cursor: 3,
+      members: MEMBERS,
+      channels: CHANNELS,
+      directs: [
+        { id: "dm1", label: "Alice Smith", username: "alice", isGroup: false },
+        { id: "dm2", label: "Weekend crew", isGroup: true },
+      ],
+      currentChannelName: "general",
+    });
+    expect(dmGroup?.heading).toBe("In channel or DM");
+    expect(dmGroup?.items.some((i) => i.insertText === "in:dms ")).toBe(true);
+    expect(dmGroup?.items.some((i) => i.insertText === "in:@alice ")).toBe(true);
+    expect(dmGroup?.items.some((i) => i.insertText === 'in:"Weekend crew" ')).toBe(true);
+
+    const dmOnly = getSearchSuggestions({
+      query: "in:@ali",
+      cursor: 7,
+      members: MEMBERS,
+      channels: CHANNELS,
+      directs: [{ id: "dm1", label: "Alice Smith", username: "alice", isGroup: false }],
+    });
+    expect(dmOnly?.items.map((i) => i.insertText)).toEqual(["in:@alice "]);
+
+    expect(describeHistoryFilters({ inChannels: ["dms", "@alice", "general"], has: ["emoji"] })).toEqual([
+      "in:dms",
+      "in:@alice",
+      "in:#general",
+      "has:emoji",
+    ]);
+  });
 });

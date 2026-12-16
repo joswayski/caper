@@ -43,6 +43,8 @@ pub struct SearchQuery {
     pub q: String,
     pub scope: Option<SearchScope>,
     pub space_id: Option<String>,
+    pub prefer_space_id: Option<String>,
+    pub prefer_channel_id: Option<String>,
     pub from: Vec<String>,
     pub in_channels: Vec<String>,
     pub mentions: Vec<String>,
@@ -76,6 +78,12 @@ impl SearchQuery {
             && !space.is_empty()
         {
             ser.append_pair("spaceId", space);
+        }
+        if let Some(pref_space) = self.prefer_space_id.as_deref().filter(|s| !s.is_empty()) {
+            ser.append_pair("preferSpaceId", pref_space);
+        }
+        if let Some(pref_channel) = self.prefer_channel_id.as_deref().filter(|s| !s.is_empty()) {
+            ser.append_pair("preferChannelId", pref_channel);
         }
         if !self.from.is_empty() {
             ser.append_pair("from", &self.from.join(","));
@@ -131,6 +139,7 @@ pub struct SearchHit {
     #[serde(default)]
     pub match_source: String,
     pub matched_asset_id: Option<String>,
+    pub matched_asset_url: Option<String>,
     pub matched_timestamp_seconds: Option<i64>,
     pub snippet: Option<String>,
     #[serde(default)]
@@ -162,6 +171,7 @@ impl SearchHit {
             "transcript" => Some("Transcript".into()),
             "document" => Some("Document match".into()),
             "embed_image" => Some("Link image".into()),
+            "emoji" => Some("Emoji match".into()),
             _ => None,
         }
     }

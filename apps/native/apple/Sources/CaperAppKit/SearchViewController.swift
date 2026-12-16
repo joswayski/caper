@@ -25,6 +25,7 @@ final class SearchViewController: NSViewController, NSSearchFieldDelegate, NSTab
         ("image", "Image"),
         ("voice", "Voice"),
         ("video", "Video"),
+        ("emoji", "Emoji"),
         ("file", "File"),
         ("link", "Link"),
         ("pin", "Pinned"),
@@ -33,13 +34,7 @@ final class SearchViewController: NSViewController, NSSearchFieldDelegate, NSTab
     init(model: AppModel, onClose: @escaping () -> Void) {
         self.model = model
         self.onClose = onClose
-        if model.selectedDirectMessageID != nil {
-            self.scope = .direct
-        } else if model.selectedSpaceID != nil {
-            self.scope = .space
-        } else {
-            self.scope = .all
-        }
+        self.scope = .all
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -222,6 +217,8 @@ final class SearchViewController: NSViewController, NSSearchFieldDelegate, NSTab
         let effectiveSort: SearchSort = sortTouched ? sort : (q.isEmpty ? .newest : .relevant)
         let currentScope = scope
         let spaceId = currentScope == .space ? model.selectedSpaceID : nil
+        let preferSpaceId = currentScope == .all ? model.selectedSpaceID : nil
+        let preferChannelId = currentScope == .all ? (model.selectedDirectMessageID ?? model.selectedChannelID) : nil
         let activeHas = Array(hasTags).sorted()
         if !append { statusLabel.stringValue = "Searching…" }
 
@@ -236,6 +233,8 @@ final class SearchViewController: NSViewController, NSSearchFieldDelegate, NSTab
                         q: q,
                         scope: currentScope,
                         spaceId: spaceId,
+                        preferSpaceId: preferSpaceId,
+                        preferChannelId: preferChannelId,
                         has: activeHas,
                         sort: effectiveSort,
                         limit: 25,
@@ -263,7 +262,7 @@ final class SearchViewController: NSViewController, NSSearchFieldDelegate, NSTab
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let hit = hits[row]
         let cell = NSView()
-        let loc = hit.locationLabel(inSpace: scope == .space ? model.selectedSpaceID : nil)
+        let loc = hit.locationLabel(inSpace: model.selectedSpaceID)
         let metaText = hit.matchBadge.map { "\(hit.message.author.name) in \(loc) · \($0)" }
             ?? "\(hit.message.author.name) in \(loc)"
         let meta = NSTextField(labelWithString: metaText)

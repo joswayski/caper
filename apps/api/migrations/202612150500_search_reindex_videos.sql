@@ -22,9 +22,9 @@ SELECT DISTINCT
     1,
     0,
     now(),
-    NULL,
-    NULL,
-    NULL,
+    NULL::timestamptz,
+    NULL::timestamptz,
+    NULL::text,
     now()
 FROM public.assets a
 JOIN public.messages m ON m.id = a.message_id

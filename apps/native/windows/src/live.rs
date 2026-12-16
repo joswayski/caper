@@ -5804,21 +5804,11 @@ impl Live {
             return;
         };
         self.search_request = self.search_request.wrapping_add(1);
-        let scope = if self.direct.is_some() {
-            caper_client::search::SearchScope::Direct
-        } else if self.space.is_some() {
-            caper_client::search::SearchScope::Space
-        } else {
-            caper_client::search::SearchScope::All
-        };
         let req = caper_client::search::SearchQuery {
             q: trimmed.to_owned(),
-            scope: Some(scope),
-            space_id: if scope == caper_client::search::SearchScope::Space {
-                self.space.clone()
-            } else {
-                None
-            },
+            scope: Some(caper_client::search::SearchScope::All),
+            prefer_space_id: self.space.clone(),
+            prefer_channel_id: self.direct.clone().or_else(|| self.channel.clone()),
             limit: Some(25),
             ..Default::default()
         };

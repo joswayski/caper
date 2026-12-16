@@ -23,6 +23,7 @@ final class SearchViewController: UIViewController, UISearchBarDelegate, UITable
         ("image", "Image"),
         ("voice", "Voice"),
         ("video", "Video"),
+        ("emoji", "Emoji"),
         ("file", "File"),
         ("link", "Link"),
         ("pin", "Pinned"),
@@ -30,13 +31,7 @@ final class SearchViewController: UIViewController, UISearchBarDelegate, UITable
 
     init(model: AppModel) {
         self.model = model
-        if model.selectedDirectMessageID != nil {
-            self.scope = .direct
-        } else if model.selectedSpaceID != nil {
-            self.scope = .space
-        } else {
-            self.scope = .all
-        }
+        self.scope = .all
         super.init(nibName: nil, bundle: nil)
         title = "Search"
     }
@@ -193,6 +188,8 @@ final class SearchViewController: UIViewController, UISearchBarDelegate, UITable
         let effectiveSort: SearchSort = sortTouched ? sort : (q.isEmpty ? .newest : .relevant)
         let currentScope = scope
         let spaceId = currentScope == .space ? model.selectedSpaceID : nil
+        let preferSpaceId = currentScope == .all ? model.selectedSpaceID : nil
+        let preferChannelId = currentScope == .all ? (model.selectedDirectMessageID ?? model.selectedChannelID) : nil
         let activeHas = Array(hasTags).sorted()
         if !append { statusLabel.text = "Searching…" }
 
@@ -205,6 +202,8 @@ final class SearchViewController: UIViewController, UISearchBarDelegate, UITable
                         q: q,
                         scope: currentScope,
                         spaceId: spaceId,
+                        preferSpaceId: preferSpaceId,
+                        preferChannelId: preferChannelId,
                         has: activeHas,
                         sort: effectiveSort,
                         limit: 25,
@@ -240,7 +239,7 @@ final class SearchViewController: UIViewController, UISearchBarDelegate, UITable
         }
         let hit = hits[indexPath.row]
         let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
-        let loc = hit.locationLabel(inSpace: scope == .space ? model.selectedSpaceID : nil)
+        let loc = hit.locationLabel(inSpace: model.selectedSpaceID)
         let meta = hit.matchBadge.map { "\(hit.message.author.name) in \(loc) · \($0)" }
             ?? "\(hit.message.author.name) in \(loc)"
         cell.textLabel?.text = meta

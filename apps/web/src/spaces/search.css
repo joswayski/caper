@@ -916,6 +916,16 @@
   display: block;
 }
 
+.search-hit-thumb--emoji {
+  width: 44px;
+  height: 44px;
+  padding: 5px;
+}
+
+.search-hit-thumb--emoji img {
+  object-fit: contain;
+}
+
 .search-hit-file {
   display: inline-flex;
   align-items: center;

@@ -7,6 +7,7 @@ import emojiLabels from "./emoji-labels.json";
 import SpaceIcon from "../components/SpaceIcon.tsx";
 import ReactionEmoji from "./ReactionEmoji.tsx";
 import { customKey, loadEmojiSpaces, requestAddEmoji, useEmojiSpaces, type CustomEmoji } from "./custom-emoji.ts";
+import { searchCustomEmojis } from "../spaces/search.ts";
 
 const categories = [
   { category: "smileys_people", name: "Smileys & people", Icon: Smile },
@@ -90,14 +91,56 @@ export default function ReactionPicker({
     [withEmoji],
   );
   const term = query.trim().toLowerCase();
+  const [semanticCustomIds, setSemanticCustomIds] = useState<string[]>([]);
+  const customById = useMemo(() => {
+    const map = new Map<string, Choice>();
+    for (const entry of customChoices) {
+      if ("custom" in entry) map.set(entry.custom.id, entry);
+    }
+    return map;
+  }, [customChoices]);
+  useEffect(() => {
+    if (!custom || customChoices.length === 0 || term.length < 2) {
+      setSemanticCustomIds([]);
+      return;
+    }
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      void searchCustomEmojis(term, spaceId, controller.signal)
+        .then((hits) => {
+          if (!controller.signal.aborted) {
+            setSemanticCustomIds(hits.map((h) => h.id));
+          }
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) setSemanticCustomIds([]);
+        });
+    }, 200);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [custom, customChoices.length, term, spaceId]);
   const space = withEmoji.find((item) => `space:${item.id}` === category);
   // A space whose emoji were all removed falls back to the first category.
   const current = space || categories.some((item) => item.category === category) ? category : categories[0].category;
   const shown = useMemo<readonly Choice[]>(() => {
     if (term) {
       const matched: Choice[] = [];
+      const seenCustom = new Set<string>();
       for (const entry of customChoices) {
-        if (entry.keywords.includes(term)) matched.push(entry);
+        if (entry.keywords.includes(term)) {
+          matched.push(entry);
+          if ("custom" in entry) seenCustom.add(entry.custom.id);
+        }
+      }
+      for (const id of semanticCustomIds) {
+        if (seenCustom.has(id)) continue;
+        const entry = customById.get(id);
+        if (entry) {
+          matched.push(entry);
+          seenCustom.add(id);
+        }
       }
       for (const entry of choices) {
         if (entry.keywords.includes(term) || entry.categorySearch.includes(term)) matched.push(entry);
@@ -106,7 +149,7 @@ export default function ReactionPicker({
     }
     if (current.startsWith("space:")) return customChoices.filter((entry) => entry.category === current);
     return choicesByCategory.get(current) ?? [];
-  }, [term, current, customChoices]);
+  }, [term, current, customChoices, semanticCustomIds, customById]);
   useEffect(() => {
     gridRef.current?.scrollToIndex(0);
   }, [current, term]);

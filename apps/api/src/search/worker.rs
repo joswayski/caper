@@ -18,18 +18,20 @@ use crate::{
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use std::{sync::Arc, time::Duration};
+use std::{collections::HashSet, sync::Arc, time::Duration};
 use tokio::sync::Notify;
 
 const MAX_ATTEMPTS: i16 = 5;
 const IDLE_POLL: Duration = Duration::from_secs(5);
 const BACKFILL_INTERVAL: Duration = Duration::from_secs(15);
+const EMOJI_EMBED_INTERVAL: Duration = Duration::from_secs(15);
 const BACKFILL_BATCH: i64 = 100;
 const BACKFILL_MAX_PENDING: i64 = 200;
 /// Cap downloaded media bytes per attachment so a huge file never stalls the worker.
 const MAX_IMAGE_EMBED_BYTES: usize = 8 * 1024 * 1024;
 const MAX_DOC_BYTES: usize = 8 * 1024 * 1024;
 const MAX_EMBED_THUMB_BYTES: usize = 2 * 1024 * 1024;
+const MAX_EMOJI_EMBED_BYTES: usize = 512 * 1024;
 
 #[derive(Clone)]
 pub(crate) struct WorkerContext {
@@ -58,6 +60,29 @@ pub(crate) fn spawn_worker(ctx: WorkerContext) {
                 ),
             }
             let _ = tokio::time::timeout(IDLE_POLL, processor.wake.notified()).await;
+        }
+    });
+
+    let emoji_ctx = ctx.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(8)).await;
+        loop {
+            match embed_pending_emojis(&emoji_ctx).await {
+                Ok(n) if n > 0 => {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+                Ok(_) => {
+                    tokio::time::sleep(EMOJI_EMBED_INTERVAL).await;
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        event_name = "emoji_embed_error",
+                        error = %err,
+                        "custom emoji embedding loop failed"
+                    );
+                    tokio::time::sleep(EMOJI_EMBED_INTERVAL).await;
+                }
+            }
         }
     });
 
@@ -301,6 +326,111 @@ type AssetRow = (
     Option<String>,
 );
 
+type ReactionEmojiRow = (
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<Vec<f32>>,
+);
+
+type PendingEmojiRow = (i64, String, String, String, i64, String);
+
+async fn embed_pending_emojis(ctx: &WorkerContext) -> Result<usize, String> {
+    let (Some(embedder), Some(assets_store)) = (&ctx.embedder, &ctx.assets) else {
+        return Ok(0);
+    };
+
+    let rows: Vec<PendingEmojiRow> = sqlx::query_as(
+        "SELECT e.id, e.external_id, e.asset_id, e.name, a.id, a.content_type
+         FROM public.space_emojis e
+         JOIN public.assets a ON a.external_id = e.asset_id
+         WHERE e.deleted_at IS NULL
+           AND e.search_embedded_at IS NULL
+           AND a.deleted_at IS NULL
+           AND a.purged_at IS NULL
+         ORDER BY e.id ASC
+         LIMIT 20",
+    )
+    .fetch_all(&ctx.pool)
+    .await
+    .map_err(|e| format!("select pending emojis failed: {e}"))?;
+
+    if rows.is_empty() {
+        return Ok(0);
+    }
+
+    let mut embedded = 0usize;
+    for (emoji_pk, external_id, asset_id, name, asset_pk, content_type) in rows {
+        let key = assets::original_key(&asset_id);
+        let Ok(bytes) = assets_store
+            .download_object(&key, MAX_EMOJI_EMBED_BYTES)
+            .await
+        else {
+            continue;
+        };
+        let (vec_opt, calls) = embedder
+            .embed_media(
+                &bytes,
+                &content_type,
+                Some(&name),
+                json!({"emoji": external_id, "kind": "custom_emoji"}),
+            )
+            .await;
+        assets::record_calls(&ctx.pool, Some(asset_pk), "embed_emoji", &calls).await;
+        let Some(vec) = vec_opt else {
+            // Transient upstream error: back off until the next tick.
+            break;
+        };
+
+        sqlx::query(
+            "UPDATE public.space_emojis
+             SET search_embedding = $2, search_embedded_at = now()
+             WHERE id = $1",
+        )
+        .bind(emoji_pk)
+        .bind(&vec)
+        .execute(&ctx.pool)
+        .await
+        .map_err(|e| format!("save emoji embedding failed: {e}"))?;
+
+        let reaction_key = format!("custom:{external_id}");
+        let _ = sqlx::query(
+            "INSERT INTO public.search_jobs (
+                 message_id, channel_id, space_id, kind, generation, attempts,
+                 available_at, locked_at, finished_at, last_error, updated_at
+             )
+             SELECT DISTINCT
+                 m.id, m.channel_id, c.space_id, 'upsert', 1, 0,
+                 now(), NULL::timestamptz, NULL::timestamptz, NULL::text, now()
+             FROM public.message_reactions r
+             JOIN public.messages m ON m.id = r.message_id
+             JOIN public.channels c ON c.id = m.channel_id
+             WHERE r.emoji = $1
+               AND r.deleted_at IS NULL
+               AND m.deleted_at IS NULL
+             ON CONFLICT (message_id) DO UPDATE SET
+                 channel_id = EXCLUDED.channel_id,
+                 space_id = EXCLUDED.space_id,
+                 kind = 'upsert',
+                 generation = public.search_jobs.generation + 1,
+                 attempts = 0,
+                 available_at = now(),
+                 finished_at = NULL,
+                 last_error = NULL,
+                 updated_at = now()",
+        )
+        .bind(&reaction_key)
+        .execute(&ctx.pool)
+        .await;
+
+        ctx.wake.notify_one();
+        embedded += 1;
+    }
+
+    Ok(embedded)
+}
+
 async fn run_upsert(
     ctx: &WorkerContext,
     message_id: i64,
@@ -349,6 +479,18 @@ async fn run_upsert(
     .await
     .map_err(|e| format!("load assets for search failed: {e}"))?;
 
+    let reaction_rows: Vec<ReactionEmojiRow> = sqlx::query_as(
+        "SELECT r.emoji, e.external_id, e.asset_id, e.name, e.search_embedding
+         FROM public.message_reactions r
+         LEFT JOIN public.space_emojis e
+           ON r.emoji LIKE 'custom:%' AND e.external_id = substr(r.emoji, 8)
+         WHERE r.message_id = $1 AND r.deleted_at IS NULL",
+    )
+    .bind(id)
+    .fetch_all(&ctx.pool)
+    .await
+    .map_err(|e| format!("load reactions for search failed: {e}"))?;
+
     let author_id = author_user_id.unwrap_or(0);
     let author_type = if author_user_id.is_some() {
         "user"
@@ -361,8 +503,35 @@ async fn run_upsert(
     let is_thread = thread_root_id.is_some();
 
     let (mention_user_ids, mention_role_ids, mention_channel_ids) = extract_mentions(&payload);
-    let has = extract_has_tags(&payload, &asset_rows, is_pinned);
-    let combined_text = build_message_text(&payload, &asset_rows);
+    let mut has = extract_has_tags(&payload, &asset_rows, is_pinned);
+    if !reaction_rows.is_empty() {
+        push_dedup(&mut has, "reaction");
+    }
+
+    let mut seen_custom_emojis: HashSet<String> = HashSet::new();
+    let mut custom_emoji_docs: Vec<(String, String, String, Vec<f32>)> = Vec::new();
+    let mut custom_emoji_names: Vec<String> = Vec::new();
+    for (emoji_key, emoji_ext, emoji_asset, emoji_name, emoji_vec) in reaction_rows {
+        if emoji_key.starts_with("custom:") {
+            push_dedup(&mut has, "emoji");
+        }
+        if let (Some(ext), Some(asset), Some(name)) = (emoji_ext, emoji_asset, emoji_name)
+            && seen_custom_emojis.insert(ext.clone())
+        {
+            custom_emoji_names.push(format!(":{name}:"));
+            if let Some(vec) = emoji_vec {
+                custom_emoji_docs.push((ext, asset, name, vec));
+            }
+        }
+    }
+
+    let mut combined_text = build_message_text(&payload, &asset_rows);
+    if !custom_emoji_names.is_empty() {
+        if !combined_text.is_empty() {
+            combined_text.push('\n');
+        }
+        combined_text.push_str(&custom_emoji_names.join(" "));
+    }
 
     let mut rows: Vec<SearchRow> = Vec::new();
     let base_row = SearchRow {
@@ -409,6 +578,17 @@ async fn run_upsert(
         primary.vector = vec;
     }
     rows.push(primary);
+
+    // Index visually embedded custom emoji reactions attached to this message.
+    for (emoji_ext, emoji_asset, emoji_name, emoji_vec) in custom_emoji_docs {
+        let mut emoji_row = base_row.clone();
+        emoji_row.id = format!("emoji:{id}:{emoji_ext}");
+        emoji_row.doc_kind = "emoji".into();
+        emoji_row.asset_id = Some(emoji_asset);
+        emoji_row.text = format!(":{emoji_name}:");
+        emoji_row.vector = Some(emoji_vec);
+        rows.push(emoji_row);
+    }
 
     // Index each attachment: multimodal image/video embeddings + chunked documents.
     if let Some(assets_store) = &ctx.assets {

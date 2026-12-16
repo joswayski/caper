@@ -6722,8 +6722,30 @@ export default function Spaces({
         <SearchDialog
           currentSpace={detail ? { id: detail.space.id, name: detail.space.name } : undefined}
           currentChannel={!directView && channel ? { id: channel.id, name: channel.name } : undefined}
+          currentDirect={
+            currentDirect
+              ? currentDirect.group
+                ? { id: currentDirect.id, label: currentDirect.group.title, isGroup: true }
+                : {
+                    id: currentDirect.id,
+                    label: currentDirect.peer.displayName,
+                    username: currentDirect.peer.username,
+                    isGroup: false,
+                  }
+              : undefined
+          }
           inDirect={!!directView}
           channels={detail?.channels ?? []}
+          directs={directs.map((conversation) =>
+            conversation.group
+              ? { id: conversation.id, label: conversation.group.title, isGroup: true }
+              : {
+                  id: conversation.id,
+                  label: conversation.peer.displayName,
+                  username: conversation.peer.username,
+                  isGroup: false,
+                },
+          )}
           members={detail?.members ?? []}
           onClose={() => setSearchOpen(false)}
           onOpenHit={(hit: SearchHit) => {

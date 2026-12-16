@@ -48,6 +48,7 @@ private val HAS_FILTERS = listOf(
     "image" to "Image",
     "voice" to "Voice",
     "video" to "Video",
+    "emoji" to "Emoji",
     "file" to "File",
     "link" to "Link",
     "pin" to "Pinned",
@@ -62,14 +63,9 @@ internal fun SearchDialog(
     opened: () -> Unit,
 ) {
     val currentSpace = state.selectedSpace?.space
-    val inDirect = state.selectedChannel?.id?.let { id -> state.directConversations.any { it.id == id } } == true
-    val initialScope = when {
-        inDirect -> SearchScope.DIRECT
-        currentSpace != null -> SearchScope.SPACE
-        else -> SearchScope.ALL
-    }
+    val currentChannelId = state.selectedChannel?.id
     var query by remember { mutableStateOf("") }
-    var scope by remember { mutableStateOf(initialScope) }
+    var scope by remember { mutableStateOf(SearchScope.ALL) }
     var sort by remember { mutableStateOf(SearchSort.RELEVANT) }
     var sortTouched by remember { mutableStateOf(false) }
     var hasTags by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -82,7 +78,7 @@ internal fun SearchDialog(
 
     val effectiveSort = if (sortTouched) sort else if (query.isBlank()) SearchSort.NEWEST else SearchSort.RELEVANT
 
-    LaunchedEffect(query, scope, currentSpace?.id, hasTags, effectiveSort) {
+    LaunchedEffect(query, scope, currentSpace?.id, currentChannelId, hasTags, effectiveSort) {
         if (query.isBlank() && hasTags.isEmpty()) {
             hits = emptyList()
             hasMore = false
@@ -100,6 +96,8 @@ internal fun SearchDialog(
                     q = query,
                     scope = scope,
                     spaceId = if (scope == SearchScope.SPACE) currentSpace?.id else null,
+                    preferSpaceId = if (scope == SearchScope.ALL) currentSpace?.id else null,
+                    preferChannelId = if (scope == SearchScope.ALL) currentChannelId else null,
                     has = hasTags.toList(),
                     sort = effectiveSort,
                     limit = 25,
@@ -122,7 +120,7 @@ internal fun SearchDialog(
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
-            placeholder = { Text("Words, photos (\"red car\"), from:@user, has:image") },
+            placeholder = { Text("Search everywhere — words, photos, emoji, in:dms") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth().focusRequester(field),
         )
@@ -134,18 +132,13 @@ internal fun SearchDialog(
             if (currentSpace != null) {
                 FilterChip(
                     selected = scope == SearchScope.SPACE,
-                    onClick = { scope = SearchScope.SPACE },
-                    label = { Text(currentSpace.name, maxLines = 1) },
+                    onClick = { scope = if (scope == SearchScope.SPACE) SearchScope.ALL else SearchScope.SPACE },
+                    label = { Text("Only in ${currentSpace.name}", maxLines = 1) },
                 )
             }
             FilterChip(
-                selected = scope == SearchScope.ALL,
-                onClick = { scope = SearchScope.ALL },
-                label = { Text("All spaces & DMs") },
-            )
-            FilterChip(
                 selected = scope == SearchScope.DIRECT,
-                onClick = { scope = SearchScope.DIRECT },
+                onClick = { scope = if (scope == SearchScope.DIRECT) SearchScope.ALL else SearchScope.DIRECT },
                 label = { Text("DMs") },
             )
         }
@@ -196,7 +189,7 @@ internal fun SearchDialog(
                         val meta = buildString {
                             append(hit.message.author.name)
                             append(" in ")
-                            append(hit.locationLabel(if (scope == SearchScope.SPACE) currentSpace?.id else null))
+                            append(hit.locationLabel(currentSpace?.id))
                             hit.matchBadge?.let { append(" · "); append(it) }
                         }
                         val snippet = hit.snippet?.takeIf { it.isNotBlank() } ?: hit.message.content.text
@@ -232,6 +225,8 @@ internal fun SearchDialog(
                                                     q = query,
                                                     scope = scope,
                                                     spaceId = if (scope == SearchScope.SPACE) currentSpace?.id else null,
+                                                    preferSpaceId = if (scope == SearchScope.ALL) currentSpace?.id else null,
+                                                    preferChannelId = if (scope == SearchScope.ALL) currentChannelId else null,
                                                     has = hasTags.toList(),
                                                     sort = effectiveSort,
                                                     limit = 25,
