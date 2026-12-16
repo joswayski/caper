@@ -1478,7 +1478,7 @@ impl App {
             return false;
         }
         if let Some(live) = &mut self.live {
-            self.attach_error = live.add_files(files, Some(root));
+            self.attach_error = live.add_files(files, Some(root.as_str()));
         }
         self.drafts_changed();
         true

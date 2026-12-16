@@ -7458,13 +7458,13 @@ impl App {
                                         radiusX: 7.5,
                                         radiusY: 7.5,
                                     };
-                                    unsafe { dc.FillEllipse(&e, &sidebar_ring) };
+                                    dc.FillEllipse(&e, &sidebar_ring);
                                     let e = D2D1_ELLIPSE {
                                         radiusX: 6.0,
                                         radiusY: 6.0,
                                         ..e
                                     };
-                                    unsafe { dc.FillEllipse(&e, &g.brushes.raised) };
+                                    dc.FillEllipse(&e, &g.brushes.raised);
                                     let (x, y) = (e.point.X, e.point.Y);
                                     icons::draw(
                                         dc,
@@ -7483,7 +7483,7 @@ impl App {
                                         radiusX: 5.0,
                                         radiusY: 5.0,
                                     };
-                                    unsafe { dc.FillEllipse(&e, &sidebar_ring) };
+                                    dc.FillEllipse(&e, &sidebar_ring);
                                     let e = D2D1_ELLIPSE {
                                         radiusX: 3.5,
                                         radiusY: 3.5,
@@ -7497,7 +7497,7 @@ impl App {
                                             &sidebar_ring
                                         }
                                     };
-                                    unsafe { dc.FillEllipse(&e, dot_brush) };
+                                    dc.FillEllipse(&e, dot_brush);
                                 }
                             }
                         }

@@ -1998,7 +1998,7 @@ impl App {
         if !self
             .live
             .as_ref()
-            .is_some_and(live::Live::can_add_reactions)
+            .is_some_and(crate::live::Live::can_add_reactions)
         {
             return;
         }
