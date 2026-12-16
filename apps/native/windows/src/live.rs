@@ -9835,19 +9835,21 @@ impl Live {
                     out.push(Update::Search);
                 }
             },
-            Event::SearchHistoryLoaded { epoch, result } if epoch == self.account_epoch => {
-                if let Ok(page) = result {
-                    self.search_history = page.items;
-                    out.push(Update::SearchHistory);
-                }
+            Event::SearchHistoryLoaded {
+                epoch,
+                result: Ok(page),
+            } if epoch == self.account_epoch => {
+                self.search_history = page.items;
+                out.push(Update::SearchHistory);
             }
-            Event::SearchHistoryRecorded { epoch, result } if epoch == self.account_epoch => {
-                if let Ok(saved) = result {
-                    self.search_history.retain(|item| item.id != saved.id);
-                    self.search_history.insert(0, saved);
-                    self.search_history.truncate(12);
-                    out.push(Update::SearchHistory);
-                }
+            Event::SearchHistoryRecorded {
+                epoch,
+                result: Ok(saved),
+            } if epoch == self.account_epoch => {
+                self.search_history.retain(|item| item.id != saved.id);
+                self.search_history.insert(0, saved);
+                self.search_history.truncate(12);
+                out.push(Update::SearchHistory);
             }
             Event::ActivityLoaded {
                 epoch,
